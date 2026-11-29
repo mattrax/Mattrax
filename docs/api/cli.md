@@ -79,7 +79,12 @@ mattrax devices list --json
 ```
 
 Exit codes: `0` success and `1` for request, validation, authentication or argument errors.
-Tokens are always redacted in errors and diagnostics.
+API tokens, bearer credentials and signed enrollment URLs are redacted from diagnostics, errors
+and secret-bearing display fields, including JSON output. API failures render the server's JSON
+error envelope (including OAuth `error` and `error_description`) with the response's request id;
+a non-JSON error body is replaced by a short summary rather than echoed to the terminal. Data
+documents emitted by `policies export` and `devices handover decrypt` are written verbatim, so
+piping stdout produces the same bytes as `-o`.
 
 ## Devices
 
@@ -195,7 +200,9 @@ mattrax enrollment show --json
 
 Shows the enrollment id and link (`<origin>/enroll/<id>`), whether Apple, Windows and Android
 enrollment are enabled, the device limit and the Windows discovery URL. The discovery URL
-contains a signed tenant token; treat it as a secret.
+contains a signed tenant token, so the CLI prints it with the token redacted (also in `--json`
+output); copy the full URL from the dashboard's enrollment settings when you need to enroll a
+Windows device.
 
 ## Automation
 

@@ -1,8 +1,67 @@
 import { Deferred, Effect, Exit, Fiber, PlatformError, Sink, Stdio } from "effect";
 import { describe, expect, it } from "vitest";
-import { line, processOutputLayer } from "./output.ts";
+import { CliOutput, errorLine, line, processOutputLayer, rawLine } from "./output.ts";
 
 describe("CLI output", () => {
+  it("redacts secrets on user-facing lines, including signed enrollment URLs", async () => {
+    const lines: string[] = [];
+
+    await Effect.runPromise(
+      line(
+        "Open https://mattrax.test/mdm/windows/discovery?tenant=mttxw1.eyJhbGciOiJIUzI1NiJ9.signature",
+      ).pipe(
+        Effect.provideService(
+          CliOutput,
+          CliOutput.of({
+            out: (text) => Effect.sync(() => lines.push(text)),
+            err: (text) => Effect.sync(() => lines.push(text)),
+          }),
+        ),
+      ),
+    );
+
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).not.toContain("eyJhbGciOiJIUzI1NiJ9");
+    expect(lines[0]).toContain("tenant=mttxw1.…");
+  });
+
+  it("writes data documents verbatim", async () => {
+    const lines: string[] = [];
+    const document = "webclip:\n  url: https://example.test/?token=secret-value\n";
+
+    await Effect.runPromise(
+      rawLine(document).pipe(
+        Effect.provideService(
+          CliOutput,
+          CliOutput.of({
+            out: (text) => Effect.sync(() => lines.push(text)),
+            err: () => Effect.void,
+          }),
+        ),
+      ),
+    );
+
+    expect(lines).toEqual([document]);
+  });
+
+  it("redacts diagnostics at the Stdio sink", async () => {
+    const err: string[] = [];
+    const stdio = Stdio.layerTest({
+      stdout: () => Sink.drain,
+      stderr: () => Sink.forEach((text: string) => Effect.sync(() => err.push(text))),
+    });
+
+    await Effect.runPromise(
+      errorLine("Failed for Bearer abcdefghijklmnop").pipe(
+        Effect.provide(processOutputLayer),
+        Effect.provide(stdio),
+      ),
+    );
+
+    expect(err.join("")).not.toContain("abcdefghijklmnop");
+    expect(err.join("")).toContain("Bearer …mnop");
+  });
+
   it("represents EPIPE as an Effect failure", async () => {
     const epipe = Object.assign(new Error("broken pipe"), { code: "EPIPE" });
     const error = PlatformError.systemError({

@@ -35,7 +35,7 @@ const show = Command.make(
 
     if (enrollment.windowsDiscoveryUrl) {
       yield* line("");
-      yield* line("Windows discovery URL (contains a signed tenant token):");
+      yield* line("Windows discovery URL (signed tenant token redacted):");
       yield* line(enrollment.windowsDiscoveryUrl);
 
       if (enrollment.windowsDiscoveryExpiresAt)

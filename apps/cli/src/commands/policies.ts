@@ -1,7 +1,7 @@
 import { Effect, Option } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import { stringify as stringifyYaml } from "yaml";
-import { formatJson, formatKeyValues, formatTable, line } from "../output.ts";
+import { formatJson, formatKeyValues, formatTable, line, rawLine } from "../output.ts";
 import {
   applyPolicyDocuments,
   countPolicyActions,
@@ -121,17 +121,17 @@ const exportCommand = Command.make(
 
     const document = exportPolicyDocument(policies, { includeIds: config.includeIds });
     const format = Option.getOrUndefined(config.format) ?? (flags.json ? "json" : "yaml");
-    const text = serializePolicyDocument(document, format);
+    const text = serializePolicyDocument(document, format).trimEnd();
     const output = Option.getOrUndefined(config.output);
 
     if (!output) {
-      yield* line(text.trimEnd());
+      yield* rawLine(text);
 
       return;
     }
 
     const store = yield* CliSecureFileStore;
-    yield* store.writePrivate(output, text);
+    yield* store.writePrivate(output, `${text}\n`);
 
     if (flags.json) {
       yield* line(

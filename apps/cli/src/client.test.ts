@@ -32,6 +32,110 @@ describe("Mattrax HttpClient", () => {
     expect(accept).toBe("application/json");
   });
 
+  it("renders OAuth error descriptions instead of dropping the envelope", async () => {
+    const client = HttpClient.make((request) =>
+      Effect.succeed(
+        HttpClientResponse.fromWeb(
+          request,
+          new Response(
+            JSON.stringify({
+              error: "invalid_grant",
+              error_description: "Invalid or expired authorization code",
+            }),
+            {
+              status: 400,
+              headers: { "content-type": "application/json" },
+            },
+          ),
+        ),
+      ),
+    );
+
+    const error = await Effect.runPromise(
+      Effect.flip(createHttpApi(client, origin, token).listTenants()),
+    );
+
+    expect(error.message).toContain("HTTP 400 (invalid_grant)");
+    expect(error.message).toContain("Invalid or expired authorization code");
+  });
+
+  it("falls back when envelope fields are empty or whitespace", async () => {
+    const client = HttpClient.make((request) =>
+      Effect.succeed(
+        HttpClientResponse.fromWeb(
+          request,
+          new Response(
+            JSON.stringify({ error: "invalid_grant", error_description: "   ", message: "" }),
+            {
+              status: 400,
+              headers: { "content-type": "application/json" },
+            },
+          ),
+        ),
+      ),
+    );
+
+    const error = await Effect.runPromise(
+      Effect.flip(createHttpApi(client, origin, token).listTenants()),
+    );
+
+    expect(error.message).toContain("HTTP 400 (invalid_grant)");
+    expect(error.message).toContain("Request failed");
+    // The tag is not repeated as the description.
+    expect(error.message).not.toContain("(invalid_grant): invalid_grant");
+  });
+
+  it("summarises a non-JSON error body instead of echoing it", async () => {
+    const client = HttpClient.make((request) =>
+      Effect.succeed(
+        HttpClientResponse.fromWeb(
+          request,
+          new Response("Error: connect failed password=hunter2 user@corp.test", {
+            status: 500,
+            headers: { "content-type": "text/plain" },
+          }),
+        ),
+      ),
+    );
+
+    const error = await Effect.runPromise(
+      Effect.flip(createHttpApi(client, origin, token).listTenants()),
+    );
+
+    expect(error.message).toContain("HTTP 500");
+    expect(error.message).toContain("non-JSON error response");
+    expect(error.message).not.toContain("hunter2");
+    expect(error.message).not.toContain("user@corp.test");
+  });
+
+  it("redacts credentials echoed by a JSON error envelope", async () => {
+    const client = HttpClient.make((request) =>
+      Effect.succeed(
+        HttpClientResponse.fromWeb(
+          request,
+          new Response(
+            JSON.stringify({
+              _tag: "Unauthorized",
+              message: "Token mtx_abcdefghijkl rejected for Bearer abcdefghijklmnop",
+            }),
+            {
+              status: 401,
+              headers: { "content-type": "application/json" },
+            },
+          ),
+        ),
+      ),
+    );
+
+    const error = await Effect.runPromise(
+      Effect.flip(createHttpApi(client, origin, token).listTenants()),
+    );
+
+    expect(error.message).not.toContain("mtx_abcdefghijkl");
+    expect(error.message).not.toContain("abcdefghijklmnop");
+    expect(error.message).toContain("mtx_…ijkl");
+  });
+
   it("preserves API error details and request ids", async () => {
     const client = HttpClient.make((request) =>
       Effect.succeed(
