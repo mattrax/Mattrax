@@ -4,12 +4,7 @@ import { BillingInvoicesResponse, BillingSummary } from "@mattrax/enterprise-dom
 import type { BillingOrganization } from "@mattrax/enterprise-domain";
 import type { BillingOperations, BillingUsage } from "./billingService.ts";
 import type { BillingTransport } from "./billingHttp.ts";
-import {
-  BillingUrl,
-  billingFailure,
-  decodeBillingBody,
-  postBillingJson,
-} from "./billingHttp.ts";
+import { BillingUrl, billingFailure, decodeBillingBody, postBillingJson } from "./billingHttp.ts";
 
 /**
  * A usage report the hosted receiver accepts: it must name the tenant the
@@ -100,19 +95,21 @@ export const makeServicesBillingService = ({
         });
 
   return {
-    summary: ({ organizationId, accountId, organization, usage }) =>
-      Effect.gen(function* () {
-        const body = yield* post("/v1/billing/hosted/summary", {
-          organizationId,
-          accountId,
-          organization: organizationBody(organization),
-          usage: withDeviceCounts(usage),
-        });
+    summary: Effect.fn("BillingOperations.summary")(
+      ({ organizationId, accountId, organization, usage }) =>
+        Effect.gen(function* () {
+          const body = yield* post("/v1/billing/hosted/summary", {
+            organizationId,
+            accountId,
+            organization: organizationBody(organization),
+            usage: withDeviceCounts(usage),
+          });
 
-        return yield* decode(BillingSummary, body);
-      }),
+          return yield* decode(BillingSummary, body);
+        }),
+    ),
 
-    portal: ({ tenantId, organization, returnUrl }) =>
+    portal: Effect.fn("BillingOperations.portal")(({ tenantId, organization, returnUrl }) =>
       Effect.gen(function* () {
         const body = yield* post("/v1/billing/hosted/portal", {
           origin,
@@ -125,23 +122,26 @@ export const makeServicesBillingService = ({
 
         return { url: decoded.url };
       }),
+    ),
 
-    checkout: ({ tenantId, organization, request, usage }) =>
-      Effect.gen(function* () {
-        const body = yield* post("/v1/billing/hosted/checkout", {
-          origin,
-          tenantId,
-          organization: organizationBody(organization),
-          usage: withDeviceCounts(usage),
-          request: { trialDays: request.trialDays ?? null },
-        });
+    checkout: Effect.fn("BillingOperations.checkout")(
+      ({ tenantId, organization, request, usage }) =>
+        Effect.gen(function* () {
+          const body = yield* post("/v1/billing/hosted/checkout", {
+            origin,
+            tenantId,
+            organization: organizationBody(organization),
+            usage: withDeviceCounts(usage),
+            request: { trialDays: request.trialDays ?? null },
+          });
 
-        const decoded = yield* decode(BillingUrl, body);
+          const decoded = yield* decode(BillingUrl, body);
 
-        return { url: decoded.url, quantity: decoded.quantity ?? 1 };
-      }),
+          return { url: decoded.url, quantity: decoded.quantity ?? 1 };
+        }),
+    ),
 
-    invoices: ({ organization }) =>
+    invoices: Effect.fn("BillingOperations.invoices")(({ organization }) =>
       Effect.gen(function* () {
         const body = yield* post("/v1/billing/hosted/invoices", {
           organization: organizationBody(organization),
@@ -149,23 +149,29 @@ export const makeServicesBillingService = ({
 
         return yield* decode(BillingInvoicesResponse, body);
       }),
+    ),
 
-    reportUsage: (usage) =>
+    reportUsage: Effect.fn("BillingOperations.reportUsage")((usage) =>
       Effect.flatMap(hostedUsageReport(usage), (report) =>
         post("/v1/billing/hosted/usage", report).pipe(Effect.asVoid),
       ),
+    ),
 
-    renameTenant: ({ tenantId, name }) =>
+    renameTenant: Effect.fn("BillingOperations.renameTenant")(({ tenantId, name }) =>
       post("/v1/billing/hosted/rename", { tenantId, name }).pipe(Effect.asVoid),
+    ),
 
-    preflightTenantDeletion: ({ tenantId }) =>
-      post("/v1/billing/hosted/teardown/preflight", { tenantId }).pipe(Effect.asVoid),
+    preflightTenantDeletion: Effect.fn("BillingOperations.preflightTenantDeletion")(
+      ({ tenantId }) =>
+        post("/v1/billing/hosted/teardown/preflight", { tenantId }).pipe(Effect.asVoid),
+    ),
 
-    cancelTenant: ({ tenantId }) =>
+    cancelTenant: Effect.fn("BillingOperations.cancelTenant")(({ tenantId }) =>
       Effect.gen(function* () {
         const body = yield* post("/v1/billing/hosted/teardown", { tenantId });
 
         return yield* decode(Reclamation, body);
       }),
+    ),
   };
 };

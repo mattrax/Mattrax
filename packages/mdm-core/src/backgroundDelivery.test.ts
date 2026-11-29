@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Deferred, Effect, Fiber, Logger, Ref } from "effect";
+import { Deferred, Effect, Fiber, Logger, Ref, Tracer } from "effect";
 import { TestClock } from "effect/testing";
 import {
   BackgroundDelivery,
@@ -11,6 +11,15 @@ import {
 
 describe("background delivery", () => {
   it("enqueues without waiting and drops new work when the bounded queue is full", async () => {
+    const spans: Array<string> = [];
+    const tracer = Tracer.make({
+      span(options) {
+        spans.push(options.name);
+
+        return new Tracer.NativeSpan(options);
+      },
+    });
+
     await Effect.runPromise(
       Effect.gen(function* () {
         const started = yield* Deferred.make<void>();
@@ -45,8 +54,11 @@ describe("background delivery", () => {
       }).pipe(
         Effect.provide(BackgroundDeliveryLive({ capacity: 1, concurrency: 1 })),
         Effect.provide(TestClock.layer()),
+        Effect.provideService(Tracer.Tracer, tracer),
       ),
     );
+
+    expect(spans).toContain("BackgroundDelivery.enqueue");
   });
 
   it("retries failed jobs with bounded exponential backoff", async () => {
