@@ -119,6 +119,8 @@ import { scheduledTriggerFor } from "./scheduledTriggers.js";
 import { logBestEffortFailure } from "./bestEffort.js";
 import { runScheduledJobs, scheduledRuntimeLayer } from "./scheduledRuntime.js";
 import { softwareUpdateRequestService } from "./softwareUpdateRuntime.js";
+import { checkDatabaseReady, createReadinessProbes } from "./readinessProbes.js";
+import type { ReadinessProbes } from "./readinessProbes.js";
 import {
   backgroundDeliveryKeepAlive,
   hostedAndroidManagementOptions,
@@ -143,6 +145,9 @@ export type WorkerContextCompatibility = [
     ? true
     : never
   : never;
+
+/** The value form makes the compatibility assertion part of the build. */
+export const workerContextCompatibility = true satisfies WorkerContextCompatibility;
 import {
   androidDeliveryConfig,
   androidManagementLayer,
@@ -174,7 +179,6 @@ import {
   checkReadiness,
   mailerReadiness,
   selectMailer,
-  createProbeCache,
   clearsSsrShell,
   withApiSecurityHeaders,
   withClearedSsrShell,
@@ -1269,21 +1273,6 @@ const getAppHandler = (
   );
 };
 
-/**
- * Probe through the host's injected database layer rather than building one for
- * every poll. The layer object is created once per binding set (see
- * `createApiRuntime`) and the probe is memoised, so a healthy database is
- * queried at most once per readiness TTL.
- */
-const checkDatabaseReady = (
-  database: ReturnType<typeof databaseLayer>,
-): Effect.Effect<void, unknown> =>
-  Effect.gen(function* () {
-    const db = yield* Db;
-    // The cheapest possible round-trip; no tenant data is read.
-    yield* db.execute("select 1");
-  }).pipe(Effect.provide(Db.layer), Effect.provide(database));
-
 const deploymentId = (env: Env): string | null => env.CF_VERSION_METADATA?.id ?? null;
 
 let reportedMissingPostHogKey = false;
@@ -1353,23 +1342,6 @@ const checkStorageReady = (env: Env): Effect.Effect<"ok", unknown> =>
  * The reason is deliberately generic, and secrets never reach the probe.
  */
 const checkMailerReady = (env: Env): "ok" | "skipped" => mailerReadiness(resolveMailer(env));
-
-/**
- * Readiness probes are memoised per isolate for 30 seconds. The storage probe
- * writes, reads and deletes an object, so running it on every load-balancer
- * poll is billable work with no extra signal. A new isolate always probes
- * fresh; the cache is not shared between Workers. Only successes are cached:
- * a failed probe is retried on the next poll instead of pinning the failure
- * for the whole window, and the per-check deadline still turns a slow probe
- * into a 503.
- */
-const READINESS_PROBE_TTL_MS = 30_000;
-
-type ReadinessProbes = {
-  readonly database: ReturnType<typeof createProbeCache>;
-  readonly storage: ReturnType<typeof createProbeCache>;
-  readonly mailer: ReturnType<typeof createProbeCache>;
-};
 
 const readinessResponse = async (
   env: Env,
@@ -1442,9 +1414,9 @@ export const createApiRuntime = (
   // objects (including a MySQL socket) across request contexts.
   const handlers = new WeakMap<Env, ReturnType<typeof getAppHandler>>();
 
-  // Readiness shares the host's database layer instead of assembling a new
-  // one per poll. The layer object is created once per binding set; the probe
-  // itself is memoised below, so a healthy database is not re-queried on every
+  // Readiness uses one database layer per binding set instead of assembling a
+  // new one per poll. The layer object is created once; the probe itself is
+  // memoised below, so a healthy database is not re-queried on every
   // load-balancer poll.
   const databaseLayers = new WeakMap<Env, ReturnType<typeof databaseLayer>>();
 
@@ -1459,14 +1431,22 @@ export const createApiRuntime = (
     return layer;
   };
 
-  const readinessProbes: ReadinessProbes = {
-    database: createProbeCache(READINESS_PROBE_TTL_MS),
-    storage: createProbeCache(READINESS_PROBE_TTL_MS),
-    mailer: createProbeCache(READINESS_PROBE_TTL_MS),
+  const readinessProbes = new WeakMap<Env, ReadinessProbes>();
+
+  const readinessProbesFor = (env: Env): ReadinessProbes => {
+    let probes = readinessProbes.get(env);
+
+    if (!probes) {
+      probes = createReadinessProbes();
+      readinessProbes.set(env, probes);
+    }
+
+    return probes;
   };
 
   const appHandler = (env: Env) => {
-    if (!options.cacheHandler) return getAppHandler(env, cryptoLayer, httpClientLayer, false);
+    if (!options.cacheHandler)
+      return getAppHandler(env, cryptoLayer, httpClientLayer, false);
 
     let handler = handlers.get(env);
 
@@ -1547,7 +1527,7 @@ export const createApiRuntime = (
             env,
             requestId,
             databaseLayerFor(env),
-            readinessProbes,
+            readinessProbesFor(env),
           );
         } else if (pathname === "/api/metrics" && request.method === "GET") {
           // Handled before the Effect router: it needs no database, no auth
@@ -1773,9 +1753,10 @@ export const createApiRuntime = (
         ];
         const hourly = runScheduledJobs(
           jobs,
-          scheduledRuntimeLayer(databaseLayer(env), httpClientLayer),
+          scheduledRuntimeLayer(databaseLayerFor(env), httpClientLayer),
         );
-        const signal = (ctx as RuntimeExecutionContext).signal;
+        const runtimeContext: RuntimeExecutionContext = ctx;
+        const signal = runtimeContext.signal;
 
         ctx.waitUntil(
           Effect.runPromiseExit(hourly, { signal }).then((exit) => {
@@ -1957,12 +1938,13 @@ export const createApiRuntime = (
         );
 
         return { maintenance, onboarding, backups, entra, google };
-      }).pipe(Effect.provide(scheduledRuntimeLayer(databaseLayer(env), httpClientLayer)));
+      }).pipe(Effect.provide(scheduledRuntimeLayer(databaseLayerFor(env), httpClientLayer)));
 
       if (!graphConfigured)
         console.log("Scheduled Entra directory sync skipped: Microsoft Graph is not configured");
 
-      const signal = (ctx as RuntimeExecutionContext).signal;
+      const runtimeContext: RuntimeExecutionContext = ctx;
+      const signal = runtimeContext.signal;
 
       ctx.waitUntil(
         Effect.runPromiseExit(daily, { signal }).then((exit) => {

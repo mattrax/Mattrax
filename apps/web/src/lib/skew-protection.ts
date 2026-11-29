@@ -1,6 +1,6 @@
 import { createSignal } from "solid-js";
 import { Effect, Queue, Schedule, Semaphore } from "effect";
-import type { Fiber } from "effect";
+import type { Fiber, Scope } from "effect";
 import {
   DEPLOYMENT_HEADER,
   DEPLOYMENT_META_NAME,
@@ -54,11 +54,10 @@ export function deploymentProbeDue(input: {
   readonly now: number;
   readonly lastCheck: number;
   readonly force: boolean;
-  readonly checking?: boolean;
 }): boolean {
-  if (input.checking) return false;
-
-  const interval = input.force ? NAVIGATION_CHECK_MIN_INTERVAL_MS : DEPLOYMENT_CHECK_THROTTLE_MS;
+  const interval = input.force
+    ? NAVIGATION_CHECK_MIN_INTERVAL_MS
+    : DEPLOYMENT_CHECK_THROTTLE_MS;
 
   return input.now - input.lastCheck >= interval;
 }
@@ -419,10 +418,11 @@ export function installSkewProtection(): void {
 
   const pollDeployment = Effect.gen(function* () {
     const response = yield* Effect.tryPromise({
-      try: () =>
+      try: (signal) =>
         fetch("/version", {
           cache: "no-store",
           headers: { accept: "application/json" },
+          signal,
         }),
       catch: (error) => error,
     });
@@ -485,10 +485,16 @@ export function installSkewProtection(): void {
       Effect.gen(function* () {
         const inFlight = yield* Semaphore.make(1);
 
-        const loop: Effect.Effect<void> = Queue.take(controls).pipe(
+        // Each request runs in its own scoped fiber so the semaphore can drop
+        // one that arrives while another probe is in flight, instead of queuing
+        // a stale check behind a slow request.
+        const loop: Effect.Effect<void, never, Scope.Scope> = Queue.take(controls).pipe(
           Effect.flatMap((force) =>
-            inFlight.withPermitsIfAvailable(1)(performCheck(force)).pipe(Effect.asVoid),
+            Effect.forkScoped(
+              inFlight.withPermitsIfAvailable(1)(performCheck(force)).pipe(Effect.asVoid),
+            ),
           ),
+          Effect.asVoid,
           Effect.andThen(Effect.suspend(() => loop)),
         );
 

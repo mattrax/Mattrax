@@ -17,8 +17,6 @@ export type { StepUpAction, StepUpMethod };
 export type StepUpRequest = {
   readonly action: StepUpAction;
   readonly methods: ReadonlyArray<StepUpMethod>;
-  readonly resolve: (grant: string) => void;
-  readonly reject: (error: Error) => void;
 };
 
 /**
@@ -143,25 +141,24 @@ export const requestStepUpEffect = (
 
     pendingAction = action;
     waiters = [waiter];
-    setPending({
-      action,
-      methods,
-      resolve: (grant) => {
-        Deferred.doneUnsafe(waiter.deferred, Effect.succeed(grant));
-      },
-      reject: (error) => {
-        Deferred.doneUnsafe(waiter.deferred, Effect.fail(error));
-      },
-    });
+    setPending({ action, methods });
 
     return awaitGrant(waiter);
   });
 
-/** Promise adapter used by the client flows. */
+/**
+ * Promise adapter used by the client flows.
+ *
+ * The dialog's close/cancel path rejects every waiter, so a component that
+ * unmounts the prompt also settles the callers. A host that owns a scope or
+ * `AbortSignal` should run `requestStepUpEffect` instead and pass it to
+ * `Effect.runPromise`, which interrupts and deregisters this waiter too.
+ */
 export const requestStepUp = (
   action: StepUpAction,
   methods: ReadonlyArray<StepUpMethod> = ["passkey", "totp"],
-): Promise<string> => Effect.runPromise(requestStepUpEffect(action, methods));
+  options?: { readonly signal?: AbortSignal },
+): Promise<string> => Effect.runPromise(requestStepUpEffect(action, methods), options);
 
 export const completeStepUp = (grant: string): void => {
   settle(grant);

@@ -50,8 +50,11 @@ export const RuntimeBindings = Schema.Struct({
   HYPERDRIVE: Schema.Struct({
     host: nonEmptyString,
     port,
-    user: nonEmptyString,
-    password: nonEmptyString,
+    // MySQL permits an empty user/password, and `DatabaseConnection` (the
+    // shared decoder used for `DATABASE_URL`) accepts them. Match that so a
+    // URL cannot be accepted by one path and rejected by this one.
+    user: Schema.String,
+    password: Schema.String,
     database: nonEmptyString,
     ssl: Schema.optional(databaseSsl),
   }),

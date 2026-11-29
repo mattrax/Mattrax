@@ -9,50 +9,68 @@ const RELEASE = "https://github.com/royklo/IntuneSettingsCatalogData/releases/do
  * generated from Microsoft Graph, whose schema is the contract for these
  * optional fields; the Schemas below are the parse boundary for the release.
  */
+/**
+ * Graph serialises an absent optional member as explicit `null`, not as a
+ * missing key. The release files therefore use `null` for most optional
+ * strings, numbers and nested objects; treat both spellings as absent.
+ */
+const optionalNullableString = Schema.optional(Schema.NullOr(Schema.String));
+
+const optionalNullableNumber = Schema.optional(Schema.NullOr(Schema.Number));
+
 const WindowsOption = Schema.Struct({
-  optionValue: Schema.optional(Schema.Struct({ value: Schema.optional(Schema.Unknown) })),
-  itemId: Schema.optional(Schema.String),
-  name: Schema.optional(Schema.String),
-  displayName: Schema.optional(Schema.String),
+  optionValue: Schema.optional(
+    Schema.NullOr(Schema.Struct({ value: Schema.optional(Schema.Unknown) })),
+  ),
+  itemId: optionalNullableString,
+  name: optionalNullableString,
+  displayName: optionalNullableString,
+  description: optionalNullableString,
 });
 
 type WindowsOption = Schema.Schema.Type<typeof WindowsOption>;
 
 const WindowsSetting = Schema.Struct({
-  "@odata.type": Schema.optional(Schema.String),
-  name: Schema.optional(Schema.String),
-  id: Schema.optional(Schema.String),
-  displayName: Schema.optional(Schema.String),
-  description: Schema.optional(Schema.String),
-  baseUri: Schema.optional(Schema.String),
-  offsetUri: Schema.optional(Schema.String),
+  "@odata.type": optionalNullableString,
+  name: optionalNullableString,
+  id: optionalNullableString,
+  displayName: optionalNullableString,
+  description: optionalNullableString,
+  baseUri: optionalNullableString,
+  offsetUri: optionalNullableString,
   valueDefinition: Schema.optional(
-    Schema.Struct({
-      "@odata.type": Schema.optional(Schema.String),
-      minimumValue: Schema.optional(Schema.Number),
-      maximumValue: Schema.optional(Schema.Number),
-    }),
+    Schema.NullOr(
+      Schema.Struct({
+        "@odata.type": optionalNullableString,
+        minimumValue: optionalNullableNumber,
+        maximumValue: optionalNullableNumber,
+      }),
+    ),
   ),
-  options: Schema.optional(Schema.Array(WindowsOption)),
-  defaultValue: Schema.optional(Schema.Struct({ value: Schema.optional(Schema.Unknown) })),
-  defaultOptionId: Schema.optional(Schema.String),
+  options: Schema.optional(Schema.NullOr(Schema.Array(WindowsOption))),
+  defaultValue: Schema.optional(
+    Schema.NullOr(Schema.Struct({ value: Schema.optional(Schema.Unknown) })),
+  ),
+  defaultOptionId: optionalNullableString,
   applicability: Schema.optional(
-    Schema.Struct({
-      platform: Schema.optional(Schema.String),
-      configurationServiceProviderVersion: Schema.optional(Schema.String),
-      minimumSupportedVersion: Schema.optional(Schema.String),
-    }),
+    Schema.NullOr(
+      Schema.Struct({
+        platform: optionalNullableString,
+        configurationServiceProviderVersion: optionalNullableString,
+        minimumSupportedVersion: optionalNullableString,
+      }),
+    ),
   ),
-  categoryId: Schema.optional(Schema.String),
-  infoUrls: Schema.optional(Schema.Array(Schema.String)),
+  categoryId: optionalNullableString,
+  infoUrls: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
 });
 
 type WindowsSetting = Schema.Schema.Type<typeof WindowsSetting>;
 
 const WindowsCategory = Schema.Struct({
   id: Schema.String,
-  displayName: Schema.optional(Schema.String),
-  rootCategoryId: Schema.optional(Schema.String),
+  displayName: optionalNullableString,
+  rootCategoryId: optionalNullableString,
 });
 
 type WindowsCategory = Schema.Schema.Type<typeof WindowsCategory>;
@@ -169,8 +187,8 @@ const toProperty = (setting: WindowsSetting): Property | undefined => {
   if (!address) return undefined;
 
   const type = mapType(setting);
-  const min = setting.valueDefinition?.minimumValue;
-  const max = setting.valueDefinition?.maximumValue;
+  const min = setting.valueDefinition?.minimumValue ?? undefined;
+  const max = setting.valueDefinition?.maximumValue ?? undefined;
   const cspVersion = setting.applicability?.configurationServiceProviderVersion;
   const minBuild = setting.applicability?.minimumSupportedVersion;
 

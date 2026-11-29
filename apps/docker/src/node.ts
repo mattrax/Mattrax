@@ -9,7 +9,7 @@ import { nodeCryptoLayer } from "./cryptoNode.js";
 import { fileSystemR2 } from "./r2Node.js";
 import { drainBackgroundTasks, idleBackgroundTasks } from "./cloudflareWorkersNode.js";
 import { decodeRuntimeBindings } from "./bindings.js";
-import type { RuntimeContext } from "./runtimeBundle.js";
+import type { RuntimeContext, ScheduledController } from "./runtimeBundle.js";
 
 /**
  * Node entry point for the API.
@@ -73,14 +73,27 @@ const bindings = {
 };
 
 // Validate the object bindings the shared runtime reads before it can serve a
-// request. `process.env` supplies the plain-text settings, which
-// `resolveApiEnv` re-checks when the API bundle loads.
-const runtimeBindings = decodeRuntimeBindings(bindings);
+// request. The input is an explicit allowlist, not all of `process.env`: a
+// stray environment variable called `EMAIL` (or another binding name) must not
+// be mistaken for a platform object. `process.env` supplies the plain-text
+// settings, which `resolveApiEnv` re-checks when the API bundle loads.
+const runtimeBindings = decodeRuntimeBindings({
+  HYPERDRIVE: bindings.HYPERDRIVE,
+  STORAGE: bindings.STORAGE,
+  CF_VERSION_METADATA: bindings.CF_VERSION_METADATA,
+});
 
 // SAFETY: the schema above proves every platform binding the runtime reads is
 // present; the remaining fields are the generated `Env`'s plain strings,
-// populated from `process.env` and validated by the bundle's env schema.
-const env = { ...bindings, ...runtimeBindings } as Env;
+// populated from `process.env` and validated by the bundle's env schema. The
+// explicit `EMAIL` assignment clears a same-named environment string because
+// this host configures mail through `MAIL_*`, and must never pass a string to
+// the `SendEmail` binding path.
+const env = {
+  ...bindings,
+  ...runtimeBindings,
+  EMAIL: runtimeBindings.EMAIL,
+} as Env;
 
 export type { RuntimeContext } from "./runtimeBundle.js";
 

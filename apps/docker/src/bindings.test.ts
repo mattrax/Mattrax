@@ -37,6 +37,15 @@ describe("self-host runtime bindings", () => {
     });
   });
 
+  it("accepts the empty MySQL user/password the shared database config allows", () => {
+    expect(
+      decodeRuntimeBindings({
+        ...base,
+        HYPERDRIVE: { ...base.HYPERDRIVE, user: "", password: "" },
+      }),
+    ).toMatchObject({ HYPERDRIVE: { user: "", password: "" } });
+  });
+
   it("accepts an optional object email binding", () => {
     expect(
       decodeRuntimeBindings({ ...base, EMAIL: { send: async () => ({ messageId: "mail-1" }) } }),

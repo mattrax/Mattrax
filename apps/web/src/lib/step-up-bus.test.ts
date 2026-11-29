@@ -78,6 +78,20 @@ describe("step-up bus", () => {
     expect(pendingStepUp()).toBeNull();
   });
 
+  it("deregisters a waiter aborted through the promise adapter", async () => {
+    const controller = new AbortController();
+    const pending = requestStepUp("backup-pin", ["passkey"], { signal: controller.signal });
+
+    await Effect.runPromise(Effect.yieldNow);
+
+    expect(pendingStepUp()?.action).toBe("backup-pin");
+
+    controller.abort();
+
+    await expect(pending).rejects.toBeDefined();
+    expect(pendingStepUp()).toBeNull();
+  });
+
   it("keeps the dialog for another waiter when one caller is interrupted", async () => {
     const interrupted = Effect.runFork(requestStepUpEffect("backup-pin", ["passkey"]));
 

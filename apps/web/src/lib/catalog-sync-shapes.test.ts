@@ -22,6 +22,50 @@ describe("Windows catalogue release shapes", () => {
     expect(parsed.categories[0]).toEqual({ id: "experience", displayName: "Experience" });
   });
 
+  it("accepts the explicit nulls the live Graph release contains", () => {
+    const parsed = parseWindowsCatalog(
+      [
+        {
+          "@odata.type": "#microsoft.graph.windows10GeneralConfiguration",
+          name: "AllowCortana",
+          displayName: null,
+          description: null,
+          baseUri: "./Vendor/MSFT/Policy/Config/Experience/AllowCortana",
+          offsetUri: null,
+          valueDefinition: {
+            "@odata.type": "#microsoft.graph.booleanSettingValueDefinition",
+            minimumValue: null,
+            maximumValue: null,
+          },
+          options: [
+            {
+              itemId: "0",
+              name: null,
+              displayName: "Block",
+              description: null,
+              optionValue: { value: null },
+            },
+          ],
+          defaultValue: null,
+          defaultOptionId: null,
+          applicability: {
+            platform: "windows10",
+            configurationServiceProviderVersion: null,
+            minimumSupportedVersion: null,
+          },
+          categoryId: null,
+          infoUrls: null,
+        },
+      ],
+      [{ id: "experience", displayName: null, rootCategoryId: null }],
+    );
+
+    expect(parsed.settings[0]?.description).toBeNull();
+    expect(parsed.settings[0]?.valueDefinition?.minimumValue).toBeNull();
+    expect(parsed.settings[0]?.options?.[0]?.description).toBeNull();
+    expect(parsed.categories[0]?.rootCategoryId).toBeNull();
+  });
+
   it("rejects a category without an id", () => {
     expect(() => parseWindowsCatalog([], [{ displayName: "Experience" }])).toThrow(
       /categories.json does not match the Settings Catalog shape/,

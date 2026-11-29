@@ -239,10 +239,8 @@ describe("deployment probe scheduling", () => {
     ).toBe(false);
   });
 
-  it("never probes while a check is already running", () => {
-    expect(
-      deploymentProbeDue({ now: 60_000, lastCheck: 0, force: true, checking: true }),
-    ).toBe(false);
+  it("allows the periodic probe once the throttle has passed", () => {
+    expect(deploymentProbeDue({ now: 60_000, lastCheck: 0, force: false })).toBe(true);
   });
 });
 
