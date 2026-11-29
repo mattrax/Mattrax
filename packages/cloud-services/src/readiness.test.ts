@@ -217,10 +217,12 @@ describe("readiness probe", () => {
             checkStorage: () =>
               Deferred.succeed(storageStarted, undefined).pipe(
                 Effect.andThen(Deferred.await(release)),
+                Effect.as("ok" as const),
               ),
             checkMailer: () =>
               Deferred.succeed(mailerStarted, undefined).pipe(
                 Effect.andThen(Deferred.await(release)),
+                Effect.as("ok" as const),
               ),
           }),
           { startImmediately: true },

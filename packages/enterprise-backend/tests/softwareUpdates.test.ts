@@ -383,7 +383,7 @@ describe("software update feed cache", () => {
     const configured = feedUrl();
     const { db, rows } = makeFeedDb();
     let version = "26.7.2";
-    let respond = () => jsonResponse(feedBody(version));
+    let respond: () => Response | Promise<Response> = () => jsonResponse(feedBody(version));
     const fetch = countingFetch(() => respond());
     const options = optionsFor(db, fetch.client, {
       feedUrl: configured,
