@@ -37,6 +37,15 @@ describe("settings tab metadata", () => {
     expect(groups[0]?.tabs.map((tab) => tab.id)).toEqual(["", "administrators", "backups"]);
   });
 
+  it("ends the rail with About, not Legal", () => {
+    const last = SETTINGS_TABS.at(-1);
+
+    expect(last?.id).toBe("about");
+    expect(last?.label).toBe("About");
+    expect(last?.group).toBe("Organisation");
+    expect(SETTINGS_TABS.some((tab) => tab.id === ("legal" as string))).toBe(false);
+  });
+
   it("drops a group with no visible tabs", () => {
     const groups = groupSettingsTabs(SETTINGS_TABS.filter((tab) => tab.id === "audit"));
 
@@ -60,6 +69,11 @@ describe("settings tab routing", () => {
   it("builds the general and tab addresses", () => {
     expect(settingsTabHref(base, "")).toBe(base);
     expect(settingsTabHref(base, "backups")).toBe("/t/acme/settings/backups");
+    expect(settingsTabHref(base, "about")).toBe("/t/acme/settings/about");
+  });
+
+  it("no longer treats the old legal path as a tab", () => {
+    expect(activeSettingsTab("/t/acme/settings/legal", base)).toBe("");
   });
 
   it("resolves the active tab and falls back to General", () => {

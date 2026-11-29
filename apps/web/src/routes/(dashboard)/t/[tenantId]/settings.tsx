@@ -60,7 +60,7 @@ const icons: Record<SettingsTabId, SectionIcon> = {
   audit: BookOpen,
   billing: Package,
   storage: HardDrive,
-  legal: ShieldCheck,
+  about: ShieldCheck,
 };
 
 export default function TenantSettingsLayout(props: ParentProps) {

@@ -128,7 +128,7 @@ const SETTINGS_TABS = [
   "os-updates",
   "billing",
   "storage",
-  "legal",
+  "about",
 ] as const;
 
 const SECTIONS = [

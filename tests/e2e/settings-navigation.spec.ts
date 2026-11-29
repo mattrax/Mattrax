@@ -35,14 +35,16 @@ test.describe("settings pane scrolling", () => {
     const { tenant } = await bootstrapSession(page, "Settings Scroll");
     const base = `/t/${tenant.slug}`;
 
-    await gotoHydrated(page, `${base}/settings/legal`);
+    await gotoHydrated(page, `${base}/settings/about`);
+    // Legal notices start collapsed; the inventory loads on expand.
+    await page.getByText("Show open-source licences").click();
     await expect(page.getByText(/licence texts/)).toBeVisible();
 
     const pane = page.locator(".settings-sections");
     await pane.evaluate((element) => element.scrollTo({ top: element.scrollHeight }));
     await expect.poll(async () => pane.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
 
-    const before = await page.getByRole("heading", { name: "Legal", exact: true }).boundingBox();
+    const before = await page.getByRole("heading", { name: "About", exact: true }).boundingBox();
 
     await settingsNav(page).getByRole("link", { name: "General", exact: true }).click();
     await expect(page.getByRole("heading", { name: "General", exact: true })).toBeVisible();
