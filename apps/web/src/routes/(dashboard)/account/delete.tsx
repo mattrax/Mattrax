@@ -58,7 +58,6 @@ export default function DeleteAccountPage() {
       </Button>
 
       <PageHeader
-        eyebrow="Delete account"
         title="Delete your account and tenant"
         description="Account deletion is tenant deletion. Review exactly what will be removed before confirming."
       />

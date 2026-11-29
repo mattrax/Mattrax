@@ -296,7 +296,6 @@ export default function MigrationPage(props: { embedded?: boolean } = {}) {
       <Show when={!props.embedded} fallback={content}>
         <Page>
           <PageHeader
-            eyebrow="Devices"
             title="Migration"
             description="Track a fleet leaving Jamf, Intune or Kandji: issue the unenrol handoff, watch for the device to re-enrol, and confirm the profile was accepted."
           />

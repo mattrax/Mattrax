@@ -254,7 +254,6 @@ export default function DashboardsPage() {
   return (
     <Page>
       <PageHeader
-        eyebrow="Shared views"
         title="Dashboards"
         description="Build shared views of your fleet. The default dashboard is what everyone sees on Overview."
         meta={

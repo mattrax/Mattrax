@@ -205,7 +205,6 @@ export default function PolicyDeploymentPage() {
     <Page>
       <PageBreadcrumbs resourceName={row()?.name} />
       <PageHeader
-        eyebrow="Policy"
         title={`Deployment — ${row()?.name ?? "Policy"}`}
         description="Each saved version fans out to the policy's scoped devices. Only Apple devices on the declarative path report whether a configuration arrived."
         meta={

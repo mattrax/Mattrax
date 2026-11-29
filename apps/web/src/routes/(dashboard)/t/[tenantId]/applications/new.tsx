@@ -127,7 +127,6 @@ export default function NewApplicationPage() {
     <Show when={can("applications.write")} fallback={<AccessDenied />}>
       <Page>
         <PageHeader
-          eyebrow="Applications"
           title="Add application"
           description="Catalogue an app and assign it after saving."
         />

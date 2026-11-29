@@ -479,7 +479,6 @@ export default function ScriptDetailPage() {
                 />
               </Show>
               <PageHeader
-                eyebrow="Scripts"
                 title={detail().script.name}
                 description={
                   detail().script.description ||

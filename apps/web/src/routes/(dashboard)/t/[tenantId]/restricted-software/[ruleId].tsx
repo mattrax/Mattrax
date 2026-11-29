@@ -327,7 +327,6 @@ function RestrictedSoftwareEditor() {
     <Show when={can("restricted_software.read")} fallback={<AccessDenied />}>
       <Page>
         <PageHeader
-          eyebrow="Restricted software"
           title={isNew() ? "New rule" : draft().name || "Restricted software rule"}
           description="Detect an application in the inventory and act on it where the platform supports enforcement."
           meta={

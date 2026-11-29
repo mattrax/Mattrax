@@ -115,7 +115,6 @@ export default function SoftwareCataloguePage() {
   return (
     <Page>
       <PageHeader
-        eyebrow="Applications"
         title="Software catalogue"
         description="Common business, school and consumer apps with their vendor download and store details. Add a title to create tenant applications with the right install method for each platform."
         meta={

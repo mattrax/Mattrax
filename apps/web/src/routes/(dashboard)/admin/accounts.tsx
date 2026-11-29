@@ -96,7 +96,6 @@ export default function AdminAccountsPage() {
   return (
     <Page wide>
       <PageHeader
-        eyebrow="Platform"
         title="Platform accounts"
         description="Every account on this deployment, their tenant memberships and platform-operator access. This view is not scoped to a tenant."
       />

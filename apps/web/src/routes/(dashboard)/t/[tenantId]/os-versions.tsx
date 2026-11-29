@@ -228,7 +228,6 @@ export default function OsVersionsPage() {
   return (
     <Page wide>
       <PageHeader
-        eyebrow="Fleet"
         title="OS versions"
         description="Who is running what, who is below the tenant minimum, and what can actually be enforced on each platform."
         actions={
