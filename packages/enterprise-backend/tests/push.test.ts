@@ -50,6 +50,20 @@ describe("describeApplePushFailure", () => {
   it("falls back to a stable message", () => {
     expect(describeApplePushFailure(null)).toBe("APNs push failed");
   });
+
+  it("redacts upstream credentials before the message can be stored", () => {
+    const message = describeApplePushFailure(
+      new Error(
+        'APNs rejected push (HTTP 400): user@corp.test {"reason":"BadDeviceToken","token":"SECRET"} -----BEGIN PRIVATE KEY----- abc',
+      ),
+    );
+
+    expect(message).not.toContain("user@corp.test");
+    expect(message).not.toContain("SECRET");
+    expect(message).toContain("[email]");
+    expect(message).toContain("[redacted]");
+    expect(message).toContain("[pem]");
+  });
 });
 
 describe("summarizeApplePushHealth", () => {
@@ -241,6 +255,28 @@ describe("makeApplePush outbound backstop", () => {
 
     expect(captured.patch).toMatchObject({ lastPushErrorCode: "delivery_failed" });
     expect(String(captured.patch?.lastPushError)).toContain("timed out");
+  });
+
+  it("stores a redacted failure message on the device", async () => {
+    const captured: PushCapture = {};
+
+    const apple = makePush(
+      makeFakeDb(sealedKey, captured),
+      () =>
+        Effect.fail(
+          new Error("APNs rejected push (HTTP 400): user@corp.test token=SECRET"),
+        ),
+      5_000,
+    );
+
+    await Effect.runPromise(
+      apple.pushAppleDevice("device-1").pipe(Effect.provide(TestClock.layer())),
+    );
+
+    expect(captured.patch).toMatchObject({
+      lastPushError: "APNs rejected push (HTTP 400): [email] token=[redacted]",
+      lastPushErrorCode: "delivery_failed",
+    });
   });
 
   it("records success without waiting for the backstop", async () => {

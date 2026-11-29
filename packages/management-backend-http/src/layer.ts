@@ -1,30 +1,56 @@
-import { Effect, Layer, Match, Schema } from "effect";
+import { Effect, Layer, Option, Schema } from "effect";
 import { HttpApiClient } from "effect/http-api";
-import {
-  ManagementBackend,
-  ManagementNotSupported,
-  UnknownDevice,
-  ServerInitiatedUnenrollment,
-  InternalServerError,
+import { InternalServerError, ManagementBackend } from "@mattrax/management-backend";
+import type {
+  AppleCheckinError,
+  AppleDeviceEventError,
+  ManagementError,
 } from "@mattrax/management-backend";
-import { managementApi } from "./http.ts";
+import {
+  appleCheckinErrorResponses,
+  appleDeviceEventErrorResponses,
+  managementApi,
+  managementWebhookErrorResponses,
+} from "./http.ts";
 
-type ManagementError = ManagementNotSupported | UnknownDevice | InternalServerError;
+// Decode against the exact schemas the contract declares. They are shared with
+// `http.ts` so a new tag or legacy compatibility entry cannot drift out of the
+// client normaliser.
+const managementErrorSchema = Schema.Union([...managementWebhookErrorResponses]);
 
+const appleDeviceEventErrorSchema = Schema.Union([...appleDeviceEventErrorResponses]);
+
+const checkinErrorSchema = Schema.Union([...appleCheckinErrorResponses]);
+
+/**
+ * The event endpoint parses its own body, so its declared error union also
+ * includes a malformed-payload failure.
+ */
+const toAppleDeviceEventError = (error: { readonly _tag?: string }): AppleDeviceEventError =>
+  Option.getOrElse(Schema.decodeUnknownOption(appleDeviceEventErrorSchema)(error), () => {
+    return new InternalServerError();
+  });
+
+/**
+ * Rebuild a typed error from the wire body.
+ *
+ * The whole schema is decoded rather than switching on `_tag` so structured
+ * fields survive the trip. In particular `recorded` tells the Windows protocol
+ * layer that a failure is already in the durable history, which is what stops
+ * one backend failure being written twice.
+ *
+ * Anything unrecognised (a client decode defect, a proxy error page) becomes an
+ * `InternalServerError` so callers always see a declared failure.
+ */
 const toManagementError = (error: { readonly _tag?: string }): ManagementError =>
-  Match.value(error._tag).pipe(
-    Match.when("ManagementNotSupported", () => new ManagementNotSupported()),
-    Match.when("UnknownDevice", () => new UnknownDevice()),
-    Match.orElse(() => new InternalServerError()),
-  );
+  Option.getOrElse(Schema.decodeUnknownOption(managementErrorSchema)(error), () => {
+    return new InternalServerError();
+  });
 
-const toCheckinError = (error: {
-  readonly _tag?: string;
-}): ManagementError | ServerInitiatedUnenrollment =>
-  Match.value(error._tag).pipe(
-    Match.when("ServerInitiatedUnenrollment", () => new ServerInitiatedUnenrollment()),
-    Match.orElse(() => toManagementError(error)),
-  );
+const toCheckinError = (error: { readonly _tag?: string }): AppleCheckinError =>
+  Option.getOrElse(Schema.decodeUnknownOption(checkinErrorSchema)(error), () => {
+    return new InternalServerError();
+  });
 
 const normalize = <A, E extends { readonly _tag?: string | undefined }, R>(
   effect: Effect.Effect<A, E, R>,
@@ -137,7 +163,9 @@ export const ManagementBackendHttp = (input: string | ManagementBackendHttpOptio
             payload: { scope },
           }).pipe(Effect.mapError(toManagementError)),
         appleDeviceEvent: (scope, event) =>
-          normalize(client.ManagementWebhook.appleDeviceEvent({ payload: { scope, event } })),
+          client.ManagementWebhook.appleDeviceEvent({ payload: { scope, event } }).pipe(
+            Effect.mapError(toAppleDeviceEventError),
+          ),
 
         appleManagementCheckin: (scope) =>
           normalizeCheckin(client.ManagementWebhook.appleManagementCheckin({ payload: { scope } })),

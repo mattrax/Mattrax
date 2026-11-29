@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { Clock, Deferred, Effect, Fiber, Layer } from "effect";
 import { HttpRouter } from "effect/http";
 import { TestClock } from "effect/testing";
+import { ApnsError } from "@mattrax/apns";
 import type { ApnsPushTransport } from "@mattrax/apns";
 import { apnsRoutes } from "./apns.ts";
 import { relaySignature } from "./relayAuth.ts";
@@ -292,6 +293,57 @@ describe("APNs relay routes", () => {
     );
 
     expect(pushes).toBe(0);
+  });
+
+  it("redacts upstream APNs diagnostics before returning them to the caller", async () => {
+    const pushTransport = transport(() =>
+      Effect.fail(
+        new ApnsError({
+          message:
+            "APNs rejected push (HTTP 400): user@corp.test token=SECRET -----BEGIN PRIVATE KEY----- abc -----END PRIVATE KEY-----",
+        }),
+      ),
+    );
+
+    await withHandler(pushTransport, (handler) =>
+      Effect.gen(function* () {
+        const response = yield* Effect.promise(() => handler(signedRequest(body)));
+
+        expect(response.status).toBe(502);
+        const parsed = yield* Effect.promise(() => response.json());
+
+        expect(parsed).toEqual({
+          message: "APNs rejected push (HTTP 400): [email] token=[redacted] [pem]",
+        });
+        // The raw diagnostics must never reach the caller, even when a test
+        // later changes the rendered message.
+        expect(JSON.stringify(parsed)).not.toContain("user@corp.test");
+        expect(JSON.stringify(parsed)).not.toContain("SECRET");
+      }),
+    );
+  });
+
+  it("bounds upstream APNs diagnostics and removes control characters", async () => {
+    const pushTransport = transport(() =>
+      Effect.fail(
+        new ApnsError({
+          message: `APNs rejected push (HTTP 500): <html>\n<body>${"detail ".repeat(100)}</body>\n</html>`,
+        }),
+      ),
+    );
+
+    await withHandler(pushTransport, (handler) =>
+      Effect.gen(function* () {
+        const response = yield* Effect.promise(() => handler(signedRequest(body)));
+
+        expect(response.status).toBe(502);
+        const parsed = yield* Effect.promise(() => response.json());
+
+        expect(typeof parsed.message).toBe("string");
+        expect((parsed.message as string).length).toBe(255);
+        expect(parsed.message).not.toContain("\n");
+      }),
+    );
   });
 
   it("preserves body-read failures instead of treating them as empty input", async () => {
