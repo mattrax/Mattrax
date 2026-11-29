@@ -126,8 +126,10 @@ describe("APNs relay analytics", () => {
       release = resolve;
     });
     const codes: number[] = [];
-    const teardown = createRelayAnalyticsTeardown({ flush: () => flushed }, (_exit, onExit) =>
-      onExit(0),
+    const teardown = createRelayAnalyticsTeardown(
+      { flush: () => flushed },
+      (_exit, onExit) => onExit(0),
+      { timeoutMs: 5_000 },
     );
 
     const exited = new Promise<void>((resolve) => {
@@ -151,7 +153,10 @@ describe("APNs relay analytics", () => {
     const teardown = createRelayAnalyticsTeardown(
       { flush: () => Promise.reject(new Error("posthog down")) },
       (_exit, onExit) => onExit(1),
-      (message, cause) => failures.push(`${message}: ${String(cause)}`),
+      {
+        timeoutMs: 5_000,
+        error: (message, cause) => failures.push(`${message}: ${String(cause)}`),
+      },
     );
 
     const code = await new Promise<number>((resolve) => {
@@ -161,6 +166,23 @@ describe("APNs relay analytics", () => {
     expect(code).toBe(1);
     expect(failures).toHaveLength(1);
     expect(failures[0]).toContain("posthog down");
+  });
+
+  it("bounds a hung flush so it cannot hold the process open", async () => {
+    const failures: string[] = [];
+    const teardown = createRelayAnalyticsTeardown(
+      { flush: () => new Promise<void>(() => {}) },
+      (_exit, onExit) => onExit(0),
+      { timeoutMs: 5, error: (message) => failures.push(message) },
+    );
+
+    const code = await new Promise<number>((resolve) => {
+      teardown(Exit.void, resolve);
+    });
+
+    expect(code).toBe(0);
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toContain("still running after 5ms");
   });
 
   it("hashes different deployments distinctly", () => {

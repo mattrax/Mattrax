@@ -100,6 +100,35 @@ describe("self-host shutdown", () => {
     expect(output.entries.some((entry) => entry.includes("drain exploded"))).toBe(true);
   });
 
+  it("closes the request scope when a hung request outlives the deadline", async () => {
+    const scope = await Effect.runPromise(Scope.make());
+    let finalized = false;
+    await Effect.runPromise(
+      Scope.addFinalizer(
+        scope,
+        Effect.sync(() => {
+          finalized = true;
+        }),
+      ),
+    );
+    const output = logs();
+
+    const code = await shutdown({
+      signal: "SIGTERM",
+      // A request fiber keeps this unresolved until the scope is closed.
+      serverClosed: new Promise<void>(() => {}),
+      requestScope: scope,
+      backgroundTasks: drainable(),
+      stopCron: stopCron(),
+      deadlineMs: 10,
+      ...output,
+    });
+
+    expect(code).toBe(0);
+    expect(finalized).toBe(true);
+    expect(output.entries.some((entry) => entry.includes("shutdown deadline reached"))).toBe(true);
+  });
+
   it("warns when background work outlives the shutdown deadline", async () => {
     const scope = await Effect.runPromise(Scope.make());
     const output = logs();

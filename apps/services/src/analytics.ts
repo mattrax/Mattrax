@@ -46,26 +46,53 @@ export type RelayAnalytics = {
 export const hashDeploymentId = (licenseId: string): string =>
   createHash("sha256").update(licenseId).digest("hex");
 
+export type RelayAnalyticsTeardownOptions = {
+  /** How long an in-flight flush may hold up process exit. */
+  readonly timeoutMs?: number;
+  readonly error?: (message: string, cause: unknown) => void;
+};
+
 /**
  * Process teardown that drains relay analytics before the exit callback runs.
  *
  * The relay answers 204 before the PostHog flush finishes, so signal-driven
- * shutdown would otherwise kill an in-flight delivery. A failed drain is
- * logged and must never swallow the real exit code.
+ * shutdown would otherwise kill an in-flight delivery. The wait is bounded: an
+ * unreachable PostHog must not stop the process from exiting. A failed or
+ * abandoned drain is logged and never swallows the real exit code.
  */
 export const createRelayAnalyticsTeardown = (
   analytics: Pick<RelayAnalytics, "flush">,
   defaultTeardown: Runtime.Teardown,
-  error: (message: string, cause: unknown) => void = console.error,
+  { timeoutMs = 5_000, error = console.error }: RelayAnalyticsTeardownOptions = {},
 ): Runtime.Teardown => {
   return (exit, onExit) => {
-    analytics.flush().then(
-      () => defaultTeardown(exit, onExit),
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const timeout = new Promise<"timeout">((resolve) => {
+      timer = setTimeout(() => resolve("timeout"), timeoutMs);
+      timer.unref();
+    });
+
+    const drained = analytics.flush().then(
+      () => "drained" as const,
       (error_: unknown) => {
         error("mattrax services: relay analytics flush failed", error_);
-        defaultTeardown(exit, onExit);
+
+        return "failed" as const;
       },
     );
+
+    void Promise.race([drained, timeout]).then((outcome) => {
+      if (timer) clearTimeout(timer);
+
+      if (outcome === "timeout")
+        error(
+          `mattrax services: relay analytics flush still running after ${timeoutMs}ms; exiting without it`,
+          undefined,
+        );
+
+      defaultTeardown(exit, onExit);
+    });
   };
 };
 

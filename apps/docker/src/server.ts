@@ -10,7 +10,7 @@ import { startCronScheduler } from "./cron.js";
 import { migrate } from "./migrate.js";
 import { makeApiHttpHandler } from "./httpBridge.js";
 import type { ApiRuntime, RuntimeContext } from "./httpBridge.js";
-import { shutdown } from "./shutdown.js";
+import { SHUTDOWN_DEADLINE_MS, SHUTDOWN_FORCE_EXIT_MS, shutdown } from "./shutdown.js";
 
 /**
  * Self-hosted Node runtime.
@@ -107,10 +107,11 @@ server.listen(port, host, () => {
 let shuttingDown = false;
 
 /**
- * Run the graceful path. The timer is a hard deadline: if it fires, the
- * shutdown did not finish, so the process must not report success. Both the
- * scope close and the shutdown promise itself are observed, so a failed or
- * hanging close can never become an unhandled rejection.
+ * Run the graceful path. The force timer is a hard cap strictly above the
+ * graceful deadline: if it fires, the shutdown did not finish, so the process
+ * must not report success. Both the scope close and the shutdown promise
+ * itself are observed, so a failed or hanging close can never become an
+ * unhandled rejection.
  */
 const shutdownOnSignal = (signal: string): void => {
   if (shuttingDown) return;
@@ -118,13 +119,20 @@ const shutdownOnSignal = (signal: string): void => {
 
   const forceExit = setTimeout(() => {
     console.error("mattrax self-host: shutdown exceeded its deadline; forcing exit");
+    // Nothing is left to drain. Drop hung requests and keep-alive sockets so
+    // the process can exit, then report the failed shutdown.
+    server.closeAllConnections();
     void Effect.runPromise(Scope.close(requestScope, Exit.void))
       .catch((error: unknown) =>
         console.error("mattrax self-host: closing the request scope failed", error),
       )
       .finally(() => process.exit(1));
-  }, 10_000);
+  }, SHUTDOWN_FORCE_EXIT_MS);
   forceExit.unref();
+
+  // Completed requests may be holding keep-alive sockets; close them so
+  // `server.close()` does not wait for them until the deadline.
+  server.closeIdleConnections();
 
   shutdown({
     signal,
@@ -137,6 +145,7 @@ const shutdownOnSignal = (signal: string): void => {
     backgroundTasks,
     apiBackgroundTasks: api.backgroundTasks,
     stopCron,
+    deadlineMs: SHUTDOWN_DEADLINE_MS,
   }).then(
     (code) => {
       clearTimeout(forceExit);
