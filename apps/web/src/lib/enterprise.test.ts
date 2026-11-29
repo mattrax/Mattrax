@@ -2,8 +2,9 @@ import { Effect, Layer } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { installGlobal } from "../../../../packages/config/testing/globals.ts";
-import { enterprise } from "./enterprise";
+import { deviceExportPath, enterprise } from "./enterprise";
 import type { EnterpriseRequestContext } from "./enterprise";
+import { createTenantDirectory } from "./tenant";
 
 type CapturedRequest = {
   readonly method: string;
@@ -135,6 +136,28 @@ describe("enterprise client request security headers", () => {
     expect(transportState.requests[0]?.headers.origin).toBe("https://dashboard.test");
     expect(transportState.requests[0]?.headers.cookie).toBe("__Host-mattrax_session=ssr-session");
     expect(transportState.requests[0]?.headers.authorization).toBe("Bearer oauth-token");
+  });
+
+  it("resolves a tenant slug when building the device CSV export path", () => {
+    const directory = createTenantDirectory([{ id: "tenant-a1b2", slug: "acme", name: "Acme" }]);
+
+    expect(deviceExportPath("acme", { q: "mac", staleDays: 30, limit: 100 }, directory)).toBe(
+      "/api/v1/tenants/tenant-a1b2/devices/export?q=mac&staleDays=30&limit=100",
+    );
+    expect(() => deviceExportPath(undefined)).toThrow("Missing tenantId");
+  });
+
+  it("downloads the device CSV through the resolved tenant path", async () => {
+    installResponses({});
+
+    await enterprise.exportDevicesDownload("tenant-a1b2", { q: "mac" }, context);
+
+    const request = transportState.requests[0]!;
+    const url = new URL(request.url, "https://dashboard.test");
+
+    expect(request.method).toBe("GET");
+    expect(pathnameOf(request)).toBe("/api/v1/tenants/tenant-a1b2/devices/export");
+    expect(url.searchParams.get("q")).toBe("mac");
   });
 
   it("keeps safe downloads header-preserving without CSRF", async () => {

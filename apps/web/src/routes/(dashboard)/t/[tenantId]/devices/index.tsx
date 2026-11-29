@@ -46,11 +46,9 @@ import { healthRank } from "~/lib/device-health";
 import { OsVersionTag } from "~/components/software-update-badge";
 import { decodeSoftwareUpdate } from "~/lib/software-updates";
 import { readDeviceSearchParams, routes } from "~/lib/routes";
-import { errorPresentation, raisedFailure } from "~/lib/errors";
 import { collectAllMatching } from "~/lib/bulk-selection";
 import { downloadBlob } from "~/lib/download";
 import { deviceFilterConditions, staleDaysValue } from "~/lib/device-view-query";
-import { resolveTenantId } from "~/lib/tenant";
 import { useDevicePageDeps } from "./device-page-deps";
 
 const DEFAULT_PAGE_SIZE = 50;
@@ -174,28 +172,6 @@ export const route = {
         }),
     ]);
   },
-};
-
-/**
- * Turn an HTTP failure into a friendly message. Tagged API failures are
- * normalised by `errorPresentation`; anything else keeps the status fallback
- * instead of surfacing a raw response body.
- */
-const responseFailure = async (response: Response, fallback: string) => {
-  const text = await response.text().catch(() => "");
-  let body: Schema.Json | undefined = text;
-
-  try {
-    body = text
-      ? Option.getOrUndefined(Schema.decodeUnknownOption(Schema.Json)(JSON.parse(text)))
-      : undefined;
-  } catch {
-    // Plain-text error bodies are replaced by the status fallback below.
-  }
-
-  const presentation = errorPresentation(raisedFailure(body), fallback);
-
-  return new Error(presentation.tag ? presentation.message : fallback);
 };
 
 type HealthReason = { code: string; label: string; severity: string };
@@ -437,9 +413,6 @@ export default function DevicesPage() {
   };
 
   const [page, setPage] = createSignal(initialPage());
-  const [exporting, setExporting] = createSignal(false);
-  const [exportError, setExportError] = createSignal<unknown>();
-  const [exportTruncated, setExportTruncated] = createSignal(false);
 
   const queryClient = useQueryClient();
   const [importOpen, setImportOpen] = createSignal(false);
@@ -490,7 +463,7 @@ export default function DevicesPage() {
         return;
       }
 
-      if (requested) setImportOpen(true);
+      if (requested) openImport();
     },
   );
 
@@ -1397,90 +1370,28 @@ export default function DevicesPage() {
     window.history.replaceState(window.history.state, "", window.location.pathname);
   };
 
-  const exportCsv = async () => {
-    setExporting(true);
-    setExportError(undefined);
-    setExportTruncated(false);
-
-    try {
-      // Use the raw response rather than the typed client so the
-      // `X-Export-Truncated` header can drive an in-page notice.
-      const query = new URLSearchParams();
-
-      for (const [key, value] of Object.entries(filters()))
-        if (value !== undefined) query.set(key, String(value));
-      const search = query.toString();
-      const suffix = search ? `?${search}` : "";
-
-      const response = await enterprise.request(
-        `/api/v1/tenants/${encodeURIComponent(resolveTenantId(params.tenantId) ?? "")}/devices/export${suffix}`,
-      );
-
-      if (!response.ok) throw await responseFailure(response, `Export failed (${response.status})`);
-      const csv = await response.text();
-      setExportTruncated(response.headers.get("X-Export-Truncated") === "true");
-      downloadBlob(
-        new Blob([csv], { type: "text/csv;charset=utf-8" }),
-        `devices-${new Date().toISOString().slice(0, 10)}.csv`,
-      );
-    } catch (error) {
-      setExportError(error);
-    } finally {
-      setExporting(false);
-    }
-  };
-
   return (
     <Page>
       <PageHeader
         title="Devices"
         description="Inventory, sync, and retire enrolled Apple, Windows, and Android devices."
         actions={
-          <>
-            <div class="flex items-center divide-x divide-border overflow-hidden rounded-md border border-border bg-card">
-              <Show when={can("devices.write")}>
-                <Button variant="ghost" size="sm" onClick={openImport}>
-                  Import CSV
-                </Button>
-              </Show>
-              <Button variant="ghost" size="sm" onClick={exportCsv} disabled={exporting()}>
-                {exporting() ? "Exporting…" : "Export CSV"}
-              </Button>
-            </div>
-            <Show
-              when={can("enrollment.write") && !emptyFleet() && (devices.isSuccess || hasFilters())}
+          <Show
+            when={can("enrollment.write") && !emptyFleet() && (devices.isSuccess || hasFilters())}
+          >
+            <Button
+              as="a"
+              href={routes.tenant(params.tenantId).settingsTab("enrollment")}
+              size="sm"
             >
-              <Button
-                as="a"
-                href={routes.tenant(params.tenantId).settingsTab("enrollment")}
-                size="sm"
-              >
-                Enroll device
-              </Button>
-            </Show>
-          </>
+              Enroll device
+            </Button>
+          </Show>
         }
       />
 
       <QueryError error={groups.error} onRetry={() => void groups.refetch()} />
 
-      <Show when={exportError()}>
-        <ErrorText error={exportError()} />
-      </Show>
-      <Show when={exportTruncated()}>
-        <div
-          role="status"
-          class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-warning/25 bg-warning/[0.07] px-3.5 py-2.5 text-xs text-warning-foreground"
-        >
-          <span>
-            The export reached the {10_000}-row limit and was truncated. Narrow the filters to
-            export the rest.
-          </span>
-          <Button variant="ghost" size="xs" onClick={() => setExportTruncated(false)}>
-            Dismiss
-          </Button>
-        </div>
-      </Show>
       <Loading fallback={<DevicesTableSkeleton />}>
         <DeviceTableSlot
           total={total}

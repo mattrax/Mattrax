@@ -23,8 +23,17 @@ test.describe("RBAC UI gating", () => {
     const base = `/t/${tenant.slug}`;
 
     await gotoHydrated(page, `${base}/devices`);
-    await expect(page.getByRole("button", { name: "Import CSV", exact: true })).toBeVisible();
+    // Bulk import and export live in settings now, not on the table masthead.
+    await expect(page.getByRole("button", { name: "Import CSV", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Export CSV", exact: true })).toHaveCount(0);
     await expect(page.getByRole("link", { name: "Enroll device", exact: true })).toBeVisible();
+
+    await gotoHydrated(page, `${base}/settings/enrollment`);
+    await expect(page.getByText("Pre-registered devices", { exact: true })).toBeVisible();
+    await page.getByRole("link", { name: "Import CSV", exact: true }).click();
+    await expect(
+      page.getByRole("heading", { name: "Import pre-registered devices", exact: true }),
+    ).toBeVisible();
 
     await gotoHydrated(page, `${base}/groups`);
     await expect(page.getByRole("link", { name: "Create group", exact: true })).toBeVisible();
@@ -79,7 +88,9 @@ test.describe("RBAC UI gating", () => {
       "Policies",
       "Applications",
     ]) {
-      await expect(primaryNav(member).getByRole("link", { name: label, exact: true })).toBeVisible();
+      await expect(
+        primaryNav(member).getByRole("link", { name: label, exact: true }),
+      ).toBeVisible();
     }
 
     await expect(
@@ -90,7 +101,6 @@ test.describe("RBAC UI gating", () => {
 
     await gotoHydrated(member, `/t/${tenant.id}/devices`);
     await expect(member.getByRole("heading", { name: "Devices", exact: true })).toBeVisible();
-    await expect(member.getByRole("button", { name: "Import CSV", exact: true })).toHaveCount(0);
     await expect(member.getByRole("link", { name: "Enroll device", exact: true })).toHaveCount(0);
     await expect(member.getByLabel("Select all rows")).toHaveCount(0);
 
@@ -180,7 +190,7 @@ test.describe("RBAC UI gating", () => {
     ).toHaveAttribute("href", new RegExp(`/t/${tenant.slug}/settings/migration$`));
 
     // Device and policy reads work; their mutation controls are absent.
-    await expect(reviewer.getByRole("button", { name: "Import CSV", exact: true })).toHaveCount(0);
+    await expect(reviewer.getByRole("link", { name: "Enroll device", exact: true })).toHaveCount(0);
     await expect(reviewer.getByLabel("Select all rows")).toHaveCount(0);
 
     await gotoHydrated(reviewer, `/t/${tenant.id}/policies`);
