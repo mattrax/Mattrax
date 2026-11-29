@@ -17,7 +17,7 @@ import DocumentationLink from "~/components/mdm/documentation-link";
 import { NativeSelect , Checkbox } from "@mattrax/ui";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
-import { ChevronDown } from "~/components/ui/app-icons";
+import { ChevronDown, Plus } from "~/components/ui/app-icons";
 import { Input } from "@mattrax/ui";
 import { CertificateEditor, MailEditor } from "~/components/mdm/policy-certificates";
 import StaleWriteBanner from "~/components/stale-write-banner";
@@ -378,7 +378,16 @@ export default function PolicyConfigurationEditor() {
         </ReadOnlyNotice>
       </Show>
       <div class="grid gap-5 lg:grid-cols-2 lg:items-start">
-        <EditorNav active={active()} setActive={setActive} canEdit={canEdit()} />
+        <EditorNav
+          active={active()}
+          setActive={setActive}
+          canEdit={canEdit()}
+          importHref={
+            writable()
+              ? `/t/${params.tenantId}/policies/import?policy=${params.policyId}`
+              : undefined
+          }
+        />
         <Panel
           title={activeTitle(active())}
           description={sectionDescription(active())}
@@ -529,6 +538,8 @@ function EditorNav(props: {
   active: string;
   setActive: (value: string) => void;
   canEdit: boolean;
+  /** Omitted when the policy is read-only, so the link never dead-ends. */
+  importHref?: string;
 }) {
   return (
     <Panel class="min-w-0 lg:sticky lg:top-20" flush>
@@ -567,6 +578,19 @@ function EditorNav(props: {
           </p>
         </Show>
       </nav>
+      <Show when={props.importHref}>
+        {(href) => (
+          <div class="border-t border-border p-2">
+            <a
+              href={href()}
+              class="flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-hover hover:text-foreground"
+            >
+              <Plus class="size-3.5" aria-hidden="true" />
+              Import configurations
+            </a>
+          </div>
+        )}
+      </Show>
     </Panel>
   );
 }

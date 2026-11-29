@@ -9,6 +9,7 @@ import { Button } from "@mattrax/ui";
 import { Input } from "@mattrax/ui";
 import { ShieldCheck } from "~/components/ui/app-icons";
 import { enterprise, enterpriseKeys } from "~/lib/enterprise";
+import { routes } from "~/lib/routes";
 import { AccessDenied, useCan } from "~/lib/permissions";
 import { ScopeTagSelect } from "~/components/scope-tags/scope-tag-select";
 import { policyToConfigurations } from "~/lib/policy-designer/build";
@@ -211,6 +212,16 @@ export default function NewPolicyPage() {
             </ol>
           </Panel>
         </div>
+        <p class="mt-5 max-w-3xl text-xs text-muted-foreground">
+          Already have a policy exported from Mattrax or a .mobileconfig profile?{" "}
+          <a
+            href={routes.tenant(params.tenantId).importPolicy()}
+            class="font-medium text-foreground underline decoration-border underline-offset-2 transition-colors hover:decoration-foreground"
+          >
+            Import it from a file
+          </a>
+          .
+        </p>
       </Page>
       <CisTemplateDialog
         open={cisOpen()}
