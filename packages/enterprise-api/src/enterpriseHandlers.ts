@@ -2,6 +2,7 @@ import { ApplicationId, ApplicationUninstallId, ApprovalId, ArchiveId, Attribute
 import {
   Cause,
   Context,
+  Data,
   Effect,
   Exit,
   Match,
@@ -1663,16 +1664,25 @@ const WINDOWS_BITLOCKER_FORCE_SYNC_COOLDOWN_MS = 30_000;
 /** Keep the per-isolate force-refresh map bounded on long-lived Workers. */
 const WINDOWS_BITLOCKER_FORCE_SYNC_MAX_DEVICES = 1_000;
 
-type BoundedBody = {
-  readonly ok: boolean;
-  readonly bytes?: Uint8Array;
-  readonly reason?: "too_large" | "read_error";
-};
+/** A body larger than the handler's cap; the request is abandoned. */
+class RequestBodyTooLarge extends Data.TaggedError("RequestBodyTooLarge")<{
+  readonly limit: number;
+}> {}
+
+/** A body read that failed or exceeded its deadline, with the underlying cause. */
+class RequestBodyReadFailed extends Data.TaggedError("RequestBodyReadFailed")<{
+  readonly message: string;
+  readonly cause: unknown;
+}> {}
+
+/** A stalled client must not pin a Worker request open indefinitely. */
+const REQUEST_BODY_READ_TIMEOUT_MS = 30_000;
 
 /**
  * Read a request body with a hard byte cap before allocating the full buffer.
  * The Effect request exposes a stream; a Web Request is read through its
- * ReadableStream. Both cancel on the first chunk that crosses the cap.
+ * ReadableStream. Both stop on the first chunk that crosses the cap and a
+ * failed or stalled read keeps its cause instead of becoming a sentinel.
  *
  * Peak retention is the capped chunks plus the final contiguous copy (about
  * 2x the cap). The cap stays well below the Worker request-body limit so this
@@ -1681,81 +1691,45 @@ type BoundedBody = {
 const readBoundedRequestBody = (
   request: HttpServerRequest | Request,
   limit: number,
-): Effect.Effect<BoundedBody, never> =>
+): Effect.Effect<Uint8Array, RequestBodyTooLarge | RequestBodyReadFailed> =>
   Effect.gen(function* () {
-    if (request instanceof Request) {
-      return yield* Effect.tryPromise(async (): Promise<BoundedBody> => {
-        const reader = request.body?.getReader();
+    const readFailure = (cause: unknown) =>
+      new RequestBodyReadFailed({ message: "Could not read the request body.", cause });
 
-        if (!reader) return { ok: false, reason: "read_error" };
-
-        const chunks: Array<Uint8Array> = [];
-        let total = 0;
-
-        try {
-          while (true) {
-            const { done, value } = await reader.read();
-
-            if (done) break;
-            if (!value) continue;
-            total += value.byteLength;
-
-            if (total > limit) {
-              await reader.cancel().catch(() => undefined);
-
-              return { ok: false, reason: "too_large" };
-            }
-
-            chunks.push(value);
-          }
-        } catch {
-          return { ok: false, reason: "read_error" };
-        } finally {
-          reader.releaseLock();
-        }
-
-        const bytes = new Uint8Array(total);
-        let offset = 0;
-
-        for (const chunk of chunks) {
-          bytes.set(chunk, offset);
-          offset += chunk.byteLength;
-        }
-
-        return { ok: true, bytes };
-      }).pipe(Effect.catch(() => Effect.succeed<BoundedBody>({ ok: false, reason: "read_error" })));
-    }
+    const stream: Stream.Stream<Uint8Array, RequestBodyReadFailed> =
+      request instanceof Request
+        ? request.body === null
+          ? Stream.fail(readFailure(new Error("The request has no body stream.")))
+          : Stream.fromReadableStream({
+              evaluate: () => request.body!,
+              onError: readFailure,
+            })
+        : request.stream.pipe(Stream.mapError(readFailure));
 
     const chunks: Array<Uint8Array> = [];
     let total = 0;
 
-    const tooLarge = { _tag: "WindowsUploadTooLarge" } as const;
-    const outcome = yield* request.stream.pipe(
-      Stream.runForEach((chunk) =>
-        Effect.suspend(() => {
-          total += chunk.byteLength;
+    yield* Stream.runForEach(stream, (chunk) =>
+      Effect.suspend(() => {
+        total += chunk.byteLength;
 
-          if (total > limit) return Effect.fail(tooLarge);
+        if (total > limit) return Effect.fail(new RequestBodyTooLarge({ limit }));
 
-          chunks.push(chunk);
+        chunks.push(chunk);
 
-          return Effect.void;
-        }),
-      ),
-      Effect.as("ok" as const),
-      Effect.catch((error) =>
-        Effect.succeed(
-          typeof error === "object" &&
-            error !== null &&
-            "_tag" in error &&
-            error._tag === tooLarge._tag
-            ? ("too_large" as const)
-            : ("read_error" as const),
-        ),
-      ),
+        return Effect.void;
+      }),
+    ).pipe(
+      Effect.timeoutOrElse({
+        duration: REQUEST_BODY_READ_TIMEOUT_MS,
+        orElse: () =>
+          Effect.fail(
+            readFailure(
+              new Error(`The request body was not received within ${REQUEST_BODY_READ_TIMEOUT_MS}ms.`),
+            ),
+          ),
+      }),
     );
-
-    if (outcome !== "ok") return { ok: false, reason: outcome };
 
     const bytes = new Uint8Array(total);
     let offset = 0;
@@ -1765,7 +1739,7 @@ const readBoundedRequestBody = (
       offset += chunk.byteLength;
     }
 
-    return { ok: true, bytes };
+    return bytes;
   });
 
 /**
@@ -1784,20 +1758,27 @@ const readMobileconfigPayload = (
 
     if (Number.isFinite(declared) && declared > MOBILECONFIG_REQUEST_MAX_BYTES) return null;
 
-    const body = yield* readBoundedRequestBody(request, MOBILECONFIG_REQUEST_MAX_BYTES);
+    const body = yield* readBoundedRequestBody(request, MOBILECONFIG_REQUEST_MAX_BYTES).pipe(
+      Effect.catchTag("RequestBodyTooLarge", () => Effect.succeed(null)),
+      Effect.catchTag("RequestBodyReadFailed", (error) =>
+        Effect.logWarning("Mobileconfig request body read failed", error).pipe(
+          Effect.andThen(
+            Effect.fail(
+              new EnterpriseBadRequest({
+                message: "Could not read the mobileconfig request body.",
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
 
-    if (!body.ok || !body.bytes) {
-      if (body.reason === "too_large") return null;
-
-      return yield* Effect.fail(
-        new EnterpriseBadRequest({ message: "Could not read the mobileconfig request body." }),
-      );
-    }
+    if (body === null) return null;
 
     let json: unknown;
 
     try {
-      json = JSON.parse(new TextDecoder().decode(body.bytes));
+      json = JSON.parse(new TextDecoder().decode(body));
     } catch {
       return yield* Effect.fail(
         new EnterpriseBadRequest({ message: "The mobileconfig request body must be valid JSON." }),
@@ -21122,16 +21103,12 @@ export const createEnterpriseService = ({
         // Health includes the key/certificate pairing: an APNs certificate
         // whose stored key no longer matches cannot sign a push even though its
         // expiry date is fine.
-        const health = yield* Effect.tryPromise({
-          try: () =>
-            apnsCredentialHealth({
-              certificatePem: apns?.certPem ?? null,
-              topic: apns?.topic ?? null,
-              encryptedKey: apns?.encryptedKey ?? null,
-              authSecret,
-              now: now(),
-            }),
-          catch: () => new EnterpriseInternal({ message: "Could not read APNs health." }),
+        const health = yield* apnsCredentialHealth({
+          certificatePem: apns?.certPem ?? null,
+          topic: apns?.topic ?? null,
+          encryptedKey: apns?.encryptedKey ?? null,
+          authSecret,
+          now: now(),
         });
 
         return {
@@ -34331,23 +34308,32 @@ export const createEnterpriseService = ({
 
         // The scoped token is proved before the first body pull. Keep the
         // streaming cap as defence in depth for authenticated uploads.
-        const bounded = yield* readBoundedRequestBody(request, windowsDiagnosticsMaxBytes);
+        const bounded = yield* readBoundedRequestBody(request, windowsDiagnosticsMaxBytes).pipe(
+          Effect.map((bytes) => ({ ok: true as const, bytes })),
+          Effect.catchTag("RequestBodyTooLarge", () =>
+            Effect.succeed({ ok: false as const, tooLarge: true }),
+          ),
+          Effect.catchTag("RequestBodyReadFailed", (error) =>
+            Effect.logWarning("Windows diagnostics upload read failed", error).pipe(
+              Effect.as({ ok: false as const, tooLarge: false }),
+            ),
+          ),
+        );
 
         if (!bounded.ok)
           return {
-            status: (bounded.reason === "too_large" ? 413 : 400) as 413 | 400,
+            status: (bounded.tooLarge ? 413 : 400) as 413 | 400,
             body: {
               status: "error" as const,
-              error:
-                bounded.reason === "too_large"
-                  ? "Diagnostic archives must be " +
-                    Math.floor(windowsDiagnosticsMaxBytes / 1024 / 1024) +
-                    " MB or smaller."
-                  : "The upload body could not be read.",
+              error: bounded.tooLarge
+                ? "Diagnostic archives must be " +
+                  Math.floor(windowsDiagnosticsMaxBytes / 1024 / 1024) +
+                  " MB or smaller."
+                : "The upload body could not be read.",
             },
           };
 
-        const bytes = bounded.bytes!;
+        const bytes = bounded.bytes;
 
         if (bytes.byteLength === 0)
           return {

@@ -1,7 +1,15 @@
+import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
-import { AdmxImportError, crc32, decodeText, readAdmxZip } from "./index.js";
+import { AdmxImportError, crc32, decodeText, readAdmxZip, readAdmxZipEffect } from "./index.js";
 
-type Entry = { name: string; content: string; deflate?: boolean; encrypted?: boolean };
+type Entry = {
+  name: string;
+  content: string;
+  deflate?: boolean;
+  encrypted?: boolean;
+  /** Inject the compressed payload instead of deflating `content`. */
+  compressed?: Uint8Array;
+};
 
 const deflate = async (bytes: Uint8Array) =>
   new Uint8Array(
@@ -17,7 +25,7 @@ const makeZip = async (entries: Entry[]) => {
   const files = await Promise.all(
     entries.map(async (entry) => {
       const raw = encoder.encode(entry.content);
-      const data = entry.deflate ? await deflate(raw) : raw;
+      const data = entry.compressed ?? (entry.deflate ? await deflate(raw) : raw);
 
       return {
         name: encoder.encode(entry.name),
@@ -147,6 +155,23 @@ describe("readAdmxZip", () => {
     await expect(readAdmxZip(new TextEncoder().encode("hello"))).rejects.toMatchObject({
       code: "zip-invalid",
     });
+  });
+
+  it("reports a corrupt deflate stream as a typed failure with its cause", async () => {
+    const zip = await makeZip([
+      {
+        name: "broken.admx",
+        content: "x",
+        deflate: true,
+        compressed: new Uint8Array([0xff, 0xff, 0xff, 0xff]),
+      },
+    ]);
+
+    const error = await Effect.runPromise(Effect.flip(readAdmxZipEffect(zip)));
+
+    expect(error).toBeInstanceOf(AdmxImportError);
+    expect(error).toMatchObject({ _tag: "AdmxImportError", code: "zip-invalid" });
+    expect(error.cause).toBeDefined();
   });
 });
 

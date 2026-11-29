@@ -33,6 +33,14 @@ export {
   type AdmxCatalogueCollection,
 } from "./catalogue.js";
 
-export { admxPairKey, crc32, decodeText, readAdmxZip, type ReadAdmxZipOptions } from "./zip.js";
+export {
+  ADMX_ZIP_READ_TIMEOUT_MS,
+  admxPairKey,
+  crc32,
+  decodeText,
+  readAdmxZip,
+  readAdmxZipEffect,
+  type ReadAdmxZipOptions,
+} from "./zip.js";
 
 export { parseAdmxBundle, type ParseAdmxBundleOptions } from "./bundle.js";

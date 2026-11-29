@@ -125,6 +125,55 @@ describe("mobileconfig helper HTTP body cap", () => {
     expect(calls).toHaveLength(0);
   });
 
+  it("cancels the body reader once the cap is crossed", async () => {
+    const { handler, calls } = makeHandler();
+    let cancelled = false;
+
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array(13 * 1024 * 1024));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+
+    const response = await handler(
+      new Request("http://localhost/api/v1/policy/extract-mobileconfig", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body,
+        duplex: "half",
+      } as RequestInit),
+    );
+
+    expect(response.status).toBe(413);
+    expect(calls).toHaveLength(0);
+    expect(cancelled).toBe(true);
+  });
+
+  it("reports a failed body read without calling the service", async () => {
+    const { handler, calls } = makeHandler();
+
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.error(new Error("connection reset"));
+      },
+    });
+
+    const response = await handler(
+      new Request("http://localhost/api/v1/policy/extract-mobileconfig", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body,
+        duplex: "half",
+      } as RequestInit),
+    );
+
+    expect(response.status).toBe(400);
+    expect(calls).toHaveLength(0);
+  });
+
   it("rejects malformed JSON before calling the service", async () => {
     const { handler, calls } = makeHandler();
 
