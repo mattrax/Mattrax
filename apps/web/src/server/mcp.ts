@@ -44,6 +44,17 @@ const decodeDeviceQuery = Schema.decodeUnknownOption(DeviceQuery);
 const asError = (cause: unknown): Error =>
   Predicate.isError(cause) ? cause : new Error(String(cause));
 
+/**
+ * A log-safe failure description. Request headers carry the MCP bearer token,
+ * so never annotate with a raw request, response or arbitrary object.
+ */
+const logFailureMessage = (cause: unknown) =>
+  Predicate.isError(cause)
+    ? cause.message
+    : typeof cause === "string"
+      ? cause
+      : "Unknown MCP failure";
+
 type ApiRequestBody = Schema.Json | DashboardQueryRequest;
 
 interface ApiRequestInit {
@@ -593,7 +604,9 @@ export const handleMcpRequestEffect = (
       .pipe(Effect.catch((error) => Effect.succeed(error)));
 
     if (contextResponse instanceof Error) {
-      yield* Effect.sync(() => console.error("MCP context lookup failed", contextResponse));
+      yield* Effect.logError("MCP context lookup failed", {
+        error: logFailureMessage(contextResponse),
+      });
 
       return unavailable(request);
     }
@@ -608,9 +621,7 @@ export const handleMcpRequestEffect = (
 
     if (!isOk(contextResponse.status)) {
       yield* client.discard(contextResponse).pipe(Effect.catch(() => Effect.void));
-      yield* Effect.sync(() =>
-        console.error(`MCP context lookup failed with status ${contextResponse.status}`),
-      );
+      yield* Effect.logError("MCP context lookup failed", { status: contextResponse.status });
 
       return unavailable(request);
     }
@@ -621,7 +632,9 @@ export const handleMcpRequestEffect = (
     );
 
     if (context instanceof Error) {
-      yield* Effect.sync(() => console.error("MCP context response could not be read", context));
+      yield* Effect.logError("MCP context response could not be read", {
+        error: logFailureMessage(context),
+      });
 
       return unavailable(request);
     }
@@ -640,16 +653,16 @@ export const handleMcpRequestEffect = (
       Effect.succeed(web),
       (handler) =>
         Effect.promise(() => handler.handler(request)).pipe(
-          Effect.catch((error) => {
-            console.error("MCP request failed", error);
-
-            return Effect.succeed(unavailable(request));
-          }),
+          Effect.catch((error) =>
+            Effect.logError("MCP request failed", { error: logFailureMessage(error) }).pipe(
+              Effect.as(unavailable(request)),
+            ),
+          ),
         ),
       (handler) =>
         Effect.promise(() => handler.dispose()).pipe(
           Effect.catch((error) =>
-            Effect.sync(() => console.error("MCP layer dispose failed", error)),
+            Effect.logError("MCP layer dispose failed", { error: logFailureMessage(error) }),
           ),
         ),
     );

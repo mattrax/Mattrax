@@ -80,8 +80,9 @@ const verifyEnvelope = (
     // `WEBHOOK_SECRET` must not accept anonymous management traffic, so every
     // request errors with a logged configuration failure instead.
     if (!secret) {
-      console.error(
+      yield* Effect.logError(
         "Management webhook rejected: WEBHOOK_SECRET is not configured. Set the same secret on the gateway and this backend.",
+        { operation },
       );
 
       return yield* Effect.fail(new WebhookNotConfigured());
@@ -91,9 +92,10 @@ const verifyEnvelope = (
     const signature = request.headers["x-mattrax-signature"];
 
     if (!timestamp || !signature) {
-      console.warn(
-        `Management webhook ${operation} rejected: missing x-mattrax-timestamp or x-mattrax-signature header.`,
-      );
+      yield* Effect.logWarning("Management webhook rejected", {
+        operation,
+        reason: "missing-credentials",
+      });
 
       return yield* Effect.fail(new WebhookUnauthorized({ reason: "missing-credentials" }));
     }
@@ -101,9 +103,10 @@ const verifyEnvelope = (
     const issuedAt = Number(timestamp);
 
     if (!Number.isFinite(issuedAt) || Math.abs(Date.now() / 1000 - issuedAt) > 300) {
-      console.warn(
-        `Management webhook ${operation} rejected: timestamp outside the 300 second window.`,
-      );
+      yield* Effect.logWarning("Management webhook rejected", {
+        operation,
+        reason: "stale-timestamp",
+      });
 
       return yield* Effect.fail(new WebhookUnauthorized({ reason: "stale-timestamp" }));
     }
@@ -111,7 +114,10 @@ const verifyEnvelope = (
     // The scheme fixes the shape (lowercase hex SHA-256), so reject garbage
     // before it can reach body parsing.
     if (!/^[0-9a-f]{64}$/.test(signature)) {
-      console.warn(`Management webhook ${operation} rejected: malformed signature header.`);
+      yield* Effect.logWarning("Management webhook rejected", {
+        operation,
+        reason: "invalid-signature",
+      });
 
       return yield* Effect.fail(new WebhookUnauthorized({ reason: "invalid-signature" }));
     }
@@ -136,7 +142,10 @@ const verifyHmac = <Payload>(
     if (!timingSafeEqual(expected, envelope.signature)) {
       // Log that a signature was rejected, never the signature or expected
       // value: both would let a reader forge a valid request.
-      console.warn(`Management webhook ${operation} rejected: invalid signature.`);
+      yield* Effect.logWarning("Management webhook rejected", {
+        operation,
+        reason: "invalid-signature",
+      });
 
       return yield* Effect.fail(new WebhookUnauthorized({ reason: "invalid-signature" }));
     }

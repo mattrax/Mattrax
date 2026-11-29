@@ -35,6 +35,10 @@ export const APPLE_MDM_MAX_BODY_SIZE = ByteSize.mebibytes(1);
 
 const json = (body: Schema.Json, status = 200) => HttpServerResponse.jsonUnsafe(body, { status });
 
+/** Log only the failure message; request headers and tokens stay out of logs. */
+const failureMessage = (error: unknown) =>
+  error instanceof Error ? error.message : "Unknown Apple MDM failure";
+
 function plistField(value: PlistValue, key: string): PlistValue | undefined {
   if (!Schema.is(PlistDictionary)(value)) return undefined;
 
@@ -523,7 +527,11 @@ function handleMdm(request: HttpServerRequest.HttpServerRequest, maxBodySize: By
                 ),
               ) as Effect.Effect<void>;
 
-            console.error("mdm error:", err);
+            yield* Effect.logError("Apple MDM check-in failed", {
+              code: failure.code,
+              phase: failure.phase,
+              error: failureMessage(err),
+            });
 
             return HttpServerResponse.empty({ status: 400 });
           }),
@@ -553,13 +561,12 @@ function handleAsset(request: HttpServerRequest.HttpServerRequest) {
       headers: { "Cache-Control": MDM_ASSET_CACHE_CONTROL },
     });
   }).pipe(
+    Effect.tapError((err) =>
+      Effect.logError("Apple MDM asset request failed", { error: failureMessage(err) }),
+    ),
     Effect.match({
       onSuccess: (val) => val,
-      onFailure: (err) => {
-        console.error("asset error:", err);
-
-        return HttpServerResponse.empty({ status: 500 });
-      },
+      onFailure: () => HttpServerResponse.empty({ status: 500 }),
     }),
   );
 }
@@ -606,13 +613,12 @@ function handleManifest(request: HttpServerRequest.HttpServerRequest) {
       headers: { "Cache-Control": MDM_ASSET_CACHE_CONTROL },
     });
   }).pipe(
+    Effect.tapError((err) =>
+      Effect.logError("Apple MDM manifest request failed", { error: failureMessage(err) }),
+    ),
     Effect.match({
       onSuccess: (value) => value,
-      onFailure: (err) => {
-        console.error("manifest error:", err);
-
-        return HttpServerResponse.empty({ status: 500 });
-      },
+      onFailure: () => HttpServerResponse.empty({ status: 500 }),
     }),
   );
 }
@@ -656,13 +662,12 @@ function handleProfile(request: HttpServerRequest.HttpServerRequest) {
       },
     });
   }).pipe(
+    Effect.tapError((err) =>
+      Effect.logError("Apple MDM profile request failed", { error: failureMessage(err) }),
+    ),
     Effect.match({
       onSuccess: (val) => val,
-      onFailure: (err) => {
-        console.error("profile error:", err);
-
-        return HttpServerResponse.empty({ status: 500 });
-      },
+      onFailure: () => HttpServerResponse.empty({ status: 500 }),
     }),
   );
 }
