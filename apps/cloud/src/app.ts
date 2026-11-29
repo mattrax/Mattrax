@@ -142,6 +142,7 @@ import { deviceIdentityHeaders } from "./deviceIdentity.js";
 import { parseTrustedPeerAddresses } from "./trustedPeer.js";
 import { resolveDeploymentBranding } from "./onboardingBranding.js";
 import { metricsResponse, telemetry } from "./telemetry.js";
+import { scheduledTriggerFor } from "./scheduledTriggers.js";
 import { logBestEffortFailure } from "./bestEffort.js";
 import { runScheduledJobs, scheduledRuntimeLayer } from "./scheduledRuntime.js";
 import { softwareUpdateRequestService } from "./softwareUpdateRuntime.js";
@@ -152,8 +153,6 @@ import {
   hostedAzureGraphOptions,
 } from "./runtimeWiring.js";
 import {
-  DAILY_CRON,
-  HOURLY_CRON,
   androidDeliveryConfig,
   androidManagementLayer,
   ssoRoutes,
@@ -1692,13 +1691,10 @@ export const createApiRuntime = (
       env: Env,
       ctx: ExecutionContext,
     ): Promise<void> {
-      // A trigger that is not one of the shared constants does no work if this
-      // dispatcher ignores it, which looks like a successful tick. Fail the
-      // event instead so a config typo is visible in Workers Logs.
-      if (controller.cron !== DAILY_CRON && controller.cron !== HOURLY_CRON)
-        throw new Error(
-          `Scheduled trigger "${controller.cron}" is not handled; expected "${DAILY_CRON}" (daily) or "${HOURLY_CRON}" (hourly).`,
-        );
+      // A trigger that is not one of the shared constants fails the event so a
+      // config typo is visible in Workers Logs instead of looking like a
+      // successful tick that did no work.
+      const trigger = scheduledTriggerFor(controller.cron);
 
       const graphConfigured = Boolean(env.AZURE_CLIENT_ID && env.AZURE_CLIENT_SECRET);
 
@@ -1725,7 +1721,7 @@ export const createApiRuntime = (
       // tenant credentials even when the deployment has no service account).
       // The outbox runs even without Graph so a retry does not wait for the
       // daily job.
-      if (controller.cron === HOURLY_CRON) {
+      if (trigger === "hourly") {
         if (!graphConfigured)
           console.log("Scheduled Entra directory sync skipped: Microsoft Graph is not configured");
 
