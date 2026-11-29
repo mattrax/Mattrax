@@ -28,6 +28,7 @@ import {
   StepUpRequired,
   dashboardQueryForWidget,
   defaultOverviewWidgets,
+  enterpriseErrorStatus,
   scriptAgentToken,
 } from "@mattrax/enterprise-domain";
 import type { DeviceSearchQuery } from "@mattrax/enterprise-domain";
@@ -158,6 +159,7 @@ const makeContext = async (
     apiToken?: any;
     oauth?: any;
     db?: any;
+    storage?: any;
     analytics?: any;
     auth?: { requireStepUp?: (request: any, action: any) => Effect.Effect<any, any> };
     android?: Parameters<typeof createEnterpriseService>[0]["android"];
@@ -201,7 +203,7 @@ const makeContext = async (
     schema,
     origin,
     // SAFETY: this test never reaches R2; the service only stores the binding.
-    storage: {} as any,
+    storage: overrides.storage ?? ({} as any),
     // SAFETY: the fake only implements the auth methods these tests exercise.
     auth: auth as any,
     authSecret: overrides.authSecret === null ? undefined : (overrides.authSecret ?? authSecret),
@@ -1327,6 +1329,27 @@ describe("enterprise service tenant flow", () => {
     await expect(
       runEffect(service.deleteTenant(request(headers), tenant.id)),
     ).rejects.toBeInstanceOf(EnterpriseTenantHasMembers);
+  });
+
+  it("reports a failed tenant teardown with the same tag and step as account deletion", async () => {
+    const { service, headers } = await makeContext({
+      storage: {
+        list: async () => {
+          throw new Error("R2 unavailable");
+        },
+      },
+    });
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    await expect(runEffect(service.deleteTenant(request(headers), tenant.id))).rejects.toMatchObject({
+      _tag: "EnterpriseTenantTeardownFailed",
+      step: "storage",
+      message: expect.stringContaining("The tenant was kept"),
+    });
+    expect(enterpriseErrorStatus("EnterpriseTenantTeardownFailed")).toBe(409);
   });
 
   it("supports invitation lifecycle", async () => {

@@ -200,7 +200,7 @@ export const BackgroundDeliveryLive = (
       );
 
       return BackgroundDelivery.of({
-        enqueue: (name, effect, context = {}) =>
+        enqueue: Effect.fn("BackgroundDelivery.enqueue")((name, effect, context = {}) =>
           Effect.gen(function* () {
             const job: DeliveryJob = {
               name,
@@ -235,6 +235,7 @@ export const BackgroundDeliveryLive = (
 
             return accepted;
           }),
+        ),
         workerCount,
       });
     }),

@@ -408,7 +408,22 @@ export const handleAppleByodSsoCallback = (input: {
       return failure("directory_user_missing", 403);
     }
 
-    yield* ensureCredential(db, resolved.user.id);
+    const credentialFailure = yield* ensureCredential(db, resolved.user.id).pipe(
+      Effect.match({
+        onFailure: (error) => error,
+        onSuccess: () => undefined,
+      }),
+    );
+
+    if (credentialFailure) {
+      yield* Effect.logError("Apple BYOD credential persistence failed", {
+        tag: credentialFailure._tag,
+        reason: credentialFailure.message,
+      });
+      yield* recordFailure(input, resolved.user.id, exchanged.email);
+
+      return failure("sign_in_failed", 500);
+    }
 
     const token = randomToken();
     const tokenHash = yield* Effect.tryPromise(() => sha256Hex(token)).pipe(

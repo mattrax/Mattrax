@@ -389,7 +389,21 @@ export const ssoRoutes = (options: SsoRoutesOptions) => {
         });
 
       const user = resolved.user;
-      yield* ensureCredential(db, user.id);
+      const credentialFailure = yield* ensureCredential(db, user.id).pipe(
+        Effect.match({
+          onFailure: (error) => error,
+          onSuccess: () => undefined,
+        }),
+      );
+
+      if (credentialFailure) {
+        yield* Effect.logError("Azure SSO credential persistence failed", {
+          tag: credentialFailure._tag,
+          reason: credentialFailure.message,
+        });
+
+        return completionFailure(options.origin, "sign_in_failed", returnTo);
+      }
 
       const assertion = yield* signToken(options.authSecret!, {
         sub: user.id,

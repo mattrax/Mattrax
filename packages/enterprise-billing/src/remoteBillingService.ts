@@ -55,14 +55,15 @@ export const makeRemoteBillingService = ({
     decodeBillingBody(codec, value, "The billing service returned an invalid response.");
 
   return {
-    summary: () =>
+    summary: Effect.fn("BillingOperations.summary")(() =>
       Effect.gen(function* () {
         const body = yield* post("/api/platform/billing/summary", {});
 
         return yield* decode(BillingSummary, body);
       }),
+    ),
 
-    portal: ({ returnUrl }) =>
+    portal: Effect.fn("BillingOperations.portal")(({ returnUrl }) =>
       Effect.gen(function* () {
         const body = yield* post("/api/platform/billing/portal", {
           returnUrl: returnUrl ?? null,
@@ -72,8 +73,9 @@ export const makeRemoteBillingService = ({
 
         return { url: decoded.url };
       }),
+    ),
 
-    checkout: ({ tenantId, request }) =>
+    checkout: Effect.fn("BillingOperations.checkout")(({ tenantId, request }) =>
       Effect.gen(function* () {
         const body = yield* post("/api/platform/billing/checkout", {
           tenantId,
@@ -84,21 +86,28 @@ export const makeRemoteBillingService = ({
 
         return { url: decoded.url, quantity: decoded.quantity ?? 1 };
       }),
+    ),
 
-    invoices: () =>
+    invoices: Effect.fn("BillingOperations.invoices")(() =>
       Effect.gen(function* () {
         const body = yield* post("/api/platform/billing/invoices", {});
 
         return yield* decode(BillingInvoicesResponse, body);
       }),
+    ),
 
-    reportUsage: ({ deviceCount, tenantCount }) =>
+    reportUsage: Effect.fn("BillingOperations.reportUsage")(({ deviceCount, tenantCount }) =>
       post("/api/platform/billing/usage", { deviceCount, tenantCount }).pipe(Effect.asVoid),
+    ),
 
-    renameTenant: () => Effect.void,
+    renameTenant: Effect.fn("BillingOperations.renameTenant")(() => Effect.void),
 
-    preflightTenantDeletion: () => Effect.void,
+    preflightTenantDeletion: Effect.fn("BillingOperations.preflightTenantDeletion")(
+      () => Effect.void,
+    ),
 
-    cancelTenant: () => Effect.succeed("none"),
+    cancelTenant: Effect.fn("BillingOperations.cancelTenant")(() =>
+      Effect.succeed("none" as const),
+    ),
   };
 };

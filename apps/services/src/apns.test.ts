@@ -133,6 +133,8 @@ describe("APNs relay routes", () => {
       Effect.gen(function* () {
         const response = yield* Effect.promise(() => handler(signedRequest(body, "NaN")));
         expect(response.status).toBe(401);
+        const parsed = yield* Effect.promise(() => response.json());
+        expect(parsed).toEqual({ message: "Invalid signature." });
       }),
     );
 
@@ -147,6 +149,8 @@ describe("APNs relay routes", () => {
       Effect.gen(function* () {
         const response = yield* Effect.promise(() => handler(signedRequest(body, "Infinity")));
         expect(response.status).toBe(401);
+        const parsed = yield* Effect.promise(() => response.json());
+        expect(parsed).toEqual({ message: "Invalid signature." });
       }),
     );
 
@@ -161,6 +165,8 @@ describe("APNs relay routes", () => {
       Effect.gen(function* () {
         const response = yield* Effect.promise(() => handler(signedRequest(body, "-Infinity")));
         expect(response.status).toBe(401);
+        const parsed = yield* Effect.promise(() => response.json());
+        expect(parsed).toEqual({ message: "Invalid signature." });
       }),
     );
 
@@ -175,6 +181,8 @@ describe("APNs relay routes", () => {
       Effect.gen(function* () {
         const response = yield* Effect.promise(() => handler(signedRequest(body, "1700000000.5")));
         expect(response.status).toBe(401);
+        const parsed = yield* Effect.promise(() => response.json());
+        expect(parsed).toEqual({ message: "Invalid signature." });
       }),
     );
 
@@ -191,6 +199,8 @@ describe("APNs relay routes", () => {
           handler(signedRequest(body, "9007199254740992")),
         );
         expect(response.status).toBe(401);
+        const parsed = yield* Effect.promise(() => response.json());
+        expect(parsed).toEqual({ message: "Invalid signature." });
       }),
     );
 
@@ -229,6 +239,8 @@ describe("APNs relay routes", () => {
         yield* clock.setTime(now + 999);
         const response = yield* Effect.promise(() => handler(signedRequest(body, timestamp)));
         expect(response.status).toBe(401);
+        const parsed = yield* Effect.promise(() => response.json());
+        expect(parsed).toEqual({ message: "Stale signature." });
       }),
     );
   });
@@ -241,6 +253,8 @@ describe("APNs relay routes", () => {
         yield* clock.setTime(now + 999);
         const response = yield* Effect.promise(() => handler(signedRequest(body, timestamp)));
         expect(response.status).toBe(401);
+        const parsed = yield* Effect.promise(() => response.json());
+        expect(parsed).toEqual({ message: "Stale signature." });
       }),
     );
   });

@@ -7,13 +7,19 @@ import {
   EnterpriseConflict,
   EnterpriseForbidden,
   EnterpriseService,
+  EnterpriseTenantTeardownFailed,
   EnterpriseUnauthorized,
   enterpriseAccountApi,
 } from "@mattrax/enterprise-domain";
 import { enterpriseAccountHandlers } from "@mattrax/enterprise-api";
 import { makeHttpHandler } from "./helpers.js";
 
-type Failure = EnterpriseBadRequest | EnterpriseConflict | EnterpriseForbidden | undefined;
+type Failure =
+  | EnterpriseBadRequest
+  | EnterpriseConflict
+  | EnterpriseForbidden
+  | EnterpriseTenantTeardownFailed
+  | undefined;
 
 const preview = {
   canDelete: true,
@@ -158,6 +164,30 @@ describe("account deletion HTTP contract", () => {
 
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toMatchObject({ _tag: "EnterpriseBadRequest" });
+  });
+
+  it("encodes a failed teardown with the tenant-delete tag and step", async () => {
+    const response = await makeHandler({
+      failure: new EnterpriseTenantTeardownFailed({
+        message:
+          "Could not delete tenant objects. The account was kept so the deletion can be retried.",
+        step: "storage",
+      }),
+    })(
+      new Request(deleteUrl, {
+        method: "DELETE",
+        headers: { ...cookie, "content-type": "application/json" },
+        body: JSON.stringify({ confirmEmail: "owner@example.com" }),
+      }),
+    );
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({
+      _tag: "EnterpriseTenantTeardownFailed",
+      message:
+        "Could not delete tenant objects. The account was kept so the deletion can be retried.",
+      step: "storage",
+    });
   });
 
   it("encodes a teardown in progress as a conflict", async () => {

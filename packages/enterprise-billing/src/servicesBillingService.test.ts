@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Effect, Tracer } from "effect";
 import { describe, expect, it } from "vitest";
 import { makeServicesBillingService } from "./servicesBillingService.ts";
 
@@ -40,6 +40,34 @@ const service = (respond: () => Response = () => Response.json(summaryBody)) => 
 };
 
 describe("services billing client", () => {
+  it("names the billing operation span", async () => {
+    const { billing } = service();
+    const organization = { id: "org-1", name: "Acme" };
+    const spans: Array<string> = [];
+    const tracer = Tracer.make({
+      span(options) {
+        spans.push(options.name);
+
+        return new Tracer.NativeSpan(options);
+      },
+    });
+
+    await Effect.runPromise(
+      Effect.provideService(
+        billing.summary({
+          organizationId: "org-1",
+          accountId: "account-1",
+          organization,
+          usage: { organizationId: "org-1", deviceCount: 4, tenantCount: 2 },
+        }),
+        Tracer.Tracer,
+        tracer,
+      ),
+    );
+
+    expect(spans).toContain("BillingOperations.summary");
+  });
+
   it("rejects a hosted usage report without an organization locally", async () => {
     const { billing, captured } = service();
 

@@ -547,3 +547,96 @@ export const defaultErrorCode = (tag: string): EnterpriseErrorCode | undefined =
       return undefined;
   }
 };
+
+/**
+ * The canonical tag to HTTP status mapping for modelled enterprise failures.
+ *
+ * The status is declared once, on the error sets above, and derived here so
+ * surfaces that report a failure outside the HTTP response (the MCP activity
+ * log) cannot drift from what the endpoint actually returned.
+ */
+const EnterpriseErrorStatusSources: ReadonlyArray<Schema.Constraint> = [
+  // Leaf sets.
+  ...EnterpriseAuthRequiredErrors,
+  ...EnterpriseDbErrors,
+  ...EnterpriseStepUpUnavailable,
+  ...EnterpriseStepUpRequired,
+  ...EnterpriseApprovalRequired,
+  ...EnterpriseTenantReadErrors,
+  ...EnterpriseTenantWriteErrors,
+  ...EnterprisePreconditionErrors,
+  ...EnterpriseTenantDeleteErrors,
+  ...EnterpriseTenantAccountRemoveErrors,
+  ...EnterprisePolicyApplicationDownloadErrors,
+  ...EnterpriseDeviceHandoverDownloadErrors,
+  ...EnterpriseBillingUnavailableErrors,
+  ...EnterpriseAndroidReadErrors,
+  // Composed sets: scanning the full graph catches a status that is changed in
+  // one composition but not another.
+  ...EnterpriseTenantValidatedReadErrors,
+  ...EnterpriseConditionalWriteErrors,
+  ...EnterpriseBackupWriteErrors,
+  ...EnterprisePolicyApplicationUploadErrors,
+  ...EnterpriseDeviceHandoverErrors,
+  ...EnterpriseBillingPortalErrors,
+  ...EnterpriseBillingReadErrors,
+  ...EnterpriseTenantExportErrors,
+  ...EnterpriseTenantBackupDownloadErrors,
+  ...EnterpriseTenantImportErrors,
+  ...EnterpriseApnsErrors,
+  ...EnterpriseApplicationErrors,
+  ...EnterpriseSsoErrors,
+  ...EnterpriseAndroidErrors,
+  ...EnterpriseAppleReadErrors,
+  ...EnterpriseAppleWriteErrors,
+  ...EnterpriseNoDomainErrors,
+  ...EnterpriseAccountErrors,
+  ...EnterpriseAutopilotReadErrors,
+  ...EnterpriseAutopilotWriteErrors,
+  ...EnterpriseStepUpErrors,
+  ...EnterpriseStepUpFactorErrors,
+  ...EnterprisePublicEmailErrors,
+  ...EnterprisePublicNotFoundErrors,
+  ...EnterprisePublicEnrollmentProfileErrors,
+  ...EnterprisePublicAdeProfileErrors,
+];
+
+/** The status HttpApiSchema.status(...) stored for a declaration. */
+const declaredErrorStatus = (schema: Schema.Constraint): number => {
+  const annotations = schema.ast.annotations as { readonly httpApiStatus?: unknown } | undefined;
+
+  if (typeof annotations?.httpApiStatus === "number") return annotations.httpApiStatus;
+
+  const keyed = schema.ast.context?.annotations as { readonly httpApiStatus?: unknown } | undefined;
+
+  return typeof keyed?.httpApiStatus === "number" ? keyed.httpApiStatus : 500;
+};
+
+const enterpriseErrorStatusByTag = new Map<string, number>();
+
+for (const schema of EnterpriseErrorStatusSources) {
+  const tag = schema.ast.annotations?.identifier;
+
+  if (typeof tag !== "string") continue;
+
+  const status = declaredErrorStatus(schema);
+  const known = enterpriseErrorStatusByTag.get(tag);
+
+  if (known !== undefined && known !== status)
+    throw new Error(
+      `Conflicting HTTP statuses for ${tag}: ${known} and ${status}. Fix the error-set declarations.`,
+    );
+
+  enterpriseErrorStatusByTag.set(tag, status);
+}
+
+// The @yielded/auth contract wraps both failures in its 400 Failure envelope.
+enterpriseErrorStatusByTag.set("SsoRejected", 400);
+enterpriseErrorStatusByTag.set("RecoveryRejected", 400);
+
+/**
+ * The HTTP status an endpoint declares for a modelled failure. Unknown or
+ * unmodelled errors keep the generic 500 fallback.
+ */
+export const enterpriseErrorStatus = (tag: string): number =>
+  enterpriseErrorStatusByTag.get(tag) ?? 500;

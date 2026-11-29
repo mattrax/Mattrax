@@ -114,6 +114,7 @@ import {
   EnterpriseTenantHasMembers,
   EnterpriseTenantTeardownFailed,
   EnterpriseUpstreamError,
+  enterpriseErrorStatus,
   APPROVAL_ACTION_LABELS,
   APPROVAL_ACTIONS,
   APPROVAL_BREAK_GLASS_HEADER,
@@ -681,6 +682,7 @@ import {
 import {
   approveAccountRecovery as approveRecoveryRequest,
   createRecoveryLimiter,
+  RECOVERY_EMAIL_UNAVAILABLE_MESSAGE,
   RECOVERY_REQUEST_LIMIT,
   RECOVERY_WINDOW_MILLIS,
   requestAccountRecovery as startRecoveryRequest,
@@ -1245,33 +1247,11 @@ export const mcpActivityResponseStatus = (value: unknown): number => {
     : 200;
 };
 
-const mcpActivityErrorStatus = (error: unknown): number => {
+/** Report the HTTP status the endpoint declares for this typed failure. */
+export const mcpActivityErrorStatus = (error: unknown): number => {
   const tag = Schema.is(Schema.Struct({ _tag: Schema.String }))(error) ? error._tag : "";
 
-  switch (tag) {
-    case "EnterpriseBadRequest":
-      return 400;
-    case "EnterpriseUnauthorized":
-      return 401;
-    case "EnterpriseForbidden":
-    case "EnterprisePermissionDenied":
-    case "StepUpRequired":
-      return 403;
-    case "EnterpriseNotFound":
-      return 404;
-    case "EnterpriseConflict":
-    case "EnterpriseLastTenantAccount":
-    case "EnterpriseTenantHasMembers":
-    case "ApprovalRequired":
-      return 409;
-    case "EnterpriseNotConfigured":
-      return 503;
-    case "EnterpriseUpstreamError":
-    case "EnterpriseStripeError":
-      return 502;
-    default:
-      return 500;
-  }
+  return enterpriseErrorStatus(tag);
 };
 
 const wrapServiceErrors = <S extends object>(
@@ -1400,6 +1380,60 @@ const notConfiguredBilling = () =>
   new EnterpriseNotConfigured({
     message: "Billing is not configured for this deployment. Add Stripe credentials to enable it.",
   });
+
+/**
+ * Billing for a self-hosted deployment without Stripe. Every operation is a
+ * named span so local traces line up with the hosted implementations.
+ */
+export const makeLocalBillingOperations = ({
+  db,
+  planLimits,
+}: {
+  readonly db: EnterpriseDb;
+  readonly planLimits?: PlanLimitsConfig;
+}): BillingOperations => ({
+  summary: Effect.fn("BillingOperations.summary")(({ organizationId, accountId }) =>
+    Effect.gen(function* () {
+      const usage = yield* billingUsageForOrganization(db, organizationId, accountId);
+      const devices = yield* deviceLimitForOrganization({
+        db,
+        organizationId,
+        config: planLimits,
+      });
+      const tenants = yield* tenantLimitForAccount({ db, accountId, config: planLimits });
+
+      return {
+        plan: devices.plan,
+        billableDevices: usage.deviceCount,
+        deviceLimit: devices.limit,
+        tenantLimit: tenants.limit,
+        devicesUsed: usage.devicesUsed,
+        tenantsUsed: tenants.used,
+        overDeviceLimit: devices.overLimit,
+        overTenantLimit: tenants.overLimit,
+        limitsConfigured: Boolean(planLimits?.configured),
+        subscriptionId: null,
+        periodEnd: null,
+        cancelAtPeriodEnd: false,
+        configured: false,
+      };
+    }).pipe(
+      Effect.mapError(
+        () => new EnterpriseStripeError({ message: "Could not load billing details." }),
+      ),
+    ),
+  ),
+  portal: Effect.fn("BillingOperations.portal")(() => Effect.fail(notConfiguredBilling())),
+  checkout: Effect.fn("BillingOperations.checkout")(() => Effect.fail(notConfiguredBilling())),
+  // The billing page renders "invoices appear once connected" for this
+  // deployment, so an empty page is the correct answer; failing here makes the
+  // page's data read throw into the error boundary.
+  invoices: Effect.fn("BillingOperations.invoices")(() => Effect.succeed({ invoices: [] })),
+  reportUsage: Effect.fn("BillingOperations.reportUsage")(() => Effect.void),
+  renameTenant: Effect.fn("BillingOperations.renameTenant")(() => Effect.void),
+  preflightTenantDeletion: Effect.fn("BillingOperations.preflightTenantDeletion")(() => Effect.void),
+  cancelTenant: Effect.fn("BillingOperations.cancelTenant")(() => Effect.succeed("none" as const)),
+});
 
 const now = () => new Date();
 
@@ -2484,50 +2518,10 @@ export const createEnterpriseService = ({
    * cached entitlement and local usage, so plan limits stay visible even when
    * Stripe is not configured; customer operations still fail explicitly.
    */
-  const localBilling = (): BillingOperations => ({
-    summary: ({ organizationId, accountId }) =>
-      Effect.gen(function* () {
-        const usage = yield* billingUsageForOrganization(db, organizationId, accountId);
-        const devices = yield* deviceLimitForOrganization({
-          db,
-          organizationId,
-          config: planLimits,
-        });
-        const tenants = yield* tenantLimitForAccount({ db, accountId, config: planLimits });
-
-        return {
-          plan: devices.plan,
-          billableDevices: usage.deviceCount,
-          deviceLimit: devices.limit,
-          tenantLimit: tenants.limit,
-          devicesUsed: usage.devicesUsed,
-          tenantsUsed: tenants.used,
-          overDeviceLimit: devices.overLimit,
-          overTenantLimit: tenants.overLimit,
-          limitsConfigured: Boolean(planLimits?.configured),
-          subscriptionId: null,
-          periodEnd: null,
-          cancelAtPeriodEnd: false,
-          configured: false,
-        };
-      }).pipe(
-        Effect.mapError(
-          () => new EnterpriseStripeError({ message: "Could not load billing details." }),
-        ),
-      ),
-    portal: () => Effect.fail(notConfiguredBilling()),
-    checkout: () => Effect.fail(notConfiguredBilling()),
-    // The billing page renders "invoices appear once connected" for this
-    // deployment, so an empty page is the correct answer; failing here makes
-    // the page's data read throw into the error boundary.
-    invoices: () => Effect.succeed({ invoices: [] }),
-    reportUsage: () => Effect.void,
-    renameTenant: () => Effect.void,
-    preflightTenantDeletion: () => Effect.void,
-    cancelTenant: () => Effect.succeed("none" as const),
+  const billing: BillingOperations = providedBilling ?? makeLocalBillingOperations({
+    db,
+    planLimits,
   });
-
-  const billing: BillingOperations = providedBilling ?? localBilling();
 
   /**
    * Translate an Android delivery failure into the API's stable error tags.
@@ -11746,9 +11740,13 @@ export const createEnterpriseService = ({
             Effect.mapError((cause: TenantTeardownStepFailed | EnterpriseConflict) =>
               cause instanceof EnterpriseConflict
                 ? cause
-                : new EnterpriseDbError({
-                    message: `${cause.message} The account was kept so the deletion can be retried.`,
-                  }),
+                : diagnoseError(
+                    new EnterpriseTenantTeardownFailed({
+                      message: `${cause.message} The account was kept so the deletion can be retried.`,
+                      step: cause.step,
+                    }),
+                    { code: "teardown_failed", details: { step: cause.step } },
+                  ),
             ),
           );
 
@@ -11956,7 +11954,16 @@ export const createEnterpriseService = ({
      */
     requestAccountRecovery: (request, payload) =>
       Effect.gen(function* () {
-        const email = payload.email.trim().toLowerCase();
+        const addressEmail = payload.email.trim().toLowerCase();
+
+        // A deployment with no mail transport fails before the rate limiter and
+        // the account lookup, so every address gets the same answer and no
+        // caller's hourly window is spent on a request that cannot be sent.
+        if (!email)
+          return yield* Effect.fail(
+            new EnterpriseInternal({ message: RECOVERY_EMAIL_UNAVAILABLE_MESSAGE }),
+          );
+
         const address = clientAddress(request.headers);
 
         // Two independent windows: one per account and one per client, so
@@ -11967,7 +11974,7 @@ export const createEnterpriseService = ({
         // here. Both recovery POST routes are in SENSITIVE_AUTH_PATHS, so the
         // edge auth bucket still bounds anonymous floods.
         const allowed =
-          recoveryLimiter.allow(`account:${email}`) &&
+          recoveryLimiter.allow(`account:${addressEmail}`) &&
           (address === null || recoveryLimiter.allow(`client:${address}`));
 
         if (!allowed)
@@ -11982,7 +11989,7 @@ export const createEnterpriseService = ({
 
         return yield* startRecoveryRequest(
           { db, authSecret: authSecret ?? "", origin, email, branding },
-          { email },
+          { email: addressEmail },
         );
       }),
     verifyAccountRecovery: (request, payload) =>
