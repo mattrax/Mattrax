@@ -118,6 +118,48 @@ describe("management webhook OpenAPI", () => {
     }
   });
 
+  it("maps each typed failure to its own status and schema", () => {
+    const operation = operations.find(
+      (candidate) => candidate.operationId === "ManagementWebhook.appleManagementCheckin",
+    );
+
+    const ref = (status: string) =>
+      operation?.responses[status]?.content?.["application/json"]?.schema;
+
+    expect(ref("401")).toEqual({ $ref: "#/components/schemas/WebhookUnauthorizedEncoded" });
+    expect(ref("404")).toEqual({ $ref: "#/components/schemas/UnknownDeviceEncoded" });
+    expect(ref("410")).toEqual({ $ref: "#/components/schemas/ServerInitiatedUnenrollmentEncoded" });
+    expect(ref("501")).toEqual({ $ref: "#/components/schemas/ManagementNotSupportedEncoded" });
+    expect(ref("503")).toEqual({ $ref: "#/components/schemas/WebhookNotConfiguredEncoded" });
+  });
+
+  it("keeps the legacy 500 tags for a mixed-version rollout", () => {
+    const operation = operations.find(
+      (candidate) => candidate.operationId === "ManagementWebhook.appleManagementCheckin",
+    );
+
+    const schema = operation?.responses["500"]?.content?.["application/json"]?.schema;
+
+    expect(schema).toMatchObject({
+      anyOf: expect.arrayContaining([
+        { $ref: "#/components/schemas/InternalServerErrorEncoded" },
+        { $ref: "#/components/schemas/ManagementNotSupportedEncoded" },
+        { $ref: "#/components/schemas/UnknownDeviceEncoded" },
+        { $ref: "#/components/schemas/ServerInitiatedUnenrollmentEncoded" },
+      ]),
+    });
+  });
+
+  it("declares a typed 400 for a malformed apple device event", () => {
+    const operation = operations.find(
+      (candidate) => candidate.operationId === "ManagementWebhook.appleDeviceEvent",
+    );
+
+    expect(operation?.responses["400"]?.content?.["application/json"]?.schema).toEqual({
+      $ref: "#/components/schemas/MalformedWebhookPayloadEncoded",
+    });
+  });
+
   it("documents optional Windows enrollment audit context", () => {
     const operation = operations.find(
       (candidate) => candidate.operationId === "ManagementWebhook.getWindowsEnrollmentPolicy",

@@ -1,45 +1,26 @@
 import { Effect, Layer, Option, Schema } from "effect";
 import { HttpApiClient } from "effect/http-api";
-import {
-  ManagementBackend,
-  ManagementNotSupported,
-  UnknownDevice,
-  ServerInitiatedUnenrollment,
-  InternalServerError,
-  MalformedWebhookPayload,
-  WebhookNotConfigured,
-  WebhookUnauthorized,
+import { InternalServerError, ManagementBackend } from "@mattrax/management-backend";
+import type {
+  AppleCheckinError,
+  AppleDeviceEventError,
+  ManagementError,
 } from "@mattrax/management-backend";
-import { managementApi } from "./http.ts";
+import {
+  appleCheckinErrorResponses,
+  appleDeviceEventErrorResponses,
+  managementApi,
+  managementWebhookErrorResponses,
+} from "./http.ts";
 
-type ManagementError =
-  | ManagementNotSupported
-  | UnknownDevice
-  | InternalServerError
-  | WebhookUnauthorized
-  | WebhookNotConfigured;
+// Decode against the exact schemas the contract declares. They are shared with
+// `http.ts` so a new tag or legacy compatibility entry cannot drift out of the
+// client normaliser.
+const managementErrorSchema = Schema.Union([...managementWebhookErrorResponses]);
 
-type AppleDeviceEventError = ManagementError | MalformedWebhookPayload;
+const appleDeviceEventErrorSchema = Schema.Union([...appleDeviceEventErrorResponses]);
 
-const managementErrorSchemas = [
-  ManagementNotSupported,
-  UnknownDevice,
-  InternalServerError,
-  WebhookUnauthorized,
-  WebhookNotConfigured,
-] as const;
-
-const managementErrorSchema = Schema.Union([...managementErrorSchemas]);
-
-const appleDeviceEventErrorSchema = Schema.Union([
-  MalformedWebhookPayload,
-  ...managementErrorSchemas,
-]);
-
-const checkinErrorSchema = Schema.Union([
-  ServerInitiatedUnenrollment,
-  ...managementErrorSchemas,
-]);
+const checkinErrorSchema = Schema.Union([...appleCheckinErrorResponses]);
 
 /**
  * The event endpoint parses its own body, so its declared error union also
@@ -66,9 +47,7 @@ const toManagementError = (error: { readonly _tag?: string }): ManagementError =
     return new InternalServerError();
   });
 
-const toCheckinError = (error: {
-  readonly _tag?: string;
-}): ManagementError | ServerInitiatedUnenrollment =>
+const toCheckinError = (error: { readonly _tag?: string }): AppleCheckinError =>
   Option.getOrElse(Schema.decodeUnknownOption(checkinErrorSchema)(error), () => {
     return new InternalServerError();
   });

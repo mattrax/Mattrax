@@ -9,6 +9,7 @@ import {
   MdmOrigin,
   UnknownDevice,
   InternalServerError,
+  ServerInitiatedUnenrollment,
   WindowsEnrollmentPolicy,
 } from "@mattrax/management-backend";
 import type { WindowsEnrollmentContext } from "@mattrax/management-backend";
@@ -376,7 +377,7 @@ describe("Management Backend HTTP E2E", () => {
     await dispose();
   });
 
-  it("propagates ManagementNotSupported errors", async () => {
+  it("propagates ManagementNotSupported errors as 501", async () => {
     const backend = mockManagementBackend({
       appleManagementCheckin: () => Effect.fail(new ManagementNotSupported()),
     });
@@ -391,13 +392,33 @@ describe("Management Backend HTTP E2E", () => {
       }),
     );
 
-    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect(res.status).toBe(501);
     const body = await readJson(res);
     expect(body._tag).toBe("ManagementNotSupported");
     await dispose();
   });
 
-  it("propagates UnknownDevice errors", async () => {
+  it("propagates ServerInitiatedUnenrollment errors as 410", async () => {
+    const backend = mockManagementBackend({
+      appleManagementCheckin: () => Effect.fail(new ServerInitiatedUnenrollment()),
+    });
+
+    const { handler, dispose } = await makeHandler(backend);
+
+    const res = await handler(
+      new Request("http://localhost/webhook/apple/checkin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ scope: deviceScope }),
+      }),
+    );
+
+    expect(res.status).toBe(410);
+    expect((await readJson(res))._tag).toBe("ServerInitiatedUnenrollment");
+    await dispose();
+  });
+
+  it("propagates UnknownDevice errors as 404", async () => {
     const backend = mockManagementBackend({
       getAppleDeclarationTokens: () => Effect.fail(new UnknownDevice()),
     });
@@ -412,7 +433,7 @@ describe("Management Backend HTTP E2E", () => {
       }),
     );
 
-    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect(res.status).toBe(404);
     const body = await readJson(res);
     expect(body._tag).toBe("UnknownDevice");
     await dispose();
@@ -627,13 +648,13 @@ describe("Management Backend HTTP E2E", () => {
       }),
     );
 
-    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect(res.status).toBe(501);
     const body = await readJson(res);
     expect(body._tag).toBe("ManagementNotSupported");
     await dispose();
   });
 
-  it("propagates InternalServerError errors", async () => {
+  it("propagates InternalServerError errors as 500", async () => {
     const backend = mockManagementBackend({
       getAppleDeclarationItems: () => Effect.fail(new InternalServerError()),
     });
@@ -648,7 +669,7 @@ describe("Management Backend HTTP E2E", () => {
       }),
     );
 
-    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect(res.status).toBe(500);
     const body = await readJson(res);
     expect(body._tag).toBe("InternalServerError");
     await dispose();
@@ -678,6 +699,70 @@ describe("Management Backend HTTP E2E", () => {
       expect(error).toMatchObject({ _tag: tag, recorded: true });
       await dispose();
     }
+  });
+
+  it("preserves the recorded flag through the non-checkin normalizer", async () => {
+    const backend = mockManagementBackend({
+      getAppleDeclarationTokens: () => Effect.fail(new UnknownDevice({ recorded: true })),
+    });
+
+    const { handler, dispose } = await makeHandler(backend);
+
+    const error = await Effect.runPromise(
+      Effect.gen(function* () {
+        const service = yield* ManagementBackend;
+
+        return yield* Effect.flip(service.getAppleDeclarationTokens(clientDeviceScope));
+      }).pipe(Effect.provide(makeClient(handler))),
+    );
+
+    expect(error).toMatchObject({ _tag: "UnknownDevice", recorded: true });
+    await dispose();
+  });
+
+  it("decodes errors from a backend that still reports them as 500", async () => {
+    // Rolling out this contract means a new gateway can talk to an old backend
+    // for one deploy window. Old backends answered every tagged error with 500,
+    // so the 500 response must still decode the old tags (and recorded).
+    const legacy = makeClient(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ _tag: "UnknownDevice", recorded: true }), {
+          status: 500,
+          headers: { "content-type": "application/json" },
+        }),
+      ),
+    );
+
+    const error = await Effect.runPromise(
+      Effect.gen(function* () {
+        const service = yield* ManagementBackend;
+
+        return yield* Effect.flip(service.appleManagementCheckin(clientDeviceScope));
+      }).pipe(Effect.provide(legacy)),
+    );
+
+    expect(error).toMatchObject({ _tag: "UnknownDevice", recorded: true });
+  });
+
+  it("decodes a legacy 500 unenrollment error from an old backend", async () => {
+    const legacy = makeClient(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ _tag: "ServerInitiatedUnenrollment" }), {
+          status: 500,
+          headers: { "content-type": "application/json" },
+        }),
+      ),
+    );
+
+    const error = await Effect.runPromise(
+      Effect.gen(function* () {
+        const service = yield* ManagementBackend;
+
+        return yield* Effect.flip(service.appleManagementCheckin(clientDeviceScope));
+      }).pipe(Effect.provide(legacy)),
+    );
+
+    expect(error).toMatchObject({ _tag: "ServerInitiatedUnenrollment" });
   });
 
   it("decodes the declared 401 through the HTTP client", async () => {
@@ -721,15 +806,24 @@ describe("Management Backend HTTP E2E", () => {
     await dispose();
   });
 
-  it("decodes the declared 400 through the HTTP client", async () => {
-    const client = makeClient(() =>
-      Promise.resolve(
-        new Response(
-          JSON.stringify({ _tag: "MalformedWebhookPayload", reason: "invalid-json" }),
-          { status: 400, headers: { "content-type": "application/json" } },
-        ),
-      ),
-    );
+  it("round trips a malformed body through the server and client", async () => {
+    const backend = mockManagementBackend({});
+    const { handler, dispose } = await makeHandler(backend, TEST_WEBHOOK_SECRET);
+
+    // The HMAC covers the decoded payload, so a malformed body can never carry
+    // a valid signature. Send a well-shaped envelope instead: the server
+    // rejects the JSON and the client must decode the declared 400.
+    const client = makeClient((request) => {
+      const headers = new Headers(request.headers);
+      headers.set("x-mattrax-test-passthrough", "1");
+      headers.set("x-mattrax-timestamp", Math.floor(Date.now() / 1000).toString());
+
+      headers.set("x-mattrax-signature", "0".repeat(64));
+
+      return handler(
+        new Request(request.url, { method: request.method, body: "{", headers }),
+      );
+    });
 
     const error = await Effect.runPromise(
       Effect.gen(function* () {
@@ -742,6 +836,7 @@ describe("Management Backend HTTP E2E", () => {
     );
 
     expect(error).toMatchObject({ _tag: "MalformedWebhookPayload", reason: "invalid-json" });
+    await dispose();
   });
 });
 
@@ -847,6 +942,32 @@ describe("Management webhook signing", () => {
     await dispose();
   });
 
+  it("returns a typed 401 for a malformed signature header", async () => {
+    const backend = mockManagementBackend({});
+    const { handler, dispose } = await makeHandler(backend, secret);
+    const payload = { scope: deviceScope, event: { _tag: "CheckOut" as const } };
+
+    const response = await handler(
+      new Request("http://localhost/webhook/apple/event", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-mattrax-test-passthrough": "1",
+          "x-mattrax-timestamp": Math.floor(Date.now() / 1000).toString(),
+          "x-mattrax-signature": "00",
+        },
+        body: JSON.stringify(payload),
+      }),
+    );
+
+    expect(response.status).toBe(401);
+    expect(await readJson(response)).toEqual({
+      _tag: "WebhookUnauthorized",
+      reason: "invalid-signature",
+    });
+    await dispose();
+  });
+
   it("returns a typed 401 for a stale timestamp", async () => {
     const backend = mockManagementBackend({});
     const { handler, dispose } = await makeHandler(backend, secret);
@@ -921,7 +1042,7 @@ describe("Management webhook signing", () => {
           "content-type": "application/json",
           "x-mattrax-test-passthrough": "1",
           "x-mattrax-timestamp": Math.floor(Date.now() / 1000).toString(),
-          "x-mattrax-signature": "00",
+          "x-mattrax-signature": "0".repeat(64),
         },
         body: "{",
       }),
@@ -946,7 +1067,7 @@ describe("Management webhook signing", () => {
           "content-type": "application/json",
           "x-mattrax-test-passthrough": "1",
           "x-mattrax-timestamp": Math.floor(Date.now() / 1000).toString(),
-          "x-mattrax-signature": "00",
+          "x-mattrax-signature": "0".repeat(64),
         },
         body: JSON.stringify({ event: { _tag: "CheckOut" } }),
       }),

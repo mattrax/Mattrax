@@ -88,6 +88,9 @@ export type ManagementError =
  */
 export type AppleDeviceEventError = ManagementError | MalformedWebhookPayload;
 
+/** Every error an Apple management check-in can surface. */
+export type AppleCheckinError = ManagementError | ServerInitiatedUnenrollment;
+
 export class MdmOrigin extends Schema.Class<MdmOrigin>("MdmOrigin")({
   url: Schema.String,
 }) {
@@ -527,10 +530,7 @@ export declare namespace ManagementBackend {
     // Regular device checkin: returns what the device should do next (imperative)
     readonly appleManagementCheckin: (
       scope: CheckinScope,
-    ) => Effect.Effect<
-      ManagementManifest,
-      ManagementError | ServerInitiatedUnenrollment
-    >;
+    ) => Effect.Effect<ManagementManifest, AppleCheckinError>;
 
     // DDM sub-endpoint handlers (device-initiated)
     readonly getAppleDeclarationTokens: (

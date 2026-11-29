@@ -30,8 +30,11 @@ import {
  * Errors every webhook endpoint can return. Each tag is annotated with a
  * distinct HTTP status so the generated client decodes the typed error instead
  * of treating a 401/503 as an undefined failure.
+ *
+ * These arrays are the single source of truth for both the contract and the
+ * client-side error normaliser in `layer.ts`.
  */
-const managementWebhookErrorResponses = [
+export const managementWebhookErrorResponses = [
   ManagementNotSupported.pipe(HttpApiSchema.status(501)),
   UnknownDevice.pipe(HttpApiSchema.status(404)),
   InternalServerError.pipe(HttpApiSchema.status(500)),
@@ -39,15 +42,37 @@ const managementWebhookErrorResponses = [
   WebhookNotConfigured.pipe(HttpApiSchema.status(503)),
 ] as const;
 
-/** The event endpoint parses its own body, so it can reject malformed input. */
-const appleDeviceEventErrorResponses = [
-  ...managementWebhookErrorResponses,
-  MalformedWebhookPayload.pipe(HttpApiSchema.status(400)),
+/**
+ * Mixed-version rollout compatibility.
+ *
+ * Before every tag declared its own status, this backend encoded all of them
+ * as 500. A gateway can be deployed before the backend it talks to, so the 500
+ * response must still decode the old tags (including `recorded`) during that
+ * window. These entries are deliberately last: the server encodes the first
+ * matching schema, so a current backend still emits the real status.
+ */
+export const legacyManagementWebhookErrorResponses = [
+  ManagementNotSupported.pipe(HttpApiSchema.status(500)),
+  UnknownDevice.pipe(HttpApiSchema.status(500)),
 ] as const;
 
-const appleCheckinErrorResponses = [
+/** The event endpoint parses its own body, so it can reject malformed input. */
+export const appleDeviceEventErrorResponses = [
+  ...managementWebhookErrorResponses,
+  MalformedWebhookPayload.pipe(HttpApiSchema.status(400)),
+  ...legacyManagementWebhookErrorResponses,
+] as const;
+
+/** Pre-status backends also encoded a server-initiated unenrollment as 500. */
+export const legacyAppleCheckinErrorResponses = [
+  ServerInitiatedUnenrollment.pipe(HttpApiSchema.status(500)),
+] as const;
+
+export const appleCheckinErrorResponses = [
   ...managementWebhookErrorResponses,
   ServerInitiatedUnenrollment.pipe(HttpApiSchema.status(410)),
+  ...legacyManagementWebhookErrorResponses,
+  ...legacyAppleCheckinErrorResponses,
 ] as const;
 
 const signatureSchemeDescription =
