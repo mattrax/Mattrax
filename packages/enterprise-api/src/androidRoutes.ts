@@ -32,6 +32,17 @@ const declaresOversizedBody = (request: HttpServerRequest.HttpServerRequest) => 
   return Number.isFinite(declared) && declared > ANDROID_PUBSUB_MAX_BODY_BYTES;
 };
 
+/** Log the size decision without body contents; Pub/Sub will retry then drop it. */
+const pubsubBodyTooLarge = () =>
+  Effect.gen(function* () {
+    yield* Effect.logWarning("Android Pub/Sub request body exceeded the byte cap", {
+      path: "/api/v1/android/pubsub",
+      limitBytes: ANDROID_PUBSUB_MAX_BODY_BYTES,
+    });
+
+    return json({ error: "Android Pub/Sub request body is too large" }, 413);
+  });
+
 export type AndroidRoutesOptions = {
   readonly origin: string;
   readonly authSecret?: string;
@@ -128,15 +139,28 @@ export const androidRoutes = (options: AndroidRoutesOptions) => {
       const header = request.headers["authorization"];
       const authorization = Array.isArray(header) ? header[0] : header;
 
-      // Bound the body before OIDC verification or any payload/DB work. A
-      // declared oversized Content-Length is rejected without reading; a
-      // chunked or lying client is stopped on the first chunk over the cap.
-      if (declaresOversizedBody(request))
-        return json({ error: "Android Pub/Sub request body is too large" }, 413);
+      // The OIDC verifier lives inside handleAndroidPubSub alongside the
+      // config and bearer-token checks. Verifying here would duplicate or split
+      // that auth path; because the read is bounded, an unauthenticated caller
+      // can only ever trigger a capped allocation. Keep one auth path and bound
+      // the body before it reaches any decode or DB work. A declared oversized
+      // Content-Length is rejected without reading; a chunked or lying client is
+      // stopped on the first chunk over the cap.
+      if (declaresOversizedBody(request)) return yield* pubsubBodyTooLarge();
 
       const bounded = yield* readBoundedBody(request, ANDROID_PUBSUB_MAX_BODY_BYTES);
 
-      if (!bounded.ok) return json({ error: "Android Pub/Sub request body is too large" }, 413);
+      if (!bounded.ok) {
+        if (bounded.reason === "read_error") {
+          yield* Effect.logWarning("Android Pub/Sub request body could not be read", {
+            path: "/api/v1/android/pubsub",
+          });
+
+          return json({ error: "Android Pub/Sub request could not be read" }, 400);
+        }
+
+        return yield* pubsubBodyTooLarge();
+      }
 
       const body = new TextDecoder().decode(bounded.body);
 

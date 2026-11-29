@@ -124,36 +124,43 @@ const bearerToken = (header: string | undefined) => {
 const disposition = (filename: string) =>
   'attachment; filename="' + filename.replaceAll('"', "") + '"';
 
+export type BoundedBodyResult =
+  | { readonly ok: true; readonly body: Uint8Array }
+  | { readonly ok: false; readonly reason: "too_large" | "read_error" };
+
 /**
  * Read a request body without buffering an unbounded upload. The stream is
  * abandoned as soon as it crosses the limit, so a hostile client cannot make
- * the Worker allocate megabytes before the size check.
+ * the Worker allocate megabytes before the size check. A stream that fails
+ * before the cap is reported as `read_error`, not as an oversized body.
  */
 export const readBoundedBody = (
   request: {
     readonly stream: Stream.Stream<Uint8Array, unknown>;
   },
   limit: number,
-): Effect.Effect<{ readonly ok: true; readonly body: Uint8Array } | { readonly ok: false }, never> =>
+): Effect.Effect<BoundedBodyResult, never> =>
   Effect.gen(function* () {
     const chunks: Uint8Array[] = [];
+    const tooLarge = Symbol("too_large");
     let total = 0;
     const result = yield* Stream.runForEach(request.stream, (chunk) => {
       total += chunk.byteLength;
 
-      if (total > limit) return Effect.fail("too_large" as const);
+      if (total > limit) return Effect.fail(tooLarge);
 
       chunks.push(chunk);
 
       return Effect.void;
     }).pipe(
       Effect.match({
-        onFailure: () => "failed" as const,
+        onFailure: (error): "too_large" | "read_error" =>
+          error === tooLarge ? "too_large" : "read_error",
         onSuccess: () => "ok" as const,
       }),
     );
 
-    if (result !== "ok") return { ok: false as const };
+    if (result !== "ok") return { ok: false as const, reason: result };
 
     const body = new Uint8Array(total);
     let offset = 0;

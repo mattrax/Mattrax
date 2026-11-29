@@ -59,6 +59,46 @@ describe("Android Pub/Sub request body cap", () => {
     }
   });
 
+  it("returns 400 rather than 413 when the body stream fails before the cap", async () => {
+    const { handler, dispose } = makeHandler();
+
+    try {
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          controller.error(new Error("upload aborted"));
+        },
+      });
+      const request = new Request(`${origin}/api/v1/android/pubsub`, {
+        method: "POST",
+        body,
+        // Node requires this for a ReadableStream request body; the DOM typings
+        // do not expose it yet.
+        duplex: "half",
+      } as RequestInit);
+      const response = await handler(request);
+
+      // A truncated upload is a client error, not an oversized body. It must not
+      // be indistinguishable from the 413 cap response.
+      expect(response.status).toBe(400);
+    } finally {
+      await dispose();
+    }
+  });
+
+  it("accepts a body exactly at the cap", async () => {
+    const { handler, dispose } = makeHandler();
+
+    try {
+      // No Android config, so reaching the handler answers 503. A 413 here
+      // would mean the boundary is treated as over the cap.
+      const response = await handler(post(new Uint8Array(ANDROID_PUBSUB_MAX_BODY_BYTES)));
+
+      expect(response.status).toBe(503);
+    } finally {
+      await dispose();
+    }
+  });
+
   it("still verifies an in-cap body instead of rejecting it on size", async () => {
     const { handler, dispose } = makeHandler();
 
