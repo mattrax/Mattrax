@@ -112,7 +112,7 @@ describe("services Node HTTP server", () => {
         });
 
         expect(response.status).toBe(401);
-        await response.arrayBuffer();
+        await expect(response.json()).resolves.toEqual({ message: "Unauthorized." });
       },
     );
 
