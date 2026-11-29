@@ -1,6 +1,11 @@
+import { Exit } from "effect";
 import { describe, expect, it } from "vitest";
 import type { AnalyticsClient } from "@mattrax/cloud-services/analytics";
-import { createRelayAnalytics, hashDeploymentId } from "./analytics.ts";
+import {
+  createRelayAnalytics,
+  createRelayAnalyticsTeardown,
+  hashDeploymentId,
+} from "./analytics.ts";
 
 type Captured = Parameters<AnalyticsClient["capture"]>[0];
 
@@ -113,6 +118,49 @@ describe("APNs relay analytics", () => {
 
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain("posthog offline");
+  });
+
+  it("drains an in-flight flush before the process teardown exits", async () => {
+    let release!: () => void;
+    const flushed = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const codes: number[] = [];
+    const teardown = createRelayAnalyticsTeardown({ flush: () => flushed }, (_exit, onExit) =>
+      onExit(0),
+    );
+
+    const exited = new Promise<void>((resolve) => {
+      teardown(Exit.void, (code) => {
+        codes.push(code);
+        resolve();
+      });
+    });
+
+    await Promise.resolve();
+    expect(codes).toEqual([]);
+
+    release();
+    await exited;
+
+    expect(codes).toEqual([0]);
+  });
+
+  it("logs a flush failure and still completes the teardown", async () => {
+    const failures: string[] = [];
+    const teardown = createRelayAnalyticsTeardown(
+      { flush: () => Promise.reject(new Error("posthog down")) },
+      (_exit, onExit) => onExit(1),
+      (message, cause) => failures.push(`${message}: ${String(cause)}`),
+    );
+
+    const code = await new Promise<number>((resolve) => {
+      teardown(Exit.void, resolve);
+    });
+
+    expect(code).toBe(1);
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toContain("posthog down");
   });
 
   it("hashes different deployments distinctly", () => {

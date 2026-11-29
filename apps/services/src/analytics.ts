@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { AnalyticsClient } from "@mattrax/cloud-services/analytics";
 import { createRequestAnalytics } from "@mattrax/cloud-services/analytics";
+import type { Runtime } from "effect";
 
 /**
  * Deployment-identity analytics for the hosted APNs relay.
@@ -44,6 +45,29 @@ export type RelayAnalytics = {
  */
 export const hashDeploymentId = (licenseId: string): string =>
   createHash("sha256").update(licenseId).digest("hex");
+
+/**
+ * Process teardown that drains relay analytics before the exit callback runs.
+ *
+ * The relay answers 204 before the PostHog flush finishes, so signal-driven
+ * shutdown would otherwise kill an in-flight delivery. A failed drain is
+ * logged and must never swallow the real exit code.
+ */
+export const createRelayAnalyticsTeardown = (
+  analytics: Pick<RelayAnalytics, "flush">,
+  defaultTeardown: Runtime.Teardown,
+  error: (message: string, cause: unknown) => void = console.error,
+): Runtime.Teardown => {
+  return (exit, onExit) => {
+    analytics.flush().then(
+      () => defaultTeardown(exit, onExit),
+      (error_: unknown) => {
+        error("mattrax services: relay analytics flush failed", error_);
+        defaultTeardown(exit, onExit);
+      },
+    );
+  };
+};
 
 /** Hosted Cloud authenticates the relay with SERVICES_TOKEN; it has no deployment id. */
 const sharedSecretIdentity = "relay:shared-secret";

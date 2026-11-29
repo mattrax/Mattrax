@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Runtime } from "effect";
 import type { Schema } from "effect";
 import { FetchHttpClient, HttpRouter, HttpServerResponse } from "effect/http";
 import { MysqlClient } from "@effect/sql-mysql2";
@@ -19,7 +19,7 @@ import { parsePlanLimits } from "@mattrax/enterprise-core";
 import { databaseConfigFromUrl, mysqlClientOptions } from "@mattrax/cloud-services";
 import { StripeService } from "@mattrax/effect-stripe";
 import { apnsRoutes } from "./apns.ts";
-import { createRelayAnalytics } from "./analytics.ts";
+import { createRelayAnalytics, createRelayAnalyticsTeardown } from "./analytics.ts";
 import { migrateDatabase } from "./migrate.ts";
 import { makeHttpServerLayer } from "./server.ts";
 
@@ -40,6 +40,9 @@ const relayAnalytics = createRelayAnalytics({
   host: process.env.POSTHOG_HOST,
   environment: process.env.POSTHOG_ENVIRONMENT,
   release: process.env.MATTRAX_RELEASE,
+  // A failed delivery must reach the container log, not disappear while the
+  // relay keeps answering 204.
+  warn: (message) => console.warn(message),
 });
 
 if (!databaseUrl) throw new Error("DATABASE_URL is required");
@@ -146,8 +149,12 @@ await migrateDatabase({
 });
 
 // The billing route Layers erase their requirement types; their database and
-// Stripe dependencies are provided by appLayer above.
-NodeRuntime.runMain(Layer.launch(serverLayer as Layer.Layer<unknown, unknown>));
+// Stripe dependencies are provided by appLayer above. The teardown drains a
+// PostHog flush that was still in flight when the server stopped, so a relayed
+// push is not lost on SIGTERM.
+NodeRuntime.runMain(Layer.launch(serverLayer as Layer.Layer<unknown, unknown>), {
+  teardown: createRelayAnalyticsTeardown(relayAnalytics, Runtime.defaultTeardown),
+});
 
 function sha256(value: string) {
   return createHash("sha256").update(value).digest("hex");
