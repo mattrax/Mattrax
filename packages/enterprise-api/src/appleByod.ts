@@ -84,7 +84,10 @@ const errorMessageOf = (error: unknown): string | undefined => {
  * matching status and its authored copy instead of collapsing every case into
  * a generic 503. The cause is logged above; the response never includes it.
  */
-const byodProfileFailure = (error: unknown) => {
+const byodFailureReference = () =>
+  "byod-" + crypto.randomUUID().replaceAll("-", "").slice(0, 12);
+
+const byodProfileFailure = (error: unknown, reference: string) => {
   const message = errorMessageOf(error)?.replaceAll(/\s+/g, " ").trim().slice(0, 300);
 
   switch (errorTagOf(error)) {
@@ -108,7 +111,10 @@ const byodProfileFailure = (error: unknown) => {
         409,
       );
     default:
-      return text("The BYOD enrollment service is temporarily unavailable.", 503);
+      return text(
+        "The BYOD enrollment service is temporarily unavailable. (Reference: " + reference + ")",
+        503,
+      );
   }
 };
 
@@ -342,12 +348,21 @@ export const appleByodRoutes = Layer.mergeAll(
             byodEnrollmentId: enrollment.id,
           })
           .pipe(
-            Effect.tapError((error) =>
-              Effect.logWarning("Apple BYOD profile issuance failed", error),
-            ),
-            Effect.match({
-              onFailure: (error) => ({ ok: false as const, response: byodProfileFailure(error) }),
-              onSuccess: (value) => ({ ok: true as const, value }),
+            Effect.matchEffect({
+              onFailure: (error) => {
+                const reference = byodFailureReference();
+
+                return Effect.logWarning("Apple BYOD profile issuance failed", {
+                  reference,
+                  error,
+                }).pipe(
+                  Effect.as({
+                    ok: false as const,
+                    response: byodProfileFailure(error, reference),
+                  }),
+                );
+              },
+              onSuccess: (value) => Effect.succeed({ ok: true as const, value }),
             }),
           );
 

@@ -24,6 +24,10 @@ const json = (body: Schema.Json, status = 200) => HttpServerResponse.jsonUnsafe(
 
 const problem = (message: string, status: number) => json({ message }, status);
 
+/** A missing Stripe configuration is a setup status, not an upstream outage. */
+const failureProblem = (error: { readonly _tag?: string; readonly message: string }) =>
+  problem(error.message, error._tag === "EnterpriseNotConfigured" ? 503 : 502);
+
 /** Length-independent comparison so a token cannot be guessed byte-by-byte. */
 const safeEqual = (left: string, right: string) => {
   const length = Math.max(left.length, right.length);
@@ -128,7 +132,7 @@ export const hostedBillingRoutes = (config: HostedBillingConfig) =>
           })
           .pipe(
             Effect.match({
-              onFailure: (error) => problem(error.message, 502),
+              onFailure: failureProblem,
               onSuccess: (summary) => json(summary),
             }),
           );
@@ -166,7 +170,7 @@ export const hostedBillingRoutes = (config: HostedBillingConfig) =>
           })
           .pipe(
             Effect.match({
-              onFailure: (error) => problem(error.message, 502),
+              onFailure: failureProblem,
               onSuccess: (result) => json(result),
             }),
           );
@@ -207,7 +211,7 @@ export const hostedBillingRoutes = (config: HostedBillingConfig) =>
           })
           .pipe(
             Effect.match({
-              onFailure: (error) => problem(error.message, 502),
+              onFailure: failureProblem,
               onSuccess: (result) => json(result),
             }),
           );
@@ -235,7 +239,7 @@ export const hostedBillingRoutes = (config: HostedBillingConfig) =>
 
         return yield* billing.invoices({ organization: body.organization }).pipe(
           Effect.match({
-            onFailure: (error) => problem(error.message, 502),
+            onFailure: failureProblem,
             onSuccess: (result) => json(result),
           }),
         );
@@ -263,7 +267,7 @@ export const hostedBillingRoutes = (config: HostedBillingConfig) =>
 
         return yield* billing.reportUsage({ ...body, organizationId: body.organizationId }).pipe(
           Effect.match({
-            onFailure: (error) => problem(error.message, 502),
+            onFailure: failureProblem,
             onSuccess: () => json({ status: "ok" }),
           }),
         );
@@ -291,7 +295,7 @@ export const hostedBillingRoutes = (config: HostedBillingConfig) =>
 
         return yield* billing.renameTenant(body).pipe(
           Effect.match({
-            onFailure: (error) => problem(error.message, 502),
+            onFailure: failureProblem,
             onSuccess: () => json({ status: "ok" }),
           }),
         );
@@ -319,7 +323,7 @@ export const hostedBillingRoutes = (config: HostedBillingConfig) =>
 
         return yield* billing.preflightTenantDeletion(body).pipe(
           Effect.match({
-            onFailure: (error) => problem(error.message, 502),
+            onFailure: failureProblem,
             onSuccess: () => json({ status: "ok" }),
           }),
         );
@@ -347,7 +351,7 @@ export const hostedBillingRoutes = (config: HostedBillingConfig) =>
 
         return yield* billing.cancelTenant(body).pipe(
           Effect.match({
-            onFailure: (error) => problem(error.message, 502),
+            onFailure: failureProblem,
             onSuccess: (status) => json(status),
           }),
         );

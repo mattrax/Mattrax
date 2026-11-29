@@ -38,6 +38,19 @@ describe("toR2Error", () => {
     expect(error.message).toContain("[redacted]");
   });
 
+  it("redacts X-Amz credentials including percent-encoded equals signs", () => {
+    const error = toR2Error(
+      new Error(
+        "GET https://bucket.r2.cloudflarestorage.com/object?X-Amz-Credential=AKIAEXAMPLE%2F20260101&X-Amz-Signature%3Ddeadbeef&X-Amz-Security-Token=temporary-token",
+      ),
+    );
+
+    expect(error.message).not.toContain("AKIAEXAMPLE");
+    expect(error.message).not.toContain("deadbeef");
+    expect(error.message).not.toContain("temporary-token");
+    expect(error.message).toContain("[redacted]");
+  });
+
   it("falls back only when the provider supplied no message", () => {
     expect(toR2Error({}).message).toBe("R2 operation failed");
   });

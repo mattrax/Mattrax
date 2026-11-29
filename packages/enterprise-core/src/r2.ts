@@ -147,8 +147,8 @@ const safeDiagnosticMessage = (message: string | undefined): string | undefined 
   return text
     .replaceAll(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [redacted]")
     .replaceAll(
-      /([?&](?:token|key|signature|sig|secret|password|credential)=)[^&\s]+/gi,
-      "$1[redacted]",
+      /([?&][^=&\s]*(?:token|key|signature|sig|secret|password|credential)[^=&\s]*)(?:=|%3D)[^&\s]*/gi,
+      "$1=[redacted]",
     )
     .slice(0, MAX_DIAGNOSTIC_MESSAGE);
 };
