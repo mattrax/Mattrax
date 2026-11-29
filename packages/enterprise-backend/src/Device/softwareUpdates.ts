@@ -18,7 +18,7 @@
  * request into another five-second timeout.
  */
 
-import { Context, Data, Deferred, Effect, Layer, Option, Ref, Schema, Stream } from "effect";
+import { Context, Data, Deferred, Effect, Layer, Option, Ref, Schema, Scope, Stream } from "effect";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { eq } from "drizzle-orm";
 import type { EnterpriseDb } from "@mattrax/enterprise-core";
@@ -39,6 +39,19 @@ export const DEFAULT_SOFTWARE_UPDATE_RETRY_MS = 15 * 60 * 1_000;
 
 /** A slow feed must not hold a dashboard or device-list response open. */
 export const DEFAULT_SOFTWARE_UPDATE_TIMEOUT_MS = 5_000;
+
+/**
+ * How long a request without a host keep-alive waits for stale-while-revalidate
+ * work before handing it to the process-scoped fallback owner.
+ */
+export const SOFTWARE_UPDATE_REVALIDATE_JOIN_MS = 250;
+
+/**
+ * Fallback owner when no request-scoped keep-alive is injected. The refresh is
+ * single-flighted per feed URL and bounded by `MAX_SOFTWARE_UPDATE_CACHE_URLS`,
+ * so this cannot accumulate unbounded work.
+ */
+const fallbackRevalidationScope = Scope.makeUnsafe();
 
 /** SOFA is ~350 KB today; cap the response so a bad mirror cannot exhaust memory. */
 export const MAX_SOFTWARE_UPDATE_FEED_BYTES = 4 * 1_024 * 1_024;
@@ -600,17 +613,48 @@ export const loadSoftwareUpdateCatalog = (
         );
 
       // Failures are logged here, not swallowed: a background refresh has no
-      // caller left to observe its exit. The host keep-alive owns the work when
-      // one is available; otherwise the request joins it, so the refresh cannot
-      // be frozen between the response and the database write.
+      // caller left to observe its exit.
       const revalidate = refresh(httpClient, sourceUrl).pipe(
         Effect.catchCause((cause) =>
-          Effect.logWarning("Software update feed revalidation failed", cause),
+          Effect.logWarning("Software update feed revalidation failed", cause).pipe(
+            Effect.as(null),
+          ),
         ),
       );
 
-      if (background) background(revalidate);
-      else yield* revalidate;
+      if (background) {
+        background(revalidate);
+
+        return catalogState(sourceUrl, memoryCatalog.catalog, memoryCatalog.fetchedAt, true);
+      }
+
+      // Without a host keep-alive, wait only briefly so a slow feed cannot
+      // block the response for its full HTTP timeout. If the refresh is still
+      // running, hand it to a process-scoped owner instead of leaving it
+      // detached and freezable.
+      const result = yield* revalidate.pipe(
+        Effect.timeoutOrElse({
+          duration: SOFTWARE_UPDATE_REVALIDATE_JOIN_MS,
+          orElse: () =>
+            Effect.gen(function* () {
+              yield* Effect.forkIn(revalidate, fallbackRevalidationScope);
+              // Let the fallback install its fetch before the request fiber
+              // completes and the caller's runtime may stop scheduling.
+              yield* Effect.yieldNow;
+
+              return null;
+            }),
+        }),
+      );
+
+      if (result?.ok)
+        return catalogState(
+          sourceUrl,
+          result.catalog,
+          now,
+          false,
+          result.cacheWriteFailed ? "cache_write_failed" : null,
+        );
 
       return catalogState(sourceUrl, memoryCatalog.catalog, memoryCatalog.fetchedAt, true);
     }

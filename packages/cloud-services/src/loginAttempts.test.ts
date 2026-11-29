@@ -4,13 +4,17 @@ import type { Schema } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import { Db } from "@mattrax/enterprise-core";
 import { signInFactorForPath } from "@mattrax/enterprise-backend";
-import { loginAttemptObserver } from "./loginAttempts.js";
+import {
+  LoginAttemptBackground,
+  LoginAttemptDiagnostics,
+  loginAttemptObserver,
+} from "./loginAttempts.js";
 import { normalisePath } from "./rateLimit.js";
 
 const chrome =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 
-/** Let the detached recorder run without a wall-clock sleep. */
+/** Let queued request work settle without a wall-clock sleep. */
 const flush = () =>
   new Promise<void>((resolve) => {
     setImmediate(resolve);
@@ -27,16 +31,21 @@ const requestWith = async (
     "x-mattrax-client-address": "203.0.113.8",
   },
   write?: Effect.Effect<void>,
+  warnings?: string[],
+  onBackground?: (work: Effect.Effect<unknown>) => void,
 ): Promise<Response> => {
   const db = {
     insert: () => ({
-      values: (row: Schema.Json) =>
-        Effect.gen(function* () {
+      values: (row: Schema.Json) => {
+        // Record only after the write succeeds: a hung or failed insert must
+        // not make a timeout test look like it committed a row.
+        const record = Effect.sync(() => {
           rows.push(row);
           onWrite?.(row);
+        });
 
-          if (write) yield* write;
-        }),
+        return write ? write.pipe(Effect.andThen(record)) : record;
+      },
     }),
     select: () => ({
       from: () => ({
@@ -51,7 +60,22 @@ const requestWith = async (
 
   const other = HttpRouter.add("POST", "/api/v1/getSession", HttpServerResponse.json({}));
 
-  const app = Layer.mergeAll(loginAttemptObserver, endpoint, other).pipe(
+  const diagnostics = warnings
+    ? Layer.succeed(
+        LoginAttemptDiagnostics,
+        LoginAttemptDiagnostics.of({
+          warn: (message) => Effect.sync(() => warnings.push(message)),
+        }),
+      )
+    : Layer.empty;
+  const background = onBackground
+    ? Layer.succeed(
+        LoginAttemptBackground,
+        LoginAttemptBackground.of({ run: (work) => onBackground(work) }),
+      )
+    : Layer.empty;
+
+  const app = Layer.mergeAll(loginAttemptObserver, endpoint, other, diagnostics, background).pipe(
     // SAFETY: the observer only calls the `insert`/`select` chains the fake
     // implements.
     Layer.provideMerge(Layer.succeed(Db, db as never)),
@@ -83,7 +107,19 @@ const request = (
   path: string,
   onWrite?: (row: Schema.Json) => void,
   write?: Effect.Effect<void>,
-) => requestWith(rows, HttpServerResponse.json(body), path, onWrite, undefined, write);
+  warnings?: string[],
+  onBackground?: (work: Effect.Effect<unknown>) => void,
+) =>
+  requestWith(
+    rows,
+    HttpServerResponse.json(body),
+    path,
+    onWrite,
+    undefined,
+    write,
+    warnings,
+    onBackground,
+  );
 
 describe("login attempt observer", () => {
   it("stores no address when only spoofable forwarding headers are present", async () => {
@@ -285,6 +321,73 @@ describe("login attempt observer", () => {
     // isolate when the response ends cannot drop it.
     expect(response.status).toBe(200);
     expect(rows).toHaveLength(1);
+  });
+
+  it("hands the audit write to the host keep-alive instead of waiting", async () => {
+    const rows: Array<Schema.Json> = [];
+    const background: Array<Effect.Effect<unknown>> = [];
+    const body = {
+      _tag: "Success",
+      value: {
+        _tag: "Authenticated",
+        session: {
+          subjectId: "account-1",
+          claims: { email: "owner@example.com" },
+          assurance: { method: "passkey" },
+        },
+      },
+    };
+
+    const startedAt = Date.now();
+    const response = await request(
+      rows,
+      body,
+      "/api/v1/completePasskeySignIn",
+      undefined,
+      Effect.never,
+      undefined,
+      (work) => background.push(work),
+    );
+    const elapsed = Date.now() - startedAt;
+
+    expect(response.status).toBe(200);
+    expect(elapsed).toBeLessThan(500);
+    expect(background).toHaveLength(1);
+    expect(rows).toEqual([]);
+  });
+
+  it("bounds a wedged audit write and reports the deadline", async () => {
+    const rows: Array<Schema.Json> = [];
+    const body = {
+      _tag: "Success",
+      value: {
+        _tag: "Authenticated",
+        session: {
+          subjectId: "account-1",
+          claims: { email: "owner@example.com" },
+          assurance: { method: "passkey" },
+        },
+      },
+    };
+
+    const warnings: string[] = [];
+    const startedAt = Date.now();
+    const response = await request(
+      rows,
+      body,
+      "/api/v1/completePasskeySignIn",
+      undefined,
+      Effect.never,
+      warnings,
+    );
+    const elapsed = Date.now() - startedAt;
+
+    expect(response.status).toBe(200);
+    expect(elapsed).toBeGreaterThanOrEqual(900);
+    expect(elapsed).toBeLessThan(3_000);
+    // The row is only recorded after the write; `Effect.never` committed none.
+    expect(rows).toEqual([]);
+    expect(warnings.some((message) => message.includes("timed out"))).toBe(true);
   });
 
   it("never fails the sign-in when the audit write rejects", async () => {

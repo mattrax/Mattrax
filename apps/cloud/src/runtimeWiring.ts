@@ -1,4 +1,5 @@
-import { makeGoogleTokenCache } from "@mattrax/cloud-services";
+import { Effect } from "effect";
+import { LoginAttemptBackground, makeGoogleTokenCache } from "@mattrax/cloud-services";
 import { makeAzureGraphTokenCache } from "@mattrax/azure-graph";
 import { BackgroundDeliveryKeepAlive } from "@mattrax/mdm-core";
 
@@ -38,4 +39,13 @@ export const hostedAndroidRouteOptions = {
 export const backgroundDeliveryKeepAlive = (ctx: WaitUntilContext) =>
   BackgroundDeliveryKeepAlive.of({
     track: (work) => ctx.waitUntil(work),
+  });
+
+/**
+ * Tie the sign-in audit write to the invocation. A client abort interrupts the
+ * request fiber, not this work, so a completed sign-in still leaves its row.
+ */
+export const loginAttemptBackground = (ctx: WaitUntilContext) =>
+  LoginAttemptBackground.of({
+    run: (work) => ctx.waitUntil(Effect.runPromise(work)),
   });

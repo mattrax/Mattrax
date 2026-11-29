@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import {
   backgroundDeliveryKeepAlive,
@@ -5,6 +6,7 @@ import {
   hostedAndroidRouteOptions,
   hostedAzureGraphOptions,
   hostedRuntimeCaches,
+  loginAttemptBackground,
 } from "./runtimeWiring.js";
 
 describe("hosted runtime cache wiring", () => {
@@ -22,6 +24,19 @@ describe("hosted runtime cache wiring", () => {
     keepAlive.track(second);
 
     expect(tracked).toEqual([first, second]);
+  });
+
+  it("forwards the sign-in audit write to waitUntil", () => {
+    const tracked: Array<Promise<unknown>> = [];
+    const background = loginAttemptBackground({
+      waitUntil: (work) => {
+        tracked.push(work);
+      },
+    });
+
+    background.run(Effect.void);
+
+    expect(tracked).toHaveLength(1);
   });
 
   it("shares the isolate token caches with the layers that use them", () => {
