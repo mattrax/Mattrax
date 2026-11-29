@@ -40,19 +40,6 @@ const MDM_LABELS = {
   android: "Android",
 };
 
-const CATEGORY_LABELS = {
-  browsers: "Browsers",
-  communication: "Communication",
-  productivity: "Productivity",
-  developer: "Developer",
-  security: "Security",
-  media: "Media and design",
-  utilities: "Utilities",
-  education: "Education",
-  business: "Business",
-  "remote-support": "Remote support",
-};
-
 const KIND_LABELS = {
   "apple-app-store": "Apple App Store",
   "apple-pkg": "Vendor PKG",
@@ -277,7 +264,6 @@ export default function SoftwareCatalogueTitlePage() {
       <Show when={detail.error}>
         <Page>
           <PageHeader
-            eyebrow="Catalogue"
             title="Catalogue title"
             description="The catalogue entry could not be loaded."
             actions={
@@ -314,7 +300,6 @@ export default function SoftwareCatalogueTitlePage() {
             {(current) => (
               <Page>
                 <PageHeader
-                  eyebrow={"Catalogue · " + label(CATEGORY_LABELS, current().category)}
                   title={current().name}
                   description={current().description}
                   meta={

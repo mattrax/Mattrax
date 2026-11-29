@@ -226,7 +226,6 @@ export default function PolicyAssignmentsPage() {
     <Page>
       <PageBreadcrumbs resourceName={row()?.name} />
       <PageHeader
-        eyebrow="Policy"
         title={`Assignments — ${row()?.name ?? "Policy"}`}
         description="Direct device assignments beat group assignments. Excludes veto a policy; group excludes can only be overridden by a direct include of that same policy."
         meta={

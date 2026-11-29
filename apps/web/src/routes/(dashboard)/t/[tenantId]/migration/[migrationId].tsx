@@ -306,7 +306,6 @@ export default function MigrationDetailPage(props: { embedded?: boolean } = {}) 
           </a>
         </Show>
         <PageHeader
-          eyebrow="Migration"
           title={detail.data?.migration.name ?? "Migration cohort"}
           description="The incumbent removes its own profile. This cohort tracks which devices came back."
           meta={

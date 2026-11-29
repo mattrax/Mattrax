@@ -45,7 +45,6 @@ export default function DashboardReportsPage() {
       </Button>
 
       <PageHeader
-        eyebrow="Reports"
         title={dashboard.data ? `Reports for ${name()}` : "Dashboard reports"}
         description="Email this dashboard on a schedule or download a snapshot now. The live widgets and the emailed copy are the same view."
       />

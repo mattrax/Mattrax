@@ -177,7 +177,6 @@ export default function ApplicationsPage() {
   return (
     <Page>
       <PageHeader
-        eyebrow="Applications"
         title="Applications"
         description="Catalogue installers and assign them to groups or devices."
         meta={

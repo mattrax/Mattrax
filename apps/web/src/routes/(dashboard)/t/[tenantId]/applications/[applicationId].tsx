@@ -752,7 +752,6 @@ export default function ApplicationDetailPage() {
         />
       </Show>
       <PageHeader
-        eyebrow="Application"
         title={row()?.name ?? "Application"}
         description="Catalogue metadata, assignments and delivery."
         meta={

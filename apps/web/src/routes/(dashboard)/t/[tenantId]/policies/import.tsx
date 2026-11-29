@@ -336,7 +336,6 @@ export default function ImportPolicyPage() {
           ← {row() ? "Back to policy" : "Back to policies"}
         </a>
         <PageHeader
-          eyebrow="Policies"
           title={row() ? `Import into ${row()!.name}` : "Import policy"}
           description={
             row()

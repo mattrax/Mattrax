@@ -142,15 +142,11 @@ export function PageHeader(props: {
   title: string;
   description?: string;
   actions?: JSX.Element;
-  eyebrow?: string;
   meta?: JSX.Element;
 }) {
   return (
     <UIPageHeader class="sm:items-center">
       <PageHeaderBody>
-        <Show when={props.eyebrow}>
-          <div class="label-caps mb-1.5">{props.eyebrow}</div>
-        </Show>
         <PageTitle>{props.title}</PageTitle>
         <Show when={props.description}>
           <PageDescription class="mt-1 max-w-2xl">

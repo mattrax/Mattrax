@@ -79,7 +79,6 @@ export default function NewPolicyPage() {
     <Show when={can("policies.write")} fallback={<AccessDenied />}>
       <Page>
         <PageHeader
-          eyebrow="Policies"
           title="Create policy"
           description="Create a policy, then configure payloads in the editor or start from a CIS benchmark."
         />

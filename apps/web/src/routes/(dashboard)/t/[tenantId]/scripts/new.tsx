@@ -68,7 +68,6 @@ export default function NewScriptPage() {
     <Show when={can("scripts.write")} fallback={<AccessDenied />}>
       <Page>
         <PageHeader
-          eyebrow="Scripts"
           title="New script"
           description="Scripts execute arbitrary code on managed devices. Editing one later requires a fresh confirmation."
         />

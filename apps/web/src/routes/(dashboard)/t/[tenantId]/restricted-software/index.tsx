@@ -244,7 +244,6 @@ export default function RestrictedSoftwarePage() {
     <Show when={can("restricted_software.read")} fallback={<AccessDenied />}>
       <Page>
         <PageHeader
-          eyebrow="Software"
           title="Restricted software"
           description="Deny-list applications, record violations and enforce removal where a platform supports it."
           meta={

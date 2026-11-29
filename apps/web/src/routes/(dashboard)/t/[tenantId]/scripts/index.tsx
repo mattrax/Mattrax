@@ -150,7 +150,6 @@ export default function ScriptsPage() {
     <Show when={can("scripts.read")} fallback={<AccessDenied />}>
       <Page>
         <PageHeader
-          eyebrow="Automation"
           title="Scripts"
           description="Run shell or PowerShell scripts on managed devices, on a schedule or on demand."
           meta={

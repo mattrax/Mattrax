@@ -225,7 +225,6 @@ export default function PoliciesPage() {
   return (
     <Page>
       <PageHeader
-        eyebrow="Configuration"
         title="Policies"
         description="Configure device restrictions, payloads, and deployment behavior."
         meta={

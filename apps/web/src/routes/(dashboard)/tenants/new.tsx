@@ -49,7 +49,6 @@ export default function NewTenantPage() {
       </a>
 
       <PageHeader
-        eyebrow="New tenant"
         title="Create tenant"
         description="Tenants scope all MDM resources and team access."
       />
