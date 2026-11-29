@@ -245,6 +245,15 @@ export const PASSPHRASE_PBKDF2_ITERATIONS = 600_000;
  */
 export const PASSPHRASE_PBKDF2_MIN_ITERATIONS = 100_000;
 
+/**
+ * The message {@link openWithPassphrase} reports when AES-GCM rejects the key.
+ * It covers a wrong passphrase and a modified envelope alike: the cipher cannot
+ * distinguish them, and callers that must branch on the cause compare this
+ * constant rather than a copied literal.
+ */
+export const WRONG_PASSPHRASE_MESSAGE =
+  "The passphrase is incorrect or the archive has been modified";
+
 const PASSPHRASE_SALT_BYTES = 16;
 const PASSPHRASE_IV_BYTES = 12;
 const PASSPHRASE_MAX_ITERATIONS = 5_000_000;
@@ -414,7 +423,7 @@ export async function openWithPassphrase(
       toArrayBuffer(strictBase64ToBytes(envelope.ciphertext)),
     );
   } catch {
-    throw new Error("The passphrase is incorrect or the archive has been modified");
+    throw new Error(WRONG_PASSPHRASE_MESSAGE);
   }
 
   return new TextDecoder().decode(plaintext);

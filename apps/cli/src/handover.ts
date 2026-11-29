@@ -1,4 +1,4 @@
-import { openWithPassphrase } from "@mattrax/crypto";
+import { openWithPassphrase, WRONG_PASSPHRASE_MESSAGE } from "@mattrax/crypto";
 import type { PassphraseEnvelope } from "@mattrax/crypto";
 import {
   CUTOVER_FORMAT,
@@ -38,12 +38,6 @@ const isCutoverEnvelope = (value: unknown): value is { readonly format: string }
   value !== null &&
   "format" in value &&
   (value as { readonly format?: unknown }).format === CUTOVER_FORMAT;
-
-/**
- * The one failure `@mattrax/crypto` reports when AES-GCM authentication
- * rejects the key. Everything else it throws is a malformed envelope.
- */
-const WRONG_PASSPHRASE_MESSAGE = "The passphrase is incorrect or the archive has been modified";
 
 const malformed = (message: string): MalformedArchive => new MalformedArchive({ message });
 

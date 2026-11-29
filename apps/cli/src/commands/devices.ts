@@ -324,7 +324,7 @@ const handoverDecrypt = Command.make(
             message: cause.message,
             hint:
               cause._tag === "BadPassphrase"
-                ? "The passphrase did not decrypt this archive. Check it and try again."
+                ? "The passphrase is wrong, or the archive was modified. Check the file and passphrase and try again."
                 : "Check that the file is the cutover or handover archive Mattrax exported.",
           }),
       ),

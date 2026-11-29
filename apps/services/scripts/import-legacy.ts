@@ -20,7 +20,7 @@ class LegacyImportError extends Schema.TaggedError<LegacyImportError>()("LegacyI
   message: Schema.String,
 }) {}
 
-/** Enough overlap to hide round-trip latency without flooding one connection. */
+/** Each database gets a pool of this size so copies actually overlap. */
 const IMPORT_CONCURRENCY = 4;
 
 const sourceUrl = process.env.SOURCE_DATABASE_URL?.trim();
@@ -40,23 +40,32 @@ const messageOf = (cause: unknown): string =>
 const failure = (context: string, cause: unknown): LegacyImportError =>
   new LegacyImportError({ message: `${context}: ${messageOf(cause)}` });
 
-type Connection = Awaited<ReturnType<typeof mysql.createConnection>>;
+type Pool = ReturnType<typeof mysql.createPool>;
 
 const acquire = (config: typeof sourceConfig, label: string) =>
   Effect.tryPromise({
-    try: () =>
-      mysql.createConnection({
+    try: async () => {
+      const pool = mysql.createPool({
         ...mysqlConnectionOptions(config),
         multipleStatements: false,
         timezone: "Z",
-      }),
+        connectionLimit: IMPORT_CONCURRENCY,
+        waitForConnections: true,
+      });
+      // createPool connects lazily; check the credentials now so a bad URL is
+      // reported as a connection failure instead of the first table read.
+      const connection = await pool.getConnection();
+      connection.release();
+
+      return pool;
+    },
     catch: (cause) => failure(`Connecting to the ${label} database failed`, cause),
   });
 
-const release = (connection: Connection) =>
+const release = (pool: Pool) =>
   Effect.tryPromise({
-    try: () => connection.end(),
-    catch: (cause) => failure("Closing a database connection failed", cause),
+    try: () => pool.end(),
+    catch: (cause) => failure("Closing a database pool failed", cause),
   }).pipe(Effect.orDie);
 
 /** Run one source read, naming the table and operation on failure. */
@@ -87,10 +96,7 @@ const copyRows = <Row>(
     { concurrency: IMPORT_CONCURRENCY, discard: true },
   );
 
-const importRows = (
-  source: Connection,
-  target: Connection,
-): Effect.Effect<void, LegacyImportError> =>
+const importRows = (source: Pool, target: Pool): Effect.Effect<void, LegacyImportError> =>
   Effect.gen(function* () {
     const hasTable = (name: string): Effect.Effect<boolean, LegacyImportError> =>
       read(name, "Checking whether the source table", async () => {
