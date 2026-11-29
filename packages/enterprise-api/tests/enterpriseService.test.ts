@@ -249,6 +249,51 @@ describe("enterprise service tenant flow", () => {
     ]);
   });
 
+  it("defaults a new tenant's support email to the creating user's email", async () => {
+    const { db, service, headers } = await makeContext();
+
+    // No support email in the payload → the creating user's address.
+    const created = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+    expect(db.store.organization).toMatchObject([
+      { id: created.id, supportEmail: "owner@example.com" },
+    ]);
+    expect(db.store.organization[0]?.supportEmail).not.toBe("hello@mattrax.app");
+
+    // Enrollment resolves to the tenant's own email, not a Mattrax address.
+    const enrollment = await runEffect(service.getEnrollment(created.id, undefined));
+    expect(enrollment.branding.supportEmail).toBe("owner@example.com");
+
+    // An explicit, non-blank support email in the payload still wins.
+    const explicit = await runEffect(
+      service.createTenant(request(headers), {
+        name: "Beta",
+        slug: "beta",
+        supportEmail: "help@beta.test",
+      }),
+    );
+    expect(db.store.organization.find((row: any) => row.id === explicit.id)).toMatchObject({
+      supportEmail: "help@beta.test",
+    });
+
+    // Blank support email is treated as unset → the creating user's address.
+    const blank = await runEffect(
+      service.createTenant(request(headers), { name: "Gamma", slug: "gamma", supportEmail: "   " }),
+    );
+    expect(db.store.organization.find((row: any) => row.id === blank.id)).toMatchObject({
+      supportEmail: "owner@example.com",
+    });
+
+    // An explicitly nulled support email also falls back to the creator.
+    const nulled = await runEffect(
+      service.createTenant(request(headers), { name: "Delta", slug: "delta", supportEmail: null }),
+    );
+    expect(db.store.organization.find((row: any) => row.id === nulled.id)).toMatchObject({
+      supportEmail: "owner@example.com",
+    });
+  });
+
   it("includes tenant members in cross-entity search", async () => {
     const { service, headers } = await makeContext();
 
@@ -560,7 +605,8 @@ describe("enterprise service tenant flow", () => {
         slug: "acme",
         logo: null,
         displayName: null,
-        supportEmail: null,
+        // New tenants default support email to the creating user's address.
+        supportEmail: "owner@example.com",
         brandColor: null,
         role: "owner",
         roleId: null,
@@ -610,7 +656,9 @@ describe("enterprise service tenant flow", () => {
     expect(fallback.branding).toEqual({
       displayName: "Plain",
       logo: null,
-      supportEmail: "hello@mattrax.app",
+      // Unconfigured tenants fall back to the creating user's address, not a
+      // hosted Mattrax support address.
+      supportEmail: "owner@example.com",
       brandColor: "#1c1917",
     });
   });
@@ -645,7 +693,7 @@ describe("enterprise service tenant flow", () => {
       brandColor: "#aabbcc",
     });
 
-    // Clearing a value restores the default at read time.
+    // Clearing a value restores the tenant-email default at read time.
     await runEffect(
       service.patchTenant(request(headers), tenant.id, {
         displayName: null,
@@ -656,7 +704,9 @@ describe("enterprise service tenant flow", () => {
     const enrollment = await runEffect(service.getEnrollment(tenant.id, undefined));
     expect(enrollment.branding).toMatchObject({
       displayName: "Acme",
-      supportEmail: "hello@mattrax.app",
+      // Cleared support email falls back to the tenant owner's address, not a
+      // hosted Mattrax support address.
+      supportEmail: "owner@example.com",
       brandColor: "#1c1917",
     });
   });
@@ -685,7 +735,8 @@ describe("enterprise service tenant flow", () => {
 
     await expect(runEffect(service.getTenant(request(headers), second.id))).resolves.toMatchObject({
       displayName: "Second Brand",
-      supportEmail: null,
+      // New tenants default support email to the creating user's address.
+      supportEmail: "owner@example.com",
       brandColor: null,
     });
 
@@ -694,7 +745,7 @@ describe("enterprise service tenant flow", () => {
     expect(firstEnrollment.branding.displayName).toBe("First Brand");
     expect(firstEnrollment.branding.supportEmail).toBe("first@example.test");
     expect(secondEnrollment.branding.displayName).toBe("Second Brand");
-    expect(secondEnrollment.branding.supportEmail).toBe("hello@mattrax.app");
+    expect(secondEnrollment.branding.supportEmail).toBe("owner@example.com");
   });
 
   it("records product analytics for identified tenant operations", async () => {

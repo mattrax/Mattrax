@@ -26,6 +26,13 @@ export type TenantBrandingSource = {
   readonly logo?: string | null;
   readonly supportEmail?: string | null;
   readonly brandColor?: string | null;
+  /**
+   * Tenant's own contact email, used as the support-email fallback when no
+   * explicit `supportEmail` is configured. A tenant's own address always wins
+   * over the hosted Mattrax default; the default only applies when no tenant
+   * email is known at all.
+   */
+  readonly email?: string | null;
 };
 
 export type ResolvedTenantBranding = {
@@ -78,7 +85,7 @@ export const isLogoUrl = (value: string): boolean => {
 export const resolveTenantBranding = (source: TenantBrandingSource): ResolvedTenantBranding => ({
   displayName: nonEmpty(source.displayName) ?? nonEmpty(source.name) ?? DEFAULT_BRAND_NAME,
   logo: nonEmpty(source.logo) ?? null,
-  supportEmail: nonEmpty(source.supportEmail) ?? DEFAULT_SUPPORT_EMAIL,
+  supportEmail: nonEmpty(source.supportEmail) ?? nonEmpty(source.email) ?? DEFAULT_SUPPORT_EMAIL,
   brandColor: normalizeBrandColor(source.brandColor ?? "") ?? DEFAULT_BRAND_COLOR,
 });
 
