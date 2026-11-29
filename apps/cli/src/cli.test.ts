@@ -228,6 +228,45 @@ describe("CLI argument parsing", () => {
     }
   });
 
+  it("writes the same unredacted policy document to stdout and --output", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "mattrax-cli-policy-data-"));
+    const output = join(directory, "policies.json");
+    const policy: PolicyRow = {
+      id: "p1",
+      name: "Web clip",
+      notes: null,
+      priority: 10,
+      configurations: {
+        "mttx.apple.custom.web-clip": {
+          url: "https://example.test/portal?token=secret-value&code=sample",
+          apiToken: "mtx_abcdefghijkl",
+        },
+      },
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    };
+    const api = fakeApi({ getPolicy: () => Effect.succeed(policy) });
+
+    try {
+      await run(["policies", "export", "--id", "p1", "--format", "json", "--output", output], api, {
+        lines: [],
+        err: [],
+      });
+
+      const stdout: Capture = { lines: [], err: [] };
+      await run(["policies", "export", "--id", "p1", "--format", "json"], api, stdout);
+
+      const text = await readFile(output, "utf8");
+      const printed = stdout.lines.join("\n");
+
+      expect(printed).toBe(text.trimEnd());
+      expect(printed).toContain("token=secret-value");
+      expect(printed).toContain("mtx_abcdefghijkl");
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it("requires --yes for unenrollment", async () => {
     const capture: Capture = { lines: [], err: [] };
 

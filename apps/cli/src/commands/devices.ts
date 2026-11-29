@@ -2,7 +2,7 @@ import { Effect, FileSystem, Option } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import type { DeviceSearchRow } from "@mattrax/enterprise-domain/client";
 import { decodeMattraxArchive } from "../handover.ts";
-import { formatJson, formatKeyValues, formatTable, line } from "../output.ts";
+import { formatJson, formatKeyValues, formatTable, line, rawLine } from "../output.ts";
 import { CliFailure, environmentValue } from "../settings.ts";
 import { CliSecureFileStore } from "../secureFileStore.ts";
 import { commandContext, requireConfirmation, resolveGroupId, resolveTenantId } from "./shared.ts";
@@ -341,7 +341,7 @@ const handoverDecrypt = Command.make(
       return;
     }
 
-    yield* line(body);
+    yield* rawLine(body);
   }),
 ).pipe(Command.withDescription("Decrypt a handover or cutover archive without uploading it"));
 

@@ -1,4 +1,5 @@
 import { Context, Effect, Layer, PlatformError, Stdio, Stream } from "effect";
+import { redactSecrets } from "./redact.ts";
 
 export interface CliOutputContract {
   readonly out: (text: string) => Effect.Effect<void, PlatformError.PlatformError>;
@@ -27,19 +28,32 @@ export const processOutputLayer = Layer.effect(
   CliOutput,
   Effect.map(Stdio.Stdio, (stdio) =>
     CliOutput.of({
+      // Diagnostics are redacted at the sink as well as in `errorLine` so a
+      // future command cannot leak by writing to CliOutput directly. Stdout is
+      // not rewritten because data documents must reach the pipe unchanged.
       out: (text) => write(stdio, "out", text),
-      err: (text) => write(stdio, "err", text),
+      err: (text) => write(stdio, "err", redactSecrets(text)),
     }),
   ),
 );
 
 export const line = (text: string): Effect.Effect<void, PlatformError.PlatformError, CliOutput> =>
+  Effect.flatMap(CliOutput, (output) => output.out(redactSecrets(text)));
+
+/**
+ * Write a data document (an export or decrypted archive) without redaction.
+ * Such documents are portable and their stdout form must equal the file form
+ * written by `-o`, otherwise an export→apply round trip changes the data.
+ */
+export const rawLine = (
+  text: string,
+): Effect.Effect<void, PlatformError.PlatformError, CliOutput> =>
   Effect.flatMap(CliOutput, (output) => output.out(text));
 
 export const errorLine = (
   text: string,
 ): Effect.Effect<void, PlatformError.PlatformError, CliOutput> =>
-  Effect.flatMap(CliOutput, (output) => output.err(text));
+  Effect.flatMap(CliOutput, (output) => output.err(redactSecrets(text)));
 
 export const formatJson = <A>(value: A): string => JSON.stringify(value, null, 2);
 
