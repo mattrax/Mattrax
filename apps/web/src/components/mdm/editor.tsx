@@ -108,7 +108,10 @@ export default function PolicyConfigurationEditor() {
     queryFn: () => enterprise.getPolicyVariables(params.tenantId),
   }));
 
-  const row = () => Option.getOrUndefined(decodePolicyRow(policy.data));
+  // Read the async data only once the query has settled; reading a pending
+  // value from a createEffect/untracked callback raises PENDING_ASYNC.
+  const row = () =>
+    policy.isSuccess ? Option.getOrUndefined(decodePolicyRow(policy.data)) : undefined;
   const seededPolicyId = createMemo(() => row()?.id);
   const guard = createStaleWriteGuard(() => row()?.updatedAt);
   const [canEdit, setCanEdit] = createSignal(false);
