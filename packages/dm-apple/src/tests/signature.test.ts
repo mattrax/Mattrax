@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import { beforeAll, describe, expect, it } from "vitest";
 
 const NOW = Date.parse("2026-11-01T00:00:00Z");
@@ -6,9 +7,11 @@ import * as asn1js from "asn1js";
 import * as pkijs from "pkijs";
 import { pemEncode } from "@mattrax/crypto";
 import {
+  AppleSignatureError,
   CLIENT_AUTH_EKU_OID,
   MAX_MDM_SIGNATURE_BASE64_LENGTH,
   verifyMdmSignature,
+  verifyMdmSignatureEffect,
   verifyScepPkcsReqSignature,
 } from "../signature.js";
 
@@ -437,6 +440,26 @@ describe("verifyMdmSignature", () => {
         caCertPems: [ca.pem],
       }),
     ).rejects.toThrow(/not valid CMS/i);
+  });
+
+  it("preserves a typed verification failure through the Effect API", async () => {
+    const ca = await createCa("Test CA");
+
+    const error = await Effect.runPromise(
+      Effect.flip(
+        verifyMdmSignatureEffect({
+          signature: "!!!!",
+          body: body(),
+          caCertPems: [ca.pem],
+        }),
+      ),
+    );
+
+    expect(error).toBeInstanceOf(AppleSignatureError);
+    expect(error).toMatchObject({
+      _tag: "AppleSignatureError",
+      reason: "invalid_base64",
+    });
   });
 
   it("binds the signer to a supplied mTLS identity", async () => {

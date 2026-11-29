@@ -229,6 +229,68 @@ describe("Apple lock screen profile check-in", () => {
     ).toHaveLength(0);
   });
 
+  it("skips an unreadable command while reconciling the rest of the history", async () => {
+    const { db, backend } = setup();
+
+    await enroll(backend);
+    configure(db, { osVersion: "14.8" });
+
+    const deviceId = String(storedDevice(db).id);
+    const profile = await buildAppleLockScreenProfile({
+      deviceId,
+      message: "If found, return to the IT desk",
+      assetTagInfo: null,
+    });
+
+    Object.assign(storedDevice(db), {
+      lockScreenMessage: "If found, return to the IT desk",
+      lockScreenIncludeAssetTag: false,
+      queuedLockScreenName: storedDevice(db).name,
+      queuedLockScreenDigest: await profileDigest(profile.content),
+      queuedLockScreenAt: now,
+    });
+
+    const readable = {
+      id: "profile-readable",
+      organizationId: "org-1",
+      deviceId,
+      requestType: "InstallProfile",
+      payload: installProfilePayload(profile),
+      status: "succeeded",
+      dedupeKey: null,
+      expiresAt: new Date(now.getTime() + 60 * 60 * 1000),
+      resultStatus: "Acknowledged",
+      resultDetail: null,
+      createdAt: now,
+      updatedAt: now,
+      __table: tableName(schema.deviceCommand),
+    };
+
+    db.store[tableName(schema.deviceCommand)]!.push(
+      readable,
+      {
+        ...readable,
+        id: "profile-unreadable",
+        payload: { sealedPayload: "not-a-valid-sealed-secret" },
+        createdAt: new Date(now.getTime() + 1),
+        updatedAt: new Date(now.getTime() + 1),
+      },
+    );
+
+    // The unreadable row loses only its own result; the readable profile still
+    // reconciles and the check-in itself succeeds.
+    await checkin(backend);
+
+    const removals = profileCommands(db).filter(
+      (row) =>
+        row.requestType === "RemoveProfile" &&
+        (row.payload as { Identifier?: string }).Identifier ===
+          appleLockScreenProfileIdentifier(deviceId),
+    );
+
+    expect(removals).toHaveLength(0);
+  });
+
   it("does not queue another profile while the installed profile is unchanged", async () => {
     const { db, backend } = setup();
 
