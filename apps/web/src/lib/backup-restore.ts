@@ -1,4 +1,9 @@
-import type { TenantExportEnvelope } from "@mattrax/enterprise-domain/client";
+import type { Schema } from "effect";
+import type {
+  TenantExportApplication,
+  TenantExportEnvelope,
+} from "@mattrax/enterprise-domain/client";
+import { canonicalJson, isTenantApplicationObjectKey } from "@mattrax/enterprise-domain/client";
 
 /**
  * A decoded restore bundle compared with the tenant it will replace.
@@ -38,8 +43,11 @@ export type RestorePreview = {
     deviceAssignments: number;
     userAssignments: number;
   };
-  /** Uploaded application files never travel in a bundle; they need re-uploading. */
-  uploadedApplications: number;
+  /**
+   * Applications whose uploaded object bytes are missing or owned by another
+   * tenant. Same-tenant in-place restores reuse objects under `a/<tenant>/`.
+   */
+  applicationsWithoutFiles: number;
   /** Whether the bundle replaces the enrollment code and platform switches. */
   replacesEnrollment: boolean;
   profile: {
@@ -54,6 +62,7 @@ type CurrentGroup = {
   notes?: string | null;
   kind?: string;
   directoryGroupId?: string | null;
+  rules?: unknown;
 };
 
 type CurrentPolicy = {
@@ -64,12 +73,29 @@ type CurrentPolicy = {
   configurations?: object;
 };
 
+type InstallerLike = {
+  platform?: string;
+  source?: string;
+  bundleId?: string | null;
+  version?: string | null;
+  manifestUrl?: string | null;
+  storeId?: string | null;
+  fileName?: string | null;
+  sha256?: string | null;
+  r2Key?: string | null;
+  minOsVersion?: string | null;
+  requiredCapability?: string | null;
+  priority?: number;
+};
+
 type CurrentApplication = {
   name: string;
   platform?: string;
   bundleId?: string | null;
   version?: string | null;
   source?: string;
+  r2Key?: string | null;
+  installers?: ReadonlyArray<InstallerLike>;
 };
 
 type CurrentPreRegistration = {
@@ -88,11 +114,18 @@ export type RestoreCurrentProfile = {
 } | null;
 
 export type RestoreCurrentState = {
+  /** Object keys are tenant-scoped; unknown disables the foreign-key check. */
+  organizationId?: string | undefined;
   profile?: RestoreCurrentProfile | undefined;
   groups?: ReadonlyArray<CurrentGroup> | undefined;
   policies?: ReadonlyArray<CurrentPolicy> | undefined;
   applications?: ReadonlyArray<CurrentApplication> | undefined;
   preRegistrations?: ReadonlyArray<CurrentPreRegistration> | undefined;
+  /**
+   * Policy names whose configuration payloads/scopes differ, computed by the
+   * server because the list endpoint only carries counts.
+   */
+  policyConfigurationChanges?: ReadonlyArray<string> | undefined;
 };
 
 const normalize = (value: string | null | undefined) => (value ?? "").trim().toLowerCase();
@@ -162,6 +195,64 @@ const compare = <Next, Current>(
 
 const shownProfileValue = (value: string | null | undefined) => (value ?? "").trim();
 
+const canonical = (value: unknown) => canonicalJson((value ?? null) as Schema.Json);
+
+const installersFor = (row: CurrentApplication | TenantExportApplication): InstallerLike[] => {
+  if (row.installers?.length) return [...row.installers];
+
+  // Restore synthesises a primary installer from the application fields when
+  // the bundle has no installer list. Compare against the same shape.
+  return [
+    {
+      platform: row.platform,
+      source: row.source,
+      bundleId: row.bundleId,
+      version: row.version,
+      manifestUrl: "manifestUrl" in row ? row.manifestUrl : null,
+      storeId: "storeId" in row ? row.storeId : null,
+      fileName: "fileName" in row ? row.fileName : null,
+      sha256: "sha256" in row ? row.sha256 : null,
+      r2Key: row.r2Key,
+    },
+  ];
+};
+
+const installerSignature = (row: CurrentApplication | TenantExportApplication) =>
+  canonical(
+    installersFor(row).map((installer) => ({
+      platform: installer.platform ?? "",
+      source: installer.source ?? "",
+      bundleId: display(installer.bundleId),
+      version: display(installer.version),
+      manifestUrl: display(installer.manifestUrl),
+      storeId: display(installer.storeId),
+      fileName: display(installer.fileName),
+      sha256: display(installer.sha256),
+      r2Key: display(installer.r2Key),
+      minOsVersion: display(installer.minOsVersion),
+      priority: installer.priority ?? 0,
+    })),
+  );
+
+const applicationLabel = (row: { name: string; platform?: string }) =>
+  row.platform ? `${row.name} (${row.platform})` : row.name;
+
+const applicationHasMissingFile = (
+  row: CurrentApplication | TenantExportApplication,
+  organizationId: string | undefined,
+) => {
+  // Without the organisation id we cannot prove ownership, so only an absent
+  // key counts as missing.
+  const owned = (key: string | null | undefined) =>
+    organizationId ? isTenantApplicationObjectKey(organizationId, key) : Boolean(key);
+
+  if (row.source === "upload" && !owned(row.r2Key)) return true;
+
+  return installersFor(row).some(
+    (installer) => installer.source === "upload" && !owned(installer.r2Key),
+  );
+};
+
 /**
  * Build the restore preview from a validated export envelope. `current` is
  * optional per collection: a role that cannot read groups still gets the
@@ -177,7 +268,12 @@ export const previewTenantRestore = (
     (row) => row.name,
     (row) => row.name,
     (row) =>
-      [row.kind ?? "manual", display(row.notes), display(row.directoryGroupId)].join("\u0000"),
+      canonical({
+        kind: row.kind ?? "manual",
+        notes: display(row.notes),
+        directoryGroupId: display(row.directoryGroupId),
+        rules: row.rules ?? null,
+      }),
     (row) => row.name,
   );
 
@@ -202,14 +298,37 @@ export const previewTenantRestore = (
   const applications = compare(
     current.applications,
     bundle.applications,
-    (row) => row.name,
-    (row) => row.name,
+    (row) => `${normalize(row.name)}\u0000${row.platform ?? ""}`,
+    applicationLabel,
     (row) =>
-      [row.platform ?? "", display(row.bundleId), display(row.version), row.source ?? ""].join(
-        "\u0000",
-      ),
-    (row) => row.name,
+      canonical({
+        platform: row.platform ?? "",
+        bundleId: display(row.bundleId),
+        version: display(row.version),
+        source: row.source ?? "",
+        installers: installerSignature(row),
+      }),
+    applicationLabel,
   );
+
+  // The policy list carries configuration counts, not payloads, so the server
+  // contributes the names whose configuration JSON or scope actually differs.
+  if (policies.comparable && (current.policyConfigurationChanges?.length ?? 0) > 0) {
+    const changed = new Set(policies.changed.map(normalize));
+    const nextByName = new Map(
+      bundle.policies.map((policy) => [normalize(policy.name), policy.name]),
+    );
+
+    for (const name of current.policyConfigurationChanges ?? []) {
+      const key = normalize(name);
+      const label = nextByName.get(key);
+
+      if (!label || changed.has(key)) continue;
+
+      policies.changed.push(label);
+      changed.add(key);
+    }
+  }
 
   // A pre-registration is identified by serial; names are metadata.
   const preRegistrations = compare(
@@ -261,10 +380,8 @@ export const previewTenantRestore = (
       deviceAssignments: bundle.deviceAssignments?.length ?? 0,
       userAssignments: bundle.userAssignments?.length ?? 0,
     },
-    uploadedApplications: bundle.applications.filter(
-      (application) =>
-        application.source === "upload" ||
-        application.installers?.some((installer) => installer.source === "upload"),
+    applicationsWithoutFiles: bundle.applications.filter((application) =>
+      applicationHasMissingFile(application, current.organizationId),
     ).length,
     replacesEnrollment: Boolean(bundle.enrollment),
     profile: {

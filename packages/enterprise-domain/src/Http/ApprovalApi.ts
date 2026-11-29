@@ -29,6 +29,8 @@ import { BulkOperationResult, IdResponse, IdsRequest } from "../Common.js";
 import {
   BackupRestoreRequest,
   BackupRestoreResponse,
+  BackupUploadRestorePreviewRequest,
+  BackupUploadRestorePreviewResponse,
   BackupUploadRestoreRequest,
   BackupUploadRestoreResponse,
   DeleteTenantResponse,
@@ -186,6 +188,21 @@ export const enterpriseApprovalApi = HttpApiGroup.make("EnterpriseApproval")
       payload: BackupRestoreRequest,
       success: BackupRestoreResponse,
     }),
+  )
+  .add(
+    HttpApiEndpoint.post(
+      "previewTenantBackupRestore",
+      "/v1/tenants/:tenantId/backups/restore/preview",
+      {
+        error: [
+          ...EnterpriseTenantWriteErrors,
+          EnterpriseBadRequest.pipe(HttpApiSchema.status(400)),
+        ],
+        params: TenantParam,
+        payload: BackupUploadRestorePreviewRequest,
+        success: BackupUploadRestorePreviewResponse,
+      },
+    ),
   )
   .add(
     HttpApiEndpoint.post("restoreTenantBackupFromUpload", "/v1/tenants/:tenantId/backups/restore", {

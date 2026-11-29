@@ -77,7 +77,7 @@ describe("restore preview", () => {
     expect(preview.collections.applications).toMatchObject({
       added: [],
       removed: [],
-      changed: ["Slack"],
+      changed: ["Slack (apple)"],
     });
     expect(preview.collections.preRegistrations).toMatchObject({
       added: ["S2"],
@@ -87,8 +87,137 @@ describe("restore preview", () => {
     expect(preview.profile.changes).toEqual([
       { label: "Display name", from: "Acme Old", to: "Acme New" },
     ]);
-    expect(preview.uploadedApplications).toBe(1);
+    expect(preview.applicationsWithoutFiles).toBe(1);
     expect(preview.totals.deviceAssignments).toBe(1);
+  });
+
+  it("counts a policy whose configuration changes when the kind count is unchanged", () => {
+    const preview = previewTenantRestore(bundle, {
+      organizationId: "org-1",
+      policies: [
+        {
+          name: "Baseline",
+          notes: "new note",
+          enabled: true,
+          configurationCount: 1,
+        },
+      ],
+      policyConfigurationChanges: ["baseline"],
+    });
+
+    expect(preview.collections.policies).toMatchObject({
+      changed: ["Baseline"],
+    });
+  });
+
+  it("warns only for uploaded application files that this tenant cannot reuse", () => {
+    const applications = [
+      {
+        key: "a1",
+        name: "Slack",
+        platform: "apple" as const,
+        source: "upload" as const,
+        groupKeys: [],
+        r2Key: "a/org-1/slack/package",
+      },
+      {
+        key: "a2",
+        name: "Printer",
+        platform: "win" as const,
+        source: "manifest" as const,
+        groupKeys: [],
+        installers: [
+          {
+            platform: "win" as const,
+            source: "upload" as const,
+            r2Key: "a/org-1/printer/installer",
+          },
+        ],
+      },
+    ];
+
+    const reused = previewTenantRestore({ ...bundle, applications } as TenantExportEnvelope, {
+      organizationId: "org-1",
+    });
+    expect(reused.applicationsWithoutFiles).toBe(0);
+
+    const foreign = previewTenantRestore(
+      {
+        ...bundle,
+        applications: [
+          { ...applications[0], r2Key: "a/org-2/slack/package" },
+          {
+            ...applications[1],
+            installers: [
+              {
+                platform: "win" as const,
+                source: "upload" as const,
+                r2Key: "a/org-2/printer/installer",
+              },
+            ],
+          },
+        ],
+      } as TenantExportEnvelope,
+      { organizationId: "org-1" },
+    );
+    expect(foreign.applicationsWithoutFiles).toBe(2);
+
+    const missingInstaller = previewTenantRestore(
+      {
+        ...bundle,
+        applications: [
+          {
+            key: "a3",
+            name: "Missing",
+            platform: "win" as const,
+            source: "manifest" as const,
+            groupKeys: [],
+            installers: [{ platform: "win" as const, source: "upload" as const }],
+          },
+        ],
+      } as TenantExportEnvelope,
+      { organizationId: "org-1" },
+    );
+    expect(missingInstaller.applicationsWithoutFiles).toBe(1);
+  });
+
+  it("keeps same-name applications on different platforms separate", () => {
+    const preview = previewTenantRestore(
+      {
+        ...bundle,
+        applications: [
+          {
+            key: "a1",
+            name: "Same",
+            platform: "apple",
+            source: "store",
+            groupKeys: [],
+          },
+          {
+            key: "a2",
+            name: "Same",
+            platform: "win",
+            source: "manifest",
+            groupKeys: [],
+          },
+        ],
+      } as TenantExportEnvelope,
+      {
+        organizationId: "org-1",
+        applications: [
+          { name: "Same", platform: "apple", source: "store" },
+          { name: "Same", platform: "win", source: "upload" },
+        ],
+      },
+    );
+
+    expect(preview.collections.applications).toMatchObject({
+      inFile: 2,
+      added: [],
+      removed: [],
+      changed: ["Same (win)"],
+      unchanged: 1,
+    });
   });
 
   it("keeps counts but skips the name diff when the current collection cannot be read", () => {

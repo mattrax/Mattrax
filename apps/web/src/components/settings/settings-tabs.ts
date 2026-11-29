@@ -60,7 +60,7 @@ export const SETTINGS_TABS: ReadonlyArray<SettingsTab> = [
     label: "Backups",
     group: "Tenant",
     description:
-      "Daily snapshots of this tenant, with download, restore, pinning and retention controls.",
+      "Daily snapshots of this tenant, with download, upload-to-restore, pinning and retention controls.",
   },
   {
     id: "approvals",

@@ -105,8 +105,10 @@ describe("settings UI contracts", () => {
 
     expect(backups).not.toContain("enterprise.restoreTenantBackup(");
     expect(backups).toContain("enterprise.restoreTenantBackupFromUpload(");
+    expect(backups).toContain("enterprise.previewTenantBackupRestore(");
     expect(backups).toContain('aria-label="Backup file"');
     expect(backups).toContain("previewTenantRestore(");
+    expect(backups).toContain("replaced verbatim from the file");
     // A stored run offers Download, Pin and Delete only.
     expect(backups).not.toContain(">Restore</Button>");
     expect(backups).not.toContain("Restore this backup?");

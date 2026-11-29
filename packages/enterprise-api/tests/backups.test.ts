@@ -417,6 +417,200 @@ describe("backup API", () => {
     expect(result.counts.policies).toBe(bundle.policies.length);
   });
 
+  it("binds an uploaded restore approval to the exact bundle", async () => {
+    const { service, db } = makeContext();
+    db.store.approval_policy.push({
+      id: "policy-restore",
+      organizationId: "org-1",
+      action: "policy.delete",
+      scopeType: "tenant",
+      scopeId: null,
+      approverPermission: null,
+      approverRole: "admin",
+      approvalsRequired: 1,
+      createdByAccountId: "user-1",
+      createdAt: now,
+      updatedAt: now,
+    });
+    const bundleA = {
+      version: 1,
+      exportedAt: now.toISOString(),
+      tenant: { name: "Acme" },
+      groups: [],
+      policies: [],
+      applications: [],
+      preRegistrations: [],
+    };
+    const bundleB = { ...bundleA, tenant: { name: "Other tenant" } };
+    const blocked = await runEffect(
+      Effect.result(
+        service.restoreTenantBackupFromUpload(request(headers), "org-1", {
+          confirm: "acme",
+          bundle: bundleA,
+        }),
+      ),
+    );
+
+    expect((blocked as any).failure._tag).toBe("ApprovalRequired");
+    const approval = db.store.approval_request[0];
+
+    expect(approval.payloadSummary["Bundle SHA-256"]).toMatch(/^[a-f0-9]{64}$/);
+    expect(approval.payloadSummary.Tenant).toBe("Acme");
+    approval.status = "approved";
+
+    const mismatch = await runEffect(
+      Effect.result(
+        service.restoreTenantBackupFromUpload(
+          request({ ...headers, "x-mattrax-approval": approval.id }),
+          "org-1",
+          { confirm: "acme", bundle: bundleB },
+        ),
+      ),
+    );
+
+    expect((mismatch as any).failure.message).toContain("different request");
+    // The mismatched attempt must not consume the approval.
+    expect(approval.consumedAt).toBeNull();
+
+    const matched = await runEffect(
+      service.restoreTenantBackupFromUpload(
+        request({ ...headers, "x-mattrax-approval": approval.id }),
+        "org-1",
+        { confirm: "acme", bundle: bundleA },
+      ),
+    );
+
+    expect(matched.preRestoreBackupId).toBeTruthy();
+  });
+
+  it("rejects an oversized uploaded restore before creating an approval", async () => {
+    const { service, db } = makeContext();
+    db.store.approval_policy.push({
+      id: "policy-restore",
+      organizationId: "org-1",
+      action: "policy.delete",
+      scopeType: "tenant",
+      scopeId: null,
+      approverPermission: null,
+      approverRole: "admin",
+      approvalsRequired: 1,
+      createdByAccountId: "user-1",
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await expect(
+      runEffect(
+        service.restoreTenantBackupFromUpload(request(headers), "org-1", {
+          confirm: "acme",
+          bundle: {
+            version: 1,
+            tenant: { name: "Acme", metadata: { blob: "x".repeat(9 * 1024 * 1024) } },
+            groups: [],
+            policies: [],
+            applications: [],
+            preRegistrations: [],
+          },
+        }),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseBadRequest);
+    expect(db.store.approval_request).toHaveLength(0);
+  });
+
+  it("validates an uploaded bundle before creating an approval", async () => {
+    const { service, db } = makeContext();
+    db.store.approval_policy.push({
+      id: "policy-restore",
+      organizationId: "org-1",
+      action: "policy.delete",
+      scopeType: "tenant",
+      scopeId: null,
+      approverPermission: null,
+      approverRole: "admin",
+      approvalsRequired: 1,
+      createdByAccountId: "user-1",
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await expect(
+      runEffect(
+        service.restoreTenantBackupFromUpload(request(headers), "org-1", {
+          confirm: "acme",
+          bundle: {
+            version: 2,
+            tenant: { name: "Acme" },
+            groups: [],
+            policies: [],
+            applications: [],
+            preRegistrations: [],
+          },
+        }),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseBadRequest);
+    expect(db.store.approval_request).toHaveLength(0);
+    expect(db.store.backup_run).toHaveLength(0);
+  });
+
+  it("previews changed policy configurations without writing", async () => {
+    const { service, db } = makeContext();
+    db.store.policy.push({
+      id: "policy-1",
+      organizationId: "org-1",
+      name: "Baseline",
+      notes: null,
+      priority: 0,
+      enabled: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.configuration.push({
+      kind: "mttx.apple.device",
+      policyId: "policy-1",
+      scope: "device",
+      data: { camera: false },
+      hash: "old-hash",
+    });
+
+    const bundle = {
+      version: 1,
+      tenant: { name: "Acme" },
+      groups: [],
+      policies: [
+        {
+          key: "p1",
+          name: "Baseline",
+          configurations: { "mttx.apple.device": { camera: true } },
+        },
+      ],
+      applications: [],
+      preRegistrations: [],
+    };
+    const preview = await runEffect(
+      service.previewTenantBackupRestore(request(headers), "org-1", { bundle }),
+    );
+
+    expect(preview.changedPolicies).toEqual(["Baseline"]);
+    expect(db.store.configuration[0].data).toEqual({ camera: false });
+
+    const unchanged = await runEffect(
+      service.previewTenantBackupRestore(request(headers), "org-1", {
+        bundle: {
+          ...bundle,
+          policies: [
+            {
+              key: "p1",
+              name: "Baseline",
+              configurations: { "mttx.apple.device": { camera: false } },
+            },
+          ],
+        },
+      }),
+    );
+
+    expect(unchanged.changedPolicies).toEqual([]);
+  });
+
   it("requires the tenant slug to confirm an uploaded restore", async () => {
     const { service } = makeContext();
     const run = await runEffect(service.runTenantBackup(request(headers), "org-1"));

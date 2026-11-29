@@ -806,6 +806,7 @@ export { cookieValue } from "./Account/ssrToken.ts";
 export {
   restoreTenantFromBackup,
   restoreTenantFromUploadedBundle,
+  validateTenantRestoreBundle,
   TenantRestoreError,
 } from "./Tenant/tenantRestore.ts";
 

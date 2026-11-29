@@ -1540,6 +1540,40 @@ type RestoreSource =
   | { readonly kind: "upload"; readonly exportedAt?: string };
 
 /**
+ * Parse a bundle with the target tenant's escrow key. Validation happens
+ * before any approval request and before the pre-restore snapshot, so a
+ * malformed or incompatible file cannot consume an approval or write anything.
+ */
+const parseBundleForTenant = (
+  db: EnterpriseDb,
+  organization: EnterpriseOrganization,
+  text: string,
+): Effect.Effect<ParsedBundle, TenantRestoreError, never> =>
+  Effect.gen(function* () {
+    // Restoring into the same tenant keeps its escrow key, so a policy that
+    // escrows FileVault keys must validate against that key rather than the
+    // "new tenant" null used by import.
+    const escrowKey = yield* loadTenantEscrowKey(db, organization.id).pipe(
+      Effect.catch(() => Effect.succeed(undefined)),
+    );
+
+    return yield* parseTenantRestoreBundle(text, {
+      escrowCertificateFingerprintSha256: escrowKey?.certificateFingerprintSha256 ?? null,
+    });
+  });
+
+/**
+ * Validate an uploaded bundle for this tenant without writing anything. Used
+ * before an approval is requested and by the restore preview.
+ */
+export const validateTenantRestoreBundle = (
+  db: EnterpriseDb,
+  organization: EnterpriseOrganization,
+  bundle: TenantImportRequest,
+): Effect.Effect<void, TenantRestoreError, never> =>
+  Effect.asVoid(parseBundleForTenant(db, organization, JSON.stringify(bundle)));
+
+/**
  * Restore one decoded bundle into its own tenant. A pinned snapshot is taken
  * first so the operator can restore the pre-restore state if the bundle turns
  * out to be the wrong one. The restore itself is a single transaction.
@@ -1561,16 +1595,7 @@ const restoreTenantFromText = (
     if (options.confirm !== organization.slug)
       return yield* Effect.fail(invalid("Type the tenant slug to confirm this restore"));
 
-    // Restoring into the same tenant keeps its escrow key, so a policy that
-    // escrows FileVault keys must validate against that key rather than the
-    // "new tenant" null used by import.
-    const escrowKey = yield* loadTenantEscrowKey(db, organization.id).pipe(
-      Effect.catch(() => Effect.succeed(undefined)),
-    );
-
-    const bundle = yield* parseTenantRestoreBundle(options.text, {
-      escrowCertificateFingerprintSha256: escrowKey?.certificateFingerprintSha256 ?? null,
-    });
+    const bundle = yield* parseBundleForTenant(db, organization, options.text);
 
     const timestamp = options.now ?? new Date();
 

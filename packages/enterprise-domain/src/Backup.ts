@@ -410,6 +410,23 @@ export const BackupUploadRestoreResponse = Schema.Struct({
 
 export type BackupUploadRestoreResponse = typeof BackupUploadRestoreResponse.Type;
 
+/** Compare an uploaded bundle with this tenant before requesting approval. */
+export const BackupUploadRestorePreviewRequest = Schema.Struct({
+  bundle: TenantImportRequest,
+});
+
+export type BackupUploadRestorePreviewRequest = typeof BackupUploadRestorePreviewRequest.Type;
+
+export const BackupUploadRestorePreviewResponse = Schema.Struct({
+  /**
+   * Policies whose configuration kinds, scopes or payloads differ from the
+   * uploaded bundle. Names only: the preview never returns configuration data.
+   */
+  changedPolicies: Schema.Array(Schema.String),
+});
+
+export type BackupUploadRestorePreviewResponse = typeof BackupUploadRestorePreviewResponse.Type;
+
 export const TenantImportCounts = Schema.Struct({
   groups: Schema.Number,
   policies: Schema.Number,

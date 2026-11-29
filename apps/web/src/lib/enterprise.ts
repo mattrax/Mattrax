@@ -106,7 +106,7 @@ import type {
   TenantScepCaInfo,
   TenantImportRequest,
   TenantInfo,
-  BackupRestoreResponse,
+  BackupUploadRestorePreviewResponse,
   BackupUploadRestoreResponse,
   CreateTenantRoleRequest,
   CreateApprovalPolicyRequest,
@@ -213,7 +213,7 @@ export type {
   BillingInvoicesResponse,
   CredentialHealthResponse,
   BackupRunInfo,
-  BackupRestoreResponse,
+  BackupUploadRestorePreviewResponse,
   BackupUploadRestoreResponse,
   TenantBackupsResponse,
   StorageCategory,
@@ -1458,19 +1458,16 @@ export const enterprise = {
         }),
       { stepUp: "backup-delete" },
     ),
-  /** Restore a run into this tenant, after retyping its slug. Requires step-up. */
-  restoreTenantBackup: (
+  /** Compare an uploaded bundle with this tenant before requesting approval. */
+  previewTenantBackupRestore: (
     tenantId: RouteParam,
-    id: RouteParam,
-    confirm: string,
-  ): Promise<BackupRestoreResponse> =>
-    endpoint(
-      (api) =>
-        api.restoreTenantBackup({
-          params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
-          payload: { confirm },
-        }),
-      { stepUp: "backup-restore" },
+    bundle: TenantImportRequest,
+  ): Promise<BackupUploadRestorePreviewResponse> =>
+    endpoint((api) =>
+      api.previewTenantBackupRestore({
+        params: { tenantId: required(tenantId, "tenantId") },
+        payload: { bundle },
+      }),
     ),
   /**
    * Restore an uploaded backup or tenant export in place, after retyping the

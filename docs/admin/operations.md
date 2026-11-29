@@ -498,6 +498,7 @@ POST   /api/v1/tenants/:tenantId/backups/:id/pin
 POST   /api/v1/tenants/:tenantId/backups/:id/unpin
 DELETE /api/v1/tenants/:tenantId/backups/:id
 POST   /api/v1/tenants/:tenantId/backups/:id/restore
+POST   /api/v1/tenants/:tenantId/backups/restore/preview
 POST   /api/v1/tenants/:tenantId/backups/restore
 ```
 
@@ -515,8 +516,10 @@ deleted.
 The settings page restores only from an uploaded file: download a backup (or a tenant
 export from another deployment), then upload it. Before confirming, the page decodes the
 bundle and compares it with the current tenant, listing the groups, policies,
-applications and pre-registrations that will be added, replaced or removed. Wrong files,
-unsupported versions and tenant-slug mismatches are reported without writing anything.
+applications and pre-registrations that will be added, replaced or removed. Wrong files
+and unsupported versions are rejected without writing anything; a bundle whose source
+tenant slug differs from this tenant is clearly warned about, but the restore still
+proceeds after the confirmation step.
 
 `POST /backups/restore` accepts `{ "confirm": "<tenant-slug>", "bundle": <export> }` and
 has the same step-up, approval and pre-restore snapshot semantics as restoring a stored
