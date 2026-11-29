@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { Effect, Layer, Predicate, Schema } from "effect";
+import { Effect, Fiber, Layer, Predicate, Schema } from "effect";
 import { AppleMdmService, AppleMdmServiceLive, AppleMdmTopic } from "../service.js";
+import { AppleTopicError } from "../cert.js";
 import { AppleMdmConfig } from "../config.js";
 import type { AppleDeviceEvent } from "@mattrax/management-backend";
 import {
@@ -996,5 +997,111 @@ describe("AppleMdmService", () => {
         ),
       ).resolves.toBeNull();
     });
+  });
+});
+
+describe("AppleMdmTopic", () => {
+  const placeholder = "com.apple.mgmt.External.placeholder";
+  const config = { origin: TEST_CONFIG.origin, cloudAppleVendorCert: "vendor-cert" };
+
+  it("shares one topic extraction between concurrent callers", async () => {
+    let calls = 0;
+    let start!: () => void;
+    const started = new Promise<void>((resolve) => {
+      start = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    const topic = AppleMdmTopic.make(config, () => {
+      calls++;
+
+      return Effect.promise(async () => {
+        start();
+        await gate;
+
+        return TEST_CONFIG.topic;
+      });
+    });
+
+    const both = Effect.runPromise(
+      Effect.all([topic.get, topic.get], { concurrency: "unbounded" }),
+    );
+    await started;
+    release();
+
+    const [first, second] = await both;
+
+    expect(first).toBe(TEST_CONFIG.topic);
+    expect(second).toBe(TEST_CONFIG.topic);
+    expect(calls).toBe(1);
+  });
+
+  it("falls back to the placeholder and retries a transient extraction failure", async () => {
+    let calls = 0;
+
+    const topic = AppleMdmTopic.make(config, () =>
+      Effect.suspend(() => {
+        calls++;
+
+        if (calls === 1) {
+          return Effect.fail(new AppleTopicError({ cause: new Error("transient parse failure") }));
+        }
+
+        return Effect.succeed(TEST_CONFIG.topic);
+      }),
+    );
+
+    expect(await Effect.runPromise(topic.get)).toBe(placeholder);
+    expect(await Effect.runPromise(topic.get)).toBe(TEST_CONFIG.topic);
+    expect(calls).toBe(2);
+  });
+
+  it("does not retain an interrupted extraction", async () => {
+    let calls = 0;
+    let start!: () => void;
+    const started = new Promise<void>((resolve) => {
+      start = resolve;
+    });
+
+    const topic = AppleMdmTopic.make(config, () =>
+      Effect.suspend(() => {
+        calls++;
+
+        if (calls === 1) {
+          return Effect.promise(async () => {
+            start();
+            await new Promise<void>(() => {});
+
+            return TEST_CONFIG.topic;
+          });
+        }
+
+        return Effect.succeed(TEST_CONFIG.topic);
+      }),
+    );
+
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(topic.get);
+        yield* Effect.promise(() => started);
+        yield* Fiber.interrupt(fiber);
+
+        return yield* topic.get;
+      }),
+    );
+
+    expect(result).toBe(TEST_CONFIG.topic);
+    expect(calls).toBe(2);
+  });
+
+  it("uses the placeholder without a configured vendor certificate", async () => {
+    const topic = AppleMdmTopic.make({ origin: TEST_CONFIG.origin }, () => {
+      throw new Error("must not parse without a certificate");
+    });
+
+    expect(await Effect.runPromise(topic.get)).toBe(placeholder);
   });
 });

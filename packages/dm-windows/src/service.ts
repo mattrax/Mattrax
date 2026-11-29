@@ -1,4 +1,4 @@
-import { Context, Data, Effect, Layer } from "effect";
+import { Context, Data, Effect, Exit, Layer } from "effect";
 import type { WindowsFailurePhase } from "@mattrax/management-backend";
 import { ManagementBackend, MdmOrigin } from "@mattrax/management-backend";
 
@@ -60,24 +60,33 @@ export declare namespace WindowsMdmService {
   export type Service = WindowsMdmServiceContract;
 }
 
-/** Share one in-flight dynamic import, but allow a later request to retry it. */
-export const retryingLazyImport = <A>(importModule: () => Promise<A>) => {
-  let implementation: Promise<A> | undefined;
+/** A lazy implementation chunk could not be loaded. */
+export class WindowsImplementationLoadError extends Data.TaggedError(
+  "WindowsImplementationLoadError",
+)<{
+  cause: unknown;
+}> {}
 
-  return (): Promise<A> => {
-    if (implementation) return implementation;
-
-    const pending: Promise<A> = importModule().catch((error: unknown) => {
-      if (implementation === pending) implementation = undefined;
-
-      throw error;
-    });
-
-    implementation = pending;
-
-    return pending;
-  };
-};
+/**
+ * Share one in-flight dynamic import and only retain a successful result.
+ *
+ * `Effect.cachedWithTTL` coalesces concurrent callers onto one run and
+ * interrupts that run once every waiter has been interrupted. A zero TTL for a
+ * failed exit means a transient deploy/chunk failure is never kept, so the next
+ * request retries instead of inheriting a rejected import for the isolate.
+ */
+export const retryingLazyImport = <A>(
+  importModule: () => Promise<A>,
+): Effect.Effect<A, WindowsImplementationLoadError> =>
+  Effect.runSync(
+    Effect.cachedWithTTL(
+      Effect.tryPromise({
+        try: importModule,
+        catch: (cause) => new WindowsImplementationLoadError({ cause }),
+      }),
+      (exit) => (Exit.isSuccess(exit) ? "Infinity" : 0),
+    ),
+  );
 
 /**
  * Windows MDM protocol service.
@@ -101,20 +110,21 @@ export const WindowsMdmServiceLive = (config: { origin: string; providerId?: str
       );
 
       // A rejected chunk load is a typed error, so the routes answer with a
-      // SOAP fault instead of a defect.
+      // SOAP fault instead of a defect. The cached run is detached and joined
+      // by each request; once every waiter is cancelled the shared load is
+      // interrupted too.
       const delegate = <E>(run: (service: WindowsMdmServiceContract) => Effect.Effect<string, E>) =>
-        Effect.flatMap(
-          Effect.tryPromise({
-            try: () => load(),
-            catch: (cause) =>
+        load.pipe(
+          Effect.mapError(
+            (cause) =>
               new WindowsMdmError({
                 message:
                   "The Windows MDM protocol handler could not be loaded. Retry the request; if it persists, contact support.",
                 cause,
                 code: "implementation_unavailable",
               }),
-          }),
-          run,
+          ),
+          Effect.flatMap(run),
         );
 
       return WindowsMdmService.of({
