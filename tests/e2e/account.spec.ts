@@ -10,10 +10,22 @@ test.describe("account", () => {
     await expect(page.getByRole("heading", { name: "Active sessions" })).toBeVisible();
     await expect(page.getByText("This session")).toBeVisible();
 
+    // Signing out is a sidebar action; the current session row has no button.
+    const sessions = page.getByRole("region", { name: "Active sessions" });
+    await expect(
+      sessions.getByRole("button", { name: "Sign out", exact: true }),
+    ).toHaveCount(0);
+
+    // Sign-in attempts are part of the single activity log, not a second panel.
+    await expect(page.getByRole("heading", { name: "Login attempts" })).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Activity" })).toBeVisible();
+    await expect(page.getByLabel("Filter by event type")).toBeVisible();
+    await expect(page.getByLabel("Search account activity")).toBeVisible();
+
     const name = page.locator("#name");
     await name.fill("Renamed User");
     await page
-      .getByRole("region", { name: "Display name" })
+      .getByRole("region", { name: "Profile" })
       .getByRole("button", { name: /^Save$/ })
       .click();
     await expect

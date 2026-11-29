@@ -7,7 +7,6 @@ import { Option, Schema } from "effect";
 import { PERMISSIONS } from "@mattrax/enterprise-domain/client";
 import type { Permission } from "@mattrax/enterprise-domain/client";
 import AccountActivity from "~/components/account-activity";
-import AccountLoginAttempts from "~/components/account-login-attempts";
 import AccountSecurity from "~/components/account-security";
 import { Field, Page, PageHeader, Panel } from "~/components/mdm/common";
 import ThemeSwitcher from "~/components/theme-switcher";
@@ -256,30 +255,8 @@ export default function AccountPage() {
     if (!isServer) void refetchSessions();
   });
 
-  const revokeSession = async (id: string, current: boolean) => {
+  const revokeSession = async (id: string) => {
     setSessionsError(null);
-
-    if (current) {
-      try {
-        const result = await authClient.signOut();
-
-        if (result.error) {
-          setSessionsError(
-            errorMessage(raisedFailure(result.error), "Could not sign out. Try again."),
-          );
-
-          return;
-        }
-      } catch (error) {
-        setSessionsError(errorMessage(raisedFailure(error), "Could not sign out. Try again."));
-
-        return;
-      }
-
-      navigate("/login", { replace: true });
-
-      return;
-    }
 
     // Drop the row immediately; a failed revoke puts it back.
     const previous = sessions();
@@ -542,16 +519,8 @@ export default function AccountPage() {
             {(current) => (
               <>
                 <span class="break-all">{current()}</span>
-                <Show
-                  when={emailVerified()}
-                  fallback={<Badge variant="outline">Not verified</Badge>}
-                >
-                  <Badge
-                    variant="success"
-                    data-success-badge="verified"
-                  >
-                    Verified
-                  </Badge>
+                <Show when={!emailVerified()}>
+                  <Badge variant="outline">Not verified</Badge>
                 </Show>
               </>
             )}
@@ -560,12 +529,12 @@ export default function AccountPage() {
       />
 
       <Panel
-        title="Display name"
-        description="This is the name visible to others in your organisation."
+        title="Profile"
+        description="Your name, sign-in email and theme. These settings are personal to your account."
       >
         <form onSubmit={handleNameSave} class="flex flex-col gap-3 sm:flex-row sm:items-end">
           <div class="min-w-0 flex-1">
-            <Field label="Name">
+            <Field label="Name" hint="Visible to others in your organisation.">
               <Input
                 id="name"
                 type="text"
@@ -591,13 +560,75 @@ export default function AccountPage() {
         <Show when={nameSuccess()}>
           <p class="mt-2 text-xs text-success">Name updated successfully.</p>
         </Show>
-      </Panel>
 
-      <Panel
-        title="Appearance"
-        description="Mattrax follows your system theme unless you pick one. The choice is remembered for this account on this browser."
-      >
-        <ThemeSwitcher userId={user()?.id} class="max-w-sm" />
+        <div class="mt-5 border-t border-border pt-4">
+          <div class="mb-3">
+            <h3 class="text-xs font-medium text-foreground">Email address</h3>
+            <p class="mt-0.5 flex flex-wrap items-center gap-2 text-xs leading-relaxed text-muted-foreground">
+              Your current email is
+              <span class="font-medium text-foreground">{email()}</span>
+              <Show when={!emailVerified()}>
+                <Badge variant="outline">Not verified</Badge>
+              </Show>
+            </p>
+            <p class="mt-1 text-xs leading-relaxed text-muted-foreground">
+              A verification link will be sent to your new address. The change takes effect after
+              you confirm it.
+            </p>
+          </div>
+          <Show when={emailCancelled()}>
+            <div class="mb-4 rounded-lg border border-warning/25 bg-warning/[0.08] px-4 py-3 text-xs leading-relaxed text-warning-foreground">
+              The pending address change was cancelled. No change was made. If you did not expect a
+              change, review your active sessions below.
+            </div>
+          </Show>
+          <Show
+            when={!emailSent()}
+            fallback={
+              <div class="rounded-lg border border-success/25 bg-success/[0.08] px-4 py-3 text-xs leading-relaxed text-success">
+                Verification email sent. Please check your inbox and click the link to confirm the
+                change.
+              </div>
+            }
+          >
+            <form onSubmit={handleEmailChange} class="flex flex-col gap-3 sm:flex-row sm:items-end">
+              <div class="min-w-0 flex-1">
+                <Field label="New email address">
+                  <Input
+                    id="new-email"
+                    type="email"
+                    required
+                    class="h-8"
+                    value={newEmail()}
+                    onInput={(e) => setNewEmail(e.currentTarget.value)}
+                    placeholder="new@example.com"
+                  />
+                </Field>
+              </div>
+              <Button type="submit" variant="secondary" disabled={emailPending()}>
+                {emailPending() ? "Sending…" : "Send verification"}
+              </Button>
+            </form>
+          </Show>
+          <Show when={emailError()}>
+            {(msg) => (
+              <p role="alert" class="mt-2 text-xs text-destructive">
+                {msg()}
+              </p>
+            )}
+          </Show>
+        </div>
+
+        <div class="mt-5 border-t border-border pt-4">
+          <div class="mb-3">
+            <h3 class="text-xs font-medium text-foreground">Theme</h3>
+            <p class="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+              Mattrax follows your system theme unless you pick one. The choice is remembered for
+              this account on this browser.
+            </p>
+          </div>
+          <ThemeSwitcher userId={user()?.id} class="max-w-sm" />
+        </div>
       </Panel>
 
       <Panel
@@ -679,62 +710,86 @@ export default function AccountPage() {
       </Panel>
 
       <Panel
-        title="Email address"
-        description="A verification link will be sent to your new address. The change takes effect after you confirm it."
+        title="Agent access (MCP)"
+        description="OAuth clients you have authorised to manage Mattrax through the Model Context Protocol. API tokens work with MCP too. Revoking a client ends its access and refresh tokens immediately."
       >
-        <p class="mb-4 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-          Your current email is
-          <span class="font-medium text-foreground">{email()}</span>
-          <Show when={emailVerified()} fallback={<Badge variant="outline">Not verified</Badge>}>
-            <Badge
-              variant="success"
-              data-success-badge="verified"
-            >
-              Verified
-            </Badge>
-          </Show>
-        </p>
-        <Show when={emailCancelled()}>
-          <div class="mb-4 rounded-lg border border-warning/25 bg-warning/[0.08] px-4 py-3 text-xs leading-relaxed text-warning-foreground">
-            The pending address change was cancelled. No change was made. If you did not expect a
-            change, review your active sessions below and add another passkey.
-          </div>
-        </Show>
-        <Show
-          when={!emailSent()}
-          fallback={
-            <div class="rounded-lg border border-success/25 bg-success/[0.08] px-4 py-3 text-xs leading-relaxed text-success">
-              Verification email sent. Please check your inbox and click the link to confirm the
-              change.
-            </div>
-          }
-        >
-          <form onSubmit={handleEmailChange} class="flex flex-col gap-3 sm:flex-row sm:items-end">
-            <div class="min-w-0 flex-1">
-              <Field label="New email address">
-                <Input
-                  id="new-email"
-                  type="email"
-                  required
-                  class="h-8"
-                  value={newEmail()}
-                  onInput={(e) => setNewEmail(e.currentTarget.value)}
-                  placeholder="new@example.com"
-                />
-              </Field>
-            </div>
-            <Button type="submit" variant="secondary" disabled={emailPending()}>
-              {emailPending() ? "Sending…" : "Send verification"}
-            </Button>
-          </form>
-        </Show>
-        <Show when={emailError()}>
-          {(msg) => (
-            <p role="alert" class="mt-2 text-xs text-destructive">
-              {msg()}
+        <div class="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2">
+          <span class="text-xs text-muted-foreground">MCP endpoint</span>
+          <code class="min-w-0 flex-1 truncate font-mono text-xs text-foreground">/mcp</code>
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() => {
+              void navigator.clipboard?.writeText(`${window.location.origin}/mcp`);
+            }}
+          >
+            Copy URL
+          </Button>
+          <Button as="a" href="/docs/" size="xs" variant="ghost">
+            Docs
+          </Button>
+        </div>
+        <Show when={connections.error}>
+          {(error) => (
+            <p role="alert" class="text-xs text-destructive">
+              {errorMessage(raisedFailure(error()), "Could not load MCP connections")}
             </p>
           )}
         </Show>
+        <Show when={connectionError()}>
+          {(message) => (
+            <p role="alert" class="mb-2 text-xs text-destructive">
+              {message()}
+            </p>
+          )}
+        </Show>
+        <div class="space-y-2">
+          <For each={connections.data?.connections ?? []}>
+            {(connection) => (
+              <div class="flex flex-col gap-2 rounded-lg border border-border bg-surface p-3 sm:flex-row sm:items-center sm:justify-between">
+                <div class="min-w-0">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <p class="text-xs font-medium text-foreground">{connection.clientName}</p>
+                    <Show when={connection.revokedAt}>
+                      <Badge variant="destructive">Revoked</Badge>
+                    </Show>
+                  </div>
+                  <p class="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                    {scopeLabel(connection.permissions, connection.scopes)} · Connected{" "}
+                    {new Date(connection.createdAt).toLocaleDateString()} · Last used{" "}
+                    {connection.lastUsedAt
+                      ? new Date(connection.lastUsedAt).toLocaleString()
+                      : "never"}
+                    {connection.requestCount > 0
+                      ? ` · ${connection.requestCount} action${connection.requestCount === 1 ? "" : "s"}`
+                      : ""}
+                    {connection.lastAction ? ` · ${connection.lastAction}` : ""}
+                  </p>
+                </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={Boolean(connection.revokedAt) || revoking() === connection.id}
+                  onClick={() => void revokeConnection(connection.id)}
+                >
+                  {revoking() === connection.id ? "Revoking…" : "Revoke"}
+                </Button>
+              </div>
+            )}
+          </For>
+          <Show
+            when={
+              !connections.isPending &&
+              !connections.error &&
+              (connections.data?.connections.length ?? 0) === 0
+            }
+          >
+            <p class="text-xs text-muted-foreground">
+              No agent clients are connected. An OAuth-capable MCP client will appear here after you
+              authorise it.
+            </p>
+          </Show>
+        </div>
       </Panel>
 
       <AccountSecurity
@@ -743,10 +798,6 @@ export default function AccountPage() {
         mfaRequired={me.data?.account.mfaRequired ?? false}
         email={email() ?? ""}
       />
-
-      <AccountLoginAttempts userId={user()?.id} />
-
-      <AccountActivity userId={user()?.id} />
 
       <Show when={sessionsError()}>
         {(msg) => (
@@ -777,10 +828,7 @@ export default function AccountPage() {
                   <p class="flex flex-wrap items-center gap-2 text-xs font-medium text-foreground">
                     <span>{sessionLabel(item)}</span>
                     <Show when={item.current}>
-                      <Badge
-                        variant="success"
-                        data-success-badge="current-session"
-                      >
+                      <Badge variant="success" data-success-badge="current-session">
                         This session
                       </Badge>
                     </Show>
@@ -793,18 +841,16 @@ export default function AccountPage() {
                     {" · "}expires {new Date(item.expiresAt).toLocaleString()}
                   </p>
                 </div>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  aria-label={
-                    item.current
-                      ? "Sign out of this session"
-                      : `Revoke ${sessionLabel(item)} last used ${item.lastUsedAt ? relativeTime(item.lastUsedAt) : "never"}`
-                  }
-                  onClick={() => revokeSession(item.id, item.current)}
-                >
-                  {item.current ? "Sign out" : "Revoke"}
-                </Button>
+                <Show when={!item.current}>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    aria-label={`Revoke ${sessionLabel(item)} last used ${item.lastUsedAt ? relativeTime(item.lastUsedAt) : "never"}`}
+                    onClick={() => revokeSession(item.id)}
+                  >
+                    Revoke
+                  </Button>
+                </Show>
               </div>
             )}
           </For>
@@ -815,6 +861,8 @@ export default function AccountPage() {
           </Show>
         </div>
       </Panel>
+
+      <AccountActivity userId={user()?.id} />
 
       <Panel
         title="API tokens"
@@ -852,9 +900,7 @@ export default function AccountPage() {
               </Field>
               <Show
                 when={availablePermissions().length > 0}
-                fallback={
-                  <p class="text-xs text-muted-foreground">Loading your permissions…</p>
-                }
+                fallback={<p class="text-xs text-muted-foreground">Loading your permissions…</p>}
               >
                 <PermissionPicker
                   available={availablePermissions()}
@@ -973,89 +1019,6 @@ export default function AccountPage() {
         </div>
       </Panel>
 
-      <Panel
-        title="Agent access (MCP)"
-        description="OAuth clients you have authorised to manage Mattrax through the Model Context Protocol. API tokens above work with MCP too. Revoking a client ends its access and refresh tokens immediately."
-      >
-        <div class="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2">
-          <span class="text-xs text-muted-foreground">MCP endpoint</span>
-          <code class="min-w-0 flex-1 truncate font-mono text-xs text-foreground">/mcp</code>
-          <Button
-            size="xs"
-            variant="outline"
-            onClick={() => {
-              void navigator.clipboard?.writeText(`${window.location.origin}/mcp`);
-            }}
-          >
-            Copy URL
-          </Button>
-          <Button as="a" href="/docs/" size="xs" variant="ghost">
-            Docs
-          </Button>
-        </div>
-        <Show when={connections.error}>
-          {(error) => (
-            <p role="alert" class="text-xs text-destructive">
-              {errorMessage(raisedFailure(error()), "Could not load MCP connections")}
-            </p>
-          )}
-        </Show>
-        <Show when={connectionError()}>
-          {(message) => (
-            <p role="alert" class="mb-2 text-xs text-destructive">
-              {message()}
-            </p>
-          )}
-        </Show>
-        <div class="space-y-2">
-          <For each={connections.data?.connections ?? []}>
-            {(connection) => (
-              <div class="flex flex-col gap-2 rounded-lg border border-border bg-surface p-3 sm:flex-row sm:items-center sm:justify-between">
-                <div class="min-w-0">
-                  <div class="flex flex-wrap items-center gap-2">
-                    <p class="text-xs font-medium text-foreground">{connection.clientName}</p>
-                    <Show when={connection.revokedAt}>
-                      <Badge variant="destructive">Revoked</Badge>
-                    </Show>
-                  </div>
-                  <p class="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-                    {scopeLabel(connection.permissions, connection.scopes)} · Connected{" "}
-                    {new Date(connection.createdAt).toLocaleDateString()} · Last used{" "}
-                    {connection.lastUsedAt
-                      ? new Date(connection.lastUsedAt).toLocaleString()
-                      : "never"}
-                    {connection.requestCount > 0
-                      ? ` · ${connection.requestCount} action${connection.requestCount === 1 ? "" : "s"}`
-                      : ""}
-                    {connection.lastAction ? ` · ${connection.lastAction}` : ""}
-                  </p>
-                </div>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={Boolean(connection.revokedAt) || revoking() === connection.id}
-                  onClick={() => void revokeConnection(connection.id)}
-                >
-                  {revoking() === connection.id ? "Revoking…" : "Revoke"}
-                </Button>
-              </div>
-            )}
-          </For>
-          <Show
-            when={
-              !connections.isPending &&
-              !connections.error &&
-              (connections.data?.connections.length ?? 0) === 0
-            }
-          >
-            <p class="text-xs text-muted-foreground">
-              No agent clients are connected. An OAuth-capable MCP client will appear here after you
-              authorise it.
-            </p>
-          </Show>
-        </div>
-      </Panel>
-
       <ConfirmDialog
         open={signOutEverywhereOpen()}
         onOpenChange={setSignOutEverywhereOpen}
@@ -1071,9 +1034,7 @@ export default function AccountPage() {
         class="border-destructive/25 bg-destructive/[0.025]"
         header={
           <div class="min-w-0">
-            <h2 class="text-xs font-semibold tracking-tight text-destructive">
-              Delete account
-            </h2>
+            <h2 class="text-xs font-semibold tracking-tight text-destructive">Delete account</h2>
             <p class="mt-0.5 text-xs leading-relaxed text-muted-foreground">
               Deleting your account also deletes the tenant you own, including its devices,
               policies, audit history and subscription. Mattrax checks that you are the only member

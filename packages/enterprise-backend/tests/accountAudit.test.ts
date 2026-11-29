@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
+import { drizzle } from "drizzle-orm/mysql2";
 import {
+  accountAuditOrder,
+  accountAuditWhere,
   clientAddress,
   clientDescriptor,
   hashClientAddress,
   parseUserAgent,
 } from "../src/Account/accountAudit.ts";
-import { runEffect } from "./helpers.js";
+import { normalizeAuditSearchQuery } from "../src/Account/auditLog.ts";
+import { runEffect, schema } from "./helpers.js";
 
 const agents = {
   macChrome:
@@ -114,5 +118,45 @@ describe("client address hashing", () => {
       deviceType: "desktop",
     });
     expect(descriptor.ipHash).toMatch(/^[a-f0-9]{32}$/);
+  });
+});
+
+describe("account audit search", () => {
+  const db = drizzle.mock();
+
+  const compile = (query: Parameters<typeof normalizeAuditSearchQuery>[0]) => {
+    const filters = normalizeAuditSearchQuery(query);
+
+    return db
+      .select({ id: schema.accountAuditLog.id })
+      .from(schema.accountAuditLog)
+      .where(accountAuditWhere(schema, "account-1", filters))
+      .orderBy(...accountAuditOrder(schema))
+      .limit(filters.limit)
+      .toSQL();
+  };
+
+  it("always scopes the stream to the subject account", () => {
+    const { sql, params } = compile({});
+
+    expect(sql).toContain("`account_audit_log`.`subject_account_id` = ?");
+    expect(params).toContain("account-1");
+  });
+
+  it("searches the identifying text columns", () => {
+    const { sql, params } = compile({ q: "passkey" });
+
+    expect(sql).toContain("`account_audit_log`.`action` like ?");
+    expect(sql).toContain("`account_audit_log`.`actor_email` like ?");
+    expect(sql).toContain("`account_audit_log`.`actor_account_id` like ?");
+    expect(sql).toContain("`account_audit_log`.`target_type` like ?");
+    expect(sql).toContain("`account_audit_log`.`target_id` like ?");
+    expect(params).toContain("%passkey%");
+  });
+
+  it("escapes wildcards in a free-text search", () => {
+    const { params } = compile({ q: "100%_done" });
+
+    expect(params).toContain(String.raw`%100\%\_done%`);
   });
 });

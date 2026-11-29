@@ -8,8 +8,7 @@ import { errorMessage } from "~/lib/errors";
 import { cn } from "~/lib/utils";
 import { Input } from "@mattrax/ui";
 
-const inputClass =
-  "h-9 w-full min-w-0";
+const inputClass = "h-9 w-full min-w-0";
 
 type PasskeySummary = {
   credentialId: string;
@@ -218,9 +217,9 @@ export default function AccountSecurity(props: {
             Passkeys and two-factor authentication
           </h2>
           <p class="text-xs leading-relaxed text-muted-foreground">
-            Passkeys are the only way to sign in. Add more than one so you can still get in if a
-            device is lost. An authenticator app adds a second layer that a phished passkey alone
-            cannot satisfy.
+            Passkeys are the only way to sign in, so keep the recovery email on your account up to
+            date. An authenticator app adds a second layer that a phished passkey alone cannot
+            satisfy.
           </p>
         </div>
       </div>
@@ -229,14 +228,6 @@ export default function AccountSecurity(props: {
         <Banner tone="warning" class="mt-4">
           A tenant you belong to requires multi-factor authentication for every role. Add a passkey
           below to reach it; your account settings stay available until you do.
-        </Banner>
-      </Show>
-
-      <Show when={passkeysLoaded() && passkeys().length === 1}>
-        <Banner tone="warning" class="mt-4">
-          This is your only passkey. If you lose this device you cannot sign in. Add a second
-          passkey, and know that break-glass recovery needs access to your verified email and — in a
-          shared tenant — another owner's approval.
         </Banner>
       </Show>
 
@@ -279,21 +270,15 @@ export default function AccountSecurity(props: {
           <div class="min-w-0">
             <p class="text-xs font-medium text-foreground">Passkeys</p>
             <p class="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-              Sign in with Face ID, Touch ID, Windows Hello or a security key. Add more than one
-              passkey so a lost device cannot lock you out.
+              Sign in with Face ID, Touch ID, Windows Hello or a security key.
             </p>
           </div>
-          <Chip tone={props.passkeyEnabled ? "success" : "neutral"}>
-            {props.passkeyEnabled ? "Enabled" : "Not set up"}
-          </Chip>
+          <Show when={props.passkeyEnabled}>
+            <Chip tone="success">Enabled</Chip>
+          </Show>
         </div>
 
-        <Show
-          when={passkeysLoaded() && passkeys().length > 0}
-          fallback={
-            <p class="mt-3 text-xs text-muted-foreground">No passkeys yet. Add one to sign in.</p>
-          }
-        >
+        <Show when={passkeysLoaded() && passkeys().length > 0}>
           <ul class="mt-3 divide-y divide-border rounded-lg border border-border">
             <For each={passkeys()}>
               {(item) => (

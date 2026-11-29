@@ -254,6 +254,20 @@ export const accountAuditWhere = (
     if (condition) conditions.push(condition);
   }
 
+  if (filters.q) {
+    const pattern = `%${escapeLike(filters.q)}%`;
+
+    const condition = or(
+      like(schema.accountAuditLog.action, pattern),
+      like(schema.accountAuditLog.actorEmail, pattern),
+      like(schema.accountAuditLog.actorAccountId, pattern),
+      like(schema.accountAuditLog.targetType, pattern),
+      like(schema.accountAuditLog.targetId, pattern),
+    );
+
+    if (condition) conditions.push(condition);
+  }
+
   if (filters.from) conditions.push(gte(schema.accountAuditLog.createdAt, filters.from));
 
   if (filters.to) conditions.push(lte(schema.accountAuditLog.createdAt, filters.to));
