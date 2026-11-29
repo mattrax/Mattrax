@@ -18,6 +18,13 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const LOGO_DATA_URL = /^data:image\/(?:png|jpe?g|gif|webp|svg\+xml);base64,[a-z0-9+/=\s]+$/i;
 
+/**
+ * `organization.logo` is a MySQL TEXT column (65,535 bytes). Base64 data URLs
+ * are ASCII, so keep the encoded value under that column budget rather than
+ * letting a browser upload succeed and the write fail.
+ */
+export const TENANT_LOGO_MAX_LENGTH = 48 * 1024;
+
 const HTTP_URL = /^https?:\/\/[^\s]+$/i;
 
 export type TenantBrandingSource = {
@@ -104,6 +111,8 @@ export const validateTenantBranding = (input: {
 
   if (input.logo?.trim() && !isLogoUrl(input.logo))
     errors.logo = "Logo must be an http(s) URL, a data: image URL, or an absolute path";
+  else if ((input.logo?.trim().length ?? 0) > TENANT_LOGO_MAX_LENGTH)
+    errors.logo = "Logo is too large. Use an image under 48 KB.";
 
   if (input.supportEmail?.trim()) {
     if (!isSupportEmail(input.supportEmail))

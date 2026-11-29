@@ -259,4 +259,92 @@ describe("settings UI contracts", () => {
     expect(billing).not.toContain("Review storage usage");
     expect(billing).not.toContain("UNLIMITED_PLAN_NOTICE");
   });
+
+  it("drops the duplicated section heading from general settings", () => {
+    const general = source("index.tsx");
+
+    // The settings masthead already says "General"; the panel starts with the
+    // first field instead of repeating a "Tenant profile" title.
+    expect(general).not.toContain(`title="Tenant profile"`);
+    expect(general).not.toContain(
+      "The identifiers, name and branding shown across the dashboard and enrollment pages.",
+    );
+  });
+
+  it("summarises the delete flow as a short, scannable list", () => {
+    const general = source("index.tsx");
+
+    expect(general).toContain("Permanently removes this tenant and everything in it:");
+    expect(general).toContain(">Devices</strong>");
+    expect(general).toContain(">Billing</strong>");
+    expect(general).toContain(">Files and backups</strong>");
+    expect(general).not.toContain(
+      "Enrolled devices are sent their platform's unenroll request, the billing",
+    );
+  });
+
+  it("requires the tenant name, not the slug, and offers click-to-copy", () => {
+    const general = source("index.tsx");
+
+    expect(general).toContain("const tenantName = () => tenant.data?.name");
+    expect(general).toContain("deleteTenantConfirmationMatches");
+    expect(general).toContain("disabled={!deleteConfirmMatches() || del.isPending}");
+    expect(general).toContain('<CopyValue value={tenantName()} label="tenant name" />');
+    expect(general).toContain('for="delete-tenant-confirm"');
+    expect(general).toContain('id="delete-tenant-confirm"');
+    expect(general).toMatch(/Only a tenant with one\s+administrator can be deleted/);
+    expect(general).toContain("placeholder={tenantName()}");
+    expect(general).not.toContain("placeholder={tenant.data?.slug}");
+    expect(general).not.toContain("Type the tenant slug");
+  });
+
+  it("uploads a tenant logo image through the supported branding data URL", () => {
+    const general = source("index.tsx");
+
+    expect(general).toContain("readLogoDataUrl");
+    expect(general).toContain("LOGO_UPLOAD_MAX_BYTES");
+    expect(general).toContain('accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml"');
+    expect(general).toContain("Upload image");
+    expect(general).toContain("Uploaded image");
+    expect(general).toContain("logoIsUploaded");
+    expect(general).toContain("Current tenant logo");
+  });
+
+  it("moves the invitation form into a dialog and keeps the administrators list primary", () => {
+    const administrators = source("administrators.tsx");
+
+    expect(administrators).not.toContain(`title="Invite an administrator"`);
+    expect(administrators).toContain("<DialogTitle>Invite an administrator</DialogTitle>");
+    expect(administrators).toContain('id="invite-administrator-form"');
+    expect(administrators).toContain('form="invite-administrator-form"');
+    expect(administrators).toContain('title="Current administrators"');
+    expect(administrators).toContain("Invite administrator");
+  });
+
+  it("offers ownership transfer as a row action instead of its own panel", () => {
+    const administrators = source("administrators.tsx");
+    const row = readFileSync(
+      join(import.meta.dirname, "../../../../../components/settings/administrator-row.tsx"),
+      "utf8",
+    );
+
+    expect(administrators).not.toContain(`title="Ownership transfer"`);
+    expect(administrators).toContain("canTransferOwnership={canTransferOwnership(account)}");
+    expect(administrators).toContain("setTransferConfirm(true)");
+    expect(administrators).toContain("Ownership transfer pending");
+    expect(row).toContain("Make owner");
+    expect(row).toContain("the owner");
+  });
+
+  it("groups the administrator checkbox and identity together in a full-width row", () => {
+    const administrators = source("administrators.tsx");
+    const row = readFileSync(
+      join(import.meta.dirname, "../../../../../components/settings/administrator-row.tsx"),
+      "utf8",
+    );
+
+    expect(administrators).not.toContain('class="grid gap-5 xl:grid-cols-2"');
+    expect(row).toContain("flex min-w-0 flex-1 items-start gap-3 sm:items-center");
+    expect(row).toContain("mt-1 shrink-0 sm:mt-0");
+  });
 });

@@ -60,9 +60,7 @@ export function ScopeTagSelect(props: {
       disabled={props.disabled}
       aria-describedby={props.hint ? "scope-tag-select-hint" : undefined}
     >
-      <legend class="text-xs font-medium text-foreground">
-        {props.legend ?? "Scope tags"}
-      </legend>
+      <legend class="text-xs font-medium text-foreground">{props.legend ?? "Scope tags"}</legend>
       <Show
         when={(tags.data?.tags.length ?? 0) > 0}
         fallback={
@@ -140,7 +138,11 @@ export function ScopeTagBadges(props: {
   tagIds: ReadonlyArray<string>;
   class?: string;
 }) {
-  const tags = useQuery(() => enterpriseQueries.scopeTags(props.tenantId));
+  const tags = useQuery(() => ({
+    ...enterpriseQueries.scopeTags(props.tenantId),
+    // An untagged row renders the "—" fallback; there is no name to resolve.
+    enabled: props.tagIds.length > 0,
+  }));
 
   const names = createMemo(() => {
     const byId = new Map((tags.data?.tags ?? []).map((tag) => [tag.id, tag.name]));
@@ -211,8 +213,7 @@ export function ScopeTagAssignmentEditor(props: {
     const common = assignments.length > 0 ? new Set(assignments[0].tagIds) : new Set<string>();
 
     for (const assignment of assignments)
-      for (const tagId of common)
-        if (!assignment.tagIds.includes(tagId)) common.delete(tagId);
+      for (const tagId of common) if (!assignment.tagIds.includes(tagId)) common.delete(tagId);
 
     return [...common];
   });
@@ -223,7 +224,12 @@ export function ScopeTagAssignmentEditor(props: {
 
   if (!readable())
     return (
-      <p class={cn("rounded-lg border border-border bg-surface p-3 text-xs text-muted-foreground", props.class)}>
+      <p
+        class={cn(
+          "rounded-lg border border-border bg-surface p-3 text-xs text-muted-foreground",
+          props.class,
+        )}
+      >
         Your role cannot view this resource's scope tags.
       </p>
     );

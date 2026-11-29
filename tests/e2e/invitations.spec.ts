@@ -112,10 +112,21 @@ const tenantName = async (page: Page, tenantId: string) =>
 const openAdministrators = (page: Page, tenantId: string) =>
   gotoHydrated(page, `/t/${tenantId}/settings/administrators`);
 
+const openInviteDialog = async (page: Page) => {
+  await page.getByRole("button", { name: "Invite administrator", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Invite an administrator" });
+
+  await expect(dialog).toBeVisible();
+
+  return dialog;
+};
+
 const inviteThroughUi = async (page: Page, email: string, roleValue: string) => {
-  await page.getByLabel("Invitee email address").fill(email);
-  await page.getByLabel("Invitation role").selectOption(roleValue);
-  await page.getByRole("button", { name: "Send invitation", exact: true }).click();
+  const dialog = await openInviteDialog(page);
+
+  await dialog.getByLabel("Invitee email address").fill(email);
+  await dialog.getByLabel("Invitation role").selectOption(roleValue);
+  await dialog.getByRole("button", { name: "Send invitation", exact: true }).click();
 };
 
 test.describe("invitations", () => {
@@ -174,7 +185,7 @@ test.describe("invitations", () => {
 
     await openAdministrators(page, tenant.id);
     await expect(
-      page.getByRole("heading", { name: "Invite an administrator", exact: true }),
+      page.getByRole("button", { name: "Invite administrator", exact: true }),
     ).toBeVisible();
 
     await inviteThroughUi(page, uiEmail, "builtin:member");
@@ -231,9 +242,11 @@ test.describe("invitations", () => {
     // option, but send the invitation through the API: the picker's Solid
     // signal can still hold "Member" after selectOption changes the DOM, which
     // silently submits the wrong role when the runner is under load.
+    const roleDialog = await openInviteDialog(page);
     await expect(
-      page.getByLabel("Invitation role").locator(`option[value="role:${role.id}"]`),
+      roleDialog.getByLabel("Invitation role").locator(`option[value="role:${role.id}"]`),
     ).toHaveText(roleName);
+    await roleDialog.getByRole("button", { name: "Cancel", exact: true }).click();
     await api<{ inviteUrl: string }>(page, `/api/v1/tenants/${tenant.id}/invitations`, {
       method: "POST",
       body: JSON.stringify({ email: customEmail, role: "member", roleId: role.id }),
@@ -254,9 +267,7 @@ test.describe("invitations", () => {
       await customInvitee.getByRole("button", { name: `Join ${name}`, exact: true }).click();
       await expect(customInvitee).toHaveURL(new RegExp(`/t/${tenant.slug}/devices`));
 
-      const customMe = await customInvitee.evaluate(
-        async () => (await fetch("/api/v1/me")).json(),
-      );
+      const customMe = await customInvitee.evaluate(async () => (await fetch("/api/v1/me")).json());
 
       expect(customMe.tenants.find((item: { id: string }) => item.id === tenant.id)).toMatchObject({
         roleName,
@@ -289,7 +300,7 @@ test.describe("invitations", () => {
         administrator.getByRole("heading", { name: "Current administrators", exact: true }),
       ).toBeVisible();
       await expect(
-        administrator.getByRole("heading", { name: "Invite an administrator", exact: true }),
+        administrator.getByRole("button", { name: "Invite administrator", exact: true }),
       ).toHaveCount(0);
       await expect(
         administrator.getByRole("button", { name: "Send invitation", exact: true }),
@@ -395,9 +406,10 @@ test.describe("invitations", () => {
       await expect(anonymous.getByText(name, { exact: true }).first()).toBeVisible();
       await expect(anonymous.getByText("Auditor", { exact: true })).toBeVisible();
       await expect(anonymous.getByText(maskEmail(previewEmail), { exact: true })).toBeVisible();
-      await expect(
-        anonymous.getByRole("link", { name: "Sign in", exact: true }),
-      ).toHaveAttribute("href", /returnTo=%2Faccept-invitation%3Ftoken%3D/);
+      await expect(anonymous.getByRole("link", { name: "Sign in", exact: true })).toHaveAttribute(
+        "href",
+        /returnTo=%2Faccept-invitation%3Ftoken%3D/,
+      );
       await expect(
         anonymous.getByRole("link", { name: "Create account", exact: true }),
       ).toHaveAttribute("href", /returnTo=%2Faccept-invitation%3Ftoken%3D/);
@@ -412,7 +424,9 @@ test.describe("invitations", () => {
 
       await expect(anonymous.getByRole("heading", { name: "Wrong account" })).toBeVisible();
       await expect(anonymous.getByText(wrongEmail, { exact: true })).toBeVisible();
-      await expect(anonymous.getByText(maskEmail(previewEmail), { exact: true }).first()).toBeVisible();
+      await expect(
+        anonymous.getByText(maskEmail(previewEmail), { exact: true }).first(),
+      ).toBeVisible();
 
       await anonymous.getByRole("button", { name: "Switch account" }).click();
       await expect(anonymous).toHaveURL(/\/login\?returnTo=/);
@@ -433,7 +447,7 @@ test.describe("invitations", () => {
 
     await expect(
       page
-        .getByRole("region", { name: "Invite an administrator" })
+        .getByRole("dialog", { name: "Invite an administrator" })
         .getByRole("alert")
         .filter({ hasText: /conflicts with something that already exists/i }),
     ).toBeVisible();
