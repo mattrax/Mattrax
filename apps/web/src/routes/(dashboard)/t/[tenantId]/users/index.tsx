@@ -138,14 +138,7 @@ export default function UsersPage() {
     <Page>
       <PageHeader
         title="Users"
-        description="Directory people imported from Entra ID, Google Workspace or SCIM. Open a person to see their groups, linked devices and the policies scoped to them."
-        actions={
-          <Show when={can("identity.read")}>
-            <LinkButton variant="outline" href={routes.tenant(params.tenantId).settingsDirectory()}>
-              Directory sync
-            </LinkButton>
-          </Show>
-        }
+        description="People synced from your directory providers. Open a person to see their groups, linked devices and assigned policies."
       />
       <MdmTable<UserListRow>
         rows={rows()}
@@ -162,7 +155,7 @@ export default function UsersPage() {
           <EmptyState
             icon={User}
             title="No directory users"
-            description="Users arrive from Microsoft Entra ID, Google Workspace or SCIM directory sync. Once a user is imported they appear here with their groups and devices."
+            description="Connect a directory provider to bring in users, groups and devices. People appear here after the first sync."
             action={
               <Show when={can("identity.read")}>
                 <LinkButton href={routes.tenant(params.tenantId).settingsDirectory()}>

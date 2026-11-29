@@ -15,6 +15,8 @@ import { Checkbox } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
 import { Input } from "@mattrax/ui";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
+import { responseFailure } from "~/components/settings/http-failure";
+import { downloadBlob } from "~/lib/download";
 import {
   optimisticallyRemoveCollectionItems,
   optimisticallyUpdateCollection,
@@ -147,6 +149,10 @@ export default function AttributeSettingsPage() {
     failed: number;
   } | null>(null);
 
+  const [exportingDevices, setExportingDevices] = createSignal(false);
+  const [exportDevicesError, setExportDevicesError] = createSignal<unknown>();
+  const [exportTruncated, setExportTruncated] = createSignal(false);
+
   const invalidate = async () => {
     await qc.invalidateQueries({ queryKey: enterpriseKeys.attributes(params.tenantId) });
     await qc.invalidateQueries({ queryKey: enterpriseKeys.deviceSearch(params.tenantId) });
@@ -276,6 +282,32 @@ export default function AttributeSettingsPage() {
     setCsv(await file.text());
     setImportResults(null);
     setImportSummary(null);
+  };
+
+  const exportDevices = async () => {
+    setExportingDevices(true);
+    setExportDevicesError(undefined);
+    setExportTruncated(false);
+
+    try {
+      // Read the raw response so the export truncation header stays available.
+      const response = await enterprise.request(
+        `/api/v1/tenants/${encodeURIComponent(params.tenantId ?? "")}/devices/export`,
+      );
+
+      if (!response.ok) throw await responseFailure(response, `Export failed (${response.status})`);
+
+      const csv = await response.text();
+      setExportTruncated(response.headers.get("X-Export-Truncated") === "true");
+      downloadBlob(
+        new Blob([csv], { type: "text/csv;charset=utf-8" }),
+        `devices-${new Date().toISOString().slice(0, 10)}.csv`,
+      );
+    } catch (error) {
+      setExportDevicesError(error);
+    } finally {
+      setExportingDevices(false);
+    }
   };
 
   return (
@@ -565,10 +597,22 @@ export default function AttributeSettingsPage() {
             >
               {importValues.isPending ? "Importing…" : "Import values"}
             </Button>
-            <Button as="a" variant="outline" href={`/t/${params.tenantId}/devices`}>
-              Export from Devices
+            <Button
+              variant="outline"
+              disabled={!can("devices.read") || exportingDevices()}
+              onClick={() => void exportDevices()}
+            >
+              {exportingDevices() ? "Exporting…" : "Export devices"}
             </Button>
           </div>
+          <Show when={exportDevicesError()}>
+            <ErrorText error={exportDevicesError()} />
+          </Show>
+          <Show when={exportTruncated()}>
+            <p role="status" class="text-xs text-warning-foreground">
+              The export reached the 10,000-row limit and was truncated.
+            </p>
+          </Show>
           <Show when={importSummary()}>
             {(summary) => (
               <p class="text-xs text-muted-foreground">
