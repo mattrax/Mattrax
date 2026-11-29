@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import { drizzle } from "drizzle-orm/mysql2";
 import {
@@ -9,7 +10,7 @@ import {
   parseUserAgent,
 } from "../src/Account/accountAudit.ts";
 import { normalizeAuditSearchQuery } from "../src/Account/auditLog.ts";
-import { runEffect, schema } from "./helpers.js";
+import { makeDb, runEffect, schema } from "./helpers.js";
 
 const agents = {
   macChrome:
@@ -158,5 +159,63 @@ describe("account audit search", () => {
     const { params } = compile({ q: "100%_done" });
 
     expect(params).toContain(String.raw`%100\%\_done%`);
+  });
+
+  it("restricts rows with free text in the in-memory store", async () => {
+    const at = new Date("2026-11-29T10:00:00.000Z");
+    const db = makeDb({
+      account_audit_log: [
+        {
+          id: "passkey-row",
+          subjectAccountId: "account-1",
+          subjectEmail: "owner@example.com",
+          actorAccountId: "account-1",
+          actorEmail: "owner@example.com",
+          action: "account.passkey_added",
+          targetType: "passkey",
+          targetId: "passkey-1",
+          metadata: null,
+          createdAt: at,
+        },
+        {
+          id: "sign-in-row",
+          subjectAccountId: "account-1",
+          subjectEmail: "owner@example.com",
+          actorAccountId: "account-1",
+          actorEmail: "owner@example.com",
+          action: "account.sign_in",
+          targetType: "session",
+          targetId: "session-1",
+          metadata: null,
+          createdAt: at,
+        },
+        {
+          id: "other-account-row",
+          subjectAccountId: "account-2",
+          subjectEmail: "other@example.com",
+          actorAccountId: "account-2",
+          actorEmail: "other@example.com",
+          action: "account.passkey_added",
+          targetType: "passkey",
+          targetId: "passkey-2",
+          metadata: null,
+          createdAt: at,
+        },
+      ],
+    });
+
+    const rows = await runEffect(
+      Effect.gen(function* () {
+        return yield* db
+          .select()
+          .from(schema.accountAuditLog)
+          .where(
+            accountAuditWhere(schema, "account-1", normalizeAuditSearchQuery({ q: "passkey" })),
+          )
+          .orderBy(...accountAuditOrder(schema));
+      }),
+    );
+
+    expect(rows.map((row) => row.id)).toEqual(["passkey-row"]);
   });
 });

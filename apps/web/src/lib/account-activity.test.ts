@@ -1,11 +1,11 @@
 import { describe, expect, test } from "vitest";
 import type { AccountAuditEntry, LoginAttemptInfo } from "@mattrax/enterprise-domain/client";
 import {
-  failedLoginAttemptsSince,
+  FAILED_SIGN_IN_ACTION,
   loginAttemptFailureLabel,
   loginAttemptMatchesQuery,
   loginAttemptMethodLabel,
-  mergeAccountActivity,
+  visibleAccountActivity,
 } from "./account-activity";
 
 const auditEntry = (overrides: Partial<AccountAuditEntry> = {}): AccountAuditEntry => ({
@@ -43,50 +43,108 @@ const attempt = (overrides: Partial<LoginAttemptInfo> = {}): LoginAttemptInfo =>
   ...overrides,
 });
 
-describe("the merged account activity stream", () => {
-  test("includes failed attempts and not the successful duplicates", () => {
-    const events = mergeAccountActivity(
-      [auditEntry({ id: "audit-1", createdAt: "2026-11-29T10:00:00.000Z" })],
-      [
-        attempt({ id: "attempt-failed", createdAt: "2026-11-29T11:00:00.000Z" }),
-        attempt({
-          id: "attempt-succeeded",
-          createdAt: "2026-11-29T12:00:00.000Z",
-          success: true,
-          failureReason: null,
-        }),
-      ],
-    );
-
-    expect(events.map((event) => event.key)).toEqual(["attempt:attempt-failed", "audit:audit-1"]);
+const view = (
+  entries: ReadonlyArray<AccountAuditEntry>,
+  attempts: ReadonlyArray<LoginAttemptInfo>,
+  options: {
+    type?: string;
+    query?: string;
+    hasMoreAuditPages?: boolean;
+    oldestAuditLoaded?: string;
+  } = {},
+) =>
+  visibleAccountActivity(entries, attempts, {
+    type: options.type ?? "",
+    query: options.query ?? "",
+    hasMoreAuditPages: options.hasMoreAuditPages ?? false,
+    oldestAuditLoaded:
+      options.oldestAuditLoaded === undefined
+        ? entries.at(-1)?.createdAt
+        : options.oldestAuditLoaded,
   });
 
-  test("orders both sources newest first with a stable tiebreaker", () => {
-    const events = mergeAccountActivity(
-      [
-        auditEntry({ id: "a", createdAt: "2026-11-29T10:00:00.000Z" }),
-        auditEntry({ id: "b", createdAt: "2026-11-29T12:00:00.000Z" }),
-      ],
-      [attempt({ id: "c", createdAt: "2026-11-29T11:00:00.000Z" })],
-    );
-
-    expect(events.map((event) => event.createdAt)).toEqual([
-      "2026-11-29T12:00:00.000Z",
-      "2026-11-29T11:00:00.000Z",
-      "2026-11-29T10:00:00.000Z",
-    ]);
-  });
-
-  test("keeps failures inside the loaded audit window", () => {
+describe("the visible account activity stream", () => {
+  test("keeps older failures hidden while more audit pages remain, then restores them", () => {
+    const entries = [
+      auditEntry({ id: "newest", createdAt: "2026-11-20T10:00:00.000Z" }),
+      auditEntry({ id: "oldest", createdAt: "2026-11-10T10:00:00.000Z" }),
+    ];
     const attempts = [
-      attempt({ id: "new", createdAt: "2026-11-29T12:00:00.000Z" }),
-      attempt({ id: "old", createdAt: "2026-11-20T12:00:00.000Z" }),
+      attempt({ id: "inside", createdAt: "2026-11-21T10:00:00.000Z" }),
+      attempt({ id: "before-window", createdAt: "2026-11-09T10:00:00.000Z" }),
+    ];
+
+    expect(view(entries, attempts, { hasMoreAuditPages: true }).map((event) => event.key)).toEqual([
+      "attempt:inside",
+      "audit:newest",
+      "audit:oldest",
+    ]);
+
+    expect(view(entries, attempts, { hasMoreAuditPages: false }).map((event) => event.key)).toEqual(
+      ["attempt:inside", "audit:newest", "audit:oldest", "attempt:before-window"],
+    );
+  });
+
+  test("the Failed sign-ins filter shows failures and drops other events", () => {
+    const entries = [
+      auditEntry({ id: "sign-in", action: "account.sign_in" }),
+      auditEntry({ id: "token", action: "account.api_token_created" }),
+    ];
+    const attempts = [
+      attempt({ id: "failed" }),
+      attempt({
+        id: "succeeded",
+        success: true,
+        failureReason: null,
+        createdAt: "2026-11-29T12:00:00.000Z",
+      }),
     ];
 
     expect(
-      failedLoginAttemptsSince(attempts, "2026-11-28T00:00:00.000Z").map((item) => item.id),
-    ).toEqual(["new"]);
-    expect(failedLoginAttemptsSince(attempts, undefined)).toHaveLength(2);
+      view(entries, attempts, { type: FAILED_SIGN_IN_ACTION }).map((event) => event.key),
+    ).toEqual(["attempt:failed"]);
+  });
+
+  test("typing a query narrows audit and sign-in rows", () => {
+    const entries = [
+      auditEntry({ id: "token", action: "account.api_token_created" }),
+      auditEntry({ id: "sign-in", action: "account.sign_in" }),
+    ];
+    const attempts = [
+      attempt({ id: "chrome", browser: "Chrome" }),
+      attempt({ id: "firefox", browser: "Firefox", createdAt: "2026-11-29T09:00:00.000Z" }),
+    ];
+
+    expect(view(entries, attempts, { query: "token" }).map((event) => event.key)).toEqual([
+      "audit:token",
+    ]);
+    expect(view(entries, attempts, { query: "firefox" }).map((event) => event.key)).toEqual([
+      "attempt:firefox",
+    ]);
+  });
+
+  test("dedupes an audit sign-in failure against its attempt row", () => {
+    const createdAt = "2026-11-29T11:00:00.000Z";
+    const entries = [
+      auditEntry({
+        id: "audit-failure",
+        action: FAILED_SIGN_IN_ACTION,
+        createdAt,
+        metadata: { method: "passkey" },
+      }),
+      auditEntry({
+        id: "unmatched-audit-failure",
+        action: FAILED_SIGN_IN_ACTION,
+        createdAt: "2026-11-28T11:00:00.000Z",
+        metadata: { method: "totp" },
+      }),
+    ];
+    const attempts = [attempt({ id: "attempt-failure", createdAt })];
+
+    expect(view(entries, attempts).map((event) => event.key)).toEqual([
+      "attempt:attempt-failure",
+      "audit:unmatched-audit-failure",
+    ]);
   });
 });
 

@@ -16,12 +16,10 @@ import type {
 import {
   FAILED_SIGN_IN_ACTION,
   SIGN_IN_ACTION,
-  failedLoginAttemptsSince,
   loginAttemptDeviceLabel,
   loginAttemptFailureLabel,
-  loginAttemptMatchesQuery,
   loginAttemptMethodLabel,
-  mergeAccountActivity,
+  visibleAccountActivity,
 } from "~/lib/account-activity";
 import type { AccountActivityEvent } from "~/lib/account-activity";
 import { formatAuditAction } from "~/lib/audit-log";
@@ -31,8 +29,8 @@ import { downloadBlob } from "~/lib/download";
 const PAGE_SIZE = 25;
 
 /**
- * Actions this stream can contain. They are suggestions for the filter, not an
- * allowlist: any exact action name is accepted.
+ * Suggested event types. They are suggestions, not an allowlist: the filter
+ * accepts any exact action name and sends it to the account audit API.
  */
 const KNOWN_ACTIONS = [
   "account.sign_in",
@@ -61,9 +59,6 @@ const KNOWN_ACTIONS = [
   "account.email_delivery_failed",
   "account.deleted",
 ];
-
-const selectClass =
-  "h-8 rounded-lg border border-input bg-surface px-2.5 text-xs text-foreground outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50";
 
 const formatDate = (value: string) => {
   const date = new Date(value);
@@ -125,10 +120,11 @@ export default function AccountActivity(props: { userId: string | undefined }) {
     },
   );
 
-  const showAttempts = () => type() === "" || type() === FAILED_SIGN_IN_ACTION;
+  const selectedType = () => type().trim();
+  const showAttempts = () => selectedType() === "" || selectedType() === FAILED_SIGN_IN_ACTION;
 
   const filters = createMemo<AuditSearchQuery>(() => ({
-    action: type() === "" ? undefined : type(),
+    action: selectedType() === "" ? undefined : selectedType(),
     q: debouncedQuery() || undefined,
     limit: PAGE_SIZE,
   }));
@@ -162,19 +158,14 @@ export default function AccountActivity(props: { userId: string | undefined }) {
     () => log.data?.pages.flatMap((page) => page.entries) ?? [],
   );
 
-  const events = createMemo<AccountActivityEvent[]>(() => {
-    const attemptRows = showAttempts()
-      ? (attempts.data?.attempts ?? []).filter((attempt) =>
-          loginAttemptMatchesQuery(attempt, debouncedQuery()),
-        )
-      : [];
-
-    // When the whole stream is shown, only merge attempts inside the loaded
-    // audit window so "Load more" still advances newest-first.
-    const since = type() === "" ? entries().at(-1)?.createdAt : undefined;
-
-    return mergeAccountActivity(entries(), failedLoginAttemptsSince(attemptRows, since));
-  });
+  const events = createMemo<AccountActivityEvent[]>(() =>
+    visibleAccountActivity(entries(), attempts.data?.attempts ?? [], {
+      type: selectedType(),
+      query: debouncedQuery(),
+      oldestAuditLoaded: entries().at(-1)?.createdAt,
+      hasMoreAuditPages: Boolean(log.hasNextPage),
+    }),
+  );
 
   const activityError = () =>
     log.error ?? (showAttempts() ? attempts.error : undefined) ?? exportError();
@@ -228,7 +219,7 @@ export default function AccountActivity(props: { userId: string | undefined }) {
           <Input
             type="search"
             aria-label="Search account activity"
-            placeholder="Search action, target, actor or network…"
+            placeholder="Search action, target or actor…"
             value={query()}
             onInput={(event) => setQuery(event.currentTarget.value)}
             class="w-full"
@@ -238,49 +229,51 @@ export default function AccountActivity(props: { userId: string | undefined }) {
           </span>
         </label>
         <div class="flex flex-wrap items-end gap-2">
-          <label class="space-y-1.5">
-            <span class="block text-xs font-medium uppercase tracking-widest text-muted-foreground">
+          <label class="min-w-0 sm:w-64">
+            <span class="mb-1.5 block text-xs font-medium uppercase tracking-widest text-muted-foreground">
               Event type
             </span>
-            <select
+            <Input
+              list="account-activity-actions"
               aria-label="Filter by event type"
+              placeholder="Any event type"
               value={type()}
-              onChange={(event) => setType(event.currentTarget.value)}
-              class={selectClass}
-            >
-              <option value="">All event types</option>
-              <option value={FAILED_SIGN_IN_ACTION}>Failed sign-ins</option>
+              onInput={(event) => setType(event.currentTarget.value)}
+              class="w-full"
+            />
+            <datalist id="account-activity-actions">
+              <option value={FAILED_SIGN_IN_ACTION} label="Failed sign-ins" />
               <For each={KNOWN_ACTIONS}>
-                {(action) => <option value={action}>{formatAuditAction(action)}</option>}
+                {(action) => <option value={action} label={formatAuditAction(action)} />}
               </For>
-            </select>
+            </datalist>
           </label>
           <Button
             variant="outline"
-            disabled={exporting() !== null || type() === FAILED_SIGN_IN_ACTION}
-            title={
-              type() === FAILED_SIGN_IN_ACTION
-                ? "Rejected sign-ins are not part of the audit export."
-                : undefined
-            }
+            aria-describedby="account-activity-export-note"
+            disabled={exporting() !== null || selectedType() === FAILED_SIGN_IN_ACTION}
             onClick={() => void exportActivity("csv")}
           >
             {exporting() === "csv" ? "Exporting…" : "Export CSV"}
           </Button>
           <Button
             variant="outline"
-            disabled={exporting() !== null || type() === FAILED_SIGN_IN_ACTION}
-            title={
-              type() === FAILED_SIGN_IN_ACTION
-                ? "Rejected sign-ins are not part of the audit export."
-                : undefined
-            }
+            aria-describedby="account-activity-export-note"
+            disabled={exporting() !== null || selectedType() === FAILED_SIGN_IN_ACTION}
             onClick={() => void exportActivity("json")}
           >
             {exporting() === "json" ? "Exporting…" : "Export JSON"}
           </Button>
         </div>
       </div>
+
+      <p
+        id="account-activity-export-note"
+        class="mt-2 text-xs leading-relaxed text-muted-foreground"
+      >
+        CSV and JSON exports include account audit events. Rejected sign-ins are shown in this log
+        but are not included in the export.
+      </p>
 
       <ErrorText error={activityError()} />
 
@@ -302,7 +295,7 @@ export default function AccountActivity(props: { userId: string | undefined }) {
       <Show
         when={events().length > 0}
         fallback={
-          <p class="mt-4 text-xs text-muted-foreground">
+          <p role="status" aria-live="polite" class="mt-4 text-xs text-muted-foreground">
             {log.isPending || (showAttempts() && attempts.isPending)
               ? "Loading activity…"
               : "No activity matches these filters."}
@@ -323,7 +316,7 @@ export default function AccountActivity(props: { userId: string | undefined }) {
               {log.isFetchingNextPage ? "Loading…" : "Load more"}
             </Button>
           </Show>
-          <span class="text-xs text-muted-foreground">
+          <span role="status" aria-live="polite" class="text-xs text-muted-foreground">
             {events().length} event{events().length === 1 ? "" : "s"} loaded · newest first
           </span>
         </div>

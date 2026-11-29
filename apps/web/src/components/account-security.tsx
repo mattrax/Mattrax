@@ -339,9 +339,9 @@ export default function AccountSecurity(props: {
               A time-based code from an app such as 1Password or Google Authenticator.
             </p>
           </div>
-          <Chip tone={props.totpEnabled ? "success" : "neutral"}>
-            {props.totpEnabled ? "Enabled" : "Not set up"}
-          </Chip>
+          <Show when={props.totpEnabled}>
+            <Chip tone="success">Enabled</Chip>
+          </Show>
         </div>
 
         <Show when={!props.totpEnabled && !signedOut()}>

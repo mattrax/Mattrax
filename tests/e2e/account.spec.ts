@@ -12,9 +12,7 @@ test.describe("account", () => {
 
     // Signing out is a sidebar action; the current session row has no button.
     const sessions = page.getByRole("region", { name: "Active sessions" });
-    await expect(
-      sessions.getByRole("button", { name: "Sign out", exact: true }),
-    ).toHaveCount(0);
+    await expect(sessions.getByRole("button", { name: "Sign out", exact: true })).toHaveCount(0);
 
     // Sign-in attempts are part of the single activity log, not a second panel.
     await expect(page.getByRole("heading", { name: "Login attempts" })).toHaveCount(0);

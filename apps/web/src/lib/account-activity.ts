@@ -1,4 +1,5 @@
 import { LOGIN_ATTEMPT_FAILURES } from "@mattrax/enterprise-domain/client";
+import { Option, Schema } from "effect";
 import type {
   AccountAuditEntry,
   LoginAttemptFactor,
@@ -127,7 +128,7 @@ export const failedLoginAttemptsSince = (
 /** Merge both sources newest first, with a stable tiebreaker for equal times. */
 export const mergeAccountActivity = (
   entries: ReadonlyArray<AccountAuditEntry>,
-  attempts: ReadonlyArray<LoginAttemptInfo>,
+  failedAttempts: ReadonlyArray<LoginAttemptInfo>,
 ): AccountActivityEvent[] =>
   [
     ...entries.map((entry): AccountActivityEvent => ({
@@ -136,7 +137,7 @@ export const mergeAccountActivity = (
       createdAt: entry.createdAt,
       entry,
     })),
-    ...failedLoginAttemptsSince(attempts, undefined).map((attempt): AccountActivityEvent => ({
+    ...failedAttempts.map((attempt): AccountActivityEvent => ({
       kind: "attempt",
       key: `attempt:${attempt.id}`,
       createdAt: attempt.createdAt,
@@ -146,3 +147,80 @@ export const mergeAccountActivity = (
     (left, right) =>
       right.createdAt.localeCompare(left.createdAt) || right.key.localeCompare(left.key),
   );
+
+const auditSearchText = (entry: AccountAuditEntry): string =>
+  [entry.action, entry.actorEmail, entry.actorAccountId, entry.targetType, entry.targetId]
+    .filter((part): part is string => Boolean(part))
+    .join(" ")
+    .toLowerCase();
+
+export const accountAuditMatchesQuery = (entry: AccountAuditEntry, query: string): boolean => {
+  const needle = query.trim().toLowerCase();
+
+  return needle.length === 0 || auditSearchText(entry).includes(needle);
+};
+
+const FailureMetadata = Schema.Struct({ method: Schema.optional(Schema.String) });
+
+const decodeFailureMetadata = Schema.decodeUnknownOption(FailureMetadata);
+
+const auditFailureMethod = (entry: AccountAuditEntry): string | null =>
+  Option.getOrUndefined(decodeFailureMetadata(entry.metadata))?.method ?? null;
+
+const isDuplicateAuditFailure = (
+  entry: AccountAuditEntry,
+  failedAttempts: ReadonlyArray<LoginAttemptInfo>,
+): boolean => {
+  if (entry.action !== FAILED_SIGN_IN_ACTION) return false;
+
+  const method = auditFailureMethod(entry);
+
+  return failedAttempts.some(
+    (attempt) =>
+      attempt.createdAt === entry.createdAt && (method === null || attempt.method === method),
+  );
+};
+
+export type AccountActivityVisibility = {
+  /** Exact audit action, or an empty string for every event. */
+  readonly type: string;
+  readonly query: string;
+  /**
+   * Boundary of the newest loaded audit page. Failed attempts are only shown
+   * inside it while older audit pages remain to be loaded.
+   */
+  readonly oldestAuditLoaded: string | undefined;
+  readonly hasMoreAuditPages: boolean;
+};
+
+/**
+ * The activity rows a reader can see for the current filters.
+ *
+ * The sign-in attempt endpoint is not paginated, so once the audit stream has
+ * no next page every failure is visible. While older audit pages remain, the
+ * attempt list is clipped to the loaded audit window so "Load more" still
+ * advances newest-first.
+ */
+export const visibleAccountActivity = (
+  entries: ReadonlyArray<AccountAuditEntry>,
+  attempts: ReadonlyArray<LoginAttemptInfo>,
+  visibility: AccountActivityVisibility,
+): AccountActivityEvent[] => {
+  const type = visibility.type.trim();
+  const failedAttempts = failedLoginAttemptsSince(
+    attempts,
+    visibility.hasMoreAuditPages ? visibility.oldestAuditLoaded : undefined,
+  );
+  const matchingAttempts =
+    type === "" || type === FAILED_SIGN_IN_ACTION
+      ? failedAttempts.filter((attempt) => loginAttemptMatchesQuery(attempt, visibility.query))
+      : [];
+  const matchingEntries = entries.filter(
+    (entry) =>
+      (type === "" || entry.action === type) &&
+      accountAuditMatchesQuery(entry, visibility.query) &&
+      !isDuplicateAuditFailure(entry, failedAttempts),
+  );
+
+  return mergeAccountActivity(matchingEntries, matchingAttempts);
+};
