@@ -53,6 +53,7 @@ export default function StorageSettingsPage() {
   const manageHref = (id: string) => {
     if (id === "applications") return `${base()}/applications`;
     if (id === "policies") return `${base()}/policies`;
+    if (id === "backups") return `${base()}/settings/backups`;
 
     return `${base()}/settings`;
   };
