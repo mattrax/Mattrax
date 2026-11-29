@@ -129,6 +129,90 @@ describe("settings UI contracts", () => {
     expect(backups).not.toContain("Runs older than the configured retention window");
   });
 
+  it("gives the settings masthead and content the same gutter", () => {
+    const layout = source("../settings.tsx");
+    const masthead = layout.slice(
+      layout.indexOf('data-slot="settings-masthead"'),
+      layout.indexOf('data-slot="settings-navigation"'),
+    );
+    const content = layout.slice(
+      layout.indexOf('data-slot="settings-content"'),
+      layout.indexOf("<Loading", layout.indexOf('data-slot="settings-content"')),
+    );
+
+    // The title must sit on the same vertical edge as the tab band and the
+    // section body; differing gutters read as a broken sub-bar.
+    for (const gutter of ["px-4", "sm:px-6", "xl:px-8"]) {
+      expect(masthead).toContain(gutter);
+      expect(content).toContain(gutter);
+    }
+
+    expect(masthead).not.toContain("xl:px-12");
+    expect(masthead).not.toContain("sm:px-10");
+  });
+
+  it("cancels exactly the content pane's padding in the section tab band", () => {
+    const tabs = readFileSync(
+      join(import.meta.dirname, "../../../../../components/settings/section-tabs.tsx"),
+      "utf8",
+    );
+
+    // A band that over-cancels rides up into the masthead description. The top
+    // padding is only the pane's when the band is first, so the cancellation
+    // uses the `first:` variant and cannot overlap a notice above it.
+    expect(tabs).toContain("first:-mt-3");
+    expect(tabs).toContain("sm:first:-mt-4");
+    expect(tabs).toContain("xl:first:-mt-4");
+    expect(tabs).not.toContain("-mt-5");
+    expect(tabs).not.toContain("xl:-mt-7");
+  });
+
+  it("shows a loading state for scope tags instead of a false empty state", () => {
+    const tags = source("tags.tsx");
+    const pending = tags.indexOf("when={!tags.isPending}");
+    const empty = tags.indexOf("No scope tags yet");
+
+    expect(pending).toBeGreaterThanOrEqual(0);
+    expect(empty).toBeGreaterThan(pending);
+    expect(tags).toContain("Loading scope tags…");
+    expect(tags).toContain("<SkeletonRows rows={3} />");
+  });
+
+  it("redirects the old Legal address to About", async () => {
+    // Document requests get a real 302 from the file router's GET handler
+    // before the settings layout renders, keeping the query string.
+    const { GET } = await import("./legal");
+    const response = GET({
+      request: new Request("https://mattrax.test/t/acme/settings/legal?view=1"),
+    });
+
+    expect(response.status).toBe(302);
+    expect(response.headers.get("location")).toBe(
+      "https://mattrax.test/t/acme/settings/about?view=1",
+    );
+
+    // Client-side navigation issues no HTTP request; the page forwards on mount.
+    expect(source("legal.tsx")).toContain("replace: true");
+  });
+
+  it("gives About its own icon instead of reusing Approvals'", () => {
+    const layout = source("../settings.tsx");
+
+    expect(layout).toContain("about: Info");
+    expect(layout).toContain("approvals: ShieldCheck");
+  });
+
+  it("keeps the licence inventory collapsed on the About page", () => {
+    const about = source("about.tsx");
+
+    expect(about).toContain(`{noticesOpen() ? "Hide" : "Show"} open-source licences`);
+    expect(about).toContain("const [noticesOpen, setNoticesOpen] = createSignal(false)");
+    expect(about).toContain("enabled: enabled() && !isServer");
+    expect(about).toContain("https://github.com/oscartbeaumont/mattraxe");
+    expect(about).toContain("DEPLOYMENT_ID");
+    expect(about).toContain("/api/version");
+  });
+
   it("drops the How billing works section from billing settings", () => {
     const billing = source("billing.tsx");
 

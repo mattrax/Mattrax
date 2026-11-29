@@ -379,7 +379,7 @@ export default function CommandPalette(props: { initialOpen?: boolean } = {}) {
       audit: ["events", "history", "export"],
       billing: ["plan", "invoice", "stripe", "usage"],
       storage: ["r2", "bucket", "files", "usage", "space", "cleanup"],
-      legal: ["licences", "licenses", "open source", "notices"],
+      about: ["version", "build", "github", "source", "licences", "licenses", "open source"],
     };
 
     const settings: Command[] = SETTINGS_TABS.map((tab) => {

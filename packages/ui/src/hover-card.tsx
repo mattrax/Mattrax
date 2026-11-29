@@ -65,7 +65,9 @@ function HoverCardContent(props: HoverCardContentProps) {
       sideOffset={8}
       collisionPadding={12}
       class={cn(
-        "z-50 w-88 max-w-full overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-panel outline-none",
+        // Cards are opened from table rows, whose cells set `whitespace-nowrap`;
+        // reset it here so card copy wraps inside the card instead of spilling.
+        "z-50 w-88 max-w-full overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground whitespace-normal shadow-panel outline-none",
         // Opens from the trigger and settles in place. The global
         // reduced-motion rule keeps the fade and drops the movement.
         "origin-(--ui-popup-transform-origin,top) transition duration-150 ease-out",

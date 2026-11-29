@@ -21,11 +21,11 @@ import {
   DropdownMenuContent,
   DropdownMenuGroup,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
+  IdentityRow,
   Kbd,
   Separator,
   Sheet,
@@ -159,40 +159,61 @@ function TenantSwitcher(props: {
   const tenants = () => settledQueryData(me)?.tenants ?? [];
   const loading = () => me.isPending && !settledQueryData(me);
 
+  /** The mark, shared by the expanded row and the collapsed trigger. */
+  const mark = () => (
+    <span
+      aria-hidden="true"
+      class={cn(
+        "flex shrink-0 items-center justify-center rounded-sm bg-card font-semibold leading-none text-foreground/70 ring-1 ring-inset ring-border transition-colors group-hover:text-foreground",
+        props.collapsed ? "size-6 text-xs" : "size-5 text-xs",
+      )}
+    >
+      <Show when={active()} fallback={<Building2 class="size-3.5" />}>
+        {(tenant) => tenantInitials(tenant().name)}
+      </Show>
+    </span>
+  );
+
   return (
     <DropdownMenu placement="bottom-start">
       <DropdownMenuTrigger
         class={cn(
-          "group flex min-w-0 items-center text-left",
-          props.collapsed ? "mx-auto h-9 w-10 justify-center " : "h-8 w-full",
+          "group flex min-w-0 items-center text-left transition-colors",
+          props.collapsed
+            ? "mx-auto h-9 w-10 justify-center rounded-md hover:bg-hover"
+            : "h-8 w-full rounded-md px-2 hover:bg-hover",
         )}
         title={active() ? `Switch tenant: ${active()!.name}` : "Select tenant"}
       >
         {/* The name is composed from the visible content so assistive tech and
             the visible label stay in sync; the leading text states the action. */}
         <span class="sr-only">Switch tenant: </span>
-        <span
-          aria-hidden="true"
-          class={cn(
-            "flex shrink-0 items-center justify-center rounded-sm bg-card font-semibold leading-none text-foreground/70 ring-1 ring-inset ring-border transition-colors group-hover:text-foreground",
-            props.collapsed ? "size-6 text-xs" : "size-5 text-xs",
-          )}
+        <Show
+          when={!props.collapsed}
+          fallback={
+            <>
+              {mark()}
+              <span class="sr-only">
+                <Show when={active()} fallback="Select tenant">
+                  {(tenant) => tenant().name}
+                </Show>
+              </span>
+            </>
+          }
         >
-          <Show when={active()} fallback={<Building2 class="size-3.5" />}>
-            {(tenant) => tenantInitials(tenant().name)}
-          </Show>
-        </span>
-        <span class={props.collapsed ? "sr-only" : "min-w-0 flex-1"}>
-          <Show when={!loading()} fallback={<Skeleton class="my-0.5 h-2.5 w-24" />}>
-            <span class="block truncate text-xs font-medium leading-4 text-muted-foreground transition-colors group-hover:text-foreground group-data-[expanded]:text-foreground">
-              <Show when={active()} fallback="Select tenant">
-                {(tenant) => tenant().name}
+          <IdentityRow
+            class="w-full"
+            media={mark()}
+            labelClass="text-muted-foreground transition-colors group-hover:text-foreground group-data-[expanded]:text-foreground"
+            label={
+              <Show when={!loading()} fallback={<Skeleton class="my-0.5 h-2.5 w-24" />}>
+                <Show when={active()} fallback="Select tenant">
+                  {(tenant) => tenant().name}
+                </Show>
               </Show>
-            </span>
-          </Show>
-        </span>
-        <Show when={!props.collapsed}>
-          <ChevronsUpDown class="size-3.5 shrink-0" />
+            }
+            trailing={<ChevronsUpDown class="size-3.5 shrink-0" />}
+          />
         </Show>
       </DropdownMenuTrigger>
 
@@ -238,21 +259,22 @@ function TenantSwitcher(props: {
                     aria-current={props.activeId === tenant.id ? "true" : undefined}
                     class="h-10 cursor-pointer"
                   >
-                    <span class="flex w-full min-w-0 items-center gap-2.5">
-                      <span class="flex size-6 shrink-0 items-center justify-center rounded-xs bg-surface text-xs font-semibold leading-none text-foreground/90 ring-1 ring-inset ring-border">
-                        {tenantInitials(tenant.name)}
-                      </span>
-                      <span class="min-w-0 flex-1 leading-none">
-                        <span class="block truncate text-xs font-medium text-foreground">
-                          {tenant.name}
+                    <IdentityRow
+                      class="w-full"
+                      media={
+                        <span class="flex size-6 shrink-0 items-center justify-center rounded-xs bg-surface text-xs font-semibold leading-none text-foreground/90 ring-1 ring-inset ring-border">
+                          {tenantInitials(tenant.name)}
                         </span>
-                        <span class="mt-1 block truncate text-xs leading-none text-muted-foreground">
+                      }
+                      label={tenant.name}
+                      subtitle={
+                        <>
                           <span class="capitalize">{tenantRoleName(tenant) ?? tenant.role}</span>
                           <span class="px-1 text-subtle-foreground/40">·</span>
                           <span class="normal-case">{tenant.slug}</span>
-                        </span>
-                      </span>
-                    </span>
+                        </>
+                      }
+                    />
                   </DropdownMenuRadioItem>
                 )}
               </For>
@@ -277,9 +299,10 @@ function SearchButton() {
   return (
     <Button
       type="button"
+      variant="outline"
       onClick={open}
       aria-keyshortcuts="Meta+K Control+K"
-      class="group flex h-7 w-49 items-center justify-start"
+      class="group flex h-7 w-49 items-center justify-start text-muted-foreground hover:text-foreground"
     >
       <SearchIcon class="size-3.5 shrink-0" aria-hidden="true" />
       <span class="sr-only">Search</span>
@@ -355,6 +378,17 @@ function UserMenu(props: {
   const sidebar = () => props.variant !== "bar";
   const collapsed = () => sidebar() && props.collapsed === true;
 
+  const avatar = () => (
+    <Avatar size="sm" class="size-6">
+      <Show
+        when={user()?.image}
+        fallback={<span aria-hidden="true">{initials(user()?.name)}</span>}
+      >
+        {(image) => <img src={image()} alt="" class="size-full object-cover" />}
+      </Show>
+    </Avatar>
+  );
+
   return (
     <DropdownMenu placement={sidebar() ? "top-start" : "bottom-end"}>
       <DropdownMenuTrigger
@@ -362,8 +396,8 @@ function UserMenu(props: {
           "",
           sidebar()
             ? collapsed()
-              ? "mx-auto flex size-9 items-center justify-center "
-              : "group flex h-10 w-full items-center text-left"
+              ? "mx-auto flex size-9 items-center justify-center rounded-md transition-colors hover:bg-hover"
+              : "group flex h-10 w-full items-center rounded-md px-2 text-left transition-colors hover:bg-hover"
             : "flex size-7 items-center justify-center overflow-hidden",
         )}
         title={user()?.name ?? "Account"}
@@ -380,36 +414,25 @@ function UserMenu(props: {
             </Show>
           }
         >
-          <Avatar size="sm" class="size-6">
-            <Show
-              when={user()?.image}
-              fallback={<span aria-hidden="true">{initials(user()?.name)}</span>}
-            >
-              {(image) => <img src={image()} alt="" class="size-full object-cover" />}
-            </Show>
-          </Avatar>
-          <Show when={!collapsed()}>
-            <span class="min-w-0 flex-1" aria-hidden="true">
-              <span class="block truncate text-xs font-medium leading-4 text-foreground">
-                {user()?.name ?? "Account"}
-              </span>
-            </span>
-            <ChevronsUpDown class="size-3.5 shrink-0" />
+          <Show when={!collapsed()} fallback={avatar()}>
+            <IdentityRow
+              class="w-full"
+              aria-hidden="true"
+              media={avatar()}
+              label={user()?.name ?? "Account"}
+              trailing={<ChevronsUpDown class="size-3.5 shrink-0" />}
+            />
           </Show>
         </Show>
       </DropdownMenuTrigger>
       <DropdownMenuContent class="w-62">
         <DropdownMenuGroup>
-          <div class="flex items-center gap-2.5 px-2 py-2">
-            <Avatar size="sm" class="size-6">
-              <span aria-hidden="true">{initials(user()?.name)}</span>
-            </Avatar>
-            <span class="min-w-0">
-              <DropdownMenuLabel class="block h-auto">
-                {user()?.name}
-              </DropdownMenuLabel>
-              <span class="block truncate text-xs text-muted-foreground">{user()?.email}</span>
-            </span>
+          <div class="px-2 py-2">
+            <IdentityRow
+              media={avatar()}
+              label={user()?.name ?? "Account"}
+              subtitle={user()?.email ?? undefined}
+            />
           </div>
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
@@ -642,8 +665,8 @@ function SidebarUpdate(props: { collapsed?: boolean }) {
             onClick={reloadForDeployment}
             aria-label="A new version is available. Reload to update."
             class={cn(
-              "group mb-1 flex items-center text-left ",
-              props.collapsed ? "mx-auto size-9 justify-center" : "h-10 w-full",
+              "group mb-1 flex items-center rounded-md px-2 text-left",
+              props.collapsed ? "mx-auto size-9 justify-center px-0" : "h-10 w-full",
             )}
           >
             <span class="relative flex size-6 shrink-0 items-center justify-center rounded-full border border-border bg-card text-muted-foreground transition-colors duration-150 ease-swift group-hover:text-foreground">
@@ -658,9 +681,7 @@ function SidebarUpdate(props: { collapsed?: boolean }) {
                 <span class="block truncate text-xs font-medium leading-4 text-foreground">
                   Update available
                 </span>
-                <span class="block truncate text-xs text-muted-foreground">
-                  Reload to apply
-                </span>
+                <span class="block truncate text-xs text-muted-foreground">Reload to apply</span>
               </span>
             </Show>
           </Button>
@@ -725,7 +746,7 @@ function SidebarPanel(props: {
       </div>
 
       <Separator />
-      <div class="shrink-0 p-2">
+      <div class="shrink-0 px-2.5 py-2">
         <SidebarUpdate collapsed={props.collapsed} />
         <Show when={props.settings}>
           {(item) => (
@@ -1163,7 +1184,7 @@ export function AppShell(props: {
         <aside
           class={cn(
             "hidden h-full shrink-0 overflow-hidden border-r border-border transition-all duration-200 ease-swift lg:block",
-            sidebarCollapsed() ? "w-16" : "w-61"
+            sidebarCollapsed() ? "w-16" : "w-61",
           )}
         >
           <SidebarPanel

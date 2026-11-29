@@ -398,7 +398,7 @@ export const routes = {
           | "os-updates"
           | "billing"
           | "storage"
-          | "legal",
+          | "about",
       ) => (tab === "" ? `${base}/settings` : `${base}/settings/${tab}`),
       settingsAdministrators: () => `${base}/settings/administrators`,
       settingsDirectory: () => `${base}/settings/identity/directory`,

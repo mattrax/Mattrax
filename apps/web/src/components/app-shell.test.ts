@@ -1,0 +1,57 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+
+const source = (file: string) => readFileSync(join(import.meta.dirname, file), "utf8");
+
+describe("dashboard shell chrome", () => {
+  it("styles the topbar search as a surface control, not the primary action", () => {
+    const shell = source("app-shell.tsx");
+    const search = shell.slice(
+      shell.indexOf("function SearchButton"),
+      shell.indexOf("function HelpMenu"),
+    );
+
+    // The default Button variant is the near-black primary action, which
+    // inverts to a white block in dark mode.
+    expect(search).toContain('variant="outline"');
+    expect(search).toContain("text-muted-foreground");
+  });
+
+  it("shares one identity lockup across the chrome", () => {
+    const shell = source("app-shell.tsx");
+    const rows = shell.match(/<IdentityRow/g) ?? [];
+
+    // Exactly four call sites: the tenant switcher trigger, a tenant option, the
+    // account row and the account menu header. A fifth hand-rolled lockup would
+    // drift from the shared gap and text column.
+    expect(rows).toHaveLength(4);
+    expect(shell).toContain("media={mark()}");
+    expect(shell).toContain("media={avatar()}");
+    // The trigger must fill the row, or the trailing chevron sits next to the
+    // name instead of on the row's right edge.
+    expect(shell).toContain('class="w-full"\n            media={mark()}');
+    expect(shell).toContain("label={tenant.name}");
+  });
+
+  it("aligns the sidebar account row with the navigation rows", () => {
+    const shell = source("app-shell.tsx");
+
+    // Same px-2 inset as SidebarLink and the tenant switcher; a bare full-width
+    // row put the avatar on the panel edge.
+    expect(shell).toContain("group flex h-10 w-full items-center rounded-md px-2 text-left");
+    expect(shell).toContain('"h-8 w-full rounded-md px-2 hover:bg-hover"');
+    // Every footer row shares the rail's 10px container + 8px row inset.
+    expect(shell).toContain('"shrink-0 px-2.5 py-2"');
+    expect(shell).toContain('"group mb-1 flex items-center rounded-md px-2 text-left"');
+  });
+
+  it("uses the shared identity row for the account menu header", () => {
+    const dropdown = source("user-dropdown.tsx");
+
+    expect(dropdown).toContain("<IdentityRow");
+    expect(dropdown).toContain("subtitle={user().email ?? undefined}");
+    // The account name is a label, not a section heading.
+    expect(dropdown).not.toContain("<DropdownMenuLabel");
+  });
+});

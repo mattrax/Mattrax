@@ -11,6 +11,7 @@ import {
   Boxes,
   Download,
   HardDrive,
+  Info,
   KeyRound,
   LinkIcon,
   MonitorSmartphone,
@@ -60,7 +61,7 @@ const icons: Record<SettingsTabId, SectionIcon> = {
   audit: BookOpen,
   billing: Package,
   storage: HardDrive,
-  legal: ShieldCheck,
+  about: Info,
 };
 
 export default function TenantSettingsLayout(props: ParentProps) {
@@ -129,7 +130,7 @@ export default function TenantSettingsLayout(props: ParentProps) {
       >
         <header
           data-slot="settings-masthead"
-          class="row-start-1 flex flex-col xl:col-start-2 xl:row-start-1 gap-1.5 border-b border-border px-8 py-3 sm:px-10 sm:py-4 xl:px-12"
+          class="row-start-1 flex flex-col gap-1.5 border-b border-border px-4 py-3 sm:px-6 sm:py-4 xl:col-start-2 xl:row-start-1 xl:px-8 xl:py-4"
         >
           <div class="label-caps">Settings</div>
           <div class="flex flex-col gap-1">

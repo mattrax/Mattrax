@@ -3,7 +3,7 @@ import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { createSignal, For, Show } from "solid-js";
 import type { ScopeTag } from "@mattrax/enterprise-domain/client";
-import { ErrorText, Field, Panel, QueryError } from "~/components/mdm/common";
+import { ErrorText, Field, Panel, QueryError, SkeletonRows } from "~/components/mdm/common";
 import { Button } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
 import {
@@ -157,9 +157,13 @@ export default function ScopeTagsPage() {
           title="Tags in this tenant"
           description="Delete a tag only after removing it from every administrator; tags on resources are removed when the tag is deleted."
           actions={
-            <span class="text-xs tabular-nums text-muted-foreground">
-              {tags.data?.tags.length ?? 0} tag{tags.data?.tags.length === 1 ? "" : "s"}
-            </span>
+            <Show when={tags.data}>
+              {(data) => (
+                <span class="text-xs tabular-nums text-muted-foreground">
+                  {data().tags.length} tag{data().tags.length === 1 ? "" : "s"}
+                </span>
+              )}
+            </Show>
           }
           flush
         >
@@ -171,64 +175,76 @@ export default function ScopeTagsPage() {
               </div>
             }
           >
+            {/* The empty state is only true once the request has settled:
+                a pending query has no rows yet but is not an empty tenant. */}
             <Show
-              when={(tags.data?.tags.length ?? 0) > 0}
+              when={!tags.isPending}
               fallback={
-                <div class="px-4 py-10 text-center sm:px-5">
-                  <p class="text-xs font-medium text-foreground">No scope tags yet</p>
-                  <p class="mx-auto mt-1 max-w-md text-xs leading-relaxed text-muted-foreground">
-                    Tags are optional. Without one, every administrator sees every resource. Create
-                    a tag to delegate a region or team without splitting the tenant.
-                  </p>
+                <div class="px-4 py-3 sm:px-5" aria-busy="true">
+                  <span role="status" class="sr-only">
+                    Loading scope tags…
+                  </span>
+                  <SkeletonRows rows={3} />
                 </div>
               }
             >
-              <ul class="divide-y divide-border">
-                <For each={tags.data?.tags ?? []}>
-                  {(tag) => (
-                    <li class="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-start sm:justify-between sm:px-5">
-                      <div class="min-w-0">
-                        <div class="flex flex-wrap items-center gap-2">
-                          <h3 class="truncate text-xs font-medium text-foreground">
-                            {tag.name}
-                          </h3>
-                          <span class="rounded-full border border-border px-2 py-0.5 text-xs tabular-nums text-muted-foreground">
-                            {tag.resourceCount} resource{tag.resourceCount === 1 ? "" : "s"}
-                          </span>
-                          <span class="rounded-full border border-border px-2 py-0.5 text-xs tabular-nums text-muted-foreground">
-                            {tag.memberCount} administrator{tag.memberCount === 1 ? "" : "s"}
-                          </span>
+              <Show
+                when={(tags.data?.tags.length ?? 0) > 0}
+                fallback={
+                  <div class="px-4 py-10 text-center sm:px-5">
+                    <p class="text-xs font-medium text-foreground">No scope tags yet</p>
+                    <p class="mx-auto mt-1 max-w-md text-xs leading-relaxed text-muted-foreground">
+                      Tags are optional. Without one, every administrator sees every resource.
+                      Create a tag to delegate a region or team without splitting the tenant.
+                    </p>
+                  </div>
+                }
+              >
+                <ul class="divide-y divide-border">
+                  <For each={tags.data?.tags ?? []}>
+                    {(tag) => (
+                      <li class="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-start sm:justify-between sm:px-5">
+                        <div class="min-w-0">
+                          <div class="flex flex-wrap items-center gap-2">
+                            <h3 class="truncate text-xs font-medium text-foreground">{tag.name}</h3>
+                            <span class="rounded-full border border-border px-2 py-0.5 text-xs tabular-nums text-muted-foreground">
+                              {tag.resourceCount} resource{tag.resourceCount === 1 ? "" : "s"}
+                            </span>
+                            <span class="rounded-full border border-border px-2 py-0.5 text-xs tabular-nums text-muted-foreground">
+                              {tag.memberCount} administrator{tag.memberCount === 1 ? "" : "s"}
+                            </span>
+                          </div>
+                          <Show when={tag.description}>
+                            <p class="mt-1 max-w-2xl text-xs leading-relaxed text-muted-foreground">
+                              {tag.description}
+                            </p>
+                          </Show>
                         </div>
-                        <Show when={tag.description}>
-                          <p class="mt-1 max-w-2xl text-xs leading-relaxed text-muted-foreground">
-                            {tag.description}
-                          </p>
-                        </Show>
-                      </div>
-                      <div class="flex shrink-0 items-center gap-2">
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          disabled={!can("scope_tags.write")}
-                          onClick={() => openEdit(tag)}
-                        >
-                          Edit
-                        </Button>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          disabled={!can("scope_tags.write")}
-                          onClick={() => setDeleting(tag)}
-                        >
-                          <span class="text-destructive">Delete</span>
-                        </Button>
-                      </div>
-                    </li>
-                  )}
-                </For>
-              </ul>
+                        <div class="flex shrink-0 items-center gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={!can("scope_tags.write")}
+                            onClick={() => openEdit(tag)}
+                          >
+                            Edit
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={!can("scope_tags.write")}
+                            onClick={() => setDeleting(tag)}
+                          >
+                            <span class="text-destructive">Delete</span>
+                          </Button>
+                        </div>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </Show>
             </Show>
           </Show>
         </Panel>
