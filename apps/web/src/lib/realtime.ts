@@ -447,7 +447,16 @@ export type ScopedTenantRealtime = {
   readonly cursor: Effect.Effect<number | undefined>;
 };
 
-type RealtimeControl = "open" | "visibility" | "focus" | "online" | "offline";
+type RealtimeControl = "visibility" | "focus" | "online" | "offline";
+
+/**
+ * Mirror a state change from an EventSource callback. Callbacks must never
+ * start a runtime; a Ref is a synchronous cell, so writing it directly keeps
+ * the change visible before the next scheduler turn.
+ */
+const setRef = <A>(ref: Ref.Ref<A>, value: A): void => {
+  ref.ref.current = value;
+};
 
 /**
  * Start a tenant subscription inside the caller's Scope. EventSource callbacks
@@ -504,10 +513,13 @@ export const startTenantRealtimeEffect = (
           return Effect.void;
         }
 
-        // Callbacks only enqueue; the scoped control loop owns the state. A
-        // `runSync` here would start a nested runtime inside the request's
-        // runtime and lose the surrounding cancellation and span context.
-        source.onopen = () => Queue.offerUnsafe(controls, "open");
+        // A callback must not start a nested runtime. State is a synchronous
+        // Ref, so the status becomes `live` before the next scheduler turn.
+        source.onopen = () => {
+          setRef(failures, 0);
+          setRef(polling, false);
+          setRef(status, "live");
+        };
         source.onmessage = (message) => {
           const event = decodeRealtimeEvent(message.data);
 
@@ -563,11 +575,7 @@ export const startTenantRealtimeEffect = (
     const controlLoop: Effect.Effect<void, never, Scope.Scope> = Queue.take(controls).pipe(
       Effect.flatMap((control) =>
         Effect.gen(function* () {
-          if (control === "open") {
-            yield* Ref.set(failures, 0);
-            yield* Ref.set(polling, false);
-            yield* Ref.set(status, "live");
-          } else if (control === "visibility") {
+          if (control === "visibility") {
             if (doc.hidden) {
               yield* disconnect;
               yield* Ref.set(polling, false);

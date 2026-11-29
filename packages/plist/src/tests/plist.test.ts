@@ -3,6 +3,7 @@ import { recorder } from "../../../config/testing/recorder.ts";
 import { Effect, Exit, Schema } from "effect";
 import {
   parsePlist,
+  parsePlistSync,
   PlistParseError,
   PlistSerializeError,
   PlistValue,
@@ -60,6 +61,19 @@ describe("plist", () => {
       if (Exit.isFailure(result)) {
         expect(String(result.cause)).toContain("PlistParseError");
       }
+    });
+  });
+
+  describe("parsePlistSync", () => {
+    it("returns the same value as the Effect parser", async () => {
+      const xml = plistDocument("<dict><key>name</key><string>Test</string></dict>");
+      const fromEffect = await parsePlist(xml).pipe(Effect.runPromise);
+
+      expect(parsePlistSync(xml)).toEqual(fromEffect);
+    });
+
+    it("throws the typed parse error", () => {
+      expect(() => parsePlistSync("not xml")).toThrow(PlistParseError);
     });
   });
 

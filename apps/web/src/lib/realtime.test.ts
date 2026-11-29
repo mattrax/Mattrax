@@ -373,6 +373,35 @@ describe("startTenantRealtimeEffect", () => {
     expect(document.listenerCount()).toBe(0);
   });
 
+  it("restores live synchronously when the stream opens", async () => {
+    FakeEventSource.instances = [];
+    const client = fakeClient();
+    const document = fakeDocument();
+
+    await Effect.runPromise(
+      provide(
+        Effect.gen(function* () {
+          const handle = yield* startTenantRealtimeEffect({
+            tenantId,
+            queryClient: client,
+            eventSource: (url) => new FakeEventSource(url),
+            document,
+            window: fakeWindow(),
+            random: () => 0,
+          });
+
+          yield* Effect.yieldNow;
+          expect(yield* handle.status).toBe("connecting");
+          FakeEventSource.instances[0].open();
+          // No yield: the callback updates the status cell directly instead of
+          // waiting for a queued control message.
+          expect(yield* handle.status).toBe("live");
+        }),
+        client,
+      ),
+    );
+  });
+
   it("backs off and falls back to polling after repeated failures", async () => {
     FakeEventSource.instances = [];
     const client = fakeClient();
