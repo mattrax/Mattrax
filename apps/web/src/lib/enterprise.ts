@@ -29,6 +29,7 @@ import { enterpriseSecurityHeaders } from "~/lib/enterprise-headers";
 import { ME_QUERY_KEY } from "~/lib/me-keys";
 import { buildMeQueryOptions } from "~/lib/me-options";
 import { currentTenantDirectory, resolveTenant, resolveTenantId } from "~/lib/tenant";
+import type { TenantRoutingDirectory } from "~/lib/tenant";
 import {
   requestStepUp,
   stepUpGrant,
@@ -819,6 +820,30 @@ const required = <N extends string>(value: RouteParam, name: N): RouteValue<N> =
   // Tenant routes carry the canonical slug; the API addresses tenants by id.
   const resolved = name === "tenantId" ? (resolveTenantId(value) ?? value) : value;
   return resolved as RouteValue<N>;
+};
+
+/**
+ * Build the API path for a device CSV download. Route segments are normally
+ * slugs, so resolve the tenant before building the URL. The directory argument
+ * exists for tests and callers that already hold a routing snapshot.
+ */
+export const deviceExportPath = (
+  tenantId: RouteParam,
+  query: DeviceSearchQuery = {},
+  directory?: TenantRoutingDirectory,
+) => {
+  const id = directory ? resolveTenantId(tenantId, directory) : required(tenantId, "tenantId");
+
+  if (!id) throw new EnterpriseBadRequest({ message: "Missing tenantId" });
+
+  const params = new URLSearchParams();
+
+  for (const [key, value] of Object.entries(query))
+    if (value !== undefined) params.set(key, String(value));
+
+  const suffix = params.toString();
+
+  return `/api/v1/tenants/${encodeURIComponent(id)}/devices/export${suffix ? "?" + suffix : ""}`;
 };
 
 const enterpriseRequestOrigin = (context: EnterpriseRequestContext = {}) => {
@@ -1860,6 +1885,19 @@ export const enterprise = {
     endpoint((api) =>
       api.exportDevices({ params: { tenantId: required(tenantId, "tenantId") }, query }),
     ),
+  /**
+   * Header-preserving device CSV download. `deviceExportPath` resolves the
+   * tenant slug to the API id and serialises any device filters.
+   */
+  exportDevicesDownload: (
+    tenantId: RouteParam,
+    query: DeviceSearchQuery = {},
+    context: EnterpriseRequestContext = {},
+  ) =>
+    download(() => deviceExportPath(tenantId, query), {
+      ...context,
+      stepUp: false,
+    }),
   get: <E extends Entity>(tenantId: RouteParam, entity: E, id: RouteParam) =>
     endpoint((api) => {
       const params = { tenantId: required(tenantId, "tenantId"), id: required(id, "id") };

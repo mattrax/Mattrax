@@ -290,10 +290,9 @@ export default function AttributeSettingsPage() {
     setExportTruncated(false);
 
     try {
-      // Read the raw response so the export truncation header stays available.
-      const response = await enterprise.request(
-        `/api/v1/tenants/${encodeURIComponent(params.tenantId ?? "")}/devices/export`,
-      );
+      // The helper resolves the tenant slug to its API id and keeps the
+      // truncation header available.
+      const response = await enterprise.exportDevicesDownload(params.tenantId);
 
       if (!response.ok) throw await responseFailure(response, `Export failed (${response.status})`);
 
@@ -562,8 +561,8 @@ export default function AttributeSettingsPage() {
       </Panel>
 
       <Panel
-        title="Import device values"
-        description="CSV with a serial column and one attribute:<key> column per attribute. Empty cells clear the value; values are validated before they are written."
+        title="Import and export device CSVs"
+        description="Import a CSV with a serial column and one attribute:<key> column per attribute. Export downloads every device with its current attributes. Empty import cells clear the value; values are validated before they are written."
       >
         <div class="space-y-3">
           <div class="space-y-1.5">
@@ -609,9 +608,18 @@ export default function AttributeSettingsPage() {
             <ErrorText error={exportDevicesError()} />
           </Show>
           <Show when={exportTruncated()}>
-            <p role="status" class="text-xs text-warning-foreground">
-              The export reached the 10,000-row limit and was truncated.
-            </p>
+            <div
+              role="status"
+              class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-warning/25 bg-warning/[0.07] px-3.5 py-2.5 text-xs text-warning-foreground"
+            >
+              <span>
+                The export is capped at {10_000} devices and was truncated. Use the API's device
+                filters to export a narrower set.
+              </span>
+              <Button variant="ghost" size="xs" onClick={() => setExportTruncated(false)}>
+                Dismiss
+              </Button>
+            </div>
           </Show>
           <Show when={importSummary()}>
             {(summary) => (

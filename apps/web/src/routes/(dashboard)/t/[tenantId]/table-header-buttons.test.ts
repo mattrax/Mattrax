@@ -4,23 +4,24 @@ import { describe, expect, it } from "vitest";
 
 const source = (file: string) => readFileSync(join(import.meta.dirname, file), "utf8");
 
-/** The masthead ends at the first self-closing tag after its opening tag. */
-const pageHeader = (contents: string) => {
-  const start = contents.indexOf("<PageHeader");
+const between = (contents: string, start: string, end: string) => {
+  const from = contents.indexOf(start);
+  const to = contents.indexOf(end, from + start.length);
 
-  expect(start, "Missing <PageHeader").toBeGreaterThanOrEqual(0);
+  expect(from, `Missing ${start}`).toBeGreaterThanOrEqual(0);
+  expect(to, `Missing ${end}`).toBeGreaterThan(from);
 
-  const end = contents.indexOf("/>", start);
-
-  expect(end, "Unterminated <PageHeader>").toBeGreaterThan(start);
-
-  return contents.slice(start, end + 2);
+  return contents.slice(from, to);
 };
+
+const devicesHeader = (contents: string) => between(contents, "<PageHeader", "<QueryError");
+
+const usersHeader = (contents: string) => between(contents, "<PageHeader", "<MdmTable");
 
 describe("table view header buttons", () => {
   it("keeps bulk import and export out of the Devices masthead", () => {
     const devices = source("devices/index.tsx");
-    const header = pageHeader(devices);
+    const header = devicesHeader(devices);
 
     expect(header).not.toContain("Import CSV");
     expect(header).not.toContain("Export CSV");
@@ -33,12 +34,17 @@ describe("table view header buttons", () => {
 
   it("keeps directory administration out of the Users masthead and copy", () => {
     const users = source("users/index.tsx");
-    const header = pageHeader(users);
+    const header = usersHeader(users);
     const descriptions = [...users.matchAll(/description="([^"]*)"/g)].map((match) => match[1]);
 
     expect(header).not.toContain("Directory sync");
-    expect(descriptions.join(" ")).toContain("directory provider");
+    expect(header).toContain("directory providers");
+    expect(header).not.toMatch(/Entra ID|Google Workspace|SCIM|Microsoft/i);
     expect(descriptions.join(" ")).not.toMatch(/Entra ID|Google Workspace|SCIM|Microsoft/i);
+
+    // The empty state still offers a path into directory setup.
+    expect(users).toContain("Set up directory sync");
+    expect(users).toContain("routes.tenant(params.tenantId).settingsDirectory()");
   });
 
   it("keeps device import and export reachable from settings", () => {
@@ -46,8 +52,10 @@ describe("table view header buttons", () => {
     const attributes = source("settings/attributes.tsx");
 
     expect(enrollment).toContain("/devices?import=1");
-    expect(attributes).toContain("/devices/export");
-    expect(attributes).toContain("Export devices");
+    expect(attributes).toContain("enterprise.exportDevicesDownload(params.tenantId)");
+    expect(attributes).not.toContain('params.tenantId ?? ""');
+    expect(attributes).toContain('title="Import and export device CSVs"');
+    expect(attributes).toContain("Dismiss");
   });
 
   it("keeps directory sync reachable from identity settings", () => {

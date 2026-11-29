@@ -203,6 +203,10 @@ browser session, so the warning is proactive without blocking the page.
 
 ## Export
 
+From the dashboard, open **Settings → Attributes** and choose **Export devices**. That
+download includes every device in the tenant; it does not carry the device-list filters.
+Use the query parameters below to narrow an API export.
+
 ```bash
 curl "$MATTRAX_URL/api/v1/tenants/$TENANT_ID/devices/export?status=enrolled" \
   -H "Authorization: Bearer $MATTRAX_TOKEN" \
@@ -308,7 +312,7 @@ curl -X POST "$MATTRAX_URL/api/v1/tenants/$TENANT_ID/devices/attributes/import" 
 ```
 
 Empty cells clear the value, unknown columns and duplicate serials are reported, and the
-response lists a status per row. An export from the Devices page can be edited and
+response lists a status per row. An export from **Settings → Attributes** can be edited and
 re-imported unchanged. Imports are capped at 1,000 rows and do not create devices: a
 serial that is not in the tenant fails that row.
 
@@ -968,7 +972,7 @@ serial,name,asset_tag,group,notes
 C02XXXXXXX,Reception Mac,AST-1042,Macs,Front desk
 ```
 
-1. Open **Devices → Import CSV**.
+1. Open **Settings → Enrollment → Pre-registered devices** and choose **Import CSV**.
 2. Map or confirm the columns.
 3. Review per-row issues and import.
 
