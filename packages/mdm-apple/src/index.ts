@@ -246,6 +246,21 @@ const internal = () => new InternalServerError();
 const asInternalFailure = (cause: unknown): UnknownDevice | InternalServerError =>
   cause instanceof UnknownDevice || cause instanceof InternalServerError ? cause : internal();
 
+const withInternalFailure = <A, E, R>(
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, UnknownDevice | InternalServerError, R> =>
+  effect.pipe(
+    Effect.tapError((cause) =>
+      cause instanceof AppleDeclarationTokenError
+        ? Effect.logWarning("Apple declaration token failed", {
+            operation: cause.operation,
+            message: cause.message,
+          })
+        : Effect.void,
+    ),
+    Effect.mapError(asInternalFailure),
+  );
+
 const record = (value: PlistInput): PlistObject | undefined =>
   isPlistObject(value) ? value : undefined;
 
@@ -808,6 +823,8 @@ const declarationItemsForDevice = (
       appleStatusItemsForDevice(device),
     );
 
+    // A failed token would produce an incomplete declaration set, so these
+    // fan-outs are intentionally fatal rather than silently omitting a policy.
     const configurations = [
       {
         identifier: DEVICE_INFORMATION_CONFIGURATION_ID,
@@ -841,6 +858,7 @@ const declarationItemsForDevice = (
       });
     }
 
+    // Intentionally fatal for the same reason as the configuration tokens.
     const assets = yield* Effect.forEach(
       [...uniqueConfigurations.values()].filter((row) => isAppleCertificateKind(row.kind)),
       (row) =>
@@ -1158,6 +1176,8 @@ const userDeclarationItems = (
     for (const row of delivered)
       unique.set(configurationDeclarationIdentifier(row.policyId, row.kind), row);
 
+    // A failed token would produce an incomplete user declaration set, so the
+    // fan-out is intentionally fatal rather than omitting a configuration.
     const configurations = yield* Effect.forEach(
       [...unique],
       ([identifier, row]) =>
@@ -1168,6 +1188,7 @@ const userDeclarationItems = (
       { concurrency: DECLARATION_TOKEN_CONCURRENCY },
     );
 
+    // Intentionally fatal for the same reason as the configuration tokens.
     const assets = yield* Effect.forEach(
       [...unique.values()].filter((row) => isAppleCertificateKind(row.kind)),
       (row) =>
@@ -7055,7 +7076,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
             // only once the payload has actually been delivered, so the next
             // check-in retries a failed sync.
             return tokens;
-          }).pipe(Effect.mapError(asInternalFailure)),
+          }).pipe(withInternalFailure),
         ),
 
       getAppleDeclarationItems: (
@@ -7184,7 +7205,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
               .pipe(Effect.mapError(internal));
 
             return items;
-          }).pipe(Effect.mapError(asInternalFailure)),
+          }).pipe(withInternalFailure),
         ),
 
       getAppleDeclaration: (scope: CheckinScope, type: string, identifier: string) =>
@@ -7416,7 +7437,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
             }
 
             return null;
-          }).pipe(Effect.mapError(asInternalFailure)),
+          }).pipe(withInternalFailure),
         ),
 
       getAppleAsset: (identityCertificate, identifier, token) =>

@@ -61,13 +61,14 @@ interface SmtpConnection {
 const smtpFailure = (
   stage: EmailFailureStage,
   message: string,
-  options: { readonly retryable?: boolean } = {},
+  options: { readonly retryable?: boolean; readonly code?: number } = {},
 ): EmailFailure =>
   new EmailFailure({
     provider: "SMTP",
     message,
     stage,
     ...(options.retryable === undefined ? {} : { retryable: options.retryable }),
+    ...(options.code === undefined ? {} : { code: options.code }),
   });
 
 /** SMTP line-oriented reader. One response may span several lines. */
@@ -174,7 +175,10 @@ class Channel {
    * Effect concerns, so cancelling the caller closes the socket through the
    * surrounding connection scope instead of leaving a timer behind.
    */
-  read(stage: EmailFailureStage): Effect.Effect<SmtpResponse, EmailFailure> {
+  read(
+    stage: EmailFailureStage,
+    timeoutMs = this.timeoutMs,
+  ): Effect.Effect<SmtpResponse, EmailFailure> {
     if (this.failure) return Effect.fail(this.failure);
     if (this.pending) return Effect.fail(smtpFailure("protocol", "SMTP command already in flight"));
 
@@ -201,10 +205,10 @@ class Channel {
       return Effect.sync(() => pending.cleanup());
     }).pipe(
       Effect.timeoutOrElse({
-        duration: this.timeoutMs,
+        duration: timeoutMs,
         orElse: () =>
           Effect.fail(
-            smtpFailure(stage, `SMTP ${stage} timed out after ${this.timeoutMs}ms`, {
+            smtpFailure(stage, `SMTP ${stage} timed out after ${timeoutMs}ms`, {
               retryable: true,
             }),
           ),
@@ -212,7 +216,11 @@ class Channel {
     );
   }
 
-  write(line: string, stage: EmailFailureStage): Effect.Effect<void, EmailFailure> {
+  write(
+    line: string,
+    stage: EmailFailureStage,
+    timeoutMs = this.timeoutMs,
+  ): Effect.Effect<void, EmailFailure> {
     return Effect.callback<void, EmailFailure>((resume) => {
       let settled = false;
 
@@ -235,10 +243,10 @@ class Channel {
       return Effect.void;
     }).pipe(
       Effect.timeoutOrElse({
-        duration: this.timeoutMs,
+        duration: timeoutMs,
         orElse: () =>
           Effect.fail(
-            smtpFailure(stage, `SMTP ${stage} write timed out after ${this.timeoutMs}ms`, {
+            smtpFailure(stage, `SMTP ${stage} write timed out after ${timeoutMs}ms`, {
               retryable: true,
             }),
           ),
@@ -247,6 +255,7 @@ class Channel {
   }
 
   command(
+    label: string,
     line: string,
     expected: number[],
     stage: EmailFailureStage,
@@ -260,7 +269,12 @@ class Channel {
 
       if (!expected.includes(response.code))
         return yield* Effect.fail(
-          smtpFailure(stage, `SMTP ${line.split(" ")[0]} failed with status ${response.code}`),
+          smtpFailure(stage, `SMTP ${label} failed with status ${response.code}`, {
+            // A 4xx reply is transient; a 5xx reply is a permanent rejection of
+            // this command (bad credentials, rejected recipient, and so on).
+            retryable: response.code >= 400 && response.code < 500,
+            code: response.code,
+          }),
         );
 
       return response;
@@ -385,15 +399,18 @@ const greeting = (
 
     if (response.code !== 220)
       return yield* Effect.fail(
-        smtpFailure("greeting", `SMTP greeting failed with status ${response.code}`),
+        smtpFailure("greeting", `SMTP greeting failed with status ${response.code}`, {
+          retryable: response.code >= 400 && response.code < 500,
+          code: response.code,
+        }),
       );
 
     const name = options.helo ?? hostname();
-    const ehlo = yield* channel.command(`EHLO ${name}`, [250, 502, 500], "ehlo");
+    const ehlo = yield* channel.command("EHLO", `EHLO ${name}`, [250, 502, 500], "ehlo");
 
     if (ehlo.code === 250) return ehlo;
 
-    return yield* channel.command(`HELO ${name}`, [250], "ehlo");
+    return yield* channel.command("HELO", `HELO ${name}`, [250], "ehlo");
   });
 
 const authenticate = (
@@ -421,19 +438,25 @@ const authenticate = (
         "utf8",
       ).toString("base64");
 
-      yield* channel.command(`AUTH PLAIN ${token}`, [235], "auth");
+      yield* channel.command("AUTH", `AUTH PLAIN ${token}`, [235], "auth");
 
       return;
     }
 
     if (mechanisms.includes("LOGIN")) {
-      yield* channel.command("AUTH LOGIN", [334], "auth");
+      yield* channel.command("AUTH LOGIN", "AUTH LOGIN", [334], "auth");
       yield* channel.command(
+        "AUTH username",
         Buffer.from(options.user, "utf8").toString("base64"),
         [334],
         "auth",
       );
-      yield* channel.command(Buffer.from(password, "utf8").toString("base64"), [235], "auth");
+      yield* channel.command(
+        "AUTH password",
+        Buffer.from(password, "utf8").toString("base64"),
+        [235],
+        "auth",
+      );
 
       return;
     }
@@ -629,11 +652,12 @@ export const dotStuff = (body: string): string => body.replaceAll(/(^|\r\n)\./g,
 const sendBody = (
   channel: Channel,
   message: string,
+  timeoutMs: number,
 ): Effect.Effect<void, EmailFailure> =>
   Effect.gen(function* () {
-    yield* channel.write(dotStuff(message) + CRLF + ".", "data");
+    yield* channel.write(dotStuff(message) + CRLF + ".", "data", timeoutMs);
 
-    const response = yield* channel.read("data");
+    const response = yield* channel.read("data", timeoutMs);
 
     if (response.code !== 250)
       return yield* Effect.fail(
@@ -654,7 +678,7 @@ const runSmtp = (
     let encrypted = options.secure === true;
 
     if (!encrypted && /STARTTLS/i.test(capabilities.text)) {
-      yield* channel.command("STARTTLS", [220], "starttls");
+      yield* channel.command("STARTTLS", "STARTTLS", [220], "starttls");
       channel.detach();
 
       const secure = yield* Effect.try({
@@ -668,6 +692,7 @@ const runSmtp = (
       channel.attach(secure);
       encrypted = true;
       capabilities = yield* channel.command(
+        "EHLO",
         `EHLO ${options.helo ?? hostname()}`,
         [250],
         "ehlo",
@@ -683,17 +708,30 @@ const runSmtp = (
       );
 
     yield* authenticate(channel, options, capabilities);
-    yield* channel.command(`MAIL FROM:<${sanitizeHeader(message.from?.email)}>`, [250], "mail");
+    yield* channel.command(
+      "MAIL FROM",
+      `MAIL FROM:<${sanitizeHeader(message.from?.email)}>`,
+      [250],
+      "mail",
+    );
 
     for (const recipient of recipientsOf(message.to))
-      yield* channel.command(`RCPT TO:<${sanitizeHeader(recipient)}>`, [250, 251], "recipient");
+      yield* channel.command(
+        "RCPT TO",
+        `RCPT TO:<${sanitizeHeader(recipient)}>`,
+        [250, 251],
+        "recipient",
+      );
 
-    yield* channel.command("DATA", [354], "data");
-    yield* sendBody(channel, payload);
+    yield* channel.command("DATA", "DATA", [354], "data");
+    // A large attachment can legitimately take longer than a command; the
+    // body gets a looser deadline while the surrounding protocol commands keep
+    // the configured timeout.
+    yield* sendBody(channel, payload, Math.max(timeoutMs * 6, 120_000));
 
     // QUIT failing must not turn a delivered message into a failure, but it is
     // still diagnosed instead of being silently discarded.
-    yield* channel.command("QUIT", [221], "quit").pipe(
+    yield* channel.command("QUIT", "QUIT", [221], "quit").pipe(
       Effect.catch((error) =>
         Effect.logWarning("SMTP QUIT failed after message delivery", error.message),
       ),

@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Effect, Fiber } from "effect";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import * as asn1js from "asn1js";
 import * as pkijs from "pkijs";
@@ -7,7 +7,9 @@ import type { Server } from "node:https";
 import { createServer as createTcpServer } from "node:net";
 import type { AddressInfo, Socket } from "node:net";
 import { generateCaKeyPair, pemEncode } from "@mattrax/crypto";
+import { EventEmitter } from "node:events";
 import {
+  ServerCertificateProbeError,
   probeServerCertificate,
   runServerCertificateCheck,
   serverCertificatePeerFromDer,
@@ -244,7 +246,13 @@ describe("runServerCertificateCheck", () => {
         origin: "https://e.mattrax.app",
         now,
         force: true,
-        probe: () => Effect.fail(new Error("getaddrinfo ENOTFOUND e.mattrax.app")),
+        probe: () =>
+          Effect.fail(
+            new ServerCertificateProbeError({
+              kind: "dns",
+              message: "getaddrinfo ENOTFOUND e.mattrax.app",
+            }),
+          ),
       }),
     );
 
@@ -353,6 +361,7 @@ describe("probeServerCertificate", () => {
       );
 
       expect(error).toBeInstanceOf(Error);
+      expect(error).toMatchObject({ _tag: "ServerCertificateProbeError", kind: "timeout" });
       expect(error.message).toContain("timed out");
     } finally {
       for (const socket of sockets) socket.destroy();
@@ -360,5 +369,31 @@ describe("probeServerCertificate", () => {
         tcp.close(() => resolve());
       });
     }
+  });
+
+  it("destroys the socket when the probe is interrupted", async () => {
+    let destroyed = 0;
+    const socket = Object.assign(new EventEmitter(), {
+      destroy: () => {
+        destroyed += 1;
+      },
+    });
+
+    await runEffect(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(
+          probeServerCertificate({
+            origin: "https://e.mattrax.app",
+            timeoutMs: 5_000,
+            connect: () => socket as never,
+          }),
+        );
+
+        yield* Effect.sleep("10 millis");
+        yield* Fiber.interrupt(fiber);
+      }),
+    );
+
+    expect(destroyed).toBe(1);
   });
 });

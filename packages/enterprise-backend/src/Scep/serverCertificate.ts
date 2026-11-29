@@ -1,4 +1,4 @@
-import { Effect, Option, Schema } from "effect";
+import { Data, Effect, Option, Schema } from "effect";
 import { eq } from "drizzle-orm";
 import type * as pkijs from "pkijs";
 import { connect } from "node:tls";
@@ -52,14 +52,49 @@ export type ServerCertificatePeer = {
   readonly chainLength: number;
 };
 
+export type ServerCertificateProbeFailureKind =
+  | "invalid_origin"
+  | "protocol"
+  | "dns"
+  | "connect"
+  | "timeout"
+  | "tls";
+
+export class ServerCertificateProbeError extends Data.TaggedError(
+  "ServerCertificateProbeError",
+)<{
+  readonly kind: ServerCertificateProbeFailureKind;
+  readonly message: string;
+  readonly cause?: unknown;
+}> {}
+
 export type ServerCertificateProbeOptions = {
   readonly origin: string;
   readonly timeoutMs?: number;
+  /** Injectable connect seam for tests. Defaults to `node:tls.connect`. */
+  readonly connect?: typeof connect;
 };
 
 export type ServerCertificateProbe = (
   options: ServerCertificateProbeOptions,
-) => Effect.Effect<ServerCertificatePeer, Error>;
+) => Effect.Effect<ServerCertificatePeer, ServerCertificateProbeError>;
+
+const probeError = (
+  kind: ServerCertificateProbeFailureKind,
+  message: string,
+  cause?: unknown,
+): ServerCertificateProbeError =>
+  new ServerCertificateProbeError({ kind, message, ...(cause === undefined ? {} : { cause }) });
+
+const connectFailureKind = (cause: unknown): ServerCertificateProbeFailureKind => {
+  const code =
+    cause instanceof Error && "code" in cause ? String((cause as { code?: unknown }).code) : "";
+
+  if (code === "ENOTFOUND" || code === "EAI_AGAIN" || code === "EAI_FAIL") return "dns";
+  if (code === "ETIMEDOUT" || code === "ECONNREFUSED" || code === "ECONNRESET") return "connect";
+
+  return "tls";
+};
 
 const shortNames = new Map<string, string>([
   ["2.5.4.3", "CN"],
@@ -157,20 +192,23 @@ export const probeServerCertificate: ServerCertificateProbe = (options) =>
       const url = yield* Effect.try({
         try: () => new URL(options.origin),
         catch: (cause) =>
-          cause instanceof Error ? cause : new Error(`Invalid origin URL: ${String(cause)}`),
+          probeError("invalid_origin", `Invalid origin URL: ${String(cause)}`, cause),
       });
 
       if (url.protocol !== "https:")
-        return yield* Effect.fail(new Error(`The origin uses ${url.protocol}, not https`));
+        return yield* Effect.fail(
+          probeError("protocol", `The origin uses ${url.protocol}, not https`),
+        );
 
       const hostname = url.hostname.replaceAll(/^\[|\]$/g, "");
       const port = url.port ? Number(url.port) : 443;
       const timeoutMs = options.timeoutMs ?? SERVER_CERTIFICATE_PROBE_TIMEOUT_MS;
+      const connectSocket = options.connect ?? connect;
 
       const socket = yield* Effect.acquireRelease(
         Effect.try({
           try: () =>
-            connect({
+            connectSocket({
               host: hostname,
               port,
               // SNI is required for a virtual-hosted edge certificate; an IP
@@ -179,27 +217,43 @@ export const probeServerCertificate: ServerCertificateProbe = (options) =>
               rejectUnauthorized: false,
             }),
           catch: (cause) =>
-            cause instanceof Error ? cause : new Error(`TLS probe failed: ${String(cause)}`),
+            probeError(
+              connectFailureKind(cause),
+              `TLS probe could not connect: ${cause instanceof Error ? cause.message : String(cause)}`,
+              cause,
+            ),
         }),
         (socket) => Effect.sync(() => socket.destroy()),
       );
 
-      return yield* Effect.callback<ServerCertificatePeer, Error>((resume) => {
+      return yield* Effect.callback<ServerCertificatePeer, ServerCertificateProbeError>((resume) => {
         let settled = false;
 
-        const finish = (error: Error | null, peer?: ServerCertificatePeer) => {
+        const finish = (
+          error: ServerCertificateProbeError | null,
+          peer?: ServerCertificatePeer,
+        ) => {
           if (settled) return;
 
           settled = true;
           resume(
             error || !peer
-              ? Effect.fail(error ?? new Error("The TLS handshake returned no certificate"))
+              ? Effect.fail(
+                  error ??
+                    probeError("protocol", "The TLS handshake returned no certificate"),
+                )
               : Effect.succeed(peer),
           );
         };
 
         const onError = (cause: unknown) =>
-          finish(cause instanceof Error ? cause : new Error(String(cause)));
+          finish(
+            probeError(
+              connectFailureKind(cause),
+              cause instanceof Error ? cause.message : String(cause),
+              cause,
+            ),
+          );
 
         const onSecureConnect = () => {
           void (async () => {
@@ -207,7 +261,7 @@ export const probeServerCertificate: ServerCertificateProbe = (options) =>
               const peer = socket.getPeerCertificate(true);
 
               if (!peer || !peer.raw || peer.raw.length === 0) {
-                finish(new Error("The TLS handshake returned no peer certificate"));
+                finish(probeError("protocol", "The TLS handshake returned no peer certificate"));
 
                 return;
               }
@@ -226,7 +280,13 @@ export const probeServerCertificate: ServerCertificateProbe = (options) =>
                 }),
               );
             } catch (error) {
-              finish(error instanceof Error ? error : new Error(String(error)));
+              finish(
+                probeError(
+                  "tls",
+                  error instanceof Error ? error.message : String(error),
+                  error,
+                ),
+              );
             }
           })();
         };
@@ -243,7 +303,7 @@ export const probeServerCertificate: ServerCertificateProbe = (options) =>
           duration: timeoutMs,
           orElse: () =>
             Effect.fail(
-              new Error(`TLS probe timed out after ${timeoutMs}ms`),
+              probeError("timeout", `TLS probe timed out after ${timeoutMs}ms`),
             ),
         }),
       );

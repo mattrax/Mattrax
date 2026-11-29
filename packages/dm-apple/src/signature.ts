@@ -772,19 +772,3 @@ export async function verifyScepPkcsReqSignature(
     selfSigned,
   };
 }
-
-/** Effect form of {@link verifyScepPkcsReqSignature} with a typed failure reason. */
-export const verifyScepPkcsReqSignatureEffect = (
-  options: VerifyScepPkcsReqSignatureOptions,
-): Effect.Effect<VerifiedScepPkcsReqSignature, AppleSignatureError> =>
-  Effect.tryPromise({
-    try: () => verifyScepPkcsReqSignature(options),
-    catch: (cause) =>
-      cause instanceof AppleSignatureError
-        ? cause
-        : signatureError(
-            "invalid_signature",
-            `SCEP PKCSReq signature verification failed: ${errorMessage(cause)}`,
-            cause,
-          ),
-  });

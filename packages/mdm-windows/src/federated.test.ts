@@ -33,13 +33,18 @@ const validate = (
   });
 
 describe("federated JWKS fetch", () => {
-  it("reports a timeout as a typed JWKS failure", async () => {
-    const fetchImpl: typeof globalThis.fetch = (_input, init) =>
-      new Promise<Response>((_resolve, reject) => {
+  it("reports a timeout as a typed JWKS failure without retrying it", async () => {
+    let calls = 0;
+    const startedAt = Date.now();
+    const fetchImpl: typeof globalThis.fetch = (_input, init) => {
+      calls += 1;
+
+      return new Promise<Response>((_resolve, reject) => {
         init?.signal?.addEventListener("abort", () =>
           reject(new DOMException("aborted", "AbortError")),
         );
       });
+    };
 
     const error = await Effect.runPromise(
       Effect.flip(validate(fetchImpl, { jwksTimeoutMs: 10 })),
@@ -52,6 +57,9 @@ describe("federated JWKS fetch", () => {
       jwksFailure: "timeout",
     });
     expect(error.message).toContain("timed out");
+    // Retrying a black-holed endpoint would multiply the caller's deadline.
+    expect(calls).toBe(1);
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
   });
 
   it("retries transient HTTP failures a bounded number of times", async () => {

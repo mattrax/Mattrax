@@ -1,4 +1,4 @@
-import { Effect, Layer, Schema } from "effect";
+import { Effect, Layer, Schedule, Schema } from "effect";
 import { SecureRandom, Signature } from "effect/crypto";
 import { JoseError, Jwk, Jwt, Jwks } from "effect/jose";
 
@@ -327,8 +327,7 @@ function fetchJwks(
 
 const isTransientJwksFailure = (error: FederatedTokenError): boolean =>
   error.reason === "jwks" &&
-  (error.jwksFailure === "timeout" ||
-    error.jwksFailure === "network" ||
+  (error.jwksFailure === "network" ||
     (error.jwksFailure === "http" &&
       error.status !== undefined &&
       (error.status === 429 || error.status >= 500)));
@@ -407,9 +406,15 @@ export const makeFederatedTokenVerifier = (
         options.jwksTimeoutMs ?? defaults.jwksTimeoutMs ?? DEFAULT_JWKS_TIMEOUT_MS,
       ).pipe(
         // Entra occasionally rate-limits or has a transient blip. Retry only
-        // those failures a bounded number of times; a 4xx, oversized body or
-        // malformed key set will not improve on a second attempt.
-        Effect.retry({ times: 2, while: isTransientJwksFailure }),
+        // those failures a bounded number of times with a jittered backoff; a
+        // timeout is not retried because a black-holed endpoint would multiply
+        // the caller's deadline, and a 4xx, oversized body or malformed key set
+        // will not improve on a second attempt.
+        Effect.retry({
+          times: 2,
+          while: isTransientJwksFailure,
+          schedule: Schedule.exponential("250 millis").pipe(Schedule.jittered),
+        }),
       );
 
       if (

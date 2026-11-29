@@ -16,6 +16,8 @@ interface SmtpServerOptions {
   plaintextAfterStartTls?: boolean;
   implicitTls?: boolean;
   rejectAuth?: boolean;
+  rejectLogin?: boolean;
+  loginOnly?: boolean;
   rejectQuit?: boolean;
   stallAfterEhlo?: boolean;
   onEhlo?: () => void;
@@ -102,7 +104,10 @@ const startSmtpServer = async (options: SmtpServerOptions = {}): Promise<Running
 
           if (options.advertiseStartTls !== false) capabilities.push("250-STARTTLS");
 
-          capabilities.push("250-AUTH PLAIN LOGIN", "250 SIZE 102400");
+          capabilities.push(
+            `250-AUTH ${options.loginOnly ? "LOGIN" : "PLAIN LOGIN"}`,
+            "250 SIZE 102400",
+          );
           socket.write(`${capabilities.join("\r\n")}\r\n`);
         } else if (upper === "STARTTLS") {
           if ((options.startTlsStatus ?? 220) !== 220) {
@@ -137,7 +142,9 @@ const startSmtpServer = async (options: SmtpServerOptions = {}): Promise<Running
         } else if (loginStep === "password") {
           loginStep = null;
           captured.auth.push(line);
-          socket.write("235 authentication ok\r\n");
+          socket.write(
+            `${options.rejectLogin ? 535 : 235} authentication ${options.rejectLogin ? "failed" : "ok"}\r\n`,
+          );
         } else if (upper.startsWith("MAIL FROM")) socket.write("250 ok\r\n");
         else if (upper.startsWith("RCPT TO")) socket.write("250 ok\r\n");
         else if (upper === "DATA") {
@@ -266,6 +273,8 @@ describe("mail relay SMTP client", () => {
       ).rejects.toMatchObject({
         _tag: "EmailFailure",
         message: "SMTP STARTTLS failed with status 454",
+        code: 454,
+        retryable: true,
       });
       expect(smtp.captured.auth).toEqual([]);
     } finally {
@@ -387,6 +396,8 @@ describe("mail relay SMTP client", () => {
       ).rejects.toMatchObject({
         _tag: "EmailFailure",
         message: "SMTP AUTH failed with status 535",
+        code: 535,
+        retryable: false,
       });
     } finally {
       await smtp.close();
@@ -430,6 +441,29 @@ describe("mail relay SMTP client", () => {
       expect(result).toEqual({ recipients: 2 });
       expect(smtp.captured.commands).toContain("QUIT");
       expect(logs.some((line) => line.includes("SMTP QUIT failed"))).toBe(true);
+    } finally {
+      await smtp.close();
+    }
+  });
+
+  it("never puts an AUTH LOGIN password in the failure message", async () => {
+    const smtp = await startSmtpServer({ loginOnly: true, rejectLogin: true });
+
+    try {
+      const error = await Effect.runPromise(
+        Effect.flip(sendSmtpMail(transportOptions(smtp), message)),
+      );
+
+      const encodedPassword = Buffer.from("hunter2", "utf8").toString("base64");
+
+      expect(error).toMatchObject({
+        _tag: "EmailFailure",
+        message: "SMTP AUTH password failed with status 535",
+        code: 535,
+        retryable: false,
+      });
+      expect(error.message).not.toContain(encodedPassword);
+      expect(error.message).not.toContain("hunter2");
     } finally {
       await smtp.close();
     }

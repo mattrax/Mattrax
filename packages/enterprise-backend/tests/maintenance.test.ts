@@ -15,6 +15,7 @@ import {
   runMaintenance,
   VPP_CLIENT_LOAD_FAILED,
 } from "../src/Tenant/maintenance.ts";
+import { ServerCertificateProbeError } from "../src/Scep/serverCertificate.ts";
 import { makeDb, runEffect } from "./helpers.js";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -1458,7 +1459,13 @@ describe("maintenance credential issuance", () => {
 
     const result = await runIssuance(db, {
       serverCertificateOrigin: "https://e.mattrax.app",
-      serverCertificateProbe: () => Effect.fail(new Error("TLS handshake failed")),
+      serverCertificateProbe: () =>
+        Effect.fail(
+          new ServerCertificateProbeError({
+            kind: "tls",
+            message: "TLS handshake failed",
+          }),
+        ),
       requestDomainCertificate: request,
     });
 

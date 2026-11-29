@@ -32,6 +32,8 @@ export class EmailFailure extends Schema.TaggedError<EmailFailure>()("EmailFailu
   stage: Schema.optional(Schema.Literals(EMAIL_FAILURE_STAGES)),
   /** Whether another attempt can reasonably succeed without operator action. */
   retryable: Schema.optional(Schema.Boolean),
+  /** SMTP reply code when the failure came from a server response. */
+  code: Schema.optional(Schema.Finite),
 }) {}
 
 /** Safe, one-line failure text for logs and the outbox. */
