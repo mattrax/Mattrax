@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import { createBackgroundTasks } from "./backgroundTasks.ts";
 
 /**
@@ -18,9 +19,9 @@ export const waitUntil = (promise: Promise<unknown>): void => {
   backgroundTasks.waitUntil(promise);
 };
 
-export const idleBackgroundTasks = (): Promise<void> => backgroundTasks.idle();
+export const idleBackgroundTasks = (): Promise<void> => Effect.runPromise(backgroundTasks.idle());
 
 export const drainBackgroundTasks = (deadlineMs: number): Promise<"drained" | "interrupted"> =>
-  backgroundTasks.drain(deadlineMs);
+  Effect.runPromise(backgroundTasks.drain(deadlineMs));
 
 export const passThroughOnException = (): void => {};

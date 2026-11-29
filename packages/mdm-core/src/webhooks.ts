@@ -1,5 +1,22 @@
-import { Crypto, WebhookDeliveryId, WebhookEventId, constantTimeEqual, hmacSha256Hex } from "@mattrax/crypto";
-import { Cause, Data, Effect, identity, Layer, Option, Result, Schema } from "effect";
+import {
+  Crypto,
+  WebhookDeliveryId,
+  WebhookEventId,
+  constantTimeEqual,
+  hmacSha256Hex,
+} from "@mattrax/crypto";
+import {
+  Cause,
+  Data,
+  Duration,
+  Effect,
+  identity,
+  Layer,
+  Option,
+  Result,
+  Schedule,
+  Schema,
+} from "effect";
 import { FetchHttpClient, HttpClient, HttpClientError, HttpClientRequest } from "effect/http";
 import { and, asc, eq, gte, lt } from "drizzle-orm";
 import type { Db } from "@mattrax/enterprise-core";
@@ -22,7 +39,8 @@ import type { WebhookDeliveryStatus, WebhookEventType } from "@mattrax/enterpris
  *
  * Delivery is best-effort by design: a customer endpoint can be slow, broken
  * or hostile, and must never fail the device action that produced the event.
- * Every outbound request has a deadline and every database write is isolated.
+ * Every outbound request has a deadline, retries back off exponentially with
+ * jitter, and every database write is isolated.
  */
 
 export type WebhookEndpointRow = typeof s.webhookEndpoint.$inferSelect;
@@ -58,8 +76,16 @@ export type WebhookDeliveryOptions = {
   readonly now?: Date;
   /** Endpoint fan-out; defaults to 4. */
   readonly concurrency?: number;
-  /** Delivery attempts made in-request. Defaults to 1 (retries are deferred). */
+  /**
+   * Delivery attempts made in-request, including the first. Defaults to 1;
+   * later attempts wait on an exponential, jittered backoff.
+   */
   readonly attempts?: number;
+  /**
+   * Base delay for the retry backoff. The first retry waits between 0.8x and
+   * 1.2x this value, then each further retry doubles. Defaults to 250ms.
+   */
+  readonly retryBaseDelayMs?: number;
   /**
    * Skip the URL guard. Only tests use this to point at a local mock server;
    * production callers must leave it unset.
@@ -83,6 +109,9 @@ const MAX_ERROR_LENGTH = 500;
 const RETENTION_DAYS = 30;
 
 const MAX_ATTEMPTS = 3;
+
+/** First retry delay; each later attempt doubles it, with jitter. */
+const DEFAULT_RETRY_BASE_DELAY_MS = 250;
 
 const newEventId = () => WebhookEventId.make();
 
@@ -214,10 +243,34 @@ const deliveryUrlProblem = (endpoint: WebhookEndpointRow, allowUnsafeUrl?: boole
   return webhookUrlProblem(endpoint.url);
 };
 
-/** One attempt failed; the caller records it as an outcome rather than failing. */
-class WebhookDeliveryError extends Data.TaggedError("WebhookDeliveryError")<{
+/**
+ * A delivery attempt did not succeed. The dispatcher records the outcome; the
+ * typed error is what makes the attempt retryable.
+ */
+export class WebhookDeliveryError extends Data.TaggedError("WebhookDeliveryError")<{
   readonly message: string;
+  readonly responseStatus: number | null;
+  /** False for permanent failures (bad URL, unreadable secret, 4xx). */
+  readonly retryable: boolean;
 }> {}
+
+/**
+ * Bounded exponential backoff with jitter: the first retry waits 0.8x-1.2x the
+ * base delay and each later retry doubles it. A flapping endpoint therefore
+ * never sees a burst of back-to-back attempts.
+ */
+export const webhookRetrySchedule = (
+  attempts: number,
+  baseDelayMs = DEFAULT_RETRY_BASE_DELAY_MS,
+): Schedule.Schedule<Duration.Duration> =>
+  Schedule.exponential(baseDelayMs).pipe(
+    Schedule.jittered,
+    Schedule.upTo({ times: Math.max(0, Math.floor(attempts) - 1) }),
+  );
+
+/** Statuses a later attempt could turn into a success. Redirects are final. */
+const retryableResponseStatus = (status: number): boolean =>
+  status === 408 || status === 425 || status === 429 || status >= 500;
 
 const fetchClientLayer = (fetchImpl: typeof globalThis.fetch) =>
   FetchHttpClient.layer.pipe(Layer.provide(Layer.succeed(FetchHttpClient.Fetch, fetchImpl)));
@@ -238,14 +291,27 @@ export const postWebhook = (input: {
     const signature = yield* Crypto.hmacSha256Hex(
       input.secret,
       webhookSignatureMessage(timestamp, body),
-    ).pipe(Effect.mapError((cause) => new WebhookDeliveryError({ message: errorText(cause) })));
+    ).pipe(
+      Effect.mapError(
+        (cause) =>
+          new WebhookDeliveryError({
+            message: errorText(cause),
+            responseStatus: null,
+            retryable: false,
+          }),
+      ),
+    );
 
     const client =
       input.httpClient ?? Option.getOrUndefined(yield* Effect.serviceOption(HttpClient.HttpClient));
 
     if (!client)
       return yield* Effect.fail(
-        new WebhookDeliveryError({ message: "The webhook HTTP client is not configured" }),
+        new WebhookDeliveryError({
+          message: "The webhook HTTP client is not configured",
+          responseStatus: null,
+          retryable: false,
+        }),
       );
 
     // The deadline covers the response body as well as the headers, so a
@@ -272,13 +338,23 @@ export const postWebhook = (input: {
         body: yield* response.text.pipe(Effect.orElseSucceed(() => "")),
       };
     }).pipe(
-      Effect.mapError((cause) => new WebhookDeliveryError({ message: deliveryErrorText(cause) })),
+      Effect.mapError(
+        (cause) =>
+          new WebhookDeliveryError({
+            message: deliveryErrorText(cause),
+            responseStatus: null,
+            // Transport failures (refused, reset, DNS) are usually transient.
+            retryable: true,
+          }),
+      ),
       Effect.timeoutOrElse({
         duration: timeoutMs,
         orElse: () =>
           Effect.fail(
             new WebhookDeliveryError({
               message: `Webhook delivery timed out after ${timeoutMs}ms`,
+              responseStatus: null,
+              retryable: true,
             }),
           ),
       }),
@@ -293,7 +369,7 @@ export const postWebhook = (input: {
     Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
   );
 
-const attemptDelivery = (input: {
+type DeliveryAttemptInput = {
   readonly endpoint: WebhookEndpointRow;
   readonly payload: WebhookPayload;
   readonly authSecret: string;
@@ -301,58 +377,91 @@ const attemptDelivery = (input: {
   readonly httpClient?: HttpClient.HttpClient;
   readonly timeoutMs?: number;
   readonly allowUnsafeUrl?: boolean;
-}): Effect.Effect<WebhookDeliveryOutcome> =>
+};
+
+/** A 2xx response, with the time the exchange took. */
+type DeliveryAttempt = {
+  readonly responseStatus: number;
+  readonly durationMs: number;
+};
+
+/**
+ * One delivery attempt. A non-2xx response, a permanent configuration problem
+ * and a transport failure all fail with `WebhookDeliveryError`, so callers can
+ * apply a retry policy instead of re-implementing the loop.
+ */
+const attemptDelivery = (
+  input: DeliveryAttemptInput,
+): Effect.Effect<DeliveryAttempt, WebhookDeliveryError> =>
   Effect.gen(function* () {
     const startedAt = Date.now();
     const urlProblem = deliveryUrlProblem(input.endpoint, input.allowUnsafeUrl);
 
     if (urlProblem)
-      return {
-        status: "failed",
-        responseStatus: null,
-        error: urlProblem,
-        durationMs: Date.now() - startedAt,
-      };
+      return yield* Effect.fail(
+        new WebhookDeliveryError({ message: urlProblem, responseStatus: null, retryable: false }),
+      );
 
-    const opened = yield* Crypto.openSecret(input.authSecret, input.endpoint.secret).pipe(
-      Effect.result,
+    const secret = yield* Crypto.openSecret(input.authSecret, input.endpoint.secret).pipe(
+      Effect.mapError(
+        () =>
+          new WebhookDeliveryError({
+            message: "Signing secret could not be opened",
+            responseStatus: null,
+            retryable: false,
+          }),
+      ),
     );
-
-    if (Result.isFailure(opened))
-      return {
-        status: "failed",
-        responseStatus: null,
-        error: "Signing secret could not be opened",
-        durationMs: Date.now() - startedAt,
-      };
 
     const delivered = yield* postWebhook({
       url: input.endpoint.url,
-      secret: opened.success,
+      secret,
       payload: input.payload,
       fetch: input.fetch,
       httpClient: input.httpClient,
       timeoutMs: input.timeoutMs,
-    }).pipe(Effect.result);
+    });
 
-    if (Result.isFailure(delivered))
-      return {
+    // Redirects are never followed, so any non-2xx status is a failed delivery.
+    if (delivered.responseStatus < 200 || delivered.responseStatus >= 300)
+      return yield* Effect.fail(
+        new WebhookDeliveryError({
+          message: `Endpoint responded with HTTP ${delivered.responseStatus}`,
+          responseStatus: delivered.responseStatus,
+          retryable: retryableResponseStatus(delivered.responseStatus),
+        }),
+      );
+
+    return { responseStatus: delivered.responseStatus, durationMs: Date.now() - startedAt };
+  });
+
+const outcomeFromResult = (
+  result: Result.Result<DeliveryAttempt, WebhookDeliveryError>,
+  startedAt: number,
+): WebhookDeliveryOutcome =>
+  Result.isSuccess(result)
+    ? {
+        status: "succeeded",
+        responseStatus: result.success.responseStatus,
+        error: null,
+        durationMs: result.success.durationMs,
+      }
+    : {
         status: "failed",
-        responseStatus: null,
-        error: delivered.failure.message,
-        durationMs: Date.now() - startedAt,
+        responseStatus: result.failure.responseStatus,
+        error: result.failure.message,
+        durationMs: Math.max(0, Date.now() - startedAt),
       };
 
-    const responseStatus = delivered.success.responseStatus;
-    const ok = responseStatus >= 200 && responseStatus < 300;
+/** Deliver once and record the outcome as a value; used outside the dispatcher. */
+const attemptOutcome = (input: DeliveryAttemptInput): Effect.Effect<WebhookDeliveryOutcome> => {
+  const startedAt = Date.now();
 
-    return {
-      status: ok ? "succeeded" : "failed",
-      responseStatus,
-      error: ok ? null : `Endpoint responded with HTTP ${responseStatus}`,
-      durationMs: Date.now() - startedAt,
-    };
-  });
+  return attemptDelivery(input).pipe(
+    Effect.result,
+    Effect.map((result) => outcomeFromResult(result, startedAt)),
+  );
+};
 
 const recordDelivery = (
   db: Db["Service"],
@@ -499,7 +608,7 @@ export const deliverQueuedWebhook = (
     if (!endpoint || !endpoint.enabled || Option.isNone(payload)) return;
     const now = options.now ?? new Date();
     const outcome: WebhookDeliveryOutcome = options.authSecret
-      ? yield* attemptDelivery({
+      ? yield* attemptOutcome({
           endpoint,
           payload: payload.value,
           authSecret: options.authSecret,
@@ -540,19 +649,13 @@ const deliverToEndpoint = (
     if (!options.authSecret) return;
     const now = options.now ?? new Date();
     const attempts = Math.max(1, Math.floor(options.attempts ?? 1));
+    const startedAt = Date.now();
+    let usedAttempt = 0;
 
-    let outcome: WebhookDeliveryOutcome = {
-      status: "failed",
-      responseStatus: null,
-      error: "Delivery was not attempted",
-      durationMs: 0,
-    };
+    const delivered = yield* Effect.suspend(() => {
+      usedAttempt += 1;
 
-    let usedAttempt = 1;
-
-    for (let attempt = 1; attempt <= attempts; attempt++) {
-      usedAttempt = attempt;
-      outcome = yield* attemptDelivery({
+      return attemptDelivery({
         endpoint,
         payload,
         authSecret: options.authSecret!,
@@ -561,11 +664,23 @@ const deliverToEndpoint = (
         timeoutMs: options.timeoutMs,
         allowUnsafeUrl: options.allowUnsafeUrl,
       });
+    }).pipe(
+      // Only transient failures are retried, and the wait between attempts
+      // grows exponentially with jitter so a flapping endpoint is not hammered.
+      Effect.retry({
+        while: (error) => error.retryable,
+        schedule: webhookRetrySchedule(attempts, options.retryBaseDelayMs),
+      }),
+      Effect.result,
+    );
 
-      if (outcome.status === "succeeded") break;
-    }
-
-    yield* recordDelivery(db, { endpoint, payload, outcome, attempt: usedAttempt, now });
+    yield* recordDelivery(db, {
+      endpoint,
+      payload,
+      outcome: outcomeFromResult(delivered, startedAt),
+      attempt: Math.max(1, usedAttempt),
+      now,
+    });
   });
 
 /**
@@ -647,7 +762,7 @@ export const sendTestWebhook = (
       return outcome;
     }
 
-    const outcome = yield* attemptDelivery({
+    const outcome = yield* attemptOutcome({
       endpoint,
       payload,
       authSecret: options.authSecret!,
@@ -685,7 +800,7 @@ export const replayWebhookDelivery = (
     const now = options.now ?? new Date();
 
     const outcome: WebhookDeliveryOutcome = options.authSecret
-      ? yield* attemptDelivery({
+      ? yield* attemptOutcome({
           endpoint: input.endpoint,
           payload: input.payload,
           authSecret: options.authSecret!,
@@ -778,7 +893,7 @@ export const retryFailedWebhookDeliveries = (
           if (Option.isNone(payload)) return;
           result.retried += 1;
 
-          const outcome = yield* attemptDelivery({
+          const outcome = yield* attemptOutcome({
             endpoint,
             payload: payload.value,
             authSecret: options.authSecret!,
@@ -864,6 +979,8 @@ export const pruneWebhookDeliveries = (
 export const WEBHOOK_DELIVERY_TIMEOUT_MS = DEFAULT_TIMEOUT_MS;
 
 export const WEBHOOK_MAX_RETRY_ATTEMPTS = MAX_ATTEMPTS;
+
+export const WEBHOOK_RETRY_BASE_DELAY_MS = DEFAULT_RETRY_BASE_DELAY_MS;
 
 export const WEBHOOK_DELIVERY_RETENTION_DAYS = RETENTION_DAYS;
 

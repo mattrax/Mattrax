@@ -7,8 +7,10 @@ const stopCron = () => {
   let idleCalls = 0;
 
   return Object.assign(() => {}, {
-    idle: async () => {
+    idle: () => {
       idleCalls += 1;
+
+      return Effect.void;
     },
     idleCalls: () => idleCalls,
   });
@@ -19,12 +21,11 @@ const drainable = (
 ): Drainable & { calls: number } => {
   const drainable = {
     calls: 0,
-    drain: async () => {
+    drain: () => {
       drainable.calls += 1;
 
-      if (result instanceof Error) throw result;
-
-      return result;
+      // A rejecting drain is an unexpected failure, not a typed one.
+      return result instanceof Error ? Effect.die(result) : Effect.succeed(result);
     },
   };
 
@@ -50,14 +51,16 @@ describe("self-host shutdown", () => {
     const cron = stopCron();
     const output = logs();
 
-    const code = await shutdown({
-      signal: "SIGTERM",
-      serverClosed: Promise.resolve(),
-      requestScope: scope,
-      backgroundTasks: tasks,
-      stopCron: cron,
-      ...output,
-    });
+    const code = await Effect.runPromise(
+      shutdown({
+        signal: "SIGTERM",
+        serverClosed: Effect.void,
+        requestScope: scope,
+        backgroundTasks: tasks,
+        stopCron: cron,
+        ...output,
+      }),
+    );
 
     expect(code).toBe(0);
     expect(tasks.calls).toBe(1);
@@ -70,14 +73,16 @@ describe("self-host shutdown", () => {
     await Effect.runPromise(Scope.addFinalizer(scope, Effect.die(new Error("scope close failed"))));
     const output = logs();
 
-    const code = await shutdown({
-      signal: "SIGTERM",
-      serverClosed: Promise.resolve(),
-      requestScope: scope,
-      backgroundTasks: drainable(),
-      stopCron: stopCron(),
-      ...output,
-    });
+    const code = await Effect.runPromise(
+      shutdown({
+        signal: "SIGTERM",
+        serverClosed: Effect.void,
+        requestScope: scope,
+        backgroundTasks: drainable(),
+        stopCron: stopCron(),
+        ...output,
+      }),
+    );
 
     expect(code).toBe(1);
     expect(output.entries.some((entry) => entry.includes("shutdown failed"))).toBe(true);
@@ -87,14 +92,16 @@ describe("self-host shutdown", () => {
     const scope = await Effect.runPromise(Scope.make());
     const output = logs();
 
-    const code = await shutdown({
-      signal: "SIGINT",
-      serverClosed: Promise.resolve(),
-      requestScope: scope,
-      backgroundTasks: drainable(new Error("drain exploded")),
-      stopCron: stopCron(),
-      ...output,
-    });
+    const code = await Effect.runPromise(
+      shutdown({
+        signal: "SIGINT",
+        serverClosed: Effect.void,
+        requestScope: scope,
+        backgroundTasks: drainable(new Error("drain exploded")),
+        stopCron: stopCron(),
+        ...output,
+      }),
+    );
 
     expect(code).toBe(1);
     expect(output.entries.some((entry) => entry.includes("drain exploded"))).toBe(true);
@@ -113,16 +120,18 @@ describe("self-host shutdown", () => {
     );
     const output = logs();
 
-    const code = await shutdown({
-      signal: "SIGTERM",
-      // A request fiber keeps this unresolved until the scope is closed.
-      serverClosed: new Promise<void>(() => {}),
-      requestScope: scope,
-      backgroundTasks: drainable(),
-      stopCron: stopCron(),
-      deadlineMs: 10,
-      ...output,
-    });
+    const code = await Effect.runPromise(
+      shutdown({
+        signal: "SIGTERM",
+        // A request fiber keeps this unresolved until the scope is closed.
+        serverClosed: Effect.never,
+        requestScope: scope,
+        backgroundTasks: drainable(),
+        stopCron: stopCron(),
+        deadlineMs: 10,
+        ...output,
+      }),
+    );
 
     expect(code).toBe(0);
     expect(finalized).toBe(true);
@@ -133,14 +142,16 @@ describe("self-host shutdown", () => {
     const scope = await Effect.runPromise(Scope.make());
     const output = logs();
 
-    const code = await shutdown({
-      signal: "SIGTERM",
-      serverClosed: Promise.resolve(),
-      requestScope: scope,
-      backgroundTasks: drainable("interrupted"),
-      stopCron: stopCron(),
-      ...output,
-    });
+    const code = await Effect.runPromise(
+      shutdown({
+        signal: "SIGTERM",
+        serverClosed: Effect.void,
+        requestScope: scope,
+        backgroundTasks: drainable("interrupted"),
+        stopCron: stopCron(),
+        ...output,
+      }),
+    );
 
     expect(code).toBe(0);
     expect(output.entries.some((entry) => entry.includes("exceeded the shutdown deadline"))).toBe(

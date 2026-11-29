@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { DAILY_CRON, HOURLY_CRON } from "@mattrax/cloud-services";
-import { Effect, Exit, Scope } from "effect";
+import { Cause, Effect, Exit, Scope } from "effect";
 import { createBackgroundTasks } from "./backgroundTasks.js";
 import { runtimeConfigFromEnv } from "./config.js";
 import { startCronScheduler } from "./cron.js";
@@ -78,25 +78,28 @@ if (!skipMigrations)
 // schedule change cannot leave the two hosts firing on different minutes.
 const stopCron = startCronScheduler({
   expressions: [DAILY_CRON, HOURLY_CRON],
-  trigger: async (cron) => {
-    // Only work registered by this tick may hold the overlap guard. Request
-    // analytics and other process-wide work stay in the shutdown collector.
-    const tickTasks = backgroundTasks.fork();
+  trigger: (cron) =>
+    Effect.gen(function* () {
+      // Only work registered by this tick may hold the overlap guard. Request
+      // analytics and other process-wide work stay in the shutdown collector.
+      const tickTasks = backgroundTasks.fork();
 
-    await api.scheduled(
-      // SAFETY: `ScheduledController` only requires the cron expression and
-      // schedule time for these handlers; `noRetry` is a no-op in-process.
-      {
-        cron,
-        scheduledTime: Date.now(),
-        noRetry: () => {},
-      },
-      { ...context, waitUntil: tickTasks.waitUntil, signal: tickTasks.signal },
-    );
-    // scheduled returns after registering Workers waitUntil work. Keep the
-    // scheduler's running guard set until this tick's jobs actually finish.
-    await tickTasks.idle();
-  },
+      yield* Effect.promise(() =>
+        api.scheduled(
+          // SAFETY: `ScheduledController` only requires the cron expression and
+          // schedule time for these handlers; `noRetry` is a no-op in-process.
+          {
+            cron,
+            scheduledTime: Date.now(),
+            noRetry: () => {},
+          },
+          { ...context, waitUntil: tickTasks.waitUntil, signal: tickTasks.signal },
+        ),
+      );
+      // scheduled returns after registering Workers waitUntil work. Keep the
+      // scheduler's running guard set until this tick's jobs actually finish.
+      yield* tickTasks.idle();
+    }),
   log: (message) => console.log(message),
 });
 
@@ -134,28 +137,40 @@ const shutdownOnSignal = (signal: string): void => {
   // `server.close()` does not wait for them until the deadline.
   server.closeIdleConnections();
 
-  shutdown({
-    signal,
-    serverClosed: new Promise<void>((resolve) => {
-      server.close(() => {
-        resolve();
-      });
-    }),
-    requestScope,
-    backgroundTasks,
-    apiBackgroundTasks: api.backgroundTasks,
-    stopCron,
-    deadlineMs: SHUTDOWN_DEADLINE_MS,
-  }).then(
-    (code) => {
-      clearTimeout(forceExit);
-      process.exit(code);
-    },
-    (error: unknown) => {
-      console.error("mattrax self-host: shutdown failed", error);
-      clearTimeout(forceExit);
-      process.exit(1);
-    },
+  // The API bundle reports its collectors with Promise-based Workers shapes;
+  // adapt them once so shutdown composes a single Effect.
+  const apiBackgroundTasks = api.backgroundTasks
+    ? {
+        drain: (deadlineMs: number) => Effect.promise(() => api.backgroundTasks!.drain(deadlineMs)),
+      }
+    : undefined;
+
+  void Effect.runPromise(
+    shutdown({
+      signal,
+      serverClosed: Effect.callback<void>((resume) => {
+        server.close(() => resume(Effect.void));
+      }),
+      requestScope,
+      backgroundTasks,
+      apiBackgroundTasks,
+      stopCron,
+      deadlineMs: SHUTDOWN_DEADLINE_MS,
+    }).pipe(
+      Effect.tap((code) =>
+        Effect.sync(() => {
+          clearTimeout(forceExit);
+          process.exit(code);
+        }),
+      ),
+      Effect.catchCause((cause) =>
+        Effect.sync(() => {
+          console.error("mattrax self-host: shutdown failed", Cause.squash(cause));
+          clearTimeout(forceExit);
+          process.exit(1);
+        }),
+      ),
+    ),
   );
 };
 
