@@ -20,7 +20,6 @@ import {
 import { Input } from "@mattrax/ui";
 import { ArrowUpRight, BookOpen, Download, Plus, X } from "~/components/ui/app-icons";
 import { Panel, QueryError, relativeTime } from "~/components/mdm/common";
-import { createPendingIds } from "~/components/dashboard/pending-ids";
 import { toast } from "~/components/toast";
 import { downloadBlob } from "~/lib/download";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
@@ -87,10 +86,6 @@ export default function DashboardReportsPanel(props: { tenantId: string; dashboa
       queryKey: enterpriseKeys.dashboardReports(props.tenantId, props.dashboardId),
     });
   };
-
-  // One mutation sends every report, so pending is tracked by id: a click must
-  // not blank the other rows' Send now buttons.
-  const sending = createPendingIds();
 
   const openCreate = () => {
     setEditing(null);
@@ -174,19 +169,6 @@ export default function DashboardReportsPanel(props: { tenantId: string; dashboa
       setFormError(errorMessage(raisedFailure(cause), "Could not save the report.")),
   }));
 
-  const toggleEnabled = useMutation(() => ({
-    meta: { inlineError: true },
-    mutationFn: (report: DashboardReport) =>
-      enterprise.patchDashboardReport(props.tenantId, props.dashboardId, report.id, {
-        enabled: !report.enabled,
-      }),
-    onSuccess: () => invalidate(),
-    onError: (cause) =>
-      toast.error("Could not change the schedule", {
-        description: errorMessage(raisedFailure(cause), "Try again in a moment."),
-      }),
-  }));
-
   const remove = useMutation(() => ({
     meta: { inlineError: true },
     mutationFn: (report: DashboardReport) =>
@@ -204,30 +186,24 @@ export default function DashboardReportsPanel(props: { tenantId: string; dashboa
     },
   }));
 
-  const send = useMutation(() => ({
-    meta: { inlineError: true },
-    mutationFn: (report: DashboardReport) =>
-      enterprise.sendDashboardReport(props.tenantId, props.dashboardId, report.id),
-    onMutate: (report) => sending.begin(report.id),
-    onSettled: (_run, _error, report) => sending.end(report.id),
-    onSuccess: (run, report) => {
-      setExpanded(report.id);
-      invalidate();
-      void queryClient.invalidateQueries({
-        queryKey: enterpriseKeys.dashboardReportRuns(props.tenantId, props.dashboardId, report.id),
-      });
+  const reportSent = (report: DashboardReport, run: DashboardReportRun) => {
+    setExpanded(report.id);
+    invalidate();
+    void queryClient.invalidateQueries({
+      queryKey: enterpriseKeys.dashboardReportRuns(props.tenantId, props.dashboardId, report.id),
+    });
 
-      if (run.status === "failed")
-        toast.error("The report could not be sent", {
-          description: run.error ?? "Check that email is configured for this deployment.",
-        });
-      else toast.success("Report queued for delivery");
-    },
-    onError: (cause) =>
-      toast.error("Could not send the report", {
-        description: errorMessage(raisedFailure(cause), "Try again in a moment."),
-      }),
-  }));
+    if (run.status === "failed")
+      toast.error("The report could not be sent", {
+        description: run.error ?? "Check that email is configured for this deployment.",
+      });
+    else toast.success("Report queued for delivery");
+  };
+
+  const reportSendFailed = (cause: unknown) =>
+    toast.error("Could not send the report", {
+      description: errorMessage(raisedFailure(cause), "Try again in a moment."),
+    });
 
   const download = async (wanted: DashboardReportFormat) => {
     setDownloadError(null);
@@ -347,26 +323,22 @@ export default function DashboardReportsPanel(props: { tenantId: string; dashboa
                       {expanded() === report.id ? "Hide history" : "History"}
                     </Button>
                     <Show when={writable()}>
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        disabled={sending.pending(report.id)}
-                        onClick={() => send.mutate(report)}
-                      >
-                        <ArrowUpRight class="size-3" />
-                        {sending.pending(report.id) ? "Sending…" : "Send now"}
-                      </Button>
+                      <SendReportButton
+                        tenantId={props.tenantId}
+                        dashboardId={props.dashboardId}
+                        report={report}
+                        onSent={(run) => reportSent(report, run)}
+                        onError={reportSendFailed}
+                      />
                       <Button size="xs" variant="ghost" onClick={() => openEdit(report)}>
                         Edit
                       </Button>
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        disabled={toggleEnabled.isPending}
-                        onClick={() => toggleEnabled.mutate(report)}
-                      >
-                        {report.enabled ? "Pause" : "Resume"}
-                      </Button>
+                      <ToggleReportButton
+                        tenantId={props.tenantId}
+                        dashboardId={props.dashboardId}
+                        report={report}
+                        onToggled={() => invalidate()}
+                      />
                       <span class="group inline-flex">
                         <Button
                           size="xs"
@@ -550,6 +522,69 @@ export default function DashboardReportsPanel(props: { tenantId: string; dashboa
         </DialogContent>
       </Dialog>
     </Panel>
+  );
+}
+
+/**
+ * A row owns its send mutation so in-flight state stays local to the row.
+ *
+ * A mutation created once for the whole list reports one shared isPending, and
+ * a plain signal written from the click only commits when the mutation's
+ * transition settles, so neither can show "Sending…" on just the row that was
+ * triggered while the request is still open.
+ */
+function SendReportButton(props: {
+  tenantId: string;
+  dashboardId: string;
+  report: DashboardReport;
+  onSent: (run: DashboardReportRun) => void;
+  onError: (cause: unknown) => void;
+}) {
+  const send = useMutation(() => ({
+    meta: { inlineError: true },
+    mutationFn: () =>
+      enterprise.sendDashboardReport(props.tenantId, props.dashboardId, props.report.id),
+    onSuccess: (run) => props.onSent(run),
+    onError: (cause) => props.onError(cause),
+  }));
+
+  return (
+    <Button size="xs" variant="outline" disabled={send.isPending} onClick={() => send.mutate()}>
+      <ArrowUpRight class="size-3" />
+      {send.isPending ? "Sending…" : "Send now"}
+    </Button>
+  );
+}
+
+/** The row's Pause/Resume action, kept local for the same reason as Send now. */
+function ToggleReportButton(props: {
+  tenantId: string;
+  dashboardId: string;
+  report: DashboardReport;
+  onToggled: () => void;
+}) {
+  const toggle = useMutation(() => ({
+    meta: { inlineError: true },
+    mutationFn: () =>
+      enterprise.patchDashboardReport(props.tenantId, props.dashboardId, props.report.id, {
+        enabled: !props.report.enabled,
+      }),
+    onSuccess: () => props.onToggled(),
+    onError: (cause) =>
+      toast.error("Could not change the schedule", {
+        description: errorMessage(raisedFailure(cause), "Try again in a moment."),
+      }),
+  }));
+
+  return (
+    <Button
+      size="xs"
+      variant="ghost"
+      disabled={toggle.isPending}
+      onClick={() => toggle.mutate()}
+    >
+      {props.report.enabled ? "Pause" : "Resume"}
+    </Button>
   );
 }
 
