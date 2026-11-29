@@ -39,7 +39,7 @@ import {
   optimisticallyRemoveCollectionItems,
   optimisticallyUpdateCollection,
 } from "~/lib/optimistic";
-import { preloadPage } from "~/lib/page-data";
+import { preloadSettingsPage } from "~/components/settings/preload";
 import { queryClient } from "~/lib/query-client";
 import { useCan } from "~/lib/permissions";
 import { cn } from "~/lib/utils";
@@ -65,12 +65,37 @@ function settledQueryData<T>(query: {
  */
 
 export const route = {
-  preload: ({ params, intent }: RoutePreloadFuncArgs) => {
-    if (intent === "initial") return;
+  preload: (args: RoutePreloadFuncArgs) => {
+    const { tenantId } = args.params;
+    const view = args.location.query.view;
+    const deliveries = (Array.isArray(view) ? view[0] : view) === "deliveries";
 
-    return preloadPage([
-      () => queryClient.ensureQueryData(enterpriseQueries.webhooks(params.tenantId)),
-      () => queryClient.ensureQueryData(enterpriseQueries.tenant(params.tenantId)),
+    return preloadSettingsPage(args, [
+      {
+        permission: "webhooks.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.webhooks(tenantId)),
+      },
+      ...(deliveries
+        ? [
+            {
+              permission: "webhooks.read" as const,
+              // The deliveries panel selects the first endpoint after mount;
+              // warm that history once the endpoint list settles.
+              load: async () => {
+                const webhooks = await queryClient.ensureQueryData(
+                  enterpriseQueries.webhooks(tenantId),
+                );
+                const endpoint = webhooks.endpoints[0];
+
+                if (!endpoint) return;
+
+                await queryClient.ensureQueryData(
+                  enterpriseQueries.webhookDeliveries(tenantId, endpoint.id, {}),
+                );
+              },
+            },
+          ]
+        : []),
     ]);
   },
 };

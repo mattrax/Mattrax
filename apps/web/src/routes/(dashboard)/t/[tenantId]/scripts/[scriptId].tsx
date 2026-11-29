@@ -37,7 +37,7 @@ import {
   optimisticallyUpdateCollection,
   optimisticUpdate,
 } from "~/lib/optimistic";
-import { preloadPage } from "~/lib/page-data";
+import { preloadPageWithPermissions } from "~/lib/route-preload";
 import { ReadOnlyNotice, AccessDenied, useCan } from "~/lib/permissions";
 import { createStaleWriteGuard } from "~/lib/stale-write";
 import { handleStaleWriteWithToast } from "~/lib/stale-write-toast";
@@ -45,15 +45,47 @@ import { queryClient } from "~/lib/query-client";
 import { downloadBlob } from "~/lib/download";
 
 export const route = {
-  preload: ({ params, intent }: RoutePreloadFuncArgs) => {
-    if (intent === "initial") return;
+  preload: (args: RoutePreloadFuncArgs) => {
+    const { tenantId, scriptId } = args.params;
 
-    return preloadPage([
-      () => queryClient.ensureQueryData(enterpriseQueries.script(params.tenantId, params.scriptId)),
-      () =>
-        queryClient.ensureQueryData(
-          enterpriseQueries.scriptAssignments(params.tenantId, params.scriptId),
-        ),
+    if (!tenantId || !scriptId) return;
+
+    return preloadPageWithPermissions(args, [
+      {
+        permission: "scripts.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.script(tenantId, scriptId)),
+      },
+      {
+        permission: "scripts.read",
+        load: () =>
+          queryClient.ensureQueryData(enterpriseQueries.scriptAssignments(tenantId, scriptId)),
+      },
+      {
+        permission: "scripts.read",
+        load: () =>
+          queryClient.ensureQueryData(
+            enterpriseQueries.scriptExecutions(tenantId, scriptId, undefined),
+          ),
+      },
+      {
+        permission: "groups.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "group")),
+      },
+      {
+        permission: "devices.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "device")),
+      },
+      {
+        permission: "scope_tags.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.scopeTags(tenantId)),
+      },
+      {
+        permission: "scope_tags.read",
+        load: () =>
+          queryClient.ensureQueryData(
+            enterpriseQueries.scopeTagAssignments(tenantId, "script", [scriptId]),
+          ),
+      },
     ]);
   },
 };

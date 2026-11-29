@@ -1,3 +1,4 @@
+import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useQuery } from "@tanstack/solid-query";
 import { CheckboxField } from "@mattrax/ui";
 import { createSignal, For, Show } from "solid-js";
@@ -9,6 +10,15 @@ import { authClient } from "~/lib/auth";
 import { enterprise, enterpriseQueries, meQueryOptions } from "~/lib/enterprise";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import { routes } from "~/lib/routes";
+import { preloadAccountPage } from "~/lib/route-preload";
+import { queryClient } from "~/lib/query-client";
+
+export const route = {
+  preload: (args: RoutePreloadFuncArgs) =>
+    preloadAccountPage(args, [
+      () => queryClient.ensureQueryData(enterpriseQueries.accountDeletion()),
+    ]),
+};
 
 /**
  * The deletion confirmation is a real route so browser Back, the back link and

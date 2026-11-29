@@ -1,3 +1,4 @@
+import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useTenantParam } from "~/lib/route-params";
 import { useNavigate } from "~/lib/navigation";
 import { Option, Schema } from "effect";
@@ -34,7 +35,8 @@ import type { DashboardSummary, DashboardWidget } from "~/lib/enterprise";
 import { overviewListState, overviewSummary } from "~/components/dashboard/overview-state";
 import { useCan } from "~/lib/permissions";
 import { routes } from "~/lib/routes";
-import { preloadPage } from "~/lib/page-data";
+import { preloadPageWithPermissions } from "~/lib/route-preload";
+import { ONBOARDING_WRITE_PERMISSIONS } from "~/lib/onboarding-query";
 import { queryClient } from "~/lib/query-client";
 
 /** Preview widgets share the built-in layout, but stat, chart, table and note
@@ -386,12 +388,33 @@ function OverviewWidgetsSkeleton() {
 }
 
 export const route = {
-  preload: ({ params, intent }: { params: { tenantId?: string }; intent: string }) => {
-    const tenantId = params.tenantId;
+  preload: (args: RoutePreloadFuncArgs) => {
+    const tenantId = args.params.tenantId;
 
-    if (intent === "initial" || !tenantId) return;
+    if (!tenantId) return;
 
-    return preloadPage([() => queryClient.ensureQueryData(enterpriseQueries.dashboards(tenantId))]);
+    return preloadPageWithPermissions(args, [
+      {
+        permission: "dashboards.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.dashboards(tenantId)),
+      },
+      {
+        permission: "devices.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.deviceHealthSummary(tenantId)),
+      },
+      {
+        permission: "devices.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.softwareUpdates(tenantId)),
+      },
+      {
+        permission: "devices.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.osFleet(tenantId)),
+      },
+      {
+        anyPermission: ONBOARDING_WRITE_PERMISSIONS,
+        load: () => queryClient.ensureQueryData(enterpriseQueries.onboarding(tenantId)),
+      },
+    ]);
   },
 };
 

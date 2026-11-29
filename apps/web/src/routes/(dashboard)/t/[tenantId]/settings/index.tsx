@@ -1,5 +1,4 @@
 import { useLocation, useParams } from "@solidjs/router";
-import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useNavigate } from "~/lib/navigation";
 import { useMutation, useQueryClient } from "@tanstack/solid-query";
 import { Match } from "effect";
@@ -24,22 +23,8 @@ import { flagOf, regionName } from "~/components/region-label";
 import { LOGO_UPLOAD_MAX_BYTES, readLogoDataUrl } from "~/lib/logo-upload";
 import { deleteTenantConfirmationMatches } from "~/lib/tenant-deletion";
 import { useTenantProfileDraft } from "~/components/settings/tenant-profile-draft";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
-import { preloadPage } from "~/lib/page-data";
-import { queryClient } from "~/lib/query-client";
+import { enterprise, enterpriseKeys } from "~/lib/enterprise";
 import { ReadOnlyNotice, useCan } from "~/lib/permissions";
-
-export const route = {
-  preload: ({ params, intent }: RoutePreloadFuncArgs) => {
-    if (intent === "initial") return;
-
-    // Backups are permission-gated and live on their own page, so the general
-    // form only needs the tenant row here.
-    return preloadPage([
-      () => queryClient.ensureQueryData(enterpriseQueries.tenant(params.tenantId)),
-    ]);
-  },
-};
 
 /**
  * The globe (d3-geo plus the world geometry) is only needed after the

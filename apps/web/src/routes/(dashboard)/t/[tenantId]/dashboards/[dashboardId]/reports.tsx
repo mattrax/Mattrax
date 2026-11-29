@@ -6,16 +6,27 @@ import { Page, PageHeader, QueryError, relativeTime } from "~/components/mdm/com
 import DashboardReportsPanel from "~/components/dashboard/reports";
 import { Button } from "@mattrax/ui";
 import { enterpriseQueries } from "~/lib/enterprise";
-import { preloadPage } from "~/lib/page-data";
+import { preloadPageWithPermissions } from "~/lib/route-preload";
 import { queryClient } from "~/lib/query-client";
 import { routes } from "~/lib/routes";
 
 export const route = {
-  preload: ({ params, intent }: RoutePreloadFuncArgs) => {
-    if (intent === "initial") return;
+  preload: (args: RoutePreloadFuncArgs) => {
+    const { tenantId, dashboardId } = args.params;
 
-    return preloadPage([
-      () => queryClient.ensureQueryData(enterpriseQueries.dashboard(params.tenantId, params.dashboardId)),
+    if (!tenantId || !dashboardId) return;
+
+    return preloadPageWithPermissions(args, [
+      {
+        permission: "dashboards.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.dashboard(tenantId, dashboardId)),
+      },
+      {
+        // The reports panel is the page's whole list.
+        permission: "dashboards.read",
+        load: () =>
+          queryClient.ensureQueryData(enterpriseQueries.dashboardReports(tenantId, dashboardId)),
+      },
     ]);
   },
 };

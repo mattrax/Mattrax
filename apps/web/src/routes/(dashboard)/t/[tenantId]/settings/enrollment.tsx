@@ -16,7 +16,7 @@ import { PasswordInput } from "@mattrax/ui";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
 import type { TenantEnrollmentInfo } from "~/lib/enterprise";
 import { optimisticallyUpdateCollection, optimisticUpdate } from "~/lib/optimistic";
-import { preloadPage } from "~/lib/page-data";
+import { preloadSettingsPage } from "~/components/settings/preload";
 import { queryClient } from "~/lib/query-client";
 import { copyToClipboard, toast } from "~/components/toast";
 import { ReadOnlyNotice, useCan } from "~/lib/permissions";
@@ -25,17 +25,48 @@ import Chip from "~/components/settings/status-chip";
 import AppleByodPanel from "~/components/settings/apple-byod-panel";
 
 export const route = {
-  preload: ({ params, intent }: RoutePreloadFuncArgs) => {
-    if (intent === "initial") return;
+  preload: (args: RoutePreloadFuncArgs) => {
+    const { tenantId } = args.params;
 
-    // Above the fold: the enrollment link and platform readiness. The question
-    // builder, pre-registrations and activity log load with the page.
-    return preloadPage([
-      () => queryClient.ensureQueryData(enterpriseQueries.enrollment(params.tenantId)),
-      () => queryClient.ensureQueryData(enterpriseQueries.appleByod(params.tenantId)),
-      () => queryClient.ensureQueryData(enterpriseQueries.apns(params.tenantId)),
-      () => queryClient.ensureQueryData(enterpriseQueries.scepCa(params.tenantId)),
-      () => queryClient.ensureQueryData(enterpriseQueries.android(params.tenantId)),
+    // Every panel on this tab paints at once: the enrollment link and platform
+    // readiness, then the question builder, pre-registrations and activity log.
+    return preloadSettingsPage(args, [
+      {
+        permission: "enrollment.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.enrollment(tenantId)),
+      },
+      {
+        permission: "enrollment.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.appleByod(tenantId)),
+      },
+      {
+        permission: "management.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.apns(tenantId)),
+      },
+      {
+        permission: "enrollment.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.scepCa(tenantId)),
+      },
+      {
+        permission: "management.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.android(tenantId)),
+      },
+      {
+        permission: "enrollment.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.enrollmentAttempts(tenantId, 20)),
+      },
+      {
+        permission: "devices.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.devicePreRegistrations(tenantId)),
+      },
+      {
+        permission: "devices.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.attributes(tenantId)),
+      },
+      {
+        permission: "devices.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.enrollmentQuestions(tenantId)),
+      },
     ]);
   },
 };

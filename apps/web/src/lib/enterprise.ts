@@ -53,6 +53,7 @@ import {
   parseDeviceQueryText,
 } from "@mattrax/enterprise-domain/client";
 import type {
+  AccountAuditSearchResponse,
   AndroidEnterpriseInfo,
   AndroidProvisioningMode,
   AndroidSignupResponse,
@@ -83,6 +84,7 @@ import type {
   PatchEnrollmentQuestionsRequest,
   SetDeviceAttributesRequest,
   CreateAutopilotProfileRequest,
+  DeviceActivityResponse,
   DevicePreRegistrationImportRequest,
   DeviceHandoverRequest,
   DeviceSearchQuery,
@@ -186,6 +188,7 @@ export type {
   AcceptInvitationResponse,
   AccountAuditEntry,
   AccountAuditSearchResponse,
+  LoginAttemptsResponse,
   AccountRecoveryResponse,
   AccountSessionInfo,
   AccountSessionsResponse,
@@ -229,6 +232,7 @@ export type {
   AppleDeviceUser,
   AppleDeviceUsersResponse,
   AppleUserActionName,
+  DeviceActivityResponse,
   DeviceCertificateCounts,
   DeviceCertificateInfo,
   DeviceFileVaultStatus,
@@ -583,6 +587,13 @@ export const enterpriseKeys = {
     ["enterprise", "windows-failures", keyTenant(tenantId), deviceId ?? "tenant"] as const,
   deviceActivity: (tenantId: RouteParam, id: RouteParam) =>
     ["enterprise", "device-activity", keyTenant(tenantId), id ?? ""] as const,
+  deviceCommands: (tenantId: RouteParam, id: RouteParam) =>
+    [...enterpriseKeys.item(tenantId, "device", id), "commands"] as const,
+  deviceWindowsSecurity: (tenantId: RouteParam, id: RouteParam) =>
+    ["enterprise", "windows-security", keyTenant(tenantId), id ?? ""] as const,
+  deviceWindowsDiagnostics: (tenantId: RouteParam, id: RouteParam) =>
+    ["enterprise", "windows-diagnostics", keyTenant(tenantId), id ?? ""] as const,
+  accountSessions: () => ["enterprise", "account-sessions"] as const,
   credentialHealth: (tenantId: RouteParam) =>
     ["enterprise", "credential-health", keyTenant(tenantId)] as const,
   item: (tenantId: RouteParam, entity: Entity, id: RouteParam) =>
@@ -1332,8 +1343,12 @@ const enterpriseQueryOptions = <
     },
     throwOnError: options.throwOnError,
     ...(options.suspense === undefined ? {} : { suspense: options.suspense }),
-    staleTime: options.staleTime,
-    refetchOnMount: options.refetchOnMount,
+    // Leave unset options out entirely: an explicit `undefined` would override
+    // the QueryClient's 30-second stale window and refetch every warmed key.
+    ...(options.staleTime === undefined ? {} : { staleTime: options.staleTime }),
+    ...(options.refetchOnMount === undefined
+      ? {}
+      : { refetchOnMount: options.refetchOnMount }),
     // The API Worker authenticates with the browser's cookie; a server render
     // has no reliable way to forward it through every endpoint. Keep all
     // endpoint queries idle during SSR and let hydration fetch them.
@@ -4174,6 +4189,84 @@ export const enterpriseQueries = {
       queryKey: enterpriseKeys.deviceRecoveryKey(tenantId, id),
       queryFn: () => enterprise.getDeviceRecoveryKey(tenantId, id),
       enabled: false,
+    }),
+  deviceHealth: (tenantId: RouteParam, id: RouteParam) =>
+    enterpriseQueryOptions({
+      queryKey: enterpriseKeys.deviceHealth(tenantId, id),
+      queryFn: () => enterprise.getDeviceHealth(tenantId, id),
+      enabled: Boolean(tenantId && id),
+    }),
+  /** The overview's device, update and compliance banners share these two keys. */
+  deviceHealthSummary: (tenantId: RouteParam) =>
+    enterpriseQueryOptions({
+      queryKey: enterpriseKeys.deviceHealthSummary(tenantId),
+      queryFn: () => enterprise.getDeviceHealthSummary(tenantId),
+      enabled: Boolean(tenantId),
+    }),
+  deviceActivity: (tenantId: RouteParam, id: RouteParam, limit = 50) =>
+    infiniteQueryOptions<
+      DeviceActivityResponse,
+      Error,
+      InfiniteData<DeviceActivityResponse>,
+      readonly unknown[],
+      string | undefined
+    >({
+      queryKey: enterpriseKeys.deviceActivity(tenantId, id),
+      queryFn: ({ pageParam }) =>
+        enterprise.getDeviceActivity(tenantId, id, { limit, cursor: pageParam }),
+      initialPageParam: undefined,
+      getNextPageParam: (lastPage) => (lastPage.hasMore ? lastPage.nextCursor : undefined),
+      enabled: Boolean(tenantId && id) && !isServer,
+    }),
+  deviceCommands: (tenantId: RouteParam, id: RouteParam) =>
+    enterpriseQueryOptions({
+      queryKey: enterpriseKeys.deviceCommands(tenantId, id),
+      queryFn: () => enterprise.listDeviceCommands(tenantId, id),
+      enabled: Boolean(tenantId && id),
+    }),
+  deviceWindowsSecurity: (tenantId: RouteParam, id: RouteParam) =>
+    enterpriseQueryOptions({
+      queryKey: enterpriseKeys.deviceWindowsSecurity(tenantId, id),
+      queryFn: () => enterprise.getDeviceWindowsSecurity(tenantId, id),
+      enabled: Boolean(tenantId && id),
+    }),
+  deviceWindowsDiagnostics: (tenantId: RouteParam, id: RouteParam) =>
+    enterpriseQueryOptions({
+      queryKey: enterpriseKeys.deviceWindowsDiagnostics(tenantId, id),
+      queryFn: () => enterprise.listDeviceDiagnostics(tenantId, id),
+      enabled: Boolean(tenantId && id),
+    }),
+  deviceAttributeCollection: (tenantId: RouteParam, id: RouteParam) =>
+    enterpriseQueryOptions({
+      queryKey: enterpriseKeys.deviceAttributeCollection(tenantId, id),
+      queryFn: () => enterprise.listDeviceAttributeCollection(tenantId, id),
+      enabled: Boolean(tenantId && id),
+    }),
+  accountActivity: (query: AuditSearchQuery = {}) =>
+    infiniteQueryOptions<
+      AccountAuditSearchResponse,
+      Error,
+      InfiniteData<AccountAuditSearchResponse>,
+      readonly unknown[],
+      string | undefined
+    >({
+      queryKey: enterpriseKeys.accountActivity(query),
+      queryFn: ({ pageParam }) => enterprise.searchAccountAuditLog({ ...query, cursor: pageParam }),
+      initialPageParam: undefined,
+      getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
+      enabled: !isServer,
+    }),
+  loginAttempts: (accountId: string | undefined) =>
+    enterpriseQueryOptions({
+      queryKey: enterpriseKeys.loginAttempts(accountId),
+      queryFn: () => enterprise.listLoginAttempts(),
+      enabled: Boolean(accountId) && !isServer,
+    }),
+  accountSessions: () =>
+    enterpriseQueryOptions({
+      queryKey: enterpriseKeys.accountSessions(),
+      queryFn: () => enterprise.listAccountSessions(),
+      enabled: !isServer,
     }),
   application: (tenantId: RouteParam, id: RouteParam) =>
     enterpriseQueryOptions({

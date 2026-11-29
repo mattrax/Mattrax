@@ -26,7 +26,7 @@ import { Card, CardContent } from "@mattrax/ui";
 import { enterpriseQueries } from "~/lib/enterprise";
 import type { UserDetail, UserPolicyAssignment, UserGroupRef } from "~/lib/enterprise";
 import { initials } from "~/lib/names";
-import { preloadPage } from "~/lib/page-data";
+import { preloadPageWithPermissions } from "~/lib/route-preload";
 import { useCan } from "~/lib/permissions";
 import { queryClient } from "~/lib/query-client";
 import { routes } from "~/lib/routes";
@@ -43,11 +43,21 @@ import { routes } from "~/lib/routes";
  * into the owners of each piece of data.
  */
 export const route = {
-  preload: ({ params, intent }: RoutePreloadFuncArgs) => {
-    if (intent === "initial" || !params.tenantId || !params.userId) return;
+  preload: (args: RoutePreloadFuncArgs) => {
+    const { tenantId, userId } = args.params;
 
-    return preloadPage([
-      () => queryClient.ensureQueryData(enterpriseQueries.user(params.tenantId, params.userId)),
+    if (!tenantId || !userId) return;
+
+    return preloadPageWithPermissions(args, [
+      {
+        permission: "members.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.user(tenantId, userId)),
+      },
+      {
+        permission: "members.write",
+        load: () =>
+          queryClient.ensureQueryData(enterpriseQueries.userMergeCandidates(tenantId, userId)),
+      },
     ]);
   },
 };
