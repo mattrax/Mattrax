@@ -3,6 +3,7 @@ import { HttpRouter } from "effect/http";
 import { eq } from "drizzle-orm";
 import { Db } from "@mattrax/enterprise-core";
 import { EnterpriseService } from "@mattrax/enterprise-domain";
+import type { MeResponse } from "@mattrax/enterprise-domain";
 import { describe, expect, it } from "vitest";
 import { mcpOAuthRoutes, validRedirectUri } from "@mattrax/enterprise-api";
 import { makeDb, runEffect, schema } from "./helpers.js";
@@ -11,13 +12,34 @@ const origin = "https://app.test";
 
 const sessionCookie = "__Host-mattrax_session=opaque-session";
 
+/**
+ * A complete `MeResponse`: the consent route decodes the service result with
+ * the domain schema, so a fixture that only carries the rendered fields is a
+ * contract violation rather than a shortcut.
+ */
 const me = {
-  account: { id: "account-1", name: "Owner", email: "owner@example.com" },
+  account: {
+    id: "account-1",
+    name: "Owner",
+    email: "owner@example.com",
+    emailVerified: true,
+    image: null,
+    mfaEnabled: true,
+    totpEnabled: true,
+    passkeyEnabled: false,
+    mfaRequired: false,
+    defaultTenantId: "tenant-1",
+    superadmin: false,
+  },
   tenants: [
     {
       id: "tenant-1",
       name: "Acme",
+      slug: "acme",
       role: "owner",
+      roleId: null,
+      roleName: "Owner",
+      roleKind: "built-in",
       permissions: [
         "tenant.read",
         "tenant.write",
@@ -28,11 +50,15 @@ const me = {
         "policies.read",
         "policies.write",
       ],
+      logo: null,
+      displayName: null,
+      supportEmail: null,
+      brandColor: null,
     },
   ],
-};
+} satisfies MeResponse;
 
-const makeHandler = (db: ReturnType<typeof makeDb>, user: typeof me | null = me) =>
+const makeHandler = (db: ReturnType<typeof makeDb>, user: unknown | null = me) =>
   HttpRouter.toWebHandler(
     mcpOAuthRoutes({ origin }).pipe(
       Layer.provideMerge(
@@ -356,6 +382,29 @@ describe("MCP OAuth authorization request", () => {
     expect(location.pathname).toBe("/login");
     expect(location.searchParams.get("returnTo")).toContain("/api/oauth/authorize");
     expect(location.searchParams.get("code")).toBeNull();
+  });
+
+  it("fails closed when the service returns a malformed me response", async () => {
+    const db = makeDb();
+    // A response that satisfies the old narrowed view but not the contract.
+    const handler = makeHandler(db, { account: { id: "account-1" }, tenants: [] });
+    const { challenge } = await pkce();
+
+    addClient(db, "mcp_client_test", ["https://client.example/callback"]);
+
+    const response = await getConsent(handler, {
+      client_id: "mcp_client_test",
+      redirect_uri: "https://client.example/callback",
+      response_type: "code",
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+      state: "state-1",
+    });
+
+    // The decode failed, so consent is treated like a signed-out session
+    // rather than rendering a half-populated grant screen.
+    expect(response.status).toBe(302);
+    expect(new URL(response.headers.get("location")!).pathname).toBe("/login");
   });
 
   it("escapes client-controlled text in the consent page", async () => {
