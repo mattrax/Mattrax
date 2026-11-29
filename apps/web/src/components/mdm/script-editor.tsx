@@ -7,10 +7,10 @@ import {
   SelectValue,
   Checkbox,
 } from "@mattrax/ui";
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, createUniqueId, For, Show } from "solid-js";
 import { Button } from "@mattrax/ui";
 import { Input } from "@mattrax/ui";
-import { ErrorText, Field, Panel } from "~/components/mdm/common";
+import { ErrorText, Field } from "~/components/mdm/common";
 import ScriptCodeEditor from "~/components/mdm/script-code-editor";
 import type { ScriptEnvironmentEntry, ScriptTrigger } from "@mattrax/enterprise-domain/client";
 import {
@@ -71,6 +71,7 @@ export function ScriptEditor(props: {
   const [environment, setEnvironment] = createSignal<ScriptEnvironmentEntry[]>(
     props.initial?.environment ?? [],
   );
+  const environmentHeadingId = createUniqueId();
 
   // Seed once per script. The detail page passes a fresh object after every
   // refetch, and reseeding then discarded unsaved body/environment edits.
@@ -262,57 +263,16 @@ export function ScriptEditor(props: {
         />
       </Field>
 
-      <Panel
-        title="Environment"
-        description="Exported to the script. Secret values are redacted from captured output."
-      >
-        <div class="space-y-2">
-          <For each={environment()}>
-            {(entry, index) => (
-              <div class="flex flex-wrap items-center gap-2">
-                <Input
-                  aria-label="Environment variable name"
-                  class="w-40"
-                  value={entry.name}
-                  disabled={props.disabled}
-                  placeholder="NAME"
-                  onInput={(event) =>
-                    updateEnvironment(index(), { name: event.currentTarget.value })
-                  }
-                />
-                <Input
-                  aria-label="Environment variable value"
-                  class="min-w-0 flex-1"
-                  value={entry.value}
-                  disabled={props.disabled}
-                  placeholder="value"
-                  onInput={(event) =>
-                    updateEnvironment(index(), { value: event.currentTarget.value })
-                  }
-                />
-                <label class="flex items-center gap-1.5 text-xs text-muted-foreground">
-                  <Checkbox
-                    class="size-3.5"
-                    checked={entry.secret}
-                    disabled={props.disabled}
-                    onCheckedChange={(checked) =>
-                      updateEnvironment(index(), { secret: checked === true })
-                    }
-                  />
-                  Secret
-                </label>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={props.disabled}
-                  onClick={() => setEnvironment((rows) => rows.filter((_, i) => i !== index()))}
-                >
-                  Remove
-                </Button>
-              </div>
-            )}
-          </For>
+      <section class="border-t border-border pt-5" aria-labelledby={environmentHeadingId}>
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div class="min-w-0">
+            <h3 id={environmentHeadingId} class="text-sm font-semibold text-foreground">
+              Environment
+            </h3>
+            <p class="mt-1 max-w-2xl text-xs leading-relaxed text-muted-foreground">
+              Exported to the script. Secret values are redacted from captured output.
+            </p>
+          </div>
           <Button
             type="button"
             variant="outline"
@@ -325,7 +285,70 @@ export function ScriptEditor(props: {
             Add variable
           </Button>
         </div>
-      </Panel>
+
+        <Show
+          when={environment().length > 0}
+          fallback={
+            <p class="mt-3 rounded-md bg-surface px-3 py-2 text-xs text-muted-foreground">
+              No environment variables. Add one to expose a value to the script.
+            </p>
+          }
+        >
+          <div class="mt-3 space-y-2">
+            <For each={environment()}>
+              {(entry, index) => (
+                <div class="flex flex-wrap items-center gap-2 rounded-md bg-surface px-2.5 py-2">
+                  <Input
+                    aria-label="Environment variable name"
+                    class="w-full sm:w-40"
+                    value={entry.name}
+                    disabled={props.disabled}
+                    placeholder="NAME"
+                    onInput={(event) =>
+                      updateEnvironment(index(), { name: event.currentTarget.value })
+                    }
+                  />
+                  <Input
+                    aria-label="Environment variable value"
+                    class="min-w-0 flex-1"
+                    value={entry.value}
+                    disabled={props.disabled}
+                    placeholder="value"
+                    onInput={(event) =>
+                      updateEnvironment(index(), { value: event.currentTarget.value })
+                    }
+                  />
+                  <label class="flex items-center gap-1.5 text-xs text-muted-foreground">
+                    <Checkbox
+                      class="size-3.5"
+                      checked={entry.secret}
+                      disabled={props.disabled}
+                      onCheckedChange={(checked) =>
+                        updateEnvironment(index(), { secret: checked === true })
+                      }
+                    />
+                    Secret
+                  </label>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={props.disabled}
+                    onClick={() => setEnvironment((rows) => rows.filter((_, i) => i !== index()))}
+                  >
+                    Remove
+                  </Button>
+                </div>
+              )}
+            </For>
+          </div>
+        </Show>
+        <Show when={environment().length >= 32}>
+          <p class="mt-2 text-xs text-muted-foreground">
+            This script already has the maximum of 32 environment variables.
+          </p>
+        </Show>
+      </section>
 
       <Show when={props.error}>
         <ErrorText error={props.error} />
