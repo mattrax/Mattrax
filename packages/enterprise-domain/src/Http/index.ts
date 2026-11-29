@@ -2,6 +2,9 @@ import type { Effect } from "effect";
 import { HttpApi } from "effect/http-api";
 import { HttpApiClient } from "effect/http-api";
 import type { HttpClient } from "effect/http";
+import { AuthContract } from "@yielded/auth";
+
+import { AuthApi } from "../auth.js";
 
 import { enterpriseAccountApi } from "./AccountApi.js";
 import { enterpriseAdminApi } from "./AdminApi.js";
@@ -25,6 +28,9 @@ import { enterpriseSoftwareCatalogueApi } from "./SoftwareCatalogueApi.js";
 import { enterpriseApprovalApi } from "./ApprovalApi.js";
 import { enterpriseWindowsApi } from "./WindowsApi.js";
 import { enterpriseScopeTagApi } from "./ScopeTagApi.js";
+import { fleetMigrationApi } from "./MigrationApi.js";
+import { restrictedSoftwareAgentApi, restrictedSoftwareApi } from "./RestrictedSoftwareApi.js";
+import { scriptAgentApi, scriptApi } from "./ScriptApi.js";
 
 export * from "./AccountApi.js";
 
@@ -121,6 +127,42 @@ export const enterpriseHttpApi: HttpApi.HttpApi<
   .add(enterpriseWindowsApi)
   .add(enterpriseApprovalApi)
   .add(enterpriseScopeTagApi);
+
+const authHttpGroup = AuthContract.httpGroup(AuthApi);
+
+type EnterpriseHttpApiGroups =
+  typeof enterpriseHttpApi extends HttpApi.HttpApi<string, infer Groups> ? Groups : never;
+
+/**
+ * The complete REST contract served by the Cloud API.
+ *
+ * `apps/cloud` adds only `AppleDM`, whose routes are excluded from the OpenAPI
+ * document, so this value is also the source of the generated API reference.
+ * Keep every REST group in this composition (rather than in a caller) so the
+ * served document and the reference cannot drift apart.
+ *
+ * The explicit annotation keeps the composed generic type out of the emitted
+ * declaration; inference alone exceeds TypeScript's serialisation limit.
+ */
+export const enterpriseApiRoot: HttpApi.HttpApi<
+  "Mattrax",
+  | EnterpriseHttpApiGroups
+  | typeof fleetMigrationApi
+  | typeof scriptApi
+  | typeof scriptAgentApi
+  | typeof restrictedSoftwareApi
+  | typeof restrictedSoftwareAgentApi
+  | typeof authHttpGroup
+> = HttpApi.make("Mattrax")
+  .addHttpApi(enterpriseHttpApi)
+  .add(
+    fleetMigrationApi,
+    scriptApi,
+    scriptAgentApi,
+    restrictedSoftwareApi,
+    restrictedSoftwareAgentApi,
+  )
+  .add(authHttpGroup);
 
 /** The flattened client groups the dashboard can call. */
 export type EnterpriseClient = HttpApiClient.Client<typeof enterpriseAccountApi> &
