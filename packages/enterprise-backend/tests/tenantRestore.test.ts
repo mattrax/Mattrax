@@ -7,6 +7,7 @@ import {
   parseTenantRestoreBundle,
   redactAuditObjectKeys,
   restoreTenantFromBackup,
+  restoreTenantFromUploadedBundle,
 } from "../src/Tenant/tenantRestore.ts";
 import type { TenantRestoreError } from "../src/Tenant/tenantRestore.ts";
 import { buildTenantExport } from "../src/Tenant/tenantExport.ts";
@@ -390,6 +391,77 @@ describe("in-place tenant restore", () => {
       targetType: "tenant",
     });
     expect(db.store.device).toHaveLength(1);
+  });
+
+  it("restores an uploaded bundle without a stored backup id", async () => {
+    const { db, storage, organization } = makeContext();
+
+    const result = await runEffect(
+      restoreTenantFromUploadedBundle(db, storage, organization, {
+        bundle,
+        actor: { accountId: "user-1", email: "owner@example.com" },
+        confirm: "acme",
+        now: new Date("2026-11-01T00:00:00Z"),
+      }),
+    );
+
+    expect(result).not.toHaveProperty("backupId");
+    expect(result).toMatchObject({
+      counts: { groups: 1, policies: 1, devices: 1 },
+      skipped: { devices: 0 },
+    });
+    expect(db.store.policy.map((row: { name: string }) => row.name)).toEqual(["Baseline"]);
+    expect(db.store.enterprise_group.map((row: { name: string }) => row.name)).toEqual([
+      "All devices",
+    ]);
+
+    const audit = db.store.audit_log.find(
+      (row: { action: string }) => row.action === "tenant.restored",
+    );
+
+    expect(audit?.metadata).toMatchObject({
+      source: "upload",
+      exportedAt: startedAt.toISOString(),
+    });
+    expect(audit?.metadata.backupId).toBeUndefined();
+  });
+
+  it("rejects an uploaded bundle without the slug confirmation", async () => {
+    const { db, storage, organization } = makeContext();
+
+    const failure = await runEffect(
+      Effect.match(
+        restoreTenantFromUploadedBundle(db, storage, organization, {
+          bundle,
+          actor: { accountId: "user-1", email: "owner@example.com" },
+          confirm: "wrong",
+        }),
+        { onFailure: (error) => error, onSuccess: () => null },
+      ),
+    );
+
+    expect(failureReason(failure)).toBe("invalid_bundle");
+    expect(db.store.backup_run).toHaveLength(1);
+    expect(db.store.policy.map((row: { name: string }) => row.name)).toEqual(["Old policy"]);
+  });
+
+  it("rejects an uploaded bundle from an incompatible version before writing", async () => {
+    const { db, storage, organization } = makeContext();
+
+    const failure = await runEffect(
+      Effect.match(
+        restoreTenantFromUploadedBundle(db, storage, organization, {
+          bundle: { ...bundle, version: 2 },
+          actor: { accountId: "user-1", email: "owner@example.com" },
+          confirm: "acme",
+        }),
+        { onFailure: (error) => error, onSuccess: () => null },
+      ),
+    );
+
+    expect(failureReason(failure)).toBe("invalid_bundle");
+    expect(db.store.backup_run).toHaveLength(1);
+    expect(db.store.policy.map((row: { name: string }) => row.name)).toEqual(["Old policy"]);
   });
 
   it("round-trips direct device policy and application assignments", async () => {

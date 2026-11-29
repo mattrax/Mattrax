@@ -100,6 +100,35 @@ describe("settings UI contracts", () => {
     expect(content).toContain("xl:row-start-2");
   });
 
+  it("restores backups only from an uploaded file", () => {
+    const backups = source("backups.tsx");
+
+    expect(backups).not.toContain("enterprise.restoreTenantBackup(");
+    expect(backups).toContain("enterprise.restoreTenantBackupFromUpload(");
+    expect(backups).toContain("enterprise.previewTenantBackupRestore(");
+    expect(backups).toContain('aria-label="Backup file"');
+    expect(backups).toContain("previewTenantRestore(");
+    expect(backups).toContain("replaced verbatim from the file");
+    // A stored run offers Download, Pin and Delete only.
+    expect(backups).not.toContain(">Restore</Button>");
+    expect(backups).not.toContain("Restore this backup?");
+  });
+
+  it("keeps restore file and request failures on inline error surfaces", () => {
+    const backups = source("backups.tsx");
+
+    expect(backups).toContain("setRestoreError(error)");
+    expect(backups).toContain("<ErrorText error={restoreError()}");
+    expect(backups).toContain("<ErrorText error={backupActionError()}");
+  });
+
+  it("keeps the backups page description short", () => {
+    const backups = source("backups.tsx");
+
+    expect(backups).not.toContain("Downloads are authenticated and go through the API");
+    expect(backups).not.toContain("Runs older than the configured retention window");
+  });
+
   it("drops the How billing works section from billing settings", () => {
     const billing = source("billing.tsx");
 

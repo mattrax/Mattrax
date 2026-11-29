@@ -714,7 +714,11 @@ import {
 } from "@mattrax/enterprise-backend";
 import { teardownTenant, TenantTeardownStepFailed } from "@mattrax/enterprise-backend";
 import type { DeviceUnenrollSummary, UnreachableDevice } from "@mattrax/enterprise-backend";
-import { restoreTenantFromBackup } from "@mattrax/enterprise-backend";
+import {
+  restoreTenantFromBackup,
+  restoreTenantFromUploadedBundle,
+  validateTenantRestoreBundle,
+} from "@mattrax/enterprise-backend";
 import {
   isMsiInstaller,
   isMsiProductCode,
@@ -12491,6 +12495,180 @@ export const createEnterpriseService = ({
           backupId,
           actor: { accountId: ctx.account.id, email: ctx.account.email },
           confirm: body.confirm ?? "",
+        }).pipe(
+          Effect.mapError((error) =>
+            error instanceof BackupActionError ? backupActionFailure(error) : restoreFailure(error),
+          ),
+        );
+      }),
+    previewTenantBackupRestore: (request, tenantId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+        const bundle = payload.bundle;
+        const bytes = new TextEncoder().encode(JSON.stringify(bundle)).byteLength;
+
+        if (bytes > TENANT_IMPORT_MAX_BYTES)
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message: `The backup is too large. The limit is ${
+                TENANT_IMPORT_MAX_BYTES / 1024
+              } KB.`,
+            }),
+          );
+
+        yield* validateTenantRestoreBundle(db, ctx.organization, bundle).pipe(
+          Effect.mapError(restoreFailure),
+        );
+
+        const policies = yield* db
+          .select({ id: schema.policy.id, name: schema.policy.name })
+          .from(schema.policy)
+          .where(eq(schema.policy.organizationId, ctx.organization.id));
+
+        const configurations = policies.length
+          ? yield* db
+              .select({
+                policyId: schema.configuration.policyId,
+                kind: schema.configuration.kind,
+                scope: schema.configuration.scope,
+                data: schema.configuration.data,
+              })
+              .from(schema.configuration)
+              .where(
+                inArray(
+                  schema.configuration.policyId,
+                  policies.map((policy) => policy.id),
+                ),
+              )
+          : [];
+
+        const byPolicyId = new Map<
+          string,
+          Array<{ kind: string; scope: "device" | "user"; data: unknown }>
+        >();
+
+        for (const configuration of configurations) {
+          const list = byPolicyId.get(configuration.policyId) ?? [];
+
+          list.push({
+            kind: configuration.kind,
+            scope: configuration.scope === "user" ? "user" : "device",
+            data: configuration.data,
+          });
+          byPolicyId.set(configuration.policyId, list);
+        }
+
+        const signature = (
+          entries: ReadonlyArray<{ kind: string; scope: string; data: unknown }>,
+        ) =>
+          canonicalJson(
+            [...entries]
+              .sort((left, right) => left.kind.localeCompare(right.kind))
+              .map((entry) => ({
+                kind: entry.kind,
+                scope: entry.scope,
+                data: entry.data as Schema.Json,
+              })) as Schema.Json,
+          );
+
+        const currentByName = new Map(
+          policies.map((policy) => [
+            policy.name.trim().toLowerCase(),
+            signature(byPolicyId.get(policy.id) ?? []),
+          ]),
+        );
+
+        const changedPolicies: string[] = [];
+
+        for (const policy of bundle.policies ?? []) {
+          const current = currentByName.get(policy.name.trim().toLowerCase());
+
+          if (current === undefined) continue;
+
+          const next = signature(
+            Object.entries(policy.configurations ?? {}).map(([kind, data]) => ({
+              kind,
+              scope: policy.configurationScopes?.[kind] ?? "device",
+              data,
+            })),
+          );
+
+          if (current !== next) changedPolicies.push(policy.name);
+        }
+
+        return { changedPolicies };
+      }),
+    restoreTenantBackupFromUpload: (request, tenantId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+
+        // The payload is already decoded. Bound what an upload can make us
+        // hold in memory before validation or an approval request.
+        const bundle = payload.bundle;
+        const bytes = new TextEncoder().encode(JSON.stringify(bundle)).byteLength;
+
+        if (bytes > TENANT_IMPORT_MAX_BYTES)
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message: `The backup is too large (${Math.ceil(
+                bytes / 1024,
+              )} KB). The limit is ${TENANT_IMPORT_MAX_BYTES / 1024} KB.`,
+            }),
+          );
+        const declaredBytes = Number(request.headers?.["content-length"]);
+
+        if (Number.isFinite(declaredBytes) && declaredBytes > TENANT_IMPORT_MAX_BYTES)
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message: `The backup is too large. The limit is ${
+                TENANT_IMPORT_MAX_BYTES / 1024
+              } KB.`,
+            }),
+          );
+
+        // A malformed or incompatible file must not create or consume an
+        // approval, and must not reach the snapshot.
+        yield* validateTenantRestoreBundle(db, ctx.organization, bundle).pipe(
+          Effect.mapError(restoreFailure),
+        );
+
+        yield* requireStepUp(auth, request, origin, "backup-restore");
+
+        const counts = {
+          groups: bundle.groups?.length ?? 0,
+          policies: bundle.policies?.length ?? 0,
+          applications: bundle.applications?.length ?? 0,
+          preRegistrations: bundle.preRegistrations?.length ?? 0,
+        };
+        // Bind the approval to the exact bundle. An approval for one file must
+        // never authorise a different tenant replacement.
+        const bundleHash = yield* Effect.promise(() => hashCanonicalJson(bundle as Schema.Json));
+        const exportedAt = bundle.exportedAt?.slice(0, 40) ?? null;
+
+        // An uploaded restore performs the same destructive replacement as a
+        // stored restore, so it shares the policy.delete approval gate.
+        yield* requireApproval(ctx, request, {
+          action: "policy.delete",
+          resourceId: ctx.organization.id,
+          details: {
+            format: "restore-upload",
+            bundleHash,
+            exportedAt,
+            counts,
+          },
+          summary: {
+            Tenant: bundle.tenant.name,
+            Slug: bundle.tenant.slug?.slice(0, 100) ?? null,
+            Exported: exportedAt,
+            Contents: `${counts.groups} groups, ${counts.policies} policies, ${counts.applications} applications, ${counts.preRegistrations} pre-registrations`,
+            "Bundle SHA-256": bundleHash,
+          },
+        });
+
+        return yield* restoreTenantFromUploadedBundle(db, storage, ctx.organization, {
+          bundle,
+          actor: { accountId: ctx.account.id, email: ctx.account.email },
+          confirm: payload.confirm ?? "",
         }).pipe(
           Effect.mapError((error) =>
             error instanceof BackupActionError ? backupActionFailure(error) : restoreFailure(error),
@@ -36290,6 +36468,16 @@ export const enterpriseApprovalHandlers = (
     .handle("restoreTenantBackup", ({ request, params, payload }) =>
       Effect.flatMap(EnterpriseService, (service) =>
         service.restoreTenantBackup(request, params.tenantId, params.id, payload),
+      ),
+    )
+    .handle("previewTenantBackupRestore", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.previewTenantBackupRestore(request, params.tenantId, payload),
+      ),
+    )
+    .handle("restoreTenantBackupFromUpload", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.restoreTenantBackupFromUpload(request, params.tenantId, payload),
       ),
     )
     .handle("deleteTenant", ({ request, params }) =>

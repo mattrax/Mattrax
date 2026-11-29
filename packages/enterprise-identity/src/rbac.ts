@@ -374,6 +374,8 @@ const EXPLICIT = {
   unpinTenantBackup: "backups.write",
   deleteTenantBackup: "backups.write",
   restoreTenantBackup: "backups.write",
+  previewTenantBackupRestore: "backups.write",
+  restoreTenantBackupFromUpload: "backups.write",
   listAuditLog: "audit.read",
   searchAuditLog: "audit.read",
   exportAuditLog: "audit.read",
