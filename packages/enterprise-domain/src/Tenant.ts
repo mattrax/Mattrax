@@ -4,6 +4,7 @@ import { Schema } from "effect";
 import { JsonRecord } from "./Errors.js";
 import { NullableString } from "./Errors.js";
 import { BULK_MEMBER_LIMIT } from "./Common.js";
+import { TENANT_LOGO_MAX_LENGTH } from "./branding.js";
 
 export const AccountInfo = Schema.Struct({
   id: Schema.String,
@@ -185,10 +186,12 @@ export const BootstrapResponse = Schema.Struct({
 
 export type BootstrapResponse = typeof BootstrapResponse.Type;
 
+const TenantLogo = Schema.Trim.pipe(Schema.check(Schema.isMaxLength(TENANT_LOGO_MAX_LENGTH)));
+
 export const CreateTenantRequest = Schema.Struct({
   name: Schema.String,
   slug: Schema.String,
-  logo: Schema.optional(NullableString),
+  logo: Schema.optional(Schema.NullOr(TenantLogo)),
   displayName: Schema.optional(NullableString),
   supportEmail: Schema.optional(NullableString),
   brandColor: Schema.optional(NullableString),
@@ -198,7 +201,7 @@ export const CreateTenantRequest = Schema.Struct({
 export const PatchTenantRequest = Schema.Struct({
   name: Schema.optional(Schema.String),
   slug: Schema.optional(Schema.String),
-  logo: Schema.optional(NullableString),
+  logo: Schema.optional(Schema.NullOr(TenantLogo)),
   displayName: Schema.optional(NullableString),
   supportEmail: Schema.optional(NullableString),
   brandColor: Schema.optional(NullableString),

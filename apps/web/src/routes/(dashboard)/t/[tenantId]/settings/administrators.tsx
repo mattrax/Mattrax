@@ -23,8 +23,14 @@ import {
 } from "@mattrax/ui";
 import { Input } from "@mattrax/ui";
 import { UsersRound } from "~/components/ui/app-icons";
-import EntityHoverCard from "~/components/entity-hover-card";
+import AdministratorRow from "~/components/settings/administrator-row";
 import { authClient } from "~/lib/auth";
+import {
+  canChangeAdministratorRole,
+  canRequestOwnershipTransfer,
+  isBuiltInOwnerUser,
+} from "~/lib/administrator-permissions";
+import { copyToClipboard } from "~/lib/clipboard";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
 import type {
   RequestTenantOwnershipTransferResponse,
@@ -34,13 +40,12 @@ import type {
   TenantRole,
 } from "~/lib/enterprise";
 import { ReadOnlyNotice, useTenantPermissions } from "~/lib/permissions";
-import { ScopeTagBadges, ScopeTagSelect } from "~/components/scope-tags/scope-tag-select";
+import { ScopeTagSelect } from "~/components/scope-tags/scope-tag-select";
 import {
   optimisticallyRemoveCollectionItems,
   optimisticallyUpdateCollection,
   optimisticUpdate,
 } from "~/lib/optimistic";
-import { initials } from "~/lib/names";
 import { cn } from "~/lib/utils";
 import Chip from "~/components/settings/status-chip";
 import { preloadPage } from "~/lib/page-data";
@@ -68,14 +73,6 @@ type RoleChoice = {
 
 const roleValue = (account: { role: string; roleId?: string | null }) =>
   account.roleId ? `role:${account.roleId}` : `builtin:${account.role}`;
-
-/** Owner authority is the built-in role only, never a custom-role delegation. */
-const isBuiltInOwnerUser = (account: { role: string; roleId?: string | null }) =>
-  !account.roleId &&
-  account.role
-    .split(",")
-    .map((value) => value.trim())
-    .includes("owner");
 
 const selectClass =
   "h-11 w-full rounded-lg border border-input bg-surface px-2.5 text-base text-foreground sm:h-8 sm:text-xs outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50 sm:w-auto";
@@ -126,31 +123,6 @@ function relativeExpiry(value: string | null | undefined) {
   if (days < 30) return diff > 0 ? `in ${days}d` : `${days}d ago`;
 
   return formatDate(value);
-}
-
-async function copyToClipboard(value: string) {
-  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(value);
-
-      return true;
-    } catch {
-      // Permission can be denied outside a user gesture; fall through.
-    }
-  }
-
-  if (typeof document === "undefined") return false;
-  const textarea = document.createElement("textarea");
-  textarea.value = value;
-  textarea.setAttribute("readonly", "");
-  textarea.style.position = "fixed";
-  textarea.style.opacity = "0";
-  document.body.appendChild(textarea);
-  textarea.select();
-  const copied = document.execCommand("copy");
-  textarea.remove();
-
-  return copied;
 }
 
 type InviteResult = {
@@ -237,15 +209,10 @@ export default function AdministratorsSettingsPage() {
   const permissions = permissionsApi.permissions;
 
   const isOwner = () =>
-    (permissionsApi.role() ?? "")
-      .split(",")
-      .map((role) => role.trim())
-      .includes("owner");
-
-  const canChangeAccountRole = (account: TenantAccount) =>
-    can("members.write") &&
-    account.accountId !== session().data?.user?.id &&
-    (!isBuiltInOwnerUser(account) || isOwner());
+    isBuiltInOwnerUser({
+      role: permissionsApi.role() ?? "",
+      roleId: permissionsApi.tenant()?.roleId,
+    });
 
   const accounts = useQuery(() => ({
     queryKey: enterpriseKeys.accounts(params.tenantId),
@@ -262,11 +229,7 @@ export default function AdministratorsSettingsPage() {
 
       if (!target) throw new Error("No administrator selected");
 
-      return enterprise.setMemberScopeTags(
-        params.tenantId,
-        target.accountId,
-        tagSelection(),
-      );
+      return enterprise.setMemberScopeTags(params.tenantId, target.accountId, tagSelection());
     },
     onSuccess: async () => {
       setTagTarget(null);
@@ -283,6 +246,20 @@ export default function AdministratorsSettingsPage() {
   }));
 
   const ownershipTransfer = useQuery(() => enterpriseQueries.ownershipTransfer(params.tenantId));
+
+  const authority = () => ({
+    canWrite: can("members.write"),
+    isOwner: isOwner(),
+    selfAccountId: session().data?.user?.id,
+    hasPendingOwnershipTransfer:
+      ownershipTransfer.isPending || Boolean(ownershipTransfer.data?.transfer),
+  });
+
+  const canChangeAccountRole = (account: TenantAccount) =>
+    canChangeAdministratorRole(account, authority());
+
+  const canTransferOwnership = (account: TenantAccount) =>
+    canRequestOwnershipTransfer(account, authority());
 
   const roles = useQuery(() => enterpriseQueries.roles(params.tenantId));
 
@@ -334,6 +311,7 @@ export default function AdministratorsSettingsPage() {
 
   const unavailableChoices = createMemo(() => roleChoices().filter((choice) => !choice.assignable));
 
+  const [inviteOpen, setInviteOpen] = createSignal(false);
   const [email, setEmail] = createSignal("");
   const [inviteTags, setInviteTags] = createSignal<Array<string>>([]);
   const [role, setRole] = createSignal("builtin:member");
@@ -367,28 +345,8 @@ export default function AdministratorsSettingsPage() {
 
   const selectedChoice = () => roleChoices().find((choice) => choice.value === role());
 
-  const transferCandidates = createMemo(() => {
-    const selfId = session().data?.user?.id;
-
-    return (accounts.data?.accounts ?? []).filter(
-      (candidate) => candidate.accountId !== selfId && !isBuiltInOwnerUser(candidate),
-    );
-  });
-
-  // Keep the transfer picker on a valid administrator as the list loads or changes.
-  createEffect(
-    () =>
-      transferCandidates()
-        .map((candidate) => candidate.accountId)
-        .join(","),
-    () => {
-      const current = transferCandidates().find(
-        (candidate) => candidate.accountId === transferTarget(),
-      );
-
-      if (!current) setTransferTarget(transferCandidates()[0]?.accountId ?? "");
-    },
-  );
+  const transferTargetAccount = () =>
+    (accounts.data?.accounts ?? []).find((candidate) => candidate.accountId === transferTarget());
 
   // Keep the invite form on an assignable option whenever the actor's ceiling
   // changes (for example after a role edit) or the initial default is blocked.
@@ -432,6 +390,12 @@ export default function AdministratorsSettingsPage() {
 
   const copyLink = async (value: string, key: string) => {
     if (await copyToClipboard(value)) setCopied(key);
+  };
+
+  const openInvite = () => {
+    setInviteResult(null);
+    setCopied(null);
+    setInviteOpen(true);
   };
 
   const refreshAccess = async () => {
@@ -614,9 +578,7 @@ export default function AdministratorsSettingsPage() {
   const requestOwnershipTransfer = useMutation(() => ({
     meta: { inlineError: true },
     mutationFn: () => {
-      const target = transferCandidates().find(
-        (candidate) => candidate.accountId === transferTarget(),
-      );
+      const target = transferTargetAccount();
 
       if (!target) throw new Error("Choose an administrator to take over ownership");
 
@@ -626,6 +588,7 @@ export default function AdministratorsSettingsPage() {
       const target = accounts.data?.accounts.find(
         (candidate) => candidate.accountId === result.targetAccountId,
       );
+      const actor = session().data?.user;
 
       setTransferResult({
         ...result,
@@ -634,6 +597,31 @@ export default function AdministratorsSettingsPage() {
       });
       setCopied(null);
       setTransferConfirm(false);
+
+      // The refetch is async; keep "Make owner" from flashing back on every
+      // other row between this success and the settled invalidation.
+      if (target && actor)
+        void optimisticUpdate<{ transfer: TenantOwnershipTransfer | null }>(
+          qc,
+          enterpriseKeys.ownershipTransfer(params.tenantId),
+          () => ({
+            transfer: {
+              id: result.id,
+              status: "pending",
+              isExpired: false,
+              requestedBy: { id: actor.id, name: actor.name, email: actor.email },
+              target: {
+                id: target.accountId,
+                name: target.name,
+                email: target.email,
+              },
+              createdAt: new Date().toISOString(),
+              expiresAt: result.expiresAt,
+              acceptedAt: null,
+              cancelledAt: null,
+            },
+          }),
+        );
     },
     onSettled: () =>
       void qc.invalidateQueries({ queryKey: enterpriseKeys.ownershipTransfer(params.tenantId) }),
@@ -943,11 +931,11 @@ export default function AdministratorsSettingsPage() {
   );
 
   const accountCount = () => accounts.data?.accounts.length ?? 0;
+  const hasTransferCandidate = () => (accounts.data?.accounts ?? []).some(canTransferOwnership);
 
   return (
-    <div class="grid gap-5 xl:grid-cols-2">
+    <div class="grid gap-5">
       <QueryError
-        class="xl:col-span-2"
         error={
           accounts.error ?? invitations.error ?? invitationOptions.error ?? ownershipTransfer.error
         }
@@ -960,146 +948,410 @@ export default function AdministratorsSettingsPage() {
       />
 
       <Show when={can("members.write")}>
-        <Panel
-          class="xl:col-span-2"
-          title="Invite an administrator"
-          description="Send a one-time invitation link. New administrators join with the role you choose."
-        >
-          <form
-            class="flex flex-col gap-2 sm:flex-row"
-            onSubmit={(event) => {
-              event.preventDefault();
+        <Dialog
+          open={inviteOpen()}
+          onOpenChange={(open) => {
+            setInviteOpen(open);
+            if (!open) {
               setInviteResult(null);
               setCopied(null);
-              invite.mutate();
-            }}
-          >
-            <Input
-              type="email"
-              required
-              autocomplete="email"
-              aria-label="Invitee email address"
-              placeholder="teammate@example.com"
-              value={email()}
-              onInput={(event) => setEmail(event.currentTarget.value)}
-              class="min-w-0 flex-1"
-            />
-            <select
-              class={cn(selectClass, "shrink-0")}
-              value={role()}
-              onChange={(event) => setRole(event.currentTarget.value)}
-              aria-label="Invitation role"
-              disabled={invitationOptions.isPending || roleChoices().length === 0}
+            }
+          }}
+        >
+          <DialogContent class="sm:max-w-lg">
+            <DialogHeader>
+              <DialogTitle>Invite an administrator</DialogTitle>
+              <DialogDescription>
+                Send a one-time invitation link. New administrators join with the role you choose.
+              </DialogDescription>
+            </DialogHeader>
+            <form
+              id="invite-administrator-form"
+              class="grid gap-3"
+              onSubmit={(event) => {
+                event.preventDefault();
+                setInviteResult(null);
+                setCopied(null);
+                invite.mutate();
+              }}
             >
-              <Show
-                when={!invitationOptions.isPending}
-                fallback={<option value={role()}>Loading roles…</option>}
-              >
-                <For each={roleChoices()}>
-                  {(option) => (
-                    <option
-                      value={option.value}
-                      disabled={!option.assignable}
-                      selected={option.value === role()}
-                    >
-                      {option.assignable
-                        ? option.label
-                        : `${option.label} — ${option.blockedReason ?? "Not available"}`}
-                    </option>
-                  )}
-                </For>
-              </Show>
-            </select>
-            <Button
-              type="submit"
-              class="min-h-11 shrink-0"
-              disabled={!canInvite() || invite.isPending}
-            >
-              {invite.isPending ? "Sending…" : "Send invitation"}
-            </Button>
-          </form>
-          <Show when={can("scope_tags.write")}>
-            <div class="mt-4 border-t border-border pt-4">
-              <ScopeTagSelect
-                tenantId={params.tenantId!}
-                value={inviteTags()}
-                onChange={setInviteTags}
-                legend="Starting scope tags (optional)"
-                hint="An unscoped administrator sees the whole tenant. Add at least one tag to start this invitee with a regional or team scope."
-              />
-            </div>
-          </Show>
-          <ErrorText error={invite.error} />
-
-          <Show when={invitationOptions.data && !roleChoices().some((choice) => choice.assignable)}>
-            <p role="status" class="mt-2 text-xs text-muted-foreground">
-              Your role doesn't include the permissions needed to invite anyone. Ask a tenant owner
-              to invite administrators or raise your role's ceiling.
-            </p>
-          </Show>
-
-          <Show when={unavailableChoices().length > 0}>
-            <details class="mt-3 text-xs leading-relaxed text-muted-foreground">
-              <summary class="w-fit cursor-pointer rounded text-xs font-medium text-muted-foreground hover:text-foreground">
-                Why some roles are unavailable
-              </summary>
-              <ul class="mt-2 space-y-1">
-                <For each={unavailableChoices()}>
-                  {(choice) => (
-                    <li>
-                      <span class="font-medium text-foreground">{choice.label}</span>
-                      {" — "}
-                      {choice.blockedReason ?? "Not available for your role"}
-                    </li>
-                  )}
-                </For>
-              </ul>
-            </details>
-          </Show>
-
-          <Show when={inviteResult()}>
-            {(result) => (
-              <div class="mt-4 rounded-lg border border-success/25 bg-success/[0.06] p-3 text-sm">
-                <p role="status" aria-live="polite" class="font-medium text-foreground">
-                  {result().emailSent ? "Email sent" : "Email could not be sent — copy this link"}
-                </p>
-                <p class="mt-1 text-xs leading-relaxed text-muted-foreground">
-                  Sent to <span class="font-medium text-foreground">{result().email}</span> as{" "}
-                  <span class="font-medium text-foreground">{result().roleName}</span>. Expires{" "}
-                  <time datetime={result().expiresAt}>{formatDate(result().expiresAt)}</time>.
-                </p>
-                <code class="mt-2 block break-all rounded-md border border-border bg-muted p-2 font-mono text-xs text-muted-foreground">
-                  {result().inviteUrl}
-                </code>
-                <div class="mt-2 flex flex-wrap items-center gap-2">
-                  <Button
-                    size="sm"
-                    class="min-h-11 sm:min-h-0"
-                    variant="outline"
-                    aria-label={`Copy invitation link for ${result().email}`}
-                    onClick={() => void copyLink(result().inviteUrl, "invite")}
+              <label class="grid gap-1.5">
+                <span class="text-xs font-medium text-foreground">Email address</span>
+                <Input
+                  type="email"
+                  required
+                  autocomplete="email"
+                  aria-label="Invitee email address"
+                  placeholder="teammate@example.com"
+                  value={email()}
+                  onInput={(event) => setEmail(event.currentTarget.value)}
+                />
+              </label>
+              <label class="grid gap-1.5">
+                <span class="text-xs font-medium text-foreground">Role</span>
+                <select
+                  class={cn(selectClass, "w-full sm:w-full")}
+                  value={role()}
+                  onChange={(event) => setRole(event.currentTarget.value)}
+                  aria-label="Invitation role"
+                  disabled={invitationOptions.isPending || roleChoices().length === 0}
+                >
+                  <Show
+                    when={!invitationOptions.isPending}
+                    fallback={<option value={role()}>Loading roles…</option>}
                   >
-                    Copy link
-                  </Button>
-                  <span role="status" aria-live="polite" class="text-xs text-success">
-                    {copied() === "invite" ? "Link copied to clipboard." : ""}
+                    <For each={roleChoices()}>
+                      {(option) => (
+                        <option
+                          value={option.value}
+                          disabled={!option.assignable}
+                          selected={option.value === role()}
+                        >
+                          {option.assignable
+                            ? option.label
+                            : `${option.label} — ${option.blockedReason ?? "Not available"}`}
+                        </option>
+                      )}
+                    </For>
+                  </Show>
+                </select>
+              </label>
+            </form>
+            <Show when={can("scope_tags.write")}>
+              <div class="mt-4 border-t border-border pt-4">
+                <ScopeTagSelect
+                  tenantId={params.tenantId!}
+                  value={inviteTags()}
+                  onChange={setInviteTags}
+                  legend="Starting scope tags (optional)"
+                  hint="An unscoped administrator sees the whole tenant. Add at least one tag to start this invitee with a regional or team scope."
+                />
+              </div>
+            </Show>
+            <ErrorText error={invite.error} />
+
+            <Show
+              when={invitationOptions.data && !roleChoices().some((choice) => choice.assignable)}
+            >
+              <p role="status" class="mt-2 text-xs text-muted-foreground">
+                Your role doesn't include the permissions needed to invite anyone. Ask a tenant
+                owner to invite administrators or raise your role's ceiling.
+              </p>
+            </Show>
+
+            <Show when={unavailableChoices().length > 0}>
+              <details class="mt-3 text-xs leading-relaxed text-muted-foreground">
+                <summary class="w-fit cursor-pointer rounded text-xs font-medium text-muted-foreground hover:text-foreground">
+                  Why some roles are unavailable
+                </summary>
+                <ul class="mt-2 space-y-1">
+                  <For each={unavailableChoices()}>
+                    {(choice) => (
+                      <li>
+                        <span class="font-medium text-foreground">{choice.label}</span>
+                        {" — "}
+                        {choice.blockedReason ?? "Not available for your role"}
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </details>
+            </Show>
+
+            <Show when={inviteResult()}>
+              {(result) => (
+                <div class="mt-4 rounded-lg border border-success/25 bg-success/[0.06] p-3 text-sm">
+                  <p role="status" aria-live="polite" class="font-medium text-foreground">
+                    {result().emailSent ? "Email sent" : "Email could not be sent — copy this link"}
+                  </p>
+                  <p class="mt-1 text-xs leading-relaxed text-muted-foreground">
+                    Sent to <span class="font-medium text-foreground">{result().email}</span> as{" "}
+                    <span class="font-medium text-foreground">{result().roleName}</span>. Expires{" "}
+                    <time datetime={result().expiresAt}>{formatDate(result().expiresAt)}</time>.
+                  </p>
+                  <code class="mt-2 block break-all rounded-md border border-border bg-muted p-2 font-mono text-xs text-muted-foreground">
+                    {result().inviteUrl}
+                  </code>
+                  <div class="mt-2 flex flex-wrap items-center gap-2">
+                    <Button
+                      size="sm"
+                      class="min-h-11 sm:min-h-0"
+                      variant="outline"
+                      aria-label={`Copy invitation link for ${result().email}`}
+                      onClick={() => void copyLink(result().inviteUrl, "invite")}
+                    >
+                      Copy link
+                    </Button>
+                    <span role="status" aria-live="polite" class="text-xs text-success">
+                      {copied() === "invite" ? "Link copied to clipboard." : ""}
+                    </span>
+                  </div>
+                </div>
+              )}
+            </Show>
+
+            <p class="mt-3 text-xs leading-relaxed text-muted-foreground">
+              Invitations expire after 7 days. The recipient must sign in with the invited email
+              address. Members and auditors have read-only access; administrators can manage
+              devices, policies and the team; owners can also manage billing and delete the tenant.
+            </p>
+
+            <DialogFooter>
+              <Show
+                when={inviteResult()}
+                fallback={
+                  <>
+                    <Button type="button" variant="outline" onClick={() => setInviteOpen(false)}>
+                      Cancel
+                    </Button>
+                    <Button
+                      type="submit"
+                      form="invite-administrator-form"
+                      disabled={!canInvite() || invite.isPending}
+                    >
+                      {invite.isPending ? "Sending…" : "Send invitation"}
+                    </Button>
+                  </>
+                }
+              >
+                <Button onClick={() => setInviteOpen(false)}>Done</Button>
+              </Show>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      </Show>
+
+      <Panel
+        title="Current administrators"
+        description="Everyone with access to this tenant. Change a role inline, or use the row actions to transfer ownership."
+        actions={
+          <div class="flex items-center gap-2">
+            <span class="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+              <UsersRound class="size-3.5" />
+              {accountCount()} {accountCount() === 1 ? "administrator" : "administrators"}
+            </span>
+            <Show when={can("members.write")}>
+              <Button size="sm" class="min-h-8" onClick={openInvite}>
+                Invite administrator
+              </Button>
+            </Show>
+          </div>
+        }
+        flush
+      >
+        <Show when={transferResult()}>
+          {(result) => (
+            <div class="mx-4 mt-4 rounded-lg border border-success/25 bg-success/[0.06] p-3 text-sm sm:mx-5">
+              <p role="status" aria-live="polite" class="font-medium text-foreground">
+                {result().emailSent
+                  ? "Transfer email sent"
+                  : "Email could not be sent — share this link"}
+              </p>
+              <p class="mt-1 text-xs leading-relaxed text-muted-foreground">
+                Sent to <span class="font-medium text-foreground">{result().targetEmail}</span>.
+                Ownership moves only when they accept. Expires{" "}
+                <time datetime={result().expiresAt}>{formatDate(result().expiresAt)}</time>.
+              </p>
+              <code class="mt-2 block break-all rounded-md border border-border bg-muted p-2 font-mono text-xs text-muted-foreground">
+                {result().acceptUrl}
+              </code>
+              <div class="mt-2 flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  aria-label={`Copy ownership transfer link for ${result().targetEmail}`}
+                  onClick={() => void copyLink(result().acceptUrl, "transfer")}
+                >
+                  Copy link
+                </Button>
+                <span role="status" aria-live="polite" class="text-xs text-success">
+                  {copied() === "transfer" ? "Link copied to clipboard." : ""}
+                </span>
+              </div>
+            </div>
+          )}
+        </Show>
+
+        <Show when={ownershipTransfer.data?.transfer}>
+          {(transfer) => {
+            const canCancel = () =>
+              isOwner() ||
+              transfer().target.id === session().data?.user?.id ||
+              transfer().requestedBy.id === session().data?.user?.id;
+
+            return (
+              <div class="mx-4 mt-4 rounded-lg border border-warning/25 bg-warning/[0.06] p-3 sm:mx-5">
+                <div class="flex flex-wrap items-center gap-2">
+                  <Chip tone="warning">Ownership transfer pending</Chip>
+                  <span class="text-xs text-foreground">
+                    {transfer().requestedBy.name} asked {transfer().target.name} to take over.
                   </span>
                 </div>
+                <p class="mt-2 text-xs leading-relaxed text-muted-foreground">
+                  Ownership moves only when{" "}
+                  <span class="font-medium text-foreground">{transfer().target.email}</span> accepts
+                  the emailed link. It expires{" "}
+                  <time datetime={transfer().expiresAt}>
+                    {relativeExpiry(transfer().expiresAt)}
+                  </time>
+                  .
+                </p>
+                <Show when={canCancel()}>
+                  <Button
+                    class="mt-3 min-h-11 sm:min-h-0"
+                    size="sm"
+                    variant="destructive"
+                    disabled={cancelOwnershipTransfer.isPending}
+                    onClick={() => setTransferToCancel(true)}
+                  >
+                    Cancel transfer
+                  </Button>
+                </Show>
+                <ErrorText error={cancelOwnershipTransfer.error} />
               </div>
-            )}
-          </Show>
+            );
+          }}
+        </Show>
 
-          <p class="mt-3 text-xs leading-relaxed text-muted-foreground">
-            Invitations expire after 7 days. The recipient must sign in with the invited email
-            address. Members and auditors have read-only access; administrators can manage devices,
-            policies and the team; owners can also manage billing and delete the tenant.
+        <Show
+          when={
+            isOwner() &&
+            !ownershipTransfer.isPending &&
+            !ownershipTransfer.data?.transfer &&
+            accounts.data !== undefined &&
+            !hasTransferCandidate()
+          }
+        >
+          <p class="mx-4 mt-4 rounded-lg border border-border bg-surface px-3 py-2 text-xs leading-relaxed text-muted-foreground sm:mx-5">
+            Invite another administrator before transferring ownership. Owners cannot take over from
+            each other.
           </p>
-        </Panel>
-      </Show>
+        </Show>
+
+        <Show
+          when={accountCount() > 0}
+          fallback={
+            <p class="px-4 py-6 text-xs text-muted-foreground sm:px-5">No administrators yet.</p>
+          }
+        >
+          <Show when={can("members.write") && selectableAccounts().length > 0}>
+            <div class="flex items-center gap-2 border-b border-border px-4 py-2 sm:px-5">
+              <Checkbox
+                id="select-all-administrators"
+                checked={
+                  allSelectableSelected()
+                    ? true
+                    : someSelectableSelected()
+                      ? "indeterminate"
+                      : false
+                }
+                onCheckedChange={(checked) => toggleAllAccounts(checked === true)}
+                aria-label="Select all administrators whose role you can change"
+              />
+              <label
+                for="select-all-administrators"
+                class="cursor-pointer text-xs text-muted-foreground"
+              >
+                Select all changeable administrators
+              </label>
+            </div>
+          </Show>
+          <ul class="divide-y divide-border">
+            <For each={accounts.data?.accounts ?? []}>
+              {(account) => (
+                <AdministratorRow
+                  account={account}
+                  tenantId={params.tenantId!}
+                  selfAccountId={session().data?.user?.id}
+                  selected={selectedAccountIds().has(account.accountId)}
+                  canWrite={can("members.write")}
+                  isOwner={isOwner()}
+                  canChangeRole={canChangeAccountRole(account)}
+                  canManageScopeTags={
+                    can("members.write") && can("scope_tags.write") && !isBuiltInOwnerUser(account)
+                  }
+                  canTransferOwnership={canTransferOwnership(account)}
+                  roleChoices={accountRoleChoices()}
+                  roleValue={roleValue(account)}
+                  changeRolePending={changeRole.isPending}
+                  removePending={removeAccount.isPending}
+                  onSelectedChange={(checked) => toggleAccount(account.accountId, checked)}
+                  onRoleChange={(role) => changeRole.mutate({ accountId: account.accountId, role })}
+                  onRemove={() => removeAccount.mutate(account.accountId)}
+                  onScopeTags={() => {
+                    setTagSelection([...(account.scopeTagIds ?? [])]);
+                    setTagTarget(account);
+                  }}
+                  onTransferOwnership={() => {
+                    setTransferTarget(account.accountId);
+                    setTransferConfirm(true);
+                  }}
+                />
+              )}
+            </For>
+          </ul>
+        </Show>
+        <Show when={selectedAccounts().length > 0}>
+          <div
+            role="group"
+            aria-label="Bulk administrator actions"
+            class="fixed bottom-5 inset-x-4 z-40 mx-auto flex max-w-full flex-wrap items-center justify-center gap-3 rounded-xl border border-border bg-card px-3.5 py-2 shadow-popover"
+          >
+            <span class="flex items-center gap-2 text-xs font-medium tabular-nums">
+              <span class="size-1.5 rounded-full bg-primary" aria-hidden="true" />
+              {selectedAccounts().length} selected
+            </span>
+            <span class="h-4 w-px bg-border" aria-hidden="true" />
+            <select
+              class={selectClass}
+              value={bulkRole()}
+              onChange={(event) => setBulkRole(event.currentTarget.value)}
+              aria-label="Role for selected administrators"
+              disabled={changeRoles.isPending || roleChoices().length === 0}
+            >
+              <For each={accountRoleChoices()}>
+                {(option) => (
+                  <option
+                    value={option.value}
+                    disabled={!option.assignable}
+                    selected={option.value === bulkRole()}
+                  >
+                    {option.assignable
+                      ? option.label
+                      : `${option.label} — ${option.blockedReason ?? "Not available"}`}
+                  </option>
+                )}
+              </For>
+            </select>
+            <Button
+              size="sm"
+              class="min-h-11 sm:min-h-0"
+              onClick={() => changeRoles.mutate()}
+              disabled={
+                changeRoles.isPending ||
+                selectedAccounts().length === 0 ||
+                !roleChoices().find((option) => option.value === bulkRole())?.assignable
+              }
+            >
+              {changeRoles.isPending ? "Changing…" : "Change role"}
+            </Button>
+            <Button
+              variant="ghost"
+              size="xs"
+              onClick={() => setSelectedAccountIds(new Set<string>())}
+              disabled={changeRoles.isPending}
+            >
+              Clear
+            </Button>
+          </div>
+        </Show>
+        <div class="px-4 pb-4 sm:px-5">
+          <ErrorText error={removeAccount.error || changeRole.error || changeRoles.error} />
+        </div>
+      </Panel>
 
       <Show when={can("roles.read")}>
         <Panel
-          class="xl:col-span-2"
           title="Roles"
           description="Create custom roles with a precise set of tenant permissions, then assign them to administrators. Built-in roles are fixed."
           actions={
@@ -1277,406 +1529,6 @@ export default function AdministratorsSettingsPage() {
       </Show>
 
       <Panel
-        title="Current administrators"
-        description="Everyone with access to this tenant."
-        actions={
-          <span class="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-            <UsersRound class="size-3.5" />
-            {accountCount()} {accountCount() === 1 ? "administrator" : "administrators"}
-          </span>
-        }
-        flush
-      >
-        <Show
-          when={accountCount() > 0}
-          fallback={
-            <p class="px-4 py-6 text-xs text-muted-foreground sm:px-5">
-              No administrators yet.
-            </p>
-          }
-        >
-          <Show when={can("members.write") && selectableAccounts().length > 0}>
-            <div class="flex items-center gap-2 border-b border-border px-4 py-2 sm:px-5">
-              <Checkbox
-                id="select-all-administrators"
-                checked={
-                  allSelectableSelected()
-                    ? true
-                    : someSelectableSelected()
-                      ? "indeterminate"
-                      : false
-                }
-                onCheckedChange={(checked) => toggleAllAccounts(checked === true)}
-                aria-label="Select all administrators whose role you can change"
-              />
-              <label
-                for="select-all-administrators"
-                class="cursor-pointer text-xs text-muted-foreground"
-              >
-                Select all changeable administrators
-              </label>
-            </div>
-          </Show>
-          <ul class="divide-y divide-border">
-            <For each={accounts.data?.accounts ?? []}>
-              {(account) => {
-                const isSelf = () => account.accountId === session().data?.user?.id;
-
-                const targetIsOwner = () =>
-                  !account.roleId &&
-                  account.role
-                    .split(",")
-                    .map((value) => value.trim())
-                    .includes("owner");
-
-                const ownerLocked = () => targetIsOwner() && !isOwner();
-
-                const selectionTitle = () =>
-                  isSelf()
-                    ? "You can't change your own role here"
-                    : ownerLocked()
-                      ? "Only a tenant owner can change the owner role"
-                      : undefined;
-
-                return (
-                  <li
-                    class={cn(
-                      "flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5",
-                      selectedAccountIds().has(account.accountId) && "bg-surface",
-                    )}
-                  >
-                    <Show when={can("members.write")}>
-                      <Checkbox
-                        checked={selectedAccountIds().has(account.accountId)}
-                        onCheckedChange={(checked) =>
-                          toggleAccount(account.accountId, checked === true)
-                        }
-                        disabled={!canChangeAccountRole(account)}
-                        title={selectionTitle()}
-                        aria-label={`Select ${account.name} (${account.email})`}
-                      />
-                    </Show>
-                    <EntityHoverCard
-                      preview={{ kind: "user", account }}
-                      class="flex min-w-0 items-center gap-3"
-                    >
-                      <span
-                        class="flex size-7 shrink-0 items-center justify-center rounded-full bg-hover text-xs font-semibold text-foreground ring-1 ring-inset ring-border"
-                        aria-hidden="true"
-                      >
-                        {initials(account.name)}
-                      </span>
-                      <div class="min-w-0">
-                        <strong class="block truncate text-xs font-medium text-foreground">
-                          {account.name}
-                        </strong>
-                        <span class="block truncate text-xs text-muted-foreground">
-                          {account.email}
-                        </span>
-                        <span class="mt-0.5 block truncate text-xs text-muted-foreground">
-                          {account.roleName ?? account.role}
-                        </span>
-                      </div>
-                    </EntityHoverCard>
-                    <div class="flex shrink-0 flex-wrap items-center gap-2">
-                      <div class="flex flex-col items-end gap-1">
-                        <ScopeTagBadges
-                          tenantId={params.tenantId!}
-                          tagIds={account.scopeTagIds ?? []}
-                        />
-                        <Show
-                          when={
-                            can("members.write") &&
-                            can("scope_tags.write") &&
-                            !isBuiltInOwnerUser(account)
-                          }
-                        >
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            class="min-h-8"
-                            onClick={() => {
-                              setTagSelection([...(account.scopeTagIds ?? [])]);
-                              setTagTarget(account);
-                            }}
-                          >
-                            Scope tags
-                          </Button>
-                        </Show>
-                      </div>
-                      <Show
-                        when={!isSelf() && can("members.write")}
-                        fallback={
-                          <Chip tone="neutral">
-                            {isSelf() ? "You" : (account.roleName ?? account.role)}
-                          </Chip>
-                        }
-                      >
-                        <select
-                          class={selectClass}
-                          value={roleValue(account)}
-                          onChange={(event) =>
-                            changeRole.mutate({
-                              accountId: account.accountId,
-                              role: event.currentTarget.value,
-                            })
-                          }
-                          disabled={changeRole.isPending || ownerLocked()}
-                          aria-label={`Role for ${account.name} (${account.email})`}
-                          title={
-                            ownerLocked()
-                              ? "Only a tenant owner can change the owner role"
-                              : undefined
-                          }
-                        >
-                          <For each={accountRoleChoices()}>
-                            {(option) => (
-                              <option
-                                value={option.value}
-                                disabled={!option.assignable}
-                                selected={option.value === roleValue(account)}
-                              >
-                                {option.assignable
-                                  ? option.label
-                                  : `${option.label} — ${option.blockedReason ?? "Not available"}`}
-                              </option>
-                            )}
-                          </For>
-                        </select>
-                        <Button
-                          size="sm"
-                          class="min-h-11 sm:min-h-0"
-                          variant="destructive"
-                          aria-label={`Remove ${account.name} (${account.email})`}
-                          onClick={() => removeAccount.mutate(account.accountId)}
-                          disabled={removeAccount.isPending || ownerLocked()}
-                          title={
-                            ownerLocked() ? "Only a tenant owner can remove an owner" : undefined
-                          }
-                        >
-                          Remove
-                        </Button>
-                      </Show>
-                    </div>
-                  </li>
-                );
-              }}
-            </For>
-          </ul>
-        </Show>
-        <Show when={selectedAccounts().length > 0}>
-          <div
-            role="group"
-            aria-label="Bulk administrator actions"
-            class="fixed bottom-5 inset-x-4 z-40 mx-auto flex max-w-full flex-wrap items-center justify-center gap-3 rounded-xl border border-border bg-card px-3.5 py-2 shadow-popover"
-          >
-            <span class="flex items-center gap-2 text-xs font-medium tabular-nums">
-              <span class="size-1.5 rounded-full bg-primary" aria-hidden="true" />
-              {selectedAccounts().length} selected
-            </span>
-            <span class="h-4 w-px bg-border" aria-hidden="true" />
-            <select
-              class={selectClass}
-              value={bulkRole()}
-              onChange={(event) => setBulkRole(event.currentTarget.value)}
-              aria-label="Role for selected administrators"
-              disabled={changeRoles.isPending || roleChoices().length === 0}
-            >
-              <For each={accountRoleChoices()}>
-                {(option) => (
-                  <option
-                    value={option.value}
-                    disabled={!option.assignable}
-                    selected={option.value === bulkRole()}
-                  >
-                    {option.assignable
-                      ? option.label
-                      : `${option.label} — ${option.blockedReason ?? "Not available"}`}
-                  </option>
-                )}
-              </For>
-            </select>
-            <Button
-              size="sm"
-              class="min-h-11 sm:min-h-0"
-              onClick={() => changeRoles.mutate()}
-              disabled={
-                changeRoles.isPending ||
-                selectedAccounts().length === 0 ||
-                !roleChoices().find((option) => option.value === bulkRole())?.assignable
-              }
-            >
-              {changeRoles.isPending ? "Changing…" : "Change role"}
-            </Button>
-            <Button
-              variant="ghost"
-              size="xs"
-              onClick={() => setSelectedAccountIds(new Set<string>())}
-              disabled={changeRoles.isPending}
-            >
-              Clear
-            </Button>
-          </div>
-        </Show>
-        <div class="px-4 pb-4 sm:px-5">
-          <ErrorText error={removeAccount.error || changeRole.error || changeRoles.error} />
-        </div>
-      </Panel>
-
-      <Show when={isOwner() || Boolean(ownershipTransfer.data?.transfer)}>
-        <Panel
-          title="Ownership transfer"
-          description="Hand tenant ownership to another administrator. Ownership only moves when they accept the emailed link."
-          class="xl:col-span-2"
-        >
-          <Show when={transferResult()}>
-            {(result) => (
-              <div class="mb-4 rounded-lg border border-success/25 bg-success/[0.06] p-3 text-sm">
-                <p role="status" aria-live="polite" class="font-medium text-foreground">
-                  {result().emailSent
-                    ? "Transfer email sent"
-                    : "Email could not be sent — share this link"}
-                </p>
-                <p class="mt-1 text-xs leading-relaxed text-muted-foreground">
-                  Sent to <span class="font-medium text-foreground">{result().targetEmail}</span>.
-                  Ownership moves only when they accept. Expires{" "}
-                  <time datetime={result().expiresAt}>{formatDate(result().expiresAt)}</time>.
-                </p>
-                <code class="mt-2 block break-all rounded-md border border-border bg-muted p-2 font-mono text-xs text-muted-foreground">
-                  {result().acceptUrl}
-                </code>
-                <div class="mt-2 flex flex-wrap items-center gap-2">
-                  <Button
-                    size="sm"
-                    class="min-h-11 sm:min-h-0"
-                    variant="outline"
-                    aria-label={`Copy ownership transfer link for ${result().targetEmail}`}
-                    onClick={() => void copyLink(result().acceptUrl, "transfer")}
-                  >
-                    Copy link
-                  </Button>
-                  <span role="status" aria-live="polite" class="text-xs text-success">
-                    {copied() === "transfer" ? "Link copied to clipboard." : ""}
-                  </span>
-                </div>
-              </div>
-            )}
-          </Show>
-
-          <Show
-            when={ownershipTransfer.data?.transfer}
-            fallback={
-              <Show when={isOwner()}>
-                <Show
-                  when={transferCandidates().length > 0}
-                  fallback={
-                    <p class="text-xs text-muted-foreground">
-                      Invite another administrator before transferring ownership. Owners cannot take
-                      over from each other.
-                    </p>
-                  }
-                >
-                  <form
-                    class="flex flex-col gap-2 sm:flex-row sm:items-center"
-                    onSubmit={(event) => {
-                      event.preventDefault();
-
-                      if (transferCandidates().length === 0) return;
-
-                      setTransferConfirm(true);
-                    }}
-                  >
-                    <select
-                      class={cn(selectClass, "min-w-0 flex-1 sm:w-auto")}
-                      value={transferTarget()}
-                      onChange={(event) => setTransferTarget(event.currentTarget.value)}
-                      aria-label="Administrator to take over ownership"
-                      disabled={
-                        requestOwnershipTransfer.isPending ||
-                        accounts.isPending ||
-                        ownershipTransfer.isPending
-                      }
-                    >
-                      <For each={transferCandidates()}>
-                        {(candidate) => (
-                          <option value={candidate.accountId}>
-                            {candidate.name} ({candidate.email})
-                          </option>
-                        )}
-                      </For>
-                    </select>
-                    <Button
-                      type="submit"
-                      class="min-h-11 shrink-0"
-                      disabled={
-                        requestOwnershipTransfer.isPending ||
-                        ownershipTransfer.isPending ||
-                        !transferTarget()
-                      }
-                    >
-                      {requestOwnershipTransfer.isPending ? "Requesting…" : "Request transfer"}
-                    </Button>
-                  </form>
-                  <p class="mt-2 text-xs leading-relaxed text-muted-foreground">
-                    The new owner must accept the email link. You stay an owner until then, and
-                    become an administrator when ownership moves.
-                  </p>
-                  <ErrorText error={requestOwnershipTransfer.error} />
-                </Show>
-              </Show>
-            }
-          >
-            {(transfer) => {
-              const canCancel = () =>
-                isOwner() ||
-                transfer().target.id === session().data?.user?.id ||
-                transfer().requestedBy.id === session().data?.user?.id;
-
-              return (
-                <div class="rounded-lg border border-warning/25 bg-warning/[0.06] p-3">
-                  <div class="flex flex-wrap items-center gap-2">
-                    <Chip tone="warning">Pending</Chip>
-                    <span class="text-xs text-foreground">
-                      Ownership is waiting for acceptance.
-                    </span>
-                  </div>
-                  <dl class="mt-3 grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs">
-                    <dt class="text-muted-foreground">Requested by</dt>
-                    <dd class="min-w-0 truncate font-medium text-foreground">
-                      {transfer().requestedBy.name} ({transfer().requestedBy.email})
-                    </dd>
-                    <dt class="text-muted-foreground">New owner</dt>
-                    <dd class="min-w-0 truncate font-medium text-foreground">
-                      {transfer().target.name} ({transfer().target.email})
-                    </dd>
-                    <dt class="text-muted-foreground">Expires</dt>
-                    <dd class="text-foreground">
-                      <time datetime={transfer().expiresAt}>
-                        {relativeExpiry(transfer().expiresAt)}
-                      </time>
-                    </dd>
-                  </dl>
-                  <Show when={canCancel()}>
-                    <Button
-                      class="mt-3 min-h-11 sm:min-h-0"
-                      size="sm"
-                      variant="destructive"
-                      disabled={cancelOwnershipTransfer.isPending}
-                      onClick={() => setTransferToCancel(true)}
-                    >
-                      Cancel transfer
-                    </Button>
-                  </Show>
-                  <ErrorText error={cancelOwnershipTransfer.error} />
-                </div>
-              );
-            }}
-          </Show>
-        </Panel>
-      </Show>
-
-      <Panel
         title="Invitations"
         description="Pending invitations and their delivery history."
         flush
@@ -1767,9 +1619,7 @@ export default function AdministratorsSettingsPage() {
                   <li class="flex flex-col gap-3 px-4 py-3 sm:px-5">
                     <div class="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
                       <div class="min-w-0">
-                        <p class="break-all text-xs font-medium text-foreground">
-                          {item.email}
-                        </p>
+                        <p class="break-all text-xs font-medium text-foreground">{item.email}</p>
                         <p class="mt-0.5 text-xs text-muted-foreground">
                           {item.roleName}
                           <Show when={item.invitedBy}>
@@ -1845,11 +1695,7 @@ export default function AdministratorsSettingsPage() {
                       </div>
                     </div>
                     <Show when={copied() === item.id}>
-                      <p
-                        role="status"
-                        aria-live="polite"
-                        class="text-xs text-success"
-                      >
+                      <p role="status" aria-live="polite" class="text-xs text-success">
                         Link copied to clipboard.
                       </p>
                     </Show>
@@ -1951,10 +1797,11 @@ export default function AdministratorsSettingsPage() {
       <ConfirmDialog
         open={transferConfirm()}
         onOpenChange={setTransferConfirm}
-        title="Transfer tenant ownership?"
-        description="The new owner must accept the email link. Until they do, you stay an owner. After acceptance you become an administrator and lose owner-only actions such as deleting or exporting the tenant."
+        title={`Make ${transferTargetAccount()?.name ?? "this administrator"} the owner?`}
+        description={`${transferTargetAccount()?.name ?? "They"} must accept the emailed link. Until then you stay an owner. After acceptance you become an administrator and lose owner-only actions such as deleting or exporting the tenant.`}
         confirmLabel="Send transfer request"
         pending={requestOwnershipTransfer.isPending}
+        error={requestOwnershipTransfer.error}
         onConfirm={() => requestOwnershipTransfer.mutate()}
       />
 

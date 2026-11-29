@@ -69,7 +69,7 @@ test.describe("tenant export and import", () => {
     await expect(dialog.getByText(new RegExp(`^Imported ${tenant.slug}-2$`))).toBeVisible();
     await dialog.getByRole("button", { name: "Open imported tenant" }).click();
     await expect(page).toHaveURL(/\/t\/[^/]+\/settings$/);
-    await expect(page.getByText("Tenant profile")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "General", exact: true })).toBeVisible();
   });
 
   test("forwards the old General #restore anchor to the export tab", async ({ page }) => {
