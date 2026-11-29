@@ -110,140 +110,157 @@ export type VppContentToken = {
  * base64 string; accepting raw JSON and plist wrappers as well makes renewals
  * less brittle without weakening validation.
  */
-export const parseVppTokenUpload = async (input: {
+export const parseVppTokenUpload = (input: {
   readonly content: string;
   readonly encoding?: "text" | "base64";
-}): Promise<VppContentToken> => {
-  const raw = input.content.trim();
+}): Effect.Effect<VppContentToken, VppError> =>
+  Effect.gen(function* () {
+    const raw = input.content.trim();
 
-  if (!raw) throw fail("invalid_token", "The uploaded Apps and Books token is empty.");
+    if (!raw)
+      return yield* Effect.fail(fail("invalid_token", "The uploaded Apps and Books token is empty."));
 
-  const candidates: string[] = [];
+    const candidates: string[] = [];
 
-  if (input.encoding === "base64") {
-    try {
-      candidates.push(new TextDecoder().decode(base64ToBytes(raw)));
-    } catch {
-      // Fall through to the raw value; a base64 sToken is handled below.
-    }
-  }
-
-  candidates.push(raw);
-
-  let decoded: CredentialRecord | undefined;
-  let contentToken: string | undefined;
-  let fromPlist = false;
-
-  for (const candidate of candidates) {
-    const json = tryJson(candidate);
-    const value = record(json);
-
-    if (value && json) {
-      decoded = value;
-      // Raw JSON is not itself the base64 sToken Apple expects. Re-encode it
-      // so the stored credential is always a valid bearer value.
-      contentToken = jsonToBase64(json);
-      break;
+    if (input.encoding === "base64") {
+      try {
+        candidates.push(new TextDecoder().decode(base64ToBytes(raw)));
+      } catch {
+        // Fall through to the raw value; a base64 sToken is handled below.
+      }
     }
 
-    // The normal case: the file content is already the base64 sToken.
-    try {
-      const value = record(tryJson(new TextDecoder().decode(base64ToBytes(candidate))));
+    candidates.push(raw);
+
+    let decoded: CredentialRecord | undefined;
+    let contentToken: string | undefined;
+    let fromPlist = false;
+
+    for (const candidate of candidates) {
+      const json = tryJson(candidate);
+      const value = record(json);
+
+      if (value && json) {
+        decoded = value;
+        // Raw JSON is not itself the base64 sToken Apple expects. Re-encode it
+        // so the stored credential is always a valid bearer value.
+        contentToken = jsonToBase64(json);
+        break;
+      }
+
+      // The normal case: the file content is already the base64 sToken.
+      try {
+        const value = record(tryJson(new TextDecoder().decode(base64ToBytes(candidate))));
+
+        if (value) {
+          decoded = value;
+          contentToken = candidate.replaceAll(/\s/g, "");
+          break;
+        }
+      } catch {
+        // Not base64 JSON.
+      }
+    }
+
+    if (!decoded && (raw.startsWith("<?xml") || raw.startsWith("<plist"))) {
+      const parsed = yield* parsePlist(raw).pipe(
+        Effect.mapError((cause) =>
+          fail("invalid_token", "The Apps and Books token plist could not be parsed.", cause),
+        ),
+      );
+
+      const value = record(parsed);
 
       if (value) {
         decoded = value;
-        contentToken = candidate.replaceAll(/\s/g, "");
-        break;
+        fromPlist = true;
       }
-    } catch {
-      // Not base64 JSON.
     }
-  }
 
-  if (!decoded && (raw.startsWith("<?xml") || raw.startsWith("<plist"))) {
-    const parsed = await Effect.runPromise(parsePlist(raw)).catch(() => undefined);
+    if (!decoded)
+      return yield* Effect.fail(
+        fail(
+          "invalid_token",
+          "Unrecognised Apps and Books token. Upload the .vpptoken content token downloaded from Apple Business Manager.",
+        ),
+      );
 
-    const value = record(parsed);
+    const tokenId = text(decoded.token);
+    const orgName = text(decoded.orgName) ?? text(decoded.org_name) ?? text(decoded.orgId);
+    const expiresAt = parseAppleDate(decoded.expDate ?? decoded.expiry ?? decoded.expiresAt);
 
-    if (value) {
-      decoded = value;
-      fromPlist = true;
-    }
-  }
+    if (!tokenId)
+      return yield* Effect.fail(
+        fail("invalid_token", "The Apps and Books token is missing its organizational-unit token."),
+      );
 
-  if (!decoded)
-    throw fail(
-      "invalid_token",
-      "Unrecognised Apps and Books token. Upload the .vpptoken content token downloaded from Apple Business Manager.",
-    );
-  const tokenId = text(decoded.token);
-  const orgName = text(decoded.orgName) ?? text(decoded.org_name) ?? text(decoded.orgId);
-  const expiresAt = parseAppleDate(decoded.expDate ?? decoded.expiry ?? decoded.expiresAt);
+    if (!expiresAt)
+      return yield* Effect.fail(
+        fail("invalid_token", "The Apps and Books token is missing a valid expiry date."),
+      );
 
-  if (!tokenId)
-    throw fail(
-      "invalid_token",
-      "The Apps and Books token is missing its organizational-unit token.",
-    );
+    if (!orgName)
+      return yield* Effect.fail(
+        fail("invalid_token", "The Apps and Books token is missing its organization name."),
+      );
 
-  if (!expiresAt)
-    throw fail("invalid_token", "The Apps and Books token is missing a valid expiry date.");
+    if (expiresAt.getTime() <= Date.now())
+      return yield* Effect.fail(
+        fail(
+          "expired",
+          "The Apps and Books token has expired. Download a new token from Apple Business Manager.",
+        ),
+      );
 
-  if (!orgName)
-    throw fail("invalid_token", "The Apps and Books token is missing its organization name.");
+    if (fromPlist)
+      contentToken = jsonToBase64({
+        token: tokenId,
+        expDate: expiresAt.toISOString(),
+        orgName,
+      });
 
-  if (expiresAt.getTime() <= Date.now())
-    throw fail(
-      "expired",
-      "The Apps and Books token has expired. Download a new token from Apple Business Manager.",
-    );
+    if (!contentToken)
+      return yield* Effect.fail(
+        fail(
+          "invalid_token",
+          "Unrecognised Apps and Books token. Upload the .vpptoken content token downloaded from Apple Business Manager.",
+        ),
+      );
 
-  if (fromPlist)
-    contentToken = jsonToBase64({
-      token: tokenId,
-      expDate: expiresAt.toISOString(),
-      orgName,
-    });
-
-  if (!contentToken)
-    throw fail(
-      "invalid_token",
-      "Unrecognised Apps and Books token. Upload the .vpptoken content token downloaded from Apple Business Manager.",
-    );
-
-  return { contentToken, tokenId, expiresAt, orgName };
-};
+    return { contentToken, tokenId, expiresAt, orgName };
+  });
 
 export const sealVppToken = async (authSecret: string, token: VppContentToken): Promise<string> =>
   sealSecret(authSecret, JSON.stringify({ ...token, expiresAt: token.expiresAt.toISOString() }));
 
-export const openVppToken = async (
+export const openVppToken = (
   authSecret: string,
   sealed: string,
-): Promise<VppContentToken> => {
-  let parsed: Schema.Json | undefined;
+): Effect.Effect<VppContentToken, VppError> =>
+  Effect.gen(function* () {
+    const parsed = yield* Effect.tryPromise({
+      try: async () => JSON.parse(await openSecret(authSecret, sealed)) as Schema.Json | undefined,
+      catch: (cause) =>
+        fail(
+          "invalid_token",
+          "The stored Apps and Books token could not be decrypted. Re-upload the token.",
+          cause,
+        ),
+    });
 
-  try {
-    parsed = JSON.parse(await openSecret(authSecret, sealed));
-  } catch (error) {
-    throw fail(
-      "invalid_token",
-      "The stored Apps and Books token could not be decrypted. Re-upload the token.",
-      error,
-    );
-  }
+    const value = record(parsed);
+    const contentToken = text(value?.contentToken);
+    const tokenId = text(value?.tokenId);
+    const orgName = text(value?.orgName);
+    const expiresAt = parseAppleDate(value?.expiresAt);
 
-  const value = record(parsed);
-  const contentToken = text(value?.contentToken);
-  const tokenId = text(value?.tokenId);
-  const orgName = text(value?.orgName);
-  const expiresAt = parseAppleDate(value?.expiresAt);
+    if (!contentToken || !tokenId || !orgName || !expiresAt)
+      return yield* Effect.fail(
+        fail("invalid_token", "The stored Apps and Books token is incomplete."),
+      );
 
-  if (!contentToken || !tokenId || !orgName || !expiresAt)
-    throw fail("invalid_token", "The stored Apps and Books token is incomplete.");
-
-  return { contentToken, tokenId, orgName, expiresAt };
-};
+    return { contentToken, tokenId, orgName, expiresAt };
+  });
 
 // ─── VPP v2 client ───────────────────────────────────────────────
 
@@ -749,11 +766,7 @@ export const saveVppToken = (input: {
         fail("not_configured", "AUTH_SECRET is required to store the Apps and Books token."),
       );
 
-    const token = yield* Effect.tryPromise({
-      try: () => parseVppTokenUpload(input.upload),
-      catch: (cause) =>
-        cause instanceof VppError ? cause : fail("invalid_token", describeAppleError(cause), cause),
-    });
+    const token = yield* parseVppTokenUpload(input.upload);
 
     const sealed = yield* Effect.tryPromise({
       try: () => sealVppToken(input.authSecret!, token),
@@ -837,11 +850,7 @@ export const syncVppAssets = (input: {
         fail("not_configured", "AUTH_SECRET is required to decrypt the Apps and Books token."),
       );
 
-    const token = yield* Effect.tryPromise({
-      try: () => openVppToken(input.authSecret!, row.encryptedToken),
-      catch: (cause) =>
-        cause instanceof VppError ? cause : fail("invalid_token", describeAppleError(cause), cause),
-    });
+    const token = yield* openVppToken(input.authSecret!, row.encryptedToken);
 
     if (token.expiresAt.getTime() <= Date.now())
       return yield* Effect.fail(
@@ -1141,11 +1150,7 @@ export const assignVppLicence = (input: {
         eventId: existing.eventId ?? undefined,
       };
 
-    const token = yield* Effect.tryPromise({
-      try: () => openVppToken(input.authSecret!, row.encryptedToken),
-      catch: (cause) =>
-        cause instanceof VppError ? cause : fail("invalid_token", describeAppleError(cause), cause),
-    });
+    const token = yield* openVppToken(input.authSecret!, row.encryptedToken);
 
     if (token.expiresAt.getTime() <= Date.now())
       return yield* Effect.fail(fail("expired", "The Apps and Books token has expired."));
@@ -1301,11 +1306,7 @@ export const releaseVppLicence = (input: {
         fail("conflict", "This device has no active VPP licence assignment for the app."),
       );
 
-    const token = yield* Effect.tryPromise({
-      try: () => openVppToken(input.authSecret!, row.encryptedToken),
-      catch: (cause) =>
-        cause instanceof VppError ? cause : fail("invalid_token", describeAppleError(cause), cause),
-    });
+    const token = yield* openVppToken(input.authSecret!, row.encryptedToken);
 
     const client = makeVppClient(input.config);
 

@@ -20706,10 +20706,7 @@ export const createEnterpriseService = ({
 
           if (!abm) return undefined;
 
-          const credential = yield* Effect.tryPromise({
-            try: () => openAbmCredential(authSecret, abm.encryptedToken),
-            catch: () => new Error("ABM credential unavailable"),
-          });
+          const credential = yield* openAbmCredential(authSecret, abm.encryptedToken);
 
           if (credential.kind !== "abm_api") return undefined;
 

@@ -151,15 +151,19 @@ const seedAsset = (db: ReturnType<typeof makeDb>, overrides: Schema.JsonObject =
 
 describe("Apps and Books tokens", () => {
   it("parses the base64 sToken and rejects expired tokens", async () => {
-    const parsed = await parseVppTokenUpload({ content: contentToken() });
+    const parsed = await runEffect(parseVppTokenUpload({ content: contentToken() }));
     expect(parsed).toMatchObject({ tokenId: "vpp-org-token", orgName: "ORG12345" });
     expect(parsed.expiresAt.getUTCFullYear()).toBe(2030);
 
     await expect(
-      parseVppTokenUpload({
-        content: contentToken({ expDate: "2000-01-01T00:00:00+0000" }),
-      }),
-    ).rejects.toMatchObject({ kind: "expired" });
+      Effect.runPromise(
+        Effect.flip(
+          parseVppTokenUpload({
+            content: contentToken({ expDate: "2000-01-01T00:00:00+0000" }),
+          }),
+        ),
+      ),
+    ).resolves.toMatchObject({ kind: "expired" });
   });
 
   it("accepts plist date values and normalizes them into the content token", async () => {
@@ -172,7 +176,7 @@ describe("Apps and Books tokens", () => {
       }),
     );
 
-    const parsed = await parseVppTokenUpload({ content: plist });
+    const parsed = await runEffect(parseVppTokenUpload({ content: plist }));
     const decoded = JSON.parse(atob(parsed.contentToken));
 
     expect(parsed).toMatchObject({ tokenId: "vpp-org-token", orgName: "ORG12345", expiresAt });
@@ -180,12 +184,14 @@ describe("Apps and Books tokens", () => {
   });
 
   it("seals the content token and never exposes it in info", async () => {
-    const token = await parseVppTokenUpload({ content: contentToken() });
+    const token = await runEffect(parseVppTokenUpload({ content: contentToken() }));
     const sealed = await sealVppToken(authSecret, token);
     expect(sealed).not.toContain("ORG12345");
-    const opened = await openVppToken(authSecret, sealed);
+    const opened = await runEffect(openVppToken(authSecret, sealed));
     expect(opened.contentToken).toBe(contentToken());
-    await expect(openVppToken("wrong", sealed)).rejects.toMatchObject({ kind: "invalid_token" });
+    await expect(
+      Effect.runPromise(Effect.flip(openVppToken("wrong", sealed))),
+    ).resolves.toMatchObject({ kind: "invalid_token" });
   });
 
   it("fails closed when unconfigured and records Apple rejection", async () => {
