@@ -243,7 +243,7 @@ export default function GeneralSettingsPage() {
                 type="email"
                 disabled={!canWrite()}
                 value={supportEmail()}
-                placeholder="hello@mattrax.app"
+                placeholder="Defaults to the tenant owner's email"
                 onInput={(e) => setSupportEmail(e.currentTarget.value)}
               />
               <Show when={brandingErrors().supportEmail}>

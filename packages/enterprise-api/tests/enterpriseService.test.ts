@@ -294,6 +294,69 @@ describe("enterprise service tenant flow", () => {
     });
   });
 
+  it("only falls back to the hosted support email when no built-in owner exists", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+    const organization = db.store.organization.find((row: any) => row.id === tenant.id);
+    // Model a legacy tenant written before #1023, with no owner membership.
+    organization.supportEmail = null;
+    db.store.member.splice(
+      0,
+      db.store.member.length,
+      ...db.store.member.filter((row: any) => row.organizationId !== tenant.id),
+    );
+
+    const enrollment = await runEffect(service.getEnrollment(tenant.id, undefined));
+    expect(enrollment.branding.supportEmail).toBe("hello@mattrax.app");
+  });
+
+  it("ignores non-owner members when resolving the enrollment support email", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+    db.store.organization.find((row: any) => row.id === tenant.id).supportEmail = null;
+    // A delegated administrator is not the tenant owner and must not become the
+    // help email shown to people enrolling.
+    db.store.member.find((row: any) => row.organizationId === tenant.id).role = "admin";
+
+    const enrollment = await runEffect(service.getEnrollment(tenant.id, undefined));
+    expect(enrollment.branding.supportEmail).toBe("hello@mattrax.app");
+  });
+
+  it("prefers the earliest built-in owner when several owners exist", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+    db.store.organization.find((row: any) => row.id === tenant.id).supportEmail = null;
+
+    const laterOwner = {
+      ...db.store.account[0],
+      id: "user-2",
+      name: "Second Owner",
+      email: "second@example.com",
+    };
+    db.store.account.push(laterOwner);
+    db.store.member.push({
+      id: "member-2",
+      organizationId: tenant.id,
+      accountId: laterOwner.id,
+      role: "owner",
+      customRoleId: null,
+      createdAt: new Date(NOW + 60_000),
+      updatedAt: new Date(NOW + 60_000),
+    });
+
+    const enrollment = await runEffect(service.getEnrollment(tenant.id, undefined));
+    expect(enrollment.branding.supportEmail).toBe("owner@example.com");
+  });
+
   it("includes tenant members in cross-entity search", async () => {
     const { service, headers } = await makeContext();
 

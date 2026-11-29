@@ -637,7 +637,8 @@ export const importTenantCutover = (
               slug,
               logo: null,
               displayName: null,
-              supportEmail: null,
+              // #1023: default to the importing administrator's address.
+              supportEmail: options.actor.email.trim() || null,
               brandColor: null,
               metadata: null,
               createdAt: now,

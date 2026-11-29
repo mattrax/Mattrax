@@ -425,6 +425,7 @@ const matchesQuery = (condition: any, row: Row) => {
 const FieldFilter = Schema.Struct({
   isNull: Schema.optional(Schema.Any),
   eq: Schema.optional(Schema.Any),
+  like: Schema.optional(Schema.String),
 });
 
 const matchesFieldFilter = (filter: RowValue, value: RowValue): boolean => {
@@ -432,6 +433,8 @@ const matchesFieldFilter = (filter: RowValue, value: RowValue): boolean => {
     if ("isNull" in filter) return value == null;
 
     if ("eq" in filter) return value === filter.eq;
+
+    if ("like" in filter) return value != null && likeRegex(filter.like!).test(String(value));
   }
 
   return value === filter;

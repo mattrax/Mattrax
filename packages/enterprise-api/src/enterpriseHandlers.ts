@@ -12124,11 +12124,11 @@ export const createEnterpriseService = ({
         const branding = yield* brandingOrFail(body);
         const tenantId = TenantId.make();
         const timestamp = now();
-        // A new tenant's support email defaults to the creating user's own
-        // address rather than a hosted Mattrax support address; an explicit,
+        // #1023: a new tenant's support email defaults to the creating user's
+        // own address rather than a hosted Mattrax support address; an explicit,
         // non-blank support email in the payload still wins. Existing tenants
-        // are untouched (no retroactive rewrite); reads keep their current
-        // fallback behaviour.
+        // are not rewritten; enrollment reads fall back to the earliest owner's
+        // account email instead.
         const createdByEmail = user.email?.trim() || null;
         const supportEmail = branding.supportEmail ?? createdByEmail;
         yield* db.insert(schema.organization).values({
@@ -12916,9 +12916,10 @@ export const createEnterpriseService = ({
               slug,
               logo: null,
               displayName: null,
-              supportEmail: null,
               brandColor: null,
               ...branding,
+              // #1023: mirror createTenant — default to the importer's address.
+              supportEmail: branding.supportEmail ?? (user.email?.trim() || null),
               metadata,
               createdAt: timestamp,
               updatedAt: timestamp,
@@ -18267,29 +18268,38 @@ export const createEnterpriseService = ({
         if (!organization)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Enrollment not found" }));
 
-        // A tenant's own email is always preferred over the hosted Mattrax
-        // default: when no explicit support email is configured, fall back to
-        // the tenant's owner account email before the global default.
-        let tenantEmail = organization.supportEmail?.trim() || null;
+        // #1039: the enrollment page's help email is the tenant's own address,
+        // not the hosted Mattrax support address. When no explicit support email
+        // is configured, fall back to the earliest built-in owner's account
+        // email. This route is public, so filter in SQL and read only the
+        // owner's account email instead of loading every member row.
+        let fallbackEmail: string | null = null;
 
-        if (!tenantEmail) {
-          const members = yield* db.query.member.findMany({
-            where: { organizationId: organization.id },
+        if (!organization.supportEmail?.trim()) {
+          const owners = yield* db.query.member.findMany({
+            where: {
+              organizationId: organization.id,
+              customRoleId: { isNull: true },
+              role: { like: "%owner%" },
+            },
+            columns: { accountId: true, role: true, customRoleId: true },
+            orderBy: { createdAt: "asc" },
           });
-          const owner = members.find(isBuiltInOwnerMember);
+          const owner = owners.find(isBuiltInOwnerMember);
 
           if (owner) {
             const ownerAccount = yield* db.query.account.findFirst({
               where: { id: owner.accountId },
+              columns: { email: true },
             });
 
-            tenantEmail = ownerAccount?.email?.trim() || null;
+            fallbackEmail = ownerAccount?.email?.trim() || null;
           }
         }
 
         const branding = resolveTenantBranding({
           ...organization,
-          supportEmail: tenantEmail,
+          email: fallbackEmail,
         });
 
         const platform = detectEnrollmentPlatform(options?.userAgent, options?.platform);
