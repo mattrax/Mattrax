@@ -682,6 +682,7 @@ function RestrictedSoftwareEditor() {
           destructive
           pending={remove.isPending}
           error={remove.error}
+          requireText={settledQueryData(detail)?.rule.name ?? draft().name}
           onConfirm={() => remove.mutate()}
         />
       </Page>

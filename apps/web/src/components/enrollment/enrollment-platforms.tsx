@@ -3,6 +3,7 @@ import { createSignal, For, Match, Show, Switch } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { getRequestEvent, isServer } from "@solidjs/web";
 import QrCode from "~/components/mdm/qr-code";
+import { copyToClipboard } from "~/components/toast";
 import { Button } from "@mattrax/ui";
 import { Input, Label } from "@mattrax/ui";
 import {
@@ -388,12 +389,9 @@ function WindowsPane(props: { windows: WindowsEnrollment; supportEmail: string }
   const expiresAt = () => formatEnrollmentDate(windows.expiresAt);
 
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(url);
+    if (await copyToClipboard(url, "Windows discovery URL")) {
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
-    } catch {
-      // Clipboard access can be denied; the URL remains selectable as a fallback.
     }
   };
 
@@ -491,12 +489,9 @@ function AndroidPane(props: { android: AndroidEnrollment; supportEmail: string }
   const expiresAt = () => formatEnrollmentDate(android.expiresAt);
 
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(android.enrollmentToken);
+    if (await copyToClipboard(android.enrollmentToken, "Android enrollment token")) {
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
-    } catch {
-      // Clipboard access can be denied; the input is selectable as a fallback.
     }
   };
 

@@ -26,6 +26,11 @@ describe("scope-tag assignment failures on create forms", () => {
       title: "Dashboard created without scope tags",
       recovery: "dashboard settings",
     },
+    {
+      file: "scripts/new.tsx",
+      title: "Script created without scope tags",
+      recovery: "script page",
+    },
   ];
 
   for (const form of forms) {

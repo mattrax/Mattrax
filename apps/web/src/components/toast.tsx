@@ -136,13 +136,6 @@ export function toastFailure(title: string, error: unknown, fallback?: string) {
 }
 
 /**
- * The global banner is a last resort. When a toast already explains the same
- * failure, the banner stays out of the way so nothing is announced twice.
- */
-export const hasVisibleErrorToast = (message: string) =>
-  toasts().some((item) => item.tone === "error" && item.description === message);
-
-/**
  * Copy text and always tell the operator what happened. Clipboard writes reject
  * in non-secure contexts and when permission is denied; an unhandled rejection
  * made the button look broken.

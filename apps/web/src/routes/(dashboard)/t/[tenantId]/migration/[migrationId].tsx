@@ -171,8 +171,6 @@ export default function MigrationDetailPage(props: { embedded?: boolean } = {}) 
           : routes.tenant(params.tenantId).migrations(),
       );
     },
-    onError: (error) =>
-      toastFailure("Could not delete the cohort", error, "Try again in a moment."),
   }));
 
   const exportCohort = async (format: "csv" | "json") => {

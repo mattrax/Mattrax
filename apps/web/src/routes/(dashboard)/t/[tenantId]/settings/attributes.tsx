@@ -250,6 +250,7 @@ export default function AttributeSettingsPage() {
   }));
 
   const remove = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: (id: string) => enterprise.deleteAttribute(params.tenantId, id),
     onMutate: async (id) =>
       optimisticallyRemoveCollectionItems(qc, enterpriseKeys.attributes(params.tenantId), "rows", [

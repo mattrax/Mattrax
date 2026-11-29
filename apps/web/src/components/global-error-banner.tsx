@@ -1,5 +1,5 @@
-import { createEffect, Show } from "solid-js";
-import { hasVisibleErrorToast } from "~/components/toast";
+import { Show } from "solid-js";
+import ErrorDetails from "~/components/error-details";
 import { errorPresentation } from "~/lib/errors";
 import { dismissGlobalError, globalError } from "~/lib/global-errors";
 import { CircleAlert, X } from "~/components/ui/app-icons";
@@ -15,16 +15,6 @@ export default function GlobalErrorBanner() {
       {(notice) => {
         const presentation = () => errorPresentation(notice().error);
 
-        // A mutation with its own toast still reports here if it forgot
-        // `meta.inlineError`. Suppress the duplicate at the notification layer
-        // rather than making the operator read the same failure twice.
-        createEffect(
-          () => hasVisibleErrorToast(presentation().message),
-          (duplicate) => {
-            if (duplicate) dismissGlobalError();
-          },
-        );
-
         return (
           <div class="pointer-events-none fixed inset-x-0 bottom-4 z-50 flex justify-center px-4">
             <div
@@ -38,6 +28,10 @@ export default function GlobalErrorBanner() {
                 <p class="mt-0.5 text-xs leading-relaxed text-muted-foreground">
                   {presentation().message}
                 </p>
+                <ErrorDetails
+                  error={notice().error}
+                  class="mt-1 space-y-0.5 text-xs leading-relaxed text-muted-foreground"
+                />
               </div>
               <Button
                 type="button"

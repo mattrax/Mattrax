@@ -21,6 +21,7 @@ import { Checkbox, FilterBar } from "@mattrax/ui";
 import type { FilterCondition, FilterField } from "@mattrax/ui";
 import { ErrorText, Field, Panel, QueryError } from "~/components/mdm/common";
 import SectionTabs from "~/components/settings/section-tabs";
+import { copyToClipboard } from "~/components/toast";
 import { Button } from "@mattrax/ui";
 import {
   Dialog,
@@ -880,7 +881,7 @@ export default function IntegrationsSettingsPage() {
                 type="button"
                 variant="outline"
                 class="shrink-0"
-                onClick={() => void navigator.clipboard?.writeText(secret() ?? "")}
+                onClick={() => void copyToClipboard(secret() ?? "", "Signing secret")}
               >
                 Copy
               </Button>
@@ -1006,7 +1007,7 @@ export default function IntegrationsSettingsPage() {
                       variant="outline"
                       size="sm"
                       class="absolute right-2 top-2"
-                      onClick={() => void navigator.clipboard?.writeText(payloadText())}
+                      onClick={() => void copyToClipboard(payloadText(), "Webhook payload")}
                     >
                       Copy payload
                     </Button>

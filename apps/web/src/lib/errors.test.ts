@@ -163,6 +163,41 @@ describe("errorPresentation", () => {
     });
   });
 
+  it("does not treat a transport wrapper as a domain tag", () => {
+    const presentation = errorPresentation({
+      _tag: "HttpClientError",
+      message: "GET https://internal.example/api failed",
+    });
+
+    expect(presentation.tag).toBeUndefined();
+    expect(presentation.variant).toBe("network");
+    expect(presentation.message).not.toContain("https://");
+  });
+
+  it("redacts credentials from a safe backend message", () => {
+    const presentation = errorPresentation(
+      new EnterpriseConflict({
+        message: "The callback token=super-secret was rejected.",
+      }),
+    );
+
+    expect(presentation.message).toContain("[redacted]");
+    expect(presentation.message).not.toContain("super-secret");
+  });
+
+  it("maps recovery and cutover errors to validation copy", () => {
+    expect(
+      errorPresentation({ _tag: "RecoveryRejected", message: "That code is no longer valid." }),
+    ).toMatchObject({
+      tag: "RecoveryRejected",
+      variant: "validation",
+      message: "That code is no longer valid.",
+    });
+    expect(errorPresentation({ _tag: "CutoverArchiveError", message: "Bad archive." })).toMatchObject(
+      { tag: "CutoverArchiveError", variant: "validation", message: "Bad archive." },
+    );
+  });
+
   it("shows the correlation reference for an unexpected failure", () => {
     const presentation = errorPresentation(
       new EnterpriseInternal({

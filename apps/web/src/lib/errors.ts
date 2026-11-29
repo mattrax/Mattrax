@@ -49,7 +49,7 @@ export const raisedFailure = (cause: unknown): RaisedFailure | undefined =>
   isRaisedFailure(cause) ? cause : undefined;
 
 const TAG_PATTERN =
-  /^(?:Enterprise|Platform|Password|Session|StaleAuthentication|PendingAuthentication|Email|Sso|NewPassword|Proof|Hook|Auth|R2|Stripe|StepUp|Approval)[A-Za-z0-9_]*$/;
+  /^(?:Enterprise|Platform|Password|Session|StaleAuthentication|PendingAuthentication|Email|Sso|NewPassword|Proof|Hook|Auth|R2|Stripe|StepUp|Approval|Recovery|Cutover)[A-Za-z0-9_]*$/;
 
 const TITLES: Record<ErrorVariant, string> = {
   auth: "Sign in required",
@@ -237,6 +237,14 @@ const TAGS = {
     message: "Single sign-on was rejected. Try again or contact your administrator.",
     variant: "auth",
   },
+  RecoveryRejected: {
+    message: "That recovery link is invalid or has expired. Request a new one.",
+    variant: "validation",
+  },
+  CutoverArchiveError: {
+    message: "That cutover archive could not be read. Check the file and try again.",
+    variant: "validation",
+  },
 } satisfies Record<string, Mapping>;
 
 const tagsByName = new Map<string, Mapping>(Object.entries(TAGS));
@@ -371,12 +379,15 @@ const firstField = <T>(
 export const errorTag = (error: RaisedFailure | undefined): string | undefined => {
   if (error === undefined) return undefined;
 
+  const domainTag = (candidate: string | undefined): string | undefined =>
+    candidate !== undefined && TAG_PATTERN.test(candidate) ? candidate : undefined;
+
   if (isString(error)) {
     const parsed = parseJson(error);
 
     if (parsed !== undefined) return errorTag(parsed);
 
-    return TAG_PATTERN.test(error.trim()) ? error.trim() : undefined;
+    return domainTag(error.trim());
   }
 
   const envelope = envelopeOf(error);
@@ -389,19 +400,18 @@ export const errorTag = (error: RaisedFailure | undefined): string | undefined =
   // Envelopes (`{ _tag: "Failure", error: {…} }`) and transport wrappers carry
   // the domain tag one level down.
   if (
-    isString(nested?._tag) &&
     (outer === "Failure" ||
       outer === "Success" ||
       outer === "HttpClientError" ||
-      outer === undefined)
+      outer === undefined) &&
+    domainTag(nested?._tag) !== undefined
   )
-    return nested._tag;
+    return domainTag(nested?._tag);
 
-  if (isString(outer) && outer !== "Failure" && outer !== "Success") return outer;
-
-  if (isString(nested?._tag)) return nested._tag;
-
-  return undefined;
+  // Transport wrappers (HttpClientError, TransportError, ParseError) are not
+  // domain tags. Leaving them untagged lets errorPresentation take the
+  // transport branch instead of trusting their raw message.
+  return domainTag(outer) ?? domainTag(nested?._tag);
 };
 
 export type StepUpFailureFields = {
@@ -467,12 +477,38 @@ export const preconditionFailure = (
 };
 
 const isTechnical = (message: string) =>
-  /^(Decode error|HttpClientError|TypeError|FiberFailure|Error:|Unhandled)/i.test(message) ||
-  /undeclared status code|at .+\(.+:\d+:\d+\)/i.test(message) ||
+  /^(Decode error|HttpClientError|TransportError|ParseError|TypeError|FiberFailure|Error:|Unhandled)/i.test(
+    message,
+  ) ||
+  /undeclared status code|https?:\/\/|at .+\(.+:\d+:\d+\)/i.test(message) ||
+  /X-Amz-(?:Signature|Credential|Security-Token)|AWS4-HMAC-SHA256|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/i.test(
+    message,
+  ) ||
   /\b(?:SELECT|INSERT|UPDATE|DELETE)\b[\s\S]{0,80}\b(?:FROM|INTO|SET)\b/i.test(message) ||
   /syntax error|SQLSTATE|constraint failed|relation "|duplicate key|ECONNREFUSED|ENOTFOUND|ETIMEDOUT/i.test(
     message,
   );
+
+/**
+ * Strip credentials that can appear in a transport or provider message before
+ * either a log line or a user-facing surface sees it. Signed R2/URL query
+ * values are covered too, including the X-Amz forms.
+ */
+const REDACTED = "[redacted]";
+
+const redactSensitive = (message: string): string =>
+  message
+    .replaceAll(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer " + REDACTED)
+    .replaceAll(
+      /([?&][^=&\s]*(?:token|key|signature|sig|secret|password|credential)[^=&\s]*)(?:=|%3D)[^&\s]*/gi,
+      "$1=" + REDACTED,
+    )
+    .replaceAll(
+      /\b([A-Za-z0-9_-]*(?:token|key|signature|sig|secret|password|credential)[A-Za-z0-9_-]*)=("[^"]*"|'[^']*'|[^\s&]+)/gi,
+      "$1=" + REDACTED,
+    )
+    .replaceAll(/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, REDACTED)
+    .slice(0, 400);
 
 /**
  * Tags whose wire message is an implementation detail rather than operator
@@ -503,8 +539,14 @@ const safeServerMessage = (tag: string, rawMessage: string | undefined): string 
   if (isTechnical(rawMessage)) return undefined;
   if (UNTRUSTED_SERVER_MESSAGE_TAGS.has(tag)) return undefined;
 
-  return rawMessage;
+  return redactSensitive(rawMessage);
 };
+
+const TRANSPORT_TAGS: ReadonlySet<string> = new Set([
+  "HttpClientError",
+  "TransportError",
+  "RequestError",
+]);
 
 export const errorPresentation = (
   error: RaisedFailure | undefined,
@@ -589,6 +631,15 @@ export const errorPresentation = (
     return build("server", safeServerMessage(tag, rawMessage) ?? fallback);
   }
 
+  const transport = firstField(envelopes, (envelope) =>
+    envelope._tag !== undefined && TRANSPORT_TAGS.has(envelope._tag)
+      ? envelope._tag
+      : undefined,
+  );
+
+  if (transport !== undefined)
+    return build("network", "Can't reach the server. Check your connection and try again.");
+
   if (rawMessage) {
     if (/too many requests|rate limit|status 429|with 429/i.test(rawMessage))
       return build("rate-limit", "Too many attempts. Wait a minute and try again.");
@@ -596,7 +647,7 @@ export const errorPresentation = (
     // Bare words such as "offline" or "connection" appear in domain messages
     // ("device offline"); only transport-shaped failures are network errors.
     if (
-      /failed to fetch|network ?error|network request failed|connection (refused|reset|closed)|load failed|ERR_(?:INTERNET|NETWORK)/i.test(
+      /failed to fetch|network ?error|network request failed|connection (refused|reset|closed)|load failed|ERR_(?:INTERNET|NETWORK)|HttpClientError|TransportError|RequestError/i.test(
         rawMessage,
       )
     )
@@ -606,7 +657,7 @@ export const errorPresentation = (
       return build("server", "The server returned an unexpected response. Try again shortly.");
 
     if (!isTechnical(rawMessage) && !GENERIC_SERVER_MESSAGES.has(rawMessage))
-      return build("validation", rawMessage);
+      return build("validation", redactSensitive(rawMessage));
   }
 
   return build("server", fallback);

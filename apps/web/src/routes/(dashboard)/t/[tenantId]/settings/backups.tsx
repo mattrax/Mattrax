@@ -263,6 +263,7 @@ export default function BackupsSettingsPage() {
   const [backupActionError, setBackupActionError] = createSignal<unknown>(null);
 
   const backupNow = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.runTenantBackup(params.tenantId),
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: enterpriseKeys.backups(params.tenantId) });

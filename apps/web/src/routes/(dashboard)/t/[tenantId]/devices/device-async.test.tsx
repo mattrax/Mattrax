@@ -324,7 +324,7 @@ const makeDeps = (): DevicePageDeps =>
         queryOptions({
           queryKey: enterpriseKeys.abmDevice(tenantId, serial),
           queryFn: api.getAbmDevice,
-          enabled: false,
+          enabled: Boolean(tenantId && serial),
         }),
       abm: (tenantId: string | undefined) =>
         queryOptions({
@@ -443,6 +443,49 @@ describe("device detail async boundary", () => {
     await vi.waitFor(() => {
       expect(host.querySelector("h1")?.textContent).toBe("Authoritative health MacBook");
     });
+  });
+
+  it("reports an ABM render failure instead of claiming the serial is absent", async () => {
+    params.deviceId = "abm-render-error";
+    const device: DeviceRow = {
+      id: params.deviceId,
+      proto: "apple",
+      name: "Broken ABM Mac",
+      serial: "ABM-RENDER-1",
+      status: "enrolled",
+      enrolledAt: at,
+      lastSeenAt: at,
+      actions: ["sync"],
+    };
+
+    api.getDevice.mockResolvedValue(device);
+    api.getAppleBusinessManager.mockResolvedValue({
+      configured: true,
+      status: "active",
+      deviceCount: 1,
+      assignedCount: 1,
+    });
+    // A null enrollment state makes the panel throw while formatting it.
+    api.getAbmDevice.mockResolvedValue({
+      serial: device.serial,
+      enrollmentState: null,
+      profileStatus: "ASSIGNED",
+      deviceFamily: "Mac",
+      os: "macOS",
+      assignedProfileUuid: null,
+      assignedServerId: null,
+      lastSeenAt: at,
+    });
+
+    const client = makeClient();
+    const { host } = mount(() => <DeviceDetailPage />, client);
+
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("Error ID");
+      expect(host.textContent).toContain("ERR-");
+    });
+
+    expect(host.textContent).not.toContain("not in the tenant's Apple Business Manager inventory");
   });
 
   it("keeps a cached list placeholder read-only until authoritative detail arrives", async () => {

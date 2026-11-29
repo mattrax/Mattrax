@@ -138,6 +138,7 @@ export default function GeneralSettingsPage() {
   const colorValue = () => normalizeBrandColor(brandColor() || "") ?? DEFAULT_BRAND_COLOR;
 
   const del = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.deleteTenant(params.tenantId),
     onSuccess: async (result) => {
       setDeleteResult(result);

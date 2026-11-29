@@ -43,6 +43,7 @@ import {
 import { Skeleton } from "@mattrax/ui";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@mattrax/ui";
 import { buildBreadcrumbs } from "~/lib/breadcrumbs";
+import ErrorDetails from "~/components/error-details";
 import { errorPresentation, raisedFailure } from "~/lib/errors";
 import { cn } from "~/lib/utils";
 
@@ -412,12 +413,15 @@ export function ErrorText(props: { error: unknown }) {
 
   return (
     <Show when={props.error}>
-      <p role="alert" aria-live="polite" class="text-sm text-destructive">
-        <Show when={showTitle()}>
-          <span class="font-medium">{presentation().title}. </span>
-        </Show>
-        {presentation().message}
-      </p>
+      <div role="alert" aria-live="polite" class="text-sm text-destructive">
+        <p>
+          <Show when={showTitle()}>
+            <span class="font-medium">{presentation().title}. </span>
+          </Show>
+          {presentation().message}
+        </p>
+        <ErrorDetails error={props.error} class="mt-1 space-y-0.5 text-xs leading-relaxed" />
+      </div>
     </Show>
   );
 }
@@ -440,6 +444,7 @@ export function QueryError(props: { error: unknown; onRetry?: () => void; class?
             <p class="mt-0.5 text-xs leading-relaxed text-muted-foreground">
               {presentation().message}
             </p>
+            <ErrorDetails error={props.error} class="mt-1 space-y-0.5 text-xs leading-relaxed" />
             <div class="mt-3 flex flex-wrap gap-2">
               <Show when={props.onRetry}>
                 <Button size="sm" variant="outline" onClick={() => props.onRetry?.()}>
