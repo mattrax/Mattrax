@@ -9,7 +9,6 @@ import { EntityQueryBar, formatEntityQuery, parseEntityQuery } from "~/component
 import type { EntityCondition, EntityField } from "~/components/mdm/entity-query";
 import { MdmTable } from "~/components/mdm/entity-table";
 import type { MdmSortState } from "~/components/mdm/entity-table";
-import { Button } from "@mattrax/ui";
 import { Badge } from "@mattrax/ui";
 import { ShieldCheck } from "~/components/ui/app-icons";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@mattrax/ui";
@@ -27,13 +26,8 @@ import { preloadPage } from "~/lib/page-data";
 import { queryClient } from "~/lib/query-client";
 import { enterpriseQueries } from "~/lib/enterprise";
 import { collectAllMatching } from "~/lib/bulk-selection";
-import { bulkEntityNoun } from "~/lib/bulk-members";
 
 const PAGE_SIZE = 50;
-
-/** The list footer's status line: `1 of 3 policies loaded`. */
-export const policyLoadLabel = (loaded: number, total: number) =>
-  `${loaded} of ${bulkEntityNoun("policy", total)} loaded`;
 
 const configurationCount = (row: PolicyRow) =>
   row.configurationCount ?? Object.keys(row.configurations ?? {}).length;
@@ -246,8 +240,16 @@ export default function PoliciesPage() {
         selectable={can("policies.write")}
         loading={policies.isPending}
         isFetching={policies.isFetching}
+        pageToken={policies.data?.pages.length ?? 0}
         onRefresh={() => void policies.refetch()}
-        error={policies.error}
+        onLoadMore={() => {
+          if (policies.hasNextPage && !policies.isFetchingNextPage && !policies.isFetchNextPageError)
+            void policies.fetchNextPage().catch(() => {});
+        }}
+        hasMore={policies.hasNextPage}
+        isLoadingMore={policies.isFetchingNextPage || policies.isPlaceholderData}
+        loadMoreError={policies.isFetchNextPageError}
+        error={rows().length === 0 ? policies.error : undefined}
         storageKey="policies"
         selectionKey={JSON.stringify(filters())}
         searchValue={q()}
@@ -274,32 +276,6 @@ export default function PoliciesPage() {
               this finishes.
             </p>
           </Show>
-        }
-        footer={
-          <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-3.5 py-2 shadow-card">
-            <span
-              role="status"
-              aria-live="polite"
-              class="text-xs tabular-nums text-muted-foreground"
-            >
-              {policyLoadLabel(rows().length, total())}
-            </span>
-            <Show
-              when={policies.hasNextPage}
-              fallback={
-                <span class="text-xs text-muted-foreground">All matching policies are loaded.</span>
-              }
-            >
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={policies.isFetchingNextPage || policies.isPlaceholderData}
-                onClick={() => void policies.fetchNextPage()}
-              >
-                {policies.isFetchingNextPage ? "Loading…" : "Load more"}
-              </Button>
-            </Show>
-          </div>
         }
         rowHref={(row) => routes.tenant(params.tenantId).policy(row.id)}
         actions={(selected, clear, select, selection) => (

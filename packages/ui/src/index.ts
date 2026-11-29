@@ -58,6 +58,7 @@ export {
   filterOperatorLabel,
   filterOperators,
   filterValueLabel,
+  type FilterAdvanced,
   type FilterBarProps,
   type FilterCondition,
   type FilterField,

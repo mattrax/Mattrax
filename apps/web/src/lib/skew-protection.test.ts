@@ -6,6 +6,8 @@ import {
   chunkReloadAllowed,
   chunkReloadTarget,
   clearDeploymentAnnouncement,
+  deploymentProbeDue,
+  deploymentsDiffer,
   isChunkAssetUrl,
   isChunkLoadFailure,
   markDeploymentAnnounced,
@@ -212,6 +214,35 @@ describe("chunk reload guard", () => {
 
     expect(stripped.attempted).toBe(true);
     expect(stripped.url).toBe("https://e.mattrax.app/enroll/abc?code=secret");
+  });
+});
+
+describe("deployment mismatch detection", () => {
+  it("only flags two known, different builds", () => {
+    expect(deploymentsDiffer("build-a", "build-b")).toBe(true);
+    expect(deploymentsDiffer("build-a", "build-a")).toBe(false);
+    expect(deploymentsDiffer(undefined, "build-b")).toBe(false);
+    expect(deploymentsDiffer("build-a", undefined)).toBe(false);
+  });
+});
+
+describe("deployment probe scheduling", () => {
+  it("keeps a navigation floor even when forced", () => {
+    expect(
+      deploymentProbeDue({ now: 2_500, lastCheck: 1_000, force: true }),
+    ).toBe(true);
+    expect(
+      deploymentProbeDue({ now: 1_500, lastCheck: 1_000, force: false }),
+    ).toBe(false);
+    expect(
+      deploymentProbeDue({ now: 1_200, lastCheck: 1_000, force: true }),
+    ).toBe(false);
+  });
+
+  it("never probes while a check is already running", () => {
+    expect(
+      deploymentProbeDue({ now: 60_000, lastCheck: 0, force: true, checking: true }),
+    ).toBe(false);
   });
 });
 

@@ -1,7 +1,7 @@
 import { useParams } from "@solidjs/router";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useNavigate } from "~/lib/navigation";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { GroupNode } from "@mattrax/enterprise-domain/client";
 import { Option, Schema } from "effect";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
@@ -22,13 +22,7 @@ import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
 import { Info } from "~/components/ui/app-icons";
 import { Input } from "@mattrax/ui";
-import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@mattrax/ui";
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@mattrax/ui";
 import { toast } from "~/components/toast";
 import { enterprise, enterpriseKeys } from "~/lib/enterprise";
 import type {
@@ -102,8 +96,8 @@ export const route = {
       {
         permission: "devices.read",
         load: () =>
-          queryClient.ensureQueryData(
-            enterpriseQueries.deviceSearch(tenantId, {
+          queryClient.ensureInfiniteQueryData(
+            enterpriseQueries.searchDevices(tenantId, {
               limit: GROUP_DEVICE_PAGE_SIZE,
               offset: 0,
               sort: "name",
@@ -155,26 +149,18 @@ export default function GroupDetailPage() {
   // unassigned devices can be added.
   const [deviceSearch, setDeviceSearch] = createSignal("");
   const [deviceTerm, setDeviceTerm] = createSignal("");
-  const [devicePage, setDevicePage] = createSignal(0);
   let deviceTimer: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(deviceTimer));
   createEffect(
     () => deviceSearch(),
     (value) => {
       clearTimeout(deviceTimer);
-      deviceTimer = setTimeout(() => {
-        setDeviceTerm(value.trim());
-        setDevicePage(0);
-      }, 200);
+      deviceTimer = setTimeout(() => setDeviceTerm(value.trim()), 200);
     },
   );
 
   const deviceQuery = (): DeviceSearchQuery => {
-    const base = {
-      limit: GROUP_DEVICE_PAGE_SIZE,
-      offset: devicePage() * GROUP_DEVICE_PAGE_SIZE,
-      sort: "name" as const,
-    };
+    const base = { limit: GROUP_DEVICE_PAGE_SIZE, offset: 0, sort: "name" as const };
 
     if (edit()) return deviceTerm() ? { ...base, q: deviceTerm() } : base;
 
@@ -183,18 +169,10 @@ export default function GroupDetailPage() {
       : { ...base, groupId: params.groupId };
   };
 
-  const groupDevices = useQuery(() => ({
-    queryKey: enterpriseKeys.deviceSearch(params.tenantId, deviceQuery()),
-    queryFn: () => enterprise.searchDevices(params.tenantId, deviceQuery()),
-  }));
-
-  // Changing between view and edit switches the underlying set; start at the
-  // first page so the pager never points past the new result.
-  createEffect(
-    () => edit(),
-    () => {
-      setDevicePage(0);
-    },
+  // View and edit switch the underlying set through the query key, so the
+  // infinite list starts again at the first page without a separate pager.
+  const groupDevices = useInfiniteQuery(() =>
+    enterpriseQueries.searchDevices(params.tenantId, deviceQuery()),
   );
 
   const policies = useQuery(() => ({
@@ -245,19 +223,10 @@ export default function GroupDetailPage() {
 
   // The full tenant list is only needed while editing, because the picker must
   // offer unassigned devices too.
-  const deviceRows = () => settledQueryData(groupDevices)?.devices ?? [];
-  const deviceTotal = () => settledQueryData(groupDevices)?.total ?? 0;
-  const devicePageCount = () => Math.max(1, Math.ceil(deviceTotal() / GROUP_DEVICE_PAGE_SIZE));
-
-  // A deletion (or a concurrent enrollment) can leave the pager past the end.
-  createEffect(
-    () => ({ total: deviceTotal(), page: devicePage() }),
-    ({ total, page }) => {
-      const last = Math.max(0, Math.ceil(total / GROUP_DEVICE_PAGE_SIZE) - 1);
-
-      if (page > last) setDevicePage(last);
-    },
-  );
+  const deviceRows = () =>
+    (groupDevices.isSuccess ? groupDevices.data.pages : []).flatMap((page) => page.devices);
+  const deviceTotal = () =>
+    (groupDevices.isSuccess ? groupDevices.data.pages.at(-1)?.total : undefined) ?? 0;
 
   const [deleteOpen, setDeleteOpen] = createSignal(false);
   const [deleteConfirm, setDeleteConfirm] = createSignal("");
@@ -1340,9 +1309,7 @@ export default function GroupDetailPage() {
                                   {device.name}
                                 </a>
                               </td>
-                              <td class="px-4 py-2.5 text-xs text-muted-foreground">
-                                Rule match
-                              </td>
+                              <td class="px-4 py-2.5 text-xs text-muted-foreground">Rule match</td>
                             </tr>
                           )}
                         </For>
@@ -1413,7 +1380,19 @@ export default function GroupDetailPage() {
                   loading={groupDevices.isPending}
                   isFetching={groupDevices.isFetching}
                   onRefresh={() => void groupDevices.refetch()}
-                  error={groupDevices.error}
+                  pageToken={groupDevices.data?.pages.length ?? 0}
+                  onLoadMore={() => {
+                    if (
+                      groupDevices.hasNextPage &&
+                      !groupDevices.isFetchingNextPage &&
+                      !groupDevices.isFetchNextPageError
+                    )
+                      void groupDevices.fetchNextPage().catch(() => {});
+                  }}
+                  hasMore={groupDevices.hasNextPage}
+                  isLoadingMore={groupDevices.isFetchingNextPage}
+                  loadMoreError={groupDevices.isFetchNextPageError}
+                  error={deviceRows().length === 0 ? groupDevices.error : undefined}
                   total={deviceTotal()}
                   caption="Devices in this group"
                   storageKey="group-devices"
@@ -1438,37 +1417,6 @@ export default function GroupDetailPage() {
                         </Button>
                       </div>
                     </Show>
-                  }
-                  footer={
-                    <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-surface px-3.5 py-2.5">
-                      <span class="text-xs tabular-nums text-muted-foreground">
-                        Page {devicePage() + 1} of {devicePageCount()}
-                        <Show when={deviceTotal() > 0}>
-                          {" "}
-                          · {deviceTotal().toLocaleString()} device
-                          {deviceTotal() === 1 ? "" : "s"}
-                        </Show>
-                        <Show when={deviceTerm()}> · filtered by “{deviceTerm()}”</Show>
-                      </span>
-                      <div class="flex items-center gap-1.5">
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          disabled={devicePage() === 0}
-                          onClick={() => setDevicePage((value) => Math.max(0, value - 1))}
-                        >
-                          Previous
-                        </Button>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          disabled={(devicePage() + 1) * GROUP_DEVICE_PAGE_SIZE >= deviceTotal()}
-                          onClick={() => setDevicePage((value) => value + 1)}
-                        >
-                          Next
-                        </Button>
-                      </div>
-                    </div>
                   }
                   empty={
                     <div class="flex min-h-40 flex-col items-center justify-center px-4 py-8 text-center">

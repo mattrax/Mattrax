@@ -98,7 +98,9 @@ describe("entity summary cache", () => {
     };
     transportState.responses.push({ devices: [row], total: 1 });
 
-    await client.fetchQuery(enterpriseQueries.deviceSearch(tenantId, { q: "Alice" }, context));
+    await client.fetchInfiniteQuery(
+      enterpriseQueries.searchDevices(tenantId, { q: "Alice" }, context),
+    );
 
     const detailKey = enterpriseKeys.item(tenantId, "device", row.id);
     const full = deferred<DeviceRow>();

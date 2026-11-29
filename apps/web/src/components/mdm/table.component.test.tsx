@@ -95,6 +95,7 @@ const navigate = asFake<Navigator>(recorder((_to: string | number) => {}));
 
 beforeEach(() => {
   ResizeObserverMock.instances = [];
+  IntersectionObserverMock.instances = [];
 });
 
 afterEach(() => {
@@ -301,5 +302,205 @@ describe("MdmTable cleanup ownership", () => {
 
     for (const observer of observers) expect(observer.disconnect).toHaveBeenCalledTimes(1);
     expect(errors).toEqual([]);
+  });
+});
+
+class IntersectionObserverMock {
+  static instances: IntersectionObserverMock[] = [];
+
+  readonly observe = recorder<[Element], void>();
+  readonly unobserve = recorder<[Element], void>();
+  readonly disconnect = recorder<[], void>();
+
+  constructor(
+    private readonly callback: IntersectionObserverCallback,
+    readonly options: IntersectionObserverInit | undefined,
+  ) {
+    IntersectionObserverMock.instances.push(this);
+  }
+
+  trigger() {
+    this.callback(
+      [
+        asFake<IntersectionObserverEntry>({
+          isIntersecting: true,
+          target: document.createElement("div"),
+        }),
+      ],
+      asFake<IntersectionObserver>(this),
+    );
+  }
+}
+
+describe("MdmTable incremental pages", () => {
+  it("virtualizes from the first page and keeps scroll and selection across a 50→100 append", () => {
+    const errors: unknown[] = [];
+    const loadMore = recorder<[], void>();
+    installTableGlobals();
+    const restoreObserver = installGlobals({ IntersectionObserver: IntersectionObserverMock });
+    const [rows, setRows] = createSignal(makeRows(50));
+    const [pageToken, setPageToken] = createSignal(1);
+    const container = document.createElement("div");
+    document.body.append(container);
+
+    dispose = render(
+      () => (
+        <NavigateContext value={navigate}>
+          <MdmTable
+            rows={rows()}
+            columns={makeColumns(3)}
+            empty={<div>No rows</div>}
+            total={120}
+            pageToken={pageToken()}
+            hasMore
+            onLoadMore={loadMore}
+          />
+        </NavigateContext>
+      ),
+      container,
+      undefined,
+      { onError: (error) => errors.push(error) },
+    );
+    flush();
+
+    // Paginated tables commit to virtualization immediately, so the append
+    // never swaps page scrolling for a fresh inner scroller at scrollTop 0.
+    expect(container.querySelector('[data-virtualized="true"]')).not.toBeNull();
+    expect(container.querySelector("table")?.getAttribute("aria-rowcount")).toBe("121");
+
+    const viewport = container.querySelector<HTMLDivElement>('div[role="region"][tabindex="0"]')!;
+    const firstCheckbox = container.querySelector<HTMLButtonElement>(
+      'tbody tr[data-row-id] button[role="checkbox"]',
+    )!;
+    firstCheckbox.click();
+    flush();
+
+    viewport.scrollTop = 120;
+    setRows(makeRows(100));
+    setPageToken(2);
+    flush();
+
+    expect(viewport.scrollTop).toBe(120);
+    expect(container.textContent).toContain("1 selected");
+    expect(container.querySelector('[data-virtualized="true"]')).not.toBeNull();
+    expect(errors).toEqual([]);
+
+    const loadMoreRow = container.querySelector<HTMLElement>("[data-table-load-more]")!;
+    const loadMoreButton = loadMoreRow.querySelector<HTMLButtonElement>("button")!;
+    expect(loadMoreButton.textContent).toContain("Load more");
+    loadMoreButton.click();
+    expect(loadMore.calls).toHaveLength(1);
+
+    dispose();
+    dispose = undefined;
+    restoreObserver();
+
+    expect(errors).toEqual([]);
+  });
+
+  it("waits for the sentinel to intersect, fetches once and disconnects while loading", () => {
+    const loadMore = recorder<[], void>();
+    installTableGlobals();
+    const restoreObserver = installGlobals({ IntersectionObserver: IntersectionObserverMock });
+    const [loading, setLoading] = createSignal(false);
+    const container = document.createElement("div");
+    document.body.append(container);
+
+    dispose = render(
+      () => (
+        <NavigateContext value={navigate}>
+          <MdmTable
+            rows={makeRows(20)}
+            columns={makeColumns(2)}
+            empty={<div>No rows</div>}
+            total={60}
+            pageToken={1}
+            hasMore
+            isLoadingMore={loading()}
+            onLoadMore={loadMore}
+          />
+        </NavigateContext>
+      ),
+      container,
+    );
+    flush();
+
+    expect(loadMore.calls).toHaveLength(0);
+
+    const observer = IntersectionObserverMock.instances.find(
+      (instance) => instance.observe.calls.length > 0,
+    )!;
+    // The implicit root lets ancestor clipping decide when the sentinel is
+    // near, instead of treating the sentinel itself as the viewport.
+    expect(observer.options?.root).toBeNull();
+    expect(observer.options?.rootMargin).toBe("0px 0px 600px 0px");
+
+    observer.trigger();
+    observer.trigger();
+    flush();
+
+    expect(loadMore.calls).toHaveLength(1);
+
+    setLoading(true);
+    flush();
+
+    expect(observer.disconnect).toHaveBeenCalled();
+
+    setLoading(false);
+    flush();
+
+    dispose();
+    dispose = undefined;
+    restoreObserver();
+  });
+
+  it("stops observing at the end and offers a retry after a failed page", () => {
+    installTableGlobals();
+    const restoreObserver = installGlobals({ IntersectionObserver: IntersectionObserverMock });
+    const loadMore = recorder<[], void>();
+    const [hasMore, setHasMore] = createSignal(true);
+    const [error, setError] = createSignal(false);
+    const container = document.createElement("div");
+    document.body.append(container);
+
+    dispose = render(
+      () => (
+        <NavigateContext value={navigate}>
+          <MdmTable
+            rows={makeRows(10)}
+            columns={makeColumns(2)}
+            empty={<div>No rows</div>}
+            total={60}
+            pageToken={1}
+            hasMore={hasMore()}
+            loadMoreError={error()}
+            onLoadMore={loadMore}
+          />
+        </NavigateContext>
+      ),
+      container,
+    );
+    flush();
+
+    setHasMore(false);
+    flush();
+
+    expect(container.querySelector("[data-table-load-more]")).toBeNull();
+    for (const observer of IntersectionObserverMock.instances) {
+      expect(observer.disconnect).toHaveBeenCalled();
+    }
+
+    setHasMore(true);
+    setError(true);
+    flush();
+
+    const retry = [...container.querySelectorAll("button")].find(
+      (button) => button.textContent?.trim() === "Retry",
+    )!;
+    expect(retry).toBeDefined();
+
+    dispose();
+    dispose = undefined;
+    restoreObserver();
   });
 });
