@@ -1,4 +1,4 @@
-import { Effect, Exit, Scope } from "effect";
+import { Cause, Effect, Exit, Option, Scope } from "effect";
 import type { CronSchedulerStop } from "./cron.js";
 
 /** Grace period for requests and background work before they are interrupted. */
@@ -13,12 +13,12 @@ export const SHUTDOWN_FORCE_EXIT_MS = SHUTDOWN_DEADLINE_MS + 5_000;
 
 /** Background work that can be drained up to a deadline and then interrupted. */
 export type Drainable = {
-  readonly drain: (deadlineMs: number) => Promise<"drained" | "interrupted">;
+  readonly drain: (deadlineMs: number) => Effect.Effect<"drained" | "interrupted">;
 };
 
 export type ShutdownOptions = {
   readonly signal: string;
-  readonly serverClosed: Promise<void>;
+  readonly serverClosed: Effect.Effect<void>;
   readonly requestScope: Scope.Closeable;
   readonly backgroundTasks: Drainable;
   readonly apiBackgroundTasks?: Drainable;
@@ -33,13 +33,15 @@ export type ShutdownOptions = {
 
 /**
  * Stop accepting work, drain what is already tracked and close the API request
- * scope.
+ * scope -- one Effect with a single deadline.
  *
  * Returns the exit code instead of exiting: a failed drain or scope close is
  * logged and reported as a failed shutdown, so an operator cannot mistake it
- * for a clean stop.
+ * for a clean stop. Reaching the deadline is not a failure by itself: the
+ * scope is still closed, which interrupts the hung requests holding the
+ * listener open.
  */
-export const shutdown = async ({
+export const shutdown = ({
   signal,
   serverClosed,
   requestScope,
@@ -51,48 +53,47 @@ export const shutdown = async ({
   log = console.log,
   warn = console.warn,
   error = console.error,
-}: ShutdownOptions): Promise<number> => {
-  log(`mattrax self-host: ${signal} received, shutting down`);
+}: ShutdownOptions): Effect.Effect<number> =>
+  Effect.gen(function* () {
+    yield* Effect.sync(() => log(`mattrax self-host: ${signal} received, shutting down`));
+    yield* Effect.sync(() => stopCron());
 
-  stopCron();
+    const startedAt = now();
+    const remaining = (): number => Math.max(0, deadlineMs - (now() - startedAt));
 
-  const deadline = now() + deadlineMs;
-  const remaining = (): number => Math.max(0, deadline - now());
-  let cancelDeadline: (() => void) | undefined;
-
-  try {
-    const deadlineReached = new Promise<"deadline">((resolve) => {
-      const timer = setTimeout(() => resolve("deadline"), remaining());
-      timer.unref();
-      cancelDeadline = () => clearTimeout(timer);
-    });
-
-    const drained = Promise.all([
+    const drained = Effect.all([
       serverClosed,
       backgroundTasks.drain(remaining()),
-      apiBackgroundTasks?.drain(remaining()),
+      apiBackgroundTasks ? apiBackgroundTasks.drain(remaining()) : Effect.succeed(undefined),
       stopCron.idle(),
-    ]).then((results) => ({ kind: "drained" as const, results }));
+    ]);
 
-    const outcome = await Promise.race([drained, deadlineReached]);
+    const outcome = yield* drained.pipe(Effect.timeoutOption(remaining()));
 
-    if (outcome === "deadline")
-      warn("mattrax self-host: shutdown deadline reached; interrupting outstanding requests");
-    else if (outcome.results.some((result) => result === "interrupted"))
-      warn("mattrax self-host: background work exceeded the shutdown deadline");
+    if (Option.isNone(outcome))
+      yield* Effect.sync(() =>
+        warn("mattrax self-host: shutdown deadline reached; interrupting outstanding requests"),
+      );
+    else if (outcome.value.some((result) => result === "interrupted"))
+      yield* Effect.sync(() =>
+        warn("mattrax self-host: background work exceeded the shutdown deadline"),
+      );
 
     // Request fibers own their open responses, so `server.close()` cannot
     // finish while one is hung. Close the scope before waiting on the server:
     // on the deadline path this interrupts the request instead of letting it
     // block shutdown until the process is killed.
-    await Effect.runPromise(Scope.close(requestScope, Exit.void));
+    yield* Scope.close(requestScope, Exit.void);
 
     return 0;
-  } catch (error_) {
-    error("mattrax self-host: shutdown failed", error_);
+  }).pipe(
+    Effect.catchCauseIf(
+      (cause) => !Cause.hasInterrupts(cause),
+      (cause) =>
+        Effect.sync(() => {
+          error("mattrax self-host: shutdown failed", Cause.squash(cause));
 
-    return 1;
-  } finally {
-    cancelDeadline?.();
-  }
-};
+          return 1;
+        }),
+    ),
+  );
