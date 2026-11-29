@@ -8,6 +8,8 @@ import { databaseConfigFromFields, databaseConfigFromUrl } from "@mattrax/cloud-
 import { nodeCryptoLayer } from "./cryptoNode.js";
 import { fileSystemR2 } from "./r2Node.js";
 import { drainBackgroundTasks, idleBackgroundTasks } from "./cloudflareWorkersNode.js";
+import { decodeRuntimeBindings } from "./bindings.js";
+import type { RuntimeContext } from "./runtimeBundle.js";
 
 /**
  * Node entry point for the API.
@@ -70,19 +72,20 @@ const bindings = {
   CF_VERSION_METADATA: { id: process.env.CF_VERSION_METADATA_ID ?? "selfhost" },
 };
 
-// SAFETY: every field the shared runtime reads is present above: process.env
-// supplies the plain-text bindings and the two platform bindings are the Node
-// adapters built here.
-const env = bindings as Env;
+// Validate the object bindings the shared runtime reads before it can serve a
+// request. `process.env` supplies the plain-text settings, which
+// `resolveApiEnv` re-checks when the API bundle loads.
+const runtimeBindings = decodeRuntimeBindings(bindings);
 
-/** The subset of Workers' `ExecutionContext` the runtime uses. */
-export type RuntimeContext = {
-  waitUntil: (promise: Promise<unknown>) => void;
-  passThroughOnException?: () => void;
-};
+// SAFETY: the schema above proves every platform binding the runtime reads is
+// present; the remaining fields are the generated `Env`'s plain strings,
+// populated from `process.env` and validated by the bundle's env schema.
+const env = { ...bindings, ...runtimeBindings } as Env;
 
-// SAFETY: the runtime only calls `waitUntil` and `passThroughOnException`, the
-// two members of Workers' ExecutionContext defined above.
+export type { RuntimeContext } from "./runtimeBundle.js";
+
+// SAFETY: `RuntimeContext` is exactly the two `ExecutionContext` members the
+// runtime calls, plus the Node-only abort signal.
 export const fetch = (request: Request, context: RuntimeContext): Promise<Response> =>
   runtime.fetch(request, env, context as ExecutionContext);
 

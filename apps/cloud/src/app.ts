@@ -126,6 +126,23 @@ import {
   hostedAzureGraphOptions,
   loginAttemptBackground,
 } from "./runtimeWiring.js";
+import type { CloudflareExecutionContext, RuntimeExecutionContext } from "./runtimeWiring.js";
+
+export type { CloudflareExecutionContext, RuntimeExecutionContext } from "./runtimeWiring.js";
+
+/**
+ * Compile-time proof that the shared platform-context type is exactly the two
+ * Workers `ExecutionContext` members the runtime uses.
+ */
+export type WorkerContextCompatibility = [
+  Pick<ExecutionContext, "waitUntil" | "passThroughOnException">,
+] extends [CloudflareExecutionContext]
+  ? [CloudflareExecutionContext] extends [
+      Pick<ExecutionContext, "waitUntil" | "passThroughOnException">,
+    ]
+    ? true
+    : never
+  : never;
 import {
   androidDeliveryConfig,
   androidManagementLayer,
@@ -1252,12 +1269,20 @@ const getAppHandler = (
   );
 };
 
-const checkDatabaseReady = (env: Env): Effect.Effect<void, unknown> =>
+/**
+ * Probe through the host's injected database layer rather than building one for
+ * every poll. The layer object is created once per binding set (see
+ * `createApiRuntime`) and the probe is memoised, so a healthy database is
+ * queried at most once per readiness TTL.
+ */
+const checkDatabaseReady = (
+  database: ReturnType<typeof databaseLayer>,
+): Effect.Effect<void, unknown> =>
   Effect.gen(function* () {
     const db = yield* Db;
     // The cheapest possible round-trip; no tenant data is read.
     yield* db.execute("select 1");
-  }).pipe(Effect.provide(Db.layer), Effect.provide(databaseLayer(env)));
+  }).pipe(Effect.provide(Db.layer), Effect.provide(database));
 
 const deploymentId = (env: Env): string | null => env.CF_VERSION_METADATA?.id ?? null;
 
@@ -1340,16 +1365,23 @@ const checkMailerReady = (env: Env): "ok" | "skipped" => mailerReadiness(resolve
  */
 const READINESS_PROBE_TTL_MS = 30_000;
 
-const storageProbeCache = createProbeCache(READINESS_PROBE_TTL_MS);
+type ReadinessProbes = {
+  readonly database: ReturnType<typeof createProbeCache>;
+  readonly storage: ReturnType<typeof createProbeCache>;
+  readonly mailer: ReturnType<typeof createProbeCache>;
+};
 
-const mailerProbeCache = createProbeCache(READINESS_PROBE_TTL_MS);
-
-const readinessResponse = async (env: Env, requestId: string): Promise<Response> => {
+const readinessResponse = async (
+  env: Env,
+  requestId: string,
+  database: ReturnType<typeof databaseLayer>,
+  probes: ReadinessProbes,
+): Promise<Response> => {
   const result = await Effect.runPromise(
     checkReadiness({
-      checkDatabase: () => checkDatabaseReady(env),
-      checkStorage: () => storageProbeCache.get(checkStorageReady(env)),
-      checkMailer: () => mailerProbeCache.get(Effect.sync(() => checkMailerReady(env))),
+      checkDatabase: () => probes.database.get(checkDatabaseReady(database)),
+      checkStorage: () => probes.storage.get(checkStorageReady(env)),
+      checkMailer: () => probes.mailer.get(Effect.sync(() => checkMailerReady(env))),
       version,
       deploymentId: deploymentId(env),
     }),
@@ -1410,9 +1442,31 @@ export const createApiRuntime = (
   // objects (including a MySQL socket) across request contexts.
   const handlers = new WeakMap<Env, ReturnType<typeof getAppHandler>>();
 
+  // Readiness shares the host's database layer instead of assembling a new
+  // one per poll. The layer object is created once per binding set; the probe
+  // itself is memoised below, so a healthy database is not re-queried on every
+  // load-balancer poll.
+  const databaseLayers = new WeakMap<Env, ReturnType<typeof databaseLayer>>();
+
+  const databaseLayerFor = (env: Env): ReturnType<typeof databaseLayer> => {
+    let layer = databaseLayers.get(env);
+
+    if (!layer) {
+      layer = databaseLayer(env);
+      databaseLayers.set(env, layer);
+    }
+
+    return layer;
+  };
+
+  const readinessProbes: ReadinessProbes = {
+    database: createProbeCache(READINESS_PROBE_TTL_MS),
+    storage: createProbeCache(READINESS_PROBE_TTL_MS),
+    mailer: createProbeCache(READINESS_PROBE_TTL_MS),
+  };
+
   const appHandler = (env: Env) => {
-    if (!options.cacheHandler)
-      return getAppHandler(env, cryptoLayer, httpClientLayer, false);
+    if (!options.cacheHandler) return getAppHandler(env, cryptoLayer, httpClientLayer, false);
 
     let handler = handlers.get(env);
 
@@ -1489,7 +1543,12 @@ export const createApiRuntime = (
             },
           });
         } else if (pathname === "/api/ready" && request.method === "GET") {
-          response = await readinessResponse(env, requestId);
+          response = await readinessResponse(
+            env,
+            requestId,
+            databaseLayerFor(env),
+            readinessProbes,
+          );
         } else if (pathname === "/api/metrics" && request.method === "GET") {
           // Handled before the Effect router: it needs no database, no auth
           // machinery and no service layer, so a scrape stays cheap.
@@ -1716,7 +1775,7 @@ export const createApiRuntime = (
           jobs,
           scheduledRuntimeLayer(databaseLayer(env), httpClientLayer),
         );
-        const signal = (ctx as ExecutionContext & { readonly signal?: AbortSignal }).signal;
+        const signal = (ctx as RuntimeExecutionContext).signal;
 
         ctx.waitUntil(
           Effect.runPromiseExit(hourly, { signal }).then((exit) => {
@@ -1903,7 +1962,7 @@ export const createApiRuntime = (
       if (!graphConfigured)
         console.log("Scheduled Entra directory sync skipped: Microsoft Graph is not configured");
 
-      const signal = (ctx as ExecutionContext & { readonly signal?: AbortSignal }).signal;
+      const signal = (ctx as RuntimeExecutionContext).signal;
 
       ctx.waitUntil(
         Effect.runPromiseExit(daily, { signal }).then((exit) => {
