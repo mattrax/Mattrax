@@ -41,6 +41,16 @@ describe("settings UI contracts", () => {
     expect(importValues).toContain("meta: { inlineError: true }");
   });
 
+  it("sends backup storage to the Backups settings tab from both manage links", () => {
+    const storage = source("storage.tsx");
+    const manage = mutationSource(storage, "const manageHref", "const categories");
+
+    expect(manage).toContain('if (id === "backups") return `${base()}/settings/backups`;');
+    // Both the category rows and the largest-objects table route through manageHref.
+    expect(storage).toContain("href={manageHref(category.id)}");
+    expect(storage).toContain("href={manageHref(object.category)}");
+  });
+
   it("leaves Approvals and Audit log with only the shared page heading", () => {
     const approvals = source("approvals.tsx");
     const audit = source("audit.tsx");
