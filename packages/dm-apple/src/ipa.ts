@@ -153,20 +153,37 @@ export class IpaProfileReadError extends Data.TaggedError("IpaProfileReadError")
   readonly cause: unknown;
 }> {}
 
+type OpenDecompressionStream = (data: Uint8Array) => ReadableStream<Uint8Array>;
+
+const defaultDecompressionStream: OpenDecompressionStream = (data) =>
+  // `slice` gives the copy a plain ArrayBuffer, which is what BlobPart accepts.
+  new Blob([data.slice().buffer]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+
+/** Per-read overrides, used by tests to exercise the deadline. */
+export type IpaReadOptions = {
+  readonly inflateTimeoutMs?: number;
+  /** Injected decompressor for tests and runtimes with a custom stream. */
+  readonly openDecompressionStream?: OpenDecompressionStream;
+};
+
 /** Inflate with a hard output cap, aborting the stream as soon as it is hit. */
 const inflateRaw = (
   data: Uint8Array,
   declaredSize: number,
+  timeoutMs: number,
+  openDecompressionStream: OpenDecompressionStream,
 ): Effect.Effect<Uint8Array | undefined, IpaProfileReadError> =>
   Effect.gen(function* () {
     // `slice` gives the copy a plain ArrayBuffer, which is what BlobPart accepts.
     const reader = yield* Effect.acquireRelease(
-      Effect.sync(() =>
-        new Blob([data.slice().buffer])
-          .stream()
-          .pipeThrough(new DecompressionStream("deflate-raw"))
-          .getReader(),
-      ),
+      Effect.try({
+        try: () => openDecompressionStream(data).getReader(),
+        catch: (cause) =>
+          new IpaProfileReadError({
+            message: "The provisioning profile decompressor could not be opened.",
+            cause,
+          }),
+      }),
       (reader) =>
         Effect.promise(async () => {
           try {
@@ -215,11 +232,11 @@ const inflateRaw = (
       }
     }).pipe(
       Effect.timeoutOrElse({
-        duration: IPA_INFLATE_TIMEOUT_MS,
+        duration: timeoutMs,
         orElse: () =>
           Effect.fail(
             new IpaProfileReadError({
-              message: `The provisioning profile did not decompress within ${IPA_INFLATE_TIMEOUT_MS}ms.`,
+              message: `The provisioning profile did not decompress within ${timeoutMs}ms.`,
               cause: new Error("decompression timed out"),
             }),
           ),
@@ -244,6 +261,7 @@ const inflateRaw = (
 /** The raw `embedded.mobileprovision` bytes, or undefined when not present. */
 export const extractIpaProvisioningProfile = (
   bytes: Uint8Array,
+  options: IpaReadOptions = {},
 ): Effect.Effect<Uint8Array | undefined, IpaProfileReadError> =>
   Effect.gen(function* () {
     const entry = provisioningProfileEntry(bytes);
@@ -262,7 +280,13 @@ export const extractIpaProvisioningProfile = (
       return entry.data;
     }
 
-    if (entry.method === 8) return yield* inflateRaw(entry.data, entry.uncompressedSize);
+    if (entry.method === 8)
+      return yield* inflateRaw(
+        entry.data,
+        entry.uncompressedSize,
+        options.inflateTimeoutMs ?? IPA_INFLATE_TIMEOUT_MS,
+        options.openDecompressionStream ?? defaultDecompressionStream,
+      );
 
     return undefined;
   });
@@ -289,15 +313,16 @@ const firstPlistXml = (profile: Uint8Array): string | undefined => {
  * Undefined means the file had no readable `embedded.mobileprovision` or an
  * unparseable one; the catalogue then omits the expiry instead of guessing.
  */
-export const ipaProvisioningExpiresAt = (bytes: Uint8Array): Effect.Effect<Date | undefined> =>
+export const ipaProvisioningExpiresAt = (
+  bytes: Uint8Array,
+  options: IpaReadOptions = {},
+): Effect.Effect<Date | undefined> =>
   Effect.gen(function* () {
     // A malformed archive or an oversized profile is still just "no expiry";
     // a reader/decompressor failure keeps its cause in the warning log.
-    const profile = yield* extractIpaProvisioningProfile(bytes).pipe(
+    const profile = yield* extractIpaProvisioningProfile(bytes, options).pipe(
       Effect.catchTag("IpaProfileReadError", (error) =>
-        Effect.logWarning("IPA provisioning profile read failed", error).pipe(
-          Effect.as(undefined),
-        ),
+        Effect.logWarning("IPA provisioning profile read failed", error).pipe(Effect.as(undefined)),
       ),
     );
 

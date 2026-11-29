@@ -118,7 +118,9 @@ export const parseVppTokenUpload = (input: {
     const raw = input.content.trim();
 
     if (!raw)
-      return yield* Effect.fail(fail("invalid_token", "The uploaded Apps and Books token is empty."));
+      return yield* Effect.fail(
+        fail("invalid_token", "The uploaded Apps and Books token is empty."),
+      );
 
     const candidates: string[] = [];
 

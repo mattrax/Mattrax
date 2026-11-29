@@ -1,4 +1,33 @@
-import { ApplicationId, ApplicationUninstallId, ApprovalId, ArchiveId, AttributeId, AuditId, CommandId, DashboardId, DeploymentId, EnrollmentId, GroupId, InstallerId, InvitationId, MemberId, PolicyId, PreRegistrationId, RegistrationId, ReportId, RequestId, RevisionId, RoleId, TagId, TenantId, TokenId, TransferId, ViewId, WebhookId, WidgetId } from "@mattrax/crypto";
+import {
+  ApplicationId,
+  ApplicationUninstallId,
+  ApprovalId,
+  ArchiveId,
+  AttributeId,
+  AuditId,
+  CommandId,
+  DashboardId,
+  DeploymentId,
+  EnrollmentId,
+  GroupId,
+  InstallerId,
+  InvitationId,
+  MemberId,
+  PolicyId,
+  PreRegistrationId,
+  RegistrationId,
+  ReportId,
+  RequestId,
+  RevisionId,
+  RoleId,
+  TagId,
+  TenantId,
+  TokenId,
+  TransferId,
+  ViewId,
+  WebhookId,
+  WidgetId,
+} from "@mattrax/crypto";
 import {
   Cause,
   Context,
@@ -1015,8 +1044,7 @@ const ErrorMessage = Schema.Struct({ message: Schema.String });
  * cause (SQL, provider payloads, PII) in the response. The same value is
  * attached to the client error and the log line.
  */
-const failureReference = () =>
-  "mtrx-" + crypto.randomUUID().replaceAll("-", "").slice(0, 12);
+const failureReference = () => "mtrx-" + crypto.randomUUID().replaceAll("-", "").slice(0, 12);
 
 const logServiceFailure = (
   error: ServiceFailure,
@@ -1521,7 +1549,6 @@ const brandingOrFail = (body: BrandingPayload) =>
         : new EnterpriseBadRequest({ message: "Invalid tenant branding" }),
   });
 
-
 const ok = { status: "ok" as const };
 
 /**
@@ -1675,14 +1702,18 @@ class RequestBodyReadFailed extends Data.TaggedError("RequestBodyReadFailed")<{
   readonly cause: unknown;
 }> {}
 
-/** A stalled client must not pin a Worker request open indefinitely. */
-const REQUEST_BODY_READ_TIMEOUT_MS = 30_000;
+/**
+ * A client may be slow, so the deadline is idle time between chunks rather
+ * than a total budget for a multi-megabyte upload.
+ */
+const REQUEST_BODY_IDLE_TIMEOUT_MS = 30_000;
 
 /**
  * Read a request body with a hard byte cap before allocating the full buffer.
  * The Effect request exposes a stream; a Web Request is read through its
- * ReadableStream. Both stop on the first chunk that crosses the cap and a
- * failed or stalled read keeps its cause instead of becoming a sentinel.
+ * ReadableStream. Both stop on the first chunk that crosses the cap, and a
+ * failed read or an idle client keeps its cause instead of becoming a
+ * sentinel.
  *
  * Peak retention is the capped chunks plus the final contiguous copy (about
  * 2x the cap). The cap stays well below the Worker request-body limit so this
@@ -1709,26 +1740,29 @@ const readBoundedRequestBody = (
     const chunks: Array<Uint8Array> = [];
     let total = 0;
 
-    yield* Stream.runForEach(stream, (chunk) =>
-      Effect.suspend(() => {
-        total += chunk.byteLength;
+    const idleFailure = readFailure(
+      new Error(`No request body chunk arrived within ${REQUEST_BODY_IDLE_TIMEOUT_MS}ms.`),
+    );
 
-        if (total > limit) return Effect.fail(new RequestBodyTooLarge({ limit }));
+    yield* Stream.runForEach(
+      stream.pipe(
+        // Resets after every chunk, so a slow but progressing upload still
+        // succeeds while a stalled one fails with its cause.
+        Stream.timeoutOrElse({
+          duration: REQUEST_BODY_IDLE_TIMEOUT_MS,
+          orElse: () => Stream.fail(idleFailure),
+        }),
+      ),
+      (chunk) =>
+        Effect.suspend(() => {
+          total += chunk.byteLength;
 
-        chunks.push(chunk);
+          if (total > limit) return Effect.fail(new RequestBodyTooLarge({ limit }));
 
-        return Effect.void;
-      }),
-    ).pipe(
-      Effect.timeoutOrElse({
-        duration: REQUEST_BODY_READ_TIMEOUT_MS,
-        orElse: () =>
-          Effect.fail(
-            readFailure(
-              new Error(`The request body was not received within ${REQUEST_BODY_READ_TIMEOUT_MS}ms.`),
-            ),
-          ),
-      }),
+          chunks.push(chunk);
+
+          return Effect.void;
+        }),
     );
 
     const bytes = new Uint8Array(total);
@@ -7470,7 +7504,12 @@ export const createEnterpriseService = ({
 
       if (existing) return existing;
       const timestamp = now();
-      const enrollment = { id: EnrollmentId.make(), organizationId, createdAt: timestamp, updatedAt: timestamp };
+      const enrollment = {
+        id: EnrollmentId.make(),
+        organizationId,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      };
       yield* db.insert(schema.enterpriseEnrollment).ignore().values(enrollment);
 
       return (
@@ -8765,9 +8804,7 @@ export const createEnterpriseService = ({
    * `MeResponse`, so a field added to the contract fails this build instead of
    * silently missing from `/me`.
    */
-  const mePayload = (
-    user: EnterpriseAuthUser & { readonly superadmin?: boolean | null },
-  ) =>
+  const mePayload = (user: EnterpriseAuthUser & { readonly superadmin?: boolean | null }) =>
     Effect.gen(function* () {
       // Do not disclose tenant membership to an unverified account. The
       // verification screen only needs the user record.

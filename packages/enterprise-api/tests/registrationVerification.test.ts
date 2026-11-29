@@ -190,7 +190,10 @@ describe("registration email token proof", () => {
       ),
     );
 
-    expect(error).toMatchObject({ _tag: "RegistrationTokenVerificationError", reason: "unavailable" });
+    expect(error).toMatchObject({
+      _tag: "RegistrationTokenVerificationError",
+      reason: "unavailable",
+    });
     expect(error.cause).toBeDefined();
   });
 

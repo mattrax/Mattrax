@@ -836,6 +836,37 @@ describe("Apple BYOD discovery probe", () => {
     expect(error).toMatchObject({ _tag: "AppleByodDiscoveryError", reason: "timeout" });
   });
 
+  it("keeps the last hop's diagnostics when a later hop fails", async () => {
+    let calls = 0;
+
+    const fetchImpl = (async () => {
+      calls += 1;
+
+      if (calls === 1)
+        return new Response("<html>redirect</html>", {
+          status: 302,
+          headers: { location: "https://b.example/next", "content-type": "text/html" },
+        });
+
+      throw new TypeError("network down");
+    }) satisfies typeof globalThis.fetch;
+
+    const report = await Effect.runPromise(
+      probeAppleByodDiscovery({
+        organizationId: "org-1",
+        domain: "b.example",
+        timeoutMs: 1_000,
+        retryAttempts: 0,
+      }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetchImpl)),
+    );
+
+    expect(report.ok).toBe(false);
+    expect(report.status).toBe("302");
+    expect(report.contentType).toBe("text/html");
+    expect(report.body).toContain("redirect");
+    expect(report.errors.join(" ")).toContain("Could not reach https://b.example/");
+  });
+
   it("retries a transient transport failure before reporting the document", async () => {
     let calls = 0;
 
@@ -844,16 +875,19 @@ describe("Apple BYOD discovery probe", () => {
 
       if (calls === 1) throw new TypeError("network down");
 
-      return new Response(
-        appleByodDocumentJson({ organizationId: "org-1", domain: "b.example" }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      );
+      return new Response(appleByodDocumentJson({ organizationId: "org-1", domain: "b.example" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
     }) satisfies typeof globalThis.fetch;
 
     const report = await Effect.runPromise(
-      probeAppleByodDiscovery(
-        { organizationId: "org-1", domain: "b.example", timeoutMs: 1_000, retryAttempts: 1 },
-      ).pipe(Effect.provideService(FetchHttpClient.Fetch, fetchImpl)),
+      probeAppleByodDiscovery({
+        organizationId: "org-1",
+        domain: "b.example",
+        timeoutMs: 1_000,
+        retryAttempts: 1,
+      }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetchImpl)),
     );
 
     expect(calls).toBe(2);

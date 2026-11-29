@@ -59,15 +59,6 @@ export const registrationAudience = (
 export const registrationTokenAttempted = (proof: RegistrationEmailProof): boolean =>
   Boolean(proof.token && proof.nonce && proof.sessionNonce === proof.nonce);
 
-/**
- * Verify a browser token through the Effect context. Every failure — absent
- * input, binding mismatch, an invalid token, a timeout, an unreachable issuer —
- * is `false` so the code flow always remains available.
- *
- * The live verifier talks to the real issuer; tests provide a fake with
- * `Effect.provideService(RegistrationTokenVerifier, ...)` rather than mocking
- * the issuer module.
- */
 /** A verifier that never answers must not hold the sign-up button open. */
 export const REGISTRATION_VERIFICATION_TIMEOUT_MS = 10_000;
 
@@ -85,6 +76,16 @@ export class RegistrationTokenVerificationError extends Data.TaggedError(
   readonly cause?: unknown;
 }> {}
 
+/**
+ * Verify a browser token through the Effect context. A missing binding is
+ * `false`; the issuer is only contacted for a complete token/nonce pair.
+ * A verifier timeout or failure is a typed `RegistrationTokenVerificationError`
+ * that the sign-up handler logs before falling back to the emailed code.
+ *
+ * The live verifier talks to the real issuer; tests provide a fake with
+ * `Effect.provideService(RegistrationTokenVerifier, ...)` rather than mocking
+ * the issuer module.
+ */
 export class RegistrationTokenVerifier extends Context.Service<
   RegistrationTokenVerifier,
   RegistrationTokenVerifier.Service

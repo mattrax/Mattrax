@@ -320,19 +320,10 @@ const extractPkcs7Plist = (
         catch: legacyTokenFailure,
       });
 
-      if (!value)
-        return yield* Effect.fail(legacyTokenFailure("The token has no signed content"));
+      if (!value) return yield* Effect.fail(legacyTokenFailure("The token has no signed content"));
 
       return value;
-    }).pipe(
-      Effect.catchTag("AppleBusinessManagerError", (error) =>
-        Effect.fail(
-          error.message.startsWith("Could not read the legacy DEP")
-            ? error
-            : legacyTokenFailure(error),
-        ),
-      ),
-    );
+    });
 
     const parsed = yield* parsePlist(new TextDecoder().decode(signed)).pipe(
       Effect.mapError(legacyTokenFailure),
@@ -340,7 +331,8 @@ const extractPkcs7Plist = (
 
     const result = record(parsed);
 
-    if (!result) return yield* Effect.fail(legacyTokenFailure("The token content is not a dictionary"));
+    if (!result)
+      return yield* Effect.fail(legacyTokenFailure("The token content is not a dictionary"));
 
     return result;
   });
@@ -468,7 +460,8 @@ export const parseAbmTokenUpload = (
   Effect.gen(function* () {
     const decoded = (yield* attemptParse(() => decodeUpload(upload))).trim();
 
-    if (!decoded) return yield* Effect.fail(fail("invalid_token", "The uploaded Apple token is empty."));
+    if (!decoded)
+      return yield* Effect.fail(fail("invalid_token", "The uploaded Apple token is empty."));
 
     const parsedCredential = (value: CredentialRecord, privateKeyPem?: string) =>
       Effect.gen(function* () {
@@ -480,7 +473,9 @@ export const parseAbmTokenUpload = (
         )
           return yield* attemptParse(() => legacyCredentialFrom(value));
 
-        const credential = yield* attemptParse(() => apiCredentialFrom(value, upload, privateKeyPem));
+        const credential = yield* attemptParse(() =>
+          apiCredentialFrom(value, upload, privateKeyPem),
+        );
         yield* validateAbmPrivateKey(credential.privateKeyPem);
 
         return credential;

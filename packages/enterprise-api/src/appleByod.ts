@@ -1,6 +1,12 @@
 import { ByodEnrollmentId } from "@mattrax/crypto";
 import { Data, Effect, Layer, Schedule, Stream } from "effect";
-import { FetchHttpClient, HttpClient, HttpClientRequest, HttpRouter, HttpServerResponse } from "effect/http";
+import {
+  FetchHttpClient,
+  HttpClient,
+  HttpClientRequest,
+  HttpRouter,
+  HttpServerResponse,
+} from "effect/http";
 import { and, eq, gt, isNull } from "drizzle-orm";
 import { Db, schema } from "@mattrax/enterprise-core";
 import { EnterpriseService, isWebhookUrlAllowed } from "@mattrax/enterprise-domain";
@@ -84,8 +90,7 @@ const errorMessageOf = (error: unknown): string | undefined => {
  * matching status and its authored copy instead of collapsing every case into
  * a generic 503. The cause is logged above; the response never includes it.
  */
-const byodFailureReference = () =>
-  "byod-" + crypto.randomUUID().replaceAll("-", "").slice(0, 12);
+const byodFailureReference = () => "byod-" + crypto.randomUUID().replaceAll("-", "").slice(0, 12);
 
 const byodProfileFailure = (error: unknown, reference: string) => {
   const message = errorMessageOf(error)?.replaceAll(/\s+/g, " ").trim().slice(0, 300);
@@ -99,7 +104,10 @@ const byodProfileFailure = (error: unknown, reference: string) => {
         503,
       );
     case "EnterpriseForbidden":
-      return text(message || "Account-driven enrollment is not allowed for this organisation.", 403);
+      return text(
+        message || "Account-driven enrollment is not allowed for this organisation.",
+        403,
+      );
     case "EnterpriseBadRequest":
       return text(
         message || "The BYOD enrollment profile could not be prepared. Start the enrollment again.",
@@ -107,7 +115,8 @@ const byodProfileFailure = (error: unknown, reference: string) => {
       );
     case "EnterpriseConflict":
       return text(
-        message || "The BYOD enrollment conflicts with the current state. Start the enrollment again.",
+        message ||
+          "The BYOD enrollment conflicts with the current state. Start the enrollment again.",
         409,
       );
     default:
@@ -126,16 +135,13 @@ const publicOrigin = (request: {
   const url = new URL(request.url, "http://localhost");
   const configured = request.headers["x-mattrax-public-origin"]?.trim();
   const host =
-    request.headers["x-mattrax-public-host"]?.trim() ||
-    request.headers.host?.trim() ||
-    url.host;
+    request.headers["x-mattrax-public-host"]?.trim() || request.headers.host?.trim() || url.host;
 
   if (configured) {
     try {
       const parsed = new URL(configured);
 
-      if (parsed.protocol === "https:" || parsed.hostname === "localhost")
-        return parsed.origin;
+      if (parsed.protocol === "https:" || parsed.hostname === "localhost") return parsed.origin;
     } catch {
       // Fall through to the request origin.
     }
@@ -360,7 +366,7 @@ export const probeAppleByodDiscovery = (input: {
     let response: AppleByodDiscoveryHop | undefined;
 
     for (let hop = 0; hop < APPLE_BYOD_DISCOVERY_MAX_HOPS; hop++) {
-      response = yield* fetchAppleByodDiscoveryHop(current, {
+      const fetched = yield* fetchAppleByodDiscoveryHop(current, {
         ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
         ...(input.retryAttempts === undefined ? {} : { retryAttempts: input.retryAttempts }),
       }).pipe(
@@ -375,7 +381,11 @@ export const probeAppleByodDiscovery = (input: {
         ),
       );
 
-      if (!response) break;
+      // Keep the last response so a later failed hop still reports its
+      // status/content-type/body in the diagnostic result.
+      if (!fetched) break;
+
+      response = fetched;
 
       if (response.status < 300 || response.status >= 400) break;
 

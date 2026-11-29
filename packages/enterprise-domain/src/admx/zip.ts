@@ -85,11 +85,20 @@ const zipFailure = (code: AdmxErrorCode, message: string, cause?: unknown) => {
   return error;
 };
 
+type OpenDecompressionStream = (compressed: Uint8Array) => ReadableStream<Uint8Array>;
+
+const defaultDecompressionStream: OpenDecompressionStream = (compressed) =>
+  new Blob([new Uint8Array(compressed)])
+    .stream()
+    .pipeThrough(new DecompressionStream("deflate-raw"));
+
 const streamBytes = (
   compressed: Uint8Array,
   declaredSize: number,
   limit: number,
   name: string,
+  timeoutMs: number,
+  openDecompressionStream: OpenDecompressionStream,
 ): Effect.Effect<Uint8Array, AdmxImportError> =>
   Effect.gen(function* () {
     if (declaredSize > limit)
@@ -103,12 +112,11 @@ const streamBytes = (
     // The reader is acquired explicitly so an interruption releases the lock
     // and cancels the decompression instead of leaking a pending pull.
     const reader = yield* Effect.acquireRelease(
-      Effect.sync(() =>
-        new Blob([new Uint8Array(compressed)])
-          .stream()
-          .pipeThrough(new DecompressionStream("deflate-raw"))
-          .getReader(),
-      ),
+      Effect.try({
+        try: () => openDecompressionStream(compressed).getReader(),
+        catch: (cause) =>
+          zipFailure("zip-invalid", `"${name}" could not be opened for decompression.`, cause),
+      }),
       (reader) =>
         Effect.promise(async () => {
           try {
@@ -157,12 +165,12 @@ const streamBytes = (
       }
     }).pipe(
       Effect.timeoutOrElse({
-        duration: ADMX_ZIP_READ_TIMEOUT_MS,
+        duration: timeoutMs,
         orElse: () =>
           Effect.fail(
             zipFailure(
               "zip-invalid",
-              `"${name}" did not decompress within ${ADMX_ZIP_READ_TIMEOUT_MS}ms.`,
+              `"${name}" did not decompress within ${timeoutMs}ms.`,
               new Error("decompression timed out"),
             ),
           ),
@@ -184,6 +192,10 @@ export type ReadAdmxZipOptions = {
   readonly maxEntries?: number;
   readonly maxEntryBytes?: number;
   readonly maxBundleBytes?: number;
+  /** Idle timeout for one entry's decompression; defaults to the module value. */
+  readonly readTimeoutMs?: number;
+  /** Injected decompressor for tests and runtimes with a custom stream. */
+  readonly openDecompressionStream?: OpenDecompressionStream;
 };
 
 /** Read every `.admx` and `.adml` entry from a ZIP archive, in directory order. */
@@ -195,6 +207,8 @@ export const readAdmxZipEffect = (
     const maxEntries = options.maxEntries ?? ADMX_LIMITS.maxZipEntries;
     const maxEntryBytes = options.maxEntryBytes ?? ADMX_LIMITS.maxZipEntryBytes;
     const maxBundleBytes = options.maxBundleBytes ?? ADMX_LIMITS.maxZipBundleBytes;
+    const readTimeoutMs = options.readTimeoutMs ?? ADMX_ZIP_READ_TIMEOUT_MS;
+    const openDecompressionStream = options.openDecompressionStream ?? defaultDecompressionStream;
 
     if (archive.length > maxBundleBytes)
       return yield* Effect.fail(
@@ -268,7 +282,10 @@ export const readAdmxZipEffect = (
 
       if (name.endsWith("/") || !isTemplateEntry(name)) continue;
 
-      if (localOffset + 30 > archive.length || view.getUint32(localOffset, true) !== LOCAL_SIGNATURE)
+      if (
+        localOffset + 30 > archive.length ||
+        view.getUint32(localOffset, true) !== LOCAL_SIGNATURE
+      )
         return yield* Effect.fail(
           zipFailure("zip-invalid", `The local header for "${name}" is corrupt.`),
         );
@@ -302,7 +319,14 @@ export const readAdmxZipEffect = (
 
         bytes = compressed;
       } else {
-        bytes = yield* streamBytes(compressed, uncompressedSize, maxEntryBytes, name);
+        bytes = yield* streamBytes(
+          compressed,
+          uncompressedSize,
+          maxEntryBytes,
+          name,
+          readTimeoutMs,
+          openDecompressionStream,
+        );
       }
 
       if (bytes.length !== uncompressedSize)

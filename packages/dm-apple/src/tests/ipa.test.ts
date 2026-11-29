@@ -47,8 +47,7 @@ const makeZip = async (files: ReadonlyArray<ZipFixtureFile>) => {
 
   for (const file of files) {
     const name = file.rawName ?? encoder.encode(file.name);
-    const data =
-      file.compressedData ?? (file.deflate ? await deflateRaw(file.data) : file.data);
+    const data = file.compressedData ?? (file.deflate ? await deflateRaw(file.data) : file.data);
     const method = file.deflate ? 8 : 0;
 
     const local = new Uint8Array(30 + name.length + data.length);
@@ -191,6 +190,52 @@ describe("ipa provisioning metadata", () => {
     const error = await Effect.runPromise(Effect.flip(extractIpaProvisioningProfile(bytes)));
 
     expect(error).toMatchObject({ _tag: "IpaProfileReadError" });
+    expect(error.cause).toBeDefined();
+  });
+
+  it("times out a decompression stream that never emits a chunk", async () => {
+    const bytes = await ipa([
+      {
+        name: "Payload/Internal.app/embedded.mobileprovision",
+        data: mobileProvision(),
+        deflate: true,
+      },
+    ]);
+
+    const error = await Effect.runPromise(
+      Effect.flip(
+        extractIpaProvisioningProfile(bytes, {
+          inflateTimeoutMs: 20,
+          openDecompressionStream: () => new ReadableStream<Uint8Array>({ start() {} }),
+        }),
+      ),
+    );
+
+    expect(error).toMatchObject({ _tag: "IpaProfileReadError" });
+    expect(error.message).toContain("did not decompress within 20ms");
+  });
+
+  it("reports a decompressor that cannot be constructed as a typed failure", async () => {
+    const bytes = await ipa([
+      {
+        name: "Payload/Internal.app/embedded.mobileprovision",
+        data: mobileProvision(),
+        deflate: true,
+      },
+    ]);
+
+    const error = await Effect.runPromise(
+      Effect.flip(
+        extractIpaProvisioningProfile(bytes, {
+          openDecompressionStream: () => {
+            throw new Error("DecompressionStream is unavailable");
+          },
+        }),
+      ),
+    );
+
+    expect(error).toMatchObject({ _tag: "IpaProfileReadError" });
+    expect(error.message).toContain("decompressor could not be opened");
     expect(error.cause).toBeDefined();
   });
 

@@ -157,6 +157,40 @@ describe("readAdmxZip", () => {
     });
   });
 
+  it("times out a decompression stream that never emits a chunk", async () => {
+    const zip = await makeZip([{ name: "stall.admx", content: "x", deflate: true }]);
+
+    const error = await Effect.runPromise(
+      Effect.flip(
+        readAdmxZipEffect(zip, {
+          readTimeoutMs: 20,
+          openDecompressionStream: () => new ReadableStream<Uint8Array>({ start() {} }),
+        }),
+      ),
+    );
+
+    expect(error).toMatchObject({ _tag: "AdmxImportError", code: "zip-invalid" });
+    expect(error.message).toContain("did not decompress within 20ms");
+  });
+
+  it("reports a decompressor that cannot be constructed as a typed failure", async () => {
+    const zip = await makeZip([{ name: "broken.admx", content: "x", deflate: true }]);
+
+    const error = await Effect.runPromise(
+      Effect.flip(
+        readAdmxZipEffect(zip, {
+          openDecompressionStream: () => {
+            throw new Error("DecompressionStream is unavailable");
+          },
+        }),
+      ),
+    );
+
+    expect(error).toMatchObject({ _tag: "AdmxImportError", code: "zip-invalid" });
+    expect(error.message).toContain("could not be opened for decompression");
+    expect(error.cause).toBeDefined();
+  });
+
   it("reports a corrupt deflate stream as a typed failure with its cause", async () => {
     const zip = await makeZip([
       {

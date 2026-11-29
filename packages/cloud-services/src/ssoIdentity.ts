@@ -51,15 +51,12 @@ export const ensureCredential = (db: EnterpriseDb, subjectId: string) =>
 
     if (existing.length > 0) return;
 
-    yield* db
-      .insert(authCredentials)
-      .ignore()
-      .values({
-        credentialId: CredentialId.make(),
-        subjectId,
-        revision: RevisionId.make(),
-        active: true,
-      });
+    yield* db.insert(authCredentials).ignore().values({
+      credentialId: CredentialId.make(),
+      subjectId,
+      revision: RevisionId.make(),
+      active: true,
+    });
   }).pipe(Effect.catch(() => Effect.void));
 
 /**
@@ -91,8 +88,10 @@ export const exchangeSsoCode = (input: {
   readonly redirectUri: string;
   readonly nonce: string;
   readonly oidc: SsoOidc;
-  /** Test/operator override for the outbound deadline. */
+  /** Test/operator override for the token exchange deadline. */
   readonly timeoutMs?: number;
+  /** Test/operator override for the discovery deadline. */
+  readonly discoveryTimeoutMs?: number;
   /** Test/operator override for transport retries. */
   readonly retryAttempts?: number;
 }): Effect.Effect<
@@ -111,13 +110,15 @@ export const exchangeSsoCode = (input: {
 
     const timeoutMs = input.timeoutMs ?? SSO_TOKEN_EXCHANGE_TIMEOUT_MS;
 
+    const discoveryTimeoutMs = input.discoveryTimeoutMs ?? SSO_DISCOVERY_TIMEOUT_MS;
+
     const discovery = yield* input.oidc.discovery(input.azureTenantId).pipe(
       Effect.timeoutOrElse({
-        duration: input.timeoutMs ?? SSO_DISCOVERY_TIMEOUT_MS,
+        duration: discoveryTimeoutMs,
         orElse: () =>
           Effect.fail(
             new SsoTransportFailure({
-              message: `Azure SSO discovery timed out after ${SSO_DISCOVERY_TIMEOUT_MS}ms.`,
+              message: `Azure SSO discovery timed out after ${discoveryTimeoutMs}ms.`,
               cause: new Error("discovery timed out"),
             }),
           ),
@@ -146,6 +147,9 @@ export const exchangeSsoCode = (input: {
     );
 
     const tokenResponse = yield* Effect.gen(function* () {
+      // Only the request is retried. Reading the response body happens after
+      // the IdP has consumed the single-use code, so retrying it would replay
+      // the exchange and turn a read failure into a bogus rejection.
       const response = yield* HttpClient.execute(request).pipe(
         Effect.mapError(
           (cause) =>
@@ -154,6 +158,10 @@ export const exchangeSsoCode = (input: {
               cause,
             }),
         ),
+        Effect.retry({
+          schedule: Schedule.exponential(SSO_RETRY_BASE_DELAY_MS),
+          times: input.retryAttempts ?? SSO_TRANSPORT_RETRY_ATTEMPTS,
+        }),
       );
 
       const text = yield* response.text.pipe(
@@ -169,10 +177,6 @@ export const exchangeSsoCode = (input: {
       return { status: response.status, text };
     }).pipe(
       Effect.provide(FetchHttpClient.layer),
-      Effect.retry({
-        schedule: Schedule.exponential(SSO_RETRY_BASE_DELAY_MS),
-        times: input.retryAttempts ?? SSO_TRANSPORT_RETRY_ATTEMPTS,
-      }),
       Effect.timeoutOrElse({
         duration: timeoutMs,
         orElse: () =>

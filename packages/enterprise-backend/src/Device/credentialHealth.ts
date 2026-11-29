@@ -61,15 +61,18 @@ export const CREDENTIAL_READ_TIMEOUT_MS = 5_000;
 const readFailure = (stage: "certificate" | "key", message: string, cause: unknown) =>
   new CredentialHealthReadError({ stage, message, cause });
 
-const withReadDeadline = <A>(effect: Effect.Effect<A, CredentialHealthReadError>) =>
+const withReadDeadline = <A>(
+  effect: Effect.Effect<A, CredentialHealthReadError>,
+  timeoutMs: number,
+) =>
   effect.pipe(
     Effect.timeoutOrElse({
-      duration: CREDENTIAL_READ_TIMEOUT_MS,
+      duration: timeoutMs,
       orElse: () =>
         Effect.fail(
           readFailure(
             "certificate",
-            `The credential could not be read within ${CREDENTIAL_READ_TIMEOUT_MS}ms.`,
+            `The credential could not be read within ${timeoutMs}ms.`,
             new Error("credential read timed out"),
           ),
         ),
@@ -81,8 +84,17 @@ const withReadDeadline = <A>(effect: Effect.Effect<A, CredentialHealthReadError>
  * subject. Absent input is `null`; malformed input fails with the cause so a
  * caller can distinguish it from a parser/crypto failure.
  */
+type PkijsModule = typeof import("pkijs");
+
+export type ParseCertificateOptions = {
+  readonly timeoutMs?: number;
+  /** Injected certificate loader, used by tests to exercise the deadline. */
+  readonly loadPkijs?: () => Promise<PkijsModule>;
+};
+
 export const parseCertificateNotAfter = (
   pem: string | null | undefined,
+  options: ParseCertificateOptions = {},
 ): Effect.Effect<Date | null, CredentialHealthReadError> =>
   Effect.gen(function* () {
     if (!pem) return null;
@@ -94,7 +106,7 @@ export const parseCertificateNotAfter = (
     });
 
     const { Certificate } = yield* Effect.tryPromise({
-      try: () => loadPkijs(),
+      try: () => (options.loadPkijs ?? loadPkijs)(),
       catch: (cause) =>
         readFailure("certificate", "The certificate parser could not be loaded.", cause),
     });
@@ -109,7 +121,7 @@ export const parseCertificateNotAfter = (
     if (!(value instanceof Date) || Number.isNaN(value.getTime())) return null;
 
     return value;
-  }).pipe(withReadDeadline);
+  }).pipe((effect) => withReadDeadline(effect, options.timeoutMs ?? CREDENTIAL_READ_TIMEOUT_MS));
 
 /**
  * Whole days between `now` and `notAfter`, rounded up so a certificate with
@@ -263,7 +275,9 @@ export const apnsCredentialHealth = (input: {
         readFailure("certificate", "The APNs certificate could not be parsed.", cause),
     }).pipe(
       Effect.catchTag("CredentialHealthReadError", (error) =>
-        Effect.logWarning("APNs certificate details could not be read", error).pipe(Effect.as(null)),
+        Effect.logWarning("APNs certificate details could not be read", error).pipe(
+          Effect.as(null),
+        ),
       ),
       Effect.timeoutOrElse({
         duration: CREDENTIAL_READ_TIMEOUT_MS,
@@ -289,10 +303,8 @@ export const apnsCredentialHealth = (input: {
 
         keyMatchesCertificate = yield* Effect.gen(function* () {
           const jwk = yield* Effect.tryPromise({
-            try: async () =>
-              JSON.parse(await openSecret(authSecret, encryptedKey)) as JsonWebKey,
-            catch: (cause) =>
-              readFailure("key", "The stored APNs key could not be opened.", cause),
+            try: async () => JSON.parse(await openSecret(authSecret, encryptedKey)) as JsonWebKey,
+            catch: (cause) => readFailure("key", "The stored APNs key could not be opened.", cause),
           });
 
           const privateKey = yield* Effect.tryPromise({
@@ -308,9 +320,11 @@ export const apnsCredentialHealth = (input: {
         }).pipe(
           Effect.catchTag("CredentialHealthReadError", (error) =>
             // The key exists but cannot be opened: pushes cannot be signed.
-            Effect.logWarning("APNs private key could not be read", error).pipe(
-              Effect.as(false),
-            ),
+            // Log stage/message only; the cause can quote decrypted JWK material.
+            Effect.logWarning("APNs private key could not be read", {
+              stage: error.stage,
+              message: error.message,
+            }).pipe(Effect.as(false)),
           ),
           Effect.timeoutOrElse({
             duration: CREDENTIAL_READ_TIMEOUT_MS,
