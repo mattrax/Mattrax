@@ -34,8 +34,10 @@ before any write.
 
 ## Import a policy
 
-**Create policy → Import it from a file** starts a new policy, and **Import
-configurations** in the policy editor adds to an existing one. Supported sources:
+**Policies → Create policy → Import it from a file** starts a new policy. When the
+tenant has no policies yet, the empty policies list also offers **Import**.
+**Import configurations** in the policy editor adds configurations to an existing policy.
+Supported sources:
 
 - a `.mobileconfig` profile, uploaded or pasted as text;
 - a policy document exported from Mattrax, YAML or JSON;

@@ -27,7 +27,7 @@ describe("policy import placement", () => {
 
   it("still offers import from the empty policies list", () => {
     const page = source("index.tsx");
-    const empty = page.slice(page.indexOf('title="No policies"'));
+    const empty = between(page, 'title="No policies"', "columns={[");
 
     expect(empty).toContain("importPolicy");
   });
@@ -35,20 +35,30 @@ describe("policy import placement", () => {
   it("links the new-policy page to the import flow", () => {
     const page = source("new.tsx");
 
-    expect(page).toContain("importPolicy()");
+    expect(page).toContain("routes.tenant(params.tenantId).importPolicy()");
     expect(page).toContain("Import it from a file");
   });
 
   it("keeps Import off the policy overview page", () => {
     const page = source("[policyId]/index.tsx");
+    const header = between(page, "<PageHeader", "<PolicyViewTabs");
 
-    expect(page).not.toContain("/policies/import?policy=");
+    // Slice the header so a route-helper import link cannot slip past a
+    // literal-string assertion.
+    expect(header).toContain("Sync");
+    expect(header).not.toContain("importPolicy");
+    expect(header).not.toContain("/policies/import");
+    expect(page).not.toContain("importPolicy");
   });
 
-  it("links the policy editor to the import route", () => {
+  it("links the policy editor to the import route only for writers", () => {
     const editor = source("../../../../../components/mdm/editor.tsx");
+    const nav = between(editor, "<EditorNav", "/>");
 
     expect(editor).toContain("Import configurations");
-    expect(editor).toContain("/policies/import?policy=");
+    expect(editor).toContain("<Show when={props.importHref}>");
+    expect(nav).toMatch(
+      /importHref=\{\s*writable\(\)\s*\?\s*routes\.tenant\([^)]*\)\.importPolicy\([^)]*\)\s*:\s*undefined\s*\}/,
+    );
   });
 });

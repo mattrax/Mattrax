@@ -32,6 +32,7 @@ import {
   appleDocumentationUrl,
 } from "~/lib/policy-designer/documentation";
 import { ReadOnlyNotice, useCan } from "~/lib/permissions";
+import { routes } from "~/lib/routes";
 import { arrayBufferToBase64, base64ToArrayBuffer, selectFile } from "~/lib/upload-file";
 import { createStaleWriteGuard } from "~/lib/stale-write";
 import { handleStaleWriteWithToast } from "~/lib/stale-write-toast";
@@ -383,9 +384,7 @@ export default function PolicyConfigurationEditor() {
           setActive={setActive}
           canEdit={canEdit()}
           importHref={
-            writable()
-              ? `/t/${params.tenantId}/policies/import?policy=${params.policyId}`
-              : undefined
+            writable() ? routes.tenant(params.tenantId).importPolicy(params.policyId) : undefined
           }
         />
         <Panel
@@ -538,7 +537,7 @@ function EditorNav(props: {
   active: string;
   setActive: (value: string) => void;
   canEdit: boolean;
-  /** Omitted when the policy is read-only, so the link never dead-ends. */
+  /** Omitted when the user cannot write policies, so the link never dead-ends. */
   importHref?: string;
 }) {
   return (
