@@ -1,4 +1,6 @@
 import { createSignal } from "solid-js";
+import { Effect, Queue, Schedule, Semaphore } from "effect";
+import type { Fiber } from "effect";
 import {
   DEPLOYMENT_HEADER,
   DEPLOYMENT_META_NAME,
@@ -56,9 +58,7 @@ export function deploymentProbeDue(input: {
 }): boolean {
   if (input.checking) return false;
 
-  const interval = input.force
-    ? NAVIGATION_CHECK_MIN_INTERVAL_MS
-    : DEPLOYMENT_CHECK_THROTTLE_MS;
+  const interval = input.force ? NAVIGATION_CHECK_MIN_INTERVAL_MS : DEPLOYMENT_CHECK_THROTTLE_MS;
 
   return input.now - input.lastCheck >= interval;
 }
@@ -295,7 +295,8 @@ export const reloadForDeployment = () => {
 };
 
 let installed = false;
-let checkOnNavigation: (() => void) | undefined;
+let poller: Fiber.Fiber<void> | undefined;
+let requestProbe: ((force: boolean) => void) | undefined;
 
 /**
  * Probe the server after a client-side navigation.
@@ -307,13 +308,15 @@ let checkOnNavigation: (() => void) | undefined;
  * the reload.
  */
 export function checkDeploymentOnNavigation(): void {
-  checkOnNavigation?.();
+  requestProbe?.(true);
 }
 
 /** Reset install state between isolated browser tests. */
 export function resetSkewProtectionForTests(): void {
   installed = false;
-  checkOnNavigation = undefined;
+  requestProbe = undefined;
+  poller?.interruptUnsafe();
+  poller = undefined;
   setPendingDeployment(null);
 }
 
@@ -342,7 +345,6 @@ export function installSkewProtection(): void {
   let currentBuild = meta?.getAttribute("content")?.trim() || undefined;
   let announcedBuild = storageValue(storage, ANNOUNCED_DEPLOYMENT_KEY);
   let lastCheck = 0;
-  let checking = false;
 
   // A marker left by the previous boot means this document is already the
   // result of the one automatic reload. Strip it from the address bar (so a
@@ -415,72 +417,111 @@ export function installSkewProtection(): void {
       reloadForChunkError();
   };
 
-  const pollDeployment = async () => {
-    try {
-      const response = await fetch("/version", {
-        cache: "no-store",
-        headers: { accept: "application/json" },
-      });
-
-      if (!response.ok) return;
-
-      const body = await response.text().catch(() => undefined);
-      const incomingBuild = deploymentIdFromResponse(body, response.headers.get(DEPLOYMENT_HEADER));
-
-      if (!incomingBuild) return;
-
-      // An older cached shell has no build meta. Adopt the first answer as the
-      // baseline instead of claiming every deployment is new.
-      if (currentBuild === undefined) {
-        currentBuild = incomingBuild;
-
-        return;
-      }
-
-      if (incomingBuild === currentBuild || incomingBuild === announcedBuild) return;
-
-      if (!shouldAnnounceDeployment(storage, currentBuild, incomingBuild)) return;
-
-      announcedBuild = incomingBuild;
-      setPendingDeployment(incomingBuild);
-    } catch {
-      // Offline or a transient failure: the next poll retries.
-    }
-  };
-
-  const checkDeployment = (force = false) => {
-    const now = Date.now();
-
-    if (!deploymentProbeDue({ now, lastCheck, force, checking })) return;
-
-    lastCheck = now;
-    checking = true;
-    void pollDeployment().finally(() => {
-      checking = false;
+  const pollDeployment = Effect.gen(function* () {
+    const response = yield* Effect.tryPromise({
+      try: () =>
+        fetch("/version", {
+          cache: "no-store",
+          headers: { accept: "application/json" },
+        }),
+      catch: (error) => error,
     });
+
+    if (!response.ok) return;
+
+    const body = yield* Effect.tryPromise({
+      try: () => response.text(),
+      catch: (error) => error,
+    }).pipe(Effect.catch(() => Effect.succeed(undefined)));
+    const incomingBuild = deploymentIdFromResponse(body, response.headers.get(DEPLOYMENT_HEADER));
+
+    if (!incomingBuild) return;
+
+    // An older cached shell has no build meta. Adopt the first answer as the
+    // baseline instead of claiming every deployment is new.
+    if (currentBuild === undefined) {
+      currentBuild = incomingBuild;
+
+      return;
+    }
+
+    if (incomingBuild === currentBuild || incomingBuild === announcedBuild) return;
+
+    if (!shouldAnnounceDeployment(storage, currentBuild, incomingBuild)) return;
+
+    announcedBuild = incomingBuild;
+    setPendingDeployment(incomingBuild);
+  }).pipe(
+    // One slow or offline probe must not stay in flight forever; a transient
+    // failure is retried with backoff before the next scheduled check.
+    Effect.timeout("10 seconds"),
+    Effect.retry({ schedule: Schedule.exponential("500 millis"), times: 2 }),
+    // Offline or a transient failure: the next scheduled check retries. Catch
+    // only typed failures so interrupting the scope still stops the fiber.
+    Effect.catch(() => Effect.void),
+  );
+
+  const performCheck = (force: boolean): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      const now = Date.now();
+
+      if (!deploymentProbeDue({ now, lastCheck, force })) return;
+
+      lastCheck = now;
+      yield* pollDeployment;
+    });
+
+  const controls = Effect.runSync(Queue.unbounded<boolean>());
+
+  requestProbe = (force) => {
+    Queue.offerUnsafe(controls, force);
   };
 
-  // The router commits a navigation before this effect runs, so it cannot
-  // guard the chunks that just loaded. It catches the next request the stale
-  // bundle makes and raises the existing notice before that request fails.
-  checkOnNavigation = () => checkDeployment(true);
+  // A single scoped fiber owns the poll loop, the hydration delay and the slow
+  // timer. The Semaphore is the in-flight guard: a navigation or visibility
+  // event arriving mid-probe is dropped instead of starting a second request.
+  poller = Effect.runFork(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const inFlight = yield* Semaphore.make(1);
+
+        const loop: Effect.Effect<void> = Queue.take(controls).pipe(
+          Effect.flatMap((force) =>
+            inFlight.withPermitsIfAvailable(1)(performCheck(force)).pipe(Effect.asVoid),
+          ),
+          Effect.andThen(Effect.suspend(() => loop)),
+        );
+
+        yield* Effect.forkScoped(loop);
+        yield* Effect.forkScoped(
+          Effect.sleep(10_000).pipe(Effect.andThen(Effect.sync(() => requestProbe?.(false)))),
+        );
+        yield* Effect.forkScoped(
+          Effect.forever(
+            Effect.sleep(DEPLOYMENT_POLL_INTERVAL_MS).pipe(
+              Effect.andThen(Effect.sync(() => requestProbe?.(false))),
+            ),
+          ),
+        );
+
+        // Keep the scope open for the lifetime of the tab; interrupting the
+        // fiber (or resetting in tests) closes every child above.
+        return yield* Effect.never;
+      }),
+    ),
+  );
 
   window.addEventListener("vite:preloadError", onPreloadError);
   window.addEventListener("error", onError);
   window.addEventListener("error", onResourceError, true);
   window.addEventListener("unhandledrejection", onUnhandledRejection);
-  window.addEventListener("online", () => checkDeployment());
+  window.addEventListener("online", () => requestProbe?.(false));
   window.addEventListener("pageshow", (event) => {
     // `pageshow` also fires for the initial load; the 10s hydration delay below
     // owns that case. Only a restored bfcache entry needs an immediate probe.
-    if (event.persisted) checkDeployment();
+    if (event.persisted) requestProbe?.(false);
   });
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") checkDeployment();
+    if (document.visibilityState === "visible") requestProbe?.(false);
   });
-
-  // Let hydration finish before the first network probe, then check on a slow
-  // timer. Focus and visibility changes cover the common long-lived tab.
-  window.setTimeout(() => checkDeployment(), 10_000);
-  window.setInterval(() => checkDeployment(), DEPLOYMENT_POLL_INTERVAL_MS);
 }
