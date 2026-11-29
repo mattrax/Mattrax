@@ -7,6 +7,7 @@ import { connect as connectTls } from "node:tls";
 
 import type { EmailTransport, OutboundEmailMessage } from "./email.ts";
 import { describeEmailFailure, EmailFailure } from "./failure.ts";
+import type { EmailFailureStage } from "./failure.ts";
 
 /**
  * Minimal SMTP client for the self-hosted mailer.
@@ -48,8 +49,7 @@ export interface SmtpResponse {
 
 interface PendingResponse {
   resolve: (response: SmtpResponse) => void;
-  reject: (error: Error) => void;
-  timer: NodeJS.Timeout;
+  reject: (error: EmailFailure) => void;
   cleanup: () => void;
 }
 
@@ -58,11 +58,23 @@ interface SmtpConnection {
   channel: Channel;
 }
 
+const smtpFailure = (
+  stage: EmailFailureStage,
+  message: string,
+  options: { readonly retryable?: boolean } = {},
+): EmailFailure =>
+  new EmailFailure({
+    provider: "SMTP",
+    message,
+    stage,
+    ...(options.retryable === undefined ? {} : { retryable: options.retryable }),
+  });
+
 /** SMTP line-oriented reader. One response may span several lines. */
 class Channel {
   private buffer = "";
   private pending: PendingResponse | null = null;
-  private failure: Error | null = null;
+  private failure: EmailFailure | null = null;
   private readonly timeoutMs: number;
   private socket!: Socket;
   private onData!: (chunk: string) => void;
@@ -80,18 +92,14 @@ class Channel {
     this.buffer = "";
     this.failure = null;
     socket.setEncoding("utf8");
-    socket.setTimeout(this.timeoutMs, () => {
-      this.fail(new Error("SMTP connection timed out"));
-      socket.destroy();
-    });
 
     this.onData = (chunk: string) => {
       this.buffer += chunk;
       this.pump();
     };
 
-    this.onError = (error: Error) => this.fail(error);
-    this.onClose = () => this.fail(new Error("SMTP connection closed"));
+    this.onError = (error: Error) => this.fail(toEmailFailure(error, "protocol", true));
+    this.onClose = () => this.fail(smtpFailure("protocol", "SMTP connection closed", { retryable: true }));
 
     socket.on("data", this.onData);
     socket.on("error", this.onError);
@@ -106,19 +114,17 @@ class Channel {
     socket.off("data", this.onData);
     socket.off("error", this.onError);
     socket.off("close", this.onClose);
-    socket.setTimeout(0);
 
     const pending = this.pending;
 
     if (!pending) return;
 
     this.pending = null;
-    clearTimeout(pending.timer);
     pending.cleanup();
-    pending.reject(new Error("SMTP connection detached"));
+    pending.reject(smtpFailure("protocol", "SMTP connection detached"));
   }
 
-  fail(error: Error): void {
+  fail(error: EmailFailure): void {
     this.failure ??= error;
 
     const pending = this.pending;
@@ -126,7 +132,6 @@ class Channel {
     if (!pending) return;
 
     this.pending = null;
-    clearTimeout(pending.timer);
     pending.cleanup();
     pending.reject(error);
   }
@@ -154,7 +159,6 @@ class Channel {
 
       this.buffer = this.buffer.slice(offset);
       this.pending = null;
-      clearTimeout(pending.timer);
       pending.cleanup();
       pending.resolve({
         code: Number(line.slice(0, 3)),
@@ -165,89 +169,118 @@ class Channel {
     }
   }
 
-  read(signal: AbortSignal): Promise<SmtpResponse> {
-    if (signal.aborted) return Promise.reject(abortError());
-    if (this.failure) return Promise.reject(this.failure);
-    if (this.pending) return Promise.reject(new Error("SMTP command already in flight"));
+  /**
+   * Wait for the next complete response. The deadline and interruption are
+   * Effect concerns, so cancelling the caller closes the socket through the
+   * surrounding connection scope instead of leaving a timer behind.
+   */
+  read(stage: EmailFailureStage): Effect.Effect<SmtpResponse, EmailFailure> {
+    if (this.failure) return Effect.fail(this.failure);
+    if (this.pending) return Effect.fail(smtpFailure("protocol", "SMTP command already in flight"));
 
-    return new Promise<SmtpResponse>((resolve, reject) => {
+    return Effect.callback<SmtpResponse, EmailFailure>((resume) => {
       let settled = false;
-      const timer = setTimeout(
-        () => this.fail(new Error("SMTP server did not respond")),
-        this.timeoutMs,
-      );
-      const onAbort = () => {
-        this.fail(abortError());
-        this.socket.destroy();
-      };
-      const cleanup = () => {
-        clearTimeout(timer);
-        signal.removeEventListener("abort", onAbort);
-      };
-      const finish = (callback: () => void) => {
+
+      const finish = (effect: Effect.Effect<SmtpResponse, EmailFailure>) => {
         if (settled) return;
         settled = true;
-        cleanup();
-        this.pending = null;
-        callback();
+        resume(effect);
       };
 
-      timer.unref();
-      signal.addEventListener("abort", onAbort, { once: true });
-      this.pending = {
-        resolve: (response) => finish(() => resolve(response)),
-        reject: (error) => finish(() => reject(error)),
-        timer,
-        cleanup,
+      const pending: PendingResponse = {
+        resolve: (response) => finish(Effect.succeed(response)),
+        reject: (error) => finish(Effect.fail(error)),
+        cleanup: () => {
+          if (this.pending === pending) this.pending = null;
+        },
       };
+
+      this.pending = pending;
       this.pump();
-    });
+
+      return Effect.sync(() => pending.cleanup());
+    }).pipe(
+      Effect.timeoutOrElse({
+        duration: this.timeoutMs,
+        orElse: () =>
+          Effect.fail(
+            smtpFailure(stage, `SMTP ${stage} timed out after ${this.timeoutMs}ms`, {
+              retryable: true,
+            }),
+          ),
+      }),
+    );
   }
 
-  write(line: string, signal: AbortSignal): Promise<void> {
-    if (signal.aborted) return Promise.reject(abortError());
-
-    return new Promise<void>((resolve, reject) => {
+  write(line: string, stage: EmailFailureStage): Effect.Effect<void, EmailFailure> {
+    return Effect.callback<void, EmailFailure>((resume) => {
       let settled = false;
-      const onAbort = () => {
-        this.socket.destroy();
-        finish(() => reject(abortError()));
-      };
-      const cleanup = () => signal.removeEventListener("abort", onAbort);
-      const finish = (callback: () => void) => {
+
+      const finish = (effect: Effect.Effect<void, EmailFailure>) => {
         if (settled) return;
         settled = true;
-        cleanup();
-        callback();
+        resume(effect);
       };
 
-      signal.addEventListener("abort", onAbort, { once: true });
-      this.socket.write(line + CRLF, (error) => finish(() => (error ? reject(error) : resolve())));
-    });
+      try {
+        this.socket.write(line + CRLF, (error) =>
+          finish(
+            error ? Effect.fail(toEmailFailure(error, stage, true)) : Effect.void,
+          ),
+        );
+      } catch (error) {
+        finish(Effect.fail(toEmailFailure(error, stage, true)));
+      }
+
+      return Effect.void;
+    }).pipe(
+      Effect.timeoutOrElse({
+        duration: this.timeoutMs,
+        orElse: () =>
+          Effect.fail(
+            smtpFailure(stage, `SMTP ${stage} write timed out after ${this.timeoutMs}ms`, {
+              retryable: true,
+            }),
+          ),
+      }),
+    );
   }
 
-  async command(line: string, expected: number[], signal: AbortSignal): Promise<SmtpResponse> {
-    await this.write(line, signal);
+  command(
+    line: string,
+    expected: number[],
+    stage: EmailFailureStage,
+  ): Effect.Effect<SmtpResponse, EmailFailure> {
+    const channel = this;
 
-    const response = await this.read(signal);
+    return Effect.gen(function* () {
+      yield* channel.write(line, stage);
 
-    if (!expected.includes(response.code))
-      throw new Error(`SMTP ${line.split(" ")[0]} failed with status ${response.code}`);
+      const response = yield* channel.read(stage);
 
-    return response;
+      if (!expected.includes(response.code))
+        return yield* Effect.fail(
+          smtpFailure(stage, `SMTP ${line.split(" ")[0]} failed with status ${response.code}`),
+        );
+
+      return response;
+    });
   }
 }
 
-const abortError = (): Error => {
-  const error = new Error("SMTP connection aborted");
-  error.name = "AbortError";
-  return error;
-};
-
-const toEmailFailure = (cause: unknown): EmailFailure =>
+const toEmailFailure = (
+  cause: unknown,
+  stage?: EmailFailureStage,
+  retryable = false,
+): EmailFailure =>
   cause instanceof EmailFailure
     ? cause
-    : new EmailFailure({ provider: "SMTP", message: describeEmailFailure(cause) });
+    : new EmailFailure({
+        provider: "SMTP",
+        message: describeEmailFailure(cause),
+        ...(stage === undefined ? {} : { stage }),
+        retryable,
+      });
 
 const connectSocket = (options: SmtpTransportOptions, socket?: Socket): Socket => {
   const port = options.port ?? (options.secure ? 465 : 587);
@@ -275,139 +308,140 @@ const connectSocket = (options: SmtpTransportOptions, socket?: Socket): Socket =
 const waitForSocket = (
   socket: Socket,
   event: "connect" | "secureConnect",
-  signal: AbortSignal,
   timeoutMs: number,
-): Promise<void> =>
-  new Promise<void>((resolve, reject) => {
+  stage: EmailFailureStage,
+): Effect.Effect<void, EmailFailure> =>
+  Effect.callback<void, EmailFailure>((resume) => {
     let settled = false;
-    const timer = setTimeout(() => {
-      socket.destroy();
-      finish(new Error("SMTP connection timed out"));
-    }, timeoutMs);
-    const onReady = () => finish();
-    const onError = (error: Error) => finish(error);
-    const onClose = () => finish(new Error("SMTP connection closed"));
-    const onAbort = () => {
-      socket.destroy();
-      finish(abortError());
-    };
+
     const cleanup = () => {
-      clearTimeout(timer);
       socket.off(event, onReady);
       socket.off("error", onError);
       socket.off("close", onClose);
-      signal.removeEventListener("abort", onAbort);
     };
-    const finish = (error?: Error) => {
+
+    const finish = (error?: EmailFailure) => {
       if (settled) return;
       settled = true;
       cleanup();
 
-      if (error) reject(error);
-      else resolve();
+      resume(error ? Effect.fail(error) : Effect.void);
     };
 
-    timer.unref();
+    const onReady = () => finish();
+    const onError = (error: Error) => finish(toEmailFailure(error, stage, true));
+    const onClose = () =>
+      finish(smtpFailure(stage, "SMTP connection closed", { retryable: true }));
+
     socket.once(event, onReady);
     socket.once("error", onError);
     socket.once("close", onClose);
-    signal.addEventListener("abort", onAbort, { once: true });
 
-    if (signal.aborted) onAbort();
-  });
+    return Effect.sync(cleanup);
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: timeoutMs,
+      orElse: () =>
+        Effect.fail(
+          smtpFailure(stage, `SMTP connection timed out after ${timeoutMs}ms`, {
+            retryable: true,
+          }),
+        ),
+    }),
+  );
 
 const connectConnection = (
   options: SmtpTransportOptions,
   timeoutMs: number,
 ): Effect.Effect<SmtpConnection, EmailFailure> =>
-  Effect.callback<SmtpConnection, EmailFailure>((resume, signal) => {
+  Effect.suspend(() => {
     let socket: Socket;
 
     try {
       socket = connectSocket(options);
     } catch (error) {
-      resume(Effect.fail(toEmailFailure(error)));
-      return;
+      return Effect.fail(toEmailFailure(error, "connect", true));
     }
 
-    void waitForSocket(
+    return waitForSocket(
       socket,
       options.secure ? "secureConnect" : "connect",
-      signal,
       timeoutMs,
-    ).then(
-      () => {
-        try {
-          resume(Effect.succeed({ socket, channel: new Channel(socket, timeoutMs) }));
-        } catch (error) {
-          socket.destroy();
-          resume(Effect.fail(toEmailFailure(error)));
-        }
-      },
-      (error: unknown) => {
-        socket.destroy();
-        resume(Effect.fail(toEmailFailure(error)));
-      },
+      "connect",
+    ).pipe(
+      Effect.map(() => ({ socket, channel: new Channel(socket, timeoutMs) })),
+      // Acquisition failed or was interrupted: release the socket before the
+      // error reaches the caller.
+      Effect.onError(() => Effect.sync(() => socket.destroy())),
     );
-
-    return Effect.sync(() => socket.destroy());
   });
 
-const greeting = async (
+const greeting = (
   channel: Channel,
   options: SmtpTransportOptions,
-  signal: AbortSignal,
-): Promise<SmtpResponse> => {
-  const response = await channel.read(signal);
+): Effect.Effect<SmtpResponse, EmailFailure> =>
+  Effect.gen(function* () {
+    const response = yield* channel.read("greeting");
 
-  if (response.code !== 220) throw new Error(`SMTP greeting failed with status ${response.code}`);
+    if (response.code !== 220)
+      return yield* Effect.fail(
+        smtpFailure("greeting", `SMTP greeting failed with status ${response.code}`),
+      );
 
-  const name = options.helo ?? hostname();
-  const ehlo = await channel.command(`EHLO ${name}`, [250, 502, 500], signal);
+    const name = options.helo ?? hostname();
+    const ehlo = yield* channel.command(`EHLO ${name}`, [250, 502, 500], "ehlo");
 
-  if (ehlo.code === 250) return ehlo;
+    if (ehlo.code === 250) return ehlo;
 
-  const helo = await channel.command(`HELO ${name}`, [250], signal);
+    return yield* channel.command(`HELO ${name}`, [250], "ehlo");
+  });
 
-  return helo;
-};
-
-const authenticate = async (
+const authenticate = (
   channel: Channel,
   options: SmtpTransportOptions,
   capabilities: SmtpResponse,
-  signal: AbortSignal,
-): Promise<void> => {
-  if (!options.user) return;
+): Effect.Effect<void, EmailFailure> =>
+  Effect.gen(function* () {
+    if (!options.user) return;
 
-  const authLine = capabilities.text
-    .split("\n")
-    .map((line) => line.trim())
-    .find((line) => /^AUTH\b/i.test(line));
+    const authLine = capabilities.text
+      .split("\n")
+      .map((line) => line.trim())
+      .find((line) => /^AUTH\b/i.test(line));
 
-  if (!authLine) throw new Error("SMTP server does not offer AUTH");
+    if (!authLine)
+      return yield* Effect.fail(smtpFailure("auth", "SMTP server does not offer AUTH"));
 
-  const mechanisms = authLine.toUpperCase();
-  const password = options.password ?? "";
+    const mechanisms = authLine.toUpperCase();
+    const password = options.password ?? "";
 
-  if (mechanisms.includes("PLAIN")) {
-    const token = Buffer.from(`\u0000${options.user}\u0000${password}`, "utf8").toString("base64");
+    if (mechanisms.includes("PLAIN")) {
+      const token = Buffer.from(
+        `\u0000${options.user}\u0000${password}`,
+        "utf8",
+      ).toString("base64");
 
-    await channel.command(`AUTH PLAIN ${token}`, [235], signal);
+      yield* channel.command(`AUTH PLAIN ${token}`, [235], "auth");
 
-    return;
-  }
+      return;
+    }
 
-  if (mechanisms.includes("LOGIN")) {
-    await channel.command("AUTH LOGIN", [334], signal);
-    await channel.command(Buffer.from(options.user, "utf8").toString("base64"), [334], signal);
-    await channel.command(Buffer.from(password, "utf8").toString("base64"), [235], signal);
+    if (mechanisms.includes("LOGIN")) {
+      yield* channel.command("AUTH LOGIN", [334], "auth");
+      yield* channel.command(
+        Buffer.from(options.user, "utf8").toString("base64"),
+        [334],
+        "auth",
+      );
+      yield* channel.command(Buffer.from(password, "utf8").toString("base64"), [235], "auth");
 
-    return;
-  }
+      return;
+    }
 
-  throw new Error("SMTP server offers no supported AUTH mechanism");
-};
+    return yield* Effect.fail(
+      smtpFailure("auth", "SMTP server offers no supported AUTH mechanism"),
+    );
+  });
 
 const sanitizeHeader = (value: string | null | undefined): string =>
   String(value ?? "")
@@ -592,56 +626,79 @@ export const buildMimeMessage = (message: OutboundEmailMessage, now: Date = new 
 /** RFC 5321 transparency: a body line beginning with `.` is sent with two. */
 export const dotStuff = (body: string): string => body.replaceAll(/(^|\r\n)\./g, "$1..");
 
-const sendBody = async (channel: Channel, message: string, signal: AbortSignal): Promise<void> => {
-  await channel.write(dotStuff(message) + CRLF + ".", signal);
+const sendBody = (
+  channel: Channel,
+  message: string,
+): Effect.Effect<void, EmailFailure> =>
+  Effect.gen(function* () {
+    yield* channel.write(dotStuff(message) + CRLF + ".", "data");
 
-  const response = await channel.read(signal);
+    const response = yield* channel.read("data");
 
-  if (response.code !== 250) throw new Error(`SMTP DATA failed with status ${response.code}`);
-};
+    if (response.code !== 250)
+      return yield* Effect.fail(
+        smtpFailure("data", `SMTP DATA failed with status ${response.code}`),
+      );
+  });
 
-const runSmtp = async (
+const runSmtp = (
   connection: SmtpConnection,
   options: SmtpTransportOptions,
   message: OutboundEmailMessage,
   payload: string,
   timeoutMs: number,
-  signal: AbortSignal,
-): Promise<void> => {
-  const channel = connection.channel;
-  let capabilities = await greeting(channel, options, signal);
-  let encrypted = options.secure === true;
+): Effect.Effect<void, EmailFailure> =>
+  Effect.gen(function* () {
+    const channel = connection.channel;
+    let capabilities = yield* greeting(channel, options);
+    let encrypted = options.secure === true;
 
-  if (!encrypted && /STARTTLS/i.test(capabilities.text)) {
-    await channel.command("STARTTLS", [220], signal);
-    channel.detach();
+    if (!encrypted && /STARTTLS/i.test(capabilities.text)) {
+      yield* channel.command("STARTTLS", [220], "starttls");
+      channel.detach();
 
-    const secure = connectSocket(options, connection.socket);
-    connection.socket = secure;
-    await waitForSocket(secure, "secureConnect", signal, timeoutMs);
-    channel.attach(secure);
-    encrypted = true;
-    capabilities = await channel.command(`EHLO ${options.helo ?? hostname()}`, [250], signal);
-  }
+      const secure = yield* Effect.try({
+        try: () => connectSocket(options, connection.socket),
+        catch: (cause) => toEmailFailure(cause, "starttls", true),
+      });
+      // Replace the owned socket before waiting so the connection finalizer
+      // destroys the TLS socket if the handshake fails or is interrupted.
+      connection.socket = secure;
+      yield* waitForSocket(secure, "secureConnect", timeoutMs, "starttls");
+      channel.attach(secure);
+      encrypted = true;
+      capabilities = yield* channel.command(
+        `EHLO ${options.helo ?? hostname()}`,
+        [250],
+        "ehlo",
+      );
+    }
 
-  if (options.user && !encrypted && options.allowInsecureAuth !== "development-only")
-    throw new EmailFailure({
-      provider: "SMTP",
-      message: "SMTP authentication requires TLS and the server did not advertise STARTTLS",
-    });
+    if (options.user && !encrypted && options.allowInsecureAuth !== "development-only")
+      return yield* Effect.fail(
+        smtpFailure(
+          "auth",
+          "SMTP authentication requires TLS and the server did not advertise STARTTLS",
+        ),
+      );
 
-  await authenticate(channel, options, capabilities, signal);
-  await channel.command(`MAIL FROM:<${sanitizeHeader(message.from?.email)}>`, [250], signal);
+    yield* authenticate(channel, options, capabilities);
+    yield* channel.command(`MAIL FROM:<${sanitizeHeader(message.from?.email)}>`, [250], "mail");
 
-  for (const recipient of recipientsOf(message.to))
-    await channel.command(`RCPT TO:<${sanitizeHeader(recipient)}>`, [250, 251], signal);
+    for (const recipient of recipientsOf(message.to))
+      yield* channel.command(`RCPT TO:<${sanitizeHeader(recipient)}>`, [250, 251], "recipient");
 
-  await channel.command("DATA", [354], signal);
-  await sendBody(channel, payload, signal);
+    yield* channel.command("DATA", [354], "data");
+    yield* sendBody(channel, payload);
 
-  // QUIT failing must not turn a delivered message into a failure.
-  await channel.command("QUIT", [221], signal).catch(() => undefined);
-};
+    // QUIT failing must not turn a delivered message into a failure, but it is
+    // still diagnosed instead of being silently discarded.
+    yield* channel.command("QUIT", [221], "quit").pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("SMTP QUIT failed after message delivery", error.message),
+      ),
+    );
+  });
 
 /**
  * Deliver one message. The socket and every protocol timer belong to this
@@ -659,7 +716,7 @@ export const sendSmtpMail = (
       // so a malformed request cannot leave SMTP in a transaction.
       const payload = yield* Effect.try({
         try: () => buildMimeMessage(message),
-        catch: toEmailFailure,
+        catch: (cause) => toEmailFailure(cause, "message"),
       });
 
       if (options.user && !options.secure && options.allowInsecureAuth === "development-only")
@@ -677,10 +734,7 @@ export const sendSmtpMail = (
         { interruptible: true },
       );
 
-      yield* Effect.tryPromise({
-        try: (signal) => runSmtp(connection, options, message, payload, timeoutMs, signal),
-        catch: toEmailFailure,
-      });
+      yield* runSmtp(connection, options, message, payload, timeoutMs);
 
       return { recipients: recipientsOf(message.to).length };
     }),

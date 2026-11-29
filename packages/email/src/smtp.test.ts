@@ -16,6 +16,7 @@ interface SmtpServerOptions {
   plaintextAfterStartTls?: boolean;
   implicitTls?: boolean;
   rejectAuth?: boolean;
+  rejectQuit?: boolean;
   stallAfterEhlo?: boolean;
   onEhlo?: () => void;
   onSocketClose?: () => void;
@@ -143,6 +144,11 @@ const startSmtpServer = async (options: SmtpServerOptions = {}): Promise<Running
           inData = true;
           socket.write("354 end with a line containing a single dot\r\n");
         } else if (upper === "QUIT") {
+          if (options.rejectQuit) {
+            socket.write("500 quit rejected\r\n");
+            continue;
+          }
+
           socket.write("221 bye\r\n");
           socket.end();
         } else socket.write("502 command not implemented\r\n");
@@ -382,6 +388,48 @@ describe("mail relay SMTP client", () => {
         _tag: "EmailFailure",
         message: "SMTP AUTH failed with status 535",
       });
+    } finally {
+      await smtp.close();
+    }
+  });
+
+  it("fails a stalled command with a stage-specific timeout", async () => {
+    const smtp = await startSmtpServer({ stallAfterEhlo: true });
+
+    try {
+      const error = await Effect.runPromise(
+        Effect.flip(sendSmtpMail(transportOptions(smtp, { timeoutMs: 25 }), message)),
+      );
+
+      expect(error).toBeInstanceOf(EmailFailure);
+      expect(error).toMatchObject({
+        _tag: "EmailFailure",
+        provider: "SMTP",
+        stage: "ehlo",
+        retryable: true,
+      });
+      expect(error.message).toContain("timed out");
+      expect(smtp.captured.auth).toEqual([]);
+    } finally {
+      await smtp.close();
+    }
+  });
+
+  it("keeps a delivered message successful when QUIT fails but logs it", async () => {
+    const smtp = await startSmtpServer({ rejectQuit: true });
+    const logs: string[] = [];
+    const logger = Logger.make((options) => {
+      logs.push(String(options.message));
+    });
+
+    try {
+      const result = await Effect.runPromise(
+        sendSmtpMail(transportOptions(smtp), message).pipe(Effect.provide(Logger.layer([logger]))),
+      );
+
+      expect(result).toEqual({ recipients: 2 });
+      expect(smtp.captured.commands).toContain("QUIT");
+      expect(logs.some((line) => line.includes("SMTP QUIT failed"))).toBe(true);
     } finally {
       await smtp.close();
     }
