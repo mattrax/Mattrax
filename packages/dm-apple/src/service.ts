@@ -1,11 +1,19 @@
 import { Cause, Context, Effect, Layer, Option, Predicate, Schema } from "effect";
 import { Crypto } from "@mattrax/crypto";
-import { DeviceUnenrolled, MdmError, resolveCheckinChannel } from "./schema.js";
+import {
+  DeviceUnenrolled,
+  MdmError,
+  ddmDeclarationItemsResponse,
+  ddmTokensResponse,
+  resolveCheckinChannel,
+} from "./schema.js";
 import type {
   AuthenticatePlist,
   CheckOutPlist,
   CommandResultPlist,
   DDMStatusReport,
+  DdmDeclarationItemsResponse,
+  DdmTokensResponse,
   TokenUpdatePlist,
   UserAuthenticatePlist,
 } from "./schema.js";
@@ -187,19 +195,10 @@ export declare namespace AppleMdmService {
     >;
     readonly handleDeclarativeTokens: (
       scope: CheckinScope,
-    ) => Effect.Effect<{ SyncTokens: { DeclarationsToken: string; Timestamp: string } }, MdmError>;
-    readonly handleDeclarationItems: (scope: CheckinScope) => Effect.Effect<
-      {
-        Declarations: {
-          Activations: Array<{ Identifier: string; ServerToken: string }>;
-          Configurations: Array<{ Identifier: string; ServerToken: string }>;
-          Assets: Array<{ Identifier: string; ServerToken: string }>;
-          Management: Array<{ Identifier: string; ServerToken: string }>;
-        };
-        DeclarationsToken: string;
-      },
-      MdmError
-    >;
+    ) => Effect.Effect<DdmTokensResponse, MdmError>;
+    readonly handleDeclarationItems: (
+      scope: CheckinScope,
+    ) => Effect.Effect<DdmDeclarationItemsResponse, MdmError>;
     readonly handleDeclaration: (
       scope: CheckinScope,
       type: string,
@@ -778,7 +777,7 @@ const makeAppleMdmService = (
 
   const handleDeclarativeTokens = (
     scope: CheckinScope,
-  ): Effect.Effect<{ SyncTokens: { DeclarationsToken: string; Timestamp: string } }, MdmError> =>
+  ): Effect.Effect<DdmTokensResponse, MdmError> =>
     Effect.gen(function* () {
       const tokens = yield* backend.getAppleDeclarationTokens(scope).pipe(
         Effect.catchTag("UnknownDevice", () =>
@@ -787,12 +786,7 @@ const makeAppleMdmService = (
         Effect.mapError(toMdmError("Management backend cannot provide declaration tokens")),
       );
 
-      return {
-        SyncTokens: {
-          DeclarationsToken: tokens.declarationsToken,
-          Timestamp: declarationsTimestamp(),
-        },
-      };
+      return ddmTokensResponse(tokens, declarationsTimestamp());
     });
 
   const handleDeclarationItems = (scope: CheckinScope) =>
@@ -811,18 +805,7 @@ const makeAppleMdmService = (
         Effect.mapError(toMdmError("Management backend cannot provide declaration tokens")),
       );
 
-      const toItems = (arr: typeof items.activations) =>
-        arr.map((d) => ({ Identifier: d.identifier, ServerToken: d.serverToken }));
-
-      return {
-        Declarations: {
-          Activations: toItems(items.activations),
-          Configurations: toItems(items.configurations),
-          Assets: toItems(items.assets),
-          Management: toItems(items.management),
-        },
-        DeclarationsToken: tokens.declarationsToken,
-      };
+      return ddmDeclarationItemsResponse(items, tokens.declarationsToken);
     });
 
   const handleDeclaration = (

@@ -222,7 +222,7 @@ async function readBoundedBody(response: Response): Promise<Schema.Json> {
 
     chunks.push(decoder.decode());
 
-    return JSON.parse(chunks.join("")) as Schema.Json;
+    return Schema.decodeUnknownSync(Schema.Json)(JSON.parse(chunks.join("")));
   } finally {
     reader.releaseLock();
   }
