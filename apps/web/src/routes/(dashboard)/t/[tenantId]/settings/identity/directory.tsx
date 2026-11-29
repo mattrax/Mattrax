@@ -170,6 +170,7 @@ export default function DirectorySyncPage() {
   const [linkNotice, setLinkNotice] = createSignal<string | null>(null);
 
   const linkSso = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: (target: { id: string; name: string; email: string }) =>
       enterprise.linkDirectoryUserSso(params.tenantId, target.id),
     onSuccess: (_result, target) => {
@@ -188,6 +189,7 @@ export default function DirectorySyncPage() {
   };
 
   const toggle = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: (enabled: boolean) =>
       enterprise.patchEntraDirectorySync(params.tenantId, { enabled }),
     onMutate: async (enabled) =>
@@ -204,6 +206,7 @@ export default function DirectorySyncPage() {
   }));
 
   const interval = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: (syncIntervalMinutes: number) =>
       enterprise.patchEntraDirectorySync(params.tenantId, { syncIntervalMinutes }),
     onMutate: async (syncIntervalMinutes) =>
@@ -220,6 +223,7 @@ export default function DirectorySyncPage() {
   }));
 
   const sync = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.syncEntraDirectory(params.tenantId),
     // Refresh on settled, not only success: a 409 lock failure must learn the
     // outcome of the run that beat it instead of freezing a red error.
@@ -250,18 +254,21 @@ export default function DirectorySyncPage() {
   };
 
   const googleToggle = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: (enabled: boolean) =>
       enterprise.patchGoogleDirectorySync(params.tenantId, { enabled }),
     onSettled: () => void invalidateGoogle(),
   }));
 
   const googleInterval = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: (syncIntervalMinutes: number) =>
       enterprise.patchGoogleDirectorySync(params.tenantId, { syncIntervalMinutes }),
     onSettled: () => void invalidateGoogle(),
   }));
 
   const googleSync = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.syncGoogleDirectory(params.tenantId),
     onSettled: () => void invalidateGoogle(),
   }));
@@ -287,6 +294,7 @@ export default function DirectorySyncPage() {
   }));
 
   const googleRemove = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.deleteGoogleDirectoryCredentials(params.tenantId),
     onSuccess: () => {
       setGoogleRemoveOpen(false);

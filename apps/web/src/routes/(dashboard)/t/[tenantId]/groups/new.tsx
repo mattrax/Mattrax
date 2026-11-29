@@ -9,7 +9,9 @@ import GroupRuleBuilder from "~/components/mdm/group-rules";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
 import { Input } from "@mattrax/ui";
+import { toast } from "~/components/toast";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
+import { errorMessage, raisedFailure } from "~/lib/errors";
 import type { DynamicGroupKind, DynamicGroupRules } from "~/lib/enterprise";
 import { preloadPage } from "~/lib/page-data";
 import { AccessDenied, useCan } from "~/lib/permissions";
@@ -56,6 +58,7 @@ export default function NewGroupPage() {
   const membershipMode = () => (directoryGroupId() ? "directory" : kind());
 
   const create = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () =>
       enterprise.createGroup(params.tenantId, {
         name: name(),
@@ -77,8 +80,15 @@ export default function NewGroupPage() {
             resourceIds: [id],
             tagIds: scopeTags(),
           });
-        } catch {
-          // The resource exists; its tag editor remains available.
+        } catch (error) {
+          // The resource exists, so keep it. Say that tagging failed instead
+          // of silently creating a tenant-wide group.
+          toast.warning("Group created without scope tags", {
+            description: errorMessage(
+              raisedFailure(error),
+              "Could not apply the selected scope tags. Set them from the group page.",
+            ),
+          });
         }
       }
 

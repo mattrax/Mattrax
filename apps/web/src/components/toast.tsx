@@ -3,6 +3,7 @@ import type { JSX } from "@solidjs/web";
 import { createSignal, For, Show } from "solid-js";
 import { Button } from "@mattrax/ui";
 import { CheckCircle2, CircleAlert, Info, TriangleAlert, X } from "~/components/ui/app-icons";
+import { errorPresentation, raisedFailure } from "~/lib/errors";
 import { cn } from "~/lib/utils";
 
 export type ToastTone = "success" | "warning" | "error" | "info";
@@ -118,6 +119,39 @@ export const toast = {
     push(title, { ...options, tone: "info" }),
   dismiss,
 };
+
+/**
+ * Show a failed action with the same presentation used inline and in the
+ * global banner. A toast never renders `String(error)`: tagged Effect failures
+ * become the operator copy from `errorPresentation`, including structured
+ * recovery details.
+ */
+export function toastFailure(title: string, error: unknown, fallback?: string) {
+  const presentation = errorPresentation(raisedFailure(error), fallback);
+
+  return toast.error(title, {
+    description: presentation.message,
+    details: presentation.details,
+  });
+}
+
+/**
+ * Copy text and always tell the operator what happened. Clipboard writes reject
+ * in non-secure contexts and when permission is denied; an unhandled rejection
+ * made the button look broken.
+ */
+export async function copyToClipboard(value: string, label = "Text") {
+  try {
+    await navigator.clipboard.writeText(value);
+    toast.success(label + " copied");
+    return true;
+  } catch {
+    toast.error("Could not copy to the clipboard", {
+      description: "Clipboard access was blocked. Select the text and copy it manually.",
+    });
+    return false;
+  }
+}
 
 const tones: Record<
   ToastTone,

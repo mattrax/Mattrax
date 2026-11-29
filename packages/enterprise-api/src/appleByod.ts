@@ -67,6 +67,57 @@ const text = (body: string, status: number) =>
     },
   });
 
+const errorTagOf = (error: unknown): string | undefined => {
+  if (typeof error !== "object" || error === null || !("_tag" in error)) return undefined;
+
+  return typeof error._tag === "string" ? error._tag : undefined;
+};
+
+const errorMessageOf = (error: unknown): string | undefined => {
+  if (typeof error !== "object" || error === null || !("message" in error)) return undefined;
+
+  return typeof error.message === "string" ? error.message : undefined;
+};
+
+/**
+ * Provider and signing failures are typed by the service. Answer with the
+ * matching status and its authored copy instead of collapsing every case into
+ * a generic 503. The cause is logged above; the response never includes it.
+ */
+const byodFailureReference = () =>
+  "byod-" + crypto.randomUUID().replaceAll("-", "").slice(0, 12);
+
+const byodProfileFailure = (error: unknown, reference: string) => {
+  const message = errorMessageOf(error)?.replaceAll(/\s+/g, " ").trim().slice(0, 300);
+
+  switch (errorTagOf(error)) {
+    case "EnterpriseNotFound":
+      return text(message || "Unknown tenant.", 404);
+    case "EnterpriseNotConfigured":
+      return text(
+        message || "Account-driven enrollment is not fully configured for this organisation.",
+        503,
+      );
+    case "EnterpriseForbidden":
+      return text(message || "Account-driven enrollment is not allowed for this organisation.", 403);
+    case "EnterpriseBadRequest":
+      return text(
+        message || "The BYOD enrollment profile could not be prepared. Start the enrollment again.",
+        400,
+      );
+    case "EnterpriseConflict":
+      return text(
+        message || "The BYOD enrollment conflicts with the current state. Start the enrollment again.",
+        409,
+      );
+    default:
+      return text(
+        "The BYOD enrollment service is temporarily unavailable. (Reference: " + reference + ")",
+        503,
+      );
+  }
+};
+
 /** The public origin, which differs from the loopback URL in a self-host. */
 const publicOrigin = (request: {
   readonly url: string;
@@ -296,18 +347,31 @@ export const appleByodRoutes = Layer.mergeAll(
             managedAppleAccount: enrollment.managedAppleAccount,
             byodEnrollmentId: enrollment.id,
           })
-          .pipe(Effect.catch(() => Effect.succeed(undefined)));
+          .pipe(
+            Effect.matchEffect({
+              onFailure: (error) => {
+                const reference = byodFailureReference();
 
-        if (!profile)
-          return text(
-            "The BYOD enrollment profile could not be issued. Contact your administrator.",
-            503,
+                return Effect.logWarning("Apple BYOD profile issuance failed", {
+                  reference,
+                  error,
+                }).pipe(
+                  Effect.as({
+                    ok: false as const,
+                    response: byodProfileFailure(error, reference),
+                  }),
+                );
+              },
+              onSuccess: (value) => Effect.succeed({ ok: true as const, value }),
+            }),
           );
 
-        return HttpServerResponse.uint8Array(profile.profile, {
+        if (!profile.ok) return profile.response;
+
+        return HttpServerResponse.uint8Array(profile.value.profile, {
           contentType: "application/x-apple-aspen-config",
           headers: {
-            "content-disposition": disposition(profile.filename),
+            "content-disposition": disposition(profile.value.filename),
             "cache-control": "no-store",
             "x-content-type-options": "nosniff",
           },

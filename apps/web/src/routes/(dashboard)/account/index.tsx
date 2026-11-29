@@ -20,6 +20,7 @@ import {
   DialogTitle,
 } from "@mattrax/ui";
 import { Badge } from "@mattrax/ui";
+import { copyToClipboard } from "~/components/toast";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
 import { Button } from "@mattrax/ui";
 import { Input } from "@mattrax/ui";
@@ -720,7 +721,7 @@ export default function AccountPage() {
             size="xs"
             variant="outline"
             onClick={() => {
-              void navigator.clipboard?.writeText(`${window.location.origin}/mcp`);
+              void copyToClipboard(`${window.location.origin}/mcp`, "MCP URL");
             }}
           >
             Copy URL

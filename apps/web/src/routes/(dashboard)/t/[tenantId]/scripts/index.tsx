@@ -14,7 +14,7 @@ import {
   formatDate,
   relativeTime,
 } from "~/components/mdm/common";
-import { toast } from "~/components/toast";
+import { toast, toastFailure } from "~/components/toast";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
@@ -64,7 +64,7 @@ export default function ScriptsPage() {
       ),
     onError: (error, _enabled, restore) => {
       restore?.();
-      toast.error("Could not update script settings", { description: String(error) });
+      toastFailure("Could not update script settings", error, "Try again in a moment.");
     },
     onSuccess: (result) => {
       toast.success(result.enabled ? "Scripts enabled" : "Scripts disabled", {

@@ -8,7 +8,9 @@ import { ErrorText, Field, Page, PageHeader, Panel } from "~/components/mdm/comm
 import { Button } from "@mattrax/ui";
 import { Input } from "@mattrax/ui";
 import { ShieldCheck } from "~/components/ui/app-icons";
+import { toast } from "~/components/toast";
 import { enterprise, enterpriseKeys } from "~/lib/enterprise";
+import { errorMessage, raisedFailure } from "~/lib/errors";
 import { routes } from "~/lib/routes";
 import { AccessDenied, useCan } from "~/lib/permissions";
 import { ScopeTagSelect } from "~/components/scope-tags/scope-tag-select";
@@ -31,6 +33,7 @@ export default function NewPolicyPage() {
   const [cisTemplate, setCisTemplate] = createSignal<CisTemplateOutcome | null>(null);
 
   const create = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: async () => {
       const template = cisTemplate();
 
@@ -63,8 +66,15 @@ export default function NewPolicyPage() {
             resourceIds: [id],
             tagIds: scopeTags(),
           });
-        } catch {
-          // The resource exists; its tag editor remains available.
+        } catch (error) {
+          // The resource exists, so keep it. Say that tagging failed instead
+          // of silently creating a tenant-wide policy.
+          toast.warning("Policy created without scope tags", {
+            description: errorMessage(
+              raisedFailure(error),
+              "Could not apply the selected scope tags. Set them from the policy page.",
+            ),
+          });
         }
       }
 

@@ -256,6 +256,7 @@ export default function AdministratorsSettingsPage() {
   const [tagSelection, setTagSelection] = createSignal<Array<string>>([]);
 
   const saveScopeTags = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => {
       const target = tagTarget();
 

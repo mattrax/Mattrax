@@ -3,9 +3,10 @@ import { HttpClient, HttpClientRequest } from "effect/http";
 import {
   BillingInvoicesResponse,
   BillingSummary,
+  EnterpriseNotConfigured,
   EnterpriseStripeError,
 } from "@mattrax/enterprise-domain";
-import type { BillingOperations } from "./billingService.ts";
+import type { BillingError, BillingOperations } from "./billingService.ts";
 
 /**
  * Billing for a self-hosted deployment.
@@ -53,7 +54,7 @@ export const makeRemoteBillingService = ({
   const post = (
     path: string,
     body: Readonly<Record<string, Schema.Json>>,
-  ): Effect.Effect<Schema.Json | undefined, EnterpriseStripeError> =>
+  ): Effect.Effect<Schema.Json | undefined, BillingError> =>
     Effect.gen(function* () {
       const target = yield* Effect.try({
         try: () => endpoint(url, path),
@@ -91,9 +92,10 @@ export const makeRemoteBillingService = ({
 
       if (status < 200 || status > 299) {
         const parsed = Option.getOrUndefined(Schema.decodeUnknownOption(ErrorBody)(safeJson(text)));
+        const message = parsed?.message ?? "The billing service rejected the request.";
 
         return yield* Effect.fail(
-          failure(parsed?.message ?? "The billing service rejected the request."),
+          status === 503 ? new EnterpriseNotConfigured({ message }) : failure(message),
         );
       }
 

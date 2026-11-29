@@ -34,6 +34,22 @@ const report = (boundary: ErrorBoundaryName, reference: ErrorReference, failure:
   capturePostHogException(failure, path ? { ...properties, path } : properties);
 };
 
+/**
+ * Report a failure caught outside a normal boundary (for example an inline
+ * `<Errored>`) and return the reference shown to the operator. The same id
+ * goes to the log and the analytics event.
+ */
+export const reportRenderFailure = (
+  boundary: ErrorBoundaryName,
+  failure: RaisedFailure,
+): ErrorReference => {
+  const reference = newErrorReference();
+
+  report(boundary, reference, failure);
+
+  return reference;
+};
+
 export type ErrorPanelProps = {
   boundary: ErrorBoundaryName;
   error: unknown;
@@ -51,12 +67,9 @@ export type ErrorPanelProps = {
  * boundary decides whether it can retry (reset) or must reload.
  */
 export function ErrorPanel(props: ErrorPanelProps) {
-  const reference = newErrorReference();
-
   const failure =
     raisedFailure(props.error) ?? `Unrecognised render failure: ${String(props.error)}`;
-
-  report(props.boundary, reference, failure);
+  const reference = reportRenderFailure(props.boundary, failure);
 
   const presentation = errorPresentation(failure);
   const variant = () => props.variant ?? "section";

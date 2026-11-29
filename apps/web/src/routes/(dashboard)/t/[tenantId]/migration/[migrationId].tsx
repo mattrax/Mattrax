@@ -22,7 +22,7 @@ import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
 import { Input } from "@mattrax/ui";
-import { toast } from "~/components/toast";
+import { copyToClipboard, toast, toastFailure } from "~/components/toast";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
 import type { FleetMigrationDetail, FleetMigrationEntry } from "~/lib/enterprise";
 import { preloadPage } from "~/lib/page-data";
@@ -110,6 +110,7 @@ export default function MigrationDetailPage(props: { embedded?: boolean } = {}) 
     });
 
   const issue = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: (entryIds?: string[]) =>
       enterprise.issueFleetMigrationUnenrol(params.tenantId, migrationId(), {
         entryIds,
@@ -130,30 +131,36 @@ export default function MigrationDetailPage(props: { embedded?: boolean } = {}) 
         });
       invalidate();
     },
-    onError: (error) => toast.error("Could not issue the unenrol", { description: String(error) }),
+    onError: (error) =>
+      toastFailure("Could not issue the unenrol", error, "Try again in a moment."),
   }));
 
   const markUnenrolled = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: (entry: FleetMigrationEntry) =>
       enterprise.markFleetMigrationUnenrolled(params.tenantId, migrationId(), entry.id),
     onSuccess: () => {
       toast.success("Marked as unenrolled");
       invalidate();
     },
-    onError: (error) => toast.error("Could not update the device", { description: String(error) }),
+    onError: (error) =>
+      toastFailure("Could not update the device", error, "Try again in a moment."),
   }));
 
   const confirmEntry = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: (entry: FleetMigrationEntry) =>
       enterprise.confirmFleetMigrationEntry(params.tenantId, migrationId(), entry.id),
     onSuccess: () => {
       toast.success("Migration confirmed");
       invalidate();
     },
-    onError: (error) => toast.error("Could not confirm the device", { description: String(error) }),
+    onError: (error) =>
+      toastFailure("Could not confirm the device", error, "Try again in a moment."),
   }));
 
   const remove = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.deleteFleetMigration(params.tenantId, migrationId()),
     onSuccess: () => {
       setConfirmDelete(false);
@@ -164,7 +171,6 @@ export default function MigrationDetailPage(props: { embedded?: boolean } = {}) 
           : routes.tenant(params.tenantId).migrations(),
       );
     },
-    onError: (error) => toast.error("Could not delete the cohort", { description: String(error) }),
   }));
 
   const exportCohort = async (format: "csv" | "json") => {
@@ -180,7 +186,24 @@ export default function MigrationDetailPage(props: { embedded?: boolean } = {}) 
           format,
       );
 
-      if (!response.ok) throw new Error("Export failed (" + response.status + ")");
+      if (!response.ok) {
+        const text = await response.text().catch(() => "");
+        let failure: unknown = text;
+
+        try {
+          failure = text ? JSON.parse(text) : text;
+        } catch {
+          // A plain-text body is still shown when it is not a transport error.
+        }
+
+        toastFailure(
+          "Could not export the cohort",
+          failure,
+          "Export failed (" + response.status + ").",
+        );
+
+        return;
+      }
 
       const body = await response.text();
 
@@ -191,17 +214,12 @@ export default function MigrationDetailPage(props: { embedded?: boolean } = {}) 
         "migration-" + migrationId() + "." + format,
       );
     } catch (error) {
-      toast.error("Could not export the cohort", { description: String(error) });
+      toastFailure("Could not export the cohort", error, "Try again in a moment.");
     }
   };
 
-  const copy = async (value: string, label: string) => {
-    try {
-      await navigator.clipboard.writeText(value);
-      toast.success(label + " copied");
-    } catch {
-      toast.error("Could not copy to the clipboard");
-    }
+  const copy = (value: string, label: string) => {
+    void copyToClipboard(value, label);
   };
 
   const counts = () => detail.data?.migration.counts;
@@ -416,6 +434,7 @@ export default function MigrationDetailPage(props: { embedded?: boolean } = {}) 
         confirmLabel="Delete cohort"
         destructive
         pending={remove.isPending}
+        error={remove.error}
         onConfirm={() => remove.mutate()}
       />
     </Show>

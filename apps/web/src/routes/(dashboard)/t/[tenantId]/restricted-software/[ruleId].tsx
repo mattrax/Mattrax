@@ -5,7 +5,8 @@ import { Page, PageHeader, Panel, QueryError, formatDate } from "~/components/md
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
 import { Input, Label, Textarea } from "@mattrax/ui";
-import { toast } from "~/components/toast";
+import ConfirmDialog from "~/components/ui/confirm-dialog";
+import { toast, toastFailure } from "~/components/toast";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
 import type { RestrictedSoftwareAssignmentInfo, RestrictedSoftwareDetail } from "~/lib/enterprise";
 import {
@@ -125,6 +126,7 @@ function RestrictedSoftwareEditor() {
   const [targetType, setTargetType] = createSignal<"device" | "group">("device");
   const [targetId, setTargetId] = createSignal("");
   const [targetMode, setTargetMode] = createSignal<"include" | "exclude">("include");
+  const [confirmDelete, setConfirmDelete] = createSignal(false);
 
   createEffect(
     () => settledQueryData(detail),
@@ -207,6 +209,7 @@ function RestrictedSoftwareEditor() {
   });
 
   const save = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: async () => {
       const body = payload();
 
@@ -240,11 +243,12 @@ function RestrictedSoftwareEditor() {
       });
     },
     onError: (error) => {
-      toast.error("Could not save the rule", { description: String(error) });
+      toastFailure("Could not save the rule", error, "Try again in a moment.");
     },
   }));
 
   const saveAssignments = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: async () => {
       if (isNew()) return;
 
@@ -276,11 +280,12 @@ function RestrictedSoftwareEditor() {
       toast.success("Scope saved");
     },
     onError: (error) => {
-      toast.error("Could not save scope", { description: String(error) });
+      toastFailure("Could not save scope", error, "Try again in a moment.");
     },
   }));
 
   const remove = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.deleteRestrictedSoftware(params.tenantId, params.ruleId),
     onSuccess: () => {
       navigate(`/t/${params.tenantId}/restricted-software`);
@@ -289,9 +294,6 @@ function RestrictedSoftwareEditor() {
         queryKey: enterpriseKeys.restrictedSoftwareViolations(params.tenantId),
       });
       toast.success("Rule deleted");
-    },
-    onError: (error) => {
-      toast.error("Could not delete the rule", { description: String(error) });
     },
   }));
 
@@ -340,10 +342,7 @@ function RestrictedSoftwareEditor() {
                 variant="outline"
                 size="sm"
                 disabled={remove.isPending}
-                onClick={() => {
-                  if (window.confirm("Delete this rule and its violation history?"))
-                    remove.mutate();
-                }}
+                onClick={() => setConfirmDelete(true)}
               >
                 Delete rule
               </Button>
@@ -673,6 +672,19 @@ function RestrictedSoftwareEditor() {
             </Show>
           </Show>
         </Show>
+
+        <ConfirmDialog
+          open={confirmDelete()}
+          onOpenChange={setConfirmDelete}
+          title="Delete this rule?"
+          description="The rule, its scope and its violation history are removed. Installed software is not changed."
+          confirmLabel="Delete rule"
+          destructive
+          pending={remove.isPending}
+          error={remove.error}
+          requireText={settledQueryData(detail)?.rule.name ?? draft().name}
+          onConfirm={() => remove.mutate()}
+        />
       </Page>
     </Show>
   );

@@ -488,6 +488,7 @@ export default function PolicyDetailPage() {
    * diff emits a Delete for every OMA-URI that disappeared.
    */
   const setEnabled = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: (next: boolean) =>
       enterprise.patchPolicy(params.tenantId, params.policyId, {
         enabled: next,
@@ -519,6 +520,7 @@ export default function PolicyDetailPage() {
   }));
 
   const addConfigurations = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: (configurations: PolicyConfigurations) =>
       enterprise.patchPolicy(params.tenantId, params.policyId, {
         configurations,
@@ -541,6 +543,7 @@ export default function PolicyDetailPage() {
   }));
 
   const dup = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.duplicatePolicy(params.tenantId, params.policyId),
     onSuccess: ({ id }) => {
       navigate(`/t/${params.tenantId}/policies/${id}`);
@@ -549,6 +552,7 @@ export default function PolicyDetailPage() {
   }));
 
   const del = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () =>
       enterprise.deletePolicies(params.tenantId, params.policyId ? [params.policyId] : []),
     onMutate: async () => {
@@ -603,6 +607,7 @@ export default function PolicyDetailPage() {
   };
 
   const rollback = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: (deploymentId: string) =>
       enterprise.rollbackPolicy(params.tenantId, params.policyId, deploymentId),
     onSuccess: () => {
@@ -619,6 +624,7 @@ export default function PolicyDetailPage() {
   }));
 
   const sync = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.syncPolicies(params.tenantId, [params.policyId!]),
     onSuccess: () => toast.success("Policy sync requested"),
     onError: (error) =>
@@ -665,6 +671,7 @@ export default function PolicyDetailPage() {
   };
 
   const saveLockScreen = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: (value: { message: string; includeAssetTag: boolean }) =>
       enterprise.patchPolicy(params.tenantId, params.policyId, {
         configurations: {
@@ -691,6 +698,7 @@ export default function PolicyDetailPage() {
   }));
 
   const removeLockScreen = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () =>
       enterprise.patchPolicy(params.tenantId, params.policyId, {
         configurations: { [LOCK_SCREEN_KIND]: null },

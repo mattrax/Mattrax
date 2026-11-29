@@ -80,6 +80,8 @@ import {
   appleWarrantyUrl,
   DEVICE_ARTWORK_WIDTH,
 } from "~/lib/device-artwork";
+import { reportRenderFailure } from "~/components/error-boundary";
+import { copyToClipboard } from "~/components/toast";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import { defaultApplyNameToDevice, shouldQueueDeviceNamePush } from "~/lib/device-name";
 import { optimisticallyPatchItem, optimisticallyRemoveDevices } from "~/lib/optimistic";
@@ -294,6 +296,7 @@ function WindowsSecurityCard(props: {
   };
 
   const revealLaps = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: (reason: string) =>
       enterprise.getDeviceLapsPassword(props.tenantId, props.deviceId, reason),
     onSuccess: async (response) => {
@@ -312,6 +315,7 @@ function WindowsSecurityCard(props: {
   }));
 
   const revealBitlocker = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: (input: { keyId: string; reason: string }) =>
       enterprise.revealDeviceBitlockerKey(
         props.tenantId,
@@ -334,6 +338,7 @@ function WindowsSecurityCard(props: {
   }));
 
   const rotateBitlocker = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () =>
       enterprise.deviceAction(props.tenantId, props.deviceId, {
         action: "rotate-bitlocker-key",
@@ -342,6 +347,7 @@ function WindowsSecurityCard(props: {
   }));
 
   const rotateLaps = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () =>
       enterprise.deviceAction(props.tenantId, props.deviceId, {
         action: "rotate-local-admin-password",
@@ -350,6 +356,7 @@ function WindowsSecurityCard(props: {
   }));
 
   const collectDiagnostics = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () =>
       enterprise.deviceAction(props.tenantId, props.deviceId, {
         action: "collect-diagnostics",
@@ -1115,6 +1122,7 @@ function DeviceDetailContent() {
   };
 
   const saveUsers = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () =>
       enterprise.setDeviceUsers(params.tenantId, params.deviceId, [...selectedUsers()]),
     onSuccess: async () => {
@@ -1136,6 +1144,7 @@ function DeviceDetailContent() {
   const [appleUserMessage, setAppleUserMessage] = createSignal<string | null>(null);
 
   const appleUserAction = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: (input: { userId: string; action: AppleUserActionName }) =>
       enterprise.deviceAppleUserAction(
         params.tenantId,
@@ -1159,6 +1168,7 @@ function DeviceDetailContent() {
   }));
 
   const bindAppleIdentity = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: (input: { platformUserId: string; userId: string }) =>
       enterprise.bindAppleUserIdentity(
         params.tenantId,
@@ -1178,6 +1188,7 @@ function DeviceDetailContent() {
   }));
 
   const unbindAppleIdentity = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: (platformUserId: string) =>
       enterprise.unbindAppleUserIdentity(params.tenantId, params.deviceId, platformUserId),
     onSuccess: async () => {
@@ -1319,6 +1330,7 @@ function DeviceDetailContent() {
    * management name the administrator just saved.
    */
   const applyNameToDevice = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: (deviceName: string) =>
       enterprise.deviceAction(params.tenantId, params.deviceId, {
         action: "set-device-name",
@@ -1377,6 +1389,7 @@ function DeviceDetailContent() {
    * request's command expires.
    */
   const applyLockScreenMessage = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: (input: { message: string; includeAssetTag: boolean }) =>
       enterprise.deviceAction(params.tenantId, params.deviceId, {
         action: "set-lock-screen-message",
@@ -1399,6 +1412,7 @@ function DeviceDetailContent() {
 
   /** Drop the per-device override so the policy default (if any) applies again. */
   const clearLockScreenOverride = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () =>
       enterprise.patchDevice(params.tenantId, params.deviceId, {
         lockScreenMessage: null,
@@ -1425,6 +1439,7 @@ function DeviceDetailContent() {
   }));
 
   const save = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () =>
       enterprise.patchDevice(params.tenantId, params.deviceId, {
         name: name(),
@@ -1530,6 +1545,7 @@ function DeviceDetailContent() {
   let restoreGroupAdd: (() => void) | undefined;
 
   const addToGroup = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: (groupId: string) =>
       enterprise.patchGroupMembers(params.tenantId, groupId, {
         assign: { devices: [params.deviceId!] },
@@ -1578,6 +1594,7 @@ function DeviceDetailContent() {
   let restoreGroupRemove: (() => void) | undefined;
 
   const removeFromGroup = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: (groupId: string) =>
       enterprise.patchGroupMembers(params.tenantId, groupId, {
         unassign: { devices: [params.deviceId!] },
@@ -1620,6 +1637,7 @@ function DeviceDetailContent() {
   }));
 
   const sync = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.deviceAction(params.tenantId, params.deviceId),
     onSuccess: () => {
       toast.success("Sync requested", {
@@ -1809,6 +1827,7 @@ function DeviceDetailContent() {
   const [adeUrl, setAdeUrl] = createSignal<string | null>(null);
 
   const assignAbm = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => {
       const serial = deviceSerial();
 
@@ -1825,6 +1844,7 @@ function DeviceDetailContent() {
   }));
 
   const adeProfile = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => {
       const serial = deviceSerial();
 
@@ -1846,6 +1866,7 @@ function DeviceDetailContent() {
   const [localAdminPassword, setLocalAdminPassword] = createSignal<string | null>(null);
 
   const command = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: (payload: {
       action:
         | "lock"
@@ -1924,6 +1945,7 @@ function DeviceDetailContent() {
   }));
 
   const revealRecoveryKey = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.getDeviceRecoveryKey(params.tenantId, params.deviceId),
     onSuccess: (result) => {
       setRecoveryKey(result.recoveryKey);
@@ -1932,6 +1954,7 @@ function DeviceDetailContent() {
   }));
 
   const revealLocalAdmin = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.getDeviceLocalAdmin(params.tenantId, params.deviceId),
     onSuccess: (result) => setLocalAdminPassword(result.password),
   }));
@@ -1939,6 +1962,7 @@ function DeviceDetailContent() {
   // Destructive actions close the confirm dialog only after success; on error
   // the dialog stays open so its `ErrorText` is visible.
   const unenroll = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.deviceUnenroll(params.tenantId, params.deviceId),
     onMutate: async () => {
       const restore = await optimisticallyPatchItem(
@@ -1965,6 +1989,7 @@ function DeviceDetailContent() {
   }));
 
   const revokeIdentity = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.revokeDeviceIdentity(params.tenantId, params.deviceId),
     onSuccess: async () => {
       await invalidate();
@@ -1973,6 +1998,7 @@ function DeviceDetailContent() {
   }));
 
   const remove = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () =>
       enterprise.deleteDevices(params.tenantId, params.deviceId ? [params.deviceId] : []),
     onMutate: async () => {
@@ -2320,13 +2346,7 @@ function DeviceDetailContent() {
 
     if (!key) return;
 
-    try {
-      await navigator.clipboard.writeText(key);
-      setRecoveryCopied(true);
-    } catch {
-      // Clipboard permissions can be denied; the key stays selectable.
-      setRecoveryCopied(false);
-    }
+    setRecoveryCopied(await copyToClipboard(key, "Recovery key"));
   };
 
   const openRecoveryDialog = () => {
@@ -3296,17 +3316,36 @@ function DeviceDetailContent() {
                   <Show when={row()!.proto === "apple" && row()!.serial}>
                     {(serial) => (
                       <Errored
-                        fallback={() => (
-                          <DetailCard
-                            title="Apple Business Manager"
-                            description="Automated Device Enrollment state for this serial."
-                          >
-                            <p class="text-xs text-muted-foreground">
-                              This serial is not in the tenant's Apple Business Manager inventory.
-                              Upload an ABM credential and sync devices in Settings → Management.
-                            </p>
-                          </DetailCard>
-                        )}
+                        fallback={(error, reset) => {
+                          // The panel threw while rendering. That says nothing
+                          // about the serial's inventory, so report the real
+                          // failure with an Error ID instead of sending the
+                          // operator to upload a credential and resync.
+                          const failure =
+                            raisedFailure(error()) ??
+                            `Unrecognised render failure: ${String(error())}`;
+                          const reference = reportRenderFailure("dashboard", failure);
+
+                          return (
+                            <DetailCard
+                              title="Apple Business Manager"
+                              description="Automated Device Enrollment state for this serial."
+                            >
+                              <QueryError error={failure} onRetry={reset} />
+                              <p class="mt-3 text-xs text-muted-foreground">
+                                Error ID{" "}
+                                <code class="font-mono text-xs text-foreground">{reference}</code>.{" "}
+                                <a
+                                  class="font-medium text-foreground underline underline-offset-2"
+                                  href={`/t/${params.tenantId}/settings/management`}
+                                >
+                                  Open Apple Business Manager settings
+                                </a>
+                                .
+                              </p>
+                            </DetailCard>
+                          );
+                        }}
                       >
                         <AbmPanel
                           tenantId={params.tenantId}
@@ -4275,7 +4314,13 @@ function DeviceDetailContent() {
                               </div>
                             </Show>
                           </Show>
-                          <ErrorText error={appleUserAction.error} />
+                          <ErrorText
+                            error={
+                              appleUserAction.error ??
+                              bindAppleIdentity.error ??
+                              unbindAppleIdentity.error
+                            }
+                          />
                           <Show when={appleUserMessage()}>
                             {(text) => (
                               <p
@@ -5526,6 +5571,7 @@ function DeviceAttributesPanel(props: {
   }));
 
   const collect = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: (attributeId: string) =>
       enterprise.collectDeviceAttribute(props.tenantId, props.deviceId, attributeId),
     onSuccess: () => {
@@ -5580,6 +5626,7 @@ function DeviceAttributesPanel(props: {
   };
 
   const save = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => {
       const current = draft();
       const original = baseline();

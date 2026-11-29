@@ -18,7 +18,7 @@ import type { TenantEnrollmentInfo } from "~/lib/enterprise";
 import { optimisticallyUpdateCollection, optimisticUpdate } from "~/lib/optimistic";
 import { preloadPage } from "~/lib/page-data";
 import { queryClient } from "~/lib/query-client";
-import { toast } from "~/components/toast";
+import { copyToClipboard, toast } from "~/components/toast";
 import { ReadOnlyNotice, useCan } from "~/lib/permissions";
 import { cn } from "~/lib/utils";
 import Chip from "~/components/settings/status-chip";
@@ -86,6 +86,7 @@ export default function EnrollmentSettingsPage() {
   );
 
   const saveQuestions = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () =>
       enterprise.patchEnrollmentQuestions(params.tenantId, {
         questions: questionRows().map((row, index) => ({
@@ -178,6 +179,7 @@ export default function EnrollmentSettingsPage() {
     qc.invalidateQueries({ queryKey: enterpriseKeys.enrollment(params.tenantId) });
 
   const save = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => {
       if (maxDevices() < 0) throw new Error("Enter a maximum device count, or 0 for unlimited.");
 
@@ -211,6 +213,7 @@ export default function EnrollmentSettingsPage() {
   }));
 
   const reset = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.resetTenantEnrollment(params.tenantId),
     onSuccess: async () => {
       setConfirmReset(false);
@@ -222,6 +225,7 @@ export default function EnrollmentSettingsPage() {
     qc.invalidateQueries({ queryKey: enterpriseKeys.scepCa(params.tenantId) });
 
   const rotateCa = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.rotateTenantScepCa(params.tenantId),
     onSuccess: async () => {
       setConfirmRotateCa(false);
@@ -230,6 +234,7 @@ export default function EnrollmentSettingsPage() {
   }));
 
   const importCa = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () =>
       enterprise.importTenantScepCa(params.tenantId, {
         certificatePem: caCertificatePem(),
@@ -273,7 +278,7 @@ export default function EnrollmentSettingsPage() {
             <Button
               variant="outline"
               class="flex-1 sm:flex-none"
-              onClick={() => navigator.clipboard.writeText(url())}
+              onClick={() => void copyToClipboard(url(), "Enrollment URL")}
               disabled={!enrollment.data}
             >
               Copy
@@ -340,7 +345,10 @@ export default function EnrollmentSettingsPage() {
               variant="outline"
               class="shrink-0"
               onClick={() =>
-                navigator.clipboard.writeText(enrollment.data?.windowsDiscoveryUrl ?? "")
+                void copyToClipboard(
+                  enrollment.data?.windowsDiscoveryUrl ?? "",
+                  "Windows enrollment URL",
+                )
               }
             >
               Copy
@@ -551,7 +559,7 @@ export default function EnrollmentSettingsPage() {
           <Button
             variant="outline"
             class="shrink-0"
-            onClick={() => navigator.clipboard.writeText(scepCa.data?.scepUrl ?? "")}
+            onClick={() => void copyToClipboard(scepCa.data?.scepUrl ?? "", "SCEP URL")}
             disabled={!scepCa.data?.scepUrl}
           >
             Copy

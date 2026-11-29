@@ -103,6 +103,7 @@ export default function BillingSettingsPage() {
   const billing = useQuery(() => enterpriseQueries.billing(params.tenantId));
 
   const portal = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.billingPortal(params.tenantId, globalThis.location.href),
     onSuccess: ({ url }) => {
       globalThis.location.href = url;
@@ -118,6 +119,7 @@ export default function BillingSettingsPage() {
   }));
 
   const checkout = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.billingCheckout(params.tenantId),
     onSuccess: ({ url }) => {
       globalThis.location.href = url;

@@ -484,6 +484,7 @@ export default function GroupDetailPage() {
   }));
 
   const sync = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.syncGroups(params.tenantId, [params.groupId!]),
     onSuccess: () => {
       toast.success("Group sync requested");
@@ -496,6 +497,7 @@ export default function GroupDetailPage() {
   }));
 
   const dup = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.duplicateGroup(params.tenantId, params.groupId),
     onSuccess: ({ id }) => {
       navigate(`/t/${params.tenantId}/groups/${id}`);
@@ -504,6 +506,7 @@ export default function GroupDetailPage() {
   }));
 
   const del = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () =>
       enterprise.deleteGroups(params.tenantId, params.groupId ? [params.groupId] : []),
     onMutate: async () => {

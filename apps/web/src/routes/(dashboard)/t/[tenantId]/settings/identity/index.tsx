@@ -12,6 +12,7 @@ import { Input } from "@mattrax/ui";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
 import type { TenantSecuritySettings } from "~/lib/enterprise";
 import { optimisticallyRemoveCollectionItems, optimisticUpdate } from "~/lib/optimistic";
+import { copyToClipboard } from "~/components/toast";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import { preloadPage } from "~/lib/page-data";
 import { queryClient } from "~/lib/query-client";
@@ -55,6 +56,7 @@ export default function IdentitySettingsPage() {
   );
 
   const saveSecurity = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () =>
       enterprise.patchTenantSecurity(params.tenantId, { requireMfa: requireTenantMfa() }),
     onMutate: async () =>
@@ -82,6 +84,7 @@ export default function IdentitySettingsPage() {
   };
 
   const approveRecovery = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: (token: string) => enterprise.approveAccountRecovery(params.tenantId, token),
     onSuccess: () => {
       setSearchParams({ recoveryToken: undefined }, { replace: true });
@@ -100,6 +103,7 @@ export default function IdentitySettingsPage() {
   } | null>(null);
 
   const create = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () =>
       enterprise.createScimToken(params.tenantId, {
         name: name(),
@@ -117,6 +121,7 @@ export default function IdentitySettingsPage() {
   }));
 
   const revoke = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: (tokenId: string) => enterprise.revokeScimToken(params.tenantId, tokenId),
     onMutate: async (tokenId) =>
       optimisticallyRemoveCollectionItems(qc, enterpriseKeys.scim(params.tenantId), "tokens", [
@@ -181,6 +186,7 @@ export default function IdentitySettingsPage() {
   };
 
   const saveSso = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () =>
       enterprise.patchSsoConfig(params.tenantId, {
         enabled: ssoEnabled(),
@@ -303,12 +309,9 @@ export default function IdentitySettingsPage() {
               size="xs"
               variant="outline"
               onClick={async () => {
-                try {
-                  await navigator.clipboard.writeText(baseUrl());
+                if (await copyToClipboard(baseUrl(), "SCIM base URL")) {
                   setCopiedUrl(true);
                   setTimeout(() => setCopiedUrl(false), 1500);
-                } catch {
-                  // Clipboard access can be denied; the URL stays selectable.
                 }
               }}
             >
@@ -379,7 +382,7 @@ export default function IdentitySettingsPage() {
                 <Button
                   size="sm"
                   variant="outline"
-                  onClick={() => navigator.clipboard.writeText(value().token)}
+                  onClick={() => void copyToClipboard(value().token, "SCIM token")}
                 >
                   Copy token
                 </Button>

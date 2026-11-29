@@ -491,6 +491,29 @@ describe("enterprise service tenant flow", () => {
     expect(afterDelete.dashboards[0].isDefault).toBe(true);
   });
 
+  it("rejects an unsupported widget type as a typed bad request", async () => {
+    const { service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+    const dashboard = await runEffect(
+      service.createDashboard(request(headers), tenant.id, { name: "Widgets" }),
+    );
+
+    await expect(
+      runEffect(
+        service.createDashboardWidget(request(headers), tenant.id, dashboard.id, {
+          type: "not-a-widget" as never,
+          title: "Bad widget",
+        }),
+      ),
+    ).rejects.toMatchObject({
+      _tag: "EnterpriseBadRequest",
+      message: "Choose a supported dashboard widget type.",
+    });
+  });
+
   it("maps the batched dashboard query to the dashboard read permission", () => {
     expect(permissionForMethod("listDashboards")).toBe("dashboards.read");
     expect(permissionForMethod("getDashboard")).toBe("dashboards.read");

@@ -515,6 +515,7 @@ export default function ApplicationDetailPage() {
   >();
 
   const install = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.installApplication(params.tenantId, params.applicationId),
     onMutate: () => setInstallNotice(undefined),
     // Nothing queued is not a success: report why instead of showing a green
@@ -540,6 +541,7 @@ export default function ApplicationDetailPage() {
   const [confirmUninstall, setConfirmUninstall] = createSignal(false);
 
   const uninstall = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.uninstallApplication(params.tenantId, params.applicationId),
     onMutate: () => setInstallNotice(undefined),
     onSuccess: (result) => {
@@ -563,6 +565,7 @@ export default function ApplicationDetailPage() {
   }));
 
   const saveStorefronts = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () =>
       enterprise.patchApplicationStorefronts(params.tenantId, params.applicationId, {
         storefronts: storefronts().map((storefront) => {
@@ -587,6 +590,7 @@ export default function ApplicationDetailPage() {
   }));
 
   const refreshStorefronts = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () =>
       enterprise.refreshApplicationStorefronts(params.tenantId, params.applicationId),
     onSuccess: async (result) => {
@@ -610,6 +614,7 @@ export default function ApplicationDetailPage() {
   }));
 
   const unlink = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () =>
       enterprise.unlinkApplicationAssignments(params.tenantId, params.applicationId, {
         reason: "Application unavailable in the App Store",
@@ -628,6 +633,7 @@ export default function ApplicationDetailPage() {
   }));
 
   const upload = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: async () => {
       const file = await selectFile("*/*");
 
@@ -644,6 +650,7 @@ export default function ApplicationDetailPage() {
   }));
 
   const uploadInstaller = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: async (installerId: string) => {
       const file = await selectFile("*/*");
 
@@ -667,6 +674,7 @@ export default function ApplicationDetailPage() {
   const [confirmDelete, setConfirmDelete] = createSignal(false);
 
   const remove = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.deleteApplications(params.tenantId, [params.applicationId!]),
     onMutate: () =>
       optimisticallyRemoveCollectionItems(

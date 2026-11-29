@@ -8,7 +8,7 @@ import type {
   StripeCustomer,
   StripeInvoice,
 } from "@mattrax/effect-stripe";
-import { EnterpriseStripeError } from "@mattrax/enterprise-domain";
+import { EnterpriseNotConfigured, EnterpriseStripeError } from "@mattrax/enterprise-domain";
 import type {
   BillingCheckoutRequest,
   BillingInvoice,
@@ -67,7 +67,8 @@ export type BillingInvoicesInput = {
   readonly organization: BillingTenant;
 };
 
-export type BillingError = EnterpriseStripeError;
+/** Stripe outages and a deployment with no billing configuration. */
+export type BillingError = EnterpriseStripeError | EnterpriseNotConfigured;
 
 export type BillingOperations = {
   readonly summary: (input: BillingSummaryInput) => Effect.Effect<BillingSummary, BillingError>;
@@ -112,7 +113,7 @@ const iso = (date: Date | number | null | undefined) => {
 };
 
 const notConfigured = () =>
-  new EnterpriseStripeError({ message: "Billing is not configured for this deployment." });
+  new EnterpriseNotConfigured({ message: "Billing is not configured for this deployment." });
 
 const unavailable = () =>
   new EnterpriseStripeError({ message: "Billing is temporarily unavailable. Try again shortly." });
@@ -121,7 +122,11 @@ const dbFailed = () => new EnterpriseStripeError({ message: "Could not load bill
 
 const asBillingError = <A, R>(effect: Effect.Effect<A, unknown, R>) =>
   effect.pipe(
-    Effect.mapError((cause) => (cause instanceof EnterpriseStripeError ? cause : dbFailed())),
+    Effect.mapError((cause) =>
+      cause instanceof EnterpriseStripeError || cause instanceof EnterpriseNotConfigured
+        ? cause
+        : dbFailed(),
+    ),
   );
 
 const httpsLinkOrNull = (value: string | null | undefined): string | null => {

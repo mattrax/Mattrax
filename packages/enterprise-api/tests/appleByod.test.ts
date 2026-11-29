@@ -4,7 +4,15 @@ import { describe, expect, it } from "vitest";
 import { installGlobal } from "../../config/testing/globals.ts";
 import { recorder } from "../../config/testing/recorder.ts";
 import { Db } from "@mattrax/enterprise-core";
-import { EnterpriseService as EnterpriseServiceTag } from "@mattrax/enterprise-domain";
+import {
+  EnterpriseBadRequest,
+  EnterpriseConflict,
+  EnterpriseForbidden,
+  EnterpriseInternal,
+  EnterpriseNotConfigured,
+  EnterpriseNotFound,
+  EnterpriseService as EnterpriseServiceTag,
+} from "@mattrax/enterprise-domain";
 import {
   appleByodBlockers,
   appleByodChallengeProblem,
@@ -560,6 +568,125 @@ describe("Apple BYOD route host and token security", () => {
       expect((await handler(request())).status).toBe(401);
     } finally {
       await dispose();
+    }
+  });
+
+  it("answers typed profile failures with their own status instead of one generic 503", async () => {
+    const token = "c".repeat(43);
+    const tokenHash = await sha256Hex(token);
+    const requestHash = await sha256Hex("request-body");
+    const db = makeDb({
+      apple_byod_config: [byodConfigRow()],
+      apple_byod_enrollment: [enrollmentRow({ tokenHash, requestHash })],
+    });
+    const notConfigured = makeRouteHandler(db, {
+      getAppleByodEnrollmentProfile: () =>
+        Effect.fail(
+          new EnterpriseNotConfigured({
+            message: "Apple push notifications are not configured for this tenant.",
+          }),
+        ) as never,
+    });
+
+    try {
+      const response = await notConfigured.handler(
+        new Request("https://school.example/mdm/apple/byod/org-1/enroll", {
+          method: "POST",
+          body: "request-body",
+          headers: { host: "school.example", authorization: "Bearer " + token },
+        }),
+      );
+
+      expect(response.status).toBe(503);
+      expect(await response.text()).toContain("Apple push notifications");
+    } finally {
+      await notConfigured.dispose();
+    }
+
+    const other = makeDb({
+      apple_byod_config: [byodConfigRow()],
+      apple_byod_enrollment: [enrollmentRow({ tokenHash, requestHash })],
+    });
+    const missingTenant = makeRouteHandler(other, {
+      getAppleByodEnrollmentProfile: () =>
+        Effect.fail(new EnterpriseNotFound({ message: "Tenant not found." })) as never,
+    });
+
+    try {
+      const response = await missingTenant.handler(
+        new Request("https://school.example/mdm/apple/byod/org-1/enroll", {
+          method: "POST",
+          body: "request-body",
+          headers: { host: "school.example", authorization: "Bearer " + token },
+        }),
+      );
+
+      expect(response.status).toBe(404);
+      expect(await response.text()).toBe("Tenant not found.");
+    } finally {
+      await missingTenant.dispose();
+    }
+  });
+
+  it("maps other typed profile failures to their own status", async () => {
+    const token = "d".repeat(43);
+    const tokenHash = await sha256Hex(token);
+    const requestHash = await sha256Hex("request-body");
+    const cases = [
+      {
+        error: new EnterpriseForbidden({ message: "Forbidden profile." }),
+        status: 403,
+        text: "Forbidden profile.",
+      },
+      {
+        error: new EnterpriseConflict({ message: "Enrollment already finished." }),
+        status: 409,
+        text: "Enrollment already finished.",
+      },
+      {
+        error: new EnterpriseBadRequest({ message: "The profile request is malformed." }),
+        status: 400,
+        text: "The profile request is malformed.",
+      },
+      {
+        error: new EnterpriseInternal({
+          message: "SQL exploded while signing the profile.",
+        }),
+        status: 503,
+        text: "The BYOD enrollment service is temporarily unavailable.",
+      },
+    ];
+
+    for (const testCase of cases) {
+      const db = makeDb({
+        apple_byod_config: [byodConfigRow()],
+        apple_byod_enrollment: [enrollmentRow({ tokenHash, requestHash })],
+      });
+      const { handler, dispose } = makeRouteHandler(db, {
+        getAppleByodEnrollmentProfile: () => Effect.fail(testCase.error) as never,
+      });
+
+      try {
+        const response = await handler(
+          new Request("https://school.example/mdm/apple/byod/org-1/enroll", {
+            method: "POST",
+            body: "request-body",
+            headers: { host: "school.example", authorization: "Bearer " + token },
+          }),
+        );
+
+        expect(response.status, testCase.error._tag).toBe(testCase.status);
+        const body = await response.text();
+
+        if (testCase.status === 503) {
+          expect(body).toContain(testCase.text);
+          expect(body).toContain("Reference: byod-");
+        } else {
+          expect(body).toBe(testCase.text);
+        }
+      } finally {
+        await dispose();
+      }
     }
   });
 
