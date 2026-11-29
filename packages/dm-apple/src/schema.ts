@@ -1,4 +1,11 @@
 import { Data, Schema } from "effect";
+import type {
+  AppleReturnToServiceConfiguration,
+  DdmDeclarationItem,
+  DdmDeclarationItems,
+  DdmTokens,
+} from "@mattrax/management-backend";
+import type { PlistValue } from "@mattrax/plist";
 
 export { PlistParseError, PlistSerializeError } from "@mattrax/plist";
 
@@ -14,6 +21,21 @@ export class DeviceUnenrolled extends Data.TaggedError("DeviceUnenrolled")<{}> {
 export class DeclarationNotFound extends Data.TaggedError("DeclarationNotFound")<{
   declarationId: string;
 }> {}
+
+/**
+ * A decoded plist dictionary.
+ *
+ * `PlistValue` also contains `Date`, `Uint8Array` and `ArrayBuffer`, which are
+ * objects but cannot be indexed by key. Naming the guard keeps the plist
+ * parsers honest instead of casting after a partial `typeof` check.
+ */
+export const isPlistObject = (value: unknown): value is { readonly [key: string]: PlistValue } =>
+  typeof value === "object" &&
+  value !== null &&
+  !Array.isArray(value) &&
+  !(value instanceof Date) &&
+  !(value instanceof Uint8Array) &&
+  !(value instanceof ArrayBuffer);
 
 /**
  * Device and user identifiers Apple sends on every check-in.
@@ -266,4 +288,192 @@ export const resolveCheckinChannel = (
     userShortName: identifiers.UserShortName,
     userLongName: identifiers.UserLongName,
   };
+};
+
+/**
+ * DDM and return-to-service wire shapes.
+ *
+ * These are derived from the canonical `@mattrax/management-backend` Schemas
+ * rather than copied as plain objects. Every key map must name every canonical
+ * field (or every field it sends), so adding or renaming a server-side field
+ * fails the build here until the matching plist key is chosen. The exported
+ * `…MatchesCanonical` aliases prove the decoding Schema and the mapped type are
+ * the same shape, so neither copy can drift without a compile error.
+ */
+
+type WireKeys<Source> = { readonly [K in keyof Source]: string };
+
+type Mapped<Source, Keys extends WireKeys<Source>> = {
+  readonly [K in keyof Source as Keys[K]]: Source[K];
+};
+
+type SameShape<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+
+type Assert<T extends true> = T;
+
+/**
+ * Rename canonical fields onto their plist keys.
+ *
+ * Unset optional fields are omitted instead of serialised, which is the shape
+ * Apple expects: a disabled Return to Service must not carry an empty
+ * `WiFiProfileData` or `BootstrapToken`.
+ */
+const mapKeys = <Source extends object, const Keys extends WireKeys<Source>>(
+  source: Source,
+  keys: Keys,
+): Mapped<Source, Keys> =>
+  Object.fromEntries(
+    (Object.keys(keys) as Array<keyof Source>)
+      .filter((sourceKey) => source[sourceKey] !== undefined)
+      .map((sourceKey) => [keys[sourceKey], source[sourceKey]]),
+  ) as Mapped<Source, Keys>;
+
+const ddmDeclarationItemKeys = {
+  identifier: "Identifier",
+  serverToken: "ServerToken",
+} as const satisfies WireKeys<DdmDeclarationItem>;
+
+export type DdmDeclarationItemResponse = Mapped<DdmDeclarationItem, typeof ddmDeclarationItemKeys>;
+
+export const DdmDeclarationItemResponse = Schema.Struct({
+  Identifier: Schema.String,
+  ServerToken: Schema.String,
+});
+
+/** Compile-time proof that the Schema above still decodes the mapped shape. */
+export type DdmDeclarationItemResponseMatchesCanonical = Assert<
+  SameShape<typeof DdmDeclarationItemResponse.Type, DdmDeclarationItemResponse>
+>;
+
+const ddmDeclarationItemsKeys = {
+  activations: "Activations",
+  configurations: "Configurations",
+  assets: "Assets",
+  management: "Management",
+} as const satisfies WireKeys<DdmDeclarationItems>;
+
+/**
+ * Every canonical category is a list of declaration items. The conditional
+ * makes a category that stops being one a compile error instead of a wire shape
+ * that silently omits the new payload.
+ */
+type DdmDeclarationCategories = {
+  readonly [
+    K in keyof DdmDeclarationItems
+  ]: DdmDeclarationItems[K] extends ReadonlyArray<DdmDeclarationItem>
+    ? ReadonlyArray<DdmDeclarationItemResponse>
+    : never;
+};
+
+export type DdmDeclarationItemsResponse = {
+  readonly Declarations: Mapped<DdmDeclarationCategories, typeof ddmDeclarationItemsKeys>;
+  readonly DeclarationsToken: string;
+};
+
+export const DdmDeclarationItemsResponse = Schema.Struct({
+  Declarations: Schema.Struct({
+    Activations: Schema.Array(DdmDeclarationItemResponse),
+    Configurations: Schema.Array(DdmDeclarationItemResponse),
+    Assets: Schema.Array(DdmDeclarationItemResponse),
+    Management: Schema.Array(DdmDeclarationItemResponse),
+  }),
+  DeclarationsToken: Schema.String,
+});
+
+/** Compile-time proof that the Schema above still decodes the mapped shape. */
+export type DdmDeclarationItemsResponseMatchesCanonical = Assert<
+  SameShape<typeof DdmDeclarationItemsResponse.Type, DdmDeclarationItemsResponse>
+>;
+
+// The per-type tokens are backend bookkeeping; only the combined declarations
+// token crosses to the device. A new canonical field must still be classified
+// here instead of being dropped silently.
+const ddmTokensKeys = {
+  declarationsToken: "DeclarationsToken",
+} as const satisfies WireKeys<
+  Omit<DdmTokens, "activationsToken" | "configurationsToken" | "assetsToken" | "managementToken">
+>;
+
+export type DdmTokensResponse = {
+  readonly SyncTokens: Mapped<Pick<DdmTokens, keyof typeof ddmTokensKeys>, typeof ddmTokensKeys> & {
+    /** Generated per response; this is not a canonical backend field. */
+    readonly Timestamp: string;
+  };
+};
+
+export const DdmTokensResponse = Schema.Struct({
+  SyncTokens: Schema.Struct({
+    DeclarationsToken: Schema.String,
+    Timestamp: Schema.String,
+  }),
+});
+
+/** Compile-time proof that the Schema above still decodes the mapped shape. */
+export type DdmTokensResponseMatchesCanonical = Assert<
+  SameShape<typeof DdmTokensResponse.Type, DdmTokensResponse>
+>;
+
+const returnToServiceKeys = {
+  enabled: "Enabled",
+  wifiProfileData: "WiFiProfileData",
+  bootstrapToken: "BootstrapToken",
+} as const satisfies WireKeys<Omit<AppleReturnToServiceConfiguration, "reason">>;
+
+/**
+ * `reason` is diagnostics only and deliberately absent: it must never reach the
+ * device.
+ */
+export type AppleReturnToServiceResponse = Mapped<
+  Pick<AppleReturnToServiceConfiguration, keyof typeof returnToServiceKeys>,
+  typeof returnToServiceKeys
+>;
+
+export const AppleReturnToServiceResponse = Schema.Struct({
+  Enabled: Schema.Boolean,
+  WiFiProfileData: Schema.optional(Schema.Uint8Array),
+  BootstrapToken: Schema.optional(Schema.Uint8Array),
+});
+
+/** Compile-time proof that the Schema above still decodes the mapped shape. */
+export type AppleReturnToServiceResponseMatchesCanonical = Assert<
+  SameShape<typeof AppleReturnToServiceResponse.Type, AppleReturnToServiceResponse>
+>;
+
+/** Build the `tokens` endpoint response from the canonical backend tokens. */
+export const ddmTokensResponse = (
+  tokens: Pick<DdmTokens, "declarationsToken">,
+  timestamp: string,
+): DdmTokensResponse => ({
+  SyncTokens: {
+    ...mapKeys(tokens, ddmTokensKeys),
+    Timestamp: timestamp,
+  },
+});
+
+/** Build the `declaration-items` endpoint response from the canonical items. */
+export const ddmDeclarationItemsResponse = (
+  items: DdmDeclarationItems,
+  declarationsToken: string,
+): DdmDeclarationItemsResponse => {
+  const toResponse = (item: DdmDeclarationItem): DdmDeclarationItemResponse =>
+    mapKeys(item, ddmDeclarationItemKeys);
+
+  return {
+    Declarations: {
+      Activations: items.activations.map(toResponse),
+      Configurations: items.configurations.map(toResponse),
+      Assets: items.assets.map(toResponse),
+      Management: items.management.map(toResponse),
+    },
+    DeclarationsToken: declarationsToken,
+  };
+};
+
+/** Build the device-facing Return to Service plist body. */
+export const appleReturnToServiceResponse = (
+  configuration: AppleReturnToServiceConfiguration,
+): AppleReturnToServiceResponse => {
+  if (!configuration.enabled) return { Enabled: false };
+
+  return mapKeys(configuration, returnToServiceKeys);
 };

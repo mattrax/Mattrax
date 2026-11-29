@@ -22,6 +22,7 @@ import {
   GetBootstrapTokenPlist,
   SetBootstrapTokenPlist,
   ReturnToServicePlist,
+  appleReturnToServiceResponse,
   resolveCheckinChannel,
 } from "./schema.js";
 import type { appleMdmApi } from "./domain.js";
@@ -71,12 +72,6 @@ const commandBytes = (command: {
     CommandUUID: command.commandUUID,
     Command: Object.fromEntries(entries),
   });
-};
-
-type ReturnToServiceResponse = {
-  Enabled: boolean;
-  WiFiProfileData?: PlistValue;
-  BootstrapToken?: PlistValue;
 };
 
 export const appleMdmHandlers = (handlers: HttpApiBuilder.Handlers.FromGroup<typeof appleMdmApi>) =>
@@ -403,16 +398,7 @@ function handleMdm(request: HttpServerRequest.HttpServerRequest, maxBodySize: By
             if (!checkinScope) return HttpServerResponse.empty({ status: 400 });
 
             const configuration = yield* service.handleReturnToService(checkinScope);
-
-            const response: ReturnToServiceResponse = { Enabled: configuration.enabled };
-
-            if (configuration.enabled) {
-              if (configuration.wifiProfileData)
-                response["WiFiProfileData"] = configuration.wifiProfileData;
-
-              if (configuration.bootstrapToken)
-                response["BootstrapToken"] = configuration.bootstrapToken;
-            }
+            const response = appleReturnToServiceResponse(configuration);
 
             return HttpServerResponse.text(yield* serializePlist({ ReturnToService: response }), {
               contentType: "application/xml",
@@ -438,13 +424,12 @@ function handleMdm(request: HttpServerRequest.HttpServerRequest, maxBodySize: By
             // login session.
             if (!result) return HttpServerResponse.empty({ status: 410 });
 
-            // SAFETY: the branch builds one of two string-keyed dictionaries, both
-            // of which are valid plist dictionaries.
-            const body = (
+            // Both branches build a string-keyed dictionary, which is a plist
+            // value without narrowing.
+            const body: PlistValue =
               result.digestChallenge !== undefined
                 ? { DigestChallenge: result.digestChallenge }
-                : { AuthToken: result.authToken ?? "" }
-            ) as PlistValue;
+                : { AuthToken: result.authToken ?? "" };
 
             return HttpServerResponse.text(yield* serializePlist(body), {
               contentType: "application/xml",
