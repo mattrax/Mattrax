@@ -82,22 +82,34 @@ export const ADMX_LIMITS = {
   maxZipBundleBytes: 4_194_304,
 } as const;
 
-export type AdmxErrorCode =
-  | "file-too-large"
-  | "unsupported-file"
-  | "xml-too-large"
-  | "xml-too-deep"
-  | "dtd-not-allowed"
-  | "malformed-xml"
-  | "wrong-root"
-  | "too-many-policies"
-  | "zip-invalid"
-  | "zip-unsupported"
-  | "zip-too-large"
-  | "zip-encrypted";
+export const ADMX_ERROR_CODES = [
+  "file-too-large",
+  "unsupported-file",
+  "xml-too-large",
+  "xml-too-deep",
+  "dtd-not-allowed",
+  "malformed-xml",
+  "wrong-root",
+  "too-many-policies",
+  "zip-invalid",
+  "zip-unsupported",
+  "zip-too-large",
+  "zip-encrypted",
+] as const;
 
-/** Every parse failure surfaced to the UI is one of these. */
+export type AdmxErrorCode = (typeof ADMX_ERROR_CODES)[number];
+
+/**
+ * Every parse failure surfaced to the UI is one of these. The tag keeps the
+ * failure distinguishable from a genuine parser defect; the code refines it
+ * for the review screen without matching on the message.
+ *
+ * The parser is synchronous and throws, and the review screen constructs this
+ * with a positional code, so it stays an Error with a tag rather than a Schema
+ * class whose constructor would be decoded.
+ */
 export class AdmxImportError extends Error {
+  readonly _tag = "AdmxImportError" as const;
   readonly code: AdmxErrorCode;
 
   constructor(code: AdmxErrorCode, message: string) {

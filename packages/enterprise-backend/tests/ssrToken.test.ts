@@ -4,11 +4,19 @@ import {
   PERMISSIONS,
   SSR_TOKEN_MAX_LENGTH,
   SSR_TOKEN_TTL_MILLIS,
+  SsrRevisionExpired,
+  SsrTokenExpired,
+  SsrTokenInvalid,
   ssrSessionFingerprint,
   ssrTenantPermissions,
 } from "@mattrax/enterprise-domain";
 import { describe, expect, it } from "vitest";
-import { signSsrToken, verifySsrToken } from "../src/Account/ssrToken.ts";
+import {
+  signSsrRevision,
+  signSsrToken,
+  verifySsrRevision,
+  verifySsrToken,
+} from "../src/Account/ssrToken.ts";
 import type { SignSsrTokenInput } from "../src/Account/ssrToken.ts";
 import { signToken } from "@mattrax/enterprise-tokens";
 
@@ -113,6 +121,43 @@ describe("SSR bootstrap token", () => {
     await expect(
       run(verifySsrToken(secret, signed!.token, Date.now() + SSR_TOKEN_TTL_MILLIS + 1)),
     ).rejects.toThrow(/Expired/);
+  });
+
+  it("reports the expiry and invalid-payload cases as typed failures", async () => {
+    const signed = await run(signSsrToken(secret, input()));
+    const expired = await run(
+      verifySsrToken(secret, signed!.token, Date.now() + SSR_TOKEN_TTL_MILLIS + 1).pipe(Effect.flip),
+    );
+
+    expect(expired).toBeInstanceOf(SsrTokenExpired);
+    expect(expired).toMatchObject({ _tag: "SsrTokenExpired", message: "Expired SSR token" });
+
+    const foreignPurpose = await run(
+      signToken(secret, {
+        sub: "user-1",
+        email: "owner@example.com",
+        exp: Date.now() + 60_000,
+        purpose: "password-reset",
+      }),
+    );
+    const invalid = await run(verifySsrToken(secret, foreignPurpose).pipe(Effect.flip));
+
+    expect(invalid).toBeInstanceOf(SsrTokenInvalid);
+    expect(invalid).toMatchObject({ _tag: "SsrTokenInvalid", message: "Invalid SSR token" });
+  });
+
+  it("reports an expired revision as a typed failure", async () => {
+    const signed = await run(
+      signSsrRevision(secret, { sessionId: "session-1", authRevision: "revision-1" }),
+    );
+    const failure = await run(
+      verifySsrRevision(secret, signed!.token, Date.now() + SSR_TOKEN_TTL_MILLIS + 1).pipe(
+        Effect.flip,
+      ),
+    );
+
+    expect(failure).toBeInstanceOf(SsrRevisionExpired);
+    expect(failure).toMatchObject({ _tag: "SsrRevisionExpired" });
   });
 
   it("rejects a tampered signature", async () => {

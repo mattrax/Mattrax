@@ -2,7 +2,11 @@ import { DateTime, Effect, Option, Schema } from "effect";
 import {
   SSR_TOKEN_MAX_LENGTH,
   SSR_TOKEN_TTL_MILLIS,
+  SsrRevisionExpired,
+  SsrRevisionInvalid,
   SsrRevisionPayload,
+  SsrTokenExpired,
+  SsrTokenInvalid,
   SsrTokenPayload,
   ssrSessionFingerprint,
 } from "@mattrax/enterprise-domain";
@@ -164,11 +168,13 @@ export const verifySsrToken = (secret: string, token: string, now?: number) =>
     const raw = yield* verifyToken(secret, token);
     const currentTime = now ?? DateTime.toEpochMillis(yield* DateTime.now);
 
-    if (raw.exp <= currentTime) return yield* Effect.fail(new Error("Expired SSR token"));
+    if (raw.exp <= currentTime)
+      return yield* Effect.fail(new SsrTokenExpired({ message: "Expired SSR token" }));
 
     const payload = Option.getOrUndefined(decodePayload(raw));
 
-    if (payload === undefined) return yield* Effect.fail(new Error("Invalid SSR token"));
+    if (payload === undefined)
+      return yield* Effect.fail(new SsrTokenInvalid({ message: "Invalid SSR token" }));
 
     return payload;
   });
@@ -180,11 +186,13 @@ export const verifySsrRevision = (secret: string, token: string, now?: number) =
     const raw = yield* verifyToken(secret, token);
     const currentTime = now ?? DateTime.toEpochMillis(yield* DateTime.now);
 
-    if (raw.exp <= currentTime) return yield* Effect.fail(new Error("Expired SSR revision"));
+    if (raw.exp <= currentTime)
+      return yield* Effect.fail(new SsrRevisionExpired({ message: "Expired SSR revision" }));
 
     const payload = Option.getOrUndefined(decodeRevision(raw));
 
-    if (payload === undefined) return yield* Effect.fail(new Error("Invalid SSR revision"));
+    if (payload === undefined)
+      return yield* Effect.fail(new SsrRevisionInvalid({ message: "Invalid SSR revision" }));
 
     return payload;
   });
