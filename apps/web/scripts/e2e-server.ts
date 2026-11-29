@@ -233,8 +233,8 @@ const settle = mode === "dev" ? Effect.sleep(Duration.seconds(10)) : Effect.void
 
 // One program, one clock: the readiness deadline and the warm-up delay cannot
 // drift from each other the way hand-rolled Date.now() loops do.
-await Effect.runPromise(waitForServer().pipe(Effect.andThen(settle))).catch(() => {
-  throw new Error("dev server did not become healthy in time");
+await Effect.runPromise(waitForServer().pipe(Effect.andThen(settle))).catch((cause: unknown) => {
+  throw new Error("dev server did not become healthy in time", { cause });
 });
 
 // Keep the wrapper alive while the dev server runs; Playwright stops it.

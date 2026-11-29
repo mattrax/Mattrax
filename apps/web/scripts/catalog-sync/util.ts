@@ -28,50 +28,41 @@ const timeoutError = (source: string): SourceError =>
   new SourceError(source, "timed out after 60 seconds");
 
 /**
- * One attempt plus the retry policy. The timeout interrupts the fetch through
- * the abort signal `Effect.tryPromise` supplies, and a timeout is retried like
- * any other transient failure.
+ * One attempt plus the retry policy. The body read is inside the timed effect:
+ * a server that sends headers and then stalls must not hang the sync forever.
+ * The timeout interrupts the fetch through the abort signal `Effect.tryPromise`
+ * supplies, and a timeout is retried like any other transient failure.
  */
-const fetchResponseEffect = (
+const fetchEffect = <A>(
   url: string,
-  source: string = url,
-): Effect.Effect<Response, SourceError> =>
+  source: string,
+  read: (response: Response) => Promise<A>,
+): Effect.Effect<A, SourceError> =>
   Effect.tryPromise({
-    try: (signal) => fetch(url, { redirect: "follow", signal }),
-    catch: (cause) => new SourceError(source, "request failed", cause),
+    try: async (signal) => {
+      const response = await fetch(url, { redirect: "follow", signal });
+
+      if (!response.ok) throw new SourceError(source, `HTTP ${response.status}`);
+
+      try {
+        return await read(response);
+      } catch (cause) {
+        throw new SourceError(source, "failed to read body", cause);
+      }
+    },
+    catch: (cause) =>
+      cause instanceof SourceError ? cause : new SourceError(source, "request failed", cause),
   }).pipe(
-    Effect.flatMap((response) =>
-      response.ok
-        ? Effect.succeed(response)
-        : Effect.fail(new SourceError(source, `HTTP ${response.status}`)),
-    ),
     Effect.timeout(FETCH_TIMEOUT),
     Effect.mapError((cause) => (cause instanceof SourceError ? cause : timeoutError(source))),
     Effect.retry({ schedule: Schedule.exponential(RETRY_BASE), times: RETRIES }),
   );
 
-const fetchResponse = (url: string, source: string = url): Promise<Response> =>
-  Effect.runPromise(fetchResponseEffect(url, source));
+export const fetchArrayBuffer = (url: string, source: string = url): Promise<ArrayBuffer> =>
+  Effect.runPromise(fetchEffect(url, source, (response) => response.arrayBuffer()));
 
-export const fetchArrayBuffer = async (url: string, source: string = url): Promise<ArrayBuffer> => {
-  const response = await fetchResponse(url, source);
-
-  try {
-    return await response.arrayBuffer();
-  } catch (cause) {
-    throw new SourceError(source, "failed to read body", cause);
-  }
-};
-
-export const fetchText = async (url: string, source: string = url): Promise<string> => {
-  const response = await fetchResponse(url, source);
-
-  try {
-    return await response.text();
-  } catch (cause) {
-    throw new SourceError(source, "failed to read body", cause);
-  }
-};
+export const fetchText = (url: string, source: string = url): Promise<string> =>
+  Effect.runPromise(fetchEffect(url, source, (response) => response.text()));
 
 /** Parsed JSON is untrusted vendor data; callers narrow the result themselves. */
 export const fetchJson = async (url: string, source: string = url): Promise<unknown> => {
