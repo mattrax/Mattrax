@@ -5,6 +5,7 @@ import { useInfiniteQuery } from "@tanstack/solid-query";
 import { Option, Schema } from "effect";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { ErrorText, Panel, QueryError } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import { Badge, FilterBar, LoadingState } from "@mattrax/ui";
 import type { FilterCondition, FilterField } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
@@ -111,12 +112,6 @@ const daysAgo = (days: number) => {
   date.setDate(date.getDate() - days);
 
   return isoDay(date);
-};
-
-const formatDate = (value: string) => {
-  const date = new Date(value);
-
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
 };
 
 const AuditMetadata = Schema.Struct({
@@ -618,11 +613,7 @@ export default function AuditSettingsPage() {
               onChange={applyFilters}
               label="More filters"
             />
-            <span
-              role="status"
-              aria-live="polite"
-              class="mr-auto text-xs text-muted-foreground"
-            >
+            <span role="status" aria-live="polite" class="mr-auto text-xs text-muted-foreground">
               <Show
                 when={entries().length > 0}
                 fallback={
@@ -740,7 +731,12 @@ export default function AuditSettingsPage() {
                       <>
                         <tr class="transition-colors hover:bg-hover">
                           <td class="whitespace-nowrap px-2.5 py-1.5 align-middle font-mono text-xs tabular-nums text-muted-foreground">
-                            {formatDate(entry.createdAt)}
+                            <TimeHoverCard
+                              label="Audit entry"
+                              value={entry.createdAt}
+                              display="local"
+                              class="w-auto whitespace-nowrap"
+                            />
                           </td>
                           <td class="max-w-60 px-2.5 py-1.5 align-middle">
                             <div class="flex min-w-0 items-center gap-1.5">

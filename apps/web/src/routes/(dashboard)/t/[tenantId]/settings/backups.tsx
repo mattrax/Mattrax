@@ -9,6 +9,7 @@ import type {
 } from "@mattrax/enterprise-domain/client";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { ErrorText, Panel, QueryError } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import { Button } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
 import {
@@ -131,8 +132,14 @@ function RestoreDiff(props: { preview: RestorePreview; pending: boolean; current
           </Show>
         </p>
         <p class="mt-0.5 text-muted-foreground">
-          Exported {new Date(props.preview.exportedAt).toLocaleString()} ·{" "}
-          {props.preview.totals.groups} groups · {props.preview.totals.policies} policies ·{" "}
+          Exported{" "}
+          <TimeHoverCard
+            label="Exported"
+            value={props.preview.exportedAt}
+            display="local"
+            class="inline w-auto"
+          />{" "}
+          · {props.preview.totals.groups} groups · {props.preview.totals.policies} policies ·{" "}
           {props.preview.totals.applications} applications · {props.preview.totals.preRegistrations}{" "}
           pre-registrations · {props.preview.totals.deviceAssignments} device assignments ·{" "}
           {props.preview.totals.userAssignments} user assignments
@@ -651,7 +658,12 @@ export default function BackupsSettingsPage() {
                   {(backups.data?.backups ?? []).slice(0, 8).map((run) => (
                     <tr class="transition-colors duration-150 ease-swift hover:bg-surface">
                       <td class="whitespace-nowrap px-3 py-2 text-muted-foreground">
-                        {new Date(run.startedAt).toLocaleString()}
+                        <TimeHoverCard
+                          label="Backup started"
+                          value={run.startedAt}
+                          display="local"
+                          class="w-auto whitespace-nowrap"
+                        />
                       </td>
                       <td class="px-3 py-2 capitalize text-muted-foreground">{run.trigger}</td>
                       <td class="px-3 py-2">

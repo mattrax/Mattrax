@@ -3,14 +3,8 @@ import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useNavigate } from "~/lib/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
-import {
-  EmptyState,
-  ErrorText,
-  Page,
-  PageHeader,
-  QueryError,
-  relativeTime,
-} from "~/components/mdm/common";
+import { EmptyState, ErrorText, Page, PageHeader, QueryError } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import { DashboardWidgetBatchProvider } from "~/components/dashboard/widget";
 import DashboardPreview from "~/components/dashboard/preview";
 import { Button } from "@mattrax/ui";
@@ -438,7 +432,9 @@ export default function DashboardsPage() {
                           </span>
                           <Show when={isDashboardPinned(tenantId(), dashboard.id)}>
                             <span class="ml-auto inline-flex items-center gap-1 text-xs text-muted-foreground">
-                              <span class="inline-flex fill-current"><Pin class="size-3" /></span>
+                              <span class="inline-flex fill-current">
+                                <Pin class="size-3" />
+                              </span>
                               Pinned
                             </span>
                           </Show>
@@ -458,7 +454,12 @@ export default function DashboardsPage() {
 
                         <div class="mt-auto flex items-center justify-between gap-2 pt-4">
                           <span class="truncate text-xs text-muted-foreground">
-                            Updated {relativeTime(dashboard.updatedAt)}
+                            Updated{" "}
+                            <TimeHoverCard
+                              label="Dashboard updated"
+                              value={dashboard.updatedAt}
+                              class="inline w-auto"
+                            />
                           </span>
                           <DashboardCardMenu
                             dashboard={dashboard}
@@ -526,11 +527,7 @@ export default function DashboardsPage() {
               autofocus
             />
           </label>
-          <ScopeTagSelect
-            tenantId={params.tenantId!}
-            value={scopeTags()}
-            onChange={setScopeTags}
-          />
+          <ScopeTagSelect tenantId={params.tenantId!} value={scopeTags()} onChange={setScopeTags} />
           <Show when={error()}>
             <p role="alert" class="text-xs text-destructive">
               {error()}

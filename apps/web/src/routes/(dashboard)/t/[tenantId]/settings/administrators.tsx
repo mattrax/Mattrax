@@ -5,7 +5,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { PERMISSION_GROUPS, BULK_MEMBER_LIMIT } from "@mattrax/enterprise-domain/client";
 import type { Permission } from "@mattrax/enterprise-domain/client";
-import { ErrorText, Panel, QueryError, formatDate, relativeTime } from "~/components/mdm/common";
+import { ErrorText, Panel, QueryError } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import { toast } from "~/components/toast";
 import { errorMessage } from "~/lib/errors";
 import { bulkFailureReason, bulkReport, runBulkBatches, rolePatch } from "~/lib/bulk-members";
@@ -102,29 +103,6 @@ const statusTone = (item: TenantInvitation) => {
       return "neutral" as const;
   }
 };
-
-/** Future dates read better as "in 6d"; past ones use the shared relative helper. */
-function relativeExpiry(value: string | null | undefined) {
-  if (!value) return "—";
-  const date = new Date(value);
-
-  if (Number.isNaN(date.getTime())) return value;
-  const diff = date.getTime() - Date.now();
-  const magnitude = Math.abs(diff);
-
-  if (magnitude < 60_000) return diff >= 0 ? "in a moment" : "just now";
-  const minutes = Math.round(magnitude / 60_000);
-
-  if (minutes < 60) return diff > 0 ? `in ${minutes}m` : `${minutes}m ago`;
-  const hours = Math.round(minutes / 60);
-
-  if (hours < 24) return diff > 0 ? `in ${hours}h` : `${hours}h ago`;
-  const days = Math.round(hours / 24);
-
-  if (days < 30) return diff > 0 ? `in ${days}d` : `${days}d ago`;
-
-  return formatDate(value);
-}
 
 type InviteResult = {
   id: string;
@@ -1088,7 +1066,13 @@ export default function AdministratorsSettingsPage() {
                   <p class="mt-1 text-xs leading-relaxed text-muted-foreground">
                     Sent to <span class="font-medium text-foreground">{result().email}</span> as{" "}
                     <span class="font-medium text-foreground">{result().roleName}</span>. Expires{" "}
-                    <time datetime={result().expiresAt}>{formatDate(result().expiresAt)}</time>.
+                    <TimeHoverCard
+                      label="Invitation expires"
+                      value={result().expiresAt}
+                      display="local"
+                      class="inline w-auto"
+                    />
+                    .
                   </p>
                   <code class="mt-2 block break-all rounded-md border border-border bg-muted p-2 font-mono text-xs text-muted-foreground">
                     {result().inviteUrl}
@@ -1171,7 +1155,13 @@ export default function AdministratorsSettingsPage() {
               <p class="mt-1 text-xs leading-relaxed text-muted-foreground">
                 Sent to <span class="font-medium text-foreground">{result().targetEmail}</span>.
                 Ownership moves only when they accept. Expires{" "}
-                <time datetime={result().expiresAt}>{formatDate(result().expiresAt)}</time>.
+                <TimeHoverCard
+                  label="Transfer expires"
+                  value={result().expiresAt}
+                  display="local"
+                  class="inline w-auto"
+                />
+                .
               </p>
               <code class="mt-2 block break-all rounded-md border border-border bg-muted p-2 font-mono text-xs text-muted-foreground">
                 {result().acceptUrl}
@@ -1212,9 +1202,12 @@ export default function AdministratorsSettingsPage() {
                   Ownership moves only when{" "}
                   <span class="font-medium text-foreground">{transfer().target.email}</span> accepts
                   the emailed link. It expires{" "}
-                  <time datetime={transfer().expiresAt}>
-                    {relativeExpiry(transfer().expiresAt)}
-                  </time>
+                  <TimeHoverCard
+                    label="Transfer expires"
+                    value={transfer().expiresAt}
+                    fallback="never"
+                    class="inline w-auto"
+                  />
                   .
                 </p>
                 <Show when={canCancel()}>
@@ -1569,7 +1562,13 @@ export default function AdministratorsSettingsPage() {
                   ? "Email sent to "
                   : "Email could not be sent — copy this link for "}
                 <span class="font-medium text-foreground">{notice().email}</span>. Expires{" "}
-                <time datetime={notice().expiresAt}>{formatDate(notice().expiresAt)}</time>.
+                <TimeHoverCard
+                  label="Invitation expires"
+                  value={notice().expiresAt}
+                  display="local"
+                  class="inline w-auto"
+                />
+                .
               </p>
               <code class="mt-2 block break-all rounded-md border border-border bg-muted p-2 font-mono text-xs text-muted-foreground">
                 {notice().inviteUrl}
@@ -1655,22 +1654,29 @@ export default function AdministratorsSettingsPage() {
                         <p class="mt-1 flex flex-wrap gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
                           <span>
                             Created{" "}
-                            <time datetime={item.createdAt} title={formatDate(item.createdAt)}>
-                              {relativeTime(item.createdAt)}
-                            </time>
+                            <TimeHoverCard
+                              label="Invitation created"
+                              value={item.createdAt}
+                              class="inline w-auto"
+                            />
                           </span>
                           <span>
                             Sent{" "}
-                            <time datetime={item.lastSentAt} title={formatDate(item.lastSentAt)}>
-                              {relativeTime(item.lastSentAt)}
-                            </time>
+                            <TimeHoverCard
+                              label="Invitation sent"
+                              value={item.lastSentAt}
+                              class="inline w-auto"
+                            />
                             <Show when={item.sendCount > 1}> · {item.sendCount} times</Show>
                           </span>
                           <span>
                             Expires{" "}
-                            <time datetime={item.expiresAt} title={formatDate(item.expiresAt)}>
-                              {relativeExpiry(item.expiresAt)}
-                            </time>
+                            <TimeHoverCard
+                              label="Invitation expires"
+                              value={item.expiresAt}
+                              fallback="never"
+                              class="inline w-auto"
+                            />
                           </span>
                         </p>
                       </div>

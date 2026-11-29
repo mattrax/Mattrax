@@ -3,15 +3,8 @@ import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { Match } from "effect";
 import { useInfiniteQuery } from "@tanstack/solid-query";
 import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
-import {
-  EmptyState,
-  formatDate,
-  LinkButton,
-  Page,
-  PageHeader,
-  PlatformBadge,
-  relativeTime,
-} from "~/components/mdm/common";
+import { EmptyState, LinkButton, Page, PageHeader, PlatformBadge } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import ApplicationViewTabs from "~/components/mdm/application-view-tabs";
 import { MdmTable } from "~/components/mdm/entity-table";
 import type { MdmSortState } from "~/components/mdm/entity-table";
@@ -344,12 +337,11 @@ export default function ApplicationsPage() {
             sort: (row) => row.updatedAt,
             sortId: "updatedAt",
             cell: (row) => (
-              <span class="block min-w-0">
-                <span class="block whitespace-nowrap text-xs">{relativeTime(row.updatedAt)}</span>
-                <span class="block truncate text-xs text-muted-foreground">
-                  {formatDate(row.updatedAt)}
-                </span>
-              </span>
+              <TimeHoverCard
+                label="Updated"
+                value={row.updatedAt}
+                class="w-auto whitespace-nowrap text-xs"
+              />
             ),
           },
           {
@@ -359,9 +351,12 @@ export default function ApplicationsPage() {
             sort: (row) => row.createdAt,
             sortId: "createdAt",
             cell: (row) => (
-              <span class="whitespace-nowrap text-xs text-muted-foreground">
-                {formatDate(row.createdAt)}
-              </span>
+              <TimeHoverCard
+                label="Created"
+                value={row.createdAt}
+                display="local"
+                class="w-auto whitespace-nowrap text-xs text-muted-foreground"
+              />
             ),
           },
         ]}

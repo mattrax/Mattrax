@@ -2,6 +2,7 @@ import { createEffect, createSignal, For, Show } from "solid-js";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import type { AppleByodConfigInfo } from "@mattrax/enterprise-domain/client";
 import { ErrorText, Panel } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import { Button } from "@mattrax/ui";
 import { Info } from "~/components/ui/app-icons";
 import Chip from "~/components/settings/status-chip";
@@ -132,9 +133,15 @@ export default function AppleByodPanel(props: {
                   Public test
                 </p>
                 <p class="mt-1 text-xs font-medium text-foreground">
-                  {info().validatedAt
-                    ? `Passed ${new Date(info().validatedAt!).toLocaleString()}`
-                    : "Not verified"}
+                  <Show when={info().validatedAt} fallback={<>Not verified</>}>
+                    Passed{" "}
+                    <TimeHoverCard
+                      label="Public test passed"
+                      value={info().validatedAt}
+                      display="local"
+                      class="inline w-auto"
+                    />
+                  </Show>
                 </p>
               </div>
               <div class="rounded-lg border border-border p-3">
@@ -142,11 +149,20 @@ export default function AppleByodPanel(props: {
                   Real device
                 </p>
                 <p class="mt-1 text-xs font-medium text-foreground">
-                  {info().hardwareValidatedAt
-                    ? `Validated ${new Date(info().hardwareValidatedAt!).toLocaleDateString()}`
-                    : info().hardwareValidationRequired
-                      ? "Required"
-                      : "Not required"}
+                  <Show
+                    when={info().hardwareValidatedAt}
+                    fallback={
+                      <>{info().hardwareValidationRequired ? "Required" : "Not required"}</>
+                    }
+                  >
+                    Validated{" "}
+                    <TimeHoverCard
+                      label="Real device validated"
+                      value={info().hardwareValidatedAt}
+                      display="local"
+                      class="inline w-auto"
+                    />
+                  </Show>
                 </p>
               </div>
             </div>
@@ -311,8 +327,8 @@ export default function AppleByodPanel(props: {
             <Show when={info().hosted}>
               <p class="rounded-lg border border-border bg-surface p-3 text-xs leading-relaxed text-muted-foreground">
                 This is a Mattrax Cloud deployment. Per-tenant custom hostnames are not available
-                yet (issues 460 and 526), so account-driven enrollment needs a self-hosted deployment on the
-                organisation's verified domain.
+                yet (issues 460 and 526), so account-driven enrollment needs a self-hosted
+                deployment on the organisation's verified domain.
               </p>
             </Show>
 

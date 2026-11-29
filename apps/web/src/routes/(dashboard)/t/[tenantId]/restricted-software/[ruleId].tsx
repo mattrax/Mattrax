@@ -2,7 +2,8 @@ import { useParams } from "@solidjs/router";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
-import { Page, PageHeader, Panel, QueryError, formatDate } from "~/components/mdm/common";
+import { Page, PageHeader, Panel, QueryError } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
 import { Input, Label, Textarea } from "@mattrax/ui";
@@ -369,7 +370,12 @@ function RestrictedSoftwareEditor() {
           description="Detect an application in the inventory and act on it where the platform supports enforcement."
           meta={
             <Show when={!isNew() && settledQueryData(detail)}>
-              <span>{formatDate(settledQueryData(detail)!.rule.updatedAt)}</span>
+              <TimeHoverCard
+                label="Updated"
+                value={settledQueryData(detail)!.rule.updatedAt}
+                display="local"
+                class="w-auto"
+              />
             </Show>
           }
           actions={

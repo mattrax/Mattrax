@@ -12,6 +12,7 @@ import {
 } from "solid-js";
 import { Match, Option, Schema } from "effect";
 import type { MdmColumn, MdmSortState } from "~/components/mdm/entity-table";
+import TimeHoverCard from "~/components/time-hover-card";
 import { Button } from "@mattrax/ui";
 import { Badge, EmptyState, FilterBar, Skeleton } from "@mattrax/ui";
 import type { FilterCondition, FilterField } from "@mattrax/ui";
@@ -235,7 +236,6 @@ export default function DevicesPage() {
   const {
     devicePresence,
     ErrorText,
-    formatDeviceDate,
     LinkButton,
     Page,
     PageHeader,
@@ -243,7 +243,6 @@ export default function DevicesPage() {
     PlatformMark,
     PresenceDot,
     QueryError,
-    relativeTime,
     usePresenceNow,
   } = deps.common;
   const { MdmTable } = deps.table;
@@ -1232,7 +1231,12 @@ export default function DevicesPage() {
       sortId: "enrolledAt",
       class: "text-right",
       cell: (row) => (
-        <span class="tabular-nums text-muted-foreground">{formatDeviceDate(row.enrolledAt)}</span>
+        <TimeHoverCard
+          label="Enrolled"
+          value={row.enrolledAt}
+          display="local"
+          class="w-auto whitespace-nowrap tabular-nums text-xs text-muted-foreground"
+        />
       ),
       defaultHidden: true,
     },
@@ -1249,11 +1253,11 @@ export default function DevicesPage() {
         return (
           <span class="flex items-center justify-end gap-1.5 tabular-nums text-muted-foreground">
             <PresenceDot online={presence.online} />
-            <span
-              title={`${formatDeviceDate(row.lastSeenAt)} · ${presence.online ? "Online" : "Offline"}`}
-            >
-              {relativeTime(row.lastSeenAt)}
-            </span>
+            <TimeHoverCard
+              label={`Last seen (${presence.online ? "online" : "offline"})`}
+              value={row.lastSeenAt}
+              class="w-auto whitespace-nowrap text-xs"
+            />
           </span>
         );
       },
@@ -1363,11 +1367,7 @@ export default function DevicesPage() {
           isFetching={devices.isFetching}
           onRefresh={() => void devices.refetch()}
           onLoadMore={() => {
-            if (
-              devices.hasNextPage &&
-              !devices.isFetchingNextPage &&
-              !devices.isFetchNextPageError
-            )
+            if (devices.hasNextPage && !devices.isFetchingNextPage && !devices.isFetchNextPageError)
               void devices.fetchNextPage().catch(() => {});
           }}
           hasMore={devices.hasNextPage}

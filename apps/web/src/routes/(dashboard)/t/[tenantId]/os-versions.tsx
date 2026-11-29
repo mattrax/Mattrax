@@ -19,6 +19,7 @@ import {
   QueryError,
 } from "~/components/mdm/common";
 import OsComplianceTag from "~/components/os-compliance-badge";
+import TimeHoverCard from "~/components/time-hover-card";
 import { Button } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
@@ -317,9 +318,22 @@ export default function OsVersionsPage() {
                   <Panel
                     title={`${platformLabel(platform.platform)} — ${platform.counts.total} ${platform.counts.total === 1 ? "device" : "devices"}`}
                     description={
-                      platform.minimumVersion
-                        ? `Minimum ${platform.minimumVersion}${platform.deferralEndsAt ? ` · grace until ${new Date(platform.deferralEndsAt).toLocaleDateString()}` : ""}`
-                        : "No minimum version configured for this platform."
+                      platform.minimumVersion ? (
+                        <>
+                          Minimum {platform.minimumVersion}
+                          <Show when={platform.deferralEndsAt}>
+                            {" · grace until "}
+                            <TimeHoverCard
+                              label="Grace period ends"
+                              value={platform.deferralEndsAt}
+                              display="local"
+                              class="inline w-auto"
+                            />
+                          </Show>
+                        </>
+                      ) : (
+                        "No minimum version configured for this platform."
+                      )
                     }
                     actions={
                       <div class="flex items-center gap-2">
@@ -507,21 +521,31 @@ export default function OsVersionsPage() {
                                         </Show>
                                       </td>
                                       <td class="px-2 py-1.5 text-muted-foreground">
-                                        {row.reason === "deferral_active" && row.deferralEndsAt
-                                          ? `Deferred until ${new Date(row.deferralEndsAt).toLocaleDateString()}`
-                                          : osComplianceReasonText({
-                                              status: row.status,
-                                              reason: row.reason,
-                                              platform: platform.platform,
-                                              currentVersion: row.currentVersion,
-                                              minimumVersion: platform.minimumVersion,
-                                              targetVersion: row.targetVersion,
-                                              latestVersion: null,
-                                              enforcement: platform.enforcement,
-                                              enforced: false,
-                                              updateKnowledge: "unknown",
-                                              deferralEndsAt: row.deferralEndsAt,
-                                            })}
+                                        {row.reason === "deferral_active" && row.deferralEndsAt ? (
+                                          <>
+                                            Deferred until{" "}
+                                            <TimeHoverCard
+                                              label="Deferred until"
+                                              value={row.deferralEndsAt}
+                                              display="local"
+                                              class="inline w-auto"
+                                            />
+                                          </>
+                                        ) : (
+                                          osComplianceReasonText({
+                                            status: row.status,
+                                            reason: row.reason,
+                                            platform: platform.platform,
+                                            currentVersion: row.currentVersion,
+                                            minimumVersion: platform.minimumVersion,
+                                            targetVersion: row.targetVersion,
+                                            latestVersion: null,
+                                            enforcement: platform.enforcement,
+                                            enforced: false,
+                                            updateKnowledge: "unknown",
+                                            deferralEndsAt: row.deferralEndsAt,
+                                          })
+                                        )}
                                       </td>
                                       <td class="px-2 py-1.5">
                                         <OsComplianceTag

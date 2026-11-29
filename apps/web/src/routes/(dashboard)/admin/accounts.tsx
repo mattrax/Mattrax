@@ -6,13 +6,13 @@ import type { AdminAccountInfo, AdminAccountsQuery } from "@mattrax/enterprise-d
 import {
   DataTable,
   EmptyState,
-  formatDate,
   Page,
   PageHeader,
   PageSkeleton,
   Panel,
   QueryError,
 } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
@@ -237,7 +237,14 @@ export default function AdminAccountsPage() {
                   },
                   {
                     header: "Created",
-                    cell: (account) => formatDate(account.createdAt),
+                    cell: (account) => (
+                      <TimeHoverCard
+                        label="Created"
+                        value={account.createdAt}
+                        display="local"
+                        class="w-auto whitespace-nowrap text-xs"
+                      />
+                    ),
                   },
                   {
                     header: "Platform access",

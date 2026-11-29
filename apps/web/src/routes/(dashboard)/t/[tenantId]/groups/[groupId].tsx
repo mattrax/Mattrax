@@ -5,16 +5,8 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tansta
 import { GroupNode } from "@mattrax/enterprise-domain/client";
 import { Option, Schema } from "effect";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
-import {
-  ErrorText,
-  Field,
-  Page,
-  PageHeader,
-  Panel,
-  QueryError,
-  formatDate,
-  formatDeviceDate,
-} from "~/components/mdm/common";
+import { ErrorText, Field, Page, PageHeader, Panel, QueryError } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import GroupRuleBuilder from "~/components/mdm/group-rules";
 import StaleWriteBanner from "~/components/stale-write-banner";
 import { MdmTable } from "~/components/mdm/entity-table";
@@ -767,7 +759,13 @@ export default function GroupDetailPage() {
             </span>
             <Show when={row()!.kind === "dynamic" && row()!.lastEvaluatedAt}>
               <span class="text-xs text-muted-foreground">
-                Evaluated {formatDate(row()!.lastEvaluatedAt)}
+                Evaluated{" "}
+                <TimeHoverCard
+                  label="Last evaluated"
+                  value={row()!.lastEvaluatedAt}
+                  display="local"
+                  class="inline w-auto"
+                />
               </span>
             </Show>
           </div>
@@ -1489,7 +1487,14 @@ export default function GroupDetailPage() {
                     {
                       id: "lastSeen",
                       header: "Last seen",
-                      cell: (device) => formatDeviceDate(device.lastSeenAt),
+                      cell: (device) => (
+                        <TimeHoverCard
+                          label="Last seen"
+                          value={device.lastSeenAt}
+                          display="utc"
+                          class="w-auto whitespace-nowrap text-xs"
+                        />
+                      ),
                     },
                   ]}
                 />
@@ -1774,9 +1779,12 @@ export default function GroupDetailPage() {
                     id: "updated",
                     header: "Updated",
                     cell: (policy) => (
-                      <span class="whitespace-nowrap text-xs text-muted-foreground">
-                        {new Date(policy.updatedAt).toLocaleString()}
-                      </span>
+                      <TimeHoverCard
+                        label="Policy updated"
+                        value={policy.updatedAt}
+                        display="local"
+                        class="w-auto whitespace-nowrap text-xs text-muted-foreground"
+                      />
                     ),
                   },
                 ]}

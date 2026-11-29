@@ -4,6 +4,7 @@ import { useNavigate } from "~/lib/navigation";
 import { createEffect, createMemo, createSignal, onSettled, Show } from "solid-js";
 import type { OwnershipTransferPreviewResponse } from "@mattrax/enterprise-domain/client";
 import { ErrorText } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import { Button } from "@mattrax/ui";
 import { Spinner } from "@mattrax/ui";
 import { authClient } from "~/lib/auth";
@@ -340,12 +341,12 @@ export default function AcceptOwnershipPage() {
                   <>
                     <dt class="text-muted-foreground">Expires</dt>
                     <dd class="text-foreground">
-                      <time datetime={expiresAt()}>
-                        {new Date(expiresAt()).toLocaleString(undefined, {
-                          dateStyle: "medium",
-                          timeStyle: "short",
-                        })}
-                      </time>
+                      <TimeHoverCard
+                        label="Expires"
+                        value={expiresAt()}
+                        display="local"
+                        class="w-auto"
+                      />
                     </dd>
                   </>
                 )}

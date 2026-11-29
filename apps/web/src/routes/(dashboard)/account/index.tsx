@@ -8,6 +8,7 @@ import type { Permission } from "@mattrax/enterprise-domain/client";
 import AccountActivity from "~/components/account-activity";
 import AccountSecurity from "~/components/account-security";
 import { Field, Page, PageHeader, Panel } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import ThemeSwitcher from "~/components/theme-switcher";
 import PermissionPicker from "~/components/permission-picker";
 import {
@@ -33,10 +34,7 @@ import { routes } from "~/lib/routes";
 import { refreshMeAfterEmailVerification } from "~/lib/me-refresh";
 import { cachedMe, preloadAccountPage } from "~/lib/route-preload";
 import { queryClient } from "~/lib/query-client";
-import {
-  accountApiTokensKey,
-  accountApiTokensQueryOptions,
-} from "~/lib/account-queries";
+import { accountApiTokensKey, accountApiTokensQueryOptions } from "~/lib/account-queries";
 
 export const route = {
   preload: (args: RoutePreloadFuncArgs) => {
@@ -221,9 +219,7 @@ export default function AccountPage() {
   const tokensPending = () => tokensQuery.isPending;
   const [tokensActionError, setTokensActionError] = createSignal<string | null>(null);
   const tokensError = () =>
-    tokensQuery.error
-      ? errorMessage(raisedFailure(tokensQuery.error))
-      : tokensActionError();
+    tokensQuery.error ? errorMessage(raisedFailure(tokensQuery.error)) : tokensActionError();
   const [revokingToken, setRevokingToken] = createSignal<string | null>(null);
 
   const refetchTokens = async () => {
@@ -237,9 +233,7 @@ export default function AccountPage() {
   const sessions = () => sessionsQuery.data;
   const [sessionsActionError, setSessionsActionError] = createSignal<string | null>(null);
   const sessionsError = () =>
-    sessionsQuery.error
-      ? errorMessage(raisedFailure(sessionsQuery.error))
-      : sessionsActionError();
+    sessionsQuery.error ? errorMessage(raisedFailure(sessionsQuery.error)) : sessionsActionError();
 
   const refetchSessions = async () => {
     setSessionsActionError(null);
@@ -250,13 +244,9 @@ export default function AccountPage() {
     setSessionsActionError(null);
 
     // Drop the row immediately; a failed revoke puts it back.
-    const previous = queryClient.getQueryData<AccountSessions>(
-      enterpriseKeys.accountSessions(),
-    );
-    queryClient.setQueryData<AccountSessions>(
-      enterpriseKeys.accountSessions(),
-      (value) =>
-        value ? { sessions: value.sessions.filter((item) => item.id !== id) } : value,
+    const previous = queryClient.getQueryData<AccountSessions>(enterpriseKeys.accountSessions());
+    queryClient.setQueryData<AccountSessions>(enterpriseKeys.accountSessions(), (value) =>
+      value ? { sessions: value.sessions.filter((item) => item.id !== id) } : value,
     );
 
     try {
@@ -753,10 +743,20 @@ export default function AccountPage() {
                   </div>
                   <p class="mt-0.5 text-xs leading-relaxed text-muted-foreground">
                     {scopeLabel(connection.permissions, connection.scopes)} · Connected{" "}
-                    {new Date(connection.createdAt).toLocaleDateString()} · Last used{" "}
-                    {connection.lastUsedAt
-                      ? new Date(connection.lastUsedAt).toLocaleString()
-                      : "never"}
+                    <TimeHoverCard
+                      label="Connected"
+                      value={connection.createdAt}
+                      display="local"
+                      class="inline w-auto"
+                    />{" "}
+                    · Last used{" "}
+                    <TimeHoverCard
+                      label="Last used"
+                      value={connection.lastUsedAt}
+                      display="local"
+                      fallback="never"
+                      class="inline w-auto"
+                    />
                     {connection.requestCount > 0
                       ? ` · ${connection.requestCount} action${connection.requestCount === 1 ? "" : "s"}`
                       : ""}
@@ -831,11 +831,28 @@ export default function AccountPage() {
                     </Show>
                   </p>
                   <p class="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-                    {item.lastUsedAt
-                      ? `Last used ${relativeTime(item.lastUsedAt)}`
-                      : "Not used since sign-in"}
-                    {" · "}Signed in {new Date(item.createdAt).toLocaleString()}
-                    {" · "}expires {new Date(item.expiresAt).toLocaleString()}
+                    <Show when={item.lastUsedAt} fallback={<>Not used since sign-in</>}>
+                      Last used{" "}
+                      <TimeHoverCard
+                        label="Last used"
+                        value={item.lastUsedAt}
+                        class="inline w-auto"
+                      />
+                    </Show>
+                    {" · "}Signed in{" "}
+                    <TimeHoverCard
+                      label="Signed in"
+                      value={item.createdAt}
+                      display="local"
+                      class="inline w-auto"
+                    />
+                    {" · "}expires{" "}
+                    <TimeHoverCard
+                      label="Session expires"
+                      value={item.expiresAt}
+                      display="local"
+                      class="inline w-auto"
+                    />
                   </p>
                 </div>
                 <Show when={!item.current}>
@@ -979,11 +996,30 @@ export default function AccountPage() {
                   <p class="mt-0.5 text-xs leading-relaxed text-muted-foreground">
                     {scopeLabel(token.permissions, token.scopes)} · {tenantLabel(token.tenantId)} ·{" "}
                     {token.tokenPrefix}
-                    ... · Created {new Date(token.createdAt).toLocaleDateString()} · Last used{" "}
-                    {token.lastUsedAt ? new Date(token.lastUsedAt).toLocaleDateString() : "never"}
+                    ... · Created{" "}
+                    <TimeHoverCard
+                      label="Token created"
+                      value={token.createdAt}
+                      display="local"
+                      class="inline w-auto"
+                    />{" "}
+                    · Last used{" "}
+                    <TimeHoverCard
+                      label="Token last used"
+                      value={token.lastUsedAt}
+                      display="local"
+                      fallback="never"
+                      class="inline w-auto"
+                    />
                     <Show when={token.expiresAt}>
                       {" "}
-                      · Expires {new Date(token.expiresAt!).toLocaleDateString()}
+                      · Expires{" "}
+                      <TimeHoverCard
+                        label="Token expires"
+                        value={token.expiresAt}
+                        display="local"
+                        class="inline w-auto"
+                      />
                     </Show>
                   </p>
                   <Show when={token.revokedAt}>

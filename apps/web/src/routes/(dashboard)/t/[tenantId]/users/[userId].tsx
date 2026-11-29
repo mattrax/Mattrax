@@ -11,8 +11,8 @@ import {
   PageBreadcrumbs,
   PageSkeleton,
   Panel,
-  formatDate,
 } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
 import {
@@ -218,9 +218,7 @@ export default function UserDetailPage() {
               <CardContent>
                 <div class="flex flex-col items-start gap-3">
                   <div class="min-w-0">
-                    <p class="text-xs font-medium text-foreground">
-                      This user could not be loaded
-                    </p>
+                    <p class="text-xs font-medium text-foreground">This user could not be loaded</p>
                     <p class="mt-1 text-xs leading-relaxed text-muted-foreground">
                       They may have been removed by directory sync, or you may not have access to
                       this tenant.
@@ -372,15 +370,27 @@ export default function UserDetailPage() {
                         {(account) => (
                           <span class="flex flex-col">
                             <span class="font-medium">{account().name}</span>
-                            <span class="text-xs text-muted-foreground">
-                              {account().email}
-                            </span>
+                            <span class="text-xs text-muted-foreground">{account().email}</span>
                           </span>
                         )}
                       </Show>
                     </FactRow>
-                    <FactRow label="Added">{formatDate(value().createdAt)}</FactRow>
-                    <FactRow label="Last updated">{formatDate(value().updatedAt)}</FactRow>
+                    <FactRow label="Added">
+                      <TimeHoverCard
+                        label="Added"
+                        value={value().createdAt}
+                        display="local"
+                        class="w-auto"
+                      />
+                    </FactRow>
+                    <FactRow label="Last updated">
+                      <TimeHoverCard
+                        label="Last updated"
+                        value={value().updatedAt}
+                        display="local"
+                        class="w-auto"
+                      />
+                    </FactRow>
                   </dl>
                 </Panel>
 
@@ -417,11 +427,14 @@ export default function UserDetailPage() {
                                   {PLATFORM_LABELS[device.proto]}
                                 </span>
                                 <Badge variant="outline">{device.status}</Badge>
-                                <span
-                                  class="text-xs text-muted-foreground"
-                                  title={`Linked ${formatDate(device.linkedAt)}`}
-                                >
+                                <span class="text-xs text-muted-foreground">
                                   {device.source === "directory" ? "Directory link" : "Manual link"}
+                                  {" · linked "}
+                                  <TimeHoverCard
+                                    label="Linked"
+                                    value={device.linkedAt}
+                                    class="inline w-auto"
+                                  />
                                 </span>
                               </li>
                             )}

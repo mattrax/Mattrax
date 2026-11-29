@@ -60,6 +60,7 @@ describe("TimeHoverCard", () => {
     // The full instant is in the accessible name; the card only adds detail.
     expect(trigger.getAttribute("aria-label")).toContain(relativeAge(value));
     expect(trigger.getAttribute("aria-label")).toContain(formatDate(value));
+    expect(trigger.getAttribute("aria-label")).toContain(`UTC ${formatDeviceDate(value)}`);
     // A closed card leaves no description pointing at an unmounted element.
     expect(trigger.getAttribute("aria-describedby")).toBeNull();
     expect(content()).toBeNull();
@@ -118,6 +119,27 @@ describe("TimeHoverCard", () => {
     flush();
 
     expect(content()).toBeNull();
+  });
+
+  it("can read as local or UTC time in place", () => {
+    const value = "2026-11-29T14:32:05.000Z";
+    const local = renderInto(() => <TimeHoverCard label="Updated" value={value} display="local" />);
+    expect(local.querySelector("time")?.textContent).toBe(formatDate(value));
+
+    const utc = renderInto(() => <TimeHoverCard label="Last seen" value={value} display="utc" />);
+    expect(utc.querySelector("time")?.textContent).toBe(formatDeviceDate(value));
+  });
+
+  it("accepts epoch milliseconds and falls back without a timestamp", () => {
+    const millis = Date.now() - 60_000;
+    const el = renderInto(() => <TimeHoverCard label="Added" value={millis} display="local" />);
+    expect(el.querySelector("time")?.getAttribute("datetime")).toBe(new Date(millis).toISOString());
+
+    const missing = renderInto(() => (
+      <TimeHoverCard label="Last seen" value={undefined} fallback="Never" />
+    ));
+    expect(missing.querySelector("time")).toBeNull();
+    expect(missing.textContent).toBe("Never");
   });
 
   it("spells the instant out in local, UTC and ISO forms", () => {

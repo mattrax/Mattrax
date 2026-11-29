@@ -14,9 +14,8 @@ import {
   Panel,
   QueryError,
   StatCard,
-  formatDate,
-  relativeTime,
 } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import { Checkbox, Progress } from "@mattrax/ui";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
@@ -268,9 +267,11 @@ export default function MigrationDetailPage(props: { embedded?: boolean } = {}) 
     {
       header: "Updated",
       cell: (row: FleetMigrationEntry) => (
-        <span class="text-muted-foreground" title={formatDate(row.updatedAt)}>
-          {relativeTime(row.updatedAt)}
-        </span>
+        <TimeHoverCard
+          label="Updated"
+          value={row.updatedAt}
+          class="w-auto whitespace-nowrap text-xs text-muted-foreground"
+        />
       ),
     },
     {
@@ -464,9 +465,7 @@ function HandoffPanel(props: {
                   Copy URL
                 </Button>
               </div>
-              <p class="mt-1 break-all font-mono text-xs text-foreground">
-                {guide.enrollmentUrl}
-              </p>
+              <p class="mt-1 break-all font-mono text-xs text-foreground">{guide.enrollmentUrl}</p>
               <ol class="mt-2 list-decimal space-y-1 pl-4 text-xs text-muted-foreground">
                 <For each={guide.steps}>{(step) => <li>{step}</li>}</For>
               </ol>

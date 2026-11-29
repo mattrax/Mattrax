@@ -5,12 +5,10 @@ import { Option, Schema } from "effect";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { Badge, Button, Input } from "@mattrax/ui";
 import { ErrorText, Panel } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import { Search } from "~/components/ui/app-icons";
 import { enterprise, enterpriseQueries } from "~/lib/enterprise";
-import type {
-  AccountAuditEntry,
-  AuditSearchQuery,
-} from "~/lib/enterprise";
+import type { AccountAuditEntry, AuditSearchQuery } from "~/lib/enterprise";
 import {
   FAILED_SIGN_IN_ACTION,
   SIGN_IN_ACTION,
@@ -57,12 +55,6 @@ const KNOWN_ACTIONS = [
   "account.email_delivery_failed",
   "account.deleted",
 ];
-
-const formatDate = (value: string) => {
-  const date = new Date(value);
-
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
-};
 
 /** Compact one-line metadata preview; the export carries the full record. */
 const summarizeMetadata = (metadata: Schema.Json | undefined) => {
@@ -332,13 +324,12 @@ function AuditActivityRow(props: { entry: AccountAuditEntry }) {
             <Badge variant="success">Succeeded</Badge>
           </Show>
         </p>
-        <time
-          class="text-xs text-muted-foreground"
-          datetime={props.entry.createdAt}
-          title={new Date(props.entry.createdAt).toISOString()}
-        >
-          {formatDate(props.entry.createdAt)}
-        </time>
+        <TimeHoverCard
+          label="Activity"
+          value={props.entry.createdAt}
+          display="local"
+          class="w-auto whitespace-nowrap text-xs text-muted-foreground"
+        />
       </div>
       <Show when={summary()}>
         {(text) => (
@@ -363,13 +354,12 @@ function FailedSignInRow(props: { attempt: LoginAttemptInfo }) {
           <span>Failed sign-in</span>
           <Badge variant="destructive">Failed</Badge>
         </p>
-        <time
-          class="text-xs text-muted-foreground"
-          datetime={props.attempt.createdAt}
-          title={new Date(props.attempt.createdAt).toISOString()}
-        >
-          {formatDate(props.attempt.createdAt)}
-        </time>
+        <TimeHoverCard
+          label="Failed sign-in"
+          value={props.attempt.createdAt}
+          display="local"
+          class="w-auto whitespace-nowrap text-xs text-muted-foreground"
+        />
       </div>
       <p class="mt-0.5 break-words text-xs leading-relaxed text-muted-foreground">
         {loginAttemptMethodLabel(props.attempt)}

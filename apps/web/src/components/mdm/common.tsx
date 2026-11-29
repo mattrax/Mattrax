@@ -86,53 +86,53 @@ export function PageBreadcrumbs(props: {
     <Show when={trail().length > 0}>
       <div class={cn("mb-2", props.class)}>
         <Breadcrumb>
-        <BreadcrumbList class="flex-nowrap! overflow-hidden">
-          <For each={trail()} keyed={(crumb) => crumb.href}>
-            {(crumb, index) => {
-              const total = () => trail().length;
-              const isLast = () => index() === total() - 1;
-              const isMiddle = () => total() > 2 && index() > 0 && !isLast();
-              // The visible mobile row is first + ellipsis + last, so the
-              // separator before the middle group is owned by the ellipsis.
-              const separatorHidden = () => total() > 2 && index() === 1;
+          <BreadcrumbList class="flex-nowrap! overflow-hidden">
+            <For each={trail()} keyed={(crumb) => crumb.href}>
+              {(crumb, index) => {
+                const total = () => trail().length;
+                const isLast = () => index() === total() - 1;
+                const isMiddle = () => total() > 2 && index() > 0 && !isLast();
+                // The visible mobile row is first + ellipsis + last, so the
+                // separator before the middle group is owned by the ellipsis.
+                const separatorHidden = () => total() > 2 && index() === 1;
 
-              return (
-                <>
-                  <Show when={index() > 0}>
-                    <BreadcrumbSeparator
-                      class={cn((separatorHidden() || isMiddle()) && "hidden sm:inline-flex")}
-                    >
-                      <ChevronRight />
-                    </BreadcrumbSeparator>
-                  </Show>
-                  <BreadcrumbItem class={cn(isMiddle() && "hidden sm:inline-flex")}>
-                    <Show
-                      // The current page is the crumb whose href is this URL.
-                      // A detail route can end its trail at an ancestor (the
-                      // page title dedupes the opaque id crumb), and that
-                      // ancestor must stay navigable instead of being marked
-                      // as the page you are already on.
-                      when={crumb().href === location.pathname}
-                      fallback={
-                        <BreadcrumbLink href={crumb().href}>{crumb().label}</BreadcrumbLink>
-                      }
-                    >
-                      <BreadcrumbPage>{crumb().label}</BreadcrumbPage>
+                return (
+                  <>
+                    <Show when={index() > 0}>
+                      <BreadcrumbSeparator
+                        class={cn((separatorHidden() || isMiddle()) && "hidden sm:inline-flex")}
+                      >
+                        <ChevronRight />
+                      </BreadcrumbSeparator>
                     </Show>
-                  </BreadcrumbItem>
-                  <Show when={total() > 2 && index() === 0}>
-                    <BreadcrumbSeparator class="sm:hidden">
-                      <ChevronRight />
-                    </BreadcrumbSeparator>
-                    <BreadcrumbItem class="sm:hidden">
-                      <BreadcrumbEllipsis />
+                    <BreadcrumbItem class={cn(isMiddle() && "hidden sm:inline-flex")}>
+                      <Show
+                        // The current page is the crumb whose href is this URL.
+                        // A detail route can end its trail at an ancestor (the
+                        // page title dedupes the opaque id crumb), and that
+                        // ancestor must stay navigable instead of being marked
+                        // as the page you are already on.
+                        when={crumb().href === location.pathname}
+                        fallback={
+                          <BreadcrumbLink href={crumb().href}>{crumb().label}</BreadcrumbLink>
+                        }
+                      >
+                        <BreadcrumbPage>{crumb().label}</BreadcrumbPage>
+                      </Show>
                     </BreadcrumbItem>
-                  </Show>
-                </>
-              );
-            }}
-          </For>
-        </BreadcrumbList>
+                    <Show when={total() > 2 && index() === 0}>
+                      <BreadcrumbSeparator class="sm:hidden">
+                        <ChevronRight />
+                      </BreadcrumbSeparator>
+                      <BreadcrumbItem class="sm:hidden">
+                        <BreadcrumbEllipsis />
+                      </BreadcrumbItem>
+                    </Show>
+                  </>
+                );
+              }}
+            </For>
+          </BreadcrumbList>
         </Breadcrumb>
       </div>
     </Show>
@@ -150,9 +150,7 @@ export function PageHeader(props: {
       <PageHeaderBody>
         <PageTitle>{props.title}</PageTitle>
         <Show when={props.description}>
-          <PageDescription class="mt-1 max-w-2xl">
-            {props.description}
-          </PageDescription>
+          <PageDescription class="mt-1 max-w-2xl">{props.description}</PageDescription>
         </Show>
         <Show when={props.meta}>
           <div class="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
@@ -173,7 +171,7 @@ export function Panel(props: {
   class?: string;
   header?: JSX.Element;
   title?: string;
-  description?: string;
+  description?: JSX.Element;
   actions?: JSX.Element;
   flush?: boolean;
 }) {
@@ -189,33 +187,31 @@ export function Panel(props: {
         aria-labelledby={titleId()}
         class="relative overflow-hidden"
       >
-      <Show when={props.header ?? props.title}>
-        <div class="flex flex-wrap items-start justify-between gap-3 border-b border-border px-4 py-3.5">
-          <Show
-            when={props.header}
-            fallback={
-              <div class="min-w-0 flex-1 basis-0">
-                <h2
-                  id={titleId()}
-                  class="text-sm font-semibold leading-5 tracking-tight text-foreground"
-                >
-                  {props.title}
-                </h2>
-                <Show when={props.description}>
-                  <p class="mt-1 text-xs leading-5 text-muted-foreground">
-                    {props.description}
-                  </p>
-                </Show>
-              </div>
-            }
-          >
-            {props.header}
-          </Show>
-          <Show when={props.actions}>
-            <div class="flex shrink-0 items-center gap-2">{props.actions}</div>
-          </Show>
-        </div>
-      </Show>
+        <Show when={props.header ?? props.title}>
+          <div class="flex flex-wrap items-start justify-between gap-3 border-b border-border px-4 py-3.5">
+            <Show
+              when={props.header}
+              fallback={
+                <div class="min-w-0 flex-1 basis-0">
+                  <h2
+                    id={titleId()}
+                    class="text-sm font-semibold leading-5 tracking-tight text-foreground"
+                  >
+                    {props.title}
+                  </h2>
+                  <Show when={props.description}>
+                    <p class="mt-1 text-xs leading-5 text-muted-foreground">{props.description}</p>
+                  </Show>
+                </div>
+              }
+            >
+              {props.header}
+            </Show>
+            <Show when={props.actions}>
+              <div class="flex shrink-0 items-center gap-2">{props.actions}</div>
+            </Show>
+          </div>
+        </Show>
         <div class={props.flush ? "" : "p-4"}>{props.children}</div>
       </Card>
     </div>
@@ -344,12 +340,7 @@ export function DataTable<T>(props: {
             </p>
           )}
         </Show>
-        <div
-          class={cn(
-            "page-enter text-xs",
-            props.swipeHint && "rounded-t-none sm:rounded-xl",
-          )}
-        >
+        <div class={cn("page-enter text-xs", props.swipeHint && "rounded-t-none sm:rounded-xl")}>
           <Table containerClass="">
             <TableCaption class="sr-only">{caption()}</TableCaption>
             <TableHeader>
@@ -805,20 +796,23 @@ export function relativeAge(value?: string | null) {
 
   if (Number.isNaN(date.getTime())) return value;
   const diff = Date.now() - date.getTime();
-  const minutes = Math.round(diff / 60_000);
+  const future = diff < 0;
+  const minutes = Math.round(Math.abs(diff) / 60_000);
+  const age = (amount: number, unit: string) =>
+    future ? `in ${amount}${unit}` : `${amount}${unit} ago`;
 
-  if (minutes < 1) return "Just now";
+  if (minutes < 1) return future ? "in a moment" : "Just now";
 
-  if (minutes < 60) return `${minutes}m ago`;
+  if (minutes < 60) return age(minutes, "m");
   const hours = Math.round(minutes / 60);
 
-  if (hours < 24) return `${hours}h ago`;
+  if (hours < 24) return age(hours, "h");
   const days = Math.round(hours / 24);
 
-  if (days < 30) return `${days}d ago`;
+  if (days < 30) return age(days, "d");
   const months = Math.round(days / 30);
 
-  if (months < 12) return `${months}mo ago`;
+  if (months < 12) return age(months, "mo");
 
-  return `${Math.round(months / 12)}y ago`;
+  return age(Math.round(months / 12), "y");
 }

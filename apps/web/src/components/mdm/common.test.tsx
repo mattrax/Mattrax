@@ -60,4 +60,12 @@ describe("time formatters", () => {
     expect(relativeAge(daysAgo(45))).toBe("2mo ago");
     expect(relativeAge(daysAgo(400))).toBe("1y ago");
   });
+
+  it("reads future timestamps as time remaining", () => {
+    const daysFromNow = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString();
+
+    expect(relativeAge(new Date(Date.now() + 10_000).toISOString())).toBe("in a moment");
+    expect(relativeAge(daysFromNow(6))).toBe("in 6d");
+    expect(relativeAge(daysFromNow(400))).toBe("in 1y");
+  });
 });

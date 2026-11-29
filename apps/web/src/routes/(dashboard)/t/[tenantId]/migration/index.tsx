@@ -11,8 +11,8 @@ import {
   PageHeader,
   Panel,
   QueryError,
-  formatDate,
 } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import { Checkbox, Progress } from "@mattrax/ui";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
@@ -180,7 +180,12 @@ export default function MigrationPage(props: { embedded?: boolean } = {}) {
     {
       header: "Updated",
       cell: (row: FleetMigrationSummary) => (
-        <span class="text-muted-foreground">{formatDate(row.updatedAt)}</span>
+        <TimeHoverCard
+          label="Updated"
+          value={row.updatedAt}
+          display="local"
+          class="w-auto whitespace-nowrap text-xs text-muted-foreground"
+        />
       ),
     },
   ];

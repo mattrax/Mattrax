@@ -2,7 +2,8 @@ import { useParams } from "@solidjs/router";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useQuery } from "@tanstack/solid-query";
 import { For, Show } from "solid-js";
-import { Panel, QueryError, relativeTime } from "~/components/mdm/common";
+import { Panel, QueryError } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import { LoadingState } from "@mattrax/ui";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
@@ -104,9 +105,7 @@ export default function DeliverySettingsPage() {
             {apns.data?.configured ? "APNs configured" : "APNs not configured"}
           </Badge>
           <Show when={apns.data?.topic}>
-            <span class="break-all font-mono text-xs text-muted-foreground">
-              {apns.data.topic}
-            </span>
+            <span class="break-all font-mono text-xs text-muted-foreground">{apns.data.topic}</span>
           </Show>
         </div>
 
@@ -178,7 +177,11 @@ export default function DeliverySettingsPage() {
                       <span class="text-muted-foreground/40" aria-hidden="true">
                         ·
                       </span>
-                      <span>{relativeTime(failure.at)}</span>
+                      <TimeHoverCard
+                        label="Failure"
+                        value={failure.at}
+                        class="w-auto whitespace-nowrap text-xs"
+                      />
                     </span>
                   </a>
                 </li>
@@ -247,7 +250,11 @@ export default function DeliverySettingsPage() {
                       <span class="text-muted-foreground/40" aria-hidden="true">
                         ·
                       </span>
-                      <span>{relativeTime(failure.at)}</span>
+                      <TimeHoverCard
+                        label="Failure"
+                        value={failure.at}
+                        class="w-auto whitespace-nowrap text-xs"
+                      />
                     </span>
                   </>
                 );

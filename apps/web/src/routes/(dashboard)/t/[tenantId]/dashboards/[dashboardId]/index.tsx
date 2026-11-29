@@ -5,7 +5,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { DashboardWidgetConfig, DeviceQuery } from "@mattrax/enterprise-domain/client";
 import { Match, Option, Schema } from "effect";
 import { createEffect, createSignal, For, onCleanup, Show, untrack } from "solid-js";
-import { ErrorText, Page, QueryError, relativeTime } from "~/components/mdm/common";
+import { ErrorText, Page, QueryError } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import {
   DashboardWidgetBatchProvider,
   DashboardWidgetView,
@@ -70,9 +71,18 @@ export const route = {
 };
 
 /** Static grid placement utilities for dashboard widgets (12 columns, 24 rows). */
-const columnStartClasses = ["", ...Array.from({ length: 12 }, (_, index) => "col-start-" + (index + 1))];
-const columnSpanClasses = ["", ...Array.from({ length: 12 }, (_, index) => "col-span-" + (index + 1))];
-const rowStartClasses = ["", ...Array.from({ length: 24 }, (_, index) => "row-start-" + (index + 1))];
+const columnStartClasses = [
+  "",
+  ...Array.from({ length: 12 }, (_, index) => "col-start-" + (index + 1)),
+];
+const columnSpanClasses = [
+  "",
+  ...Array.from({ length: 12 }, (_, index) => "col-span-" + (index + 1)),
+];
+const rowStartClasses = [
+  "",
+  ...Array.from({ length: 24 }, (_, index) => "row-start-" + (index + 1)),
+];
 const rowSpanClasses = ["", ...Array.from({ length: 24 }, (_, index) => "row-span-" + (index + 1))];
 
 type MutableJsonObject = { [key: string]: Schema.Json };
@@ -939,16 +949,16 @@ export default function DashboardPage() {
                             size="icon-sm"
                             aria-label={`Move ${widget.title}`}
                             class="-ml-1 mt-0.5 cursor-grab touch-none active:cursor-grabbing"
-                            onPointerDown={(event: PointerEvent) => startDrag(event, widget, "move")}
+                            onPointerDown={(event: PointerEvent) =>
+                              startDrag(event, widget, "move")
+                            }
                           >
                             <GripVertical class="size-3.5" />
                           </Button>
                         </span>
                       </Show>
                       <div class="min-w-0 flex-1">
-                        <h2 class="truncate text-xs font-medium text-foreground">
-                          {widget.title}
-                        </h2>
+                        <h2 class="truncate text-xs font-medium text-foreground">{widget.title}</h2>
                         <p class="truncate text-xs capitalize text-muted-foreground">
                           {widget.type === "markdown"
                             ? "Markdown"
@@ -993,7 +1003,9 @@ export default function DashboardPage() {
                           size="icon-xs"
                           aria-label={`Resize ${widget.title}`}
                           class="absolute bottom-1 right-1 cursor-nwse-resize touch-none"
-                          onPointerDown={(event: PointerEvent) => startDrag(event, widget, "resize")}
+                          onPointerDown={(event: PointerEvent) =>
+                            startDrag(event, widget, "resize")
+                          }
                         />
                       </span>
                     </Show>
@@ -1046,9 +1058,7 @@ export default function DashboardPage() {
 
             <Show when={draft().type === "markdown"}>
               <label class="block">
-                <span class="mb-1 block text-xs font-medium text-muted-foreground">
-                  Markdown
-                </span>
+                <span class="mb-1 block text-xs font-medium text-muted-foreground">Markdown</span>
                 <textarea
                   class="min-h-48 w-full rounded-lg border border-input bg-background px-3 py-2 font-mono text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
                   value={configString(draft().config, "markdown") ?? ""}
@@ -1068,9 +1078,7 @@ export default function DashboardPage() {
             <Show when={draft().type !== "markdown"}>
               <div class="grid gap-2 sm:grid-cols-2">
                 <label>
-                  <span class="mb-1 block text-xs font-medium text-muted-foreground">
-                    Dataset
-                  </span>
+                  <span class="mb-1 block text-xs font-medium text-muted-foreground">Dataset</span>
                   <select
                     class="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
                     value={dataset()}
@@ -1266,7 +1274,13 @@ export default function DashboardPage() {
         Shared with everyone in this tenant.
         <Show when={settledQueryData(dashboard)?.updatedAt}>
           {" "}
-          Last updated {relativeTime(settledQueryData(dashboard)!.updatedAt)}.
+          Last updated{" "}
+          <TimeHoverCard
+            label="Dashboard updated"
+            value={settledQueryData(dashboard)!.updatedAt}
+            class="inline w-auto"
+          />
+          .
         </Show>
       </p>
 

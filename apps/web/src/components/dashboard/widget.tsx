@@ -14,7 +14,7 @@ import { Match, Option, Schema } from "effect";
 import { For, Show, createContext, createMemo, createSignal, useContext } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { isServer } from "@solidjs/web";
-import { relativeTime } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import Markdown from "~/components/dashboard/markdown";
 import { enterprise, enterpriseKeys } from "~/lib/enterprise";
 import type { DashboardWidget } from "~/lib/enterprise";
@@ -186,9 +186,27 @@ const cellValue = (row: DashboardQueryRow, column: string, dataset: string | und
   if (column === "managed")
     return isBoolean(row.managed) ? (row.managed ? "Managed" : "Unmanaged") : "—";
 
-  if (column === "lastSeenAt") return isString(row.lastSeenAt) ? relativeTime(row.lastSeenAt) : "—";
+  if (column === "lastSeenAt")
+    return isString(row.lastSeenAt) ? (
+      <TimeHoverCard
+        label="Last seen"
+        value={row.lastSeenAt}
+        class="w-auto whitespace-nowrap text-xs"
+      />
+    ) : (
+      "—"
+    );
 
-  if (column === "enrolledAt") return isString(row.enrolledAt) ? relativeTime(row.enrolledAt) : "—";
+  if (column === "enrolledAt")
+    return isString(row.enrolledAt) ? (
+      <TimeHoverCard
+        label="Enrolled"
+        value={row.enrolledAt}
+        class="w-auto whitespace-nowrap text-xs"
+      />
+    ) : (
+      "—"
+    );
 
   if (column === "health")
     return (

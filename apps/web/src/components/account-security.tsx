@@ -1,6 +1,7 @@
 import { createSignal, For, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import QrCode from "~/components/mdm/qr-code";
+import TimeHoverCard from "~/components/time-hover-card";
 import { Button } from "@mattrax/ui";
 import { CircleAlert, ShieldCheck } from "~/components/ui/app-icons";
 import { authClient } from "~/lib/auth";
@@ -17,9 +18,6 @@ type PasskeySummary = {
   createdAtMillis: number;
   lastUsedAtMillis?: number;
 };
-
-const formatDate = (millis: number | undefined) =>
-  millis === undefined ? "—" : new Date(millis).toLocaleDateString();
 
 /**
  * Account security: authenticator-app enrollment, recovery codes and passkeys.
@@ -286,8 +284,20 @@ export default function AccountSecurity(props: {
                   <div class="min-w-0">
                     <p class="truncate text-xs font-medium text-foreground">{item.name}</p>
                     <p class="text-xs text-muted-foreground">
-                      Added {formatDate(item.createdAtMillis)} · Last used{" "}
-                      {formatDate(item.lastUsedAtMillis)}
+                      Added{" "}
+                      <TimeHoverCard
+                        label="Passkey added"
+                        value={item.createdAtMillis}
+                        display="local"
+                        class="inline w-auto"
+                      />{" "}
+                      · Last used{" "}
+                      <TimeHoverCard
+                        label="Passkey last used"
+                        value={item.lastUsedAtMillis}
+                        display="local"
+                        class="inline w-auto"
+                      />
                     </p>
                   </div>
                   <Button

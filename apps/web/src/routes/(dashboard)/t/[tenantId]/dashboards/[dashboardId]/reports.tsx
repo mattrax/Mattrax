@@ -2,7 +2,8 @@ import { useParams } from "@solidjs/router";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useQuery } from "@tanstack/solid-query";
 import { Show } from "solid-js";
-import { Page, PageHeader, QueryError, relativeTime } from "~/components/mdm/common";
+import { Page, PageHeader, QueryError } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import DashboardReportsPanel from "~/components/dashboard/reports";
 import { Button } from "@mattrax/ui";
 import { enterpriseQueries } from "~/lib/enterprise";
@@ -68,7 +69,13 @@ export default function DashboardReportsPage() {
           Reports belong to this dashboard.
           <Show when={dashboard.data?.updatedAt}>
             {" "}
-            The dashboard was last updated {relativeTime(dashboard.data!.updatedAt)}.
+            The dashboard was last updated{" "}
+            <TimeHoverCard
+              label="Dashboard updated"
+              value={dashboard.data!.updatedAt}
+              class="inline w-auto"
+            />
+            .
           </Show>
         </p>
       </Show>

@@ -3,6 +3,7 @@ import { useParams } from "@solidjs/router";
 import { useQuery, useQueryClient } from "@tanstack/solid-query";
 import type { CutoverImportResponse, CutoverPreview } from "@mattrax/enterprise-domain/client";
 import { ErrorText, Panel } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import { Button } from "@mattrax/ui";
 import { Checkbox } from "@mattrax/ui";
 import {
@@ -547,8 +548,14 @@ export default function CutoverPanel(props: { tenant: TenantDetail | undefined }
                         </span>
                       </p>
                       <p class="mt-1 text-xs text-muted-foreground">
-                        Exported {new Date(value().manifest.createdAt).toLocaleString()} from{" "}
-                        {value().source.origin}
+                        Exported{" "}
+                        <TimeHoverCard
+                          label="Exported"
+                          value={value().manifest.createdAt}
+                          display="local"
+                          class="inline w-auto"
+                        />{" "}
+                        from {value().source.origin}
                       </p>
                       <p class="mt-1 text-xs text-muted-foreground">
                         {previewCounts()?.join(" · ")}
@@ -617,9 +624,7 @@ export default function CutoverPanel(props: { tenant: TenantDetail | undefined }
                           <Checkbox
                             class="mt-0.5"
                             checked={allowCrossDeployment()}
-                            onCheckedChange={(checked) =>
-                              setAllowCrossDeployment(checked === true)
-                            }
+                            onCheckedChange={(checked) => setAllowCrossDeployment(checked === true)}
                           />
                           I confirm this archive comes from a different deployment.
                         </label>
@@ -629,9 +634,7 @@ export default function CutoverPanel(props: { tenant: TenantDetail | undefined }
                           <Checkbox
                             class="mt-0.5"
                             checked={replaceConfiguration()}
-                            onCheckedChange={(checked) =>
-                              setReplaceConfiguration(checked === true)
-                            }
+                            onCheckedChange={(checked) => setReplaceConfiguration(checked === true)}
                           />
                           Replace this tenant's existing groups, policies and applications.
                         </label>

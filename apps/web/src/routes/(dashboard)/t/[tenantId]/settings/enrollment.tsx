@@ -6,6 +6,7 @@ import { createEffect, createSignal, For, Show } from "solid-js";
 import type { EnrollmentQuestionRow } from "@mattrax/enterprise-domain/client";
 import type { JSX } from "@solidjs/web";
 import { ErrorText, Field, Panel, QueryError } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import QrCode from "~/components/mdm/qr-code";
 import { Button } from "@mattrax/ui";
 import { Checkbox, Switch } from "@mattrax/ui";
@@ -544,27 +545,45 @@ export default function EnrollmentSettingsPage() {
             <div class="min-w-0">
               <dt class="text-muted-foreground">Expires</dt>
               <dd class="mt-0.5 text-foreground">
-                {scepCa.data?.notAfter
-                  ? new Date(scepCa.data.notAfter).toLocaleString()
-                  : "Unknown"}
+                <TimeHoverCard
+                  label="SCEP CA expires"
+                  value={scepCa.data?.notAfter}
+                  display="local"
+                  fallback="Unknown"
+                  class="w-auto"
+                />
               </dd>
             </div>
             <div class="min-w-0">
               <dt class="text-muted-foreground">Last rotated</dt>
               <dd class="mt-0.5 text-foreground">
-                {scepCa.data?.rotatedAt
-                  ? new Date(scepCa.data.rotatedAt).toLocaleString()
-                  : "Never"}
+                <TimeHoverCard
+                  label="SCEP CA last rotated"
+                  value={scepCa.data?.rotatedAt}
+                  display="local"
+                  fallback="Never"
+                  class="w-auto"
+                />
               </dd>
             </div>
             <div class="min-w-0">
               <dt class="text-muted-foreground">Rotation</dt>
               <dd class="mt-0.5 text-foreground">
-                {scepCa.data?.rotationDue
-                  ? "Due now"
-                  : scepCa.data?.rotationDueAt
-                    ? `Automatic from ${new Date(scepCa.data.rotationDueAt).toLocaleDateString()}`
-                    : "Not scheduled"}
+                {scepCa.data?.rotationDue ? (
+                  "Due now"
+                ) : scepCa.data?.rotationDueAt ? (
+                  <>
+                    Automatic from{" "}
+                    <TimeHoverCard
+                      label="SCEP CA rotation due"
+                      value={scepCa.data.rotationDueAt}
+                      display="local"
+                      class="inline w-auto"
+                    />
+                  </>
+                ) : (
+                  "Not scheduled"
+                )}
               </dd>
             </div>
             <div class="min-w-0">
@@ -1013,8 +1032,6 @@ const formatAttemptTime = (value: string) => {
 
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
 };
-
-
 
 function Callout(props: { tone: "warning" | "danger"; children: JSX.Element }) {
   return (

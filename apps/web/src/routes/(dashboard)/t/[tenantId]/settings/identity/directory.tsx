@@ -4,7 +4,8 @@ import { Option, Schema } from "effect";
 import { BULK_MEMBER_LIMIT } from "@mattrax/enterprise-domain/client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
-import { ErrorText, Panel, formatDate } from "~/components/mdm/common";
+import { ErrorText, Panel } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import SetupNotice from "~/components/settings/setup-notice";
 import { toast } from "~/components/toast";
 import { Checkbox, IndeterminateBar, LoadingState } from "@mattrax/ui";
@@ -445,9 +446,7 @@ export default function DirectorySyncPage() {
                 <div class="mt-5 space-y-3 rounded-lg border border-border bg-surface/40 p-3.5">
                   <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-8">
                     <label for="entra-sync-interval" class="min-w-0">
-                      <span class="block text-xs font-medium text-foreground">
-                        Automatic sync
-                      </span>
+                      <span class="block text-xs font-medium text-foreground">Automatic sync</span>
                       <span class="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
                         {automaticSyncHint(value())}
                       </span>
@@ -521,7 +520,13 @@ export default function DirectorySyncPage() {
                     {(at) => (
                       <span class="inline-flex items-center gap-1.5">
                         <span class="size-1.5 rounded-full bg-success" />
-                        Last sync <span class="font-mono tabular-nums">{formatDate(at())}</span>
+                        Last sync{" "}
+                        <TimeHoverCard
+                          label="Last sync"
+                          value={at()}
+                          display="local"
+                          class="inline w-auto font-mono tabular-nums"
+                        />
                       </span>
                     )}
                   </Show>
@@ -529,14 +534,26 @@ export default function DirectorySyncPage() {
                     {(at) => (
                       <span class="inline-flex items-center gap-1.5 text-warning-foreground">
                         <span class="size-1.5 rounded-full bg-warning" />
-                        Last attempt <span class="font-mono tabular-nums">{formatDate(at())}</span>
+                        Last attempt{" "}
+                        <TimeHoverCard
+                          label="Last attempt"
+                          value={at()}
+                          display="local"
+                          class="inline w-auto font-mono tabular-nums"
+                        />
                       </span>
                     )}
                   </Show>
                   <Show when={value().lastSyncedAt ? value().lastAttemptedAt : null}>
                     {(at) => (
                       <span>
-                        Attempted <span class="font-mono tabular-nums">{formatDate(at())}</span>
+                        Attempted{" "}
+                        <TimeHoverCard
+                          label="Last attempted"
+                          value={at()}
+                          display="local"
+                          class="inline w-auto font-mono tabular-nums"
+                        />
                       </span>
                     )}
                   </Show>
@@ -665,9 +682,7 @@ export default function DirectorySyncPage() {
                 <div class="mt-5 space-y-3 rounded-lg border border-border bg-surface/40 p-3.5">
                   <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-8">
                     <label for="google-sync-interval" class="min-w-0">
-                      <span class="block text-xs font-medium text-foreground">
-                        Automatic sync
-                      </span>
+                      <span class="block text-xs font-medium text-foreground">Automatic sync</span>
                       <span class="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
                         {automaticSyncHint(value())}
                       </span>
@@ -764,7 +779,13 @@ export default function DirectorySyncPage() {
                     {(at) => (
                       <span class="inline-flex items-center gap-1.5">
                         <span class="size-1.5 rounded-full bg-success" />
-                        Last sync <span class="font-mono tabular-nums">{formatDate(at())}</span>
+                        Last sync{" "}
+                        <TimeHoverCard
+                          label="Last sync"
+                          value={at()}
+                          display="local"
+                          class="inline w-auto font-mono tabular-nums"
+                        />
                       </span>
                     )}
                   </Show>
@@ -772,14 +793,26 @@ export default function DirectorySyncPage() {
                     {(at) => (
                       <span class="inline-flex items-center gap-1.5 text-warning-foreground">
                         <span class="size-1.5 rounded-full bg-warning" />
-                        Last attempt <span class="font-mono tabular-nums">{formatDate(at())}</span>
+                        Last attempt{" "}
+                        <TimeHoverCard
+                          label="Last attempt"
+                          value={at()}
+                          display="local"
+                          class="inline w-auto font-mono tabular-nums"
+                        />
                       </span>
                     )}
                   </Show>
                   <Show when={value().lastSyncedAt ? value().lastAttemptedAt : null}>
                     {(at) => (
                       <span>
-                        Attempted <span class="font-mono tabular-nums">{formatDate(at())}</span>
+                        Attempted{" "}
+                        <TimeHoverCard
+                          label="Last attempted"
+                          value={at()}
+                          display="local"
+                          class="inline w-auto font-mono tabular-nums"
+                        />
                       </span>
                     )}
                   </Show>
@@ -925,11 +958,7 @@ export default function DirectorySyncPage() {
                     <label class="flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
                       <Checkbox
                         checked={
-                          allUsersSelected()
-                            ? true
-                            : someUsersSelected()
-                              ? "indeterminate"
-                              : false
+                          allUsersSelected() ? true : someUsersSelected() ? "indeterminate" : false
                         }
                         onCheckedChange={(checked) => toggleAllUsers(checked === true)}
                         aria-label="Select all directory users"
@@ -941,9 +970,7 @@ export default function DirectorySyncPage() {
                 <Show
                   when={value().users.length > 0}
                   fallback={
-                    <p class="text-xs text-muted-foreground">
-                      No directory users synced yet.
-                    </p>
+                    <p class="text-xs text-muted-foreground">No directory users synced yet.</p>
                   }
                 >
                   <div class="max-h-72 divide-y divide-border/60 overflow-auto rounded-lg border border-border">
@@ -1035,9 +1062,7 @@ export default function DirectorySyncPage() {
                 <Show
                   when={value().groups.length > 0}
                   fallback={
-                    <p class="text-xs text-muted-foreground">
-                      No directory groups synced yet.
-                    </p>
+                    <p class="text-xs text-muted-foreground">No directory groups synced yet.</p>
                   }
                 >
                   <div class="max-h-72 divide-y divide-border/60 overflow-auto rounded-lg border border-border">
@@ -1140,7 +1165,18 @@ const automaticSyncHint = (status: {
   if (status.syncIntervalMinutes <= 0)
     return 'Manual only. Use "Sync now" when you need a fresh import.';
 
-  return status.nextSyncAt
-    ? `Next automatic run ${formatDate(status.nextSyncAt)}.`
-    : "Runs on the next scheduled sweep.";
+  return status.nextSyncAt ? (
+    <>
+      Next automatic run{" "}
+      <TimeHoverCard
+        label="Next automatic sync"
+        value={status.nextSyncAt}
+        display="local"
+        class="inline w-auto"
+      />
+      .
+    </>
+  ) : (
+    "Runs on the next scheduled sweep."
+  );
 };
