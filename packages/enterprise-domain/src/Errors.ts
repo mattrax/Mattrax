@@ -547,3 +547,54 @@ export const defaultErrorCode = (tag: string): EnterpriseErrorCode | undefined =
       return undefined;
   }
 };
+
+/**
+ * The canonical tag to HTTP status mapping for modelled enterprise failures.
+ *
+ * The status is declared once, on the error sets above, and derived here so
+ * surfaces that report a failure outside the HTTP response (the MCP activity
+ * log) cannot drift from what the endpoint actually returned.
+ */
+const EnterpriseErrorStatusSources: ReadonlyArray<Schema.Constraint> = [
+  ...EnterpriseAuthRequiredErrors,
+  ...EnterpriseDbErrors,
+  ...EnterpriseStepUpUnavailable,
+  ...EnterpriseStepUpRequired,
+  ...EnterpriseApprovalRequired,
+  ...EnterpriseTenantWriteErrors,
+  ...EnterprisePreconditionErrors,
+  ...EnterpriseTenantDeleteErrors,
+  ...EnterpriseTenantAccountRemoveErrors,
+  ...EnterprisePolicyApplicationDownloadErrors,
+  ...EnterpriseDeviceHandoverDownloadErrors,
+  ...EnterpriseBillingUnavailableErrors,
+  ...EnterpriseAndroidReadErrors,
+];
+
+/** The status HttpApiSchema.status(...) stored for a declaration. */
+const declaredErrorStatus = (schema: Schema.Constraint): number => {
+  const annotations = schema.ast.annotations as { readonly httpApiStatus?: unknown } | undefined;
+
+  if (typeof annotations?.httpApiStatus === "number") return annotations.httpApiStatus;
+
+  const keyed = schema.ast.context?.annotations as { readonly httpApiStatus?: unknown } | undefined;
+
+  return typeof keyed?.httpApiStatus === "number" ? keyed.httpApiStatus : 500;
+};
+
+const enterpriseErrorStatusByTag = new Map<string, number>();
+
+for (const schema of EnterpriseErrorStatusSources) {
+  const tag = schema.ast.annotations?.identifier;
+
+  if (typeof tag !== "string") continue;
+
+  enterpriseErrorStatusByTag.set(tag, declaredErrorStatus(schema));
+}
+
+/**
+ * The HTTP status an endpoint declares for a modelled failure. Unknown or
+ * unmodelled errors keep the generic 500 fallback.
+ */
+export const enterpriseErrorStatus = (tag: string): number =>
+  enterpriseErrorStatusByTag.get(tag) ?? 500;

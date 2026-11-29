@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   defaultErrorCode,
   EnterpriseErrorDiagnostics,
+  enterpriseErrorStatus,
   makeEnterpriseErrorDiagnostics,
 } from "./Errors.ts";
 import { EnterpriseBadRequest } from "./Errors.js";
@@ -59,5 +60,17 @@ describe("enterprise error diagnostics", () => {
     expect(defaultErrorCode("EnterpriseForbidden")).toBe("forbidden");
     expect(defaultErrorCode("EnterpriseInternal")).toBe("internal_error");
     expect(defaultErrorCode("Nope")).toBeUndefined();
+  });
+
+  it("derives one canonical status for every modelled tag", () => {
+    expect(enterpriseErrorStatus("ApprovalRequired")).toBe(403);
+    expect(enterpriseErrorStatus("StepUpUnavailable")).toBe(503);
+    expect(enterpriseErrorStatus("EnterprisePreconditionFailed")).toBe(412);
+    expect(enterpriseErrorStatus("EnterpriseTenantTeardownFailed")).toBe(409);
+    expect(enterpriseErrorStatus("EnterpriseR2FileNotFound")).toBe(404);
+    expect(enterpriseErrorStatus("EnterpriseNotConfigured")).toBe(503);
+    expect(enterpriseErrorStatus("EnterpriseStripeError")).toBe(502);
+    // An unmodelled failure keeps the generic server-error status.
+    expect(enterpriseErrorStatus("NotModelled")).toBe(500);
   });
 });

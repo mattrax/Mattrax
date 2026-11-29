@@ -113,6 +113,7 @@ import {
   EnterpriseTenantHasMembers,
   EnterpriseTenantTeardownFailed,
   EnterpriseUpstreamError,
+  enterpriseErrorStatus,
   APPROVAL_ACTION_LABELS,
   APPROVAL_ACTIONS,
   APPROVAL_BREAK_GLASS_HEADER,
@@ -1244,33 +1245,11 @@ export const mcpActivityResponseStatus = (value: unknown): number => {
     : 200;
 };
 
-const mcpActivityErrorStatus = (error: unknown): number => {
+/** Report the HTTP status the endpoint declares for this typed failure. */
+export const mcpActivityErrorStatus = (error: unknown): number => {
   const tag = Schema.is(Schema.Struct({ _tag: Schema.String }))(error) ? error._tag : "";
 
-  switch (tag) {
-    case "EnterpriseBadRequest":
-      return 400;
-    case "EnterpriseUnauthorized":
-      return 401;
-    case "EnterpriseForbidden":
-    case "EnterprisePermissionDenied":
-    case "StepUpRequired":
-      return 403;
-    case "EnterpriseNotFound":
-      return 404;
-    case "EnterpriseConflict":
-    case "EnterpriseLastTenantAccount":
-    case "EnterpriseTenantHasMembers":
-    case "ApprovalRequired":
-      return 409;
-    case "EnterpriseNotConfigured":
-      return 503;
-    case "EnterpriseUpstreamError":
-    case "EnterpriseStripeError":
-      return 502;
-    default:
-      return 500;
-  }
+  return enterpriseErrorStatus(tag);
 };
 
 const wrapServiceErrors = <S extends object>(
@@ -11724,9 +11703,13 @@ export const createEnterpriseService = ({
             Effect.mapError((cause: TenantTeardownStepFailed | EnterpriseConflict) =>
               cause instanceof EnterpriseConflict
                 ? cause
-                : new EnterpriseDbError({
-                    message: `${cause.message} The account was kept so the deletion can be retried.`,
-                  }),
+                : diagnoseError(
+                    new EnterpriseTenantTeardownFailed({
+                      message: `${cause.message} The account was kept so the deletion can be retried.`,
+                      step: cause.step,
+                    }),
+                    { code: "teardown_failed", details: { step: cause.step } },
+                  ),
             ),
           );
 
