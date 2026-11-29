@@ -63,6 +63,15 @@ describe("policy import placement", () => {
   });
 });
 
+describe("policy list footer", () => {
+  it("pluralises policy as policies", () => {
+    const page = source("index.tsx");
+
+    expect(page).toContain('polic{total() === 1 ? "y" : "ies"} loaded');
+    expect(page).not.toContain('policy{total() === 1 ? "" : "s"}');
+  });
+});
+
 describe("policy updated timestamp", () => {
   it("keeps the row to relative time and reveals absolute forms on a time card", () => {
     const page = source("index.tsx");

@@ -1,13 +1,7 @@
 import { useParams, useSearchParams } from "@solidjs/router";
 import { useInfiniteQuery } from "@tanstack/solid-query";
 import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
-import {
-  EmptyState,
-  formatDate,
-  LinkButton,
-  Page,
-  PageHeader,
-} from "~/components/mdm/common";
+import { EmptyState, formatDate, LinkButton, Page, PageHeader } from "~/components/mdm/common";
 import EntityHoverCard from "~/components/entity-hover-card";
 import TimeHoverCard from "~/components/time-hover-card";
 import EntityActions from "~/components/mdm/entity-actions";
@@ -43,11 +37,7 @@ function PolicyCountCell(props: { count: number | undefined; label: string; desc
   return (
     <Tooltip>
       <span class="inline-flex cursor-default rounded-xs tabular-nums outline-none focus-within:outline-none focus-within:ring-2 focus-within:ring-ring/40">
-        <TooltipTrigger
-          as="span"
-          tabindex={0}
-          aria-label={`${props.label}. ${props.description}`}
-        >
+        <TooltipTrigger as="span" tabindex={0} aria-label={`${props.label}. ${props.description}`}>
           <span class={props.count && props.count > 0 ? undefined : "text-muted-foreground"}>
             {props.count ?? "—"}
           </span>
@@ -240,9 +230,7 @@ export default function PoliciesPage() {
         }
         actions={
           <Show when={can("policies.write") && total() > 0}>
-            <LinkButton href={routes.tenant(params.tenantId).newPolicy()}>
-              Create policy
-            </LinkButton>
+            <LinkButton href={routes.tenant(params.tenantId).newPolicy()}>Create policy</LinkButton>
           </Show>
         }
       />
@@ -289,14 +277,12 @@ export default function PoliciesPage() {
               aria-live="polite"
               class="text-xs tabular-nums text-muted-foreground"
             >
-              {rows().length} of {total()} policy{total() === 1 ? "" : "s"} loaded
+              {rows().length} of {total()} polic{total() === 1 ? "y" : "ies"} loaded
             </span>
             <Show
               when={policies.hasNextPage}
               fallback={
-                <span class="text-xs text-muted-foreground">
-                  All matching policies are loaded.
-                </span>
+                <span class="text-xs text-muted-foreground">All matching policies are loaded.</span>
               }
             >
               <Button
@@ -380,9 +366,9 @@ export default function PoliciesPage() {
                 </span>
                 <Show when={row.notes}>
                   <span
-                  class="mt-0.5 block max-w-(--notes-width) truncate text-xs text-muted-foreground"
-                  style={{ "--notes-width": "38ch" }}
-                >
+                    class="mt-0.5 block max-w-(--notes-width) truncate text-xs text-muted-foreground"
+                    style={{ "--notes-width": "38ch" }}
+                  >
                     {row.notes}
                   </span>
                 </Show>
@@ -398,9 +384,7 @@ export default function PoliciesPage() {
 
               return (
                 <span class="inline-flex items-center gap-1.5">
-                  <Badge variant={count > 0 ? "secondary" : "outline"}>
-                    {count}
-                  </Badge>
+                  <Badge variant={count > 0 ? "secondary" : "outline"}>{count}</Badge>
                   <Show when={(row.userConfigurationCount ?? 0) > 0}>
                     <Badge
                       variant="outline"
