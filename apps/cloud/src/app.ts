@@ -1,5 +1,5 @@
 import "reflect-metadata";
-import { Context, DateTime, Effect, Exit, Layer, Predicate, Schema, Tracer } from "effect";
+import { Cause, Context, DateTime, Effect, Exit, Layer, Predicate, Schema, Tracer } from "effect";
 import { HttpApiBuilder, OpenApi } from "effect/http-api";
 import { HttpRouter, HttpServer, HttpServerResponse } from "effect/http";
 import { version } from "../package.json" with { type: "json" };
@@ -1250,14 +1250,12 @@ const getAppHandler = (
   );
 };
 
-const checkDatabaseReady = (env: Env) =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const db = yield* Db;
-      // The cheapest possible round-trip; no tenant data is read.
-      yield* db.execute("select 1");
-    }).pipe(Effect.provide(Db.layer), Effect.provide(databaseLayer(env))),
-  );
+const checkDatabaseReady = (env: Env): Effect.Effect<void, unknown> =>
+  Effect.gen(function* () {
+    const db = yield* Db;
+    // The cheapest possible round-trip; no tenant data is read.
+    yield* db.execute("select 1");
+  }).pipe(Effect.provide(Db.layer), Effect.provide(databaseLayer(env)));
 
 const deploymentId = (env: Env): string | null => env.CF_VERSION_METADATA?.id ?? null;
 
@@ -1277,37 +1275,49 @@ const reportMissingPostHogKey = (): void => {
  * object. A read-only volume or an unbound bucket fails here instead of on the
  * first upload, backup or download.
  */
-const checkStorageReady = async (env: Env): Promise<"ok"> => {
-  const key = `__readiness/${crypto.randomUUID()}`;
-  let failure: Error | undefined;
+const checkStorageReady = (env: Env): Effect.Effect<"ok", unknown> =>
+  Effect.gen(function* () {
+    const key = `__readiness/${crypto.randomUUID()}`;
+    let deleteFailure: Cause.Cause<Cause.UnknownError> | undefined;
 
-  try {
-    const object = await env.STORAGE.put(key, "ok", {
-      httpMetadata: {
-        contentType: "text/plain; charset=utf-8",
-        cacheControl: "no-store",
-      },
-    });
+    const probe = Effect.gen(function* () {
+      const object = yield* Effect.tryPromise(() =>
+        env.STORAGE.put(key, "ok", {
+          httpMetadata: {
+            contentType: "text/plain; charset=utf-8",
+            cacheControl: "no-store",
+          },
+        }),
+      );
 
-    if (!object) throw new Error("storage probe put returned no object");
+      if (!object) return yield* Effect.fail(new Error("storage probe put returned no object"));
 
-    const head = await env.STORAGE.head(key);
+      const head = yield* Effect.tryPromise(() => env.STORAGE.head(key));
 
-    if (!head) throw new Error("storage probe object is not readable");
-  } catch (error) {
-    failure = Predicate.isError(error) ? error : new Error(String(error));
-  }
+      if (!head) return yield* Effect.fail(new Error("storage probe object is not readable"));
+    }).pipe(
+      // The delete is a finalizer, so it also runs when the readiness deadline
+      // interrupts a hung probe; finalizers are uninterruptible, so the probe
+      // object is not orphaned in the bucket.
+      Effect.onExit(() =>
+        Effect.exit(Effect.tryPromise(() => env.STORAGE.delete(key))).pipe(
+          Effect.tap((exit) =>
+            Effect.sync(() => {
+              if (Exit.isFailure(exit)) deleteFailure = exit.cause;
+            }),
+          ),
+          Effect.asVoid,
+        ),
+      ),
+    );
 
-  try {
-    await env.STORAGE.delete(key);
-  } catch (error) {
-    failure ??= Predicate.isError(error) ? error : new Error(String(error));
-  }
+    const probeExit = yield* Effect.exit(probe);
 
-  if (failure) throw failure;
+    if (Exit.isFailure(probeExit)) return yield* Effect.failCause(probeExit.cause);
+    if (deleteFailure !== undefined) return yield* Effect.failCause(deleteFailure);
 
-  return "ok";
-};
+    return "ok" as const;
+  });
 
 /**
  * Outbound email is either configured, captured by the local dev mailbox, or
@@ -1321,24 +1331,27 @@ const checkMailerReady = (env: Env): "ok" | "skipped" => mailerReadiness(resolve
  * Readiness probes are memoised per isolate for 30 seconds. The storage probe
  * writes, reads and deletes an object, so running it on every load-balancer
  * poll is billable work with no extra signal. A new isolate always probes
- * fresh; the cache is not shared between Workers. Failures are cached for the
- * same window so a wedged dependency is not retried on every poll, and the
- * existing per-check timeout still turns a slow probe into a 503.
+ * fresh; the cache is not shared between Workers. Only successes are cached:
+ * a failed probe is retried on the next poll instead of pinning the failure
+ * for the whole window, and the per-check deadline still turns a slow probe
+ * into a 503.
  */
 const READINESS_PROBE_TTL_MS = 30_000;
 
-const storageProbeCache = createProbeCache<"ok">(READINESS_PROBE_TTL_MS);
+const storageProbeCache = createProbeCache(READINESS_PROBE_TTL_MS);
 
-const mailerProbeCache = createProbeCache<"ok" | "skipped">(READINESS_PROBE_TTL_MS);
+const mailerProbeCache = createProbeCache(READINESS_PROBE_TTL_MS);
 
 const readinessResponse = async (env: Env, requestId: string): Promise<Response> => {
-  const result = await checkReadiness({
-    checkDatabase: () => checkDatabaseReady(env),
-    checkStorage: () => storageProbeCache.get(() => checkStorageReady(env)),
-    checkMailer: () => mailerProbeCache.get(async () => checkMailerReady(env)),
-    version,
-    deploymentId: deploymentId(env),
-  });
+  const result = await Effect.runPromise(
+    checkReadiness({
+      checkDatabase: () => checkDatabaseReady(env),
+      checkStorage: () => storageProbeCache.get(checkStorageReady(env)),
+      checkMailer: () => mailerProbeCache.get(Effect.sync(() => checkMailerReady(env))),
+      version,
+      deploymentId: deploymentId(env),
+    }),
+  );
 
   return withRequestId(
     new Response(JSON.stringify(result.body), {
