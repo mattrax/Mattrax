@@ -62,3 +62,16 @@ describe("policy import placement", () => {
     );
   });
 });
+
+describe("policy updated timestamp", () => {
+  it("keeps the row to relative time and reveals absolute forms on a time card", () => {
+    const page = source("index.tsx");
+    const updated = between(page, 'id: "updated"', 'id: "created"');
+
+    expect(updated).toContain("<TimeHoverCard");
+    expect(updated).toContain('label="Updated"');
+    expect(updated).toContain("value={row.updatedAt}");
+    // The old cell stacked a formatted date under every relative time.
+    expect(updated).not.toContain("formatDate(row.updatedAt)");
+  });
+});

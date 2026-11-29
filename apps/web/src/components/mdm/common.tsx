@@ -748,6 +748,16 @@ export function formatDate(value?: string | null) {
   return formatTimestamp(value);
 }
 
+/** The instant in the machine-readable ISO 8601 form, always UTC. */
+export function formatIsoDate(value?: string | null) {
+  if (!value) return "Unknown";
+  const date = new Date(value);
+
+  if (Number.isNaN(date.getTime())) return value;
+
+  return date.toISOString();
+}
+
 /**
  * The device timestamps the search can match (enrollment and last seen) are
  * stored and searched in UTC. Rendering them in UTC means the day and clock
@@ -777,4 +787,33 @@ export function relativeTime(value?: string | null) {
   if (days < 30) return `${days}d ago`;
 
   return date.toLocaleDateString(undefined, { dateStyle: "medium" });
+}
+
+/**
+ * Like `relativeTime`, but never falls back to an absolute date: anything
+ * older than a month reads as months or years. A time card carries the exact
+ * date, so a row that only needs an age never repeats it.
+ */
+export function relativeAge(value?: string | null) {
+  if (!value) return "Never";
+  const date = new Date(value);
+
+  if (Number.isNaN(date.getTime())) return value;
+  const diff = Date.now() - date.getTime();
+  const minutes = Math.round(diff / 60_000);
+
+  if (minutes < 1) return "Just now";
+
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.round(minutes / 60);
+
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.round(hours / 24);
+
+  if (days < 30) return `${days}d ago`;
+  const months = Math.round(days / 30);
+
+  if (months < 12) return `${months}mo ago`;
+
+  return `${Math.round(months / 12)}y ago`;
 }
