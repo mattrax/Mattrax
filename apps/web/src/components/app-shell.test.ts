@@ -20,12 +20,18 @@ describe("dashboard shell chrome", () => {
 
   it("shares one identity lockup across the chrome", () => {
     const shell = source("app-shell.tsx");
+    const rows = shell.match(/<IdentityRow/g) ?? [];
 
-    // Tenant switcher, account row, account menu header and the tenant list
-    // all go through the primitive, so the mark/name gap cannot drift.
-    expect(shell.match(/<IdentityRow/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
+    // Exactly four call sites: the tenant switcher trigger, a tenant option, the
+    // account row and the account menu header. A fifth hand-rolled lockup would
+    // drift from the shared gap and text column.
+    expect(rows).toHaveLength(4);
     expect(shell).toContain("media={mark()}");
     expect(shell).toContain("media={avatar()}");
+    // The trigger must fill the row, or the trailing chevron sits next to the
+    // name instead of on the row's right edge.
+    expect(shell).toContain('class="w-full"\n            media={mark()}');
+    expect(shell).toContain("label={tenant.name}");
   });
 
   it("aligns the sidebar account row with the navigation rows", () => {
@@ -35,6 +41,9 @@ describe("dashboard shell chrome", () => {
     // row put the avatar on the panel edge.
     expect(shell).toContain("group flex h-10 w-full items-center rounded-md px-2 text-left");
     expect(shell).toContain('"h-8 w-full rounded-md px-2 hover:bg-hover"');
+    // Every footer row shares the rail's 10px container + 8px row inset.
+    expect(shell).toContain('"shrink-0 px-2.5 py-2"');
+    expect(shell).toContain('"group mb-1 flex items-center rounded-md px-2 text-left"');
   });
 
   it("uses the shared identity row for the account menu header", () => {

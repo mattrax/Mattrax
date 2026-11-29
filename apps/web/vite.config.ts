@@ -83,7 +83,6 @@ const clientOnlyPreloadRoutes = [
   "routes/(dashboard)/t/[tenantId]/settings/identity/index.tsx",
   "routes/(dashboard)/t/[tenantId]/settings/index.tsx",
   "routes/(dashboard)/t/[tenantId]/settings/integrations.tsx",
-  "routes/(dashboard)/t/[tenantId]/settings/about.tsx",
   "routes/(dashboard)/t/[tenantId]/settings/management.tsx",
   "routes/(dashboard)/t/[tenantId]/settings/migration/export.tsx",
   "routes/(dashboard)/t/[tenantId]/settings/os-updates.tsx",

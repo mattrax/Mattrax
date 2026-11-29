@@ -124,9 +124,11 @@ export default function SectionTabs(props: {
   return (
     <nav
       class={cn(
-        // Cancel exactly the settings pane's gutter and top padding so the
-        // band spans the full column without riding up over the masthead.
-        "no-scrollbar relative -mx-4 -mt-3 flex gap-5 overflow-x-auto border-b border-border px-4 sm:-mx-6 sm:-mt-4 sm:px-6 xl:-mx-8 xl:-mt-4 xl:px-8",
+        // Cancel exactly the settings pane's gutter so the band spans the full
+        // column. The top padding only belongs to the pane when the band is the
+        // first thing rendered; when a caller puts the band below an error
+        // notice the grid gap already spaces it and cancelling would overlap.
+        "no-scrollbar relative -mx-4 flex gap-5 overflow-x-auto border-b border-border px-4 sm:-mx-6 sm:px-6 xl:-mx-8 xl:px-8 first:-mt-3 sm:first:-mt-4 xl:first:-mt-4",
         props.class,
       )}
       aria-label={props.label}

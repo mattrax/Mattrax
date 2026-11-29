@@ -30,6 +30,35 @@ async function expectWebhookView(page: Page, view: "endpoints" | "deliveries") {
   expect(new URL(page.url()).pathname).toMatch(/\/settings\/integrations$/);
 }
 
+test.describe("settings redirects", () => {
+  test("forwards the old Legal address to About before rendering", async ({ page }) => {
+    const { tenant } = await bootstrapSession(page, "About Redirect");
+    await gotoHydrated(page, `/t/${tenant.slug}/settings/legal`);
+
+    await expect(page).toHaveURL(new RegExp(`/t/${tenant.slug}/settings/about$`));
+    await expect(page.getByRole("heading", { name: "About", exact: true })).toBeVisible();
+  });
+});
+
+test.describe("dashboard shell", () => {
+  test("keeps the tenant switcher chevron on the row's trailing edge", async ({ page }) => {
+    const { tenant } = await bootstrapSession(page, "Tenant Switcher Spacing");
+    await gotoHydrated(page, `/t/${tenant.slug}`);
+
+    const trigger = page.locator('button[title^="Switch tenant"]:visible').first();
+    await expect(trigger).toBeVisible();
+
+    const row = await trigger.boundingBox();
+    const chevron = await trigger.locator("svg").last().boundingBox();
+
+    expect(row).not.toBeNull();
+    expect(chevron).not.toBeNull();
+    // The shared lockup fills the row; a shrink-wrapped lockup leaves the
+    // chevron tucked against the tenant name instead of the row's edge.
+    expect(row!.x + row!.width - (chevron!.x + chevron!.width)).toBeLessThan(16);
+  });
+});
+
 test.describe("settings pane scrolling", () => {
   test("resets the content scroll and keeps the masthead fixed", async ({ page }) => {
     const { tenant } = await bootstrapSession(page, "Settings Scroll");

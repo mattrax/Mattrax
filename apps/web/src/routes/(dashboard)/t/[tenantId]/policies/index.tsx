@@ -27,8 +27,13 @@ import { preloadPage } from "~/lib/page-data";
 import { queryClient } from "~/lib/query-client";
 import { enterpriseQueries } from "~/lib/enterprise";
 import { collectAllMatching } from "~/lib/bulk-selection";
+import { bulkEntityNoun } from "~/lib/bulk-members";
 
 const PAGE_SIZE = 50;
+
+/** The list footer's status line: `1 of 3 policies loaded`. */
+export const policyLoadLabel = (loaded: number, total: number) =>
+  `${loaded} of ${bulkEntityNoun("policy", total)} loaded`;
 
 const configurationCount = (row: PolicyRow) =>
   row.configurationCount ?? Object.keys(row.configurations ?? {}).length;
@@ -277,7 +282,7 @@ export default function PoliciesPage() {
               aria-live="polite"
               class="text-xs tabular-nums text-muted-foreground"
             >
-              {rows().length} of {total()} polic{total() === 1 ? "y" : "ies"} loaded
+              {policyLoadLabel(rows().length, total())}
             </span>
             <Show
               when={policies.hasNextPage}

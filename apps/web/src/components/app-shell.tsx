@@ -180,7 +180,7 @@ function TenantSwitcher(props: {
         class={cn(
           "group flex min-w-0 items-center text-left transition-colors",
           props.collapsed
-            ? "mx-auto h-9 w-10 justify-center"
+            ? "mx-auto h-9 w-10 justify-center rounded-md hover:bg-hover"
             : "h-8 w-full rounded-md px-2 hover:bg-hover",
         )}
         title={active() ? `Switch tenant: ${active()!.name}` : "Select tenant"}
@@ -202,6 +202,7 @@ function TenantSwitcher(props: {
           }
         >
           <IdentityRow
+            class="w-full"
             media={mark()}
             labelClass="text-muted-foreground transition-colors group-hover:text-foreground group-data-[expanded]:text-foreground"
             label={
@@ -258,21 +259,22 @@ function TenantSwitcher(props: {
                     aria-current={props.activeId === tenant.id ? "true" : undefined}
                     class="h-10 cursor-pointer"
                   >
-                    <span class="flex w-full min-w-0 items-center gap-2.5">
-                      <span class="flex size-6 shrink-0 items-center justify-center rounded-xs bg-surface text-xs font-semibold leading-none text-foreground/90 ring-1 ring-inset ring-border">
-                        {tenantInitials(tenant.name)}
-                      </span>
-                      <span class="min-w-0 flex-1 leading-none">
-                        <span class="block truncate text-xs font-medium text-foreground">
-                          {tenant.name}
+                    <IdentityRow
+                      class="w-full"
+                      media={
+                        <span class="flex size-6 shrink-0 items-center justify-center rounded-xs bg-surface text-xs font-semibold leading-none text-foreground/90 ring-1 ring-inset ring-border">
+                          {tenantInitials(tenant.name)}
                         </span>
-                        <span class="mt-1 block truncate text-xs leading-none text-muted-foreground">
+                      }
+                      label={tenant.name}
+                      subtitle={
+                        <>
                           <span class="capitalize">{tenantRoleName(tenant) ?? tenant.role}</span>
                           <span class="px-1 text-subtle-foreground/40">·</span>
                           <span class="normal-case">{tenant.slug}</span>
-                        </span>
-                      </span>
-                    </span>
+                        </>
+                      }
+                    />
                   </DropdownMenuRadioItem>
                 )}
               </For>
@@ -394,7 +396,7 @@ function UserMenu(props: {
           "",
           sidebar()
             ? collapsed()
-              ? "mx-auto flex size-9 items-center justify-center"
+              ? "mx-auto flex size-9 items-center justify-center rounded-md transition-colors hover:bg-hover"
               : "group flex h-10 w-full items-center rounded-md px-2 text-left transition-colors hover:bg-hover"
             : "flex size-7 items-center justify-center overflow-hidden",
         )}
@@ -663,8 +665,8 @@ function SidebarUpdate(props: { collapsed?: boolean }) {
             onClick={reloadForDeployment}
             aria-label="A new version is available. Reload to update."
             class={cn(
-              "group mb-1 flex items-center text-left ",
-              props.collapsed ? "mx-auto size-9 justify-center" : "h-10 w-full",
+              "group mb-1 flex items-center rounded-md px-2 text-left",
+              props.collapsed ? "mx-auto size-9 justify-center px-0" : "h-10 w-full",
             )}
           >
             <span class="relative flex size-6 shrink-0 items-center justify-center rounded-full border border-border bg-card text-muted-foreground transition-colors duration-150 ease-swift group-hover:text-foreground">
@@ -744,7 +746,7 @@ function SidebarPanel(props: {
       </div>
 
       <Separator />
-      <div class="shrink-0 p-2">
+      <div class="shrink-0 px-2.5 py-2">
         <SidebarUpdate collapsed={props.collapsed} />
         <Show when={props.settings}>
           {(item) => (

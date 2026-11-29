@@ -11,6 +11,7 @@ import {
   Boxes,
   Download,
   HardDrive,
+  Info,
   KeyRound,
   LinkIcon,
   MonitorSmartphone,
@@ -60,7 +61,7 @@ const icons: Record<SettingsTabId, SectionIcon> = {
   audit: BookOpen,
   billing: Package,
   storage: HardDrive,
-  about: ShieldCheck,
+  about: Info,
 };
 
 export default function TenantSettingsLayout(props: ParentProps) {
