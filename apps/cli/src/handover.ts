@@ -1,12 +1,15 @@
-import { openWithPassphrase, WRONG_PASSPHRASE_MESSAGE } from "@mattrax/crypto";
-import type { PassphraseEnvelope } from "@mattrax/crypto";
+import {
+  openWithPassphrase,
+  PassphraseEnvelopeSchema,
+  WRONG_PASSPHRASE_MESSAGE,
+} from "@mattrax/crypto";
 import {
   CUTOVER_FORMAT,
   CutoverArchiveError,
   decodeCutoverArchive,
 } from "@mattrax/enterprise-domain";
 import type { CutoverEnvelope, CutoverPayload } from "@mattrax/enterprise-domain";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import { BadPassphrase, MalformedArchive } from "./failure.ts";
 
 /**
@@ -78,8 +81,13 @@ export const decodeMattraxArchive = (
       } as const;
     }
 
+    const envelope = yield* Effect.try({
+      try: () => Schema.decodeUnknownSync(PassphraseEnvelopeSchema)(parsed),
+      catch: () => malformed("The handover archive is malformed."),
+    });
+
     const plaintext = yield* Effect.tryPromise({
-      try: () => openWithPassphrase(passphrase, parsed as PassphraseEnvelope),
+      try: () => openWithPassphrase(passphrase, envelope),
       catch: (cause) =>
         cause instanceof Error && cause.message === WRONG_PASSPHRASE_MESSAGE
           ? new BadPassphrase({ message: cause.message })

@@ -1,8 +1,8 @@
-import { Cause, Effect } from "effect";
+import { Cause, Effect, Schema } from "effect";
 import { and, eq, inArray } from "drizzle-orm";
 import type { ApnsService } from "@mattrax/apns";
 import { APNS_REQUEST_TIMEOUT_MS, ApnsError, redactApnsDiagnostics } from "@mattrax/apns";
-import { importPrivateKeyJwk, openSecret, pemEncode } from "@mattrax/crypto";
+import { ApnsPrivateKeyJwk, importPrivateKeyJwk, openSecret, pemEncode } from "@mattrax/crypto";
 import {
   SYSTEM_AUDIT_ACTIONS,
   pushInvalidTokenTransition,
@@ -174,7 +174,9 @@ export const applePushService = ({
     Effect.tryPromise({
       try: async () => {
         if (!authSecret) throw new Error("APNs key encryption is not configured");
-        const jwk: JsonWebKey = JSON.parse(await openSecret(authSecret, encryptedKey));
+        const jwk = Schema.decodeUnknownSync(ApnsPrivateKeyJwk)(
+          JSON.parse(await openSecret(authSecret, encryptedKey)),
+        );
         const key = await importPrivateKeyJwk(jwk);
         const der = await crypto.subtle.exportKey("pkcs8", key);
 

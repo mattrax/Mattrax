@@ -1,5 +1,4 @@
 import { createServer } from "node:http";
-import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { DAILY_CRON, HOURLY_CRON } from "@mattrax/cloud-services";
@@ -9,7 +8,8 @@ import { runtimeConfigFromEnv } from "./config.js";
 import { startCronScheduler } from "./cron.js";
 import { migrate } from "./migrate.js";
 import { makeApiHttpHandler } from "./httpBridge.js";
-import type { ApiRuntime, RuntimeContext } from "./httpBridge.js";
+import type { RuntimeContext } from "./runtimeBundle.js";
+import { decodeApiRuntime, decodeWebRuntime } from "./runtimeBundle.js";
 import { SHUTDOWN_DEADLINE_MS, SHUTDOWN_FORCE_EXIT_MS, shutdown } from "./shutdown.js";
 
 /**
@@ -21,22 +21,20 @@ import { SHUTDOWN_DEADLINE_MS, SHUTDOWN_FORCE_EXIT_MS, shutdown } from "./shutdo
  * platform cron trigger.
  */
 
-type WebRuntime = {
-  listener: (request: IncomingMessage, response: ServerResponse) => void;
-};
-
 // Validate host and database configuration before importing the API bundle or
 // running migrations. Invalid values fail the container immediately.
 const config = runtimeConfigFromEnv(process.env);
 const { host, port, origin, databaseUrl, skipMigrations } = config;
 const root = path.resolve(import.meta.dirname, "..");
 
-// SAFETY: the staged layout places the two bundles at these paths and each
-// exports the shape declared above.
-const api = (await import(pathToFileURL(path.join(root, "api/node.js")).href)) as ApiRuntime;
+// The bundle paths come from the staged layout, so the module namespaces are
+// decoded rather than asserted: a stale or incomplete artifact fails here,
+// before the process starts listening or schedules cron work.
+const api = decodeApiRuntime(await import(pathToFileURL(path.join(root, "api/node.js")).href));
 
-// SAFETY: same staged layout; the dashboard host exports `listener`.
-const web = (await import(pathToFileURL(path.join(root, "web/server/node.js")).href)) as WebRuntime;
+const web = decodeWebRuntime(
+  await import(pathToFileURL(path.join(root, "web/server/node.js")).href),
+);
 
 const backgroundTasks = createBackgroundTasks();
 const context: RuntimeContext = {

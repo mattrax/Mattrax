@@ -1,4 +1,4 @@
-import { Data, Effect } from "effect";
+import { Data, Effect, Schema } from "effect";
 import { eq } from "drizzle-orm";
 import {
   certificatePemMatchesKey,
@@ -6,7 +6,7 @@ import {
   isApnsMdmTopic,
   parseApnsCertificate,
 } from "@mattrax/apns";
-import { openSecret, pemDecode } from "@mattrax/crypto";
+import { ApnsPrivateKeyJwk, openSecret, pemDecode } from "@mattrax/crypto";
 import { loadPkijs } from "@mattrax/scep";
 import type {
   ApnsCredentialHealth,
@@ -303,7 +303,10 @@ export const apnsCredentialHealth = (input: {
 
         keyMatchesCertificate = yield* Effect.gen(function* () {
           const jwk = yield* Effect.tryPromise({
-            try: async () => JSON.parse(await openSecret(authSecret, encryptedKey)) as JsonWebKey,
+            try: async () =>
+              Schema.decodeUnknownSync(ApnsPrivateKeyJwk)(
+                JSON.parse(await openSecret(authSecret, encryptedKey)),
+              ),
             catch: (cause) => readFailure("key", "The stored APNs key could not be opened.", cause),
           });
 

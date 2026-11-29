@@ -2,27 +2,9 @@ import { NodeHttpServer } from "@effect/platform-node";
 import { resolveRequestId, withRequestId } from "@mattrax/cloud-services";
 import { Effect, Option, Scope } from "effect";
 import { Headers, HttpServerRequest, HttpServerResponse } from "effect/http";
+import type { ApiRuntime, RuntimeContext } from "./runtimeBundle.js";
 
-export type RuntimeContext = {
-  waitUntil: (promise: Promise<unknown>) => void;
-  passThroughOnException: () => void;
-  signal?: AbortSignal;
-};
-
-export type ScheduledController = {
-  cron: string;
-  scheduledTime: number;
-  noRetry: () => void;
-};
-
-export type ApiRuntime = {
-  fetch(request: Request, context: RuntimeContext): Promise<Response>;
-  scheduled(controller: ScheduledController, context: RuntimeContext): Promise<void>;
-  backgroundTasks?: {
-    idle: () => Promise<void>;
-    drain: (deadlineMs: number) => Promise<"drained" | "interrupted">;
-  };
-};
+export type { ApiRuntime, RuntimeContext, ScheduledController } from "./runtimeBundle.js";
 
 /**
  * The failure the API would have produced for an unexpected exception: the

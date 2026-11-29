@@ -17,13 +17,14 @@ import {
 } from "@mattrax/enterprise-billing";
 import { parsePlanLimits } from "@mattrax/enterprise-core";
 import { databaseConfigFromUrl, mysqlClientOptions } from "@mattrax/cloud-services";
+import { servicesPortFromEnv } from "./config.ts";
 import { StripeService } from "@mattrax/effect-stripe";
 import { apnsRoutes } from "./apns.ts";
 import { createRelayAnalytics, createRelayAnalyticsTeardown } from "./analytics.ts";
 import { migrateDatabase } from "./migrate.ts";
 import { makeHttpServerLayer } from "./server.ts";
 
-const port = Number(process.env.PORT ?? 8788);
+const port = servicesPortFromEnv(process.env);
 const databaseUrl = process.env.DATABASE_URL?.trim();
 const stripeKey = process.env.STRIPE_SECRET_KEY?.trim();
 const servicesToken = process.env.SERVICES_TOKEN?.trim();

@@ -1,4 +1,4 @@
-import { Effect, Fiber, Scope } from "effect";
+import { Effect, Fiber, Option, Schema, Scope } from "effect";
 import { FetchHttpClient } from "effect/http";
 
 export type OrganisationSsoResult =
@@ -14,13 +14,14 @@ const unavailableMessage =
 const genericError = "We couldn't start organisation sign-in. Try again.";
 const lookupTimeoutMs = 10_000;
 
-type SsoStartPayload = { readonly url?: unknown };
+/**
+ * The only field this client reads from the start response. Decoding rejects a
+ * body whose `url` is not a string instead of passing an arbitrary value to
+ * the navigation guard.
+ */
+const SsoStartPayload = Schema.Struct({ url: Schema.optional(Schema.String) });
 
-const ssoPayload = (value: unknown): SsoStartPayload | undefined => {
-  if (typeof value !== "object" || value === null) return undefined;
-
-  return { url: "url" in value ? value.url : undefined };
-};
+const decodeSsoStartPayload = Schema.decodeUnknownOption(SsoStartPayload);
 
 /** Only browser navigation schemes are valid destinations for an SSO start. */
 export const ssoRedirectUrl = (value: unknown, origin: string): string | null => {
@@ -91,7 +92,8 @@ export const startOrganisationSsoEffect = (
         try: () => window.location.origin,
         catch: (error) => error,
       });
-      const url = ssoRedirectUrl(ssoPayload(payload)?.url, origin);
+      const decoded = Option.getOrUndefined(decodeSsoStartPayload(payload));
+      const url = ssoRedirectUrl(decoded?.url, origin);
 
       return url
         ? ({ kind: "redirect", url } as const)

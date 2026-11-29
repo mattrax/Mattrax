@@ -119,6 +119,8 @@ import { scheduledTriggerFor } from "./scheduledTriggers.js";
 import { logBestEffortFailure } from "./bestEffort.js";
 import { runScheduledJobs, scheduledRuntimeLayer } from "./scheduledRuntime.js";
 import { softwareUpdateRequestService } from "./softwareUpdateRuntime.js";
+import { checkDatabaseReady, createReadinessProbes } from "./readinessProbes.js";
+import type { ReadinessProbes } from "./readinessProbes.js";
 import {
   backgroundDeliveryKeepAlive,
   hostedAndroidManagementOptions,
@@ -126,6 +128,26 @@ import {
   hostedAzureGraphOptions,
   loginAttemptBackground,
 } from "./runtimeWiring.js";
+import type { CloudflareExecutionContext, RuntimeExecutionContext } from "./runtimeWiring.js";
+
+export type { CloudflareExecutionContext, RuntimeExecutionContext } from "./runtimeWiring.js";
+
+/**
+ * Compile-time proof that the shared platform-context type is exactly the two
+ * Workers `ExecutionContext` members the runtime uses.
+ */
+export type WorkerContextCompatibility = [
+  Pick<ExecutionContext, "waitUntil" | "passThroughOnException">,
+] extends [CloudflareExecutionContext]
+  ? [CloudflareExecutionContext] extends [
+      Pick<ExecutionContext, "waitUntil" | "passThroughOnException">,
+    ]
+    ? true
+    : never
+  : never;
+
+/** The value form makes the compatibility assertion part of the build. */
+export const workerContextCompatibility = true satisfies WorkerContextCompatibility;
 import {
   androidDeliveryConfig,
   androidManagementLayer,
@@ -157,7 +179,6 @@ import {
   checkReadiness,
   mailerReadiness,
   selectMailer,
-  createProbeCache,
   clearsSsrShell,
   withApiSecurityHeaders,
   withClearedSsrShell,
@@ -1252,13 +1273,6 @@ const getAppHandler = (
   );
 };
 
-const checkDatabaseReady = (env: Env): Effect.Effect<void, unknown> =>
-  Effect.gen(function* () {
-    const db = yield* Db;
-    // The cheapest possible round-trip; no tenant data is read.
-    yield* db.execute("select 1");
-  }).pipe(Effect.provide(Db.layer), Effect.provide(databaseLayer(env)));
-
 const deploymentId = (env: Env): string | null => env.CF_VERSION_METADATA?.id ?? null;
 
 let reportedMissingPostHogKey = false;
@@ -1329,27 +1343,17 @@ const checkStorageReady = (env: Env): Effect.Effect<"ok", unknown> =>
  */
 const checkMailerReady = (env: Env): "ok" | "skipped" => mailerReadiness(resolveMailer(env));
 
-/**
- * Readiness probes are memoised per isolate for 30 seconds. The storage probe
- * writes, reads and deletes an object, so running it on every load-balancer
- * poll is billable work with no extra signal. A new isolate always probes
- * fresh; the cache is not shared between Workers. Only successes are cached:
- * a failed probe is retried on the next poll instead of pinning the failure
- * for the whole window, and the per-check deadline still turns a slow probe
- * into a 503.
- */
-const READINESS_PROBE_TTL_MS = 30_000;
-
-const storageProbeCache = createProbeCache(READINESS_PROBE_TTL_MS);
-
-const mailerProbeCache = createProbeCache(READINESS_PROBE_TTL_MS);
-
-const readinessResponse = async (env: Env, requestId: string): Promise<Response> => {
+const readinessResponse = async (
+  env: Env,
+  requestId: string,
+  database: ReturnType<typeof databaseLayer>,
+  probes: ReadinessProbes,
+): Promise<Response> => {
   const result = await Effect.runPromise(
     checkReadiness({
-      checkDatabase: () => checkDatabaseReady(env),
-      checkStorage: () => storageProbeCache.get(checkStorageReady(env)),
-      checkMailer: () => mailerProbeCache.get(Effect.sync(() => checkMailerReady(env))),
+      checkDatabase: () => probes.database.get(checkDatabaseReady(database)),
+      checkStorage: () => probes.storage.get(checkStorageReady(env)),
+      checkMailer: () => probes.mailer.get(Effect.sync(() => checkMailerReady(env))),
       version,
       deploymentId: deploymentId(env),
     }),
@@ -1409,6 +1413,36 @@ export const createApiRuntime = (
   // Cloudflare entry keeps the per-request build: Workers forbid reusing I/O
   // objects (including a MySQL socket) across request contexts.
   const handlers = new WeakMap<Env, ReturnType<typeof getAppHandler>>();
+
+  // Readiness uses one database layer per binding set instead of assembling a
+  // new one per poll. The layer object is created once; the probe itself is
+  // memoised below, so a healthy database is not re-queried on every
+  // load-balancer poll.
+  const databaseLayers = new WeakMap<Env, ReturnType<typeof databaseLayer>>();
+
+  const databaseLayerFor = (env: Env): ReturnType<typeof databaseLayer> => {
+    let layer = databaseLayers.get(env);
+
+    if (!layer) {
+      layer = databaseLayer(env);
+      databaseLayers.set(env, layer);
+    }
+
+    return layer;
+  };
+
+  const readinessProbes = new WeakMap<Env, ReadinessProbes>();
+
+  const readinessProbesFor = (env: Env): ReadinessProbes => {
+    let probes = readinessProbes.get(env);
+
+    if (!probes) {
+      probes = createReadinessProbes();
+      readinessProbes.set(env, probes);
+    }
+
+    return probes;
+  };
 
   const appHandler = (env: Env) => {
     if (!options.cacheHandler)
@@ -1489,7 +1523,12 @@ export const createApiRuntime = (
             },
           });
         } else if (pathname === "/api/ready" && request.method === "GET") {
-          response = await readinessResponse(env, requestId);
+          response = await readinessResponse(
+            env,
+            requestId,
+            databaseLayerFor(env),
+            readinessProbesFor(env),
+          );
         } else if (pathname === "/api/metrics" && request.method === "GET") {
           // Handled before the Effect router: it needs no database, no auth
           // machinery and no service layer, so a scrape stays cheap.
@@ -1714,9 +1753,10 @@ export const createApiRuntime = (
         ];
         const hourly = runScheduledJobs(
           jobs,
-          scheduledRuntimeLayer(databaseLayer(env), httpClientLayer),
+          scheduledRuntimeLayer(databaseLayerFor(env), httpClientLayer),
         );
-        const signal = (ctx as ExecutionContext & { readonly signal?: AbortSignal }).signal;
+        const runtimeContext: RuntimeExecutionContext = ctx;
+        const signal = runtimeContext.signal;
 
         ctx.waitUntil(
           Effect.runPromiseExit(hourly, { signal }).then((exit) => {
@@ -1898,12 +1938,13 @@ export const createApiRuntime = (
         );
 
         return { maintenance, onboarding, backups, entra, google };
-      }).pipe(Effect.provide(scheduledRuntimeLayer(databaseLayer(env), httpClientLayer)));
+      }).pipe(Effect.provide(scheduledRuntimeLayer(databaseLayerFor(env), httpClientLayer)));
 
       if (!graphConfigured)
         console.log("Scheduled Entra directory sync skipped: Microsoft Graph is not configured");
 
-      const signal = (ctx as ExecutionContext & { readonly signal?: AbortSignal }).signal;
+      const runtimeContext: RuntimeExecutionContext = ctx;
+      const signal = runtimeContext.signal;
 
       ctx.waitUntil(
         Effect.runPromiseExit(daily, { signal }).then((exit) => {

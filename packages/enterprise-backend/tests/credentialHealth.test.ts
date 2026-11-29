@@ -590,6 +590,27 @@ describe("apnsCredentialHealth", () => {
     expect(health.level).toBe("critical");
   });
 
+  it("treats a non-RSA stored key as unusable instead of importing it", async () => {
+    const material = apnsMaterials.healthy;
+    const malformed = await sealSecret(
+      secret,
+      JSON.stringify({ kty: "oct", k: "c2VjcmV0", d: "not-a-private-key" }),
+    );
+
+    const health = await runEffect(
+      apnsCredentialHealth({
+        certificatePem: material.pem,
+        topic,
+        encryptedKey: malformed,
+        authSecret: secret,
+        now,
+      }),
+    );
+
+    expect(health.keyMatchesCertificate).toBe(false);
+    expect(health.level).toBe("critical");
+  });
+
   it("escalates a certificate whose stored key does not match", async () => {
     const material = apnsMaterials.healthy;
     const other = apnsMaterials.other;

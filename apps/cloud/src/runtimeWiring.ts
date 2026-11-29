@@ -1,12 +1,19 @@
 import { Effect } from "effect";
 import { LoginAttemptBackground, makeGoogleTokenCache } from "@mattrax/cloud-services";
+import type { WaitUntilContext } from "@mattrax/cloud-services";
 import { makeAzureGraphTokenCache } from "@mattrax/azure-graph";
 import { BackgroundDeliveryKeepAlive } from "@mattrax/mdm-core";
 
-/** The subset of Cloudflare's ExecutionContext the runtime needs. */
-export type WaitUntilContext = {
-  readonly waitUntil: (promise: Promise<unknown>) => void;
-};
+/**
+ * The platform context subset lives in `@mattrax/cloud-services` so Node hosts
+ * and their tests do not need the Worker globals. The Worker entry (`app.ts`)
+ * carries the type-level proof that it matches Workers' `ExecutionContext`.
+ */
+export type {
+  CloudflareExecutionContext,
+  RuntimeExecutionContext,
+  WaitUntilContext,
+} from "@mattrax/cloud-services";
 
 /**
  * Provider state that is safe to share across rebuilt request graphs.
