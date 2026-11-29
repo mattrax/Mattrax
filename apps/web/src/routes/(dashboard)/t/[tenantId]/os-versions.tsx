@@ -528,23 +528,24 @@ export default function OsVersionsPage() {
                                               label="Deferred until"
                                               value={row.deferralEndsAt}
                                               display="local"
+                                              focusable={false}
                                               class="inline w-auto"
                                             />
                                           </>
                                         ) : (
                                           osComplianceReasonText({
-                                            status: row.status,
-                                            reason: row.reason,
-                                            platform: platform.platform,
-                                            currentVersion: row.currentVersion,
-                                            minimumVersion: platform.minimumVersion,
-                                            targetVersion: row.targetVersion,
-                                            latestVersion: null,
-                                            enforcement: platform.enforcement,
-                                            enforced: false,
-                                            updateKnowledge: "unknown",
-                                            deferralEndsAt: row.deferralEndsAt,
-                                          })
+                                              status: row.status,
+                                              reason: row.reason,
+                                              platform: platform.platform,
+                                              currentVersion: row.currentVersion,
+                                              minimumVersion: platform.minimumVersion,
+                                              targetVersion: row.targetVersion,
+                                              latestVersion: null,
+                                              enforcement: platform.enforcement,
+                                              enforced: false,
+                                              updateKnowledge: "unknown",
+                                              deferralEndsAt: row.deferralEndsAt,
+                                            })
                                         )}
                                       </td>
                                       <td class="px-2 py-1.5">

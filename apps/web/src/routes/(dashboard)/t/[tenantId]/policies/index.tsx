@@ -442,6 +442,7 @@ export default function PoliciesPage() {
               <TimeHoverCard
                 label="Updated"
                 value={row.updatedAt}
+                focusable={false}
                 class="whitespace-nowrap text-xs"
               />
             ),
@@ -457,6 +458,7 @@ export default function PoliciesPage() {
                 label="Created"
                 value={row.createdAt}
                 display="local"
+                focusable={false}
                 class="w-auto whitespace-nowrap text-xs text-muted-foreground"
               />
             ),

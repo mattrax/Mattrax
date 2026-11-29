@@ -389,7 +389,18 @@ export default function EnrollmentSettingsPage() {
           <p class="mt-2 text-xs leading-relaxed text-muted-foreground">
             It identifies this tenant and expires; reopen this page for a fresh link.
             <Show when={enrollment.data?.windowsDiscoveryExpiresAt}>
-              {(expiresAt) => <> This link expires {new Date(expiresAt()).toLocaleString()}.</>}
+              {(expiresAt) => (
+                <>
+                  {" This link expires "}
+                  <TimeHoverCard
+                    label="Discovery link expires"
+                    value={expiresAt()}
+                    display="local"
+                    class="inline w-auto"
+                  />
+                  .
+                </>
+              )}
             </Show>
           </p>
         </Panel>
@@ -959,9 +970,13 @@ export default function EnrollmentSettingsPage() {
                   <span class="min-w-0 break-words text-muted-foreground">
                     {attempt.detail ?? "—"}
                   </span>
-                  <span class="ml-auto whitespace-nowrap text-xs text-muted-foreground">
-                    {formatAttemptTime(attempt.createdAt)}
-                  </span>
+                  <TimeHoverCard
+                    label="Enrollment attempt"
+                    value={attempt.createdAt}
+                    display="local"
+                    focusable={false}
+                    class="ml-auto w-auto whitespace-nowrap text-xs text-muted-foreground"
+                  />
                 </li>
               )}
             </For>
@@ -1026,12 +1041,6 @@ const platformLabel = (platform: string) =>
     Match.when("android", () => "Android"),
     Match.orElse(() => "Unknown device"),
   );
-
-const formatAttemptTime = (value: string) => {
-  const date = new Date(value);
-
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
-};
 
 function Callout(props: { tone: "warning" | "danger"; children: JSX.Element }) {
   return (

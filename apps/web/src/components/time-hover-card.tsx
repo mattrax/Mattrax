@@ -1,7 +1,13 @@
 import type { JSX } from "@solidjs/web";
 import { createSignal, createUniqueId, Show } from "solid-js";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@mattrax/ui";
-import { formatDate, formatDeviceDate, formatIsoDate, relativeAge } from "~/components/mdm/common";
+import {
+  formatDate,
+  formatDeviceDate,
+  formatIsoDate,
+  relativeAge,
+  relativeDuration,
+} from "~/components/mdm/common";
 import { cn } from "~/lib/utils";
 
 function Fact(props: { label: string; mono?: boolean; children: JSX.Element }) {
@@ -34,7 +40,11 @@ const toIso = (value: TimeValue): string | undefined => {
   }
 
   if (typeof value === "number") {
-    return Number.isFinite(value) ? new Date(value).toISOString() : undefined;
+    if (!Number.isFinite(value)) return undefined;
+
+    const date = new Date(value);
+
+    return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
   }
 
   return value;
@@ -62,7 +72,7 @@ export function TimeCard(props: { value: TimeValue; label: string }) {
     <>
       <div class="border-b border-border px-3.5 py-2.5">
         <p class="label-caps">{props.label}</p>
-        <p class="mt-0.5 text-sm font-medium">{relativeAge(value())}</p>
+        <p class="mt-0.5 text-sm font-medium">{relativeDuration(value())}</p>
       </div>
       <dl class="grid gap-1 px-3.5 py-2.5">
         <Fact label="Local">{formatDate(value())}</Fact>
@@ -91,6 +101,11 @@ export default function TimeHoverCard(props: {
   display?: TimeDisplay;
   /** Text for a missing value, such as "Never" or "Not reported". */
   fallback?: string;
+  /**
+   * Whether the trigger joins the tab order. Dense table cells turn this off;
+   * the card is still available on hover.
+   */
+  focusable?: boolean;
   class?: string;
 }) {
   const id = createUniqueId();
@@ -106,9 +121,9 @@ export default function TimeHoverCard(props: {
             as="time"
             datetime={iso()}
             id={id}
-            tabindex={0}
+            tabindex={props.focusable === false ? -1 : 0}
             aria-describedby={open() ? `${id}-content` : undefined}
-            aria-label={`${props.label}: ${relativeAge(iso())}, ${formatDate(iso())}, UTC ${formatDeviceDate(iso())}`}
+            aria-label={`${props.label}: ${relativeDuration(iso())}, ${formatDate(iso())}, UTC ${formatDeviceDate(iso())}, ISO ${formatIsoDate(iso())}`}
             class={cn(
               "block w-full cursor-default rounded-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
               props.class,
@@ -124,6 +139,3 @@ export default function TimeHoverCard(props: {
     </Show>
   );
 }
-
-/** The same primitive under a name that reads naturally outside a table cell. */
-export { TimeHoverCard as Timestamp };

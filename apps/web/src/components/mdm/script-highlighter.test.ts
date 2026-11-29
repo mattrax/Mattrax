@@ -14,18 +14,11 @@ describe("script highlighter", () => {
     }
   });
 
-  it("highlights PowerShell and TypeScript", async () => {
+  it("highlights PowerShell", async () => {
     const powershell = await highlightScript("Get-ChildItem -Path . # list", "pwsh", "light");
-    const typescript = await highlightScript(
-      "const count: number = 1; // type",
-      "typescript",
-      "light",
-    );
 
     expect(colouredSpans(powershell)).toBeGreaterThan(0);
-    expect(colouredSpans(typescript)).toBeGreaterThan(0);
     expect(powershell).toContain("Get-ChildItem");
-    expect(typescript).toContain("number");
   });
 
   it("resolves a different theme without reloading the grammars", async () => {

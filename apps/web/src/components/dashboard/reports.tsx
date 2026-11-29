@@ -642,6 +642,7 @@ function ReportRuns(props: {
                 <TimeHoverCard
                   label="Report run"
                   value={run.createdAt}
+                  focusable={false}
                   class="ml-auto w-auto whitespace-nowrap text-xs text-muted-foreground"
                 />
                 <Show when={run.error}>

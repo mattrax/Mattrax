@@ -71,15 +71,6 @@ export default function StorageSettingsPage() {
       })),
   );
 
-  const computedAt = () => {
-    const value = usage.data?.computedAt;
-
-    if (!value) return undefined;
-    const date = new Date(value);
-
-    return Number.isNaN(date.getTime()) ? undefined : date.toLocaleTimeString();
-  };
-
   return (
     <div class="grid gap-5">
       <QueryError error={usage.error} onRetry={() => void usage.refetch()} />
@@ -121,7 +112,15 @@ export default function StorageSettingsPage() {
                   </p>
                   <p class="mt-1.5 text-xs text-muted-foreground">
                     {data().objectCount} object{data().objectCount === 1 ? "" : "s"}
-                    <Show when={computedAt()}> · scanned at {computedAt()}</Show>
+                    <Show when={data().computedAt}>
+                      {" · scanned at "}
+                      <TimeHoverCard
+                        label="Scan completed"
+                        value={data().computedAt}
+                        display="local"
+                        class="inline w-auto"
+                      />
+                    </Show>
                   </p>
                 </div>
                 <div class="flex items-center gap-2 rounded-lg border border-border bg-surface/50 px-3 py-2 text-xs text-muted-foreground">
@@ -330,6 +329,7 @@ export default function StorageSettingsPage() {
                           label="Uploaded"
                           value={object.uploadedAt}
                           display="local"
+                          focusable={false}
                           class="w-auto whitespace-nowrap"
                         />
                       </td>

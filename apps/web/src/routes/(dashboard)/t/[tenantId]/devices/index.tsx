@@ -1234,7 +1234,8 @@ export default function DevicesPage() {
         <TimeHoverCard
           label="Enrolled"
           value={row.enrolledAt}
-          display="local"
+          display="utc"
+          focusable={false}
           class="w-auto whitespace-nowrap tabular-nums text-xs text-muted-foreground"
         />
       ),
@@ -1256,6 +1257,7 @@ export default function DevicesPage() {
             <TimeHoverCard
               label={`Last seen (${presence.online ? "online" : "offline"})`}
               value={row.lastSeenAt}
+              focusable={false}
               class="w-auto whitespace-nowrap text-xs"
             />
           </span>

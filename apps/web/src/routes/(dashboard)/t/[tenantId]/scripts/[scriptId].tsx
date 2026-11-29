@@ -422,6 +422,7 @@ export default function ScriptDetailPage() {
         <TimeHoverCard
           label="Run started"
           value={row.createdAt}
+          focusable={false}
           class="w-auto whitespace-nowrap text-xs text-muted-foreground"
         />
       ),

@@ -3,7 +3,7 @@
 import { render } from "@solidjs/web";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it } from "vitest";
-import { formatIsoDate, PageHeader, relativeAge } from "./common";
+import { formatIsoDate, PageHeader, relativeAge, relativeDuration } from "./common";
 
 let dispose: (() => void) | undefined;
 let container: HTMLElement | undefined;
@@ -67,5 +67,14 @@ describe("time formatters", () => {
     expect(relativeAge(new Date(Date.now() + 10_000).toISOString())).toBe("in a moment");
     expect(relativeAge(daysFromNow(6))).toBe("in 6d");
     expect(relativeAge(daysFromNow(400))).toBe("in 1y");
+  });
+
+  it("spells a duration with its two largest units", () => {
+    const now = Date.parse("2026-11-30T12:00:00.000Z");
+
+    expect(relativeDuration("2026-11-29T02:00:00.000Z", now)).toBe("1 day 10 hours ago");
+    expect(relativeDuration("2026-12-02T00:00:00.000Z", now)).toBe("in 1 day 12 hours");
+    expect(relativeDuration("2026-11-30T10:30:00.000Z", now)).toBe("1 hour 30 minutes ago");
+    expect(relativeDuration("2026-11-30T11:59:30.000Z", now)).toBe("Just now");
   });
 });

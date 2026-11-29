@@ -134,6 +134,7 @@ export default function ScriptsPage() {
               label="Last run"
               value={row.lastRunAt}
               fallback="Never"
+              focusable={false}
               class="w-auto whitespace-nowrap text-xs text-muted-foreground"
             />
           </Show>
@@ -147,6 +148,7 @@ export default function ScriptsPage() {
           label="Updated"
           value={row.updatedAt}
           display="local"
+          focusable={false}
           class="w-auto whitespace-nowrap text-xs text-muted-foreground"
         />
       ),

@@ -735,6 +735,7 @@ export default function AuditSettingsPage() {
                               label="Audit entry"
                               value={entry.createdAt}
                               display="local"
+                              focusable={false}
                               class="w-auto whitespace-nowrap"
                             />
                           </td>

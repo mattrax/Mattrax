@@ -184,6 +184,7 @@ export default function MigrationPage(props: { embedded?: boolean } = {}) {
           label="Updated"
           value={row.updatedAt}
           display="local"
+          focusable={false}
           class="w-auto whitespace-nowrap text-xs text-muted-foreground"
         />
       ),

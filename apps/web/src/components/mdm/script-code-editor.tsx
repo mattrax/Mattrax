@@ -3,8 +3,14 @@ import { cn } from "~/lib/utils";
 import { resolvedTheme } from "~/lib/theme";
 import type { ScriptLanguage } from "~/lib/script-editor-options";
 
+export type ScriptHighlighterLoader = () => Promise<{
+  highlightScript: typeof import("./script-highlighter").highlightScript;
+}>;
+
 const editorClass =
-  "relative block w-full resize-y rounded-lg border border-input bg-transparent px-2.5 py-2 font-mono text-xs leading-relaxed outline-none transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50";
+  // The script body keeps the same inset fill as the other code fields.
+  // oxlint-disable-next-line design-system/no-theme-overrides
+  "relative block w-full resize-y rounded-lg border border-input bg-transparent px-2.5 py-2 font-mono text-xs leading-relaxed text-foreground outline-none transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 dark:bg-input/30";
 
 const overlayClass =
   "pointer-events-none absolute inset-0 m-0 overflow-hidden rounded-lg border border-transparent px-2.5 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words";
@@ -23,6 +29,8 @@ export default function ScriptCodeEditor(props: {
   language: ScriptLanguage;
   disabled?: boolean;
   onInput: (value: string) => void;
+  /** Test seam; production uses the lazy dynamic import below. */
+  loadHighlighter?: ScriptHighlighterLoader;
 }) {
   let overlay: HTMLPreElement | undefined;
   let textarea: HTMLTextAreaElement | undefined;
@@ -56,7 +64,9 @@ export default function ScriptCodeEditor(props: {
       // over the whole body on every keystroke. Until the pass finishes the
       // overlay is hidden, so the textarea shows the current plain text.
       const timer = window.setTimeout(() => {
-        void import("./script-highlighter")
+        const load = props.loadHighlighter ?? (() => import("./script-highlighter"));
+
+        void load()
           .then(({ highlightScript }) => highlightScript(code, language, theme))
           .then((html) => {
             if (!cancelled) setHighlight({ key: `${language}\u0000${theme}\u0000${code}`, html });
@@ -86,6 +96,7 @@ export default function ScriptCodeEditor(props: {
     <div class="relative">
       <pre
         ref={overlay}
+        data-script-editor
         class={overlayClass}
         aria-hidden="true"
         // Shiki escapes the script text before adding the colour spans. The
@@ -95,6 +106,7 @@ export default function ScriptCodeEditor(props: {
       />
       <textarea
         ref={textarea}
+        data-script-editor
         required
         rows={16}
         spellcheck={false}

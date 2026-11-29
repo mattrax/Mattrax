@@ -1,4 +1,5 @@
 import { createEffect, createSignal } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { Button } from "@mattrax/ui";
 import { ErrorText } from "~/components/mdm/common";
 import {
@@ -20,7 +21,7 @@ export default function ConfirmDialog(props: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   title: string;
-  description: string;
+  description: JSX.Element;
   confirmLabel?: string;
   cancelLabel?: string;
   destructive?: boolean;

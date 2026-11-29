@@ -207,6 +207,7 @@ export default function RestrictedSoftwarePage() {
           label="Updated"
           value={row.updatedAt}
           display="local"
+          focusable={false}
           class="w-auto whitespace-nowrap text-xs text-muted-foreground"
         />
       ),
@@ -269,6 +270,7 @@ export default function RestrictedSoftwarePage() {
         <TimeHoverCard
           label="Last detected"
           value={row.lastDetectedAt}
+          focusable={false}
           class="w-auto whitespace-nowrap text-xs text-muted-foreground"
         />
       ),

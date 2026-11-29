@@ -145,9 +145,31 @@ export default function IdentitySettingsPage() {
     const date = new Date(expiresAt);
     const days = Math.ceil((date.getTime() - Date.now()) / 86_400_000);
 
-    if (days <= 0) return `Expired ${date.toLocaleDateString()}`;
+    if (days <= 0)
+      return (
+        <>
+          Expired{" "}
+          <TimeHoverCard
+            label="Expired"
+            value={expiresAt}
+            display="local"
+            class="inline w-auto"
+          />
+        </>
+      );
 
-    return `Expires ${date.toLocaleDateString()} · ${days} day${days === 1 ? "" : "s"} left`;
+    return (
+      <>
+        Expires{" "}
+        <TimeHoverCard
+          label="Expires"
+          value={expiresAt}
+          display="local"
+          class="inline w-auto"
+        />{" "}
+        · {days} day{days === 1 ? "" : "s"} left
+      </>
+    );
   };
 
   const sso = useQuery(() => enterpriseQueries.sso(params.tenantId));

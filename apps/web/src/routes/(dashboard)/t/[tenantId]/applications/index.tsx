@@ -340,6 +340,7 @@ export default function ApplicationsPage() {
               <TimeHoverCard
                 label="Updated"
                 value={row.updatedAt}
+                focusable={false}
                 class="w-auto whitespace-nowrap text-xs"
               />
             ),
@@ -355,6 +356,7 @@ export default function ApplicationsPage() {
                 label="Created"
                 value={row.createdAt}
                 display="local"
+                focusable={false}
                 class="w-auto whitespace-nowrap text-xs text-muted-foreground"
               />
             ),

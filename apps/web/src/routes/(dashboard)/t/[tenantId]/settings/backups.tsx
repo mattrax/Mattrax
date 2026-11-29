@@ -598,9 +598,22 @@ export default function BackupsSettingsPage() {
         >
           <div class="flex flex-wrap items-center justify-between gap-3">
             <p class="text-xs text-muted-foreground">
-              {latestBackup()
-                ? `Last backup: ${new Date(latestBackup()!.startedAt).toLocaleString()}`
-                : "No backup has run yet."}
+              <Show
+                when={latestBackup()}
+                fallback={<>No backup has run yet.</>}
+              >
+                {(latest) => (
+                  <>
+                    Last backup:{" "}
+                    <TimeHoverCard
+                      label="Last backup"
+                      value={latest().startedAt}
+                      display="local"
+                      class="inline w-auto"
+                    />
+                  </>
+                )}
+              </Show>
             </p>
             <div class="flex flex-wrap gap-2">
               <Button
@@ -662,6 +675,7 @@ export default function BackupsSettingsPage() {
                           label="Backup started"
                           value={run.startedAt}
                           display="local"
+                          focusable={false}
                           class="w-auto whitespace-nowrap"
                         />
                       </td>
@@ -913,9 +927,20 @@ export default function BackupsSettingsPage() {
           }}
           title="Delete this backup?"
           description={
-            deleteBackupTarget()
-              ? `The backup from ${new Date(deleteBackupTarget()!.startedAt).toLocaleString()} and its stored object are removed permanently.`
-              : ""
+            deleteBackupTarget() ? (
+              <>
+                The backup from{" "}
+                <TimeHoverCard
+                  label="Backup"
+                  value={deleteBackupTarget()!.startedAt}
+                  display="local"
+                  class="inline w-auto"
+                />{" "}
+                and its stored object are removed permanently.
+              </>
+            ) : (
+              ""
+            )
           }
           confirmLabel="Delete backup"
           destructive

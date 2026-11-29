@@ -180,6 +180,7 @@ export default function DeliverySettingsPage() {
                       <TimeHoverCard
                         label="Failure"
                         value={failure.at}
+                        focusable={false}
                         class="w-auto whitespace-nowrap text-xs"
                       />
                     </span>
@@ -253,6 +254,7 @@ export default function DeliverySettingsPage() {
                       <TimeHoverCard
                         label="Failure"
                         value={failure.at}
+                        focusable={false}
                         class="w-auto whitespace-nowrap text-xs"
                       />
                     </span>

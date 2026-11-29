@@ -93,6 +93,7 @@ const columns: MdmColumn<DeviceRow>[] = [
         label="Last evidence"
         value={row.lastEvidenceAt}
         fallback="No report"
+        focusable={false}
         class="w-auto whitespace-nowrap text-xs text-muted-foreground"
       />
     ),

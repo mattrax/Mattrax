@@ -191,6 +191,7 @@ const cellValue = (row: DashboardQueryRow, column: string, dataset: string | und
       <TimeHoverCard
         label="Last seen"
         value={row.lastSeenAt}
+        focusable={false}
         class="w-auto whitespace-nowrap text-xs"
       />
     ) : (
@@ -202,6 +203,7 @@ const cellValue = (row: DashboardQueryRow, column: string, dataset: string | und
       <TimeHoverCard
         label="Enrolled"
         value={row.enrolledAt}
+        focusable={false}
         class="w-auto whitespace-nowrap text-xs"
       />
     ) : (

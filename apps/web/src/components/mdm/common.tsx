@@ -86,53 +86,53 @@ export function PageBreadcrumbs(props: {
     <Show when={trail().length > 0}>
       <div class={cn("mb-2", props.class)}>
         <Breadcrumb>
-          <BreadcrumbList class="flex-nowrap! overflow-hidden">
-            <For each={trail()} keyed={(crumb) => crumb.href}>
-              {(crumb, index) => {
-                const total = () => trail().length;
-                const isLast = () => index() === total() - 1;
-                const isMiddle = () => total() > 2 && index() > 0 && !isLast();
-                // The visible mobile row is first + ellipsis + last, so the
-                // separator before the middle group is owned by the ellipsis.
-                const separatorHidden = () => total() > 2 && index() === 1;
+        <BreadcrumbList class="flex-nowrap! overflow-hidden">
+          <For each={trail()} keyed={(crumb) => crumb.href}>
+            {(crumb, index) => {
+              const total = () => trail().length;
+              const isLast = () => index() === total() - 1;
+              const isMiddle = () => total() > 2 && index() > 0 && !isLast();
+              // The visible mobile row is first + ellipsis + last, so the
+              // separator before the middle group is owned by the ellipsis.
+              const separatorHidden = () => total() > 2 && index() === 1;
 
-                return (
-                  <>
-                    <Show when={index() > 0}>
-                      <BreadcrumbSeparator
-                        class={cn((separatorHidden() || isMiddle()) && "hidden sm:inline-flex")}
-                      >
-                        <ChevronRight />
-                      </BreadcrumbSeparator>
+              return (
+                <>
+                  <Show when={index() > 0}>
+                    <BreadcrumbSeparator
+                      class={cn((separatorHidden() || isMiddle()) && "hidden sm:inline-flex")}
+                    >
+                      <ChevronRight />
+                    </BreadcrumbSeparator>
+                  </Show>
+                  <BreadcrumbItem class={cn(isMiddle() && "hidden sm:inline-flex")}>
+                    <Show
+                      // The current page is the crumb whose href is this URL.
+                      // A detail route can end its trail at an ancestor (the
+                      // page title dedupes the opaque id crumb), and that
+                      // ancestor must stay navigable instead of being marked
+                      // as the page you are already on.
+                      when={crumb().href === location.pathname}
+                      fallback={
+                        <BreadcrumbLink href={crumb().href}>{crumb().label}</BreadcrumbLink>
+                      }
+                    >
+                      <BreadcrumbPage>{crumb().label}</BreadcrumbPage>
                     </Show>
-                    <BreadcrumbItem class={cn(isMiddle() && "hidden sm:inline-flex")}>
-                      <Show
-                        // The current page is the crumb whose href is this URL.
-                        // A detail route can end its trail at an ancestor (the
-                        // page title dedupes the opaque id crumb), and that
-                        // ancestor must stay navigable instead of being marked
-                        // as the page you are already on.
-                        when={crumb().href === location.pathname}
-                        fallback={
-                          <BreadcrumbLink href={crumb().href}>{crumb().label}</BreadcrumbLink>
-                        }
-                      >
-                        <BreadcrumbPage>{crumb().label}</BreadcrumbPage>
-                      </Show>
+                  </BreadcrumbItem>
+                  <Show when={total() > 2 && index() === 0}>
+                    <BreadcrumbSeparator class="sm:hidden">
+                      <ChevronRight />
+                    </BreadcrumbSeparator>
+                    <BreadcrumbItem class="sm:hidden">
+                      <BreadcrumbEllipsis />
                     </BreadcrumbItem>
-                    <Show when={total() > 2 && index() === 0}>
-                      <BreadcrumbSeparator class="sm:hidden">
-                        <ChevronRight />
-                      </BreadcrumbSeparator>
-                      <BreadcrumbItem class="sm:hidden">
-                        <BreadcrumbEllipsis />
-                      </BreadcrumbItem>
-                    </Show>
-                  </>
-                );
-              }}
-            </For>
-          </BreadcrumbList>
+                  </Show>
+                </>
+              );
+            }}
+          </For>
+        </BreadcrumbList>
         </Breadcrumb>
       </div>
     </Show>
@@ -150,7 +150,9 @@ export function PageHeader(props: {
       <PageHeaderBody>
         <PageTitle>{props.title}</PageTitle>
         <Show when={props.description}>
-          <PageDescription class="mt-1 max-w-2xl">{props.description}</PageDescription>
+          <PageDescription class="mt-1 max-w-2xl">
+            {props.description}
+          </PageDescription>
         </Show>
         <Show when={props.meta}>
           <div class="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
@@ -187,31 +189,33 @@ export function Panel(props: {
         aria-labelledby={titleId()}
         class="relative overflow-hidden"
       >
-        <Show when={props.header ?? props.title}>
-          <div class="flex flex-wrap items-start justify-between gap-3 border-b border-border px-4 py-3.5">
-            <Show
-              when={props.header}
-              fallback={
-                <div class="min-w-0 flex-1 basis-0">
-                  <h2
-                    id={titleId()}
-                    class="text-sm font-semibold leading-5 tracking-tight text-foreground"
-                  >
-                    {props.title}
-                  </h2>
-                  <Show when={props.description}>
-                    <p class="mt-1 text-xs leading-5 text-muted-foreground">{props.description}</p>
-                  </Show>
-                </div>
-              }
-            >
-              {props.header}
-            </Show>
-            <Show when={props.actions}>
-              <div class="flex shrink-0 items-center gap-2">{props.actions}</div>
-            </Show>
-          </div>
-        </Show>
+      <Show when={props.header ?? props.title}>
+        <div class="flex flex-wrap items-start justify-between gap-3 border-b border-border px-4 py-3.5">
+          <Show
+            when={props.header}
+            fallback={
+              <div class="min-w-0 flex-1 basis-0">
+                <h2
+                  id={titleId()}
+                  class="text-sm font-semibold leading-5 tracking-tight text-foreground"
+                >
+                  {props.title}
+                </h2>
+                <Show when={props.description}>
+                  <p class="mt-1 text-xs leading-5 text-muted-foreground">
+                    {props.description}
+                  </p>
+                </Show>
+              </div>
+            }
+          >
+            {props.header}
+          </Show>
+          <Show when={props.actions}>
+            <div class="flex shrink-0 items-center gap-2">{props.actions}</div>
+          </Show>
+        </div>
+      </Show>
         <div class={props.flush ? "" : "p-4"}>{props.children}</div>
       </Card>
     </div>
@@ -340,7 +344,12 @@ export function DataTable<T>(props: {
             </p>
           )}
         </Show>
-        <div class={cn("page-enter text-xs", props.swipeHint && "rounded-t-none sm:rounded-xl")}>
+        <div
+          class={cn(
+            "page-enter text-xs",
+            props.swipeHint && "rounded-t-none sm:rounded-xl",
+          )}
+        >
           <Table containerClass="">
             <TableCaption class="sr-only">{caption()}</TableCaption>
             <TableHeader>
@@ -815,4 +824,47 @@ export function relativeAge(value?: string | null) {
   if (months < 12) return age(months, "mo");
 
   return age(Math.round(months / 12), "y");
+}
+
+const DURATION_UNITS = [
+  ["year", 365 * 24 * 60 * 60],
+  ["month", 30 * 24 * 60 * 60],
+  ["day", 24 * 60 * 60],
+  ["hour", 60 * 60],
+  ["minute", 60],
+  ["second", 1],
+] as const;
+
+/**
+ * The same instant as `relativeAge`, spelled out with the two largest units,
+ * such as "1 day 10 hours ago". Time cards use it for the headline so the
+ * trigger can stay compact while the card still explains the interval.
+ */
+export function relativeDuration(value?: string | null, now = Date.now()) {
+  if (!value) return "Never";
+  const date = new Date(value);
+
+  if (Number.isNaN(date.getTime())) return value;
+  const diff = date.getTime() - now;
+  const future = diff > 0;
+  let remaining = Math.abs(diff) / 1000;
+
+  if (remaining < 60) return future ? "in a moment" : "Just now";
+
+  const parts: string[] = [];
+
+  for (const [unit, seconds] of DURATION_UNITS) {
+    if (remaining < seconds || parts.length === 2) continue;
+
+    const amount = Math.floor(remaining / seconds);
+
+    if (amount > 0) {
+      parts.push(`${amount} ${unit}${amount === 1 ? "" : "s"}`);
+      remaining -= amount * seconds;
+    }
+  }
+
+  const text = parts.join(" ");
+
+  return future ? `in ${text}` : `${text} ago`;
 }

@@ -270,6 +270,7 @@ export default function MigrationDetailPage(props: { embedded?: boolean } = {}) 
         <TimeHoverCard
           label="Updated"
           value={row.updatedAt}
+          focusable={false}
           class="w-auto whitespace-nowrap text-xs text-muted-foreground"
         />
       ),

@@ -1492,6 +1492,7 @@ export default function GroupDetailPage() {
                           label="Last seen"
                           value={device.lastSeenAt}
                           display="utc"
+                          focusable={false}
                           class="w-auto whitespace-nowrap text-xs"
                         />
                       ),
@@ -1783,6 +1784,7 @@ export default function GroupDetailPage() {
                         label="Policy updated"
                         value={policy.updatedAt}
                         display="local"
+                        focusable={false}
                         class="w-auto whitespace-nowrap text-xs text-muted-foreground"
                       />
                     ),

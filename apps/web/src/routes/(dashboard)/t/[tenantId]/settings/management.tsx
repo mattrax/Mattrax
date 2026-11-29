@@ -787,9 +787,18 @@ export default function ManagementSettingsPage() {
                       <p>
                         {data().deviceCount} Android device
                         {data().deviceCount === 1 ? "" : "s"} linked
-                        {data().lastSyncedAt
-                          ? ` · last sync ${new Date(data().lastSyncedAt!).toLocaleString()}`
-                          : " · not synced yet"}
+                        <Show
+                          when={data().lastSyncedAt}
+                          fallback={" · not synced yet"}
+                        >
+                          {" · last sync "}
+                          <TimeHoverCard
+                            label="Last sync"
+                            value={data().lastSyncedAt}
+                            display="local"
+                            class="inline w-auto"
+                          />
+                        </Show>
                       </p>
                     </div>
                     <div class="flex flex-wrap gap-2">
@@ -927,13 +936,28 @@ export default function ManagementSettingsPage() {
                       <p>
                         {data().deviceCount} ABM device{data().deviceCount === 1 ? "" : "s"} ·{" "}
                         {data().assignedCount} assigned
-                        {data().lastSyncedAt
-                          ? ` · last sync ${new Date(data().lastSyncedAt!).toLocaleString()}`
-                          : " · not synced yet"}
+                        <Show
+                          when={data().lastSyncedAt}
+                          fallback={" · not synced yet"}
+                        >
+                          {" · last sync "}
+                          <TimeHoverCard
+                            label="Last sync"
+                            value={data().lastSyncedAt}
+                            display="local"
+                            class="inline w-auto"
+                          />
+                        </Show>
                       </p>
                       <Show when={data().tokenExpiresAt}>
                         <p>
-                          Credential expires {new Date(data().tokenExpiresAt!).toLocaleDateString()}
+                          Credential expires{" "}
+                          <TimeHoverCard
+                            label="Credential expires"
+                            value={data().tokenExpiresAt}
+                            display="local"
+                            class="inline w-auto"
+                          />
                         </p>
                       </Show>
                     </div>
@@ -1078,12 +1102,29 @@ export default function ManagementSettingsPage() {
                       <p>
                         {data().assets} asset{data().assets === 1 ? "" : "s"} ·{" "}
                         {data().availableLicenses} available · {data().assignedLicenses} assigned
-                        {data().lastSyncedAt
-                          ? ` · last sync ${new Date(data().lastSyncedAt!).toLocaleString()}`
-                          : " · not synced yet"}
+                        <Show
+                          when={data().lastSyncedAt}
+                          fallback={" · not synced yet"}
+                        >
+                          {" · last sync "}
+                          <TimeHoverCard
+                            label="Last sync"
+                            value={data().lastSyncedAt}
+                            display="local"
+                            class="inline w-auto"
+                          />
+                        </Show>
                       </p>
                       <Show when={data().tokenExpiresAt}>
-                        <p>Token expires {new Date(data().tokenExpiresAt!).toLocaleDateString()}</p>
+                        <p>
+                          Token expires{" "}
+                          <TimeHoverCard
+                            label="Token expires"
+                            value={data().tokenExpiresAt}
+                            display="local"
+                            class="inline w-auto"
+                          />
+                        </p>
                       </Show>
                     </div>
                     <div class="flex flex-wrap gap-2">
@@ -1213,9 +1254,18 @@ export default function ManagementSettingsPage() {
                   profile{data().profileCount === 1 ? "" : "s"}
                 </p>
                 <p>
-                  {data().lastSyncedAt
-                    ? `Last synced ${new Date(data().lastSyncedAt!).toLocaleString()}`
-                    : "Not synced yet"}
+                  <Show
+                    when={data().lastSyncedAt}
+                    fallback={<>Not synced yet</>}
+                  >
+                    Last synced{" "}
+                    <TimeHoverCard
+                      label="Last synced"
+                      value={data().lastSyncedAt}
+                      display="local"
+                      class="inline w-auto"
+                    />
+                  </Show>
                 </p>
               </div>
 

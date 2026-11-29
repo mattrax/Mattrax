@@ -317,6 +317,7 @@ export default function GroupsPage() {
                 label="Updated"
                 value={row.updatedAt}
                 display="local"
+                focusable={false}
                 class="w-auto whitespace-nowrap text-xs text-muted-foreground"
               />
             ),

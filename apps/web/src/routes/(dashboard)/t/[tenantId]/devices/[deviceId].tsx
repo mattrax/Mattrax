@@ -3184,6 +3184,7 @@ function DeviceDetailContent() {
                                       <TimeHoverCard
                                         label="Failure"
                                         value={failure.at}
+                                        focusable={false}
                                         class="w-auto shrink-0 whitespace-nowrap text-xs text-muted-foreground"
                                       />
                                     </div>
@@ -3568,6 +3569,7 @@ function DeviceDetailContent() {
                                   <TimeHoverCard
                                     label="Activity"
                                     value={event.at}
+                                    focusable={false}
                                     class="w-auto shrink-0 whitespace-nowrap text-xs text-muted-foreground"
                                   />
                                 </div>
@@ -4194,6 +4196,7 @@ function DeviceDetailContent() {
                                   <TimeHoverCard
                                     label="Lock screen delivery"
                                     value={entry().updatedAt}
+                                    focusable={false}
                                     class="w-auto whitespace-nowrap text-xs"
                                   />
                                 </span>

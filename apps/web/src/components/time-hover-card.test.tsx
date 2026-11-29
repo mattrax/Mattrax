@@ -4,7 +4,7 @@ import type { JSX } from "@solidjs/web";
 import { render } from "@solidjs/web";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { formatDate, formatDeviceDate, relativeAge } from "./mdm/common";
+import { formatDate, formatDeviceDate, relativeAge, relativeDuration } from "./mdm/common";
 import TimeHoverCard, { TimeCard } from "./time-hover-card";
 
 let dispose: (() => void) | undefined;
@@ -58,9 +58,10 @@ describe("TimeHoverCard", () => {
     expect(trigger.tabIndex).toBe(0);
     expect(trigger.className).toContain("w-full");
     // The full instant is in the accessible name; the card only adds detail.
-    expect(trigger.getAttribute("aria-label")).toContain(relativeAge(value));
+    expect(trigger.getAttribute("aria-label")).toContain(relativeDuration(value));
     expect(trigger.getAttribute("aria-label")).toContain(formatDate(value));
     expect(trigger.getAttribute("aria-label")).toContain(`UTC ${formatDeviceDate(value)}`);
+    expect(trigger.getAttribute("aria-label")).toContain(`ISO ${value}`);
     // A closed card leaves no description pointing at an unmounted element.
     expect(trigger.getAttribute("aria-describedby")).toBeNull();
     expect(content()).toBeNull();
@@ -130,10 +131,24 @@ describe("TimeHoverCard", () => {
     expect(utc.querySelector("time")?.textContent).toBe(formatDeviceDate(value));
   });
 
-  it("accepts epoch milliseconds and falls back without a timestamp", () => {
+  it("accepts Date and epoch milliseconds and rejects out-of-range numbers", () => {
     const millis = Date.now() - 60_000;
     const el = renderInto(() => <TimeHoverCard label="Added" value={millis} display="local" />);
     expect(el.querySelector("time")?.getAttribute("datetime")).toBe(new Date(millis).toISOString());
+
+    const date = renderInto(() => (
+      <TimeHoverCard label="Created" value={new Date(millis)} display="local" />
+    ));
+    expect(date.querySelector("time")?.getAttribute("datetime")).toBe(
+      new Date(millis).toISOString(),
+    );
+
+    // 1e20 is finite but outside the Date range; it must not throw.
+    const invalid = renderInto(() => (
+      <TimeHoverCard label="Invalid" value={1e20} fallback="Unknown" />
+    ));
+    expect(invalid.querySelector("time")).toBeNull();
+    expect(invalid.textContent).toBe("Unknown");
 
     const missing = renderInto(() => (
       <TimeHoverCard label="Last seen" value={undefined} fallback="Never" />
@@ -142,13 +157,34 @@ describe("TimeHoverCard", () => {
     expect(missing.textContent).toBe("Never");
   });
 
+  it("can be removed from the tab order for dense table cells", () => {
+    const el = renderInto(() => (
+      <TimeHoverCard label="Updated" value="2026-11-29T14:32:05.000Z" focusable={false} />
+    ));
+    expect(el.querySelector("time")?.getAttribute("tabindex")).toBe("-1");
+  });
+
+  it("spells long intervals with two units in the card", () => {
+    const value = new Date(Date.now() - (34 * 60 + 5) * 60_000).toISOString();
+    const el = renderInto(() => <TimeCard label="Updated" value={value} />);
+
+    expect(el.textContent).toContain("1 day 10 hours ago");
+  });
+
+  it("reads future values as time remaining", () => {
+    const value = new Date(Date.now() + (6 * 24 + 2) * 60 * 60_000).toISOString();
+    const el = renderInto(() => <TimeCard label="Expires" value={value} />);
+
+    expect(el.textContent).toContain("in 6 days");
+  });
+
   it("spells the instant out in local, UTC and ISO forms", () => {
     const value = "2026-11-29T14:32:05.000Z";
     const el = renderInto(() => <TimeCard label="Updated" value={value} />);
     const local = formatDate(value);
 
     expect(el.textContent).toContain("Updated");
-    expect(el.textContent).toContain(relativeAge(value));
+    expect(el.textContent).toContain(relativeDuration(value));
     expect(el.textContent).toContain(local);
     expect(el.textContent).toContain(formatDeviceDate(value));
     expect(el.textContent).toContain(value);

@@ -736,6 +736,7 @@ export default function IntegrationsSettingsPage() {
                                 label="Delivery"
                                 value={delivery.createdAt}
                                 display="local"
+                                focusable={false}
                                 class="w-auto whitespace-nowrap text-xs text-muted-foreground"
                               />
                             </div>

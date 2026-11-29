@@ -242,6 +242,7 @@ export default function AdminAccountsPage() {
                         label="Created"
                         value={account.createdAt}
                         display="local"
+                        focusable={false}
                         class="w-auto whitespace-nowrap text-xs"
                       />
                     ),

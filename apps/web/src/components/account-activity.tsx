@@ -328,6 +328,7 @@ function AuditActivityRow(props: { entry: AccountAuditEntry }) {
           label="Activity"
           value={props.entry.createdAt}
           display="local"
+          focusable={false}
           class="w-auto whitespace-nowrap text-xs text-muted-foreground"
         />
       </div>
@@ -358,6 +359,7 @@ function FailedSignInRow(props: { attempt: LoginAttemptInfo }) {
           label="Failed sign-in"
           value={props.attempt.createdAt}
           display="local"
+          focusable={false}
           class="w-auto whitespace-nowrap text-xs text-muted-foreground"
         />
       </div>

@@ -7,7 +7,7 @@ import { PERMISSIONS } from "@mattrax/enterprise-domain/client";
 import type { Permission } from "@mattrax/enterprise-domain/client";
 import AccountActivity from "~/components/account-activity";
 import AccountSecurity from "~/components/account-security";
-import { Field, Page, PageHeader, Panel } from "~/components/mdm/common";
+import { Field, Page, PageHeader, Panel, relativeAge } from "~/components/mdm/common";
 import TimeHoverCard from "~/components/time-hover-card";
 import ThemeSwitcher from "~/components/theme-switcher";
 import PermissionPicker from "~/components/permission-picker";
@@ -52,27 +52,6 @@ export const route = {
       () => queryClient.ensureQueryData(accountApiTokensQueryOptions()),
     ]);
   },
-};
-
-/** "2h ago" style label for a session's last authenticated request. */
-const relativeTime = (value: string) => {
-  const date = new Date(value);
-
-  if (Number.isNaN(date.getTime())) return "recently";
-  const seconds = Math.round((Date.now() - date.getTime()) / 1000);
-
-  if (seconds < 60) return "just now";
-  const minutes = Math.round(seconds / 60);
-
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.round(minutes / 60);
-
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.round(hours / 24);
-
-  if (days < 30) return `${days}d ago`;
-
-  return date.toLocaleDateString();
 };
 
 export default function AccountPage() {
@@ -859,7 +838,7 @@ export default function AccountPage() {
                   <Button
                     size="sm"
                     variant="outline"
-                    aria-label={`Revoke ${sessionLabel(item)} last used ${item.lastUsedAt ? relativeTime(item.lastUsedAt) : "never"}`}
+                    aria-label={`Revoke ${sessionLabel(item)} last used ${item.lastUsedAt ? relativeAge(item.lastUsedAt) : "never"}`}
                     onClick={() => revokeSession(item.id)}
                   >
                     Revoke
