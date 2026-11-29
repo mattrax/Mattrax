@@ -69,6 +69,52 @@ describe("APNs relay analytics", () => {
     expect(event?.properties?.deployment_id).toBeUndefined();
   });
 
+  it("tracks the flush after the 204 so shutdown can await it", async () => {
+    let release!: () => void;
+    const flushed = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const client: AnalyticsClient = {
+      capture: () => {},
+      captureException: () => {},
+      flush: () => flushed,
+    };
+    const analytics = createRelayAnalytics({ client });
+
+    analytics.push({ kind: "shared-secret" }, "ok");
+    let drained = false;
+    const waiting = analytics.flush().then(() => {
+      drained = true;
+    });
+
+    await Promise.resolve();
+    expect(drained).toBe(false);
+
+    release();
+    await waiting;
+
+    expect(drained).toBe(true);
+  });
+
+  it("reports a flush failure through warn instead of rejecting", async () => {
+    const warnings: string[] = [];
+    const client: AnalyticsClient = {
+      capture: () => {},
+      captureException: () => {},
+      flush: () => Promise.reject(new Error("posthog offline")),
+    };
+    const analytics = createRelayAnalytics({
+      client,
+      warn: (message) => warnings.push(message),
+    });
+
+    analytics.push({ kind: "shared-secret" }, "ok");
+    await analytics.flush();
+
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("posthog offline");
+  });
+
   it("hashes different deployments distinctly", () => {
     expect(hashDeploymentId(licenseId)).not.toBe(hashDeploymentId("mtx_lic_another"));
   });

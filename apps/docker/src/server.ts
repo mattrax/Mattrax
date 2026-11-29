@@ -2,6 +2,7 @@ import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { DAILY_CRON, HOURLY_CRON } from "@mattrax/cloud-services";
 import { Effect, Exit, Scope } from "effect";
 import { createBackgroundTasks } from "./backgroundTasks.js";
 import { runtimeConfigFromEnv } from "./config.js";
@@ -9,6 +10,7 @@ import { startCronScheduler } from "./cron.js";
 import { migrate } from "./migrate.js";
 import { makeApiHttpHandler } from "./httpBridge.js";
 import type { ApiRuntime, RuntimeContext } from "./httpBridge.js";
+import { shutdown } from "./shutdown.js";
 
 /**
  * Self-hosted Node runtime.
@@ -72,12 +74,10 @@ const server = createServer((request, response) => {
 if (!skipMigrations)
   await migrate({ databaseUrl, migrationsDirectory: path.join(root, "migrations") });
 
-/**
- * The same expressions `cloudflare.config.ts` declares: daily maintenance at
- * 03:17 and the hourly outbox/Entra/certificate sweep at minute 47.
- */
+// The Worker deployment declares the same triggers from these constants, so a
+// schedule change cannot leave the two hosts firing on different minutes.
 const stopCron = startCronScheduler({
-  expressions: ["17 3 * * *", "47 * * * *"],
+  expressions: [DAILY_CRON, HOURLY_CRON],
   trigger: async (cron) => {
     // Only work registered by this tick may hold the overlap guard. Request
     // analytics and other process-wide work stay in the shutdown collector.
@@ -104,35 +104,51 @@ server.listen(port, host, () => {
   console.log(`mattrax self-host: listening on http://${host}:${port}`);
 });
 
-const shutdown = async (signal: string): Promise<void> => {
-  console.log(`mattrax self-host: ${signal} received, shutting down`);
+let shuttingDown = false;
 
-  stopCron();
-  const deadline = Date.now() + 10_000;
+/**
+ * Run the graceful path. The timer is a hard deadline: if it fires, the
+ * shutdown did not finish, so the process must not report success. Both the
+ * scope close and the shutdown promise itself are observed, so a failed or
+ * hanging close can never become an unhandled rejection.
+ */
+const shutdownOnSignal = (signal: string): void => {
+  if (shuttingDown) return;
+  shuttingDown = true;
+
   const forceExit = setTimeout(() => {
-    void Effect.runPromise(Scope.close(requestScope, Exit.void)).finally(() => process.exit(0));
+    console.error("mattrax self-host: shutdown exceeded its deadline; forcing exit");
+    void Effect.runPromise(Scope.close(requestScope, Exit.void))
+      .catch((error: unknown) =>
+        console.error("mattrax self-host: closing the request scope failed", error),
+      )
+      .finally(() => process.exit(1));
   }, 10_000);
   forceExit.unref();
-  const serverClosed = new Promise<void>((resolve) => {
-    server.close(() => {
-      resolve();
-    });
-  });
-  const remaining = () => Math.max(0, deadline - Date.now());
-  const results = await Promise.all([
-    serverClosed,
-    backgroundTasks.drain(remaining()),
-    api.backgroundTasks?.drain(remaining()),
-    stopCron.idle(),
-  ]);
 
-  if (results.some((result) => result === "interrupted"))
-    console.warn("mattrax self-host: background work exceeded the shutdown deadline");
-
-  await Effect.runPromise(Scope.close(requestScope, Exit.void));
-  clearTimeout(forceExit);
-  process.exit(0);
+  shutdown({
+    signal,
+    serverClosed: new Promise<void>((resolve) => {
+      server.close(() => {
+        resolve();
+      });
+    }),
+    requestScope,
+    backgroundTasks,
+    apiBackgroundTasks: api.backgroundTasks,
+    stopCron,
+  }).then(
+    (code) => {
+      clearTimeout(forceExit);
+      process.exit(code);
+    },
+    (error: unknown) => {
+      console.error("mattrax self-host: shutdown failed", error);
+      clearTimeout(forceExit);
+      process.exit(1);
+    },
+  );
 };
 
 for (const signal of ["SIGTERM", "SIGINT"] as const)
-  process.once(signal, () => void shutdown(signal));
+  process.once(signal, () => shutdownOnSignal(signal));

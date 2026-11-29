@@ -1462,8 +1462,7 @@ export const createApiRuntime = (
   const handlers = new WeakMap<Env, ReturnType<typeof getAppHandler>>();
 
   const appHandler = (env: Env) => {
-    if (!options.cacheHandler)
-      return getAppHandler(env, cryptoLayer, httpClientLayer, false);
+    if (!options.cacheHandler) return getAppHandler(env, cryptoLayer, httpClientLayer, false);
 
     let handler = handlers.get(env);
 
@@ -1693,6 +1692,14 @@ export const createApiRuntime = (
       env: Env,
       ctx: ExecutionContext,
     ): Promise<void> {
+      // A trigger that is not one of the shared constants does no work if this
+      // dispatcher ignores it, which looks like a successful tick. Fail the
+      // event instead so a config typo is visible in Workers Logs.
+      if (controller.cron !== DAILY_CRON && controller.cron !== HOURLY_CRON)
+        throw new Error(
+          `Scheduled trigger "${controller.cron}" is not handled; expected "${DAILY_CRON}" (daily) or "${HOURLY_CRON}" (hourly).`,
+        );
+
       const graphConfigured = Boolean(env.AZURE_CLIENT_ID && env.AZURE_CLIENT_SECRET);
 
       const observeJob = <A>(
@@ -1768,14 +1775,6 @@ export const createApiRuntime = (
             if (Exit.isFailure(exit)) console.error("Scheduled hourly runtime failed", exit.cause);
           }),
         );
-
-        return;
-      }
-
-      // A new trigger must not accidentally run the daily maintenance, backup
-      // and retention work. Only the declared daily expression does that.
-      if (controller.cron !== DAILY_CRON) {
-        console.warn(`Scheduled trigger ${controller.cron} is not handled; ignoring`);
 
         return;
       }

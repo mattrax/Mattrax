@@ -1,3 +1,4 @@
+import { DAILY_CRON, HOURLY_CRON } from "@mattrax/cloud-services/crons";
 import { bindings, defineConfig, triggers } from "cf/config";
 import type { InferEnv, UnwrapConfig } from "cf/config";
 
@@ -126,13 +127,14 @@ export const apiWorker = {
     region: "aws:us-east-1",
   },
   // Daily maintenance: expired invitations, stale devices, expired auth
-  // proofs/sessions and audit retention. Keep the off-peak UTC schedule.
-  // The values are mirrored in `src/crons.ts`, which dispatches them.
+  // proofs/sessions and audit retention, plus the hourly sweep for due Entra
+  // directory syncs. Both schedules come from `@mattrax/cloud-services` so the
+  // Worker and the self-hosted Node scheduler cannot drift apart.
   triggers: [
-    triggers.scheduled({ schedule: "17 3 * * *" }),
-    // Hourly sweep for due Entra directory syncs. Runs after the daily job's
-    // maintenance/backups window and is a no-op when no tenant is due.
-    triggers.scheduled({ schedule: "47 * * * *" }),
+    triggers.scheduled({ schedule: DAILY_CRON }),
+    // Runs after the daily job's maintenance/backups window and is a no-op when
+    // no tenant is due.
+    triggers.scheduled({ schedule: HOURLY_CRON }),
   ],
   env: {
     // The canonical origin is deployment configuration, not a secret: a

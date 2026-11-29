@@ -34,6 +34,8 @@ export type RelayAnalytics = {
   readonly enabled: boolean;
   /** Best-effort; never throws and never delays the relay response. */
   push(auth: RelayAnalyticsAuth, outcome: "ok" | "error"): void;
+  /** Wait for every flush started by `push`. Never rejects. */
+  flush(): Promise<void>;
 };
 
 /**
@@ -49,6 +51,22 @@ const sharedSecretIdentity = "relay:shared-secret";
 export const createRelayAnalytics = (config: RelayAnalyticsConfig = {}): RelayAnalytics => {
   const key = config.key?.trim();
   const enabled = Boolean(config.client || key);
+  // A 204 is sent as soon as the push is relayed, so the flush runs after the
+  // response. Track it here: shutdown (or a test) can then wait for delivery
+  // instead of losing the event when the process stops.
+  const inFlight = new Set<Promise<void>>();
+
+  const track = (work: Promise<void>): void => {
+    const tracked: Promise<void> = work
+      .catch((error: unknown) => {
+        config.warn?.(`PostHog relay flush failed: ${String(error)}`);
+      })
+      .finally(() => {
+        inFlight.delete(tracked);
+      });
+
+    inFlight.add(tracked);
+  };
 
   return {
     enabled,
@@ -80,8 +98,12 @@ export const createRelayAnalytics = (config: RelayAnalyticsConfig = {}): RelayAn
       });
 
       // The HTTP response must not wait on PostHog; the helper already catches
-      // delivery failures and reports them through `warn`.
-      void session.flush();
+      // delivery failures and reports them through `warn`. The promise is
+      // tracked so a shutdown can drain it with `flush()`.
+      track(session.flush());
+    },
+    flush: async () => {
+      while (inFlight.size > 0) await Promise.all(Array.from(inFlight));
     },
   };
 };
