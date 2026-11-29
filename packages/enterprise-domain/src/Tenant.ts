@@ -509,6 +509,21 @@ export type EntraDomainInfo = typeof EntraDomainInfo.Type;
 
 export const EntraDomainsResponse = Schema.Struct({ domains: Schema.Array(EntraDomainInfo) });
 
+/**
+ * Counts reported by one directory sync run. Entra imports verified domains;
+ * the Workspace provider has no equivalent, so it omits `domains`.
+ *
+ * These are the only fields the dashboard formats, so naming them here keeps a
+ * provider rename from silently blanking the progress copy.
+ */
+export const DirectorySyncCounts = Schema.Struct({
+  users: Schema.Number,
+  groups: Schema.Number,
+  domains: Schema.optional(Schema.Number),
+});
+
+export type DirectorySyncCounts = typeof DirectorySyncCounts.Type;
+
 export const EntraDirectorySyncStatus = Schema.Struct({
   configured: Schema.Boolean,
   enabled: Schema.Boolean,
@@ -519,7 +534,7 @@ export const EntraDirectorySyncStatus = Schema.Struct({
   lastHeartbeatAt: Schema.optional(NullableString),
   lastRunTrigger: Schema.optional(NullableString),
   lastError: Schema.optional(NullableString),
-  lastCounts: Schema.optional(Schema.NullOr(Schema.Unknown)),
+  lastCounts: Schema.optional(Schema.NullOr(DirectorySyncCounts)),
   syncIntervalMinutes: Schema.Number,
   nextSyncAt: Schema.optional(NullableString),
   consentUrl: Schema.optional(NullableString),
@@ -534,10 +549,11 @@ export const PatchEntraDirectorySyncRequest = Schema.Struct({
 
 export const EntraDirectorySyncResult = Schema.Struct({
   status: Schema.Literal("ok"),
-  users: Schema.Number,
-  groups: Schema.Number,
+  ...DirectorySyncCounts.fields,
   domains: Schema.Number,
 });
+
+export type EntraDirectorySyncResult = typeof EntraDirectorySyncResult.Type;
 
 /** Google Workspace directory sync status and configuration. */
 export const GoogleDirectorySyncStatus = Schema.Struct({
@@ -556,7 +572,7 @@ export const GoogleDirectorySyncStatus = Schema.Struct({
   lastHeartbeatAt: Schema.optional(NullableString),
   lastRunTrigger: Schema.optional(NullableString),
   lastError: Schema.optional(NullableString),
-  lastCounts: Schema.optional(Schema.NullOr(Schema.Unknown)),
+  lastCounts: Schema.optional(Schema.NullOr(DirectorySyncCounts)),
   syncIntervalMinutes: Schema.Number,
   nextSyncAt: Schema.optional(NullableString),
   adminDirectoryUrl: Schema.String,
@@ -581,6 +597,7 @@ export const GoogleDirectoryCredentialsRequest = Schema.Struct({
 
 export const GoogleDirectorySyncResult = Schema.Struct({
   status: Schema.Literal("ok"),
-  users: Schema.Number,
-  groups: Schema.Number,
+  ...DirectorySyncCounts.fields,
 });
+
+export type GoogleDirectorySyncResult = typeof GoogleDirectorySyncResult.Type;
