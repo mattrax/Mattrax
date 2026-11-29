@@ -188,9 +188,9 @@ export const parseRestrictedSoftwareProfile = async (
 
     if (!payload.RestrictedSoftwareID || !payload.MatchValue || !payload.ServerURL) return [];
 
-    if (payload.MatchType !== "bundle-id" && payload.MatchType !== "process-name") return [];
+    if (!Schema.is(RestrictedSoftwareAgentMatchType)(payload.MatchType)) return [];
 
-    if (payload.Action !== "kill-process" && payload.Action !== "delete-app") return [];
+    if (!Schema.is(RestrictedSoftwareAgentAction)(payload.Action)) return [];
 
     return [
       {

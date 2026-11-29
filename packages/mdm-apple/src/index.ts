@@ -54,7 +54,6 @@ import {
   scriptProfileDocumentIdentifier,
   signAppleAssetTokenEffect,
   isRestrictedSoftwareProfileIdentifier,
-  parseAppleRestrictedSoftwareEnforcement,
   planRestrictedSoftwareProfileChanges,
   restrictedSoftwareProfileDocumentIdentifier,
   appleUploadKind,
@@ -63,7 +62,6 @@ import {
   isAppleIpaUpload,
   verifyAppleAssetTokenEffect,
 } from "@mattrax/dm-apple";
-import type { AppleRestrictedSoftwareEnforcement } from "@mattrax/dm-apple";
 import { serializePlist } from "@mattrax/plist";
 import { buildAdeEnrollmentProfile } from "./adeProfile.js";
 import { applePolicySupport } from "./applePolicySupport.js";
@@ -78,6 +76,7 @@ import {
 } from "@mattrax/mdm-core";
 import { ApnsPrivateKeyJwk } from "./apnsKey.js";
 import { parseManagedCertificates } from "./managedCertificates.js";
+import { planAppleRestrictedSoftwareCandidates } from "./restrictedSoftwareDelivery.js";
 import { appleDeliveryModeChanged, decideAppleDelivery } from "./deliveryMode.js";
 import { appleStatusItemsForDevice, DEVICE_INFORMATION_BASE_STATUS_ITEMS } from "./statusItems.js";
 import {
@@ -2892,7 +2891,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
         );
         const jwk = yield* Effect.try({
           try: () => Schema.decodeUnknownSync(ApnsPrivateKeyJwk)(JSON.parse(sealed)),
-          catch: () => new Error("Failed to parse the APNs private key"),
+          catch: (cause) => new Error("Failed to parse the APNs private key", { cause }),
         });
 
         const key = yield* Crypto.importPrivateKeyJwk(jwk).pipe(
@@ -3303,25 +3302,13 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
           deviceId: device.id,
         });
 
-        const candidates: Array<{
-          readonly rule: (typeof resolved.rules)[number]["rule"];
-          readonly enforcement: AppleRestrictedSoftwareEnforcement;
-        }> = [];
+        const { candidates, skipped } = planAppleRestrictedSoftwareCandidates(resolved.rules);
 
-        for (const { rule, capability } of resolved.rules) {
-          if (capability.mode !== "agent") continue;
-
-          const enforcement = parseAppleRestrictedSoftwareEnforcement(rule);
-
-          if (Option.isNone(enforcement)) {
-            yield* Effect.logWarning(
-              `Skipping restricted software rule ${rule.id}: ${rule.matchType}/${rule.action} cannot be enforced by the macOS agent.`,
-            );
-            continue;
-          }
-
-          candidates.push({ rule, enforcement: enforcement.value });
-        }
+        yield* Effect.forEach(skipped, (rule) =>
+          Effect.logWarning(
+            `Skipping restricted software rule ${rule.id}: ${rule.matchType}/${rule.action} cannot be enforced by the macOS agent.`,
+          ),
+        );
 
         // Removal must not depend on token issuance: a tenant that rotated or
         // removed AUTH_SECRET still needs stale profiles taken off the Mac.

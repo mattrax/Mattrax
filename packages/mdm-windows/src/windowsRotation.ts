@@ -3,7 +3,6 @@ import {
   windowsLapsResetStatusGet,
   windowsRotationPollDecision,
 } from "@mattrax/enterprise-domain";
-import { isPlistObject } from "@mattrax/mdm-core";
 import type { Schema } from "effect";
 
 export type WindowsRotationCommandRow = {
@@ -35,8 +34,19 @@ const ROTATION_PAIRS = [
   ["WindowsLapsResetPassword", "WindowsLapsResetPasswordStatus"],
 ] as const;
 
+/**
+ * A JSON object from a stored command payload.
+ *
+ * `Schema.Json` permits `null` values, which `isPlistObject` deliberately
+ * excludes, so this stays a guard for the exact type it returns.
+ */
+const isJsonObject = (
+  value: Schema.Json | null,
+): value is { readonly [key: string]: Schema.Json } =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
 const payloadString = (payload: Schema.Json | null, key: string): string | undefined => {
-  if (!isPlistObject(payload)) return undefined;
+  if (!isJsonObject(payload)) return undefined;
   const value = payload[key];
 
   return typeof value === "string" ? value : undefined;
@@ -77,7 +87,8 @@ export const planWindowsRotationPoll = (input: {
 
     const status = input.rows.find(
       (row) =>
-        row.requestType === statusType && row.createdAt.getTime() >= exec.createdAt.getTime(),
+        row.requestType === statusType &&
+        row.createdAt.getTime() >= exec.createdAt.getTime(),
     );
     const decision = windowsRotationPollDecision({
       kind: statusType === "WindowsBitLockerRotateStatus" ? "bitlocker" : "laps",

@@ -301,10 +301,21 @@ export const resolveCheckinChannel = (
  * the same shape, so neither copy can drift without a compile error.
  */
 
-type WireKeys<Source> = { readonly [K in keyof Source]: string };
+/**
+ * Every canonical field must be mapped to a plist key.
+ *
+ * The `-?` is load-bearing: a homomorphic map would keep optional canonical
+ * fields optional, so a key map could silently omit e.g. `wifiProfileData` and
+ * the exported Schema would keep the field while nothing ever populated it.
+ * Required mapped keys make that a compile error.
+ */
+export type WireKeys<Source> = { readonly [K in keyof Source]-?: string };
 
-type Mapped<Source, Keys extends WireKeys<Source>> = {
-  readonly [K in keyof Source as Keys[K]]: Source[K];
+/** The subset of canonical fields a particular wire shape sends. */
+type SelectedWireKeys<Source> = { readonly [K in keyof Source]?: string };
+
+type Mapped<Source, Keys extends SelectedWireKeys<Source>> = {
+  readonly [K in keyof Source as K extends keyof Keys ? Keys[K] & string : never]: Source[K];
 };
 
 type SameShape<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
@@ -318,7 +329,7 @@ type Assert<T extends true> = T;
  * Apple expects: a disabled Return to Service must not carry an empty
  * `WiFiProfileData` or `BootstrapToken`.
  */
-const mapKeys = <Source extends object, const Keys extends WireKeys<Source>>(
+const mapKeys = <Source extends object, const Keys extends SelectedWireKeys<Source>>(
   source: Source,
   keys: Keys,
 ): Mapped<Source, Keys> =>

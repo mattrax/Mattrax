@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Schema } from "effect";
+import type { AppleReturnToServiceConfiguration } from "@mattrax/management-backend";
 import {
   AppleReturnToServiceResponse,
   DdmDeclarationItemsResponse,
@@ -8,8 +9,22 @@ import {
   ddmDeclarationItemsResponse,
   ddmTokensResponse,
 } from "../schema.js";
+import type { WireKeys } from "../schema.js";
+
+type ReturnToServiceWireKeys = WireKeys<Omit<AppleReturnToServiceConfiguration, "reason">>;
 
 describe("DDM wire shapes", () => {
+  it("requires a key map entry for every canonical field, including optional ones", () => {
+    // @ts-expect-error - wifiProfileData is optional on the canonical Schema,
+    // but the device shape still maps it, so omitting its key is an error.
+    const incomplete: ReturnToServiceWireKeys = {
+      enabled: "Enabled",
+      bootstrapToken: "BootstrapToken",
+    };
+
+    expect(incomplete).toBeDefined();
+  });
+
   it("maps canonical declaration tokens onto Apple's SyncTokens keys", () => {
     const response = ddmTokensResponse({ declarationsToken: "TOKEN" }, "2026-01-01T00:00:00Z");
 
@@ -45,10 +60,14 @@ describe("DDM wire shapes", () => {
   it("omits return-to-service payloads and the diagnostic reason when disabled", () => {
     const response = appleReturnToServiceResponse({
       enabled: false,
+      wifiProfileData: new Uint8Array([1, 2, 3]),
+      bootstrapToken: new Uint8Array([4, 5, 6]),
       reason: "not configured",
     });
 
     expect(response).toEqual({ Enabled: false });
+    expect(response).not.toHaveProperty("WiFiProfileData");
+    expect(response).not.toHaveProperty("BootstrapToken");
     expect(Schema.decodeUnknownSync(AppleReturnToServiceResponse)(response)).toEqual(response);
   });
 
