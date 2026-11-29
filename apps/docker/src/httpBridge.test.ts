@@ -52,7 +52,12 @@ const serve = async (api: ApiRuntime): Promise<string> => {
 };
 
 const collect = (url: string, headers?: Record<string, string>, onData?: (chunk: string) => void) =>
-  new Promise<{ status: number | undefined; body: string; failed: boolean }>((resolve) => {
+  new Promise<{
+    status: number | undefined;
+    body: string;
+    failed: boolean;
+    headers: IncomingMessage["headers"];
+  }>((resolve) => {
     const outgoing = request(url, { headers }, (response) => {
       let body = "";
       let failed = false;
@@ -62,7 +67,7 @@ const collect = (url: string, headers?: Record<string, string>, onData?: (chunk:
         onData?.(text);
       });
       const finish = () => {
-        resolve({ status: response.statusCode, body, failed });
+        resolve({ status: response.statusCode, body, failed, headers: response.headers });
       };
       response.on("aborted", () => {
         failed = true;
@@ -75,7 +80,7 @@ const collect = (url: string, headers?: Record<string, string>, onData?: (chunk:
       response.on("end", finish);
     });
     outgoing.on("error", () => {
-      resolve({ status: undefined, body: "", failed: true });
+      resolve({ status: undefined, body: "", failed: true, headers: {} });
     });
     outgoing.end();
   });
@@ -111,7 +116,7 @@ describe("Node Effect HTTP bridge", () => {
     expect(observedDer).toBe("ZHVtbXktZGVy");
   });
 
-  it("returns one bounded error response when fetching fails before headers", async () => {
+  it("returns the tagged error body and a request id when fetching fails before headers", async () => {
     const url = await serve(
       runtime(async () => {
         throw new Error("upstream failed");
@@ -120,7 +125,24 @@ describe("Node Effect HTTP bridge", () => {
     const response = await collect(url);
 
     expect(response.status).toBe(500);
-    expect(response.body).toBe("Internal Server Error");
+    expect(response.headers["content-type"]).toBe("application/json; charset=utf-8");
+    expect(response.headers["x-request-id"]).toMatch(/^[A-Za-z0-9._~:-]{8,128}$/);
+    expect(JSON.parse(response.body)).toEqual({
+      _tag: "EnterpriseInternal",
+      message: "Internal Server Error",
+    });
+  });
+
+  it("propagates a valid caller request id onto the tagged error", async () => {
+    const url = await serve(
+      runtime(async () => {
+        throw new Error("upstream failed");
+      }),
+    );
+    const response = await collect(url, { "x-request-id": "req-12345678" });
+
+    expect(response.status).toBe(500);
+    expect(response.headers["x-request-id"]).toBe("req-12345678");
   });
 
   it("never appends an error body after response streaming starts", async () => {
