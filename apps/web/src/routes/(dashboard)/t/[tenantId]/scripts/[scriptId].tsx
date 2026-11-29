@@ -17,7 +17,7 @@ import {
 import { ScriptEditor } from "~/components/mdm/script-editor";
 import type { ScriptDraftValues } from "~/components/mdm/script-editor";
 import StaleWriteBanner from "~/components/stale-write-banner";
-import { toast } from "~/components/toast";
+import { copyToClipboard, toast, toastFailure } from "~/components/toast";
 import { ScopeTagAssignmentEditor } from "~/components/scope-tags/scope-tag-select";
 import { Checkbox } from "@mattrax/ui";
 import { Badge } from "@mattrax/ui";
@@ -235,6 +235,7 @@ export default function ScriptDetailPage() {
   }));
 
   const saveAssignments = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => {
       const current = assignments.data ?? { devices: [], groups: [] };
       const currentGroups = new Set(current.groups.map((group) => group.id));
@@ -275,10 +276,7 @@ export default function ScriptDetailPage() {
         }),
       );
     },
-    onError: (error, _variables, restore) => {
-      restore?.();
-      toast.error("Could not save assignments", { description: String(error) });
-    },
+    onError: (_error, _variables, restore) => restore?.(),
     onSuccess: () =>
       toast.success("Assignments saved", {
         description: "Devices receive the profile on their next check-in.",
@@ -287,6 +285,7 @@ export default function ScriptDetailPage() {
   }));
 
   const run = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.runScript(params.tenantId, params.scriptId, {}),
     onMutate: async () => {
       const now = new Date().toISOString();
@@ -334,13 +333,14 @@ export default function ScriptDetailPage() {
     },
     onError: (error, _variables, restore) => {
       restore?.();
-      toast.error("Could not queue the run", { description: String(error) });
+      toastFailure("Could not queue the run", error, "Try again in a moment.");
     },
     // Run history rows are created server-side, so this is where they appear.
     onSettled: () => void invalidate(),
   }));
 
   const remove = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.deleteScript(params.tenantId, params.scriptId),
     onMutate: () =>
       optimisticallyRemoveCollectionItems(qc, enterpriseKeys.scripts(params.tenantId), "scripts", [
@@ -418,10 +418,7 @@ export default function ScriptDetailPage() {
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={async () => {
-                  await navigator.clipboard.writeText(outputFor(row));
-                  toast.success("Output copied");
-                }}
+                onClick={() => void copyToClipboard(outputFor(row), "Script output")}
               >
                 Copy
               </Button>
@@ -722,6 +719,7 @@ export default function ScriptDetailPage() {
                 confirmLabel="Delete script"
                 destructive
                 pending={remove.isPending}
+                error={remove.error}
                 onConfirm={() => remove.mutate()}
               />
             </>

@@ -17,7 +17,7 @@ import { Checkbox, Progress } from "@mattrax/ui";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
 import { Input } from "@mattrax/ui";
-import { toast } from "~/components/toast";
+import { toast, toastFailure } from "~/components/toast";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
 import type { FleetMigrationSummary } from "~/lib/enterprise";
 import { preloadPage } from "~/lib/page-data";
@@ -87,6 +87,7 @@ export default function MigrationPage(props: { embedded?: boolean } = {}) {
     );
 
   const create = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () =>
       enterprise.createFleetMigration(params.tenantId, {
         name: name(),
@@ -115,7 +116,7 @@ export default function MigrationPage(props: { embedded?: boolean } = {}) {
       });
     },
     onError: (error) =>
-      toast.error("Could not create the migration", { description: String(error) }),
+      toastFailure("Could not create the migration", error, "Try again in a moment."),
   }));
 
   const columns = [

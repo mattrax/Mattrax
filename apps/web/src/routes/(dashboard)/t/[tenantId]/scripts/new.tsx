@@ -8,6 +8,7 @@ import { ScriptEditor } from "~/components/mdm/script-editor";
 import type { ScriptDraftValues } from "~/components/mdm/script-editor";
 import { toast } from "~/components/toast";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
+import { errorMessage, raisedFailure } from "~/lib/errors";
 import { preloadPage } from "~/lib/page-data";
 import { AccessDenied, useCan } from "~/lib/permissions";
 import { queryClient } from "~/lib/query-client";
@@ -32,6 +33,7 @@ export default function NewScriptPage() {
   const [scopeTags, setScopeTags] = createSignal<Array<string>>([]);
 
   const create = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: (values: ScriptDraftValues) =>
       enterprise.createScript(params.tenantId, {
         ...values,
@@ -49,8 +51,15 @@ export default function NewScriptPage() {
             resourceIds: [id],
             tagIds: scopeTags(),
           });
-        } catch {
-          // The resource exists; its tag editor remains available.
+        } catch (error) {
+          // The resource exists, so keep it. Say that tagging failed instead
+          // of silently creating a tenant-wide resource.
+          toast.warning("Script created without scope tags", {
+            description: errorMessage(
+              raisedFailure(error),
+              "Could not apply the selected scope tags. Set them from the script page.",
+            ),
+          });
         }
       }
 

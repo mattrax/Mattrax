@@ -3296,17 +3296,32 @@ function DeviceDetailContent() {
                   <Show when={row()!.proto === "apple" && row()!.serial}>
                     {(serial) => (
                       <Errored
-                        fallback={() => (
-                          <DetailCard
-                            title="Apple Business Manager"
-                            description="Automated Device Enrollment state for this serial."
-                          >
-                            <p class="text-xs text-muted-foreground">
-                              This serial is not in the tenant's Apple Business Manager inventory.
-                              Upload an ABM credential and sync devices in Settings → Management.
-                            </p>
-                          </DetailCard>
-                        )}
+                        fallback={(error, reset) => {
+                          // The panel threw while rendering. That says nothing
+                          // about the serial's inventory, so report the real
+                          // failure instead of sending the operator to upload
+                          // a credential and resync.
+                          console.error("Apple Business Manager panel error", error);
+
+                          return (
+                            <DetailCard
+                              title="Apple Business Manager"
+                              description="Automated Device Enrollment state for this serial."
+                            >
+                              <QueryError error={error} onRetry={reset} />
+                              <p class="mt-3 text-xs text-muted-foreground">
+                                The panel could not be displayed.{" "}
+                                <a
+                                  class="font-medium text-foreground underline underline-offset-2"
+                                  href={`/t/${params.tenantId}/settings/management`}
+                                >
+                                  Open Apple Business Manager settings
+                                </a>
+                                .
+                              </p>
+                            </DetailCard>
+                          );
+                        }}
                       >
                         <AbmPanel
                           tenantId={params.tenantId}
