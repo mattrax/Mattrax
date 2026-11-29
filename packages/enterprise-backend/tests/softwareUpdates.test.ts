@@ -357,6 +357,84 @@ describe("software update feed cache", () => {
     expect(selects()).toBe(1);
   });
 
+  it("joins revalidation when the host provides no keep-alive", async () => {
+    const configured = feedUrl();
+    const { db, rows } = makeFeedDb();
+    let version = "26.7.2";
+    const fetch = countingFetch(() => jsonResponse(feedBody(version)));
+    const options = optionsFor(db, fetch.client, { feedUrl: configured });
+
+    await runEffect(loadSoftwareUpdateCatalog(options));
+
+    version = "26.7.3";
+
+    const expiresAt = new Date(now.getTime() + 60_000);
+    const refreshed = await runEffect(loadSoftwareUpdateCatalog({ ...options, now: expiresAt }));
+
+    // Without a request-scoped keep-alive the request joins the refresh and
+    // returns the catalogue it just fetched, not the stale pre-refresh value.
+    expect(refreshed.stale).toBe(false);
+    expect(refreshed.catalog?.majors[0]?.latest.version).toBe("26.7.3");
+    expect(fetch.calls()).toBe(2);
+    expect(rows[0]?.fetchedAt?.getTime()).toBe(expiresAt.getTime());
+  });
+
+  it("bounds the join and hands a slow refresh to the fallback owner", async () => {
+    const configured = feedUrl();
+    const { db, rows } = makeFeedDb();
+    let version = "26.7.2";
+    let respond = () => jsonResponse(feedBody(version));
+    const fetch = countingFetch(() => respond());
+    const options = optionsFor(db, fetch.client, {
+      feedUrl: configured,
+      timeoutMs: 5_000,
+    });
+
+    await runEffect(loadSoftwareUpdateCatalog(options));
+
+    version = "26.7.3";
+
+    const gate = Deferred.makeUnsafe<void>();
+    const backgroundStarted = Deferred.makeUnsafe<void>();
+    const backgroundFinished = Deferred.makeUnsafe<void>();
+    let responses = 0;
+
+    respond = async () => {
+      responses += 1;
+
+      // The first stale attempt is abandoned at the join deadline; the
+      // fallback starts a second attempt that owns the refresh.
+      if (responses >= 2) await Effect.runPromise(Deferred.succeed(backgroundStarted, undefined));
+
+      await Effect.runPromise(Deferred.await(gate));
+
+      if (responses >= 2) await Effect.runPromise(Deferred.succeed(backgroundFinished, undefined));
+
+      return jsonResponse(feedBody(version));
+    };
+
+    const expiresAt = new Date(now.getTime() + 60_000);
+    const startedAt = Date.now();
+    const state = await runEffect(loadSoftwareUpdateCatalog({ ...options, now: expiresAt }));
+    const elapsed = Date.now() - startedAt;
+
+    expect(state.stale).toBe(true);
+    expect(elapsed).toBeLessThan(2_000);
+
+    await Effect.runPromise(Deferred.await(backgroundStarted).pipe(Effect.timeout("2 seconds")));
+    await Effect.runPromise(Deferred.succeed(gate, undefined));
+    await Effect.runPromise(Deferred.await(backgroundFinished).pipe(Effect.timeout("2 seconds")));
+
+    // The fallback refresh published the new catalogue to the shared cache.
+    const freshest = await runEffect(
+      loadSoftwareUpdateCatalog({ ...options, now: new Date(expiresAt.getTime() + 1) }),
+    );
+
+    expect(freshest.stale).toBe(false);
+    expect(freshest.catalog?.majors[0]?.latest.version).toBe("26.7.3");
+    expect(rows[0]?.fetchedAt?.getTime()).toBe(expiresAt.getTime());
+  });
+
   it("single-flights revalidation for concurrent expired loads", async () => {
     const configured = feedUrl();
     const { db, rows, selects, writes } = makeFeedDb();

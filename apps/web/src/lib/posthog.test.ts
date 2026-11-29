@@ -74,6 +74,20 @@ const setupBrowser = () => {
 
       return (error: Error) => reject(error);
     },
+    respondNextFetch: (status: number) => {
+      nextFetch = () => Promise.resolve({ ok: status >= 200 && status < 300, status } as Response);
+    },
+    respondNextFetchSequence: (statuses: ReadonlyArray<number>) => {
+      let index = 0;
+      nextFetch = () => {
+        const status = statuses[index++] ?? 200;
+
+        return Promise.resolve({ ok: status >= 200 && status < 300, status } as Response);
+      };
+    },
+    holdNextFetch: () => {
+      nextFetch = () => new Promise<Response>(() => {});
+    },
   };
 };
 
@@ -117,6 +131,75 @@ describe("PostHog persistence and lifecycle delivery", () => {
     expect(persisted.sessionId).toEqual(expect.stringMatching(uuid));
     // Five capture calls advanced the fake clock by 5s before the flush.
     expect(persisted.activeAt).toBe(Date.parse("2026-11-01T00:00:00Z") + 5_000);
+  });
+
+  it("does not retry a terminal client error", async () => {
+    const browser = setupBrowser();
+    const posthog = await import("./posthog");
+
+    browser.respondNextFetch(401);
+    await posthog.initPostHog(false);
+    posthog.capturePostHog("unauthorised-event");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(browser.requests).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(browser.requests).toHaveLength(1);
+  });
+
+  it("splits an oversized batch instead of retrying it unchanged", async () => {
+    const browser = setupBrowser();
+    const posthog = await import("./posthog");
+
+    browser.respondNextFetchSequence([413, 200, 200]);
+    await posthog.initPostHog(false);
+    posthog.capturePostHog("first-event");
+    posthog.capturePostHog("second-event");
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    const firstBody = JSON.parse(String(browser.requests[0]!.body));
+    expect(firstBody.batch).toHaveLength(2);
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    const secondBody = JSON.parse(String(browser.requests[1]!.body));
+    expect(secondBody.batch).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    const thirdBody = JSON.parse(String(browser.requests[2]!.body));
+    expect(thirdBody.batch).toHaveLength(1);
+  });
+
+  it("bounds a hung send with the delivery deadline", async () => {
+    const browser = setupBrowser();
+    const posthog = await import("./posthog");
+
+    browser.holdNextFetch();
+    await posthog.initPostHog(false);
+    posthog.capturePostHog("slow-event");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(browser.requests).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    // The deadline fired and the retry was scheduled with backoff.
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(browser.requests).toHaveLength(2);
+  });
+
+  it("retries a batch the endpoint rejects instead of treating it as delivered", async () => {
+    const browser = setupBrowser();
+    const posthog = await import("./posthog");
+
+    browser.respondNextFetch(503);
+    await posthog.initPostHog(false);
+    posthog.capturePostHog("rejected-event");
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    expect(browser.requests).toHaveLength(1);
+
+    // A failed HTTP response is a delivery failure, so the batch stays queued
+    // and the next window retries it.
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(browser.requests).toHaveLength(2);
   });
 
   it("beacons pageleave while a normal send is pending, then retries the rejected normal batch", async () => {

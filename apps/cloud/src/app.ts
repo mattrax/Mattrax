@@ -124,6 +124,7 @@ import {
   hostedAndroidManagementOptions,
   hostedAndroidRouteOptions,
   hostedAzureGraphOptions,
+  loginAttemptBackground,
 } from "./runtimeWiring.js";
 import {
   androidDeliveryConfig,
@@ -162,6 +163,7 @@ import {
   withClearedSsrShell,
   withSessionPresence,
   loginAttemptObserver,
+  LoginAttemptBackground,
   credentialExpiryEmail,
   databaseConfigFromFields,
   mysqlClientOptions,
@@ -1495,6 +1497,7 @@ export const createApiRuntime = (
             [EnterpriseAnalyticsService.key, analytics],
             [SoftwareUpdateBackground.key, softwareUpdateRequestService(ctx)],
             [BackgroundDeliveryKeepAlive.key, backgroundDeliveryKeepAlive(ctx)],
+            [LoginAttemptBackground.key, loginAttemptBackground(ctx)],
           ]);
 
           if (trace) requestServices.set(Tracer.ParentSpan.key, trace.span);

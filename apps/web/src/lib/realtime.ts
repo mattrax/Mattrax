@@ -450,6 +450,15 @@ export type ScopedTenantRealtime = {
 type RealtimeControl = "visibility" | "focus" | "online" | "offline";
 
 /**
+ * Mirror a state change from an EventSource callback. Callbacks must never
+ * start a runtime; a Ref is a synchronous cell, so writing it directly keeps
+ * the change visible before the next scheduler turn.
+ */
+const setRef = <A>(ref: Ref.Ref<A>, value: A): void => {
+  ref.ref.current = value;
+};
+
+/**
  * Start a tenant subscription inside the caller's Scope. EventSource callbacks
  * only enqueue values; reconnect, debounce and polling are scoped Effect fibers.
  */
@@ -504,10 +513,12 @@ export const startTenantRealtimeEffect = (
           return Effect.void;
         }
 
+        // A callback must not start a nested runtime. State is a synchronous
+        // Ref, so the status becomes `live` before the next scheduler turn.
         source.onopen = () => {
-          Effect.runSync(Ref.set(failures, 0));
-          Effect.runSync(Ref.set(polling, false));
-          Effect.runSync(Ref.set(status, "live"));
+          setRef(failures, 0);
+          setRef(polling, false);
+          setRef(status, "live");
         };
         source.onmessage = (message) => {
           const event = decodeRealtimeEvent(message.data);

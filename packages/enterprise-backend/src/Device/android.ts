@@ -530,24 +530,22 @@ const signupStateToken = (
   organizationId: string,
   nonce: string,
 ): Effect.Effect<string, AndroidDeliveryError> =>
-  Effect.tryPromise({
-    try: () =>
-      Effect.runPromise(
-        signToken(authSecret, {
-          sub: organizationId,
-          email: "android-signup",
-          exp: Date.now() + SIGNUP_STATE_TTL_MS,
-          purpose: SIGNUP_STATE_PURPOSE,
-          nonce,
+  signToken(authSecret, {
+    sub: organizationId,
+    email: "android-signup",
+    exp: Date.now() + SIGNUP_STATE_TTL_MS,
+    purpose: SIGNUP_STATE_PURPOSE,
+    nonce,
+  }).pipe(
+    Effect.mapError(
+      (cause) =>
+        new AndroidDeliveryError({
+          kind: "not_configured",
+          message: "Could not sign the Android signup state.",
+          cause,
         }),
-      ),
-    catch: (cause) =>
-      new AndroidDeliveryError({
-        kind: "not_configured",
-        message: "Could not sign the Android signup state.",
-        cause,
-      }),
-  });
+    ),
+  );
 
 type AndroidSignupState = {
   readonly organizationId: string;
@@ -559,15 +557,16 @@ const readSignupState = (
   state: string,
 ): Effect.Effect<AndroidSignupState, AndroidDeliveryError> =>
   Effect.gen(function* () {
-    const payload = yield* Effect.tryPromise({
-      try: () => Effect.runPromise(verifyToken(authSecret, state)),
-      catch: (cause) =>
-        new AndroidDeliveryError({
-          kind: "invalid_state",
-          message: "The Android signup state is invalid.",
-          cause,
-        }),
-    });
+    const payload = yield* verifyToken(authSecret, state).pipe(
+      Effect.mapError(
+        (cause) =>
+          new AndroidDeliveryError({
+            kind: "invalid_state",
+            message: "The Android signup state is invalid.",
+            cause,
+          }),
+      ),
+    );
 
     if (payload.purpose !== SIGNUP_STATE_PURPOSE || payload.exp <= Date.now())
       return yield* Effect.fail(

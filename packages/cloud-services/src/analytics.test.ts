@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Schema } from "effect";
 import {
+  AnalyticsDeliveryError,
   authEventForRequest,
   authOutcomeFromResponse,
   createRequestAnalytics,
@@ -229,6 +230,72 @@ describe("PostHog analytics", () => {
     await session.flush();
 
     expect(fake.flushes()).toBe(1);
+  });
+
+  it("bounds a batch with a typed timeout and flush awaits only that work", async () => {
+    const failures: AnalyticsDeliveryError[] = [];
+    const session = createRequestAnalytics({
+      key: "phc_test",
+      requestId: "req-timeout",
+      method: "GET",
+      path: "/api/v1/me",
+      headers: {},
+      // A host that never settles must not hold the request open past the
+      // deadline, even if it ignores the abort signal.
+      fetch: (() => new Promise<Response>(() => {})) as typeof globalThis.fetch,
+      deliveryTimeoutMs: 10,
+      onDeliveryFailure: (error) => failures.push(error),
+      warn: () => {},
+    });
+
+    session.capture("api_request");
+    await session.flush();
+
+    expect(failures.map((error) => error.reason)).toEqual(["timeout"]);
+    expect(failures[0]).toBeInstanceOf(AnalyticsDeliveryError);
+  });
+
+  it("drops events beyond the in-flight bound instead of growing the set", async () => {
+    const failures: AnalyticsDeliveryError[] = [];
+    const session = createRequestAnalytics({
+      key: "phc_test",
+      requestId: "req-bound",
+      method: "GET",
+      path: "/api/v1/me",
+      headers: {},
+      fetch: (() => new Promise<Response>(() => {})) as typeof globalThis.fetch,
+      deliveryTimeoutMs: 10,
+      maxInFlight: 1,
+      onDeliveryFailure: (error) => failures.push(error),
+      warn: () => {},
+    });
+
+    session.capture("first");
+    session.capture("second");
+    await session.flush();
+
+    expect(failures.map((error) => error.reason).sort()).toEqual(["in_flight_limit", "timeout"]);
+  });
+
+  it("reports a non-2xx provider response as a typed delivery failure", async () => {
+    const failures: AnalyticsDeliveryError[] = [];
+    const session = createRequestAnalytics({
+      key: "phc_test",
+      requestId: "req-http",
+      method: "GET",
+      path: "/api/v1/me",
+      headers: {},
+      fetch: (async () => new Response("nope", { status: 503 })) as typeof globalThis.fetch,
+      onDeliveryFailure: (error) => failures.push(error),
+      warn: () => {},
+    });
+
+    session.capture("api_request");
+    await session.flush();
+
+    expect(failures).toHaveLength(1);
+    expect(failures[0]?.reason).toBe("http_status");
+    expect(failures[0]?.status).toBe(503);
   });
 
   it("swallows provider flush errors with a warning", async () => {
