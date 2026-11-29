@@ -1,6 +1,8 @@
+import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import { sealWithPassphrase } from "@mattrax/crypto";
 import { decodeMattraxArchive } from "./handover.ts";
+import type { BadPassphrase, MalformedArchive } from "./failure.ts";
 
 /**
  * Fixed vector documented in docs/manage/devices.md. The envelope uses the
@@ -23,9 +25,15 @@ const TEST_VECTOR = JSON.stringify({
     "eLaH9yyGPJizYHlwXgvEa2I8Jx6pKlsUe2aMopY/8FCKwwepgplhFqDswBpysIFvHEcc0P56R5YgHyVTX/hI0++4yvIVOuGI4z8LeVc=",
 });
 
+const decode = (text: string, passphrase: string) =>
+  Effect.runPromise(decodeMattraxArchive(text, passphrase));
+
+const decodeFailure = (text: string, passphrase: string) =>
+  Effect.runPromise(Effect.flip(decodeMattraxArchive(text, passphrase)));
+
 describe("handover archive CLI decoding", () => {
   it("opens the documented test vector", async () => {
-    const decoded = await decodeMattraxArchive(TEST_VECTOR, TEST_VECTOR_PASSPHRASE);
+    const decoded = await decode(TEST_VECTOR, TEST_VECTOR_PASSPHRASE);
 
     expect(decoded).toEqual({
       kind: "handover",
@@ -33,13 +41,30 @@ describe("handover archive CLI decoding", () => {
     });
   });
 
-  it("rejects a wrong passphrase and a malformed envelope", async () => {
-    await expect(decodeMattraxArchive(TEST_VECTOR, "wrong")).rejects.toThrow(
-      "The passphrase is incorrect or the archive has been modified",
+  it("reports a wrong passphrase as BadPassphrase", async () => {
+    const failure: BadPassphrase | MalformedArchive = await decodeFailure(TEST_VECTOR, "wrong");
+
+    expect(failure._tag).toBe("BadPassphrase");
+    expect(failure.message).toBe("The passphrase is incorrect or the archive has been modified");
+  });
+
+  it("reports a malformed archive as MalformedArchive", async () => {
+    const failure: BadPassphrase | MalformedArchive = await decodeFailure(
+      "not json",
+      TEST_VECTOR_PASSPHRASE,
     );
-    await expect(decodeMattraxArchive("not json", TEST_VECTOR_PASSPHRASE)).rejects.toThrow(
-      "The file is not a Mattrax JSON archive.",
+
+    expect(failure._tag).toBe("MalformedArchive");
+    expect(failure.message).toBe("The file is not a Mattrax JSON archive.");
+  });
+
+  it("does not blame the passphrase for a damaged envelope", async () => {
+    const failure: BadPassphrase | MalformedArchive = await decodeFailure(
+      JSON.stringify({ version: 1, kdf: { name: "PBKDF2" } }),
+      TEST_VECTOR_PASSPHRASE,
     );
+
+    expect(failure._tag).toBe("MalformedArchive");
   });
 
   it("round-trips a freshly sealed handover document", async () => {
@@ -52,8 +77,9 @@ describe("handover archive CLI decoding", () => {
       iterations: 100_000,
     });
 
-    await expect(
-      decodeMattraxArchive(JSON.stringify(envelope), TEST_VECTOR_PASSPHRASE),
-    ).resolves.toEqual({ kind: "handover", document });
+    await expect(decode(JSON.stringify(envelope), TEST_VECTOR_PASSPHRASE)).resolves.toEqual({
+      kind: "handover",
+      document,
+    });
   });
 });
