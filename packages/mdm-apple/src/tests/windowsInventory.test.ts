@@ -107,10 +107,8 @@ describe("windowsInventoryValues", () => {
     expect(parsed.get(WINDOWS_INVENTORY_URI.serial)).toBe("SERIAL-2");
   });
 
-  it("ignores malformed entries and empty values instead of failing", () => {
+  it("keeps empty values and ignores items without a usable URI", () => {
     const parsed = windowsInventoryValues([
-      null,
-      "not-a-result",
       { cmdID: "5" },
       {
         cmdID: "6",
@@ -118,7 +116,7 @@ describe("windowsInventoryValues", () => {
         items: [
           { source: { locURI: WINDOWS_INVENTORY_URI.model }, data: "" },
           { data: "orphan" },
-          { source: { locURI: WINDOWS_INVENTORY_URI.serial }, data: 12345 },
+          { source: { locURI: WINDOWS_INVENTORY_URI.serial }, data: "  12345  " },
         ],
       },
     ]);

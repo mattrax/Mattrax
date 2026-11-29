@@ -3,6 +3,7 @@ import {
   createWindowsBackend,
   createWindowsTenantToken,
 } from "@mattrax/mdm-windows";
+import type { WindowsManagementRequest } from "@mattrax/mdm-windows";
 import { makeDb, runEffect } from "./helpers.js";
 
 const origin = "https://enterprise.test";
@@ -46,8 +47,8 @@ const makeCheckin = async () => {
   const tenantToken = await createWindowsTenantToken(organizationId, authSecret);
 
   const checkin = (
-    statuses: ReadonlyArray<{ cmdRef: string; data: string }> = [],
-    results: ReadonlyArray<unknown> = [],
+    statuses: WindowsManagementRequest["statuses"] = [],
+    results: NonNullable<WindowsManagementRequest["results"]> = [],
   ) =>
     runEffect(
       backend.windowsManagementCheckin(
@@ -151,6 +152,7 @@ describe("Windows rotation check-in lifecycle", () => {
       [],
       [
         {
+          cmdID: "1",
           cmdRef: statusCommand!.cmdID,
           items: [
             {

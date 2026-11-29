@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { Cause, Effect, Layer } from "effect";
+import { Cause, Effect, Exit, Fiber, Layer } from "effect";
 import { WindowsMdmService, WindowsMdmServiceLive, retryingLazyImport } from "../src/service.js";
 import { mockManagementBackend } from "./helpers.js";
 
 describe("Windows lazy implementation loading", () => {
-  it("shares an in-flight import and retries after a rejected import", async () => {
+  it("shares one in-flight import and retries after a rejected import", async () => {
     let calls = 0;
     const load = retryingLazyImport(async () => {
       calls++;
@@ -14,11 +14,51 @@ describe("Windows lazy implementation loading", () => {
       return "implementation";
     });
 
-    await expect(load()).rejects.toThrow("transient chunk failure");
-    await expect(Promise.all([load(), load()])).resolves.toEqual([
-      "implementation",
-      "implementation",
-    ]);
+    const { failed, first, second } = await Effect.runPromise(
+      Effect.gen(function* () {
+        const failed = yield* Effect.exit(load);
+        const [first, second] = yield* Effect.all([load, load], { concurrency: "unbounded" });
+
+        return { failed, first, second };
+      }),
+    );
+
+    expect(Exit.isFailure(failed)).toBe(true);
+    expect(first).toBe("implementation");
+    expect(second).toBe("implementation");
+    expect(calls).toBe(2);
+  });
+
+  it("does not retain an interrupted load and starts a fresh one", async () => {
+    let calls = 0;
+    let start!: () => void;
+    const started = new Promise<void>((resolve) => {
+      start = resolve;
+    });
+
+    const load = retryingLazyImport(() => {
+      calls++;
+
+      if (calls === 1) {
+        start();
+
+        return new Promise<string>(() => {});
+      }
+
+      return Promise.resolve("implementation");
+    });
+
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(load);
+        yield* Effect.promise(() => started);
+        yield* Fiber.interrupt(fiber);
+
+        return yield* load;
+      }),
+    );
+
+    expect(result).toBe("implementation");
     expect(calls).toBe(2);
   });
 });

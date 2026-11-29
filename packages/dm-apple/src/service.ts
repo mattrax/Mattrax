@@ -1,4 +1,4 @@
-import { Cause, Context, Effect, Layer, Option, Predicate, Schema } from "effect";
+import { Cause, Context, Effect, Exit, Layer, Option, Predicate, Schema } from "effect";
 import { Crypto } from "@mattrax/crypto";
 import {
   DeviceUnenrolled,
@@ -28,7 +28,8 @@ import type {
   AppleFailureReport,
   AppleReturnToServiceConfiguration,
 } from "@mattrax/management-backend";
-import { extractTopicFromCertPem } from "./cert.js";
+import { extractTopicFromCertPemEffect } from "./cert.js";
+import type { AppleTopicError } from "./cert.js";
 import { AppleMdmConfig } from "./config.js";
 import { buildAppleEnrollmentProfile } from "./enrollment.js";
 import { PlistValue, serializePlist } from "@mattrax/plist";
@@ -297,25 +298,42 @@ export const appleCheckinScope = (
 export class AppleMdmTopic extends Context.Service<AppleMdmTopic, AppleMdmTopic.Service>()(
   "AppleMdmTopic",
 ) {
-  static readonly make = (config: AppleMdmConfig.Service): AppleMdmTopic.Service => {
-    let pending: Promise<string | null> | undefined;
+  static readonly make = (
+    config: AppleMdmConfig.Service,
+    extractTopic: (
+      pem: string,
+    ) => Effect.Effect<string | null, AppleTopicError> = extractTopicFromCertPemEffect,
+  ): AppleMdmTopic.Service => {
     let warned = false;
 
+    // Share one extraction across concurrent callers and keep only a success:
+    // a transient parse failure is retried on the next check-in instead of
+    // being pinned for the life of the service.
+    const topic = config.cloudAppleVendorCert
+      ? Effect.runSync(
+          Effect.cachedWithTTL(extractTopic(config.cloudAppleVendorCert), (exit) =>
+            Exit.isSuccess(exit) ? "Infinity" : 0,
+          ),
+        )
+      : undefined;
+
     const get = Effect.gen(function* () {
-      if (!config.cloudAppleVendorCert) return placeholderTopic;
+      if (!topic) return placeholderTopic;
 
-      pending ??= extractTopicFromCertPem(config.cloudAppleVendorCert);
-      const parsed = pending;
-      const topic = yield* Effect.promise(() => parsed);
+      // A failed parse degrades to the placeholder topic, like an unreadable
+      // certificate; the cache above does not retain that failure.
+      const parsed = yield* topic.pipe(
+        Effect.catchTag("AppleTopicError", () => Effect.succeed(null)),
+      );
 
-      if (!topic && !warned) {
+      if (!parsed && !warned) {
         warned = true;
         yield* Effect.logWarning(
           "Configured Apple MDM vendor certificate could not supply an APNs topic; using the placeholder topic",
         );
       }
 
-      return topic ?? placeholderTopic;
+      return parsed ?? placeholderTopic;
     });
 
     return AppleMdmTopic.of({

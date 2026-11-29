@@ -326,6 +326,37 @@ describe("Windows MDM - SyncML", () => {
     expect(result.syncHdr.source.locURI).toBe("device-1");
   });
 
+  it("decodes Status, Alert and Results entries through the canonical schema", async () => {
+    const xml = `<SyncML xmlns="SYNCML:SYNCML1.2"><SyncHdr><VerDTD>1.2</VerDTD><VerProto>DM/1.2</VerProto><SessionID>1</SessionID><MsgID>3</MsgID><Target><LocURI>server</LocURI></Target><Source><LocURI>device-1</LocURI></Source></SyncHdr><SyncBody><Status><CmdID>1</CmdID><MsgRef>1</MsgRef><CmdRef>0</CmdRef><Cmd>SyncHdr</Cmd><Data>200</Data></Status><Alert><CmdID>2</CmdID><Data>1226</Data></Alert><Results><CmdID>3</CmdID><CmdRef>4</CmdRef><Item><Source><LocURI>./DevDetail/SwV</LocURI></Source><Meta><Format>chr</Format><Type>text/plain</Type></Meta><Data>10.0.19045.3803</Data></Item></Results><Final/></SyncBody></SyncML>`;
+    const result = await runPromise(deserializeSoapElement(xml, SyncML));
+
+    expect(result.syncBody.status?.[0]).toEqual({
+      cmdID: "1",
+      msgRef: "1",
+      cmdRef: "0",
+      cmd: "SyncHdr",
+      data: "200",
+    });
+    expect(result.syncBody.alert?.[0]).toEqual({ cmdID: "2", data: "1226" });
+    expect(result.syncBody.results?.[0]).toEqual({
+      cmdID: "3",
+      cmdRef: "4",
+      items: [
+        {
+          source: { locURI: "./DevDetail/SwV" },
+          meta: { format: "chr", type: "text/plain" },
+          data: "10.0.19045.3803",
+        },
+      ],
+    });
+  });
+
+  it("rejects a Status entry without a CmdID", async () => {
+    const xml = `<SyncML xmlns="SYNCML:SYNCML1.2"><SyncHdr><VerDTD>1.2</VerDTD><VerProto>DM/1.2</VerProto><SessionID>1</SessionID><MsgID>3</MsgID><Target><LocURI>server</LocURI></Target><Source><LocURI>device-1</LocURI></Source></SyncHdr><SyncBody><Status><CmdRef>0</CmdRef><Data>200</Data></Status><Final/></SyncBody></SyncML>`;
+
+    await expect(runPromise(deserializeSoapElement(xml, SyncML))).rejects.toThrow();
+  });
+
   it("parses the Results returned for a Get", async () => {
     const xml = `<SyncML xmlns="SYNCML:SYNCML1.2"><SyncHdr><VerDTD>1.2</VerDTD><VerProto>DM/1.2</VerProto><SessionID>1</SessionID><MsgID>2</MsgID><Target><LocURI>server</LocURI></Target><Source><LocURI>device-1</LocURI></Source></SyncHdr><SyncBody><Status><CmdID>1</CmdID><MsgRef>1</MsgRef><CmdRef>0</CmdRef><Cmd>SyncHdr</Cmd><Data>200</Data></Status><Results><CmdID>2</CmdID><MsgRef>1</MsgRef><CmdRef>3</CmdRef><Item><Source><LocURI>./DevDetail/SwV</LocURI></Source><Data>10.0.19045.3803</Data></Item><Item><Source><LocURI>./DevDetail/Ext/Microsoft/DeviceName</LocURI></Source><Data>DESKTOP-ABC</Data></Item></Results><Final/></SyncBody></SyncML>`;
     const result = await runPromise(deserializeSoapElement(xml, SyncML));
