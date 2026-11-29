@@ -7,7 +7,9 @@ import { ErrorText, Field, Page, PageHeader, Panel } from "~/components/mdm/comm
 import { Button } from "@mattrax/ui";
 import { Input } from "@mattrax/ui";
 import { Package } from "~/components/ui/app-icons";
+import { toast } from "~/components/toast";
 import { enterprise, enterpriseKeys } from "~/lib/enterprise";
+import { errorMessage, raisedFailure } from "~/lib/errors";
 import { AccessDenied, useCan } from "~/lib/permissions";
 import { ScopeTagSelect } from "~/components/scope-tags/scope-tag-select";
 
@@ -86,6 +88,7 @@ export default function NewApplicationPage() {
   const [scopeTags, setScopeTags] = createSignal<Array<string>>([]);
 
   const create = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () =>
       enterprise.createApplication(params.tenantId, {
         name: name(),
@@ -108,8 +111,15 @@ export default function NewApplicationPage() {
             resourceIds: [id],
             tagIds: scopeTags(),
           });
-        } catch {
-          // The resource exists; its tag editor remains available.
+        } catch (error) {
+          // The resource exists, so keep it. Say that tagging failed instead
+          // of silently creating a tenant-wide application.
+          toast.warning("Application created without scope tags", {
+            description: errorMessage(
+              raisedFailure(error),
+              "Could not apply the selected scope tags. Set them from the application page.",
+            ),
+          });
         }
       }
 

@@ -43,6 +43,7 @@ export function ScopeTagSelect(props: {
   class?: string;
 }) {
   const tags = useQuery(() => enterpriseQueries.scopeTags(props.tenantId));
+  const loadFailure = () => errorPresentation(raisedFailure(tags.error));
 
   const toggle = (tagId: string) => {
     const next = new Set(props.value);
@@ -65,15 +66,30 @@ export function ScopeTagSelect(props: {
       <Show
         when={(tags.data?.tags.length ?? 0) > 0}
         fallback={
-          <p class="rounded-lg border border-border bg-surface px-3 py-2 text-xs leading-relaxed text-muted-foreground">
+          <div class="rounded-lg border border-border bg-surface px-3 py-2 text-xs leading-relaxed text-muted-foreground">
             <Show
-              when={!tags.isPending}
-              fallback={<>Loading scope tags…</>}
+              when={tags.isError}
+              fallback={
+                <Show when={!tags.isPending} fallback={<>Loading scope tags…</>}>
+                  No scope tags exist yet. Create one in Settings → Scope tags, or leave this
+                  resource untagged so every administrator can see it.
+                </Show>
+              }
             >
-              No scope tags exist yet. Create one in Settings → Scope tags, or leave this resource
-              untagged so every administrator can see it.
+              <p role="alert" class="text-destructive">
+                {loadFailure().message}
+              </p>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                class="mt-2"
+                onClick={() => void tags.refetch()}
+              >
+                Try again
+              </Button>
             </Show>
-          </p>
+          </div>
         }
       >
         <div class="grid gap-1.5 sm:grid-cols-2">

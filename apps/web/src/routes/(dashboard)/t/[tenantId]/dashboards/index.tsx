@@ -33,6 +33,7 @@ import {
   DropdownMenuTrigger,
 } from "@mattrax/ui";
 import { Input } from "@mattrax/ui";
+import { toast } from "~/components/toast";
 import { ScopeTagSelect } from "~/components/scope-tags/scope-tag-select";
 import {
   ChevronDown,
@@ -45,7 +46,7 @@ import {
 } from "~/components/ui/app-icons";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
 import type { DashboardSummary } from "~/lib/enterprise";
-import { errorMessage } from "~/lib/errors";
+import { errorMessage, raisedFailure } from "~/lib/errors";
 import { preloadPage } from "~/lib/page-data";
 import { useCan } from "~/lib/permissions";
 import { queryClient as appQueryClient } from "~/lib/query-client";
@@ -164,8 +165,15 @@ export default function DashboardsPage() {
             resourceIds: [result.id],
             tagIds: scopeTags(),
           });
-        } catch {
-          // The resource exists; its tag editor remains available.
+        } catch (error) {
+          // The resource exists, so keep it. Say that tagging failed instead
+          // of silently creating a tenant-wide dashboard.
+          toast.warning("Dashboard created without scope tags", {
+            description: errorMessage(
+              raisedFailure(error),
+              "Could not apply the selected scope tags. Set them from the dashboard settings.",
+            ),
+          });
         }
       }
 
