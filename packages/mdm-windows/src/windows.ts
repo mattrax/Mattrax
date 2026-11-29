@@ -43,7 +43,6 @@ import {
   windowsPolicyNodeHash,
   windowsPolicyRejectionDetail,
   windowsSyncMLData,
-  windowsSyncMLLocURI,
 } from "./windowsCommands.ts";
 import type { WindowsDeliveredPolicyNode, WindowsPolicyFailure } from "./windowsCommands.ts";
 import {
@@ -147,17 +146,6 @@ const withTokenService = <A, E>(
   }).pipe(Effect.provide(WindowsTokenServiceLive));
 
 const JsonArray = Schema.Array(Schema.Json);
-
-const StatusEntry = Schema.Struct({
-  cmdRef: Schema.optional(Schema.Json),
-  data: Schema.optional(Schema.Json),
-});
-
-const AlertEntry = Schema.Struct({
-  cmdRef: Schema.optional(Schema.Json),
-  data: Schema.optional(Schema.Json),
-  items: Schema.optional(Schema.Array(Schema.Json)),
-});
 
 type WindowsCommandPayload = { [key: string]: Schema.Json };
 
@@ -2118,8 +2106,7 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
         };
 
         for (const status of checkinRequest.statuses) {
-          if (!Schema.is(StatusEntry)(status)) continue;
-          const commandId = Schema.is(Schema.String)(status.cmdRef) ? status.cmdRef : undefined;
+          const commandId = status.cmdRef;
 
           if (!commandId) continue;
 
@@ -2279,7 +2266,6 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
         // removed management locally. Any other alert that names a policy node
         // is recorded against that node so the failure is visible.
         for (const alert of checkinRequest.alerts) {
-          if (!Schema.is(AlertEntry)(alert)) continue;
           const data = windowsSyncMLData(alert.data)?.trim();
 
           if (!data) continue;
@@ -2289,7 +2275,12 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
             continue;
           }
 
-          const uri = (alert.items ?? []).map(windowsSyncMLLocURI).find(Boolean);
+          const uri = (alert.items ?? [])
+            .map(
+              (item) =>
+                (item.source?.locURI ?? "").trim() || (item.target?.locURI ?? "").trim(),
+            )
+            .find(Boolean);
           const row = uri ? replaceRowsByUri.get(uri) : undefined;
 
           if (!uri || !row) continue;
@@ -2374,12 +2365,7 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
         const resultCommandIds = new Set<string>();
 
         for (const entry of checkinRequest.results ?? []) {
-          const parsed = Schema.decodeUnknownOption(
-            Schema.Struct({ cmdRef: Schema.optional(Schema.Json) }),
-          )(entry);
-
-          if (Option.isNone(parsed)) continue;
-          const cmdRef = windowsSyncMLData(parsed.value.cmdRef);
+          const cmdRef = entry.cmdRef;
 
           if (cmdRef) {
             resultCommandIds.add(cmdRef);

@@ -18,6 +18,7 @@ import {
   signScepCsr,
 } from "@mattrax/scep";
 import { MdmOrigin, UnknownDevice } from "@mattrax/management-backend";
+import type { WindowsManagementRequest } from "@mattrax/management-backend";
 import {
   createWindowsEnrollmentToken,
   createWindowsTenantToken,
@@ -2320,9 +2321,9 @@ describe("Windows command history and desired-state policy", () => {
   const checkin = (
     backend: Awaited<ReturnType<typeof setup>>["backend"],
     input: {
-      statuses?: Array<unknown>;
-      alerts?: Array<unknown>;
-      results?: Array<unknown>;
+      statuses?: WindowsManagementRequest["statuses"];
+      alerts?: WindowsManagementRequest["alerts"];
+      results?: WindowsManagementRequest["results"];
     } = {},
   ) =>
     run(
@@ -2459,7 +2460,7 @@ describe("Windows command history and desired-state policy", () => {
     expect(commandPayload(delivered!)?.locURI).toBe(replace.locURI);
 
     const second = await checkin(backend, {
-      statuses: [{ cmdRef: replace.cmdID, data: "200" }],
+      statuses: [{ cmdID: "1", cmdRef: replace.cmdID, data: "200" }],
     });
 
     expect(second.commands).toEqual([]);
@@ -2503,7 +2504,7 @@ describe("Windows command history and desired-state policy", () => {
       (command) => command.kind === "Add" && (command.locURI ?? "").endsWith("/PFXCertBlob"),
     )!;
 
-    await checkin(backend, { statuses: [{ cmdRef: add.cmdID, data: "200" }] });
+    await checkin(backend, { statuses: [{ cmdID: "1", cmdRef: add.cmdID, data: "200" }] });
     expect(dbRows(db, table(schema.device))[0].windowsPolicyApplied).toContain(add.locURI);
 
     db.store[table(schema.policy)][0].enabled = false;
@@ -2515,7 +2516,7 @@ describe("Windows command history and desired-state policy", () => {
     );
 
     expect(parentDelete).toBeDefined();
-    await checkin(backend, { statuses: [{ cmdRef: parentDelete!.cmdID, data: "200" }] });
+    await checkin(backend, { statuses: [{ cmdID: "1", cmdRef: parentDelete!.cmdID, data: "200" }] });
 
     db.store[table(schema.policy)][0].enabled = true;
     const readded = await checkin(backend);
@@ -2538,7 +2539,7 @@ describe("Windows command history and desired-state policy", () => {
     const replace = first.commands.find((command) => command.kind === "Replace")!;
 
     await checkin(backend, {
-      statuses: [{ cmdRef: replace.cmdID, data: "400" }],
+      statuses: [{ cmdID: "1", cmdRef: replace.cmdID, data: "400" }],
     });
 
     expect(
@@ -2559,6 +2560,36 @@ describe("Windows command history and desired-state policy", () => {
     expect((await checkin(backend)).commands).toEqual([]);
   });
 
+  it.each(["source", "target"] as const)(
+    "records a policy alert that names the OMA-URI in %s",
+    async (location) => {
+      const { backend, db, device } = await enroll();
+
+      suppressInventory(db);
+      seedPolicy(db, String(device.id), [
+        { omaUri: "./Vendor/MSFT/Policy/Config/Defender/AllowRealtimeMonitoring", value: 1 },
+      ]);
+
+      const first = await checkin(backend);
+      const replace = first.commands.find((command) => command.kind === "Replace")!;
+      const items =
+        location === "source"
+          ? [{ source: { locURI: replace.locURI! } }]
+          : [{ target: { locURI: replace.locURI! } }];
+
+      await checkin(backend, {
+        alerts: [{ cmdID: "9", data: "500", items }],
+      });
+
+      expect(
+        dbRows(db, table(schema.deviceCommand)).find((row) => row.id === replace.cmdID),
+      ).toMatchObject({ status: "failed", resultStatus: "500" });
+      expect(dbRows(db, table(schema.device))[0].windowsPolicyFailures).toEqual([
+        expect.objectContaining({ uri: replace.locURI, resultStatus: "500" }),
+      ]);
+    },
+  );
+
   it("emits Delete when a policy stops providing an applied setting", async () => {
     const { backend, db, device } = await enroll();
 
@@ -2570,7 +2601,7 @@ describe("Windows command history and desired-state policy", () => {
     const first = await checkin(backend);
     const replace = first.commands.find((command) => command.kind === "Replace")!;
 
-    await checkin(backend, { statuses: [{ cmdRef: replace.cmdID, data: "200" }] });
+    await checkin(backend, { statuses: [{ cmdID: "1", cmdRef: replace.cmdID, data: "200" }] });
 
     // Disabling the policy removes its configuration from the device's
     // effective set.
@@ -2586,7 +2617,7 @@ describe("Windows command history and desired-state policy", () => {
     ).toMatchObject({ requestType: WINDOWS_POLICY_DELETE_REQUEST_TYPE, status: "sent" });
     expect(dbRows(db, table(schema.device))[0].windowsPolicyReverting).toEqual([replace.locURI]);
 
-    await checkin(backend, { statuses: [{ cmdRef: remove.cmdID, data: "200" }] });
+    await checkin(backend, { statuses: [{ cmdID: "1", cmdRef: remove.cmdID, data: "200" }] });
 
     const reverted = dbRows(db, table(schema.device))[0];
 
@@ -2617,7 +2648,7 @@ describe("Windows command history and desired-state policy", () => {
 
     expect(replaces).toHaveLength(2);
     await checkin(backend, {
-      statuses: replaces.map((command) => ({ cmdRef: command.cmdID, data: "200" })),
+      statuses: replaces.map((command) => ({ cmdID: "1", cmdRef: command.cmdID, data: "200" })),
     });
 
     // Disabling keeps the assignment and configuration but removes the
@@ -2645,7 +2676,7 @@ describe("Windows command history and desired-state policy", () => {
     expect(dbRows(db, table(schema.deviceCommand))).toHaveLength(before);
 
     await checkin(backend, {
-      statuses: repeatedDeletes.map((command) => ({ cmdRef: command.cmdID, data: "200" })),
+      statuses: repeatedDeletes.map((command) => ({ cmdID: "1", cmdRef: command.cmdID, data: "200" })),
     });
 
     const reverted = dbRows(db, table(schema.device))[0];
@@ -2735,7 +2766,7 @@ describe("Windows command history and desired-state policy", () => {
     expect(command.locURI).toBe(windowsUnenrollUri(WINDOWS_MDM_PROVIDER_ID));
     expect(command.data).toBe(WINDOWS_MDM_PROVIDER_ID);
 
-    await checkin(backend, { statuses: [{ cmdRef: "unenroll-1", data: "200" }] });
+    await checkin(backend, { statuses: [{ cmdID: "1", cmdRef: "unenroll-1", data: "200" }] });
 
     expect(dbRows(db, table(schema.device))[0].status).toBe("unenrolled");
     expect(
@@ -2838,8 +2869,8 @@ describe("Windows partial application inventory", () => {
 
     const checkin = (
       input: {
-        statuses?: Array<unknown>;
-        results?: Array<unknown>;
+        statuses?: WindowsManagementRequest["statuses"];
+        results?: WindowsManagementRequest["results"];
       } = {},
     ) =>
       run(
@@ -2860,7 +2891,7 @@ describe("Windows partial application inventory", () => {
     await checkin();
 
     await checkin({
-      statuses: [{ cmdRef: "windows-app-inventory-win32", data: "404" }],
+      statuses: [{ cmdID: "1", cmdRef: "windows-app-inventory-win32", data: "404" }],
     });
 
     const row = dbRows(db, tableName(schema.deviceCommand)).find(
@@ -3318,7 +3349,7 @@ describe("Windows MDM activity in the organisation event log", () => {
 
     const rejection = {
       ...managementRequest,
-      statuses: [{ cmdRef: "policy-1", data: "500" }],
+      statuses: [{ cmdID: "1", cmdRef: "policy-1", data: "500" }],
     };
 
     await run(backend.windowsManagementCheckin(managementScope, rejection));
@@ -3352,7 +3383,7 @@ describe("Windows MDM activity in the organisation event log", () => {
 
     // Windows reports command outcomes as SyncML statuses in the next
     // management session; that is the real ingress path.
-    const status = { cmdRef: "win-command-1", data: "200" };
+    const status = { cmdID: "1", cmdRef: "win-command-1", data: "200" };
 
     await run(
       backend.windowsManagementCheckin(managementScope, {

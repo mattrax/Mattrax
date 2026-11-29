@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Effect } from "effect";
 import type { SyncML } from "../src/messages.js";
-import { fromManagementResponse, serializeSyncML } from "../src/syncml.js";
+import { fromManagementResponse, serializeSyncML, toManagementRequest } from "../src/syncml.js";
 
 const request: SyncML = {
   syncHdr: {
@@ -16,6 +16,33 @@ const request: SyncML = {
 };
 
 const syncBody = (response: SyncML) => response.syncBody;
+
+describe("Windows SyncML request decoding", () => {
+  it("forwards the decoded status, alert and results entries unchanged", () => {
+    const status = { cmdID: "1", msgRef: "1", cmdRef: "0", cmd: "SyncHdr", data: "200" };
+    const alert = { cmdID: "2", data: "1226" };
+    const results = {
+      cmdID: "3",
+      cmdRef: "4",
+      items: [{ source: { locURI: "./DevDetail/SwV" }, data: "10.0.19045.3803" }],
+    };
+
+    expect(
+      toManagementRequest({
+        ...request,
+        syncBody: { status: [status], alert: [alert], results: [results] },
+      }),
+    ).toEqual({
+      sessionID: "1",
+      msgID: "1",
+      source: "device-1",
+      target: "https://test.mattrax.app/mdm/windows/management",
+      statuses: [status],
+      alerts: [alert],
+      results: [results],
+    });
+  });
+});
 
 describe("Windows SyncML policy encoding", () => {
   it("encodes a Delete with its target and no data", () => {
