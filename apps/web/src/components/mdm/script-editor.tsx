@@ -11,6 +11,7 @@ import { createEffect, createSignal, For, Show } from "solid-js";
 import { Button } from "@mattrax/ui";
 import { Input } from "@mattrax/ui";
 import { ErrorText, Field, Panel } from "~/components/mdm/common";
+import ScriptCodeEditor from "~/components/mdm/script-code-editor";
 import type { ScriptEnvironmentEntry, ScriptTrigger } from "@mattrax/enterprise-domain/client";
 import {
   SCRIPT_LANGUAGE_OPTIONS,
@@ -18,9 +19,6 @@ import {
   SCRIPT_TRIGGER_OPTIONS,
 } from "~/lib/script-editor-options";
 import type { ScriptLanguage, ScriptRunAs } from "~/lib/script-editor-options";
-
-const textareaClass =
-  "w-full rounded-lg border border-input bg-transparent px-2.5 py-2 font-mono text-xs leading-relaxed text-foreground outline-none transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 dark:bg-input/30";
 
 export type ScriptDraftValues = {
   name: string;
@@ -256,14 +254,11 @@ export function ScriptEditor(props: {
       </Field>
 
       <Field label="Script body" hint="Maximum 32 KiB. Stored and delivered verbatim.">
-        <textarea
-          required
-          rows={16}
-          spellcheck={false}
-          class={textareaClass}
+        <ScriptCodeEditor
           value={draft().body}
+          language={draft().language}
           disabled={props.disabled}
-          onInput={(event) => patch({ body: event.currentTarget.value })}
+          onInput={(body) => patch({ body })}
         />
       </Field>
 
