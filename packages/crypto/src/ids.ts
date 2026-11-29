@@ -18,7 +18,7 @@ export const TenantId = {
   is: (value: unknown): value is TenantId => Schema.is(TenantIdSchema)(value),
 };
 
-export const AccountIdSchema = Schema.TemplateLiteral(["ac_", Schema.String]).pipe(Schema.brand("AccountId"));
+export const AccountIdSchema = Schema.String.pipe(Schema.brand("AccountId"));
 export type AccountId = typeof AccountIdSchema.Type;
 export const AccountId = {
   prefix: "ac_" as const,
@@ -28,7 +28,7 @@ export const AccountId = {
   is: (value: unknown): value is AccountId => Schema.is(AccountIdSchema)(value),
 };
 
-export const MemberIdSchema = Schema.TemplateLiteral(["mb_", Schema.String]).pipe(Schema.brand("MemberId"));
+export const MemberIdSchema = Schema.String.pipe(Schema.brand("MemberId"));
 export type MemberId = typeof MemberIdSchema.Type;
 export const MemberId = {
   prefix: "mb_" as const,
@@ -288,7 +288,7 @@ export const CredentialId = {
   is: (value: unknown): value is CredentialId => Schema.is(CredentialIdSchema)(value),
 };
 
-export const SessionIdSchema = Schema.TemplateLiteral(["ss_", Schema.String]).pipe(Schema.brand("SessionId"));
+export const SessionIdSchema = Schema.String.pipe(Schema.brand("SessionId"));
 export type SessionId = typeof SessionIdSchema.Type;
 export const SessionId = {
   prefix: "ss_" as const,
