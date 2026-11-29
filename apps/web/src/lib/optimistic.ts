@@ -167,16 +167,25 @@ export const optimisticallyPatchItem = <E extends Entity>(
     }),
   );
 
-/** Rewrite any cached device search page, including its total. */
+/**
+ * Rewrite every cached device search page, including its total.
+ *
+ * The device table is an infinite query, so the cached value is a page list
+ * rather than one response. Each page keeps its own total; callers update one
+ * page at a time and the wrapper preserves the page parameters.
+ */
 export const optimisticallyUpdateDeviceSearch = (
   queryClient: QueryClient,
   tenantId: string,
   update: (current: DeviceSearchResponse) => DeviceSearchResponse,
 ) =>
-  optimisticUpdate<DeviceSearchResponse>(
+  optimisticUpdate<InfiniteData<DeviceSearchResponse, number>>(
     queryClient,
     enterpriseKeys.deviceSearchPrefix(tenantId),
-    update,
+    (current) => ({
+      ...current,
+      pages: current.pages.map(update),
+    }),
   );
 
 /** Drop devices from cached search pages and keep each page's total honest. */

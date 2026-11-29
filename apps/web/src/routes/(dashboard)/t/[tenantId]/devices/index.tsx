@@ -1,6 +1,5 @@
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
-import type { JSX } from "@solidjs/web";
-import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/solid-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/solid-query";
 import {
   createEffect,
   createMemo,
@@ -33,7 +32,6 @@ import {
   Smartphone,
   UsersRound,
   Wifi,
-  X,
 } from "~/components/ui/app-icons";
 import {
   enterpriseKeys,
@@ -85,29 +83,6 @@ function DevicesTableSkeleton() {
   );
 }
 
-/** Give query reads a tracking scope inside the route's Loading boundary. */
-function DeviceTableSlot(props: {
-  children: () => JSX.Element;
-  total: () => number;
-  page: () => number;
-  pageSize: () => number;
-  setPage: (value: number) => void;
-}) {
-  // Deleting the last row of the final page should not leave the user stranded.
-  createEffect(
-    () => ({ total: props.total(), page: props.page(), pageSize: props.pageSize() }),
-    ({ total, page, pageSize }) => {
-      const last = Math.max(0, Math.ceil(total / pageSize) - 1);
-
-      if (page > last) props.setPage(last);
-    },
-  );
-
-  const content = createMemo(() => props.children());
-
-  return <>{content()}</>;
-}
-
 export const route = {
   preload: (args: RoutePreloadFuncArgs) => {
     const tenantId = args.params.tenantId;
@@ -125,7 +100,9 @@ export const route = {
       {
         permission: "devices.read",
         load: () =>
-          queryClient.ensureQueryData(enterpriseQueries.deviceSearch(tenantId, destinationSearch)),
+          queryClient.ensureInfiniteQueryData(
+            enterpriseQueries.searchDevices(tenantId, destinationSearch),
+          ),
       },
       {
         permission: "groups.read",
@@ -336,8 +313,6 @@ export default function DevicesPage() {
     parseDeviceQueryText(search().query),
   );
 
-  const [queryOpen, setQueryOpen] = createSignal(false);
-
   const queryConditionCount = () => {
     const query = deviceQuery();
 
@@ -347,7 +322,6 @@ export default function DevicesPage() {
   const clearAdvancedQuery = () => {
     setDeviceQuery(null);
     setPage(0);
-    setQueryOpen(false);
   };
 
   const initialPageSize = () => {
@@ -775,14 +749,33 @@ export default function DevicesPage() {
     direction: sort()?.dir ?? "asc",
   });
 
-  const devices = useQuery(() => ({
-    ...enterpriseQueries.deviceSearch(params.tenantId, {
+  const devices = useInfiniteQuery(() =>
+    enterpriseQueries.searchDevices(params.tenantId, {
       ...filters(),
       limit: pageSize(),
+      // A page deep link starts the infinite list at that page; scrolling
+      // continues from there instead of the reader losing their place.
       offset: page() * pageSize(),
     }),
-    placeholderData: keepPreviousData,
-  }));
+  );
+
+  const deviceRows = () => devices.data?.pages.flatMap((page) => page.devices) ?? [];
+
+  // A page link past the end would otherwise show an empty table with no way
+  // back; return to the first page instead.
+  createEffect(
+    () => ({
+      ready: devices.isSuccess,
+      page: page(),
+      rowCount: deviceRows().length,
+      offset: page() * pageSize(),
+      total: devices.data?.pages.at(-1)?.total ?? 0,
+    }),
+    ({ ready, page, rowCount, offset, total }) => {
+      if (!ready || page === 0) return;
+      if (rowCount === 0 || offset >= total) setPage(0);
+    },
+  );
 
   const groups = useQuery(() => ({
     queryKey: enterpriseKeys.list(params.tenantId, "group"),
@@ -1266,8 +1259,7 @@ export default function DevicesPage() {
     },
   ]);
 
-  const total = () => devices.data?.total ?? 0;
-  const pageCount = () => Math.max(1, Math.ceil(total() / pageSize()));
+  const total = () => devices.data?.pages.at(-1)?.total ?? 0;
 
   /**
    * A brand-new tenant with no filters gets the empty state's call to action.
@@ -1358,96 +1350,62 @@ export default function DevicesPage() {
       <QueryError error={groups.error} onRetry={() => void groups.refetch()} />
 
       <Loading fallback={<DevicesTableSkeleton />}>
-        <DeviceTableSlot
-          total={total}
-          page={page}
-          pageSize={pageSize}
-          setPage={(value) => setPage(value)}
-        >
-          {() => (
-            <MdmTable<DeviceRow>
-              mode="server"
-              rows={devices.data?.devices}
-              rowNumberStart={page() * pageSize()}
-              selectable={canAny(["devices.command", "devices.write", "groups.write"])}
-              total={devices.data?.total}
-              selectionKey={JSON.stringify(filters())}
-              loading={devices.isPending}
-              isFetching={devices.isFetching}
-              onRefresh={() => void devices.refetch()}
-              error={devices.error}
-              storageKey="devices"
-              visibleColumnIds={() => viewColumns()}
-              onVisibleColumnsChange={(columns) => setViewColumns(columns)}
-              rowHref={(row) => routes.tenant(params.tenantId).device(row.id)}
-              searchValue={q()}
-              onSearchChange={setQ}
-              sortValue={sort()}
-              onSortChange={(value) => {
-                setSort(value);
-                setPage(0);
-              }}
-              searchPlaceholder="Search name, serial, model, platform, group, notes…"
-              inlineToolbar={
-                <FilterBar
-                  inline
-                  fields={filterFields()}
-                  conditions={filterConditions()}
-                  onChange={applyFilters}
-                  hideClear
-                  filterExtra={
-                    <>
-                      <Show
-                        when={deviceQuery()}
-                        fallback={
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            aria-expanded={queryOpen() ? "true" : "false"}
-                            onClick={() => setQueryOpen((value) => !value)}
-                          >
-                            <SlidersHorizontal class="size-3.5" />
-                            Advanced
-                          </Button>
-                        }
-                      >
-                        <span class="inline-flex h-7 items-center rounded-full border border-border bg-card pl-1.5 pr-0.5">
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            aria-expanded={queryOpen() ? "true" : "false"}
-                            onClick={() => setQueryOpen((value) => !value)}
-                          >
-                            <SlidersHorizontal class="size-3.5" />
-                            <span class="text-muted-foreground">Query</span>
-                            <span class="font-medium text-foreground">
-                              {queryConditionCount()} condition
-                              {queryConditionCount() === 1 ? "" : "s"}
-                            </span>
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon-xs"
-                            aria-label="Clear advanced query"
-                            title="Clear advanced query"
-                            onClick={clearAdvancedQuery}
-                          >
-                            <X class="size-3" />
-                          </Button>
-                        </span>
-                      </Show>
-                      <Show when={hasFilters()}>
-                        <Button variant="ghost" size="xs" onClick={clearFilters}>
-                          Clear filters
-                        </Button>
-                      </Show>
-                    </>
-                  }
-                />
+        <MdmTable<DeviceRow>
+          mode="server"
+          rows={deviceRows()}
+          rowNumberStart={page() * pageSize()}
+          selectable={canAny(["devices.command", "devices.write", "groups.write"])}
+          total={total()}
+          pageToken={devices.data?.pages.length ?? 0}
+          selectionKey={JSON.stringify(filters())}
+          loading={devices.isPending}
+          isFetching={devices.isFetching}
+          onRefresh={() => void devices.refetch()}
+          onLoadMore={() => {
+            if (
+              devices.hasNextPage &&
+              !devices.isFetchingNextPage &&
+              !devices.isFetchNextPageError
+            )
+              void devices.fetchNextPage().catch(() => {});
+          }}
+          hasMore={devices.hasNextPage}
+          isLoadingMore={devices.isFetchingNextPage}
+          loadMoreError={devices.isFetchNextPageError}
+          error={deviceRows().length === 0 ? devices.error : undefined}
+          storageKey="devices"
+          visibleColumnIds={() => viewColumns()}
+          onVisibleColumnsChange={(columns) => setViewColumns(columns)}
+          rowHref={(row) => routes.tenant(params.tenantId).device(row.id)}
+          searchValue={q()}
+          onSearchChange={setQ}
+          sortValue={sort()}
+          onSortChange={(value) => {
+            setSort(value);
+            setPage(0);
+          }}
+          searchPlaceholder="Search name, serial, model, platform, group, notes…"
+          inlineToolbar={
+            <FilterBar
+              inline
+              fields={filterFields()}
+              conditions={filterConditions()}
+              onChange={applyFilters}
+              hideClear
+              filterExtra={
+                <Show when={hasFilters()}>
+                  <Button variant="ghost" size="xs" onClick={clearFilters}>
+                    Clear filters
+                  </Button>
+                </Show>
               }
-              toolbar={
-                <Show when={queryOpen()}>
-                  <div class="animate-in rounded-xl border border-border bg-card p-3 motion-reduce:animate-none fade-in-0 slide-in-from-top-1 duration-160 ease-swift">
+              advanced={{
+                label: "Advanced query",
+                description: "Match devices with all/any/none conditions or the text syntax.",
+                activeCount: queryConditionCount(),
+                onClear: clearAdvancedQuery,
+                content: () => (
+                  <div class="space-y-2">
                     <DeviceQueryBuilder
                       compact
                       query={deviceQuery()}
@@ -1456,92 +1414,54 @@ export default function DevicesPage() {
                         setPage(0);
                       }}
                     />
-                    <p class="mt-2 text-xs text-muted-foreground">
+                    <p class="text-xs text-muted-foreground">
                       The URL reproduces this filtered view.
                     </p>
                   </div>
-                </Show>
-              }
-              footer={
-                <div
-                  class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-3.5 py-2 shadow-card"
-                  aria-busy={devices.isFetching ? "true" : undefined}
-                >
-                  <span
-                    role="status"
-                    aria-live="polite"
-                    class="text-xs tabular-nums text-muted-foreground"
-                  >
-                    Page {page() + 1} of {pageCount()}
-                    <Show when={total() > 0}>
-                      <span class="text-muted-foreground">
-                        {" "}
-                        · {total().toLocaleString()} device{total() === 1 ? "" : "s"}
-                      </span>
-                    </Show>
-                  </span>
-                  <div class="flex items-center gap-1.5">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={page() === 0}
-                      onClick={() => setPage((value) => Math.max(0, value - 1))}
-                    >
-                      Previous
-                    </Button>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={(page() + 1) * pageSize() >= total()}
-                      onClick={() => setPage((value) => value + 1)}
-                    >
-                      Next
-                    </Button>
-                  </div>
-                </div>
-              }
-              actions={(selected, clear, select, selection) => (
-                <EntityActions
-                  entity="device"
-                  selected={selected}
-                  clear={clear}
-                  select={select}
-                  allMatching={selection.allMatching}
-                  total={selection.total}
-                  resolveAll={resolveAllDevices}
-                />
-              )}
-              empty={
-                <EmptyState
-                  icon={<Laptop />}
-                  title={hasFilters() ? "No matching devices" : "No devices"}
-                  description={
-                    hasFilters()
-                      ? "No devices match the current filters. Clear them or try a different search."
-                      : "Devices will appear here after users enroll through this tenant's enrollment URL."
-                  }
-                  action={
-                    hasFilters() ? (
-                      <Button variant="outline" size="sm" onClick={clearFilters}>
-                        Clear filters
-                      </Button>
-                    ) : (
-                      <Show when={can("enrollment.write")}>
-                        <LinkButton
-                          href={routes.tenant(params.tenantId).settingsTab("enrollment")}
-                          size="sm"
-                        >
-                          Enroll device
-                        </LinkButton>
-                      </Show>
-                    )
-                  }
-                />
-              }
-              columns={deviceColumns()}
+                ),
+              }}
+            />
+          }
+          actions={(selected, clear, select, selection) => (
+            <EntityActions
+              entity="device"
+              selected={selected}
+              clear={clear}
+              select={select}
+              allMatching={selection.allMatching}
+              total={selection.total}
+              resolveAll={resolveAllDevices}
             />
           )}
-        </DeviceTableSlot>
+          empty={
+            <EmptyState
+              icon={<Laptop />}
+              title={hasFilters() ? "No matching devices" : "No devices"}
+              description={
+                hasFilters()
+                  ? "No devices match the current filters. Clear them or try a different search."
+                  : "Devices will appear here after users enroll through this tenant's enrollment URL."
+              }
+              action={
+                hasFilters() ? (
+                  <Button variant="outline" size="sm" onClick={clearFilters}>
+                    Clear filters
+                  </Button>
+                ) : (
+                  <Show when={can("enrollment.write")}>
+                    <LinkButton
+                      href={routes.tenant(params.tenantId).settingsTab("enrollment")}
+                      size="sm"
+                    >
+                      Enroll device
+                    </LinkButton>
+                  </Show>
+                )
+              }
+            />
+          }
+          columns={deviceColumns()}
+        />
       </Loading>
 
       <input

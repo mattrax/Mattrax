@@ -15,7 +15,6 @@ import {
 import ApplicationViewTabs from "~/components/mdm/application-view-tabs";
 import { MdmTable } from "~/components/mdm/entity-table";
 import type { MdmSortState } from "~/components/mdm/entity-table";
-import { Button } from "@mattrax/ui";
 import { EntityQueryBar, formatEntityQuery, parseEntityQuery } from "~/components/mdm/entity-query";
 import type { EntityCondition, EntityField } from "~/components/mdm/entity-query";
 import { Badge } from "@mattrax/ui";
@@ -207,8 +206,16 @@ export default function ApplicationsPage() {
         total={total()}
         loading={apps.isPending}
         isFetching={apps.isFetching}
+        pageToken={apps.data?.pages.length ?? 0}
         onRefresh={() => void apps.refetch()}
-        error={apps.error}
+        onLoadMore={() => {
+          if (apps.hasNextPage && !apps.isFetchingNextPage && !apps.isFetchNextPageError)
+            void apps.fetchNextPage().catch(() => {});
+        }}
+        hasMore={apps.hasNextPage}
+        isLoadingMore={apps.isFetchingNextPage || apps.isPlaceholderData}
+        loadMoreError={apps.isFetchNextPageError}
+        error={rows().length === 0 ? apps.error : undefined}
         storageKey="applications"
         selectionKey={JSON.stringify(filters())}
         searchValue={q()}
@@ -235,34 +242,6 @@ export default function ApplicationsPage() {
               this finishes.
             </p>
           </Show>
-        }
-        footer={
-          <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-3.5 py-2 shadow-card">
-            <span
-              role="status"
-              aria-live="polite"
-              class="text-xs tabular-nums text-muted-foreground"
-            >
-              {rows().length} of {total()} application{total() === 1 ? "" : "s"} loaded
-            </span>
-            <Show
-              when={apps.hasNextPage}
-              fallback={
-                <span class="text-xs text-muted-foreground">
-                  All matching applications are loaded.
-                </span>
-              }
-            >
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={apps.isFetchingNextPage || apps.isPlaceholderData}
-                onClick={() => void apps.fetchNextPage()}
-              >
-                {apps.isFetchingNextPage ? "Loading…" : "Load more"}
-              </Button>
-            </Show>
-          </div>
         }
         rowHref={(row) => routes.tenant(params.tenantId).application(row.id)}
         empty={
@@ -326,11 +305,7 @@ export default function ApplicationsPage() {
             header: "Source",
             sort: (row) => row.source,
             search: (row) => row.source,
-            cell: (row) => (
-              <Badge variant="outline">
-                {sourceLabel(row.source)}
-              </Badge>
-            ),
+            cell: (row) => <Badge variant="outline">{sourceLabel(row.source)}</Badge>,
           },
           {
             id: "version",
@@ -370,9 +345,7 @@ export default function ApplicationsPage() {
             sortId: "updatedAt",
             cell: (row) => (
               <span class="block min-w-0">
-                <span class="block whitespace-nowrap text-xs">
-                  {relativeTime(row.updatedAt)}
-                </span>
+                <span class="block whitespace-nowrap text-xs">{relativeTime(row.updatedAt)}</span>
                 <span class="block truncate text-xs text-muted-foreground">
                   {formatDate(row.updatedAt)}
                 </span>

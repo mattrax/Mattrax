@@ -148,8 +148,24 @@ export function MdmTable<T extends { id: string; name?: string }>(props: {
   inlineToolbar?: JSX.Element;
   /** Extra controls rendered below the search row (warnings, export, …). */
   toolbar?: JSX.Element;
-  /** Rendered below the table (pagination, range summary, …). */
-  footer?: JSX.Element;
+  /**
+   * Loads the next page when the reader nears the end of the table. The
+   * sentinel row over-fetches by a few hundred pixels, so a fast scroll never
+   * waits on the network at the exact bottom of the list.
+   */
+  onLoadMore?: () => void;
+  /** Whether another page exists; hides the sentinel at the end of the list. */
+  hasMore?: boolean;
+  /** A next-page request is in flight; disables the sentinel. */
+  isLoadingMore?: boolean;
+  /** The last next-page request failed; the sentinel offers a retry. */
+  loadMoreError?: boolean;
+  /**
+   * The number of pages loaded by an infinite parent. A larger value than the
+   * previous render is an append: loaded ids keep their scroll position and
+   * selection, instead of looking like a filter change.
+   */
+  pageToken?: number;
   /** Total number of rows on the server; enables the "showing x of y" label. */
   total?: number;
   /**
@@ -204,6 +220,9 @@ export function MdmTable<T extends { id: string; name?: string }>(props: {
   let scrollFrame: number | undefined;
   let latestScrollTop = 0;
   let latestScrollLeft = 0;
+  const [loadMoreSentinel, setLoadMoreSentinel] = createSignal<HTMLElement | undefined>();
+  let loadMoreObserver: IntersectionObserver | undefined;
+  let loadMoreRequested = false;
 
   const serverMode = () => props.mode === "server";
   const selectable = () => props.selectable ?? true;
@@ -285,7 +304,18 @@ export function MdmTable<T extends { id: string; name?: string }>(props: {
     return result;
   });
 
-  const virtualized = () => shouldVirtualizeTableRows(rows().length);
+  /**
+   * A larger loaded-page count is an append. An explicit token is sturdier than
+   * guessing from an id prefix, which a filter can coincidentally produce.
+   */
+  const appendedPage = (previous: number | undefined, next: number | undefined) =>
+    previous !== undefined && next !== undefined && next > previous;
+
+  // An infinite table virtualizes from its first page. Crossing the threshold
+  // on a later append would otherwise replace page scrolling with a fresh inner
+  // scroller at scrollTop 0 and throw the reader back to the top.
+  const virtualized = () =>
+    props.onLoadMore !== undefined || shouldVirtualizeTableRows(rows().length);
   const hasTable = () => !props.error && !props.loading && rows().length > 0;
 
   createEffect(
@@ -298,6 +328,52 @@ export function MdmTable<T extends { id: string; name?: string }>(props: {
       viewportRef = undefined;
     },
   );
+
+  // The sentinel lives inside the table's scroll region, but the observer uses
+  // the implicit root so ancestor clipping works whether the table scrolls
+  // itself (virtualized) or lets the page scroll. A non-virtualized table that
+  // observed itself as root would see the sentinel immediately.
+  createEffect(
+    () => ({
+      sentinel: loadMoreSentinel(),
+      loading: props.isLoadingMore,
+      observe:
+        Boolean(props.onLoadMore) &&
+        props.hasMore !== false &&
+        !props.isLoadingMore &&
+        !props.loadMoreError &&
+        typeof IntersectionObserver !== "undefined",
+    }),
+    ({ sentinel, loading, observe }) => {
+      loadMoreObserver?.disconnect();
+      loadMoreObserver = undefined;
+
+      if (!loading) loadMoreRequested = false;
+      if (!sentinel || !observe) return;
+
+      loadMoreObserver = new IntersectionObserver(
+        (entries) => {
+          if (
+            loadMoreRequested ||
+            props.isLoadingMore ||
+            props.loadMoreError ||
+            !entries.some((entry) => entry.isIntersecting)
+          )
+            return;
+
+          loadMoreRequested = true;
+          props.onLoadMore?.();
+        },
+        { root: null, rootMargin: "0px 0px 600px 0px" },
+      );
+      loadMoreObserver.observe(sentinel);
+    },
+  );
+
+  onCleanup(() => {
+    loadMoreObserver?.disconnect();
+    loadMoreObserver = undefined;
+  });
 
   /** Prefix sums turn binary search into a row range without per-scroll layout reads. */
   const rowOffsets = createMemo(() => {
@@ -451,12 +527,20 @@ export function MdmTable<T extends { id: string; name?: string }>(props: {
   );
 
   createEffect(
-    () =>
-      rows()
+    () => ({
+      order: rows()
         .map((row) => row.id)
         .join("\u0000"),
-    (order, previous) => {
-      if (order === previous) return;
+      pageToken: props.pageToken,
+    }),
+    (state, previous) => {
+      if (
+        previous &&
+        (state.order === previous.order ||
+          appendedPage(previous.pageToken, state.pageToken))
+      )
+        return;
+
       setPendingRowFocus(null);
       if (viewportRef) viewportRef.scrollTop = 0;
       setScrollTop(0);
@@ -482,12 +566,20 @@ export function MdmTable<T extends { id: string; name?: string }>(props: {
    * rows the operator is looking at. Re-ordering the same ids keeps both.
    */
   createEffect(
-    () =>
-      rows()
-        .map((row) => row.id)
-        .sort()
-        .join("\u0000"),
     () => {
+      const ids = rows().map((row) => row.id);
+
+      return {
+        set: [...ids].sort().join("\u0000"),
+        pageToken: props.pageToken,
+      };
+    },
+    (state, previous) => {
+      // Loading another page appends rows; re-sorting keeps every id. Neither
+      // invalidates a tick the reader already made.
+      if (previous && (state.set === previous.set || appendedPage(previous.pageToken, state.pageToken)))
+        return;
+
       setAllMatching(false);
 
       if (!controlled()) setSelected({});
@@ -1184,9 +1276,7 @@ export function MdmTable<T extends { id: string; name?: string }>(props: {
               </TooltipTrigger>
               <TooltipContent>
                 <p class="text-xs font-medium">Search this list</p>
-                <p class="mt-0.5 text-xs">
-                  / or {modKey()}F focuses the field. Escape clears it.
-                </p>
+                <p class="mt-0.5 text-xs">/ or {modKey()}F focuses the field. Escape clears it.</p>
               </TooltipContent>
             </Tooltip>
           </div>
@@ -1201,7 +1291,7 @@ export function MdmTable<T extends { id: string; name?: string }>(props: {
           <Show when={props.isFetching && !props.loading}>
             <LoadingState label="Refreshing…" size={12} />
           </Show>
-          <span class="hidden text-xs tabular-nums text-muted-foreground sm:inline">
+          <span class="text-xs tabular-nums text-muted-foreground">
             {props.total !== undefined
               ? `${props.rows?.length ?? 0} of ${props.total}`
               : rows().length === (props.rows?.length ?? 0)
@@ -1218,7 +1308,13 @@ export function MdmTable<T extends { id: string; name?: string }>(props: {
                   disabled={props.loading || props.isFetching}
                   onClick={() => props.onRefresh?.()}
                 >
-                  <span class={props.isFetching ? "inline-flex animate-spin motion-reduce:animate-none" : "inline-flex"}>
+                  <span
+                    class={
+                      props.isFetching
+                        ? "inline-flex animate-spin motion-reduce:animate-none"
+                        : "inline-flex"
+                    }
+                  >
                     <RefreshCw class="size-3.5" aria-hidden="true" />
                   </span>
                 </Button>
@@ -1361,7 +1457,9 @@ export function MdmTable<T extends { id: string; name?: string }>(props: {
               data-columns-virtualized={columnsVirtualized() ? "true" : undefined}
               style={
                 virtualized()
-                  ? ({ "--table-max-block": `min(65vh, ${TABLE_MAX_VIEWPORT_HEIGHT}px)` } as JSX.CSSProperties)
+                  ? ({
+                      "--table-max-block": `min(65vh, ${TABLE_MAX_VIEWPORT_HEIGHT}px)`,
+                    } as JSX.CSSProperties)
                   : undefined
               }
               class={cn(
@@ -1397,7 +1495,7 @@ export function MdmTable<T extends { id: string; name?: string }>(props: {
                   "caption-bottom border-separate border-spacing-0 text-xs",
                   columnsVirtualized() ? "w-max table-fixed" : "w-full",
                 )}
-                aria-rowcount={rows().length + 1}
+                aria-rowcount={(props.total ?? rows().length) + 1}
                 aria-colcount={columnCount()}
                 onKeyDown={onTableKeyDown}
                 onFocusIn={onTableFocusIn}
@@ -1453,7 +1551,8 @@ export function MdmTable<T extends { id: string; name?: string }>(props: {
                       <th
                         aria-hidden="true"
                         data-column-spacer="left"
-                        style={{ "--col-width": `${columnWindow().top}px` }} class="w-(--col-width) border-0 p-0"
+                        style={{ "--col-width": `${columnWindow().top}px` }}
+                        class="w-(--col-width) border-0 p-0"
                       />
                     </Show>
                     <For each={renderedColumns()}>
@@ -1487,7 +1586,8 @@ export function MdmTable<T extends { id: string; name?: string }>(props: {
                             }
                             class={cn(
                               "label-caps h-8 whitespace-nowrap border-b border-border px-3 text-left align-middle",
-                              columnsVirtualized() && "w-(--col-width) overflow-hidden text-ellipsis",
+                              columnsVirtualized() &&
+                                "w-(--col-width) overflow-hidden text-ellipsis",
                               col.class,
                             )}
                           >
@@ -1506,10 +1606,7 @@ export function MdmTable<T extends { id: string; name?: string }>(props: {
                                     <Show
                                       when={sorted()}
                                       fallback={
-                                        <ChevronsUpDown
-                                          class="size-3"
-                                          aria-hidden="true"
-                                        />
+                                        <ChevronsUpDown class="size-3" aria-hidden="true" />
                                       }
                                     >
                                       <ChevronDown
@@ -1529,7 +1626,8 @@ export function MdmTable<T extends { id: string; name?: string }>(props: {
                       <th
                         aria-hidden="true"
                         data-column-spacer="right"
-                        style={{ "--col-width": `${columnWindow().bottom}px` }} class="w-(--col-width) border-0 p-0"
+                        style={{ "--col-width": `${columnWindow().bottom}px` }}
+                        class="w-(--col-width) border-0 p-0"
                       />
                     </Show>
                   </tr>
@@ -1544,7 +1642,8 @@ export function MdmTable<T extends { id: string; name?: string }>(props: {
                     <tr
                       aria-hidden="true"
                       data-table-spacer="top"
-                      style={{ "--row-height": `${renderWindow().top}px` }} class="h-(--row-height) border-0 p-0"
+                      style={{ "--row-height": `${renderWindow().top}px` }}
+                      class="h-(--row-height) border-0 p-0"
                     >
                       <td colspan={renderedColumnCount()} class="border-0 p-0" />
                     </tr>
@@ -1613,7 +1712,8 @@ export function MdmTable<T extends { id: string; name?: string }>(props: {
                             <td
                               aria-hidden="true"
                               data-column-spacer="left"
-                              style={{ "--col-width": `${columnWindow().top}px` }} class="w-(--col-width) border-0 p-0"
+                              style={{ "--col-width": `${columnWindow().top}px` }}
+                              class="w-(--col-width) border-0 p-0"
                             />
                           </Show>
                           <For each={renderedColumns()}>
@@ -1629,7 +1729,8 @@ export function MdmTable<T extends { id: string; name?: string }>(props: {
                                 }
                                 class={cn(
                                   "h-9 whitespace-nowrap px-3 align-middle",
-                                  columnsVirtualized() && "w-(--col-width) overflow-hidden text-ellipsis",
+                                  columnsVirtualized() &&
+                                    "w-(--col-width) overflow-hidden text-ellipsis",
                                   rowSeparator(),
                                   col.class,
                                 )}
@@ -1642,7 +1743,8 @@ export function MdmTable<T extends { id: string; name?: string }>(props: {
                             <td
                               aria-hidden="true"
                               data-column-spacer="right"
-                              style={{ "--col-width": `${columnWindow().bottom}px` }} class="w-(--col-width) border-0 p-0"
+                              style={{ "--col-width": `${columnWindow().bottom}px` }}
+                              class="w-(--col-width) border-0 p-0"
                             />
                           </Show>
                         </tr>
@@ -1653,9 +1755,52 @@ export function MdmTable<T extends { id: string; name?: string }>(props: {
                     <tr
                       aria-hidden="true"
                       data-table-spacer="bottom"
-                      style={{ "--row-height": `${renderWindow().bottom}px` }} class="h-(--row-height) border-0 p-0"
+                      style={{ "--row-height": `${renderWindow().bottom}px` }}
+                      class="h-(--row-height) border-0 p-0"
                     >
                       <td colspan={renderedColumnCount()} class="border-0 p-0" />
+                    </tr>
+                  </Show>
+                  <Show when={Boolean(props.onLoadMore) && props.hasMore !== false}>
+                    <tr data-table-load-more>
+                      <td colspan={renderedColumnCount()} class="border-t border-border p-0">
+                        <div
+                          ref={(element) => setLoadMoreSentinel(element)}
+                          class="flex min-h-9 items-center justify-center px-3 py-1.5"
+                        >
+                          <Show
+                            when={props.isLoadingMore}
+                            fallback={
+                              <Show
+                                when={props.loadMoreError}
+                                fallback={
+                                  <Button
+                                    variant="ghost"
+                                    size="xs"
+                                    disabled={props.isFetching}
+                                    onClick={() => props.onLoadMore?.()}
+                                  >
+                                    Load more
+                                  </Button>
+                                }
+                              >
+                                <span class="flex items-center gap-2 text-xs text-muted-foreground">
+                                  Couldn’t load more rows.
+                                  <Button
+                                    variant="ghost"
+                                    size="xs"
+                                    onClick={() => props.onLoadMore?.()}
+                                  >
+                                    Retry
+                                  </Button>
+                                </span>
+                              </Show>
+                            }
+                          >
+                            <LoadingState label="Loading more rows…" size={12} />
+                          </Show>
+                        </div>
+                      </td>
                     </tr>
                   </Show>
                 </tbody>
@@ -1670,8 +1815,6 @@ export function MdmTable<T extends { id: string; name?: string }>(props: {
           />
         </div>
       </Show>
-
-      <Show when={props.footer}>{props.footer}</Show>
 
       <Show when={selectable() && selectedCount() > 0 && props.actions}>
         <div

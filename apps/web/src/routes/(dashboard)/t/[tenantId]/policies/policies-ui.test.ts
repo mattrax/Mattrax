@@ -63,17 +63,6 @@ describe("policy import placement", () => {
   });
 });
 
-describe("policy list footer", () => {
-  it("pluralises policy as policies", async () => {
-    const { policyLoadLabel } = await import("./index");
-
-    expect(policyLoadLabel(1, 1)).toBe("1 of 1 policy loaded");
-    expect(policyLoadLabel(1, 2)).toBe("1 of 2 policies loaded");
-    expect(policyLoadLabel(50, 120)).toBe("50 of 120 policies loaded");
-    expect(policyLoadLabel(0, 0)).toBe("0 of 0 policies loaded");
-  });
-});
-
 describe("policy updated timestamp", () => {
   it("keeps the row to relative time and reveals absolute forms on a time card", () => {
     const page = source("index.tsx");

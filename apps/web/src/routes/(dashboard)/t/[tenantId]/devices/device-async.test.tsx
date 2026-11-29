@@ -5,7 +5,6 @@ import {
   QueryClient,
   QueryClientProvider,
   infiniteQueryOptions,
-  keepPreviousData,
   queryOptions,
 } from "@tanstack/solid-query";
 import { flush } from "solid-js";
@@ -266,16 +265,16 @@ const makeDeps = (): DevicePageDeps =>
     },
     enterpriseQueries: {
       ...realEnterpriseQueries,
-      deviceSearch: (
+      searchDevices: (
         tenantId: string | undefined,
-        query: Parameters<typeof realEnterpriseQueries.deviceSearch>[1] = {},
-      ) =>
-        queryOptions({
-          queryKey: enterpriseKeys.deviceSearch(tenantId, query),
-          queryFn: () => api.searchDevices(tenantId, query),
-          enabled: Boolean(tenantId),
-          placeholderData: keepPreviousData,
-        }),
+        query: Parameters<typeof realEnterpriseQueries.searchDevices>[1] = {},
+      ) => ({
+        // Keep the production key, initial page and next-page math; only the
+        // network call is replaced with the page's fake API.
+        ...realEnterpriseQueries.searchDevices(tenantId, query),
+        queryFn: ({ pageParam }: { pageParam: number }) =>
+          api.searchDevices(tenantId, { ...query, offset: pageParam }),
+      }),
       list: (tenantId: string | undefined, entity: Parameters<typeof enterpriseKeys.list>[1]) =>
         settled(enterpriseKeys.list(tenantId, entity), { rows: [] }),
       attributes: (tenantId: string | undefined) =>
@@ -301,10 +300,7 @@ const makeDeps = (): DevicePageDeps =>
           queryFn: () => api.getDeviceHealth(tenantId, deviceId),
           enabled: Boolean(tenantId && deviceId),
         }),
-      deviceActivity: (
-        tenantId: string | undefined,
-        deviceId: string | undefined,
-      ) =>
+      deviceActivity: (tenantId: string | undefined, deviceId: string | undefined) =>
         infiniteQueryOptions({
           queryKey: enterpriseKeys.deviceActivity(tenantId, deviceId),
           queryFn: () => api.getDeviceActivity(tenantId, deviceId),

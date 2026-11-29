@@ -2,9 +2,9 @@ import { useParams, useSearchParams } from "@solidjs/router";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { PolicyRow } from "@mattrax/enterprise-domain/client";
 import type { PolicyDeploymentDevice } from "@mattrax/enterprise-domain/client";
-import { useQuery } from "@tanstack/solid-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/solid-query";
 import { Option, Schema } from "effect";
-import { createSignal, For, Show } from "solid-js";
+import { For, Show } from "solid-js";
 import {
   formatDate,
   Page,
@@ -54,9 +54,7 @@ const columns: MdmColumn<DeviceRow>[] = [
     cell: (row) => (
       <span class="flex min-w-0 flex-col">
         <span class="truncate font-medium text-foreground">{row.name}</span>
-        <span class="truncate text-xs text-muted-foreground">
-          {platformLabel(row.platform)}
-        </span>
+        <span class="truncate text-xs text-muted-foreground">{platformLabel(row.platform)}</span>
       </span>
     ),
     sort: (row) => row.name,
@@ -109,9 +107,7 @@ const columns: MdmColumn<DeviceRow>[] = [
     id: "reason",
     header: "Detail",
     class: "max-w-90",
-    cell: (row) => (
-      <span class="text-xs leading-relaxed text-muted-foreground">{row.reason}</span>
-    ),
+    cell: (row) => <span class="text-xs leading-relaxed text-muted-foreground">{row.reason}</span>,
     search: (row) => row.reason,
   },
 ];
@@ -134,10 +130,13 @@ export const route = {
           queryFn: () => enterprise.listPolicyDeployments(params.tenantId, params.policyId),
         }),
       () =>
-        queryClient.ensureQueryData(
-          enterpriseQueries.policyDeployment(params.tenantId, params.policyId, "latest", {
-            limit: PAGE_SIZE,
-          }),
+        queryClient.ensureInfiniteQueryData(
+          enterpriseQueries.policyDeploymentPages(
+            params.tenantId,
+            params.policyId,
+            "latest",
+            PAGE_SIZE,
+          ),
         ),
     ]);
   },
@@ -146,7 +145,6 @@ export const route = {
 export default function PolicyDeploymentPage() {
   const params = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
-  const [offset, setOffset] = createSignal(0);
 
   const requestedVersion = () => {
     const value = searchParams.version;
@@ -163,42 +161,45 @@ export default function PolicyDeploymentPage() {
     queryFn: () => enterprise.listPolicyDeployments(params.tenantId, params.policyId),
   }));
 
-  const deployment = useQuery(() =>
-    enterpriseQueries.policyDeployment(params.tenantId, params.policyId, requestedVersion(), {
-      limit: PAGE_SIZE,
-      offset: offset(),
-    }),
+  const deployment = useInfiniteQuery(() =>
+    enterpriseQueries.policyDeploymentPages(
+      params.tenantId,
+      params.policyId,
+      requestedVersion(),
+      PAGE_SIZE,
+    ),
   );
 
+  /** State and counts are identical on every page; the first page carries them. */
+  const page = () => deployment.data?.pages[0];
+
   const selectVersion = (value: string) => {
-    setOffset(0);
     setSearchParams({ version: value === "latest" ? undefined : value }, { replace: true });
   };
 
   const rows = () =>
-    (deployment.data?.devices ?? []).map((device) => ({ ...device, id: device.deviceId }));
+    (deployment.data?.pages ?? []).flatMap((page) =>
+      page.devices.map((device: PolicyDeploymentDevice) => ({ ...device, id: device.deviceId })),
+    );
 
   const presentation = () => {
-    const data = deployment.data;
+    const data = page();
 
     return data ? policyDeliveryStatePresentation(data.state) : undefined;
   };
 
   const applicable = () => {
-    const counts = deployment.data?.counts;
+    const counts = page()?.counts;
 
     return counts ? counts.delivered + counts.pending + counts.failed : 0;
   };
 
   const rangeLabel = () => {
-    const data = deployment.data;
+    const data = page();
 
     if (!data || data.counts.total === 0) return "No devices";
 
-    const start = data.offset + 1;
-    const end = data.offset + data.devices.length;
-
-    return `${start}–${end} of ${data.counts.total}`;
+    return `${rows().length} of ${data.counts.total} loaded`;
   };
 
   return (
@@ -208,7 +209,7 @@ export default function PolicyDeploymentPage() {
         title={`Deployment — ${row()?.name ?? "Policy"}`}
         description="Each saved version fans out to the policy's scoped devices. Only Apple devices on the declarative path report whether a configuration arrived."
         meta={
-          <Show when={deployment.data}>
+          <Show when={page()}>
             {(data) => (
               <>
                 <Show when={presentation()}>
@@ -278,7 +279,7 @@ export default function PolicyDeploymentPage() {
       />
 
       <Show
-        when={deployment.data}
+        when={page()}
         fallback={
           <Panel>
             <Show when={deployment.isError} fallback={<SkeletonRows rows={6} />}>
@@ -350,11 +351,7 @@ export default function PolicyDeploymentPage() {
               <Panel
                 title="Devices"
                 description="Action-needed first, then by device name."
-                actions={
-                  <Badge variant="outline">
-                    {rangeLabel()}
-                  </Badge>
-                }
+                actions={<Badge variant="outline">{rangeLabel()}</Badge>}
               >
                 <MdmTable
                   rows={rows()}
@@ -362,6 +359,19 @@ export default function PolicyDeploymentPage() {
                   total={data().counts.total}
                   loading={deployment.isPending}
                   isFetching={deployment.isFetching && !deployment.isPending}
+                  pageToken={deployment.data?.pages.length ?? 0}
+                  onLoadMore={() => {
+                    if (
+                      deployment.hasNextPage &&
+                      !deployment.isFetchingNextPage &&
+                      !deployment.isFetchNextPageError
+                    )
+                      void deployment.fetchNextPage().catch(() => {});
+                  }}
+                  hasMore={deployment.hasNextPage}
+                  isLoadingMore={deployment.isFetchingNextPage}
+                  loadMoreError={deployment.isFetchNextPageError}
+                  error={rows().length === 0 ? deployment.error : undefined}
                   rowHref={(device) => `/t/${params.tenantId}/devices/${device.deviceId}`}
                   selectable={false}
                   storageKey="policy-deployment-devices"
@@ -371,29 +381,6 @@ export default function PolicyDeploymentPage() {
                       No device is in this policy's scope. Assign it to a device, a group or a
                       directory user to start a deployment.
                     </p>
-                  }
-                  footer={
-                    <div class="flex items-center justify-between gap-2">
-                      <p class="text-xs tabular-nums text-muted-foreground">{rangeLabel()}</p>
-                      <div class="flex items-center gap-1.5">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={data().offset === 0 || deployment.isFetching}
-                          onClick={() => setOffset(Math.max(0, data().offset - PAGE_SIZE))}
-                        >
-                          Previous
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={data().nextOffset === null || deployment.isFetching}
-                          onClick={() => setOffset(data().nextOffset ?? 0)}
-                        >
-                          Next
-                        </Button>
-                      </div>
-                    </div>
                   }
                 />
               </Panel>

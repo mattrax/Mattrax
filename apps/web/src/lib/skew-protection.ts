@@ -40,6 +40,29 @@ const DEPLOYMENT_POLL_INTERVAL_MS = 5 * 60_000;
 
 const DEPLOYMENT_CHECK_THROTTLE_MS = 15_000;
 
+/**
+ * Navigation can happen in quick succession (back/forward, filter links), so a
+ * forced probe still keeps a floor. Without one every route transition would
+ * ask the version endpoint even when the last answer is a second old.
+ */
+export const NAVIGATION_CHECK_MIN_INTERVAL_MS = 1_000;
+
+/** Whether a deployment probe may run now, including the navigation floor. */
+export function deploymentProbeDue(input: {
+  readonly now: number;
+  readonly lastCheck: number;
+  readonly force: boolean;
+  readonly checking?: boolean;
+}): boolean {
+  if (input.checking) return false;
+
+  const interval = input.force
+    ? NAVIGATION_CHECK_MIN_INTERVAL_MS
+    : DEPLOYMENT_CHECK_THROTTLE_MS;
+
+  return input.now - input.lastCheck >= interval;
+}
+
 /** Messages browsers and Vite use when a lazily loaded module cannot be fetched. */
 const CHUNK_ERROR_FRAGMENTS = [
   "chunkloaderror",
@@ -191,6 +214,14 @@ export function chunkReloadAllowed(
   return true;
 }
 
+/** True when the tab and the server are running different known builds. */
+export function deploymentsDiffer(
+  currentBuild: string | undefined,
+  incomingBuild: string | undefined,
+): boolean {
+  return Boolean(currentBuild && incomingBuild && currentBuild !== incomingBuild);
+}
+
 /**
  * True when a deployment change deserves a notice: there is a build on both
  * sides, it changed, and this tab has not already announced it.
@@ -200,7 +231,7 @@ export function shouldAnnounceDeployment(
   currentBuild: string | undefined,
   incomingBuild: string | undefined,
 ): boolean {
-  if (!currentBuild || !incomingBuild || currentBuild === incomingBuild) return false;
+  if (!deploymentsDiffer(currentBuild, incomingBuild)) return false;
 
   return storageValue(storage, ANNOUNCED_DEPLOYMENT_KEY) !== incomingBuild;
 }
@@ -264,6 +295,27 @@ export const reloadForDeployment = () => {
 };
 
 let installed = false;
+let checkOnNavigation: (() => void) | undefined;
+
+/**
+ * Probe the server after a client-side navigation.
+ *
+ * Version skew usually surfaces when a route chunk or a server call is made,
+ * which is exactly what navigating does. Checking on the way in keeps the
+ * notice ahead of that failure without blocking the navigation: the page
+ * renders from the old bundle, and the existing non-destructive prompt offers
+ * the reload.
+ */
+export function checkDeploymentOnNavigation(): void {
+  checkOnNavigation?.();
+}
+
+/** Reset install state between isolated browser tests. */
+export function resetSkewProtectionForTests(): void {
+  installed = false;
+  checkOnNavigation = undefined;
+  setPendingDeployment(null);
+}
 
 /**
  * Install the listeners that recover from stale chunks and notice new builds.
@@ -396,10 +448,10 @@ export function installSkewProtection(): void {
     }
   };
 
-  const checkDeployment = () => {
+  const checkDeployment = (force = false) => {
     const now = Date.now();
 
-    if (checking || now - lastCheck < DEPLOYMENT_CHECK_THROTTLE_MS) return;
+    if (!deploymentProbeDue({ now, lastCheck, force, checking })) return;
 
     lastCheck = now;
     checking = true;
@@ -408,11 +460,16 @@ export function installSkewProtection(): void {
     });
   };
 
+  // The router commits a navigation before this effect runs, so it cannot
+  // guard the chunks that just loaded. It catches the next request the stale
+  // bundle makes and raises the existing notice before that request fails.
+  checkOnNavigation = () => checkDeployment(true);
+
   window.addEventListener("vite:preloadError", onPreloadError);
   window.addEventListener("error", onError);
   window.addEventListener("error", onResourceError, true);
   window.addEventListener("unhandledrejection", onUnhandledRejection);
-  window.addEventListener("online", checkDeployment);
+  window.addEventListener("online", () => checkDeployment());
   window.addEventListener("pageshow", (event) => {
     // `pageshow` also fires for the initial load; the 10s hydration delay below
     // owns that case. Only a restored bfcache entry needs an immediate probe.
@@ -424,6 +481,6 @@ export function installSkewProtection(): void {
 
   // Let hydration finish before the first network probe, then check on a slow
   // timer. Focus and visibility changes cover the common long-lived tab.
-  window.setTimeout(checkDeployment, 10_000);
-  window.setInterval(checkDeployment, DEPLOYMENT_POLL_INTERVAL_MS);
+  window.setTimeout(() => checkDeployment(), 10_000);
+  window.setInterval(() => checkDeployment(), DEPLOYMENT_POLL_INTERVAL_MS);
 }

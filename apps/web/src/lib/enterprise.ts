@@ -88,7 +88,9 @@ import type {
   DevicePreRegistrationImportRequest,
   DeviceHandoverRequest,
   DeviceSearchQuery,
+  DeviceSearchResponse,
   DeviceViewQuery,
+  PolicyDeploymentProgressResponse,
   DashboardQueryRequest,
   DashboardReportFormat,
   CreateDashboardReportRequest,
@@ -4017,17 +4019,6 @@ export const enterpriseQueries = {
       onData: (data, client) => cacheEntityRows(client, tenantId, entity, data.rows),
       enabled: Boolean(tenantId),
     }),
-  deviceSearch: (
-    tenantId: RouteParam,
-    query: DeviceSearchQuery = {},
-    context: EnterpriseRequestContext = {},
-  ) =>
-    enterpriseQueryOptions({
-      queryKey: enterpriseKeys.deviceSearch(tenantId, query),
-      queryFn: () => enterprise.searchDevices(tenantId, query, context),
-      onData: (data, client) => cacheEntityRows(client, tenantId, "device", data.devices),
-      enabled: Boolean(tenantId),
-    }),
   mcpConnections: () =>
     enterpriseQueryOptions({
       queryKey: enterpriseKeys.mcpConnections(),
@@ -4303,6 +4294,34 @@ export const enterpriseQueries = {
       queryFn: () => enterprise.getPolicyDeploymentDevices(tenantId, id, version, options),
       enabled: Boolean(tenantId && id) && !isServer,
     }),
+  /** The device fan-out for one policy version, appended page by page. */
+  policyDeploymentPages: (
+    tenantId: RouteParam,
+    id: RouteParam,
+    version: string | number,
+    limit = 50,
+  ) =>
+    infiniteQueryOptions<
+      PolicyDeploymentProgressResponse,
+      Error,
+      InfiniteData<PolicyDeploymentProgressResponse>,
+      readonly unknown[],
+      number
+    >({
+      queryKey: enterpriseKeys.policyDeployment(tenantId, id, version, limit, 0),
+      queryFn: ({ pageParam }) =>
+        enterprise.getPolicyDeploymentDevices(tenantId, id, version, {
+          limit,
+          offset: pageParam,
+        }),
+      initialPageParam: 0,
+      getNextPageParam: (lastPage, _pages, lastPageParam) => {
+        const next = lastPage.nextOffset;
+
+        return next !== null && next !== undefined && next > lastPageParam ? next : undefined;
+      },
+      enabled: Boolean(tenantId && id) && !isServer,
+    }),
   groupScope: (tenantId: RouteParam, id: RouteParam) =>
     enterpriseQueryOptions({
       queryKey: enterpriseKeys.groupScope(tenantId, id),
@@ -4444,6 +4463,44 @@ export const enterpriseQueries = {
         const total = pages.at(-1)?.total ?? 0;
 
         return loaded < total ? loaded : undefined;
+      },
+      placeholderData: keepPreviousData,
+      enabled: Boolean(tenantId) && !isServer,
+    }),
+  /**
+   * Server-paginated device list. The page size travels in the filters while
+   * the offset is the page parameter, so every page appended to the same
+   * infinite query uses one key and an offset deep link resumes from its page.
+   */
+  searchDevices: (
+    tenantId: RouteParam,
+    filters: DeviceSearchQuery = {},
+    context: EnterpriseRequestContext = {},
+  ) =>
+    infiniteQueryOptions<
+      DeviceSearchResponse,
+      Error,
+      InfiniteData<DeviceSearchResponse>,
+      readonly unknown[],
+      number
+    >({
+      queryKey: enterpriseKeys.deviceSearch(tenantId, filters),
+      queryFn: async ({ client, pageParam }) => {
+        const page = await enterprise.searchDevices(
+          tenantId,
+          { ...filters, offset: pageParam },
+          context,
+        );
+        cacheEntityRows(client, tenantId, "device", page.devices);
+
+        return page;
+      },
+      initialPageParam: filters.offset ?? 0,
+      getNextPageParam: (lastPage, _pages, lastPageParam) => {
+        const next = lastPageParam + lastPage.devices.length;
+
+        // An empty page would otherwise keep requesting the same offset.
+        return next > lastPageParam && next < lastPage.total ? next : undefined;
       },
       placeholderData: keepPreviousData,
       enabled: Boolean(tenantId) && !isServer,
