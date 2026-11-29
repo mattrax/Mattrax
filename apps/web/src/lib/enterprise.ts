@@ -1,4 +1,4 @@
-import { AccountId, ApprovalId, AttributeId, ConnectionId, DashboardId, DeploymentId, GroupId, InstallerId, InvitationId, MigrationEntryId, MigrationId, PolicyId, ProfileId, ReportId, RoleId, SessionId, TagId, TenantId, TokenId, UserId, ViewId, WebhookDeliveryId, WebhookId, WidgetId } from "@mattrax/crypto";
+import { AccountId, ApprovalId, AttributeId, ConnectionId, DashboardId, DeploymentId, FleetMigrationId, GroupId, InstallerId, InvitationId, MigrationEntryId, PolicyId, ProfileId, ReportId, RoleId, SessionId, TagId, TenantId, TokenId, UserId, ViewId, WebhookDeliveryId, WebhookId, WidgetId } from "@mattrax/crypto";
 import { infiniteQueryOptions, keepPreviousData, queryOptions } from "@tanstack/solid-query";
 import type { InfiniteData, QueryClient, QueryFunctionContext } from "@tanstack/solid-query";
 import type {
@@ -807,7 +807,7 @@ const routeIdKinds = {
   accountId: AccountId,
   dashboardId: DashboardId,
   webhookId: WebhookId,
-  migrationId: MigrationId,
+  migrationId: FleetMigrationId,
   reportId: ReportId,
   userId: UserId,
   attributeId: AttributeId,

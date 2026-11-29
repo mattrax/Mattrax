@@ -96,24 +96,50 @@ const licenceSummary = (packages: ReadonlyArray<LicencePackage>, limit = 6): str
   return remaining > 0 ? `${shown}, +${remaining} more` : shown;
 };
 
-const licencesQueryOptions = (enabled: () => boolean) =>
-  queryOptions({
-    queryKey: ["licences"] as const,
-    queryFn: loadLicences,
-    // The inventory is a build artifact: it cannot change while this tab lives.
-    staleTime: Number.POSITIVE_INFINITY,
-    // Nothing is fetched until the notices are expanded.
-    enabled: enabled() && !isServer,
-  });
+type LicenceInventoryState =
+  | { status: "idle" }
+  | { status: "loading" }
+  | { status: "ready"; bundle: LicenceBundle }
+  | { status: "error"; error: unknown };
 
 export default function AboutSettingsPage() {
   const [noticesOpen, setNoticesOpen] = createSignal(false);
   const serverVersion = useQuery(serverVersionQueryOptions);
-  const licences = useQuery(() => licencesQueryOptions(noticesOpen));
+  const [licences, setLicences] = createSignal<LicenceInventoryState>({ status: "idle" });
 
   const [query, setQuery] = createSignal("");
 
-  const packages = () => licences.data?.packages ?? [];
+  /**
+   * Load the inventory on the first expand, not on page mount. A disabled
+   * TanStack query at the page root would park its pending-idle read on a
+   * promise and hold the settings pane inside its Loading boundary forever.
+   */
+  const setNotices = (open: boolean) => {
+    setNoticesOpen(open);
+
+    const state = licences();
+
+    if (!open || state.status === "loading" || state.status === "ready") return;
+
+    setLicences({ status: "loading" });
+    void loadLicences()
+      .then((bundle) => setLicences({ status: "ready", bundle }))
+      .catch((error: unknown) => setLicences({ status: "error", error }));
+  };
+
+  const bundle = () => {
+    const state = licences();
+
+    return state.status === "ready" ? state.bundle : undefined;
+  };
+
+  const licenceError = () => {
+    const state = licences();
+
+    return state.status === "error" ? state.error : undefined;
+  };
+
+  const packages = () => bundle()?.packages ?? [];
 
   const filtered = createMemo(() => {
     const needle = query().trim().toLowerCase();
@@ -126,8 +152,11 @@ export default function AboutSettingsPage() {
     );
   });
 
-  const textFor = (entry: LicencePackage): string | undefined =>
-    entry.text ? licences.data?.texts[entry.text] : undefined;
+  const textFor = (entry: LicencePackage): string | undefined => {
+    const texts = bundle()?.texts;
+
+    return entry.text && texts ? texts[entry.text] : undefined;
+  };
 
   return (
     <div class="space-y-5">
@@ -178,7 +207,7 @@ export default function AboutSettingsPage() {
         <details
           class="group"
           open={noticesOpen()}
-          onToggle={(event) => setNoticesOpen(event.currentTarget.open)}
+          onToggle={(event) => setNotices(event.currentTarget.open)}
         >
           <summary class="flex cursor-pointer list-none items-center gap-2 rounded-xs text-xs font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
             <span class="disclosure-chevron inline-flex text-muted-foreground">
@@ -188,12 +217,12 @@ export default function AboutSettingsPage() {
           </summary>
 
           <div class="mt-4">
-            <Show when={licences.error}>
-              <ErrorText error={licences.error} />
+            <Show when={licenceError()}>
+              {(error) => <ErrorText error={error()} />}
             </Show>
 
             <Show
-              when={licences.data}
+              when={bundle()}
               fallback={<LoadingState label="Loading licence inventory…" size={16} />}
             >
               {(bundle) => (

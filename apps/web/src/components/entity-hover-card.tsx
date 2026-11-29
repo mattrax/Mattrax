@@ -450,13 +450,19 @@ export default function EntityHoverCard(props: {
   };
 
   return (
-    <HoverCard onOpenChange={setOpen}>
+    // Controlled so a keyboard focus can open the card even when the shared
+    // popup's modality tracker has not seen a key event yet (the first Tab on a
+    // freshly hydrated page arrives before its listeners are installed).
+    <HoverCard open={open()} onOpenChange={setOpen}>
       <HoverCardTrigger
         as={props.href ? "a" : "span"}
         href={props.href}
         id={id}
         aria-describedby={open() ? `${id}-content` : undefined}
         tabindex={props.href ? undefined : -1}
+        onFocus={(event) => {
+          if (event.currentTarget.matches(":focus-visible")) setOpen(true);
+        }}
       >
         <span class={props.class}>{props.children}</span>
       </HoverCardTrigger>

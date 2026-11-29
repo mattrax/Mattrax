@@ -762,17 +762,18 @@ export default function DevicesPage() {
   const deviceRows = () => devices.data?.pages.flatMap((page) => page.devices) ?? [];
 
   // A page link past the end would otherwise show an empty table with no way
-  // back; return to the first page instead.
+  // back; return to the first page instead. Read the result only once it has
+  // settled: the first read of a pending query suspends its owner, and that
+  // owner sits above the table's Loading boundary, so doing it here would hide
+  // the whole Devices frame while the initial search is in flight.
   createEffect(
-    () => ({
-      ready: devices.isSuccess,
-      page: page(),
-      rowCount: deviceRows().length,
-      offset: page() * pageSize(),
-      total: devices.data?.pages.at(-1)?.total ?? 0,
-    }),
-    ({ ready, page, rowCount, offset, total }) => {
+    () => ({ ready: devices.isSuccess, page: page(), offset: page() * pageSize() }),
+    ({ ready, page, offset }) => {
       if (!ready || page === 0) return;
+
+      const rowCount = deviceRows().length;
+      const total = devices.data?.pages.at(-1)?.total ?? 0;
+
       if (rowCount === 0 || offset >= total) setPage(0);
     },
   );

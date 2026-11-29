@@ -1,4 +1,4 @@
-import { MigrationId } from "@mattrax/crypto";
+import { FleetMigrationId } from "@mattrax/crypto";
 import { Schema } from "effect";
 import { NullableString } from "./Errors.js";
 
@@ -636,7 +636,7 @@ export type FleetMigrationSummary = typeof FleetMigrationSummary.Type;
 
 export const FleetMigrationEntry = Schema.Struct({
   id: Schema.String,
-  migrationId: MigrationId.schema,
+  migrationId: FleetMigrationId.schema,
   serial: Schema.String,
   platform: FleetMigrationPlatform,
   status: FleetMigrationEntryStatus,
