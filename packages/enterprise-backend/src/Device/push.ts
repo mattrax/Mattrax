@@ -1,7 +1,7 @@
 import { Cause, Effect } from "effect";
 import { and, eq, inArray } from "drizzle-orm";
 import type { ApnsService } from "@mattrax/apns";
-import { APNS_REQUEST_TIMEOUT_MS, ApnsError } from "@mattrax/apns";
+import { APNS_REQUEST_TIMEOUT_MS, ApnsError, redactApnsDiagnostics } from "@mattrax/apns";
 import { importPrivateKeyJwk, openSecret, pemEncode } from "@mattrax/crypto";
 import {
   SYSTEM_AUDIT_ACTIONS,
@@ -67,12 +67,15 @@ export const classifyApplePushFailure = (error: ApplePushFailure): ApplePushFail
   return "delivery_failed";
 };
 
-/** Condense an error into the short, secret-free string stored on the device. */
-export const describeApplePushFailure = (error: ApplePushFailure, limit = 255) => {
-  const text = apnsErrorText(error).replaceAll(/\s+/g, " ").trim();
-
-  return (text || "APNs push failed").slice(0, limit);
-};
+/**
+ * Condense an error into the short, secret-free string stored on the device.
+ *
+ * The transport attaches the upstream APNs/relay body to its message, so the
+ * shared APNs redactor strips credentials, addresses and PEM material before
+ * this value can reach `lastPushError` and the admin UI.
+ */
+export const describeApplePushFailure = (error: ApplePushFailure, limit = 255) =>
+  redactApnsDiagnostics(apnsErrorText(error), limit) || "APNs push failed";
 
 export type ApplePushHealthRow = {
   readonly token?: string | null;

@@ -1,6 +1,7 @@
 import { ByteSize, Clock, Effect, Layer, Option, Schema } from "effect";
 import { HttpIncomingMessage, HttpRouter, HttpServerResponse } from "effect/http";
 import type { HttpServerRequest } from "effect/http";
+import { describeApnsFailure } from "@mattrax/apns";
 import type { ApnsPushTransport } from "@mattrax/apns";
 import type { RelayAnalytics, RelayAnalyticsAuth } from "./analytics.ts";
 import { verifyRelaySignature } from "./relayAuth.ts";
@@ -21,58 +22,14 @@ const json = (body: Schema.Json, status = 200) => HttpServerResponse.jsonUnsafe(
 
 const problem = (message: string, status: number) => json({ message }, status);
 
-const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
-const JWT = /\beyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?=$|[^A-Za-z0-9_-])/g;
-const BEARER = /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi;
-const SECRET_ASSIGNMENT =
-  /\b(token|secret|password|signature|authorization|certificate|private_key)=([^&\s,;]+)/gi;
-const PEM = /-----BEGIN [A-Z ]+-----[\s\S]*?-----END [A-Z ]+-----/g;
-
-/** Replace control characters without a regex that matches them literally. */
-const withoutControlCharacters = (value: string) =>
-  Array.from(value, (character) => {
-    const code = character.charCodeAt(0);
-
-    return code < 0x20 || code === 0x7f ? " " : character;
-  }).join("");
-
 /**
- * Bound and redact upstream APNs/relay diagnostics before they leave the
- * service.
- *
- * Transports attach the upstream HTTP body to their error message, which can
- * contain vendor HTML, addresses, push tokens or credentials. The relay's
- * response is persisted as a device error and shown to administrators, so the
- * text is scrubbed the same way Apple Business Manager errors are before it is
- * returned, and capped to what a device failure row can display.
+ * Upstream APNs/relay diagnostics can contain vendor HTML, addresses, push
+ * identifiers or credentials. The response is persisted as a device error and
+ * shown to administrators, so it is redacted (shared with the push consumer)
+ * before leaving the service.
  */
-const describePushFailure = (cause: unknown): string => {
-  const text =
-    cause instanceof Error
-      ? cause.message
-      : typeof cause === "string"
-        ? cause
-        : (() => {
-            try {
-              return JSON.stringify(cause);
-            } catch {
-              return String(cause);
-            }
-          })();
-
-  const redacted = withoutControlCharacters(
-    text
-      .replaceAll(PEM, "[pem]")
-      .replaceAll(EMAIL, "[email]")
-      .replaceAll(JWT, "[token]")
-      .replaceAll(BEARER, "Bearer [token]")
-      .replaceAll(SECRET_ASSIGNMENT, "$1=[redacted]"),
-  )
-    .replaceAll(/\s+/g, " ")
-    .trim();
-
-  return redacted ? redacted.slice(0, 255) : "APNs relay failed";
-};
+const describePushFailure = (cause: unknown): string =>
+  describeApnsFailure(cause, "APNs relay failed");
 
 type ApnsRoutesOptions<E, R> = {
   readonly token?: string;
