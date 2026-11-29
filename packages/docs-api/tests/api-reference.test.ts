@@ -25,7 +25,7 @@ const renderedOperations = (reference: string): ReadonlyArray<string> =>
 
 describe("generated API reference", () => {
   it("renders every operation served by the API", () => {
-    const rendered = renderedOperations(renderRestReference()).sort();
+    const rendered = renderedOperations(renderRestReference()).toSorted();
     const served = [...servedOperations()].sort();
 
     expect(rendered).toEqual(served);

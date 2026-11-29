@@ -48,7 +48,12 @@ describe("CLI output", () => {
     const err: string[] = [];
     const stdio = Stdio.layerTest({
       stdout: () => Sink.drain,
-      stderr: () => Sink.forEach((text: string) => Effect.sync(() => err.push(text))),
+      stderr: () =>
+        Sink.forEach((text: string | Uint8Array) =>
+          Effect.sync(() =>
+            err.push(typeof text === "string" ? text : new TextDecoder().decode(text)),
+          ),
+        ),
     });
 
     await Effect.runPromise(

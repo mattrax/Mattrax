@@ -1,5 +1,6 @@
 import { Checkbox } from "@mattrax/ui";
 import { useParams } from "@solidjs/router";
+import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useNavigate } from "~/lib/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import {
@@ -86,7 +87,7 @@ import {
   windowsWifiConfiguration,
 } from "~/lib/policy-designer/presets";
 import type { WifiSecurity } from "~/lib/policy-designer/presets";
-import { preloadPage } from "~/lib/page-data";
+import { preloadPageWithPermissions } from "~/lib/route-preload";
 import { queryClient } from "~/lib/query-client";
 import { enterpriseQueries } from "~/lib/enterprise";
 
@@ -320,25 +321,50 @@ const kindLabel = (kind: string) => {
 };
 
 export const route = {
-  preload: ({
-    params,
-    intent,
-  }: {
-    params: { tenantId?: string; policyId?: string };
-    intent: string;
-  }) => {
-    const tenantId = params.tenantId;
-    const policyId = params.policyId;
+  preload: (args: RoutePreloadFuncArgs) => {
+    const { tenantId, policyId } = args.params;
 
-    if (intent === "initial" || !tenantId || !policyId) return;
+    if (!tenantId || !policyId) return;
 
-    return preloadPage([
-      () => queryClient.ensureQueryData(enterpriseQueries.item(tenantId, "policy", policyId)),
-      () =>
-        queryClient.ensureQueryData({
-          queryKey: [...enterpriseKeys.item(tenantId, "policy", policyId), "deployments"],
-          queryFn: () => enterprise.listPolicyDeployments(tenantId, policyId),
-        }),
+    return preloadPageWithPermissions(args, [
+      {
+        permission: "policies.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.item(tenantId, "policy", policyId)),
+      },
+      {
+        permission: "policies.read",
+        load: () =>
+          queryClient.ensureQueryData({
+            queryKey: [...enterpriseKeys.item(tenantId, "policy", policyId), "deployments"],
+            queryFn: () => enterprise.listPolicyDeployments(tenantId, policyId),
+          }),
+      },
+      {
+        permission: "policies.read",
+        load: () =>
+          queryClient.ensureQueryData(
+            enterpriseQueries.policyDeployment(tenantId, policyId, "latest", { limit: 1 }),
+          ),
+      },
+      {
+        permission: "policies.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.policyScope(tenantId, policyId)),
+      },
+      {
+        permission: "management.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.android(tenantId)),
+      },
+      {
+        permission: "scope_tags.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.scopeTags(tenantId)),
+      },
+      {
+        permission: "scope_tags.read",
+        load: () =>
+          queryClient.ensureQueryData(
+            enterpriseQueries.scopeTagAssignments(tenantId, "policy", [policyId]),
+          ),
+      },
     ]);
   },
 };

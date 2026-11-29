@@ -14,12 +14,14 @@ export const SUITE_VERSION = "1.0.0";
 
 const emptyCounts = () => ({ total: 0, passed: 0, failed: 0 });
 
-const emptyByPlatform = (): RunSummary["byPlatform"] => ({
-  apple: emptyCounts(),
-  windows: emptyCounts(),
-  android: emptyCounts(),
-  scep: emptyCounts(),
-});
+/** Every platform must have a bucket; `satisfies` makes a new one a build error. */
+const emptyByPlatform = () =>
+  ({
+    apple: emptyCounts(),
+    windows: emptyCounts(),
+    android: emptyCounts(),
+    scep: emptyCounts(),
+  }) satisfies RunSummary["byPlatform"];
 
 export const filterChecks = <Services>(
   checks: ReadonlyArray<Check<Services>>,

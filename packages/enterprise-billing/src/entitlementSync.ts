@@ -1,5 +1,6 @@
-import { Effect, identity, Layer, Option } from "effect";
+import { Effect, identity, Layer, Option, Schema } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
+import { BillingEntitlement } from "@mattrax/enterprise-domain";
 
 /**
  * Push a tenant's billing entitlement to the application deployment.
@@ -19,13 +20,11 @@ export type EntitlementSyncOptions = {
   readonly httpClient?: HttpClient.HttpClient;
 };
 
-export type Entitlement = {
-  readonly organizationId: string;
-  readonly plan: string;
-  readonly status: string | null;
-  /** Monotonic revision of the billing transaction that produced this snapshot. */
-  readonly revision: number;
-};
+/**
+ * The entitlement snapshot. The sender and the application's receiver both use
+ * the domain schema, so a revision the receiver rejects is rejected here too.
+ */
+export type Entitlement = BillingEntitlement;
 
 /** An entitlement push is best-effort and must not pin the caller open. */
 export const ENTITLEMENT_SYNC_TIMEOUT_MS = 15_000;
@@ -51,11 +50,18 @@ export const makeEntitlementSync =
       if (!client)
         return yield* Effect.fail(new Error("The entitlement HTTP client is not configured."));
 
+      // Validate before the round trip: a revision the receiver will reject is
+      // a defect in the caller, not something to discover over HTTP.
+      const payload = yield* Effect.try({
+        try: () => Schema.encodeUnknownSync(BillingEntitlement)(entitlement),
+        catch: () => new Error("The billing entitlement is not valid."),
+      });
+
       const exchange = Effect.gen(function* () {
         const response = yield* client.execute(
           HttpClientRequest.post(target.toString()).pipe(
             HttpClientRequest.bearerToken(token),
-            HttpClientRequest.bodyText(JSON.stringify(entitlement), "application/json"),
+            HttpClientRequest.bodyText(JSON.stringify(payload), "application/json"),
           ),
         );
 

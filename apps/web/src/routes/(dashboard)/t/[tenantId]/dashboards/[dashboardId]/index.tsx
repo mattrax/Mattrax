@@ -2,7 +2,7 @@ import { useParams, useSearchParams } from "@solidjs/router";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useNavigate } from "~/lib/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
-import { DeviceQuery } from "@mattrax/enterprise-domain/client";
+import { DashboardWidgetConfig, DeviceQuery } from "@mattrax/enterprise-domain/client";
 import { Match, Option, Schema } from "effect";
 import { createEffect, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import { ErrorText, Page, QueryError, relativeTime } from "~/components/mdm/common";
@@ -32,7 +32,7 @@ import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise"
 import type { DashboardWidget, DashboardWidgetType } from "~/lib/enterprise";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import { optimisticUpdate } from "~/lib/optimistic";
-import { preloadPage } from "~/lib/page-data";
+import { preloadPageWithPermissions } from "~/lib/route-preload";
 import { queryClient as appQueryClient } from "~/lib/query-client";
 import { cn } from "~/lib/utils";
 import { useCan } from "~/lib/permissions";
@@ -43,14 +43,28 @@ import { createDashboardLayoutResolver } from "./dashboard-layout";
 import type { DashboardLayout } from "./dashboard-layout";
 
 export const route = {
-  preload: ({ params, intent }: RoutePreloadFuncArgs) => {
-    if (intent === "initial") return;
+  preload: (args: RoutePreloadFuncArgs) => {
+    const { tenantId, dashboardId } = args.params;
 
-    return preloadPage([
-      () =>
-        appQueryClient.ensureQueryData(
-          enterpriseQueries.dashboard(params.tenantId, params.dashboardId),
-        ),
+    if (!tenantId || !dashboardId) return;
+
+    return preloadPageWithPermissions(args, [
+      {
+        permission: "dashboards.read",
+        load: () =>
+          appQueryClient.ensureQueryData(enterpriseQueries.dashboard(tenantId, dashboardId)),
+      },
+      {
+        permission: "scope_tags.read",
+        load: () => appQueryClient.ensureQueryData(enterpriseQueries.scopeTags(tenantId)),
+      },
+      {
+        permission: "scope_tags.read",
+        load: () =>
+          appQueryClient.ensureQueryData(
+            enterpriseQueries.scopeTagAssignments(tenantId, "dashboard", [dashboardId]),
+          ),
+      },
     ]);
   },
 };
@@ -78,6 +92,8 @@ const decodeWidgetType = Schema.decodeUnknownOption(
 );
 
 const decodeDataset = Schema.decodeUnknownOption(Schema.Literals(["devices", "software", "users"]));
+
+const decodeWireWidgetConfig = Schema.decodeUnknownOption(DashboardWidgetConfig);
 
 const widgetConfig = (widget: DashboardWidget): MutableJsonObject => {
   const decoded = Option.getOrUndefined(decodeWidgetConfig(widget.config));
@@ -462,20 +478,26 @@ export default function DashboardPage() {
         throw new Error("Choose at least one column");
 
       if (value.type === "pie" && !config.dimension) throw new Error("Choose a pie dimension");
+
+      // The editor edits the config as JSON; decode it once so the request
+      // carries the wire shape rather than an unchecked cast.
+      const wireConfig = Option.getOrUndefined(decodeWireWidgetConfig(config));
+
+      if (!wireConfig) throw new Error("That widget configuration is not valid");
       const existing = editingWidget();
 
       if (existing)
         return enterprise.patchDashboardWidget(params.tenantId, params.dashboardId, existing.id, {
           type: value.type,
           title,
-          config,
+          config: wireConfig,
         });
       const nextY = widgets().reduce((bottom, widget) => Math.max(bottom, widget.y + widget.h), 0);
 
       return enterprise.createDashboardWidget(params.tenantId, params.dashboardId, {
         type: value.type,
         title,
-        config,
+        config: wireConfig,
         x: 0,
         y: nextY,
         w: 6,

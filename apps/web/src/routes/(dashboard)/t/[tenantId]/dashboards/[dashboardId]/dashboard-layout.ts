@@ -1,4 +1,7 @@
-export type DashboardLayout = { x: number; y: number; w: number; h: number };
+import type { WidgetLayout } from "@mattrax/enterprise-domain/client";
+
+/** The grid cell is the domain widget layout, so drag state matches the API. */
+export type DashboardLayout = WidgetLayout;
 
 const COLUMNS = 12;
 

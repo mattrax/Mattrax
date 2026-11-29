@@ -1,16 +1,14 @@
 import { isServer } from "@solidjs/web";
 import { useInfiniteQuery, useQuery } from "@tanstack/solid-query";
-import type { InfiniteData } from "@tanstack/solid-query";
-import type { LoginAttemptInfo, LoginAttemptsResponse } from "@mattrax/enterprise-domain/client";
+import type { LoginAttemptInfo } from "@mattrax/enterprise-domain/client";
 import { Option, Schema } from "effect";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { Badge, Button, Input } from "@mattrax/ui";
 import { ErrorText, Panel } from "~/components/mdm/common";
 import { Search } from "~/components/ui/app-icons";
-import { enterprise, enterpriseKeys } from "~/lib/enterprise";
+import { enterprise, enterpriseQueries } from "~/lib/enterprise";
 import type {
   AccountAuditEntry,
-  AccountAuditSearchResponse,
   AuditSearchQuery,
 } from "~/lib/enterprise";
 import {
@@ -129,26 +127,15 @@ export default function AccountActivity(props: { userId: string | undefined }) {
     limit: PAGE_SIZE,
   }));
 
-  const log = useInfiniteQuery<
-    AccountAuditSearchResponse,
-    Error,
-    InfiniteData<AccountAuditSearchResponse>,
-    readonly unknown[],
-    string | undefined
-  >(() => ({
-    queryKey: enterpriseKeys.accountActivity(filters()),
-    queryFn: async ({ pageParam }) =>
-      enterprise.searchAccountAuditLog({ ...filters(), cursor: pageParam }),
-    initialPageParam: undefined,
-    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
-    // The first page is client-driven: running it during SSR loses the
-    // request cookie and reports an unauthenticated error.
+  // The first page is client-driven: running it during SSR loses the request
+  // cookie and reports an unauthenticated error.
+  const log = useInfiniteQuery(() => ({
+    ...enterpriseQueries.accountActivity(filters()),
     enabled: Boolean(props.userId) && !isServer,
   }));
 
-  const attempts = useQuery<LoginAttemptsResponse>(() => ({
-    queryKey: enterpriseKeys.loginAttempts(props.userId),
-    queryFn: () => enterprise.listLoginAttempts(),
+  const attempts = useQuery(() => ({
+    ...enterpriseQueries.loginAttempts(props.userId),
     // Only rejected sign-ins are additive, so the fetch is unnecessary while
     // an unrelated action filter is active.
     enabled: Boolean(props.userId) && !isServer && showAttempts(),

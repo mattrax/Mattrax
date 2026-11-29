@@ -1,4 +1,5 @@
 import { useParams, useSearchParams } from "@solidjs/router";
+import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useQuery } from "@tanstack/solid-query";
 import { Show, createSignal } from "solid-js";
 import {
@@ -23,6 +24,8 @@ import {
   restrictedSoftwareCapability,
 } from "@mattrax/enterprise-domain/client";
 import { AccessDenied, useCan } from "~/lib/permissions";
+import { preloadPageWithPermissions } from "~/lib/route-preload";
+import { queryClient } from "~/lib/query-client";
 import { restrictedSoftwareQueryAccess } from "./query-access";
 
 type View = "rules" | "violations";
@@ -40,6 +43,36 @@ const enforcementTone = (
     default:
       return "outline";
   }
+};
+
+export const route = {
+  preload: (args: RoutePreloadFuncArgs) => {
+    const { tenantId } = args.params;
+    const rule = args.location.query.rule;
+    const ruleId = Array.isArray(rule) ? rule[0] : rule;
+
+    return preloadPageWithPermissions(args, [
+      {
+        permission: "restricted_software.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.restrictedSoftware(tenantId)),
+      },
+      ...(ruleId
+        ? [
+            {
+              permission: "restricted_software.read" as const,
+              // A rule deep-link opens the violations view on its open rules.
+              load: () =>
+                queryClient.ensureQueryData(
+                  enterpriseQueries.restrictedSoftwareViolations(tenantId, {
+                    status: "open" as const,
+                    ruleId,
+                  }),
+                ),
+            },
+          ]
+        : []),
+    ]);
+  },
 };
 
 const stateLabel = (state: string) =>

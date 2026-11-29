@@ -189,14 +189,14 @@ test.describe("tenant settings", () => {
     const allTabs = page.locator(`nav[aria-label="Tenant settings sections"]`);
 
     for (const [tab, text] of [
-      ["Administrators", /Invite an administrator/],
+      ["Administrators", /Invite administrator/],
       ["Identity", /Single sign-on/],
       ["Enrollment", /Enrollment link/],
       ["Management", /Apple push notifications/],
       ["Delivery", /Recent failures/],
       ["Billing", /Billable devices|Plan/],
       ["Storage", /Object storage/],
-      ["General", /Tenant profile/],
+      ["General", /Tenant ID/],
     ] as const) {
       await allTabs.getByRole("link", { name: tab }).click();
       await expect(page.getByText(text).first()).toBeVisible();
@@ -249,7 +249,9 @@ test.describe("tenant settings", () => {
 
     // edits tenant branding and previews it on the public enrollment page
     await page.getByLabel("Display name").fill("Acme Corp");
-    await page.getByLabel("Logo").fill("https://cdn.example.com/acme.png");
+    await page
+      .getByLabel("Tenant logo URL", { exact: true })
+      .fill("https://cdn.example.com/acme.png");
     await page.getByLabel("Support email").fill("help@acme.test");
 
     // Invalid values are rejected before the request is sent.
@@ -322,10 +324,13 @@ test.describe("tenant settings", () => {
     // shows the auditor role in administrator settings
     await gotoHydrated(page, `/t/${tenant.id}/settings/administrators`);
 
-    await expect(page.getByText("Invite an administrator")).toBeVisible();
-    const inviteRole = page.getByLabel("Invitation role");
+    await page.getByRole("button", { name: "Invite administrator", exact: true }).click();
+    const inviteDialog = page.getByRole("dialog", { name: "Invite an administrator" });
+    await expect(inviteDialog).toBeVisible();
+    const inviteRole = inviteDialog.getByLabel("Invitation role");
     await expect(inviteRole.locator(`option[value="builtin:auditor"]`)).toHaveText("Auditor");
     await expect(inviteRole.locator(`option[value="builtin:member"]`)).toHaveText("Member");
+    await inviteDialog.getByRole("button", { name: "Cancel", exact: true }).click();
 
     // creates a custom RBAC role
     await page.getByRole("button", { name: "Create role" }).first().click();

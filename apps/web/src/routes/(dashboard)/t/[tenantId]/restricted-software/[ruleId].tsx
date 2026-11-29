@@ -1,4 +1,5 @@
 import { useParams } from "@solidjs/router";
+import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { Page, PageHeader, Panel, QueryError, formatDate } from "~/components/mdm/common";
@@ -24,6 +25,8 @@ import {
 } from "@mattrax/enterprise-domain/client";
 import { useNavigate } from "~/lib/navigation";
 import { AccessDenied, useCan } from "~/lib/permissions";
+import { preloadPageWithPermissions } from "~/lib/route-preload";
+import { queryClient } from "~/lib/query-client";
 import { restrictedSoftwareQueryAccess } from "./query-access";
 
 type Draft = {
@@ -75,6 +78,39 @@ function settledQueryData<T>(query: {
 }): T | undefined {
   return query.isSuccess ? query.data : undefined;
 }
+
+export const route = {
+  preload: (args: RoutePreloadFuncArgs) => {
+    const { tenantId, ruleId } = args.params;
+
+    if (!tenantId || !ruleId) return;
+
+    return preloadPageWithPermissions(args, [
+      ...(ruleId === "new"
+        ? []
+        : [
+            {
+              permission: "restricted_software.read" as const,
+              load: () =>
+                queryClient.ensureQueryData(
+                  enterpriseQueries.restrictedSoftwareRule(tenantId, ruleId),
+                ),
+            },
+          ]),
+      {
+        // The scope pickers load the tenant's device and group lists.
+        allPermissions: [
+          "restricted_software.read",
+          "restricted_software.write",
+          "devices.read",
+          "groups.read",
+        ],
+        load: () =>
+          queryClient.ensureQueryData(enterpriseQueries.restrictedSoftwareTargets(tenantId)),
+      },
+    ]);
+  },
+};
 
 export default function RestrictedSoftwareEditorPage() {
   const { can } = useCan();

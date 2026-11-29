@@ -1,5 +1,4 @@
 import { useIsRouting, useLocation } from "@solidjs/router";
-import { useNavigate } from "~/lib/navigation";
 import { useQuery, useQueryClient } from "@tanstack/solid-query";
 import {
   createEffect,
@@ -168,8 +167,15 @@ function TenantSwitcher(props: {
         props.collapsed ? "size-6 text-xs" : "size-5 text-xs",
       )}
     >
-      <Show when={active()} fallback={<Building2 class="size-3.5" />}>
-        {(tenant) => tenantInitials(tenant().name)}
+      <Show
+        when={active()?.logo}
+        fallback={
+          <Show when={active()} fallback={<Building2 class="size-3.5" />}>
+            {(tenant) => tenantInitials(tenant().name)}
+          </Show>
+        }
+      >
+        {(logo) => <img src={logo()} alt="" class="size-full object-contain" />}
       </Show>
     </span>
   );
@@ -262,8 +268,10 @@ function TenantSwitcher(props: {
                     <IdentityRow
                       class="w-full"
                       media={
-                        <span class="flex size-6 shrink-0 items-center justify-center rounded-xs bg-surface text-xs font-semibold leading-none text-foreground/90 ring-1 ring-inset ring-border">
-                          {tenantInitials(tenant.name)}
+                        <span class="flex size-6 shrink-0 items-center justify-center overflow-hidden rounded-xs bg-surface text-xs font-semibold leading-none text-foreground/90 ring-1 ring-inset ring-border">
+                          <Show when={tenant.logo} fallback={tenantInitials(tenant.name)}>
+                            {(logo) => <img src={logo()} alt="" class="size-full object-contain" />}
+                          </Show>
                         </span>
                       }
                       label={tenant.name}
@@ -374,7 +382,6 @@ function UserMenu(props: {
   collapsed?: boolean;
 }) {
   const user = () => props.user;
-  const navigate = useNavigate();
   const sidebar = () => props.variant !== "bar";
   const collapsed = () => sidebar() && props.collapsed === true;
 
@@ -436,12 +443,12 @@ function UserMenu(props: {
           </div>
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => navigate("/account")}>
+        <DropdownMenuItem as="a" role="menuitem" href={routes.account()}>
           <User class="size-3.5" />
           Account
         </DropdownMenuItem>
         <Show when={props.superadmin}>
-          <DropdownMenuItem onSelect={() => navigate(routes.adminAccounts())}>
+          <DropdownMenuItem as="a" role="menuitem" href={routes.adminAccounts()}>
             <ShieldCheck class="size-3.5" />
             Platform accounts
           </DropdownMenuItem>

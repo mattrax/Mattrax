@@ -33,7 +33,7 @@ import {
   optimisticallyUpdateCollection,
   optimisticUpdate,
 } from "~/lib/optimistic";
-import { preloadPage } from "~/lib/page-data";
+import { preloadPageWithPermissions } from "~/lib/route-preload";
 import { queryClient } from "~/lib/query-client";
 import { arrayBufferToBase64, selectFile } from "~/lib/upload-file";
 import { ReadOnlyNotice, useCan } from "~/lib/permissions";
@@ -42,17 +42,49 @@ import { createStaleWriteGuard } from "~/lib/stale-write";
 import { handleStaleWriteWithToast } from "~/lib/stale-write-toast";
 
 export const route = {
-  preload: ({ params, intent }: RoutePreloadFuncArgs) => {
-    if (intent === "initial") return;
+  preload: (args: RoutePreloadFuncArgs) => {
+    const { tenantId, applicationId } = args.params;
 
-    return preloadPage([
-      () =>
-        queryClient.ensureQueryData(
-          enterpriseQueries.application(params.tenantId, params.applicationId),
-        ),
-      () => queryClient.ensureQueryData(enterpriseQueries.list(params.tenantId, "group")),
-      () => queryClient.ensureQueryData(enterpriseQueries.directory(params.tenantId)),
-      () => queryClient.ensureQueryData(enterpriseQueries.list(params.tenantId, "device")),
+    if (!tenantId || !applicationId) return;
+
+    return preloadPageWithPermissions(args, [
+      {
+        permission: "applications.read",
+        load: () =>
+          queryClient.ensureQueryData(enterpriseQueries.application(tenantId, applicationId)),
+      },
+      {
+        permission: "groups.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "group")),
+      },
+      {
+        permission: "members.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.directory(tenantId)),
+      },
+      {
+        permission: "devices.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "device")),
+      },
+      {
+        // The install action and licence card read the tenant's VPP pool.
+        permission: "management.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.vpp(tenantId)),
+      },
+      {
+        permission: "management.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.vppAssets(tenantId)),
+      },
+      {
+        permission: "scope_tags.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.scopeTags(tenantId)),
+      },
+      {
+        permission: "scope_tags.read",
+        load: () =>
+          queryClient.ensureQueryData(
+            enterpriseQueries.scopeTagAssignments(tenantId, "application", [applicationId]),
+          ),
+      },
     ]);
   },
 };

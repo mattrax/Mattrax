@@ -13,7 +13,9 @@ import type {
   BillingCheckoutRequest,
   BillingInvoice,
   BillingInvoicesResponse,
+  BillingOrganization,
   BillingSummary,
+  BillingUsage,
 } from "@mattrax/enterprise-domain";
 import type { ServicesDb } from "./db.ts";
 import type { Entitlement } from "./entitlementSync.ts";
@@ -27,21 +29,11 @@ import { servicesSchema as schema } from "./schema.ts";
  * forwards user actions, so no Stripe secret ever leaves this service.
  */
 
-export type BillingTenant = {
-  readonly id: string;
-  readonly name: string;
-};
+/** The organisation projection, shared with the hosted billing wire bodies. */
+export type BillingTenant = BillingOrganization;
 
 /** Everything about usage the application has to supply. */
-export type BillingUsage = {
-  readonly organizationId?: string;
-  /** Enrolled devices; the number of paid seats. */
-  readonly deviceCount: number;
-  /** Devices in every state, used for limit messaging. */
-  readonly devicesUsed?: number;
-  /** Tenants owned by the account, used for tenant-limit messaging. */
-  readonly tenantCount: number;
-};
+export type { BillingUsage };
 
 export type BillingSummaryInput = {
   readonly organizationId: string;
@@ -440,7 +432,9 @@ export const makeStripeBillingService = ({
         const plan = effectivePlan(subscription?.plan, subscription?.status, planLimits);
         const deviceLimit = planLimitsFor(planLimits, plan).devices;
         const tenantLimit = planLimitsFor(planLimits, plan).tenants;
-        const devicesUsed = Math.max(0, usage.devicesUsed ?? 0);
+        // A caller that omits the derived count reports at least the billable
+        // fleet, never zero.
+        const devicesUsed = Math.max(0, usage.devicesUsed ?? usage.deviceCount);
         const billableDevices = Math.max(0, usage.deviceCount);
         const tenantsUsed = Math.max(0, usage.tenantCount);
 
@@ -700,7 +694,7 @@ export const reconcileSubscriptionSweep = (input: {
         .reportUsage({
           organizationId: row.tenantId,
           deviceCount: usage?.billableDevices ?? 0,
-          devicesUsed: usage?.devicesUsed ?? 0,
+          devicesUsed: usage?.devicesUsed ?? usage?.billableDevices ?? 0,
           tenantCount: usage?.tenantCount ?? 0,
         })
         .pipe(Effect.exit);

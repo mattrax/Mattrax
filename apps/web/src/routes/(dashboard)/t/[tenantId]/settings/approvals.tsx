@@ -1,4 +1,5 @@
 import { useParams } from "@solidjs/router";
+import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { createSignal, For, Show } from "solid-js";
 import {
@@ -30,6 +31,8 @@ import { Input } from "@mattrax/ui";
 import { toast } from "~/components/toast";
 import { ErrorText, Panel, QueryError, relativeTime } from "~/components/mdm/common";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
+import { preloadSettingsPage } from "~/components/settings/preload";
+import { queryClient } from "~/lib/query-client";
 import { useTenantPermissions } from "~/lib/permissions";
 import { approvalRetryFor, clearApprovalRetry } from "~/lib/approval-retry";
 
@@ -37,6 +40,42 @@ const selectClass =
   "h-9 w-full rounded-lg border border-input bg-surface px-2.5 text-xs text-foreground outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50";
 
 const labelClass = "text-xs font-semibold uppercase tracking-wide text-muted-foreground";
+
+export const route = {
+  preload: (args: RoutePreloadFuncArgs) => {
+    const { tenantId } = args.params;
+
+    // The queue tabs and the policy table paint together for approvers; the
+    // "mine" tab is open to every member and paints without the queue.
+    return preloadSettingsPage(args, [
+      {
+        permission: "approvals.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.approvalPolicies(tenantId)),
+      },
+      {
+        permission: "approvals.read",
+        load: () =>
+          queryClient.ensureQueryData(
+            enterpriseQueries.approvalRequests(tenantId, { status: "pending" }),
+          ),
+      },
+      {
+        permission: "approvals.read",
+        load: () =>
+          queryClient.ensureQueryData(
+            enterpriseQueries.approvalRequests(tenantId, { status: "decided" }),
+          ),
+      },
+      {
+        permission: "tenant.read",
+        load: () =>
+          queryClient.ensureQueryData(
+            enterpriseQueries.approvalRequests(tenantId, { status: "all", mine: "true" }),
+          ),
+      },
+    ]);
+  },
+};
 
 const permissionOptions = PERMISSION_GROUPS.flatMap((group) =>
   group.permissions.map((permission) => ({

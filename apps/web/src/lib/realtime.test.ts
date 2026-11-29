@@ -12,6 +12,7 @@ import {
   realtimeInvalidatorLayer,
   startTenantRealtimeEffect,
   decodeRealtimeEvent,
+  realtimeInvalidationKeys,
   realtimeKeysForEvents,
   realtimeRetryDelay,
 } from "./realtime";
@@ -46,6 +47,18 @@ const fakeClient = () => {
 /** QueryCache tag layer with a recording fake, instead of a client spy. */
 const cacheLayer = (client: RealtimeQueryCache) =>
   Layer.succeed(RealtimeQueryCacheService, RealtimeQueryCacheService.of(client));
+
+describe("device invalidation keys", () => {
+  it("covers the Commands card for command events", () => {
+    const keys = realtimeInvalidationKeys(tenantId, "commands", "device-a");
+
+    expect(enterpriseKeys.deviceCommands(tenantId, "device-a")).toEqual([
+      ...enterpriseKeys.item(tenantId, "device", "device-a"),
+      "commands",
+    ]);
+    expect(keys).toContainEqual(enterpriseKeys.deviceCommands(tenantId, "device-a"));
+  });
+});
 
 describe("realtimeRetryDelay", () => {
   it("starts at 0.5–1s and grows", () => {

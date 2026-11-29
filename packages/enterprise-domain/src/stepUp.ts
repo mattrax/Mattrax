@@ -39,11 +39,16 @@ export const STEP_UP_ACTIONS = [
   "passkey-remove",
 ] as const;
 
-export type StepUpAction = (typeof STEP_UP_ACTIONS)[number];
+/** Closed schema for the actions above; the browser and RPC payloads share it. */
+export const StepUpActionSchema = Schema.Literals(STEP_UP_ACTIONS);
+
+export type StepUpAction = typeof StepUpActionSchema.Type;
 
 export const STEP_UP_METHODS = ["totp", "passkey"] as const;
 
-export type StepUpMethod = (typeof STEP_UP_METHODS)[number];
+export const StepUpMethodSchema = Schema.Literals(STEP_UP_METHODS);
+
+export type StepUpMethod = typeof StepUpMethodSchema.Type;
 
 export const StepUpMethods = Schema.Struct({
   totp: Schema.Boolean,
@@ -59,8 +64,15 @@ export type StepUpMethods = typeof StepUpMethods.Type;
  */
 export class StepUpRequired extends Schema.TaggedError<StepUpRequired>()("StepUpRequired", {
   message: Schema.String,
+  /**
+   * Kept as a plain string rather than `StepUpActionSchema`. This failure is
+   * spread into most mutating endpoints' error unions, and the literal union of
+   * actions pushes the `EnterpriseApi` group past TypeScript's declaration
+   * serialization limit (`TS7056`). The request payloads still use the closed
+   * `StepUpActionSchema`, and clients decode this field with it too.
+   */
   action: Schema.String,
-  methods: Schema.Array(Schema.Literals(STEP_UP_METHODS)),
+  methods: Schema.Array(StepUpMethodSchema),
 }) {}
 
 /** A step-up factor could not be started (for example, no passkey is enrolled). */
@@ -96,7 +108,7 @@ export type StepUpPasskeyStarted = typeof StepUpPasskeyStarted.Type;
 export const StepUpGrantResponse = Schema.Struct({
   grant: Schema.String,
   expiresAtMillis: Schema.Int,
-  method: Schema.Literals(STEP_UP_METHODS),
+  method: StepUpMethodSchema,
 });
 
 export type StepUpGrantResponse = typeof StepUpGrantResponse.Type;

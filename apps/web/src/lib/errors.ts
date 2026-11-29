@@ -49,7 +49,7 @@ export const raisedFailure = (cause: unknown): RaisedFailure | undefined =>
   isRaisedFailure(cause) ? cause : undefined;
 
 const TAG_PATTERN =
-  /^(?:Enterprise|Platform|Password|Session|StaleAuthentication|PendingAuthentication|Email|Sso|NewPassword|Proof|Hook|Auth|R2|Stripe|StepUp|Approval|Recovery|Cutover)[A-Za-z0-9_]*$/;
+  /^(?:Enterprise|Platform|Password|Passkey|Session|StaleAuthentication|PendingAuthentication|Email|Sso|NewPassword|Proof|Hook|Auth|R2|Stripe|StepUp|Approval|Recovery|Cutover)[A-Za-z0-9_]*$/;
 
 const TITLES: Record<ErrorVariant, string> = {
   auth: "Sign in required",

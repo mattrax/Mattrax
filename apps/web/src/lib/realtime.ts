@@ -129,6 +129,9 @@ export const realtimeInvalidationKeys = (
           enterpriseKeys.deviceEffectivePolicy(tenantId, deviceId),
           enterpriseKeys.deviceUsers(tenantId, deviceId),
           enterpriseKeys.deviceAppleUsers(tenantId, deviceId),
+          enterpriseKeys.deviceWindowsSecurity(tenantId, deviceId),
+          enterpriseKeys.deviceWindowsDiagnostics(tenantId, deviceId),
+          enterpriseKeys.deviceCommands(tenantId, deviceId),
           enterpriseKeys.windowsFailures(tenantId, deviceId),
         ];
 

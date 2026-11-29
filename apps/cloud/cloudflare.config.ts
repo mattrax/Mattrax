@@ -328,7 +328,9 @@ const useAppleProfileSigning = Boolean(process.env.APPLE_PROFILE_SIGNING_CERT);
  */
 const EMAIL_PROVIDER_SECRETS = ["MAIL_SMTP_PASSWORD"] as const;
 
-const emailProviderSecrets: Record<string, ReturnType<typeof bindings.secret>> = {};
+const emailProviderSecrets: Partial<
+  Record<(typeof EMAIL_PROVIDER_SECRETS)[number], ReturnType<typeof bindings.secret>>
+> = {};
 
 for (const name of EMAIL_PROVIDER_SECRETS)
   if (process.env[name]) emailProviderSecrets[name] = bindings.secret();

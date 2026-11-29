@@ -4,6 +4,7 @@ import type { JSX } from "@solidjs/web";
 import {
   QueryClient,
   QueryClientProvider,
+  infiniteQueryOptions,
   keepPreviousData,
   queryOptions,
 } from "@tanstack/solid-query";
@@ -292,6 +293,47 @@ const makeDeps = (): DevicePageDeps =>
         queryOptions({
           queryKey: enterpriseKeys.windowsFailures(tenantId, deviceId),
           queryFn: () => api.listWindowsFailures(tenantId, { deviceId, limit: 5 }),
+          enabled: Boolean(tenantId && deviceId),
+        }),
+      deviceHealth: (tenantId: string | undefined, deviceId: string | undefined) =>
+        queryOptions({
+          queryKey: enterpriseKeys.deviceHealth(tenantId, deviceId),
+          queryFn: () => api.getDeviceHealth(tenantId, deviceId),
+          enabled: Boolean(tenantId && deviceId),
+        }),
+      deviceActivity: (
+        tenantId: string | undefined,
+        deviceId: string | undefined,
+      ) =>
+        infiniteQueryOptions({
+          queryKey: enterpriseKeys.deviceActivity(tenantId, deviceId),
+          queryFn: () => api.getDeviceActivity(tenantId, deviceId),
+          initialPageParam: undefined as string | undefined,
+          getNextPageParam: () => undefined,
+          enabled: Boolean(tenantId && deviceId),
+        }),
+      deviceCommands: (tenantId: string | undefined, deviceId: string | undefined) =>
+        queryOptions({
+          queryKey: enterpriseKeys.deviceCommands(tenantId, deviceId),
+          queryFn: () => api.listDeviceCommands(tenantId, deviceId),
+          enabled: Boolean(tenantId && deviceId),
+        }),
+      deviceWindowsSecurity: (tenantId: string | undefined, deviceId: string | undefined) =>
+        queryOptions({
+          queryKey: enterpriseKeys.deviceWindowsSecurity(tenantId, deviceId),
+          queryFn: () => api.getDeviceWindowsSecurity(tenantId, deviceId),
+          enabled: Boolean(tenantId && deviceId),
+        }),
+      deviceWindowsDiagnostics: (tenantId: string | undefined, deviceId: string | undefined) =>
+        queryOptions({
+          queryKey: enterpriseKeys.deviceWindowsDiagnostics(tenantId, deviceId),
+          queryFn: () => api.listDeviceDiagnostics(tenantId, deviceId),
+          enabled: Boolean(tenantId && deviceId),
+        }),
+      deviceAttributeCollection: (tenantId: string | undefined, deviceId: string | undefined) =>
+        queryOptions({
+          queryKey: enterpriseKeys.deviceAttributeCollection(tenantId, deviceId),
+          queryFn: () => api.listDeviceAttributeCollection(tenantId, deviceId),
           enabled: Boolean(tenantId && deviceId),
         }),
       deviceEffectivePolicy: (tenantId: string | undefined, deviceId: string | undefined) =>

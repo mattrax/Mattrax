@@ -1,48 +1,17 @@
-import { Schema } from "effect";
 import { createSignal } from "solid-js";
+import {
+  STEP_UP_METHODS,
+  StepUpActionSchema,
+  StepUpMethodSchema,
+} from "@mattrax/enterprise-domain/client";
+import type { StepUpAction, StepUpMethod } from "@mattrax/enterprise-domain/client";
 
-export const STEP_UP_METHODS = ["totp", "passkey"] as const;
-
-export type StepUpMethod = (typeof STEP_UP_METHODS)[number];
-
-export const StepUpMethodSchema = Schema.Literals(STEP_UP_METHODS);
-
-export const STEP_UP_ACTIONS = [
-  "tenant-delete",
-  "api-token-create",
-  "api-token-revoke",
-  "scim-token-create",
-  "mfa-enroll",
-  "mfa-disable",
-  "mfa-regenerate",
-  "email-change",
-  "sessions-revoke-all",
-  "recovery-approve",
-  "recovery-key-reveal",
-  "device-handover",
-  "backup-download",
-  "backup-pin",
-  "backup-delete",
-  "backup-restore",
-  "cutover-export",
-  "cutover-import",
-  "device-command",
-  "android-disconnect",
-  "script-change",
-  "script-run",
-  "restricted-software-change",
-  "billing-portal",
-  "sso-policy",
-  "tenant-mfa-policy",
-  "scep-ca-rotate",
-  "scep-ca-import",
-  "passkey-enroll",
-  "passkey-remove",
-] as const;
-
-export type StepUpAction = (typeof STEP_UP_ACTIONS)[number];
-
-export const StepUpActionSchema = Schema.Literals(STEP_UP_ACTIONS);
+/**
+ * The action catalogue and its schemas come from the domain contract so a
+ * server action that gains a step-up requirement cannot go unlabelled here.
+ */
+export { STEP_UP_METHODS, StepUpActionSchema, StepUpMethodSchema };
+export type { StepUpAction, StepUpMethod };
 
 export type StepUpRequest = {
   readonly action: StepUpAction;
@@ -150,67 +119,42 @@ export const cancelStepUp = (error: Error = new Error("Confirmation cancelled"))
   for (const waiter of pendingWaiters) waiter.reject(error);
 };
 
-export const stepUpActionLabel = (action: StepUpAction): string => {
-  switch (action) {
-    case "tenant-delete":
-      return "delete this tenant";
-    case "api-token-create":
-      return "create an API token";
-    case "api-token-revoke":
-      return "revoke this API token";
-    case "scim-token-create":
-      return "create a SCIM provisioning token";
-    case "mfa-enroll":
-      return "set up an authenticator app";
-    case "mfa-disable":
-      return "turn off multi-factor authentication";
-    case "mfa-regenerate":
-      return "replace your recovery codes";
-    case "email-change":
-      return "change your email address";
-    case "sessions-revoke-all":
-      return "sign out everywhere";
-    case "recovery-approve":
-      return "approve this account recovery";
-    case "recovery-key-reveal":
-      return "reveal this recovery key";
-    case "device-handover":
-      return "export this device handover archive";
-    case "backup-download":
-      return "download this tenant backup";
-    case "backup-pin":
-      return "change this backup's retention";
-    case "backup-delete":
-      return "delete this backup";
-    case "backup-restore":
-      return "restore this tenant from a backup";
-    case "cutover-export":
-      return "export this deployment with private keys";
-    case "cutover-import":
-      return "import devices and credentials from another deployment";
-    case "device-command":
-      return "run this device action";
-    case "android-disconnect":
-      return "disconnect Android Enterprise";
-    case "script-change":
-      return "change this script";
-    case "script-run":
-      return "run this script on your devices";
-    case "restricted-software-change":
-      return "change this restricted software rule";
-    case "billing-portal":
-      return "open the billing portal";
-    case "sso-policy":
-      return "change the tenant sign-in policy";
-    case "tenant-mfa-policy":
-      return "change the tenant MFA requirement";
-    case "scep-ca-rotate":
-      return "rotate the tenant SCEP identity";
-    case "scep-ca-import":
-      return "replace the tenant SCEP identity";
-    case "passkey-enroll":
-      return "add a passkey";
-    case "passkey-remove":
-      return "remove this passkey";
-  }
-};
+/**
+ * One label per server action. The record is exhaustive over the domain
+ * catalogue, so a new action fails the build until it has copy here.
+ */
+const STEP_UP_ACTION_LABELS = {
+  "tenant-delete": "delete this tenant",
+  "api-token-create": "create an API token",
+  "api-token-revoke": "revoke this API token",
+  "scim-token-create": "create a SCIM provisioning token",
+  "mfa-enroll": "set up an authenticator app",
+  "mfa-disable": "turn off multi-factor authentication",
+  "mfa-regenerate": "replace your recovery codes",
+  "email-change": "change your email address",
+  "sessions-revoke-all": "sign out everywhere",
+  "recovery-approve": "approve this account recovery",
+  "recovery-key-reveal": "reveal this recovery key",
+  "device-handover": "export this device handover archive",
+  "backup-download": "download this tenant backup",
+  "backup-pin": "change this backup's retention",
+  "backup-delete": "delete this backup",
+  "backup-restore": "restore this tenant from a backup",
+  "cutover-export": "export this deployment with private keys",
+  "cutover-import": "import devices and credentials from another deployment",
+  "device-command": "run this device action",
+  "android-disconnect": "disconnect Android Enterprise",
+  "script-change": "change this script",
+  "script-run": "run this script on your devices",
+  "restricted-software-change": "change this restricted software rule",
+  "billing-portal": "open the billing portal",
+  "sso-policy": "change the tenant sign-in policy",
+  "tenant-mfa-policy": "change the tenant MFA requirement",
+  "scep-ca-rotate": "rotate the tenant SCEP identity",
+  "scep-ca-import": "replace the tenant SCEP identity",
+  "certificate-upload": "upload this certificate",
+  "passkey-enroll": "add a passkey",
+  "passkey-remove": "remove this passkey",
+} satisfies Record<StepUpAction, string>;
+
+export const stepUpActionLabel = (action: StepUpAction): string => STEP_UP_ACTION_LABELS[action];

@@ -1,5 +1,4 @@
 import { useLocation, useParams } from "@solidjs/router";
-import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useNavigate } from "~/lib/navigation";
 import { useMutation, useQueryClient } from "@tanstack/solid-query";
 import { Match } from "effect";
@@ -18,34 +17,21 @@ import {
   DialogTitle,
 } from "@mattrax/ui";
 import { TriangleAlert } from "~/components/ui/app-icons";
+import CopyValue from "~/components/ui/copy-value";
 import { Input } from "@mattrax/ui";
 import { flagOf, regionName } from "~/components/region-label";
+import { LOGO_UPLOAD_MAX_BYTES, readLogoDataUrl } from "~/lib/logo-upload";
+import { deleteTenantConfirmationMatches } from "~/lib/tenant-deletion";
 import { useTenantProfileDraft } from "~/components/settings/tenant-profile-draft";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
-import { preloadPage } from "~/lib/page-data";
-import { queryClient } from "~/lib/query-client";
+import { enterprise, enterpriseKeys } from "~/lib/enterprise";
 import { ReadOnlyNotice, useCan } from "~/lib/permissions";
-
-export const route = {
-  preload: ({ params, intent }: RoutePreloadFuncArgs) => {
-    if (intent === "initial") return;
-
-    // Backups are permission-gated and live on their own page, so the general
-    // form only needs the tenant row here.
-    return preloadPage([
-      () => queryClient.ensureQueryData(enterpriseQueries.tenant(params.tenantId)),
-    ]);
-  },
-};
 
 /**
  * The globe (d3-geo plus the world geometry) is only needed after the
  * operator reaches the region field. Keep its chunk out of the settings entry
  * and show a matching, interactive trigger until the chunk is warm.
  */
-const LazyRegionPicker = lazy(() =>
-  import("~/components/region-picker"),
-);
+const LazyRegionPicker = lazy(() => import("~/components/region-picker"));
 
 function RegionPickerFallback(props: {
   value: string;
@@ -121,8 +107,41 @@ export default function GeneralSettingsPage() {
 
   const [confirm, setConfirm] = createSignal("");
   const [deleteOpen, setDeleteOpen] = createSignal(false);
+  const [logoUploadError, setLogoUploadError] = createSignal<string | null>(null);
+  const [logoUploading, setLogoUploading] = createSignal(false);
   const [regionPickerReady, setRegionPickerReady] = createSignal(false);
   const [regionPickerPending, setRegionPickerPending] = createSignal(false);
+  let logoFileInput: HTMLInputElement | undefined;
+
+  const tenantName = () => tenant.data?.name ?? "this tenant";
+  const deleteConfirmMatches = () =>
+    deleteTenantConfirmationMatches(tenant.data?.name ?? "", confirm());
+
+  // A half-typed confirmation must never survive closing and reopening.
+  createEffect(
+    () => deleteOpen(),
+    (open) => {
+      if (open) setConfirm("");
+    },
+  );
+
+  const uploadLogo = async (file: File | undefined) => {
+    if (!file) return;
+
+    setLogoUploadError(null);
+    setLogoUploading(true);
+
+    try {
+      setLogo(await readLogoDataUrl(file));
+    } catch (error) {
+      setLogoUploadError(error instanceof Error ? error.message : "Could not read that image.");
+    } finally {
+      setLogoUploading(false);
+
+      // Re-selecting the same file should still fire the change event.
+      if (logoFileInput) logoFileInput.value = "";
+    }
+  };
 
   const activateRegionPicker = () => {
     setRegionPickerPending(true);
@@ -136,6 +155,7 @@ export default function GeneralSettingsPage() {
   });
 
   const colorValue = () => normalizeBrandColor(brandColor() || "") ?? DEFAULT_BRAND_COLOR;
+  const logoIsUploaded = () => logo().startsWith("data:");
 
   const del = useMutation(() => ({
     meta: { inlineError: true },
@@ -165,10 +185,7 @@ export default function GeneralSettingsPage() {
     <div class="grid gap-5">
       <QueryError error={tenant.error} onRetry={() => void tenant.refetch()} />
 
-      <Panel
-        title="Tenant profile"
-        description="The identifiers, name and branding shown across the dashboard and enrollment pages."
-      >
+      <Panel>
         <form
           onSubmit={(event) => {
             event.preventDefault();
@@ -227,14 +244,86 @@ export default function GeneralSettingsPage() {
             </FieldRow>
             <FieldRow
               label="Logo"
-              hint="An https URL, an inline data: image URL, or an absolute path. Email resolves paths against this deployment but may not display data URLs."
+              hint="Upload an image, or use an https URL, an inline data: image URL, or an absolute path. Email resolves paths against this deployment but may not display data URLs."
             >
-              <Input
-                disabled={!canWrite()}
-                value={logo()}
-                placeholder="https://example.com/logo.png"
-                onInput={(e) => setLogo(e.currentTarget.value)}
-              />
+              <div class="flex items-start gap-2">
+                <Show when={logo()}>
+                  <img
+                    src={logo()}
+                    alt="Current tenant logo"
+                    class="mt-0.5 size-9 shrink-0 rounded-md border border-border bg-card object-contain p-1"
+                  />
+                </Show>
+                <div class="min-w-0 flex-1">
+                  <Show
+                    when={logoIsUploaded()}
+                    fallback={
+                      <Input
+                        disabled={!canWrite()}
+                        aria-label="Tenant logo URL"
+                        value={logo()}
+                        placeholder="https://example.com/logo.png"
+                        onInput={(e) => setLogo(e.currentTarget.value)}
+                      />
+                    }
+                  >
+                    <div class="flex h-9 items-center justify-between gap-2 rounded-md border border-input bg-card px-2.5 text-xs text-muted-foreground">
+                      <span>Uploaded image</span>
+                      <span class="truncate">Replace it below or remove it</span>
+                    </div>
+                  </Show>
+                  <div class="mt-2 flex flex-wrap items-center gap-2">
+                    <input
+                      ref={(element) => {
+                        logoFileInput = element;
+                      }}
+                      type="file"
+                      class="hidden"
+                      disabled={!canWrite()}
+                      accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml"
+                      aria-label="Upload tenant logo"
+                      onChange={(event) => void uploadLogo(event.currentTarget.files?.[0])}
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      class="min-h-8"
+                      disabled={!canWrite() || logoUploading()}
+                      onClick={() => logoFileInput?.click()}
+                    >
+                      {logoUploading()
+                        ? "Reading image…"
+                        : logoIsUploaded()
+                          ? "Replace image"
+                          : "Upload image"}
+                    </Button>
+                    <Show when={logo()}>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        class="min-h-8"
+                        disabled={!canWrite()}
+                        onClick={() => {
+                          setLogo("");
+                          setLogoUploadError(null);
+                        }}
+                      >
+                        Remove
+                      </Button>
+                    </Show>
+                    <span class="text-xs text-muted-foreground">
+                      PNG, JPEG, GIF, WebP or SVG up to {LOGO_UPLOAD_MAX_BYTES / 1024} KB.
+                    </span>
+                  </div>
+                  <Show when={logoUploadError()}>
+                    <span role="alert" class="mt-1.5 block text-xs text-destructive">
+                      {logoUploadError()}
+                    </span>
+                  </Show>
+                </div>
+              </div>
               <Show when={brandingErrors().logo}>
                 <span class="mt-1.5 block text-xs text-destructive">{brandingErrors().logo}</span>
               </Show>
@@ -336,19 +425,36 @@ export default function GeneralSettingsPage() {
           class="border-destructive/20 bg-destructive/[0.015]"
           header={
             <div class="flex items-center gap-2">
-              <span class="inline-flex text-destructive"><TriangleAlert class="size-4" /></span>
+              <span class="inline-flex text-destructive">
+                <TriangleAlert class="size-4" />
+              </span>
               <h2 class="text-xs font-semibold text-destructive">Danger zone</h2>
             </div>
           }
         >
-          <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
             <div class="min-w-0">
               <p class="text-sm font-medium text-foreground">Delete this tenant</p>
               <p class="mt-1 text-xs leading-relaxed text-muted-foreground">
-                Enrolled devices are sent their platform's unenroll request, the billing
-                subscription is cancelled, all tenant files and backups are deleted, then the tenant
-                is removed. Offline and Windows devices usually still need manual removal; the
-                result lists every device that could not be fully released.
+                Permanently removes this tenant and everything in it:
+              </p>
+              <ul class="mt-2 space-y-1 text-xs leading-relaxed text-muted-foreground">
+                <li>
+                  <strong class="font-medium text-foreground">Devices</strong> are sent their
+                  platform's unenroll request. Offline and Windows devices may still need manual
+                  removal.
+                </li>
+                <li>
+                  <strong class="font-medium text-foreground">Billing</strong> is cancelled.
+                </li>
+                <li>
+                  <strong class="font-medium text-foreground">Files and backups</strong> are
+                  deleted.
+                </li>
+              </ul>
+              <p class="mt-2 text-xs leading-relaxed text-muted-foreground">
+                If any step fails the tenant is kept, so you can retry. Only a tenant with one
+                administrator can be deleted; remove every other administrator first.
               </p>
               <ErrorText error={del.error} />
             </div>
@@ -368,23 +474,48 @@ export default function GeneralSettingsPage() {
         >
           <DialogContent>
             <DialogHeader>
-              <DialogTitle>Delete {tenant.data?.name ?? "tenant"}?</DialogTitle>
-              <DialogDescription>
-                Devices get an unenroll request, billing is cancelled, and every file and backup is
-                deleted before the tenant is removed. If any step fails, the tenant is kept so you
-                can retry. Type the tenant slug{" "}
-                <span class="font-mono font-medium">{tenant.data?.slug}</span> to confirm.
-              </DialogDescription>
+              <DialogTitle>Delete {tenantName()}?</DialogTitle>
+              <DialogDescription>Deleting {tenantName()} is permanent.</DialogDescription>
             </DialogHeader>
             <Show
               when={deleteResult()}
               fallback={
                 <>
-                  <Input
-                    value={confirm()}
-                    onInput={(e) => setConfirm(e.currentTarget.value)}
-                    placeholder={tenant.data?.slug}
-                  />
+                  <div class="space-y-2 text-xs leading-relaxed text-muted-foreground">
+                    <p>This removes the tenant and everything in it:</p>
+                    <ul class="space-y-1">
+                      <li>
+                        <strong class="font-medium text-foreground">Devices</strong> are sent their
+                        platform's unenroll request. Offline and Windows devices may need manual
+                        removal.
+                      </li>
+                      <li>
+                        <strong class="font-medium text-foreground">Billing</strong> is cancelled.
+                      </li>
+                      <li>
+                        <strong class="font-medium text-foreground">Files and backups</strong> are
+                        deleted.
+                      </li>
+                    </ul>
+                    <p>
+                      If any step fails the tenant is kept, so you can retry. Only a tenant with one
+                      administrator can be deleted, so remove every other administrator first.
+                    </p>
+                  </div>
+                  <div class="grid gap-1.5 text-xs">
+                    <label for="delete-tenant-confirm" class="text-muted-foreground">
+                      Type <CopyValue value={tenantName()} label="tenant name" /> to confirm.
+                    </label>
+                    <Input
+                      id="delete-tenant-confirm"
+                      value={confirm()}
+                      aria-label={"Type " + tenantName() + " to confirm"}
+                      autocomplete="off"
+                      spellcheck={false}
+                      onInput={(e) => setConfirm(e.currentTarget.value)}
+                      placeholder={tenantName()}
+                    />
+                  </div>
                   <ErrorText error={del.error} />
                 </>
               }
@@ -432,7 +563,7 @@ export default function GeneralSettingsPage() {
                     </Button>
                     <Button
                       variant="destructive"
-                      disabled={confirm() !== tenant.data?.slug || del.isPending}
+                      disabled={!deleteConfirmMatches() || del.isPending}
                       onClick={() => del.mutate()}
                     >
                       {del.isPending ? "Deleting…" : "Delete tenant"}
@@ -456,9 +587,7 @@ function ReadOnlyRow(props: { label: string; hint?: string; children: JSX.Elemen
   return (
     <div class="flex flex-col gap-2 py-4 first:pt-0 last:pb-0 sm:flex-row sm:items-start sm:justify-between sm:gap-8">
       <span class="min-w-0">
-        <span class="block text-xs font-medium leading-snug text-foreground">
-          {props.label}
-        </span>
+        <span class="block text-xs font-medium leading-snug text-foreground">{props.label}</span>
         <Show when={props.hint}>
           <span class="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
             {props.hint}
@@ -474,9 +603,7 @@ function FieldRow(props: { label: string; hint?: string; children: JSX.Element }
   return (
     <label class="flex flex-col gap-2 py-4 first:pt-0 last:pb-0 sm:flex-row sm:items-start sm:justify-between sm:gap-8 [&_input:not([type=checkbox]):not([type=color])]:h-9">
       <span class="min-w-0">
-        <span class="block text-xs font-medium leading-snug text-foreground">
-          {props.label}
-        </span>
+        <span class="block text-xs font-medium leading-snug text-foreground">{props.label}</span>
         <Show when={props.hint}>
           <span class="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
             {props.hint}

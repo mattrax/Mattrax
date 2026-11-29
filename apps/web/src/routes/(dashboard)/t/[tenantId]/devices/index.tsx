@@ -1,3 +1,4 @@
+import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import type { JSX } from "@solidjs/web";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/solid-query";
 import {
@@ -34,7 +35,12 @@ import {
   Wifi,
   X,
 } from "~/components/ui/app-icons";
-import { enterpriseKeys, formatDeviceQueryText, parseDeviceQueryText } from "~/lib/enterprise";
+import {
+  enterpriseKeys,
+  enterpriseQueries,
+  formatDeviceQueryText,
+  parseDeviceQueryText,
+} from "~/lib/enterprise";
 import type { DeviceHealthFilter, DeviceQuery, DeviceRow } from "~/lib/enterprise";
 import {
   DEVICE_IMPORT_MAX_ROWS,
@@ -45,23 +51,23 @@ import type { DeviceImportParseResult } from "~/lib/device-import";
 import { healthRank } from "~/lib/device-health";
 import { OsVersionTag } from "~/components/software-update-badge";
 import { decodeSoftwareUpdate } from "~/lib/software-updates";
-import { readDeviceSearchParams, routes } from "~/lib/routes";
+import { decodeDeviceSearchParams, readDeviceSearchParams, routes } from "~/lib/routes";
 import { collectAllMatching } from "~/lib/bulk-selection";
 import { downloadBlob } from "~/lib/download";
-import { deviceFilterConditions, staleDaysValue } from "~/lib/device-view-query";
+import {
+  DEVICE_LIST_DEFAULT_PAGE_SIZE,
+  DEVICE_LIST_MAX_PAGE_SIZE,
+  deviceFilterConditions,
+  deviceSearchQueryFromParams,
+  staleDaysValue,
+} from "~/lib/device-view-query";
+import { preloadPageWithPermissions } from "~/lib/route-preload";
+import { queryClient } from "~/lib/query-client";
 import { useDevicePageDeps } from "./device-page-deps";
 
-const DEFAULT_PAGE_SIZE = 50;
+const DEFAULT_PAGE_SIZE = DEVICE_LIST_DEFAULT_PAGE_SIZE;
 
-const MAX_PAGE_SIZE = 200;
-
-/** The unfiltered first page, matching the page's default key exactly. */
-const defaultDeviceSearch = {
-  limit: DEFAULT_PAGE_SIZE,
-  offset: 0,
-  sort: "name" as const,
-  direction: "asc" as const,
-};
+const MAX_PAGE_SIZE = DEVICE_LIST_MAX_PAGE_SIZE;
 
 /** Keep the page frame visible while the first device search is in flight. */
 function DevicesTableSkeleton() {
@@ -102,74 +108,33 @@ function DeviceTableSlot(props: {
   return <>{content()}</>;
 }
 
-/** Search parameters that make the destination key differ from the default page. */
-const deviceListOverrides = [
-  "q",
-  "status",
-  "proto",
-  "staleDays",
-  "health",
-  "push",
-  "lostMode",
-  "localAccount",
-  "setup",
-  "notSeenSince",
-  "activation",
-  "groupId",
-  "attributeKey",
-  "attributeValue",
-  "query",
-  "import",
-  "sort",
-  "direction",
-  "page",
-  "columns",
-  "pageSize",
-  "view",
-] as const;
-
 export const route = {
-  preload: ({
-    params,
-    location,
-    intent,
-  }: {
-    params: { tenantId?: string };
-    location: { query: Record<string, string | string[] | undefined> };
-    intent: string;
-  }) => {
-    const tenantId = params.tenantId;
+  preload: (args: RoutePreloadFuncArgs) => {
+    const tenantId = args.params.tenantId;
 
-    if (intent === "initial" || !tenantId) return;
+    if (!tenantId) return;
 
-    // A link can carry a filter (`?health=missing`). Warming the unfiltered
-    // page would fetch 50 devices the destination never reads, so only the
-    // shared lookup data is preloaded in that case.
-    const filtered = deviceListOverrides.some((key) => {
-      const value = location.query[key];
+    // Build the destination key from the URL, including filters and paging, so
+    // a `?health=missing` or saved-view link warms the exact request the table
+    // will read instead of skipping the search.
+    const destinationSearch = deviceSearchQueryFromParams(
+      decodeDeviceSearchParams(args.location.query),
+    );
 
-      return value !== undefined && value !== "" && !(Array.isArray(value) && value.length === 0);
-    });
-
-    // Preload runs outside a component tree, so the context supplies the
-    // production defaults here.
-    const { preloadPage, queryClient, enterprise, enterpriseQueries } = useDevicePageDeps();
-
-    return preloadPage([
-      ...(filtered
-        ? []
-        : [
-            () =>
-              queryClient.ensureQueryData({
-                ...enterpriseQueries.deviceSearch(tenantId, defaultDeviceSearch),
-              }),
-          ]),
-      () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "group")),
-      () =>
-        queryClient.ensureQueryData({
-          queryKey: enterpriseKeys.attributes(tenantId),
-          queryFn: () => enterprise.listAttributes(tenantId),
-        }),
+    return preloadPageWithPermissions(args, [
+      {
+        permission: "devices.read",
+        load: () =>
+          queryClient.ensureQueryData(enterpriseQueries.deviceSearch(tenantId, destinationSearch)),
+      },
+      {
+        permission: "groups.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "group")),
+      },
+      {
+        permission: "devices.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.attributes(tenantId)),
+      },
     ]);
   },
 };

@@ -33,6 +33,26 @@ describe("entitlement sync", () => {
     });
   });
 
+  it("rejects a revision the receiver would refuse before the round trip", async () => {
+    let requested = false;
+    const sync = makeEntitlementSync({
+      url: "https://app.example.com",
+      token: "services-token",
+      fetch: async () => {
+        requested = true;
+
+        return new Response(null, { status: 204 });
+      },
+    });
+
+    await expect(
+      Effect.runPromise(
+        sync({ organizationId: "org-1", plan: "free", status: null, revision: 0 }),
+      ),
+    ).rejects.toThrow("The billing entitlement is not valid.");
+    expect(requested).toBe(false);
+  });
+
   it("surfaces a receiver rejection so Stripe can retry the event", async () => {
     const sync = makeEntitlementSync({
       url: "https://app.example.com",

@@ -29,7 +29,7 @@ import type {
   VppInfo,
 } from "~/lib/enterprise";
 import { optimisticallyUpdateCollection, optimisticUpdate } from "~/lib/optimistic";
-import { preloadPage } from "~/lib/page-data";
+import { preloadSettingsPage } from "~/components/settings/preload";
 import { queryClient } from "~/lib/query-client";
 import { useCan } from "~/lib/permissions";
 import { arrayBufferToBase64, selectFile } from "~/lib/upload-file";
@@ -44,15 +44,40 @@ const textareaClass =
   "min-h-28 w-full rounded-lg border border-input bg-surface p-3 font-mono text-base text-foreground outline-none sm:text-xs transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50";
 
 export const route = {
-  preload: ({ params, intent }: RoutePreloadFuncArgs) => {
-    if (intent === "initial") return;
+  preload: (args: RoutePreloadFuncArgs) => {
+    const { tenantId } = args.params;
 
-    // Above the fold: Apple push, Android and Apple Business Manager. VPP and
-    // Autopilot stay with the page because they sit further down.
-    return preloadPage([
-      () => queryClient.ensureQueryData(enterpriseQueries.apns(params.tenantId)),
-      () => queryClient.ensureQueryData(enterpriseQueries.android(params.tenantId)),
-      () => queryClient.ensureQueryData(enterpriseQueries.abm(params.tenantId)),
+    // Every management panel renders unconditionally, so warm the credential
+    // status and the VPP and Autopilot tables in one pass.
+    return preloadSettingsPage(args, [
+      {
+        permission: "management.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.apns(tenantId)),
+      },
+      {
+        permission: "management.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.android(tenantId)),
+      },
+      {
+        permission: "management.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.abm(tenantId)),
+      },
+      {
+        permission: "management.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.vpp(tenantId)),
+      },
+      {
+        permission: "management.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.autopilot(tenantId)),
+      },
+      {
+        permission: "management.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.autopilotDevices(tenantId)),
+      },
+      {
+        permission: "management.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.autopilotProfiles(tenantId)),
+      },
     ]);
   },
 };

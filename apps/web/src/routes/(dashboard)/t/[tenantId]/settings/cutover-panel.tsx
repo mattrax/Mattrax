@@ -17,6 +17,7 @@ import { Input } from "@mattrax/ui";
 import { CircleAlert, CheckCircle2, Download, ShieldCheck } from "~/components/ui/app-icons";
 import { useNavigate } from "~/lib/navigation";
 import { enterprise, enterpriseKeys } from "~/lib/enterprise";
+import type { CutoverPreflightSeverity } from "@mattrax/enterprise-domain/client";
 import type { TenantDetail } from "~/lib/enterprise";
 import { downloadBlob } from "~/lib/download";
 import { useCan } from "~/lib/permissions";
@@ -34,7 +35,7 @@ const severityClass = {
   info: "border-border bg-surface text-muted-foreground",
   warning: "border-warning/25 bg-warning/[0.07] text-warning-foreground",
   blocker: "border-destructive/25 bg-destructive/[0.07] text-destructive",
-} satisfies Record<string, string>;
+} satisfies Record<CutoverPreflightSeverity, string>;
 
 const Toggle = (props: {
   checked: boolean;

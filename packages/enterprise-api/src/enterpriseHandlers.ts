@@ -136,6 +136,7 @@ import {
   isConfirmedMacOsDevice,
   DEVICE_SECURITY_INFO_STALE_AFTER_DAYS,
   defaultOverviewWidgets,
+  DirectorySyncCounts,
   DASHBOARD_REPORTS_PER_DASHBOARD,
   defaultErrorCode,
   applicationsInventoryStale,
@@ -273,6 +274,10 @@ import type {
   CatalogueSearchQuery,
   AddCatalogueTitleRequest,
   CatalogueAddition,
+  EnterpriseApiMethod,
+  EnterpriseAuthUser,
+  MeResponse,
+  TenantInfo,
 } from "@mattrax/enterprise-domain";
 import { restrictedSoftwareAgentResultRejection } from "@mattrax/enterprise-domain";
 import {
@@ -1126,7 +1131,7 @@ const PRODUCT_EVENTS = {
   billingPortal: "billing_portal_opened",
   patchTenant: "tenant_updated",
   updateMe: "account_updated",
-} satisfies Record<string, string>;
+} satisfies Partial<Record<EnterpriseApiMethod, string>>;
 
 const PRODUCT_EVENT_BY_METHOD = new Map(Object.entries(PRODUCT_EVENTS));
 
@@ -3543,6 +3548,14 @@ export const createEnterpriseService = ({
     });
 
   /**
+   * Stored sync counts are JSON written by the providers. Decode against the
+   * shared contract and fall back to null: a renamed field shows nothing
+   * instead of failing the whole status response.
+   */
+  const directorySyncCounts = (value: unknown) =>
+    Option.getOrUndefined(Schema.decodeUnknownOption(DirectorySyncCounts)(value)) ?? null;
+
+  /**
    * The Google status response is built from {`googleDirectorySyncStatus`},
    * which only selects safe fields. Dates are serialised here; the sealed
    * service-account JSON is not part of the view at all.
@@ -3552,6 +3565,7 @@ export const createEnterpriseService = ({
 
     return {
       ...status,
+      lastCounts: directorySyncCounts(status.lastCounts),
       lastSyncedAt: status.lastSyncedAt ? iso(status.lastSyncedAt) : null,
       lastAttemptedAt: status.lastAttemptedAt ? iso(status.lastAttemptedAt) : null,
       lastHeartbeatAt: status.lastHeartbeatAt ? iso(status.lastHeartbeatAt) : null,
@@ -4288,7 +4302,7 @@ export const createEnterpriseService = ({
         )
         .where(eq(schema.member.accountId, userId));
 
-      const tenants = rows.map((row) => {
+      const tenants: ReadonlyArray<TenantInfo> = rows.map((row) => {
         const role = resolveTenantRoleFrom(
           { role: row.role, organizationId: row.organizationId, customRoleId: row.customRoleId },
           row.customRoleId && row.customRoleName
@@ -8917,17 +8931,14 @@ export const createEnterpriseService = ({
     }
   };
 
-  const mePayload = (user: {
-    readonly id: string;
-    readonly name: string;
-    readonly email: string;
-    readonly emailVerified: boolean;
-    readonly image?: string | null;
-    readonly totpEnabled?: boolean | null;
-    readonly passkeyEnabled?: boolean | null;
-    readonly defaultTenantId?: string | null;
-    readonly superadmin?: boolean | null;
-  }) =>
+  /**
+   * The caller's account and tenant shell. The response type is the domain
+   * `MeResponse`, so a field added to the contract fails this build instead of
+   * silently missing from `/me`.
+   */
+  const mePayload = (
+    user: EnterpriseAuthUser & { readonly superadmin?: boolean | null },
+  ) =>
     Effect.gen(function* () {
       // Do not disclose tenant membership to an unverified account. The
       // verification screen only needs the user record.
@@ -8947,7 +8958,7 @@ export const createEnterpriseService = ({
 
       const mfaRequired = info.mfaRequired;
 
-      return {
+      const response: MeResponse = {
         account: {
           id: user.id,
           name: user.name,
@@ -8963,6 +8974,8 @@ export const createEnterpriseService = ({
         },
         tenants,
       };
+
+      return response;
     });
 
   /**
@@ -13701,7 +13714,7 @@ export const createEnterpriseService = ({
           lastHeartbeatAt: state?.updatedAt ? iso(state.updatedAt) : null,
           lastRunTrigger: state?.lastRunTrigger ?? null,
           lastError: state?.lastError ?? null,
-          lastCounts: state?.lastCounts ?? null,
+          lastCounts: directorySyncCounts(state?.lastCounts),
           syncIntervalMinutes: state?.syncIntervalMinutes ?? 0,
           nextSyncAt: state?.nextSyncAt ? iso(state.nextSyncAt) : null,
           consentUrl:

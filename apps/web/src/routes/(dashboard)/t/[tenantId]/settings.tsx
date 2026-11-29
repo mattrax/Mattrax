@@ -1,4 +1,5 @@
 import { useLocation, useParams } from "@solidjs/router";
+import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { createEffect, createMemo, For, Loading } from "solid-js";
 import type { ParentProps } from "solid-js";
 import { LoadingState } from "@mattrax/ui";
@@ -24,6 +25,9 @@ import {
   UsersRound,
 } from "~/components/ui/app-icons";
 import { MIGRATION_MOVE_PERMISSIONS, settingsTabPermissions, useCan } from "~/lib/permissions";
+import { enterpriseQueries } from "~/lib/enterprise";
+import { queryClient } from "~/lib/query-client";
+import { preloadSettingsPage } from "~/components/settings/preload";
 import { useUnsavedChanges } from "~/lib/unsaved-changes";
 import {
   createTenantProfileDraft,
@@ -62,6 +66,21 @@ const icons: Record<SettingsTabId, SectionIcon> = {
   billing: Package,
   storage: HardDrive,
   about: Info,
+};
+
+export const route = {
+  preload: (args: RoutePreloadFuncArgs) => {
+    const { tenantId } = args.params;
+
+    // The layout's profile draft reads the tenant on every tab, so warm it
+    // once here instead of repeating the query in each tab's preload.
+    return preloadSettingsPage(args, [
+      {
+        permission: "tenant.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.tenant(tenantId)),
+      },
+    ]);
+  },
 };
 
 export default function TenantSettingsLayout(props: ParentProps) {

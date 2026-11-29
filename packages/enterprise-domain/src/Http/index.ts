@@ -1,6 +1,7 @@
 import type { Effect } from "effect";
 import { HttpApi } from "effect/http-api";
 import { HttpApiClient } from "effect/http-api";
+import type { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import type { HttpClient } from "effect/http";
 import { AuthContract } from "@yielded/auth";
 
@@ -133,6 +134,10 @@ const authHttpGroup = AuthContract.httpGroup(AuthApi);
 type EnterpriseHttpApiGroups =
   typeof enterpriseHttpApi extends HttpApi.HttpApi<string, infer Groups> ? Groups : never;
 
+
+
+
+
 /**
  * The complete REST contract served by the Cloud API.
  *
@@ -163,6 +168,22 @@ export const enterpriseApiRoot: HttpApi.HttpApi<
     restrictedSoftwareAgentApi,
   )
   .add(authHttpGroup);
+
+type EnterpriseApiRootGroups =
+  typeof enterpriseApiRoot extends HttpApi.HttpApi<string, infer Groups> ? Groups : never;
+
+/**
+ * Every RPC method name the served contract exposes, including the groups only
+ * composed into {@link enterpriseApiRoot} (fleet migration, scripts, restricted
+ * software and the auth group).
+ *
+ * Fixed-key catalogues (permission rules, product analytics events) are keyed on
+ * this union, so a misspelled or unknown method fails to compile instead of
+ * silently falling back.
+ */
+export type EnterpriseApiMethod = HttpApiEndpoint.Identifier<
+  HttpApiGroup.Endpoints<EnterpriseApiRootGroups>
+>;
 
 /** The flattened client groups the dashboard can call. */
 export type EnterpriseClient = HttpApiClient.Client<typeof enterpriseAccountApi> &
