@@ -99,8 +99,9 @@ test.describe("UI visual feedback", () => {
             {
               id: "contrast-login-attempt",
               createdAt: new Date().toISOString(),
-              success: true,
+              success: false,
               method: "passkey",
+              failureReason: "passkey_rejected",
               browser: "Chrome",
               platform: "macOS",
             },
@@ -113,9 +114,9 @@ test.describe("UI visual feedback", () => {
       await useTheme(page, theme);
 
       await gotoHydrated(page, "/account");
-      await expect(page.locator('[data-success-badge="verified"]').first()).toBeVisible();
+      await expect(page.locator('[data-success-badge="current-session"]')).toBeVisible();
       await expect(page.getByText("Enabled", { exact: true })).toBeVisible();
-      await expect(page.getByText("Signed in", { exact: true })).toBeVisible();
+      await expect(page.getByText("Failed sign-in", { exact: true })).toBeVisible();
       await expectNoContrastViolations(page, "main");
 
       await gotoHydrated(page, `/t/${tenant.id}/users`);
