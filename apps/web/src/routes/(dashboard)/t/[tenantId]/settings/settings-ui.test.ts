@@ -89,4 +89,12 @@ describe("settings UI contracts", () => {
     expect(content).toContain("xl:col-start-2");
     expect(content).toContain("xl:row-start-2");
   });
+
+  it("drops the How billing works section from billing settings", () => {
+    const billing = source("billing.tsx");
+
+    expect(billing).not.toContain("How billing works");
+    expect(billing).not.toContain("Review storage usage");
+    expect(billing).not.toContain("UNLIMITED_PLAN_NOTICE");
+  });
 });

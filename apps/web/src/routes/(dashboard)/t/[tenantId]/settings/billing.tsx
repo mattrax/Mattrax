@@ -14,7 +14,6 @@ import {
   CircleAlert,
   CheckCircle2,
   Download,
-  HardDrive,
   MonitorSmartphone,
 } from "~/components/ui/app-icons";
 import { enterprise, enterpriseQueries } from "~/lib/enterprise";
@@ -26,7 +25,6 @@ import { useCan } from "~/lib/permissions";
 import {
   PLAN_LIMIT_REACHED_BODY,
   PLAN_LIMIT_REACHED_TITLE,
-  UNLIMITED_PLAN_NOTICE,
   formatPlanUsage,
 } from "~/lib/plan-limits";
 import { cn } from "~/lib/utils";
@@ -455,45 +453,6 @@ export default function BillingSettingsPage() {
               </table>
             </div>
           </Show>
-        </Show>
-      </Panel>
-
-      <Panel
-        title="How billing works"
-        description="What counts toward your plan and what stays in Stripe."
-        class="xl:col-span-2"
-        actions={
-          <Button
-            as="a"
-            href={`/t/${params.tenantId}/settings/storage`}
-            variant="outline"
-            size="sm"
-          >
-            <HardDrive class="size-3.5" />
-            Review storage usage
-          </Button>
-        }
-      >
-        <ul class="grid gap-4 text-xs leading-5 text-muted-foreground sm:grid-cols-3">
-          <li>
-            <strong class="font-semibold text-foreground">Enrolled devices</strong>
-            <p class="mt-1">
-              Only enrolled devices are billable. Checked-out devices stop counting.
-            </p>
-          </li>
-          <li>
-            <strong class="font-semibold text-foreground">Automatic seat counts</strong>
-            <p class="mt-1">Your subscription quantity follows the current fleet automatically.</p>
-          </li>
-          <li>
-            <strong class="font-semibold text-foreground">Stripe manages payments</strong>
-            <p class="mt-1">Payment methods, plan changes and cancellations happen in Stripe.</p>
-          </li>
-        </ul>
-        <Show when={billing.data && !billing.data.limitsConfigured}>
-          <p class="mt-4 rounded-lg border border-border bg-surface p-3 text-xs leading-relaxed text-muted-foreground">
-            {UNLIMITED_PLAN_NOTICE}
-          </p>
         </Show>
       </Panel>
     </div>
