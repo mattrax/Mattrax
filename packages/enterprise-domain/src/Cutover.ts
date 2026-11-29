@@ -512,6 +512,8 @@ export type CutoverPreflightQuery = typeof CutoverPreflightQuery.Type;
 
 export const CutoverPreflightSeverity = Schema.Literals(["ok", "info", "warning", "blocker"]);
 
+export type CutoverPreflightSeverity = typeof CutoverPreflightSeverity.Type;
+
 export const CutoverPreflightItem = Schema.Struct({
   id: Schema.String,
   severity: CutoverPreflightSeverity,

@@ -1,4 +1,4 @@
-import type { DeviceQuery } from "@mattrax/enterprise-domain/client";
+import type { DeviceConditionField, DeviceQuery } from "@mattrax/enterprise-domain/client";
 import { DeviceCondition } from "@mattrax/enterprise-domain/client";
 import { FilterBar } from "@mattrax/ui";
 import type { FilterCondition, FilterField, FilterOperator } from "@mattrax/ui";
@@ -350,7 +350,7 @@ const fieldIcons = {
   application: SlidersHorizontal,
   osEdition: SlidersHorizontal,
   group: UsersRound,
-} satisfies Partial<Record<string, typeof Activity>>;
+} satisfies Partial<Record<DeviceConditionField, typeof Activity>>;
 
 const filterFieldsFor = (
   fields: ReadonlyArray<FieldDefinition>,
