@@ -8807,23 +8807,47 @@ export const createEnterpriseService = ({
         : { id: value.id, mode: value.mode ?? "include" },
     );
 
-  const dashboardWidgetRow = (row: typeof schema.dashboardWidget.$inferSelect) => ({
-    id: row.id,
-    type: Schema.decodeUnknownSync(DashboardWidgetType)(row.type),
-    title: row.title,
-    config: row.config,
-    x: row.x,
-    y: row.y,
-    w: row.w,
-    h: row.h,
-    createdAt: iso(row.createdAt),
-    updatedAt: iso(row.updatedAt),
-  });
+  /**
+   * Decode a widget type without throwing into the generator. Client input is
+   * a 400; a stored row with an unknown type is a typed internal failure that
+   * the service boundary logs, never an unhandled defect.
+   */
+  const decodeWidgetType = (value: unknown, source: "input" | "stored") =>
+    Effect.gen(function* () {
+      const type = Option.getOrUndefined(Schema.decodeUnknownOption(DashboardWidgetType)(value));
+
+      if (type === undefined)
+        return yield* Effect.fail(
+          source === "input"
+            ? new EnterpriseBadRequest({ message: "Choose a supported dashboard widget type." })
+            : new EnterpriseInternal({ message: "A dashboard widget has an unsupported type." }),
+        );
+
+      return type;
+    });
+
+  const dashboardWidgetRow = (row: typeof schema.dashboardWidget.$inferSelect) =>
+    Effect.gen(function* () {
+      const type = yield* decodeWidgetType(row.type, "stored");
+
+      return {
+        id: row.id,
+        type,
+        title: row.title,
+        config: row.config,
+        x: row.x,
+        y: row.y,
+        w: row.w,
+        h: row.h,
+        createdAt: iso(row.createdAt),
+        updatedAt: iso(row.updatedAt),
+      };
+    });
 
   const dashboardSummaryRow = (
     row: typeof schema.dashboard.$inferSelect,
     widgetCount: number,
-    previewWidgets: ReadonlyArray<ReturnType<typeof dashboardWidgetRow>> = [],
+    previewWidgets: ReadonlyArray<Effect.Success<ReturnType<typeof dashboardWidgetRow>>> = [],
   ) => ({
     id: row.id,
     name: row.name,
@@ -32195,7 +32219,10 @@ export const createEnterpriseService = ({
           );
 
         const countByDashboard = new Map<string, number>();
-        const previewsByDashboard = new Map<string, Array<ReturnType<typeof dashboardWidgetRow>>>();
+        const previewsByDashboard = new Map<
+          string,
+          Array<Effect.Success<ReturnType<typeof dashboardWidgetRow>>>
+        >();
 
         for (const widget of widgets) {
           countByDashboard.set(
@@ -32206,7 +32233,7 @@ export const createEnterpriseService = ({
 
           // Three widgets are enough for the gallery composition; the fourth
           // would be too small to read at card scale.
-          if (previews.length < 3) previews.push(dashboardWidgetRow(widget));
+          if (previews.length < 3) previews.push(yield* dashboardWidgetRow(widget));
           previewsByDashboard.set(widget.dashboardId, previews);
         }
 
@@ -32288,10 +32315,11 @@ export const createEnterpriseService = ({
         const ctx = yield* requireTenant(request, tenantId);
         const row = yield* requireDashboard(ctx, dashboardId);
         const widgets = yield* loadDashboardWidgets(row.id);
+        const widgetRows = yield* Effect.all(widgets.map((widget) => dashboardWidgetRow(widget)));
 
         return {
           ...dashboardSummaryRow(row, widgets.length),
-          widgets: widgets.map(dashboardWidgetRow),
+          widgets: widgetRows,
         };
       }),
     patchDashboard: (request, tenantId, dashboardId, payload) =>
@@ -32388,7 +32416,7 @@ export const createEnterpriseService = ({
           return yield* Effect.fail(
             new EnterpriseBadRequest({ message: "Widget title is required" }),
           );
-        const type = Schema.decodeUnknownSync(DashboardWidgetType)(body.type);
+        const type = yield* decodeWidgetType(body.type, "input");
         const layout = normalizeWidgetLayout(body);
         const widgetId = WidgetId.make();
         const timestamp = now();
@@ -32414,7 +32442,7 @@ export const createEnterpriseService = ({
           .from(schema.dashboardWidget)
           .where(eq(schema.dashboardWidget.id, widgetId));
 
-        return dashboardWidgetRow(created);
+        return yield* dashboardWidgetRow(created);
       }),
     patchDashboardWidget: (request, tenantId, dashboardId, widgetId, payload) =>
       Effect.gen(function* () {
@@ -32442,9 +32470,10 @@ export const createEnterpriseService = ({
           h?: number;
         } = payload;
 
-        const type = body.type
-          ? Schema.decodeUnknownSync(DashboardWidgetType)(body.type)
-          : Schema.decodeUnknownSync(DashboardWidgetType)(existing.type);
+        const type = yield* decodeWidgetType(
+          body.type === undefined ? existing.type : body.type,
+          body.type === undefined ? "stored" : "input",
+        );
 
         const title = body.title?.trim();
 
@@ -32494,7 +32523,7 @@ export const createEnterpriseService = ({
           .from(schema.dashboardWidget)
           .where(eq(schema.dashboardWidget.id, existing.id));
 
-        return dashboardWidgetRow(updated);
+        return yield* dashboardWidgetRow(updated);
       }),
     deleteDashboardWidget: (request, tenantId, dashboardId, widgetId) =>
       Effect.gen(function* () {

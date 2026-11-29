@@ -83,10 +83,14 @@ export type R2Bucket = {
 
 export class R2FileNotFound extends Schema.TaggedError<R2FileNotFound>()("R2FileNotFound", {
   message: Schema.String,
+  /** Provider code (for example `NoSuchKey`) kept for diagnostics. */
+  code: Schema.optional(Schema.String),
 }) {}
 
 export class R2InternalError extends Schema.TaggedError<R2InternalError>()("R2InternalError", {
   message: Schema.String,
+  /** Provider code (for example `InternalError`) kept for diagnostics. */
+  code: Schema.optional(Schema.String),
 }) {}
 
 export type R2Error = R2FileNotFound | R2InternalError;
@@ -128,27 +132,51 @@ const stringField = (cause: unknown, field: ErrorField): string | undefined => {
   return cause[field];
 };
 
+const MAX_DIAGNOSTIC_MESSAGE = 300;
+
+/**
+ * Keep the provider's explanation for operators without letting credentials or
+ * signed URLs reach a log line or a client. R2 error messages describe the
+ * operation, not the object key, so the text is useful as-is after redaction.
+ */
+const safeDiagnosticMessage = (message: string | undefined): string | undefined => {
+  const text = message?.replaceAll(/\s+/g, " ").trim();
+
+  if (!text) return undefined;
+
+  return text
+    .replaceAll(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [redacted]")
+    .replaceAll(
+      /([?&](?:token|key|signature|sig|secret|password|credential)=)[^&\s]+/gi,
+      "$1[redacted]",
+    )
+    .slice(0, MAX_DIAGNOSTIC_MESSAGE);
+};
+
 export const toR2Error = (cause: unknown): R2Error => {
   if (cause instanceof R2FileNotFound || cause instanceof R2InternalError) return cause;
 
-  const message =
+  const rawMessage =
     cause instanceof Error
       ? cause.message
       : (stringField(cause, "message") ?? "R2 operation failed");
 
+  const message = safeDiagnosticMessage(rawMessage) ?? "R2 operation failed";
   const code = stringField(cause, "code") ?? stringField(cause, "name");
 
   if (code === "NoSuchKey" || code === "NotFound" || code === "404" || /not found/i.test(message)) {
-    return new R2FileNotFound({ message });
+    return new R2FileNotFound({ message, code });
   }
 
-  return new R2InternalError({ message: "R2 operation failed" });
+  return new R2InternalError({ message, code });
 };
 
 const toR2InternalError = (cause: unknown): R2InternalError => {
   const error = toR2Error(cause);
 
-  return error instanceof R2InternalError ? error : new R2InternalError({ message: error.message });
+  return error instanceof R2InternalError
+    ? error
+    : new R2InternalError({ message: error.message, code: error.code });
 };
 
 export class R2 extends Context.Service<R2, R2.Service>()("@mattrax/enterprise-core/R2") {

@@ -67,6 +67,51 @@ const text = (body: string, status: number) =>
     },
   });
 
+const errorTagOf = (error: unknown): string | undefined => {
+  if (typeof error !== "object" || error === null || !("_tag" in error)) return undefined;
+
+  return typeof error._tag === "string" ? error._tag : undefined;
+};
+
+const errorMessageOf = (error: unknown): string | undefined => {
+  if (typeof error !== "object" || error === null || !("message" in error)) return undefined;
+
+  return typeof error.message === "string" ? error.message : undefined;
+};
+
+/**
+ * Provider and signing failures are typed by the service. Answer with the
+ * matching status and its authored copy instead of collapsing every case into
+ * a generic 503. The cause is logged above; the response never includes it.
+ */
+const byodProfileFailure = (error: unknown) => {
+  const message = errorMessageOf(error)?.replaceAll(/\s+/g, " ").trim().slice(0, 300);
+
+  switch (errorTagOf(error)) {
+    case "EnterpriseNotFound":
+      return text(message || "Unknown tenant.", 404);
+    case "EnterpriseNotConfigured":
+      return text(
+        message || "Account-driven enrollment is not fully configured for this organisation.",
+        503,
+      );
+    case "EnterpriseForbidden":
+      return text(message || "Account-driven enrollment is not allowed for this organisation.", 403);
+    case "EnterpriseBadRequest":
+      return text(
+        message || "The BYOD enrollment profile could not be prepared. Start the enrollment again.",
+        400,
+      );
+    case "EnterpriseConflict":
+      return text(
+        message || "The BYOD enrollment conflicts with the current state. Start the enrollment again.",
+        409,
+      );
+    default:
+      return text("The BYOD enrollment service is temporarily unavailable.", 503);
+  }
+};
+
 /** The public origin, which differs from the loopback URL in a self-host. */
 const publicOrigin = (request: {
   readonly url: string;
@@ -296,18 +341,22 @@ export const appleByodRoutes = Layer.mergeAll(
             managedAppleAccount: enrollment.managedAppleAccount,
             byodEnrollmentId: enrollment.id,
           })
-          .pipe(Effect.catch(() => Effect.succeed(undefined)));
-
-        if (!profile)
-          return text(
-            "The BYOD enrollment profile could not be issued. Contact your administrator.",
-            503,
+          .pipe(
+            Effect.tapError((error) =>
+              Effect.logWarning("Apple BYOD profile issuance failed", error),
+            ),
+            Effect.match({
+              onFailure: (error) => ({ ok: false as const, response: byodProfileFailure(error) }),
+              onSuccess: (value) => ({ ok: true as const, value }),
+            }),
           );
 
-        return HttpServerResponse.uint8Array(profile.profile, {
+        if (!profile.ok) return profile.response;
+
+        return HttpServerResponse.uint8Array(profile.value.profile, {
           contentType: "application/x-apple-aspen-config",
           headers: {
-            "content-disposition": disposition(profile.filename),
+            "content-disposition": disposition(profile.value.filename),
             "cache-control": "no-store",
             "x-content-type-options": "nosniff",
           },
