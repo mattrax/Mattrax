@@ -24,6 +24,10 @@ services:
   app:
     image: ghcr.io/mattrax/mattrax:${MATTRAX_VERSION:-latest}
     restart: unless-stopped
+    # The server drains for 10s and force-exits within 15s. Keep Docker's stop
+    # grace above that cap so the process, not the SIGKILL, decides the exit
+    # status. Docker's default is 10s.
+    stop_grace_period: 20s
     depends_on:
       mysql:
         condition: service_healthy

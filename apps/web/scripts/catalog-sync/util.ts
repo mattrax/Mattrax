@@ -1,13 +1,15 @@
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { Duration, Effect, Schedule } from "effect";
 import * as tar from "tar";
 
-const RETRIES = 3;
+/** One initial attempt plus two retries, each waiting twice as long as before. */
+const RETRIES = 2;
 
-const RETRY_DELAY_MS = 500;
+const RETRY_BASE = Duration.millis(500);
 
-const FETCH_TIMEOUT_MS = 60_000;
+const FETCH_TIMEOUT = Duration.seconds(60);
 
 /** A recoverable failure while fetching or parsing an upstream source. */
 export class SourceError extends Error {
@@ -22,58 +24,45 @@ export class SourceError extends Error {
   }
 }
 
-const wait = (milliseconds: number): Promise<void> =>
-  new Promise((resolve) => {
-    setTimeout(resolve, milliseconds);
-  });
+const timeoutError = (source: string): SourceError =>
+  new SourceError(source, "timed out after 60 seconds");
 
-const withRetry = async <T>(operation: () => Promise<T>): Promise<T> => {
-  let lastError: unknown;
+/**
+ * One attempt plus the retry policy. The body read is inside the timed effect:
+ * a server that sends headers and then stalls must not hang the sync forever.
+ * The timeout interrupts the fetch through the abort signal `Effect.tryPromise`
+ * supplies, and a timeout is retried like any other transient failure.
+ */
+const fetchEffect = <A>(
+  url: string,
+  source: string,
+  read: (response: Response) => Promise<A>,
+): Effect.Effect<A, SourceError> =>
+  Effect.tryPromise({
+    try: async (signal) => {
+      const response = await fetch(url, { redirect: "follow", signal });
 
-  for (let attempt = 1; attempt <= RETRIES; attempt += 1) {
-    try {
-      return await operation();
-    } catch (error) {
-      lastError = error;
+      if (!response.ok) throw new SourceError(source, `HTTP ${response.status}`);
 
-      if (attempt < RETRIES) await wait(RETRY_DELAY_MS * attempt);
-    }
-  }
+      try {
+        return await read(response);
+      } catch (cause) {
+        throw new SourceError(source, "failed to read body", cause);
+      }
+    },
+    catch: (cause) =>
+      cause instanceof SourceError ? cause : new SourceError(source, "request failed", cause),
+  }).pipe(
+    Effect.timeout(FETCH_TIMEOUT),
+    Effect.mapError((cause) => (cause instanceof SourceError ? cause : timeoutError(source))),
+    Effect.retry({ schedule: Schedule.exponential(RETRY_BASE), times: RETRIES }),
+  );
 
-  throw lastError;
-};
+export const fetchArrayBuffer = (url: string, source: string = url): Promise<ArrayBuffer> =>
+  Effect.runPromise(fetchEffect(url, source, (response) => response.arrayBuffer()));
 
-const fetchResponse = (url: string, source: string = url): Promise<Response> =>
-  withRetry(async () => {
-    const response = await fetch(url, {
-      redirect: "follow",
-      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-    });
-
-    if (!response.ok) throw new SourceError(source, `HTTP ${response.status}`);
-
-    return response;
-  });
-
-export const fetchArrayBuffer = async (url: string, source: string = url): Promise<ArrayBuffer> => {
-  const response = await fetchResponse(url, source);
-
-  try {
-    return await response.arrayBuffer();
-  } catch (cause) {
-    throw new SourceError(source, "failed to read body", cause);
-  }
-};
-
-export const fetchText = async (url: string, source: string = url): Promise<string> => {
-  const response = await fetchResponse(url, source);
-
-  try {
-    return await response.text();
-  } catch (cause) {
-    throw new SourceError(source, "failed to read body", cause);
-  }
-};
+export const fetchText = (url: string, source: string = url): Promise<string> =>
+  Effect.runPromise(fetchEffect(url, source, (response) => response.text()));
 
 /** Parsed JSON is untrusted vendor data; callers narrow the result themselves. */
 export const fetchJson = async (url: string, source: string = url): Promise<unknown> => {

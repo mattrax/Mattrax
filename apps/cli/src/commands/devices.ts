@@ -317,17 +317,18 @@ const handoverDecrypt = Command.make(
       ),
     );
 
-    const decoded = yield* Effect.tryPromise({
-      try: () => decodeMattraxArchive(text, passphrase),
-      catch: (cause) =>
-        new CliFailure({
-          message:
-            cause instanceof Error
-              ? cause.message
-              : "The archive could not be decrypted with that passphrase.",
-          hint: "The passphrase, or the file, did not match.",
-        }),
-    });
+    const decoded = yield* decodeMattraxArchive(text, passphrase).pipe(
+      Effect.mapError(
+        (cause) =>
+          new CliFailure({
+            message: cause.message,
+            hint:
+              cause._tag === "BadPassphrase"
+                ? "The passphrase is wrong, or the archive was modified. Check the file and passphrase and try again."
+                : "Check that the file is the cutover or handover archive Mattrax exported.",
+          }),
+      ),
+    );
 
     const body = formatJson(decoded.kind === "handover" ? decoded.document : decoded.payload);
     const output = Option.getOrUndefined(config.output);

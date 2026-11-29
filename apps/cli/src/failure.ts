@@ -10,3 +10,16 @@ export class CliFailure extends Schema.TaggedError<CliFailure>()("CliFailure", {
   /** The handler already rendered the failure; do not print it twice. */
   silent: Schema.optional(Schema.Boolean),
 }) {}
+
+/**
+ * The file is not a Mattrax archive, or its envelope is damaged. The passphrase
+ * was not, or could not be, tried.
+ */
+export class MalformedArchive extends Schema.TaggedError<MalformedArchive>()("MalformedArchive", {
+  message: Schema.String,
+}) {}
+
+/** The archive is well-formed but the passphrase does not decrypt it. */
+export class BadPassphrase extends Schema.TaggedError<BadPassphrase>()("BadPassphrase", {
+  message: Schema.String,
+}) {}

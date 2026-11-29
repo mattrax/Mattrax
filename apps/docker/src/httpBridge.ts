@@ -1,4 +1,5 @@
 import { NodeHttpServer } from "@effect/platform-node";
+import { resolveRequestId, withRequestId } from "@mattrax/cloud-services";
 import { Effect, Option, Scope } from "effect";
 import { Headers, HttpServerRequest, HttpServerResponse } from "effect/http";
 
@@ -22,6 +23,20 @@ export type ApiRuntime = {
     drain: (deadlineMs: number) => Promise<"drained" | "interrupted">;
   };
 };
+
+/**
+ * The failure the API would have produced for an unexpected exception: the
+ * documented tagged body (see docs/api/index.md#errors) plus a request id the
+ * operator can quote. The stack still goes to the container log.
+ */
+const internalErrorResponse = (request: Request): Response =>
+  withRequestId(
+    new Response(JSON.stringify({ _tag: "EnterpriseInternal", message: "Internal Server Error" }), {
+      status: 500,
+      headers: { "content-type": "application/json; charset=utf-8" },
+    }),
+    resolveRequestId(request),
+  );
 
 /**
  * Route API traffic through Effect's Node adapter. It owns response streaming
@@ -51,7 +66,7 @@ export const makeApiHttpHandler = (api: ApiRuntime, context: RuntimeContext, sco
           Effect.sync(() => {
             console.error("mattrax self-host: API request failed", error);
 
-            return HttpServerResponse.text("Internal Server Error", { status: 500 });
+            return HttpServerResponse.fromWeb(internalErrorResponse(webRequest));
           }),
         ),
       );
