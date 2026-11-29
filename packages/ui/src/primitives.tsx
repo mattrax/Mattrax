@@ -1,4 +1,5 @@
-import type { ComponentProps } from "@solidjs/web";
+import type { ComponentProps, JSX } from "@solidjs/web";
+import { Show } from "solid-js";
 import { splitProps } from "./lib/solid";
 import { cn } from "./lib/cn";
 
@@ -69,4 +70,60 @@ function Avatar(props: Omit<ComponentProps<"span">, "style"> & { size?: "sm" | "
   );
 }
 
-export { Avatar, Kbd, Separator, Skeleton };
+/**
+ * The mark-plus-name lockup used by the account and tenant switchers.
+ *
+ * The gap and the text column live here rather than in each trigger: when the
+ * mark and the label are laid out as siblings they drift into each other, and
+ * a name stacked above an email loses the shared left edge.
+ */
+function IdentityRow(
+  props: Omit<ComponentProps<"span">, "style" | "children"> & {
+    /** The leading visual: an avatar, a tenant mark or another square icon. */
+    media: JSX.Element;
+    label: JSX.Element;
+    /** A second line, such as an email address or a role. */
+    subtitle?: JSX.Element;
+    /** Rendered after the text column; usually an expand chevron. */
+    trailing?: JSX.Element;
+    /** Override the label's type when the lockup is not the primary content. */
+    labelClass?: string;
+  },
+) {
+  const [local, others] = splitProps(props, [
+    "class",
+    "media",
+    "label",
+    "subtitle",
+    "trailing",
+    "labelClass",
+  ]);
+
+  return (
+    <span
+      data-slot="identity-row"
+      class={cn("flex min-w-0 items-center gap-2.5", local.class)}
+      {...others}
+    >
+      {local.media}
+      <span class="min-w-0 flex-1">
+        <span
+          class={cn(
+            "block truncate text-xs font-medium leading-4 text-foreground",
+            local.labelClass,
+          )}
+        >
+          {local.label}
+        </span>
+        <Show when={local.subtitle}>
+          <span class="mt-0.5 block truncate text-xs leading-4 text-muted-foreground">
+            {local.subtitle}
+          </span>
+        </Show>
+      </span>
+      {local.trailing}
+    </span>
+  );
+}
+
+export { Avatar, IdentityRow, Kbd, Separator, Skeleton };

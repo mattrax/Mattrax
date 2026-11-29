@@ -124,7 +124,9 @@ export default function SectionTabs(props: {
   return (
     <nav
       class={cn(
-        "no-scrollbar relative -mx-4 -mt-5 flex gap-5 overflow-x-auto border-b border-border px-4 sm:-mx-6 sm:-mt-6 sm:px-6 xl:-mx-8 xl:-mt-7 xl:px-8",
+        // Cancel exactly the settings pane's gutter and top padding so the
+        // band spans the full column without riding up over the masthead.
+        "no-scrollbar relative -mx-4 -mt-3 flex gap-5 overflow-x-auto border-b border-border px-4 sm:-mx-6 sm:-mt-4 sm:px-6 xl:-mx-8 xl:-mt-4 xl:px-8",
         props.class,
       )}
       aria-label={props.label}

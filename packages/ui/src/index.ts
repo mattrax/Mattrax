@@ -96,7 +96,7 @@ export {
 
 export { default as PasswordInput, type PasswordInputProps } from "./password-input";
 
-export { Avatar, Kbd, Separator, Skeleton } from "./primitives";
+export { Avatar, IdentityRow, Kbd, Separator, Skeleton } from "./primitives";
 
 export {
   NativeSelect,
