@@ -26,10 +26,14 @@ describe("overview list state", () => {
     ).toBe("error");
   });
 
-  it("keeps a retrying query pending until it settles", () => {
+  it("keeps stale data visible when a refetch fails", () => {
     expect(
-      overviewListState({ data: undefined, isPending: true, error: new Error("offline") }),
-    ).toBe("pending");
+      overviewListState({
+        data: { dashboards: [summary()] },
+        isPending: false,
+        error: new Error("offline"),
+      }),
+    ).toBe("ready");
   });
 
   it("only previews a settled list that has no dashboards", () => {

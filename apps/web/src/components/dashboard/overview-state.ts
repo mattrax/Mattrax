@@ -10,15 +10,25 @@ export type OverviewListState = "pending" | "error" | "empty" | "ready";
  * the pending fallback flashes a whole fake dashboard and its "Create from this
  * layout" action before anyone knows whether an Overview already exists, so an
  * in-flight query must stay pending even though it has no data yet.
+ *
+ * A paused query (offline, retrying) has no data either and stays pending on
+ * purpose: the skeleton is the only truthful state until the list arrives, and
+ * the shell's connection notice owns the offline explanation.
  */
 export function overviewListState(query: {
   readonly data: DashboardListResponse | undefined;
   readonly isPending: boolean;
   readonly error: unknown;
 }): OverviewListState {
+  // Check pending before touching `data`: reading an unsettled query's data
+  // suspends the render, and the skeleton could never paint.
+  if (query.isPending) return "pending";
+
+  // Stale data wins over a failed background refetch: keep the dashboard the
+  // person was reading instead of replacing it with an error page.
   if (query.data) return query.data.dashboards.length > 0 ? "ready" : "empty";
 
-  if (!query.isPending && query.error !== undefined && query.error !== null) return "error";
+  if (query.error !== undefined && query.error !== null) return "error";
 
   return "pending";
 }

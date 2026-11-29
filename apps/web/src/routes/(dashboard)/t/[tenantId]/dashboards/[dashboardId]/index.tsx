@@ -13,7 +13,7 @@ import {
 } from "~/components/dashboard/widget";
 import { DeviceQueryBuilder } from "~/components/dashboard/query-builder";
 import DashboardEmptyState from "~/components/dashboard/empty-state";
-import { Badge } from "@mattrax/ui";
+import { Badge, Skeleton } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
 import { toast } from "~/components/toast";
 import { ScopeTagAssignmentEditor } from "~/components/scope-tags/scope-tag-select";
@@ -234,6 +234,22 @@ function settledQueryData<T>(query: {
   readonly data: T | undefined;
 }): T | undefined {
   return query.isSuccess ? query.data : undefined;
+}
+
+/** The widget grid's shape while the dashboard detail loads. */
+function DashboardWidgetsSkeleton() {
+  return (
+    <div aria-busy="true">
+      <p role="status" class="sr-only">
+        Loading dashboard
+      </p>
+      <div class="grid gap-3 sm:grid-cols-2">
+        <Skeleton class="h-28 rounded-lg" />
+        <Skeleton class="h-28 rounded-lg" />
+        <Skeleton class="h-56 rounded-lg sm:col-span-2" />
+      </div>
+    </div>
+  );
 }
 
 export default function DashboardPage() {
@@ -854,8 +870,19 @@ export default function DashboardPage() {
       </Show>
 
       <Show
-        when={widgets().length > 0}
-        fallback={<DashboardEmptyState writable={writable()} onAdd={openCreate} />}
+        when={settledQueryData(dashboard) && widgets().length > 0}
+        fallback={
+          <Show
+            when={settledQueryData(dashboard)}
+            fallback={
+              <Show when={dashboard.isPending}>
+                <DashboardWidgetsSkeleton />
+              </Show>
+            }
+          >
+            <DashboardEmptyState writable={writable()} onAdd={openCreate} />
+          </Show>
+        }
       >
         <DashboardWidgetBatchProvider widgets={widgets()} tenantId={params.tenantId!}>
           <div

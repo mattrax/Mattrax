@@ -241,12 +241,16 @@ function LoadedOverview(props: {
   const dashboard = useQuery(() => enterpriseQueries.dashboard(props.tenantId, props.summary.id));
   const { can } = useCan();
 
+  // Reading a pending query's data suspends the page, which would hide the
+  // grid skeleton while the selected dashboard is still loading.
+  const settled = () => (dashboard.isSuccess ? dashboard.data : undefined);
+
   return (
     <Page>
       <OverviewHeader
-        name={dashboard.data?.name ?? props.summary.name}
-        description={dashboard.data?.description ?? props.summary.description}
-        isDefault={dashboard.data?.isDefault ?? props.summary.isDefault}
+        name={settled()?.name ?? props.summary.name}
+        description={settled()?.description ?? props.summary.description}
+        isDefault={settled()?.isDefault ?? props.summary.isDefault}
         dashboardId={props.summary.id}
         tenantId={props.tenantId}
         create={props.create}
@@ -260,27 +264,40 @@ function LoadedOverview(props: {
       <OsComplianceSummary tenantId={props.tenantId} />
       <QueryError error={dashboard.error} onRetry={() => void dashboard.refetch()} />
       <Show
-        when={(dashboard.data?.widgets.length ?? 0) > 0}
+        when={dashboard.isPending}
         fallback={
-          <UIEmptyState
-            class="my-10"
-            title="This dashboard is empty"
-            description="Add widgets from the dashboard editor to share tables, charts and notes."
-            action={
-              <Show when={can("dashboards.write")}>
-                <Button
-                  as="a"
-                  href={routes.tenant(props.tenantId).dashboard(props.summary.id, { edit: "1" })}
-                  size="sm"
-                >
-                  Edit dashboard
-                </Button>
+          <Show when={settled()}>
+            {(current) => (
+              <Show
+                when={current().widgets.length > 0}
+                fallback={
+                  <UIEmptyState
+                    class="my-10"
+                    title="This dashboard is empty"
+                    description="Add widgets from the dashboard editor to share tables, charts and notes."
+                    action={
+                      <Show when={can("dashboards.write")}>
+                        <Button
+                          as="a"
+                          href={routes
+                            .tenant(props.tenantId)
+                            .dashboard(props.summary.id, { edit: "1" })}
+                          size="sm"
+                        >
+                          Edit dashboard
+                        </Button>
+                      </Show>
+                    }
+                  />
+                }
+              >
+                <WidgetGrid widgets={current().widgets} tenantId={props.tenantId} />
               </Show>
-            }
-          />
+            )}
+          </Show>
         }
       >
-        <WidgetGrid widgets={dashboard.data?.widgets ?? []} tenantId={props.tenantId} />
+        <OverviewWidgetsSkeleton />
       </Show>
     </Page>
   );
@@ -330,6 +347,9 @@ function PreviewOverview(props: {
 function OverviewSkeleton() {
   return (
     <Page aria-busy="true">
+      <p role="status" class="sr-only">
+        Loading overview
+      </p>
       <PageHeader>
         <PageHeaderBody>
           <Skeleton class="mb-2 h-2.5 w-16" />
@@ -346,6 +366,22 @@ function OverviewSkeleton() {
       </div>
       <Skeleton class="h-48 rounded-xl" />
     </Page>
+  );
+}
+
+/** The widget grid's shape while the selected dashboard's detail is loading. */
+function OverviewWidgetsSkeleton() {
+  return (
+    <div aria-busy="true">
+      <p role="status" class="sr-only">
+        Loading dashboard
+      </p>
+      <div class="grid gap-3 sm:grid-cols-2">
+        <Skeleton class="h-28 rounded-xl" />
+        <Skeleton class="h-28 rounded-xl" />
+        <Skeleton class="h-56 rounded-xl sm:col-span-2" />
+      </div>
+    </div>
   );
 }
 
@@ -400,7 +436,7 @@ export default function TenantOverviewPage() {
         />
       </Match>
       <Match when={state() === "ready"}>
-        <Show when={selected()} fallback={<OverviewSkeleton />}>
+        <Show when={selected()}>
           {(summary) => (
             <LoadedOverview
               tenantId={tenantId()}
