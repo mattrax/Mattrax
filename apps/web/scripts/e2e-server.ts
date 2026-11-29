@@ -2,6 +2,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { rmSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
+import { Duration, Effect, Schedule } from "effect";
 
 /**
  * Serve the dashboard for browser tests.
@@ -203,31 +204,38 @@ process.on("SIGINT", stop);
 
 process.on("SIGTERM", stop);
 
-const waitForServer = async (timeoutMs = 90_000): Promise<void> => {
-  const started = Date.now();
+const probe = Effect.tryPromise({
+  try: async () => {
+    const [health, page] = await Promise.all([
+      fetch("http://localhost:9050/api/health"),
+      fetch("http://localhost:9050/login"),
+    ]);
 
-  while (Date.now() - started < timeoutMs) {
-    try {
-      const health = await fetch("http://localhost:9050/api/health");
-      const page = await fetch("http://localhost:9050/login");
+    if (!health.ok || !page.ok) throw new Error(`health ${health.status}, login ${page.status}`);
+  },
+  catch: (cause) => cause,
+});
 
-      if (health.ok && page.ok) return;
-    } catch {
-      // Not up yet.
-    }
-
-    await new Promise((resolve) => setTimeout(resolve, 500));
-  }
-
-  throw new Error("dev server did not become healthy in time");
-};
-
-await waitForServer();
+/** Poll the two entry points until both answer, bounded by one deadline. */
+const waitForServer = (timeoutMs = 90_000): Effect.Effect<void, unknown> =>
+  probe.pipe(
+    Effect.retry({
+      schedule: Schedule.spaced(Duration.millis(500)),
+      times: Math.max(0, Math.floor(timeoutMs / 500) - 1),
+    }),
+    Effect.timeout(Duration.millis(timeoutMs)),
+  );
 
 // Let the client and SSR optimizers finish writing their caches before
 // Playwright starts driving the browser. A built server has no optimizer to
 // wait for.
-if (mode === "dev") await new Promise((resolve) => setTimeout(resolve, 10_000));
+const settle = mode === "dev" ? Effect.sleep(Duration.seconds(10)) : Effect.void;
+
+// One program, one clock: the readiness deadline and the warm-up delay cannot
+// drift from each other the way hand-rolled Date.now() loops do.
+await Effect.runPromise(waitForServer().pipe(Effect.andThen(settle))).catch(() => {
+  throw new Error("dev server did not become healthy in time");
+});
 
 // Keep the wrapper alive while the dev server runs; Playwright stops it.
 process.stdin.resume();
