@@ -7,13 +7,29 @@ export type ErrorVariant =
   | "validation"
   | "rate-limit"
   | "server"
-  | "network";
+  | "network"
+  | "configuration";
+
+/** The record that won a 412, so the UI can name what changed. */
+export type PreconditionCurrent = {
+  readonly id: string;
+  readonly name: string;
+  readonly updatedAt: string;
+};
 
 export type ErrorPresentation = {
   readonly title: string;
   readonly message: string;
   readonly variant: ErrorVariant;
   readonly tag?: string;
+  /** Backend correlation value safe to quote to support. */
+  readonly reference?: string;
+  /** Extra recovery context for surfaces that can show more than one line. */
+  readonly details?: readonly string[];
+  /** The winning record from a failed optimistic-concurrency check. */
+  readonly current?: PreconditionCurrent;
+  /** The teardown step that could not finish. */
+  readonly step?: string;
 };
 
 /**
@@ -43,6 +59,7 @@ const TITLES: Record<ErrorVariant, string> = {
   "rate-limit": "Too many attempts",
   server: "Something went wrong",
   network: "Connection problem",
+  configuration: "Not configured",
 };
 
 type Mapping = {
@@ -94,6 +111,10 @@ const TAGS = {
   },
   EnterpriseNotConfigured: {
     message: "This feature is not configured for this deployment.",
+    variant: "configuration",
+  },
+  EnterpriseTenantTeardownFailed: {
+    message: "The tenant could not be fully deleted. Some data may remain; try again.",
     variant: "server",
   },
   EnterpriseUpstreamError: {
@@ -209,8 +230,8 @@ const TAGS = {
     variant: "auth",
   },
   StepUpUnavailable: {
-    message: "That confirmation method isn't available. Choose another way to confirm.",
-    variant: "validation",
+    message: "Identity confirmation is temporarily unavailable. Try again shortly.",
+    variant: "server",
   },
   SsoRejected: {
     message: "Single sign-on was rejected. Try again or contact your administrator.",
@@ -228,6 +249,12 @@ const GENERIC_SERVER_MESSAGES = new Set([
   "Something went wrong",
 ]);
 
+const PreconditionCurrentEnvelope = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  updatedAt: Schema.String,
+});
+
 const ErrorEnvelope = Schema.Struct({
   _tag: Schema.optional(Schema.String),
   message: Schema.optional(Schema.String),
@@ -236,6 +263,11 @@ const ErrorEnvelope = Schema.Struct({
   methods: Schema.optional(Schema.Json),
   requestId: Schema.optional(Schema.String),
   status: Schema.optional(Schema.String),
+  retryable: Schema.optional(Schema.Boolean),
+  expectedUpdatedAt: Schema.optional(Schema.String),
+  step: Schema.optional(Schema.String),
+  reference: Schema.optional(Schema.String),
+  current: Schema.optional(PreconditionCurrentEnvelope),
   error: Schema.optional(Schema.Unknown),
 });
 
@@ -283,6 +315,59 @@ const parseJson = (value: string): Schema.Json | undefined => {
   }
 };
 
+/**
+ * Every envelope that could describe this failure. Effect's HTTP client wraps
+ * the decoded body in `error`, and some transports only carry a serialized
+ * message, so a field may live several levels down. The depth cap stops a
+ * pathological message that embeds itself from looping.
+ */
+const failureEnvelopes = (error: RaisedFailure | undefined): ReadonlyArray<ErrorEnvelope> => {
+  const envelopes: Array<ErrorEnvelope> = [];
+
+  const visit = (value: unknown, depth: number): void => {
+    if (value === undefined || value === null || depth > 4) return;
+
+    if (isString(value)) {
+      const parsed = parseJson(value);
+
+      if (parsed !== undefined) visit(parsed, depth + 1);
+
+      return;
+    }
+
+    const envelope = envelopeOf(value as RaisedFailure);
+
+    if (envelope === undefined) return;
+
+    envelopes.push(envelope);
+
+    if (envelope.error !== undefined) visit(envelope.error, depth + 1);
+
+    if (isString(envelope.message)) {
+      const parsed = parseJson(envelope.message);
+
+      if (parsed !== undefined) visit(parsed, depth + 1);
+    }
+  };
+
+  visit(error, 0);
+
+  return envelopes;
+};
+
+const firstField = <T>(
+  envelopes: ReadonlyArray<ErrorEnvelope>,
+  read: (envelope: ErrorEnvelope) => T | undefined,
+): T | undefined => {
+  for (const envelope of envelopes) {
+    const value = read(envelope);
+
+    if (value !== undefined) return value;
+  }
+
+  return undefined;
+};
+
 export const errorTag = (error: RaisedFailure | undefined): string | undefined => {
   if (error === undefined) return undefined;
 
@@ -322,16 +407,8 @@ export const errorTag = (error: RaisedFailure | undefined): string | undefined =
 export type StepUpFailureFields = {
   readonly action?: Schema.Json | undefined;
   readonly methods?: Schema.Json | undefined;
-};
-
-const stepUpFields = (envelope: ErrorEnvelope | undefined): StepUpFailureFields => {
-  const fields = new Map<"action" | "methods", Schema.Json>();
-
-  if (envelope?.action !== undefined) fields.set("action", envelope.action);
-
-  if (envelope?.methods !== undefined) fields.set("methods", envelope.methods);
-
-  return { action: fields.get("action"), methods: fields.get("methods") };
+  readonly reason?: string | undefined;
+  readonly retryable?: boolean | undefined;
 };
 
 /**
@@ -340,37 +417,14 @@ const stepUpFields = (envelope: ErrorEnvelope | undefined): StepUpFailureFields 
  * message.
  */
 export const stepUpFailure = (error: RaisedFailure | undefined): StepUpFailureFields => {
-  if (error === undefined) return {};
+  const envelopes = failureEnvelopes(error);
 
-  if (isString(error)) return stepUpFields(envelopeOf(parseJson(error)));
-
-  const envelope = envelopeOf(error);
-
-  if (envelope === undefined) return {};
-  const own = stepUpFields(envelope);
-
-  if (own.action !== undefined || own.methods !== undefined) return own;
-  const nested = envelopeOf(isRaisedFailure(envelope.error) ? envelope.error : undefined);
-  const fromNested = stepUpFields(nested);
-
-  if (fromNested.action !== undefined || fromNested.methods !== undefined) return fromNested;
-  const message = envelope.message;
-
-  if (isString(message)) {
-    const parsed = envelopeOf(parseJson(message));
-
-    if (parsed !== undefined) {
-      const fromMessage = stepUpFields(parsed);
-
-      if (fromMessage.action !== undefined || fromMessage.methods !== undefined) {
-        return fromMessage;
-      }
-
-      return stepUpFields(envelopeOf(isRaisedFailure(parsed.error) ? parsed.error : undefined));
-    }
-  }
-
-  return {};
+  return {
+    action: firstField(envelopes, (envelope) => envelope.action),
+    methods: firstField(envelopes, (envelope) => envelope.methods),
+    reason: firstField(envelopes, (envelope) => envelope.reason),
+    retryable: firstField(envelopes, (envelope) => envelope.retryable),
+  };
 };
 
 export type ApprovalFailureFields = {
@@ -378,51 +432,79 @@ export type ApprovalFailureFields = {
   readonly status?: string;
 };
 
-const approvalFields = (envelope: ErrorEnvelope | undefined): ApprovalFailureFields => ({
-  requestId: envelope?.requestId,
-  status: envelope?.status,
-});
-
 /**
  * Read the approval handle from a typed API failure. `ApprovalRequired` is a
  * real tagged error, so the fields are usually at the top level; transport
  * wrappers put them under `error` and some add a serialized message.
  */
 export const approvalFailure = (error: RaisedFailure | undefined): ApprovalFailureFields => {
-  if (error === undefined) return {};
+  const envelopes = failureEnvelopes(error);
 
-  if (isString(error)) return approvalFields(envelopeOf(parseJson(error)));
+  return {
+    requestId: firstField(envelopes, (envelope) => envelope.requestId),
+    status: firstField(envelopes, (envelope) => envelope.status),
+  };
+};
 
-  const envelope = envelopeOf(error);
+export type PreconditionFailureFields = {
+  readonly current?: PreconditionCurrent | undefined;
+  readonly expectedUpdatedAt?: string | undefined;
+};
 
-  if (envelope === undefined) return {};
-  const own = approvalFields(envelope);
+/** Read the winning record from a 412 so the UI can say what actually changed. */
+export const preconditionFailure = (
+  error: RaisedFailure | undefined,
+): PreconditionFailureFields => {
+  const envelopes = failureEnvelopes(error);
+  const current = firstField(envelopes, (envelope) => envelope.current);
 
-  if (own.requestId !== undefined) return own;
-  const nested = envelopeOf(isRaisedFailure(envelope.error) ? envelope.error : undefined);
-  const fromNested = approvalFields(nested);
-
-  if (fromNested.requestId !== undefined) return fromNested;
-  const message = envelope.message;
-
-  if (isString(message)) {
-    const parsed = envelopeOf(parseJson(message));
-
-    if (parsed !== undefined) {
-      const fromMessage = approvalFields(parsed);
-
-      if (fromMessage.requestId !== undefined) return fromMessage;
-
-      return approvalFields(envelopeOf(isRaisedFailure(parsed.error) ? parsed.error : undefined));
-    }
-  }
-
-  return {};
+  return {
+    current: current
+      ? { id: current.id, name: current.name, updatedAt: current.updatedAt }
+      : undefined,
+    expectedUpdatedAt: firstField(envelopes, (envelope) => envelope.expectedUpdatedAt),
+  };
 };
 
 const isTechnical = (message: string) =>
-  /^(Decode error|HttpClientError|TypeError|FiberFailure|Error:)/i.test(message) ||
-  /undeclared status code|https?:\/\/|at .+\(.+:\d+:\d+\)/i.test(message);
+  /^(Decode error|HttpClientError|TypeError|FiberFailure|Error:|Unhandled)/i.test(message) ||
+  /undeclared status code|at .+\(.+:\d+:\d+\)/i.test(message) ||
+  /\b(?:SELECT|INSERT|UPDATE|DELETE)\b[\s\S]{0,80}\b(?:FROM|INTO|SET)\b/i.test(message) ||
+  /syntax error|SQLSTATE|constraint failed|relation "|duplicate key|ECONNREFUSED|ENOTFOUND|ETIMEDOUT/i.test(
+    message,
+  );
+
+/**
+ * Tags whose wire message is an implementation detail rather than operator
+ * copy. Everything else trusts the backend text when it is not generic,
+ * technical or a bare tag name.
+ */
+const UNTRUSTED_SERVER_MESSAGE_TAGS: ReadonlySet<string> = new Set([
+  "EnterpriseInternal",
+  "EnterpriseDbError",
+  "EnterpriseR2InternalError",
+  "EnterpriseUpstreamError",
+  "EnterpriseStripeError",
+  "PasswordUnavailable",
+  "PasswordCheckUnavailable",
+  "SessionUnavailable",
+  "SessionSignOutUnavailable",
+  "EmailUnavailable",
+  "SsoRejected",
+]);
+
+/** The correlation value the API appends to an unexpected failure message. */
+const REFERENCE_PATTERN = /\(Reference:\s*([A-Za-z0-9_-]+)\)/i;
+
+const safeServerMessage = (tag: string, rawMessage: string | undefined): string | undefined => {
+  if (!rawMessage) return undefined;
+  if (TAG_PATTERN.test(rawMessage)) return undefined;
+  if (GENERIC_SERVER_MESSAGES.has(rawMessage)) return undefined;
+  if (isTechnical(rawMessage)) return undefined;
+  if (UNTRUSTED_SERVER_MESSAGE_TAGS.has(tag)) return undefined;
+
+  return rawMessage;
+};
 
 export const errorPresentation = (
   error: RaisedFailure | undefined,
@@ -433,8 +515,35 @@ export const errorPresentation = (
     (error === undefined ? undefined : messageOf(error)) ?? (isString(error) ? error : undefined);
   const parsed = rawMessage ? parseJson(rawMessage) : undefined;
   const tag = directTag ?? errorTag(parsed) ?? (rawMessage ? errorTag(rawMessage) : undefined);
+  const envelopes = failureEnvelopes(error);
+  const reason = firstField(envelopes, (envelope) => envelope.reason);
+  const retryable = firstField(envelopes, (envelope) => envelope.retryable);
+  const reference =
+    firstField(envelopes, (envelope) => envelope.reference) ??
+    (rawMessage ? REFERENCE_PATTERN.exec(rawMessage)?.[1] : undefined);
+  const current = firstField(envelopes, (envelope) => envelope.current);
+  const step = firstField(envelopes, (envelope) => envelope.step);
+  const details: Array<string> = [];
 
-  const reason = envelopeOf(error)?.reason;
+  if (current)
+    details.push(
+      'The latest version is "' + current.name + '", updated ' + current.updatedAt + ".",
+    );
+
+  if (step) details.push("Failed step: " + step + ".");
+
+  const build = (variant: ErrorVariant, message: string): ErrorPresentation => ({
+    title: TITLES[variant],
+    message: reference ? message + " (Reference: " + reference + ")" : message,
+    variant,
+    tag,
+    reference,
+    details: details.length > 0 ? details : undefined,
+    current: current
+      ? { id: current.id, name: current.name, updatedAt: current.updatedAt }
+      : undefined,
+    step,
+  });
 
   if (tag === "NewPasswordRejected" && reason) {
     const message = Match.value(reason).pipe(
@@ -448,61 +557,59 @@ export const errorPresentation = (
       Match.orElse(() => "Choose a stronger, less predictable password."),
     );
 
-    return { title: TITLES.validation, message, variant: "validation", tag };
+    return build("validation", message);
+  }
+
+  // A step-up outage is infrastructure, not a bad proof. `configuration` means
+  // no factor is available at all; anything retryable stays a server problem
+  // so the UI does not send the operator looking for another method.
+  if (tag === "StepUpUnavailable") {
+    const configuration = reason === "configuration" || retryable === false;
+    const message = safeServerMessage(tag, rawMessage);
+
+    return build(
+      configuration ? "configuration" : "server",
+      message ??
+        (configuration
+          ? "No way to confirm your identity is available for this account. Ask an administrator to set up a confirmation method."
+          : "Identity confirmation is temporarily unavailable. Try again shortly."),
+    );
   }
 
   const mapped = tag ? tagsByName.get(tag) : undefined;
 
   if (tag && mapped) {
-    const serverMessage = rawMessage && !TAG_PATTERN.test(rawMessage) ? rawMessage : undefined;
+    return build(mapped.variant, safeServerMessage(tag, rawMessage) ?? mapped.message);
+  }
 
-    const canUseServerMessage =
-      serverMessage &&
-      !GENERIC_SERVER_MESSAGES.has(serverMessage) &&
-      !isTechnical(serverMessage) &&
-      [
-        "EnterpriseBadRequest",
-        "EnterpriseNotFound",
-        "EnterpriseForbidden",
-        "EnterprisePermissionDenied",
-        "EnterpriseNotConfigured",
-      ].includes(tag);
-
-    return {
-      title: TITLES[mapped.variant],
-      message: canUseServerMessage ? serverMessage : mapped.message,
-      variant: mapped.variant,
-      tag,
-    };
+  // A recognised tag without copy is still a backend-authored failure. Never
+  // fall through to message sniffing, which can call an offline device a
+  // connection problem.
+  if (tag) {
+    return build("server", safeServerMessage(tag, rawMessage) ?? fallback);
   }
 
   if (rawMessage) {
     if (/too many requests|rate limit|status 429|with 429/i.test(rawMessage))
-      return {
-        title: TITLES["rate-limit"],
-        message: "Too many attempts. Wait a minute and try again.",
-        variant: "rate-limit",
-      };
+      return build("rate-limit", "Too many attempts. Wait a minute and try again.");
 
-    if (/failed to fetch|network|connection|offline|load failed/i.test(rawMessage))
-      return {
-        title: TITLES.network,
-        message: "Can't reach the server. Check your connection and try again.",
-        variant: "network",
-      };
+    // Bare words such as "offline" or "connection" appear in domain messages
+    // ("device offline"); only transport-shaped failures are network errors.
+    if (
+      /failed to fetch|network ?error|network request failed|connection (refused|reset|closed)|load failed|ERR_(?:INTERNET|NETWORK)/i.test(
+        rawMessage,
+      )
+    )
+      return build("network", "Can't reach the server. Check your connection and try again.");
 
     if (/decode error|undeclared status code|unexpected response/i.test(rawMessage))
-      return {
-        title: TITLES.server,
-        message: "The server returned an unexpected response. Try again shortly.",
-        variant: "server",
-      };
+      return build("server", "The server returned an unexpected response. Try again shortly.");
 
     if (!isTechnical(rawMessage) && !GENERIC_SERVER_MESSAGES.has(rawMessage))
-      return { title: TITLES.validation, message: rawMessage, variant: "validation" };
+      return build("validation", rawMessage);
   }
 
-  return { title: TITLES.server, message: fallback, variant: "server" };
+  return build("server", fallback);
 };
 
 export const errorMessage = (error: RaisedFailure | undefined, fallback?: string): string =>

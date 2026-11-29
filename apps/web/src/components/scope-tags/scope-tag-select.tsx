@@ -3,6 +3,7 @@ import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
+import { errorPresentation, raisedFailure } from "~/lib/errors";
 import { useCan } from "~/lib/permissions";
 import { cn } from "~/lib/utils";
 import { Input } from "@mattrax/ui";
@@ -201,6 +202,8 @@ export function ScopeTagAssignmentEditor(props: {
   });
 
   const noun = () => resourceNoun[props.resourceType];
+  const currentFailure = () => errorPresentation(raisedFailure(current.error));
+  const saveFailure = () => errorPresentation(raisedFailure(saveError()));
 
   if (!readable())
     return (
@@ -250,13 +253,13 @@ export function ScopeTagAssignmentEditor(props: {
           {props.saveLabel ?? "Save tags"}
         </Button>
         <Show when={current.isError}>
-          <span class="text-xs text-destructive">
-            Could not load the current tags. Reload before saving.
+          <span role="alert" class="text-xs text-destructive">
+            {currentFailure().message} Reload before saving.
           </span>
         </Show>
         <Show when={saveError()}>
           <span role="alert" class="text-xs text-destructive">
-            Could not save the tags. Try again.
+            {saveFailure().message}
           </span>
         </Show>
         <Show when={current.data?.assignments.length === 0}>

@@ -3,7 +3,11 @@ import {
   EnterpriseDbError,
   EnterpriseForbidden,
   EnterpriseInternal,
+  EnterpriseNotConfigured,
   EnterprisePermissionDenied,
+  EnterprisePreconditionFailed,
+  EnterpriseTenantTeardownFailed,
+  StepUpUnavailable,
 } from "@mattrax/enterprise-domain/client";
 import { describe, expect, it } from "vitest";
 import { errorPresentation } from "./errors";
@@ -49,5 +53,125 @@ describe("errorPresentation", () => {
 
     expect(presentation.message).not.toContain("connection refused");
     expect(presentation.variant).toBe("server");
+  });
+
+  it("keeps backend-authored recovery text for a tagged conflict", () => {
+    const presentation = errorPresentation(
+      new EnterpriseConflict({
+        message: "The last platform administrator cannot be demoted.",
+      }),
+    );
+
+    expect(presentation).toMatchObject({
+      tag: "EnterpriseConflict",
+      variant: "validation",
+      message: "The last platform administrator cannot be demoted.",
+    });
+  });
+
+  it("exposes the winning record from a failed precondition", () => {
+    const presentation = errorPresentation(
+      new EnterprisePreconditionFailed({
+        message: "This policy changed while you were editing it.",
+        current: {
+          id: "pol_1",
+          name: "Baseline policy",
+          updatedAt: "2026-11-29T08:00:00.000Z",
+        },
+      }),
+    );
+
+    expect(presentation.current).toEqual({
+      id: "pol_1",
+      name: "Baseline policy",
+      updatedAt: "2026-11-29T08:00:00.000Z",
+    });
+    expect(presentation.details).toEqual([
+      'The latest version is "Baseline policy", updated 2026-11-29T08:00:00.000Z.',
+    ]);
+  });
+
+  it("names the failed teardown step instead of calling it a network problem", () => {
+    const presentation = errorPresentation(
+      new EnterpriseTenantTeardownFailed({
+        message: "Device offline while removing enrolment.",
+        step: "enrolment",
+      }),
+    );
+
+    expect(presentation).toMatchObject({
+      tag: "EnterpriseTenantTeardownFailed",
+      variant: "server",
+      message: "Device offline while removing enrolment.",
+      step: "enrolment",
+    });
+    expect(presentation.variant).not.toBe("network");
+    expect(presentation.details).toContain("Failed step: enrolment.");
+  });
+
+  it("treats a retryable step-up outage as a server problem", () => {
+    const presentation = errorPresentation(
+      new StepUpUnavailable({
+        message: "The passkey service is restarting.",
+        reason: "storage",
+        retryable: true,
+      }),
+    );
+
+    expect(presentation).toMatchObject({
+      variant: "server",
+      message: "The passkey service is restarting.",
+    });
+  });
+
+  it("keeps an unconfigured step-up method out of the retry loop", () => {
+    const presentation = errorPresentation(
+      new StepUpUnavailable({
+        message: "No passkey is enrolled for this account.",
+        reason: "configuration",
+        retryable: false,
+      }),
+    );
+
+    expect(presentation).toMatchObject({
+      variant: "configuration",
+      message: "No passkey is enrolled for this account.",
+    });
+  });
+
+  it("presents missing billing configuration as a setup step, not an outage", () => {
+    const presentation = errorPresentation(
+      new EnterpriseNotConfigured({
+        message: "Billing is not configured for this deployment. Add Stripe credentials to enable it.",
+      }),
+    );
+
+    expect(presentation).toMatchObject({
+      tag: "EnterpriseNotConfigured",
+      variant: "configuration",
+      message:
+        "Billing is not configured for this deployment. Add Stripe credentials to enable it.",
+    });
+  });
+
+  it("does not call a domain message about an offline device a network failure", () => {
+    const presentation = errorPresentation({ message: "The device is offline." });
+
+    expect(presentation).toMatchObject({
+      variant: "validation",
+      message: "The device is offline.",
+    });
+  });
+
+  it("shows the correlation reference for an unexpected failure", () => {
+    const presentation = errorPresentation(
+      new EnterpriseInternal({
+        message: "SQL exploded (Reference: mtrx-abc123)",
+      }),
+    );
+
+    expect(presentation).toMatchObject({ variant: "server", reference: "mtrx-abc123" });
+    expect(presentation.message).toContain("Reference: mtrx-abc123");
+    expect(presentation.message).not.toContain("SQL");
   });
 });
