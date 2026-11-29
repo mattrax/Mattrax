@@ -137,6 +137,7 @@ import { MysqlClient } from "@effect/sql-mysql2";
 import { decodeDeploymentCredentials } from "@mattrax/google-workspace";
 import type { GoogleWorkspaceCredentials } from "@mattrax/google-workspace";
 import { env as apiEnv } from "./env.js";
+import { apiDocsHtml } from "./apiDocs.js";
 import { deviceIdentityHeaders } from "./deviceIdentity.js";
 import { parseTrustedPeerAddresses } from "./trustedPeer.js";
 import { resolveDeploymentBranding } from "./onboardingBranding.js";
@@ -384,22 +385,6 @@ const openApiResponse = () => {
  */
 const managementWebhookOpenApiResponse = () =>
   HttpServerResponse.jsonUnsafe(managementWebhookOpenApi());
-
-const apiDocsHtml = `<!doctype html>
-<html>
-  <head>
-    <meta charset="utf-8" />
-    <title>Mattrax Cloud API</title>
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-  </head>
-  <body>
-    <div id="api-reference"></div>
-    <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference@latest/dist/browser/standalone.min.js" crossorigin></script>
-    <script>
-      window.Scalar.createApiReference("#api-reference", { url: "/api/openapi.json" });
-    </script>
-  </body>
-</html>`;
 
 const apiDocsResponse = () => HttpServerResponse.html(apiDocsHtml);
 
