@@ -55,9 +55,9 @@ test.describe("group membership", () => {
     await gotoHydrated(page, `/t/${tenant.slug}/groups/${group.id}`);
     await page.getByRole("button", { name: /^devices$/i }).click();
 
-    // The old "first 200" note is gone; the picker always states its page and
-    // total.
-    await expect(page.getByText(/Page 1 of 1/)).toBeVisible();
+    // The old "first 200" note and pagination footer are gone; the table
+    // header states how many rows are loaded out of the total.
+    await expect(page.getByText("0 of 0")).toBeVisible();
     await expect(page.getByPlaceholder(/search name, serial, asset tag/i)).toBeVisible();
     await expect(page.getByText(/No devices assigned/)).toBeVisible();
   });

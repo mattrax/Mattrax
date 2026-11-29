@@ -42,6 +42,7 @@ const settingsRects = (page: Page) =>
       masthead: box('[data-slot="settings-masthead"]'),
       content: box('[data-slot="settings-content"]'),
       title: box('[data-slot="settings-masthead"] h1'),
+      firstPanel: box('[data-slot="settings-content"] [role="region"][aria-labelledby]'),
       firstPanelTitle: box('[data-slot="settings-content"] [role="region"][aria-labelledby] h2'),
       viewportWidth: window.innerWidth,
       documentWidth: document.documentElement.scrollWidth,
@@ -167,7 +168,10 @@ test.describe("dashboard shell layout", () => {
 
       expect(desktop.masthead.x).toBeCloseTo(desktop.content.x, 0);
       expect(desktop.masthead.width).toBeCloseTo(desktop.content.width, 0);
-      expect(desktop.title.x).toBeCloseTo(desktop.firstPanelTitle.x, 0);
+      // The masthead shares the pane's gutter, so the title lines up with the
+      // panel card edge rather than the pane border or the card's inset heading.
+      expect(desktop.title.x).toBeCloseTo(desktop.firstPanel.x, 0);
+      expect(desktop.firstPanelTitle.x).toBeGreaterThan(desktop.title.x);
       expect(desktop.masthead.height).toBeLessThanOrEqual(112);
       expect(desktop.firstPanelTitle.y - desktop.masthead.bottom).toBeLessThanOrEqual(40);
 
@@ -177,7 +181,7 @@ test.describe("dashboard shell layout", () => {
 
       const mobile = await settingsRects(page);
 
-      expect(mobile.title.x).toBeCloseTo(mobile.firstPanelTitle.x, 0);
+      expect(mobile.title.x).toBeCloseTo(mobile.firstPanel.x, 0);
       expect(mobile.masthead.height).toBeLessThanOrEqual(128);
       expect(mobile.firstPanelTitle.y - mobile.masthead.bottom).toBeLessThanOrEqual(88);
       expect(mobile.documentWidth).toBeLessThanOrEqual(mobile.viewportWidth);

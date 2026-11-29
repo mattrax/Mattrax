@@ -266,10 +266,11 @@ test.describe("device fleet management", () => {
     // Original: "searches, filters and exports the device list"
     {
 
-      // The filter bar is rendered and paginates even with no devices.
+      // The filter bar and the table header's row count render even with no
+      // devices; infinite tables no longer carry a pagination footer.
       await expect(page.getByRole("button", { name: "Filter", exact: true })).toBeVisible();
-      await expect(page.getByText("Page 1 of 1")).toBeVisible();
-      await expect(page.getByRole("button", { name: /previous/i })).toBeDisabled();
+      await expect(page.getByText("0 of 0")).toBeVisible();
+      await expect(page.getByRole("button", { name: /previous/i })).toHaveCount(0);
 
       // The search endpoint is tenant-scoped and returns the agreed shape.
       const found = await api<{ devices: unknown[]; total: number }>(
@@ -318,9 +319,11 @@ test.describe("device fleet management", () => {
         "Name,Serial,Model,Platform,Status,OS version,OS build,Last seen,Enrolled at,Asset tag,Model number,FileVault,Activation,Battery health,Capabilities,Inventory updated,Notes,Groups,Local accounts\r\n",
       );
 
-      // The toolbar action downloads a dated CSV file.
+      // Export lives with the device CSV tools in settings. The toolbar action
+      // still downloads a dated CSV file.
+      await gotoHydrated(page, `/t/${tenant.slug}/settings/attributes`);
       const download = page.waitForEvent("download");
-      await page.getByRole("button", { name: /export csv/i }).click();
+      await page.getByRole("button", { name: "Export devices", exact: true }).click();
       expect((await download).suggestedFilename()).toMatch(/^devices-\d{4}-\d{2}-\d{2}\.csv$/);
     }
 
@@ -523,9 +526,10 @@ test.describe("device fleet management", () => {
         method: "POST",
         body: JSON.stringify({ name: "Staff" }),
       });
-      await gotoHydrated(page, `/t/${tenant.id}/devices`);
-
-      await page.getByRole("button", { name: /import csv/i }).click();
+      // Import moved to the enrollment settings, which links back to the
+      // devices page with the dialog already open.
+      await gotoHydrated(page, `/t/${tenant.slug}/settings/enrollment`);
+      await page.getByRole("link", { name: "Import CSV", exact: true }).click();
       const dialog = page.getByRole("dialog");
       await expect(dialog.getByText("Import pre-registered devices")).toBeVisible();
       const input = page.locator('input[type="file"]');
@@ -824,11 +828,14 @@ test.describe("device fleet management", () => {
     // The fixture names rows one-based ("Virtual Device 199") but ids are
     // zero-based ("device-198").
     await expect(rows.first()).toHaveAttribute("data-row-id", "device-198");
-    await expect(viewport).not.toHaveAttribute("data-virtualized", "true");
+    // Infinite tables virtualize from their first page, so filtering does not
+    // swap the scroller out. The count still describes the matched set.
+    await expect(table).toHaveAttribute("aria-rowcount", "2");
 
     await search.fill("no-such-device");
     await expect(page.getByText(/No matches for/)).toBeVisible();
     await search.fill("");
+    await expect(table).toHaveAttribute("aria-rowcount", "201");
     await expect(viewport).toHaveAttribute("data-virtualized", "true");
     expect(await rows.count()).toBeLessThanOrEqual(40);
   });
@@ -910,10 +917,15 @@ test.describe("device fleet management", () => {
       await gotoHydrated(page, `/t/${tenant.slug}/devices`);
 
       const viewport = page.getByRole("region", { name: "Data table" });
+      const table = page.getByRole("table", { name: "Data table" });
       const rows = viewport.locator("tbody tr[data-row-id]");
 
-      await expect(viewport).not.toHaveAttribute("data-virtualized", "true");
-      await expect(rows).toHaveCount(50);
+      // The default fleet table loads through the infinite table, which keeps
+      // the virtualizer engaged from its first page.
+      await expect(viewport).toHaveAttribute("data-virtualized", "true");
+      await expect(table).toHaveAttribute("aria-rowcount", "51");
+      expect(await rows.count()).toBeGreaterThan(0);
+      expect(await rows.count()).toBeLessThanOrEqual(50);
       await rows.first().focus();
 
       for (let index = 0; index < 35; index++) await page.keyboard.press("ArrowDown");
@@ -921,13 +933,9 @@ test.describe("device fleet management", () => {
       const active = page.locator('tr[data-row-id="device-35"]');
       await expect(active).toBeFocused();
       await expect(active).toBeInViewport();
-      // The dashboard shell scrolls inside `#main`, not the document, so that is
-      // the scrollport that must have moved to keep the focused row visible.
-      await expect
-        .poll(() =>
-          page.evaluate(() => document.getElementById("main")?.scrollTop ?? window.scrollY),
-        )
-        .toBeGreaterThan(0);
+      // Infinite tables scroll their own region, so that is the scrollport that
+      // must have moved to keep the focused row visible.
+      await expect.poll(() => viewport.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
     }
   });
 

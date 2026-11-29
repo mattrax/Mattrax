@@ -207,7 +207,10 @@ describe("settings UI contracts", () => {
 
     expect(about).toContain(`{noticesOpen() ? "Hide" : "Show"} open-source licences`);
     expect(about).toContain("const [noticesOpen, setNoticesOpen] = createSignal(false)");
-    expect(about).toContain("enabled: enabled() && !isServer");
+    // The inventory loads on the first expand; a disabled query held the
+    // settings pane open, so the page drives the request itself.
+    expect(about).toContain("const setNotices = (open: boolean)");
+    expect(about).toContain("void loadLicences()");
     expect(about).toContain("https://github.com/oscartbeaumont/mattraxe");
     expect(about).toContain("DEPLOYMENT_ID");
     expect(about).toContain("/api/version");

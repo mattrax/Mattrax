@@ -449,7 +449,7 @@ test.describe("invitations", () => {
       page
         .getByRole("dialog", { name: "Invite an administrator" })
         .getByRole("alert")
-        .filter({ hasText: /conflicts with something that already exists/i }),
+        .filter({ hasText: /already a member of this tenant/i }),
     ).toBeVisible();
     await expect(page.getByText("Email sent", { exact: true })).toHaveCount(0);
   });

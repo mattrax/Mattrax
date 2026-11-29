@@ -53,7 +53,8 @@ test.describe("RBAC UI gating", () => {
     await expect(page.getByRole("button", { name: "Import tenant", exact: true })).toBeVisible();
 
     await gotoHydrated(page, `${base}/settings/backups`);
-    await expect(page.getByText("Automatic tenant backups")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Tenant backups", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Back up now", exact: true })).toBeVisible();
 
     await expect(
       page

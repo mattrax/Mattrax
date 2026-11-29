@@ -44,9 +44,17 @@ test.describe("dashboards", () => {
     // Original case: "filters the device table with a shareable query".
     const query = "platform is apple and staleDays at least 14";
     await gotoHydrated(page, `/t/${tenant.id}/devices?query=${encodeURIComponent(query)}`);
-    await expect(page.getByRole("button", { name: /Query 2 conditions/ })).toBeVisible();
+    // The advanced query lives inside the one filter control; its active count
+    // is on the trigger.
+    await expect(
+      page.getByRole("button", { name: /Filter \(including 2 advanced conditions\)/ }),
+    ).toBeVisible();
     await expect(page).toHaveURL(/query=platform/);
-    await page.getByRole("button", { name: /Query 2 conditions/ }).click();
+    await page.getByRole("button", { name: /Filter \(including 2 advanced conditions\)/ }).click();
+    // Active advanced conditions open the embedded editor automatically; only
+    // expand it when the panel was opened without an active query.
+    const advanced = page.getByRole("button", { name: /Advanced query/ });
+    if ((await advanced.getAttribute("aria-expanded")) !== "true") await advanced.click();
     await expect(page.getByRole("button", { name: /Platform is Apple/ })).toBeVisible();
     await expect(
       page.getByRole("button", { name: /Days since check-in at least 14/ }),

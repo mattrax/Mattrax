@@ -331,6 +331,9 @@ test.describe("tenant settings", () => {
     await expect(inviteRole.locator(`option[value="builtin:auditor"]`)).toHaveText("Auditor");
     await expect(inviteRole.locator(`option[value="builtin:member"]`)).toHaveText("Member");
     await inviteDialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    // The dialog traps input until its exit animation finishes, so wait for it
+    // to unmount before opening the inline role form underneath.
+    await expect(inviteDialog).toBeHidden();
 
     // creates a custom RBAC role
     await page.getByRole("button", { name: "Create role" }).first().click();
