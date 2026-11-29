@@ -502,10 +502,15 @@ POST   /api/v1/tenants/:tenantId/backups/restore/preview
 POST   /api/v1/tenants/:tenantId/backups/restore
 ```
 
-Manual runs, pin, unpin, delete and restore require owner. Every action is audited
-(`backup.pinned`, `backup.unpinned`, `backup.deleted`, `tenant.restored`). Download, pin,
-delete and restore each require a matching step-up action (`backup-download`,
-`backup-pin`, `backup-delete`, `backup-restore`).
+Manual runs, pin, unpin, delete, restore and preview require owner. Every action is
+audited (`backup.pinned`, `backup.unpinned`, `backup.deleted`, `tenant.restored`).
+Download, pin, delete and restore each require a matching step-up action
+(`backup-download`, `backup-pin`, `backup-delete`, `backup-restore`).
+
+`POST /backups/restore/preview` is read-only, requires `backups.write`, takes no
+step-up or approval, and is bounded by the same 8 MB bundle limit as a restore. It
+returns only the names of policies whose configuration payloads or scopes differ; it
+never returns configuration data.
 
 Deleting a run removes its R2 object first and then the row, so a storage failure keeps
 the row (and the pointer) for a retry. Runs still in progress cannot be pinned or

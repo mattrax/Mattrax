@@ -145,8 +145,8 @@ test.describe("tenant backups", () => {
     expect(bundle.tenant.slug).toBe(tenant.slug);
 
     // Restore is upload-only: choose the downloaded file, review the diff,
-    // type the slug and confirm. The backup was taken from this tenant, so no
-    // uploaded application files should be reported as missing.
+    // type the slug and confirm. This fixture has no uploaded applications, so
+    // the missing-file warning must stay hidden.
     await gotoHydrated(page, `/t/${tenant.id}/settings/backups`);
     await page.getByRole("button", { name: "Restore from file" }).click();
     const dialog = page.getByRole("dialog");
@@ -156,6 +156,7 @@ test.describe("tenant backups", () => {
       buffer: Buffer.from(bundleText),
     });
     await expect(dialog.getByText("replaced verbatim from the file")).toBeVisible();
+    await expect(dialog.getByText(/needs? their files re-uploaded/)).toHaveCount(0);
     await dialog.getByPlaceholder(tenant.slug).fill(tenant.slug);
     await dialog.getByRole("button", { name: "Restore tenant" }).click();
     await confirmStepUp(page);

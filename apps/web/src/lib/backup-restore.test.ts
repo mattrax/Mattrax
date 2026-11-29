@@ -42,6 +42,7 @@ const bundle: TenantExportEnvelope = {
 describe("restore preview", () => {
   it("matches collections by normalised name and reports added, removed and changed rows", () => {
     const preview = previewTenantRestore(bundle, {
+      organizationId: "org-1",
       profile: {
         name: "Acme",
         // Restore keeps the tenant URL, so a differing slug is not a change.
@@ -181,6 +182,82 @@ describe("restore preview", () => {
     expect(missingInstaller.applicationsWithoutFiles).toBe(1);
   });
 
+  it("does not report a same-tenant uploaded application as changed just because list rows omit r2Key", () => {
+    const preview = previewTenantRestore(
+      {
+        ...bundle,
+        applications: [
+          {
+            key: "a1",
+            name: "Slack",
+            platform: "apple",
+            source: "upload",
+            groupKeys: [],
+            r2Key: "a/org-1/slack/package",
+            installers: [
+              {
+                platform: "apple",
+                source: "upload",
+                bundleId: "com.slack",
+                version: "1.0",
+                fileName: "Slack.pkg",
+                sha256: "abc",
+                priority: 1,
+                r2Key: "a/org-1/slack/installer",
+              },
+              {
+                platform: "apple",
+                source: "manifest",
+                bundleId: "com.slack",
+                version: "1.0",
+                manifestUrl: "https://example.test/manifest.plist",
+                priority: 0,
+              },
+            ],
+          },
+        ],
+      } as TenantExportEnvelope,
+      {
+        organizationId: "org-1",
+        applications: [
+          {
+            name: "Slack",
+            platform: "apple",
+            source: "upload",
+            installers: [
+              // List rows are preference-sorted and never carry r2Key.
+              {
+                platform: "apple",
+                source: "manifest",
+                bundleId: "com.slack",
+                version: "1.0",
+                manifestUrl: "https://example.test/manifest.plist",
+                priority: 0,
+              },
+              {
+                platform: "apple",
+                source: "upload",
+                bundleId: "com.slack",
+                version: "1.0",
+                fileName: "Slack.pkg",
+                sha256: "abc",
+                priority: 1,
+              },
+            ],
+          },
+        ],
+      },
+    );
+
+    expect(preview.applicationsWithoutFiles).toBe(0);
+    expect(preview.collections.applications).toMatchObject({
+      added: [],
+      removed: [],
+      changed: [],
+      unchanged: 1,
+    });
+  });
+
   it("keeps same-name applications on different platforms separate", () => {
     const preview = previewTenantRestore(
       {
@@ -231,6 +308,8 @@ describe("restore preview", () => {
       changed: [],
     });
     expect(preview.profile).toEqual({ comparable: false, changes: [] });
+    // Without the tenant id, uploaded-file ownership cannot be decided.
+    expect(preview.applicationsWithoutFiles).toBeNull();
   });
 
   it("does not report a change when summary fields are equal", () => {

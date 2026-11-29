@@ -47,7 +47,7 @@ export type RestorePreview = {
    * Applications whose uploaded object bytes are missing or owned by another
    * tenant. Same-tenant in-place restores reuse objects under `a/<tenant>/`.
    */
-  applicationsWithoutFiles: number;
+  applicationsWithoutFiles: number | null;
   /** Whether the bundle replaces the enrollment code and platform switches. */
   replacesEnrollment: boolean;
   profile: {
@@ -86,6 +86,7 @@ type InstallerLike = {
   minOsVersion?: string | null;
   requiredCapability?: string | null;
   priority?: number;
+  provisioningExpiresAt?: string | null;
 };
 
 type CurrentApplication = {
@@ -217,34 +218,37 @@ const installersFor = (row: CurrentApplication | TenantExportApplication): Insta
   ];
 };
 
-const installerSignature = (row: CurrentApplication | TenantExportApplication) =>
-  canonical(
-    installersFor(row).map((installer) => ({
-      platform: installer.platform ?? "",
-      source: installer.source ?? "",
-      bundleId: display(installer.bundleId),
-      version: display(installer.version),
-      manifestUrl: display(installer.manifestUrl),
-      storeId: display(installer.storeId),
-      fileName: display(installer.fileName),
-      sha256: display(installer.sha256),
-      r2Key: display(installer.r2Key),
-      minOsVersion: display(installer.minOsVersion),
-      priority: installer.priority ?? 0,
-    })),
-  );
+const installerSignature = (row: CurrentApplication | TenantExportApplication) => {
+  const installers = installersFor(row).map((installer) => ({
+    platform: installer.platform ?? "",
+    source: installer.source ?? "",
+    bundleId: display(installer.bundleId),
+    version: display(installer.version),
+    manifestUrl: display(installer.manifestUrl),
+    storeId: display(installer.storeId),
+    fileName: display(installer.fileName),
+    sha256: display(installer.sha256),
+    minOsVersion: display(installer.minOsVersion),
+    requiredCapability: display(installer.requiredCapability),
+    priority: installer.priority ?? 0,
+    provisioningExpiresAt: display(installer.provisioningExpiresAt),
+  }));
+
+  // The list endpoint never returns r2Key, and it sorts installers by
+  // preference while a bundle keeps database order. Compare only the fields
+  // both shapes expose, sorted so ordering alone is not a change.
+  return canonical(installers.map((installer) => canonical(installer)).sort());
+};
 
 const applicationLabel = (row: { name: string; platform?: string }) =>
   row.platform ? `${row.name} (${row.platform})` : row.name;
 
 const applicationHasMissingFile = (
   row: CurrentApplication | TenantExportApplication,
-  organizationId: string | undefined,
+  organizationId: string,
 ) => {
-  // Without the organisation id we cannot prove ownership, so only an absent
-  // key counts as missing.
   const owned = (key: string | null | undefined) =>
-    organizationId ? isTenantApplicationObjectKey(organizationId, key) : Boolean(key);
+    isTenantApplicationObjectKey(organizationId, key);
 
   if (row.source === "upload" && !owned(row.r2Key)) return true;
 
@@ -340,6 +344,7 @@ export const previewTenantRestore = (
     (row) => row.serial || display(row.name),
   );
 
+  const organizationId = current.organizationId;
   const profile = current.profile;
   const profileChanges: RestoreProfileChange[] = [];
   // The slug is deliberately absent: restore keeps the tenant URL.
@@ -380,9 +385,11 @@ export const previewTenantRestore = (
       deviceAssignments: bundle.deviceAssignments?.length ?? 0,
       userAssignments: bundle.userAssignments?.length ?? 0,
     },
-    applicationsWithoutFiles: bundle.applications.filter((application) =>
-      applicationHasMissingFile(application, current.organizationId),
-    ).length,
+    applicationsWithoutFiles: organizationId
+      ? bundle.applications.filter((application) =>
+          applicationHasMissingFile(application, organizationId),
+        ).length
+      : null,
     replacesEnrollment: Boolean(bundle.enrollment),
     profile: {
       comparable: Boolean(profile),

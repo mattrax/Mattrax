@@ -83,19 +83,21 @@ const names = (entries: ReadonlyArray<string>) => {
   );
 };
 
-function DiffSummary(props: { diff: RestoreCollectionDiff; collection: RestoreCollectionKey }) {
+function DiffSummary(props: {
+  diff: RestoreCollectionDiff;
+  collection: RestoreCollectionKey;
+  pending: boolean;
+}) {
+  const counts = () => !props.pending && props.diff.comparable;
+
   return (
     <tr>
       <td class="px-3 py-2 text-muted-foreground">{collectionLabels[props.collection]}</td>
       <td class="px-3 py-2 text-muted-foreground">{props.diff.inFile}</td>
-      <td class="px-3 py-2 text-success">
-        {props.diff.comparable ? `+${props.diff.added.length}` : "—"}
-      </td>
-      <td class="px-3 py-2 text-destructive">
-        {props.diff.comparable ? `−${props.diff.removed.length}` : "—"}
-      </td>
+      <td class="px-3 py-2 text-success">{counts() ? `+${props.diff.added.length}` : "—"}</td>
+      <td class="px-3 py-2 text-destructive">{counts() ? `−${props.diff.removed.length}` : "—"}</td>
       <td class="px-3 py-2 text-warning-foreground">
-        {props.diff.comparable ? props.diff.changed.length : "—"}
+        {counts() ? props.diff.changed.length : "—"}
       </td>
     </tr>
   );
@@ -175,7 +177,13 @@ function RestoreDiff(props: { preview: RestorePreview; pending: boolean; current
           </thead>
           <tbody class="divide-y divide-border">
             <For each={collectionKeys}>
-              {(key) => <DiffSummary diff={props.preview.collections[key]} collection={key} />}
+              {(key) => (
+                <DiffSummary
+                  diff={props.preview.collections[key]}
+                  collection={key}
+                  pending={props.pending}
+                />
+              )}
             </For>
           </tbody>
         </table>
@@ -217,11 +225,13 @@ function RestoreDiff(props: { preview: RestorePreview; pending: boolean; current
         </div>
       </Show>
 
-      <Show when={props.preview.applicationsWithoutFiles > 0}>
+      <Show when={(props.preview.applicationsWithoutFiles ?? 0) > 0}>
         <div class="rounded-lg border border-warning/25 bg-warning/[0.07] p-3 text-xs">
           <p class="font-medium text-warning-foreground">
             {props.preview.applicationsWithoutFiles} application
-            {props.preview.applicationsWithoutFiles === 1 ? "" : "s"} need their files re-uploaded
+            {props.preview.applicationsWithoutFiles === 1 ? "" : "s"}{" "}
+            {props.preview.applicationsWithoutFiles === 1 ? "needs" : "need"} their files
+            re-uploaded
           </p>
           <p class="mt-1 text-muted-foreground">
             These entries reference uploaded files that are not in this file or belong to another
@@ -453,6 +463,11 @@ export default function BackupsSettingsPage() {
     }
   };
 
+  /** Allow choosing the same path again after a failed decode or preview. */
+  const clearRestoreFileSelection = () => {
+    if (restoreFileInput) restoreFileInput.value = "";
+  };
+
   const resetRestore = () => {
     restoreGeneration += 1;
     setRestoreFileName("");
@@ -463,8 +478,7 @@ export default function BackupsSettingsPage() {
     setPreviewPending(false);
     setChangedPolicies([]);
     setBackupActionError(null);
-
-    if (restoreFileInput) restoreFileInput.value = "";
+    clearRestoreFileSelection();
   };
 
   const openRestore = () => {
@@ -494,6 +508,7 @@ export default function BackupsSettingsPage() {
 
       setRestoreError(error);
       setRestoreBundle(null);
+      clearRestoreFileSelection();
     } finally {
       if (generation === restoreGeneration) setPreviewPending(false);
     }
@@ -546,7 +561,10 @@ export default function BackupsSettingsPage() {
       setRestoreBundle(bundle);
       void loadServerPreview(bundle, generation);
     } catch (error) {
-      if (generation === restoreGeneration) setRestoreError(error);
+      if (generation !== restoreGeneration) return;
+
+      setRestoreError(error);
+      clearRestoreFileSelection();
     }
   };
 
@@ -809,27 +827,30 @@ export default function BackupsSettingsPage() {
                     <p class="text-xs text-muted-foreground">
                       {result().skipped.deviceAssignments} direct device assignment
                       {result().skipped.deviceAssignments === 1 ? "" : "s"} referenced a device that
-                      no longer exists and were skipped.
+                      no longer exists and{" "}
+                      {result().skipped.deviceAssignments === 1 ? "was" : "were"} skipped.
                     </p>
                   </Show>
                   <Show when={result().skipped.devices > 0}>
                     <p class="text-xs text-muted-foreground">
                       {result().skipped.devices} group device membership
                       {result().skipped.devices === 1 ? "" : "s"} referenced a device that no longer
-                      exists and were skipped.
+                      exists and {result().skipped.devices === 1 ? "was" : "were"} skipped.
                     </p>
                   </Show>
                   <Show when={(result().skipped.directoryLinks ?? 0) > 0}>
                     <p class="text-xs text-muted-foreground">
                       {result().skipped.directoryLinks} directory group link
-                      {result().skipped.directoryLinks === 1 ? "" : "s"} were dropped because the
+                      {result().skipped.directoryLinks === 1 ? "" : "s"}{" "}
+                      {result().skipped.directoryLinks === 1 ? "was" : "were"} dropped because the
                       directory group is gone or the group is dynamic.
                     </p>
                   </Show>
                   <Show when={result().applicationsWithoutFiles > 0}>
                     <p class="text-xs text-muted-foreground">
                       {result().applicationsWithoutFiles} uploaded application
-                      {result().applicationsWithoutFiles === 1 ? "" : "s"} still need their files
+                      {result().applicationsWithoutFiles === 1 ? "" : "s"} still{" "}
+                      {result().applicationsWithoutFiles === 1 ? "needs" : "need"} their files
                       re-uploaded.
                     </p>
                   </Show>

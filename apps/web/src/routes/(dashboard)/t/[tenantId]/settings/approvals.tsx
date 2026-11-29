@@ -138,8 +138,10 @@ function RequestCard(props: {
           <For each={summaryEntries(props.request.payloadSummary)}>
             {([key, value]) => (
               <>
-                <dt class="truncate text-muted-foreground">{key}</dt>
-                <dd class="truncate text-foreground">{summaryValue(value)}</dd>
+                <dt class="min-w-0 break-words text-muted-foreground">{key}</dt>
+                <dd class="min-w-0 break-all text-foreground" title={summaryValue(value)}>
+                  {summaryValue(value)}
+                </dd>
               </>
             )}
           </For>
