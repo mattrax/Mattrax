@@ -12,6 +12,7 @@ import {
   useDashboardWidgetBatch,
 } from "~/components/dashboard/widget";
 import { DeviceQueryBuilder } from "~/components/dashboard/query-builder";
+import DashboardEmptyState from "~/components/dashboard/empty-state";
 import { Badge } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
 import { toast } from "~/components/toast";
@@ -854,17 +855,7 @@ export default function DashboardPage() {
 
       <Show
         when={widgets().length > 0}
-        fallback={
-          <div class="flex min-h-48 flex-col items-center justify-center rounded-lg border border-dashed border-border bg-surface px-6 text-center">
-            <p class="text-xs font-medium">This dashboard is empty</p>
-            <p class="mt-1 text-xs text-muted-foreground">
-              Add a table, pie chart, count or markdown note.
-            </p>
-            <Button size="sm" class="mt-3" onClick={openCreate}>
-              Add the first widget
-            </Button>
-          </div>
-        }
+        fallback={<DashboardEmptyState writable={writable()} onAdd={openCreate} />}
       >
         <DashboardWidgetBatchProvider widgets={widgets()} tenantId={params.tenantId!}>
           <div
