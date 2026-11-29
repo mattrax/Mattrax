@@ -17,7 +17,7 @@ import DocumentationLink from "~/components/mdm/documentation-link";
 import { NativeSelect , Checkbox } from "@mattrax/ui";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
-import { ChevronDown } from "~/components/ui/app-icons";
+import { ChevronDown, Plus } from "~/components/ui/app-icons";
 import { Input } from "@mattrax/ui";
 import { CertificateEditor, MailEditor } from "~/components/mdm/policy-certificates";
 import StaleWriteBanner from "~/components/stale-write-banner";
@@ -32,6 +32,7 @@ import {
   appleDocumentationUrl,
 } from "~/lib/policy-designer/documentation";
 import { ReadOnlyNotice, useCan } from "~/lib/permissions";
+import { routes } from "~/lib/routes";
 import { arrayBufferToBase64, base64ToArrayBuffer, selectFile } from "~/lib/upload-file";
 import { createStaleWriteGuard } from "~/lib/stale-write";
 import { handleStaleWriteWithToast } from "~/lib/stale-write-toast";
@@ -378,7 +379,14 @@ export default function PolicyConfigurationEditor() {
         </ReadOnlyNotice>
       </Show>
       <div class="grid gap-5 lg:grid-cols-2 lg:items-start">
-        <EditorNav active={active()} setActive={setActive} canEdit={canEdit()} />
+        <EditorNav
+          active={active()}
+          setActive={setActive}
+          canEdit={canEdit()}
+          importHref={
+            writable() ? routes.tenant(params.tenantId).importPolicy(params.policyId) : undefined
+          }
+        />
         <Panel
           title={activeTitle(active())}
           description={sectionDescription(active())}
@@ -529,6 +537,8 @@ function EditorNav(props: {
   active: string;
   setActive: (value: string) => void;
   canEdit: boolean;
+  /** Omitted when the user cannot write policies, so the link never dead-ends. */
+  importHref?: string;
 }) {
   return (
     <Panel class="min-w-0 lg:sticky lg:top-20" flush>
@@ -567,6 +577,19 @@ function EditorNav(props: {
           </p>
         </Show>
       </nav>
+      <Show when={props.importHref}>
+        {(href) => (
+          <div class="border-t border-border p-2">
+            <a
+              href={href()}
+              class="flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-hover hover:text-foreground"
+            >
+              <Plus class="size-3.5" aria-hidden="true" />
+              Import configurations
+            </a>
+          </div>
+        )}
+      </Show>
     </Panel>
   );
 }

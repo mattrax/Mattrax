@@ -239,17 +239,10 @@ export default function PoliciesPage() {
           </Show>
         }
         actions={
-          <Show when={can("policies.write")}>
-            <div class="flex items-center gap-2">
-              <LinkButton variant="outline" href={routes.tenant(params.tenantId).importPolicy()}>
-                Import
-              </LinkButton>
-              <Show when={total() > 0}>
-                <LinkButton href={routes.tenant(params.tenantId).newPolicy()}>
-                  Create policy
-                </LinkButton>
-              </Show>
-            </div>
+          <Show when={can("policies.write") && total() > 0}>
+            <LinkButton href={routes.tenant(params.tenantId).newPolicy()}>
+              Create policy
+            </LinkButton>
           </Show>
         }
       />
@@ -340,12 +333,20 @@ export default function PoliciesPage() {
             <EmptyState
               icon={(props) => <ShieldCheck {...props} />}
               title="No policies"
-              description="Create a policy to start configuring managed devices."
+              description="Create a policy to start configuring managed devices, or import one from a file."
               action={
                 <Show when={can("policies.write")}>
-                  <LinkButton href={routes.tenant(params.tenantId).newPolicy()}>
-                    Create policy
-                  </LinkButton>
+                  <div class="flex flex-wrap items-center justify-center gap-2">
+                    <LinkButton href={routes.tenant(params.tenantId).newPolicy()}>
+                      Create policy
+                    </LinkButton>
+                    <LinkButton
+                      variant="ghost"
+                      href={routes.tenant(params.tenantId).importPolicy()}
+                    >
+                      Import
+                    </LinkButton>
+                  </div>
                 </Show>
               }
             />
