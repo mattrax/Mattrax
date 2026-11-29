@@ -257,12 +257,17 @@ const planMerge = (
       sourceIds.map((id) => [id, { counts: emptyCounts(), deduplicated: emptyCounts() }]),
     );
 
-    const bucket = (sourceId: string) => {
+    /**
+     * The tally for a source recorded in the plan. Every caller passes an id
+     * that was selected into `counts` above, so a miss means the plan and its
+     * reads disagreed. Report that as a typed failure instead of a defect.
+     */
+    const bucket = (sourceId: string): Effect.Effect<SourceTally, EnterpriseDbError> => {
       const entry = counts.get(sourceId);
 
-      if (!entry) throw new Error(`Merge plan lost source ${sourceId}`);
-
-      return entry;
+      return entry === undefined
+        ? Effect.fail(new EnterpriseDbError({ message: `Merge plan lost source ${sourceId}` }))
+        : Effect.succeed(entry);
     };
 
     // --- Device links: unique on (device, user) -----------------------------
@@ -298,13 +303,13 @@ const planMerge = (
     for (const sourceId of sourceIds)
       for (const row of sourceLinks.filter((link) => link.userId === sourceId)) {
         if (claimedDevices.has(row.deviceId)) {
-          bucket(sourceId).deduplicated.deviceLinks++;
+          (yield* bucket(sourceId)).deduplicated.deviceLinks++;
 
           continue;
         }
 
         claimedDevices.add(row.deviceId);
-        bucket(sourceId).counts.deviceLinks++;
+        (yield* bucket(sourceId)).counts.deviceLinks++;
         deviceLinks.push({ ...row, userId: targetId });
       }
 
@@ -330,13 +335,13 @@ const planMerge = (
     for (const sourceId of sourceIds)
       for (const row of sourceMemberships.filter((member) => member.userId === sourceId)) {
         if (claimedGroups.has(row.groupId)) {
-          bucket(sourceId).deduplicated.groupMemberships++;
+          (yield* bucket(sourceId)).deduplicated.groupMemberships++;
 
           continue;
         }
 
         claimedGroups.add(row.groupId);
-        bucket(sourceId).counts.groupMemberships++;
+        (yield* bucket(sourceId)).counts.groupMemberships++;
         groupMemberships.push({ groupId: row.groupId, userId: targetId });
       }
 
@@ -373,13 +378,13 @@ const planMerge = (
     for (const sourceId of sourceIds)
       for (const row of sourcePolicies.filter((policy) => policy.userId === sourceId)) {
         if (claimedPolicies.has(row.policyId)) {
-          bucket(sourceId).deduplicated.directPolicies++;
+          (yield* bucket(sourceId)).deduplicated.directPolicies++;
 
           continue;
         }
 
         claimedPolicies.add(row.policyId);
-        bucket(sourceId).counts.directPolicies++;
+        (yield* bucket(sourceId)).counts.directPolicies++;
         directPolicies.push({ ...row, userId: targetId });
       }
 
@@ -411,13 +416,13 @@ const planMerge = (
     for (const sourceId of sourceIds)
       for (const row of sourceExclusions.filter((exclusion) => exclusion.targetId === sourceId)) {
         if (claimedExclusions.has(row.groupId)) {
-          bucket(sourceId).deduplicated.groupExclusions++;
+          (yield* bucket(sourceId)).deduplicated.groupExclusions++;
 
           continue;
         }
 
         claimedExclusions.add(row.groupId);
-        bucket(sourceId).counts.groupExclusions++;
+        (yield* bucket(sourceId)).counts.groupExclusions++;
         groupExclusions.push({ groupId: row.groupId, targetId, createdAt: row.createdAt });
       }
 
@@ -431,7 +436,8 @@ const planMerge = (
       .where(inArray(schema.deviceAppleUser.directoryUserId, [...sourceIds]));
 
     for (const channel of appleChannels)
-      if (channel.directoryUserId) bucket(channel.directoryUserId).counts.appleUserChannels++;
+      if (channel.directoryUserId)
+        (yield* bucket(channel.directoryUserId)).counts.appleUserChannels++;
 
     return {
       counts,

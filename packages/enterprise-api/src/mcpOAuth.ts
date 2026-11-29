@@ -51,6 +51,14 @@ const internalError = (context: string, cause: unknown) =>
     Effect.as(errorResponse("server_error", "An unexpected error occurred", 500)),
   );
 
+/** The dynamic-registration body was not a JSON object this server can read. */
+class McpOAuthInvalidRegistration extends Schema.TaggedError<McpOAuthInvalidRegistration>()(
+  "McpOAuthInvalidRegistration",
+  {
+    message: Schema.String,
+  },
+) {}
+
 /**
  * Consent raced a revocation or deletion, so the connection is not live. This
  * is an expected OAuth outcome (invalid_grant), not a server fault.
@@ -504,19 +512,28 @@ export const mcpOAuthRoutes = (options: { origin: string }) => {
         token_endpoint_auth_method: Schema.optional(Schema.Json),
       });
 
-      let body: Schema.Schema.Type<typeof registrationBody>;
+      const text = yield* request.text;
+      const decodedBody = yield* Effect.try({
+        try: () => JSON.parse(text || "{}") as unknown,
+        catch: () =>
+          new McpOAuthInvalidRegistration({ message: "Registration body must be JSON" }),
+      }).pipe(
+        Effect.flatMap((value) => {
+          const decoded = Schema.decodeUnknownOption(registrationBody)(value);
 
-      try {
-        const decoded = Schema.decodeUnknownOption(registrationBody)(
-          JSON.parse((yield* request.text) || "{}"),
-        );
+          return Option.isNone(decoded)
+            ? Effect.fail(
+                new McpOAuthInvalidRegistration({ message: "Registration body must be JSON" }),
+              )
+            : Effect.succeed(decoded.value);
+        }),
+        Effect.option,
+      );
 
-        if (Option.isNone(decoded))
-          return errorResponse("invalid_client_metadata", "Registration body must be JSON");
-        body = decoded.value;
-      } catch {
+      if (Option.isNone(decodedBody))
         return errorResponse("invalid_client_metadata", "Registration body must be JSON");
-      }
+
+      const body = decodedBody.value;
 
       const requestedName = Option.getOrUndefined(
         Schema.decodeUnknownOption(Schema.String)(body.client_name),
