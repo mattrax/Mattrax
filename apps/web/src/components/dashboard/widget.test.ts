@@ -8,6 +8,7 @@ import { dashboardQueryForWidget } from "@mattrax/enterprise-domain/client";
 import type {
   DashboardQueryBatchResponse,
   DashboardQueryRequest,
+  DashboardQueryResponse,
   DashboardWidget,
 } from "@mattrax/enterprise-domain/client";
 import { asFake, recorder } from "../../../../../packages/config/testing/recorder.ts";
@@ -159,6 +160,8 @@ const batch = {
   error: undefined,
   retry: recorder(),
 };
+
+const batchOf = (data: DashboardQueryResponse) => ({ ...batch, data });
 
 function ModeConsumer(props: { preview?: boolean }) {
   useDashboardWidgetBatch({ preview: props.preview });
@@ -403,5 +406,58 @@ describe("dashboard widget request chunks", () => {
     expect(preview.flat().every((request) => request.limit === 3)).toBe(true);
     expect(full.map((chunk) => chunk.length)).toEqual([24, 1]);
     expect(full.flat().every((request) => request.limit === 200)).toBe(true);
+  });
+});
+
+describe("dashboard pie widget", () => {
+  const pie = () =>
+    widget({
+      type: "pie",
+      title: "Platforms",
+      config: { dataset: "devices", dimension: "platform" },
+    });
+
+  const renderPie = (data: DashboardQueryResponse) =>
+    renderHtml(() =>
+      withServices(() =>
+        createComponent(DashboardWidgetView, {
+          widget: pie(),
+          tenantId: "tenant-1",
+          batch: batchOf(data),
+        }),
+      ),
+    );
+
+  it("shows a no-data state instead of an empty conic-gradient when every bucket is zero", () => {
+    const { html, text } = renderPie({
+      total: 0,
+      rows: [],
+      buckets: [
+        { label: "macOS", value: 0 },
+        { label: "Windows", value: 0 },
+      ],
+    });
+
+    expect(text).toContain("No data to chart.");
+    // `conic-gradient()` with zero stops is invalid CSS, so nothing may paint.
+    expect(html).not.toContain("conic-gradient");
+    expect(html).not.toContain("macOS");
+  });
+
+  it("paints slices and lists the legend when buckets have values", () => {
+    const { html, text } = renderPie({
+      total: 10,
+      rows: [],
+      buckets: [
+        { label: "macOS", value: 6 },
+        { label: "Windows", value: 4 },
+      ],
+    });
+
+    expect(html).toContain("conic-gradient(var(--chart-1) 0% 60%");
+    expect(html).not.toContain("No data to chart.");
+    expect(text).toContain("macOS");
+    expect(text).toContain("Windows");
+    expect(text).toContain("10");
   });
 });
