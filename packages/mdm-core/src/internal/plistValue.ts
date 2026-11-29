@@ -15,7 +15,7 @@ const STATUS_TRUE = new Set(["enabled", "true", "yes", "on", "1"]);
 
 const STATUS_FALSE = new Set(["disabled", "false", "no", "off", "0"]);
 
-export function isPlistObject(value: PlistInput): value is PlistObject {
+export function isPlistObject(value: unknown): value is PlistObject {
   return (
     typeof value === "object" &&
     value !== null &&

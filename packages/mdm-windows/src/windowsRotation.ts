@@ -3,6 +3,7 @@ import {
   windowsLapsResetStatusGet,
   windowsRotationPollDecision,
 } from "@mattrax/enterprise-domain";
+import { isPlistObject } from "@mattrax/mdm-core";
 import type { Schema } from "effect";
 
 export type WindowsRotationCommandRow = {
@@ -35,8 +36,8 @@ const ROTATION_PAIRS = [
 ] as const;
 
 const payloadString = (payload: Schema.Json | null, key: string): string | undefined => {
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return undefined;
-  const value = (payload as { readonly [key: string]: Schema.Json })[key];
+  if (!isPlistObject(payload)) return undefined;
+  const value = payload[key];
 
   return typeof value === "string" ? value : undefined;
 };
@@ -76,8 +77,7 @@ export const planWindowsRotationPoll = (input: {
 
     const status = input.rows.find(
       (row) =>
-        row.requestType === statusType &&
-        row.createdAt.getTime() >= exec.createdAt.getTime(),
+        row.requestType === statusType && row.createdAt.getTime() >= exec.createdAt.getTime(),
     );
     const decision = windowsRotationPollDecision({
       kind: statusType === "WindowsBitLockerRotateStatus" ? "bitlocker" : "laps",

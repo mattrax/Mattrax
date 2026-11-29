@@ -19,7 +19,7 @@
 
 import { Effect, Option, Schema } from "effect";
 import { parsePlist } from "@mattrax/plist";
-import type { PlistValue } from "@mattrax/plist";
+import { isPlistObject } from "./schema.js";
 
 /** Largest provisioning profile or compressed profile Mattrax will inspect. */
 export const IPA_MAX_PROFILE_BYTES = 8 * 1024 * 1024;
@@ -261,11 +261,9 @@ export const ipaProvisioningExpiresAt = (bytes: Uint8Array): Effect.Effect<Date 
 
     const value = parsed.value;
 
-    if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+    if (!isPlistObject(value)) return undefined;
 
-    // SAFETY: the plist top level is a dictionary; the union still includes
-    // Date/Uint8Array because nested values can be either.
-    const expiry = (value as { readonly [key: string]: PlistValue })["ExpirationDate"];
+    const expiry = value["ExpirationDate"];
 
     return Schema.is(Schema.Date)(expiry) ? expiry : undefined;
   });

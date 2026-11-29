@@ -54,6 +54,7 @@ import {
   scriptProfileDocumentIdentifier,
   signAppleAssetTokenEffect,
   isRestrictedSoftwareProfileIdentifier,
+  parseAppleRestrictedSoftwareEnforcement,
   planRestrictedSoftwareProfileChanges,
   restrictedSoftwareProfileDocumentIdentifier,
   appleUploadKind,
@@ -62,6 +63,7 @@ import {
   isAppleIpaUpload,
   verifyAppleAssetTokenEffect,
 } from "@mattrax/dm-apple";
+import type { AppleRestrictedSoftwareEnforcement } from "@mattrax/dm-apple";
 import { serializePlist } from "@mattrax/plist";
 import { buildAdeEnrollmentProfile } from "./adeProfile.js";
 import { applePolicySupport } from "./applePolicySupport.js";
@@ -74,6 +76,7 @@ import {
   isAppleMailKind,
   loadCertificateMaterials,
 } from "@mattrax/mdm-core";
+import { ApnsPrivateKeyJwk } from "./apnsKey.js";
 import { parseManagedCertificates } from "./managedCertificates.js";
 import { appleDeliveryModeChanged, decideAppleDelivery } from "./deliveryMode.js";
 import { appleStatusItemsForDevice, DEVICE_INFORMATION_BASE_STATUS_ITEMS } from "./statusItems.js";
@@ -1241,9 +1244,7 @@ const updateInventoryFromStatus = (
     if (!root) return emptyStatusOutcome();
     const db = yield* Db;
     const inventory = parseDeviceInventory(root);
-    const managedCertificates = yield* Effect.promise(() =>
-      parseManagedCertificates(root as never),
-    );
+    const managedCertificates = yield* Effect.promise(() => parseManagedCertificates(root));
 
     // Compliance is derived, not stored. Capture the rollup before the write
     // so a level transition can be audited (and mirrored to webhooks) even
@@ -2886,13 +2887,11 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
 
         if (!certificate?.encryptedKey) return;
 
-        // SAFETY: The APNs key is stored as a JWK by the settings writer, and
-        // importPrivateKeyJwk validates the key material before use.
         const sealed = yield* Crypto.openSecret(authSecret, certificate.encryptedKey!).pipe(
           Effect.mapError(() => new Error("Failed to decrypt the APNs private key")),
         );
         const jwk = yield* Effect.try({
-          try: () => JSON.parse(sealed) as JsonWebKey,
+          try: () => Schema.decodeUnknownSync(ApnsPrivateKeyJwk)(JSON.parse(sealed)),
           catch: () => new Error("Failed to parse the APNs private key"),
         });
 
@@ -3304,12 +3303,25 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
           deviceId: device.id,
         });
 
-        const candidates = resolved.rules.filter(
-          ({ rule, capability }) =>
-            capability.mode === "agent" &&
-            (rule.action === "kill-process" || rule.action === "delete-app") &&
-            (rule.matchType === "bundle-id" || rule.matchType === "process-name"),
-        );
+        const candidates: Array<{
+          readonly rule: (typeof resolved.rules)[number]["rule"];
+          readonly enforcement: AppleRestrictedSoftwareEnforcement;
+        }> = [];
+
+        for (const { rule, capability } of resolved.rules) {
+          if (capability.mode !== "agent") continue;
+
+          const enforcement = parseAppleRestrictedSoftwareEnforcement(rule);
+
+          if (Option.isNone(enforcement)) {
+            yield* Effect.logWarning(
+              `Skipping restricted software rule ${rule.id}: ${rule.matchType}/${rule.action} cannot be enforced by the macOS agent.`,
+            );
+            continue;
+          }
+
+          candidates.push({ rule, enforcement: enforcement.value });
+        }
 
         // Removal must not depend on token issuance: a tenant that rotated or
         // removed AUTH_SECRET still needs stale profiles taken off the Mac.
@@ -3340,14 +3352,14 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
           profile: Uint8Array;
         }> = [];
 
-        for (const { rule } of candidates) {
+        for (const { rule, enforcement } of candidates) {
           const profile = yield* Effect.promise(() =>
             buildRestrictedSoftwareProfile({
               ruleId: rule.id,
               name: rule.name,
-              matchType: rule.matchType as "bundle-id" | "process-name",
+              matchType: enforcement.matchType,
               matchValue: rule.matchValue,
-              action: rule.action as "kill-process" | "delete-app",
+              action: enforcement.action,
               message: rule.message,
               intervalSeconds: 300,
               serverUrl: `${origin}/api`,
