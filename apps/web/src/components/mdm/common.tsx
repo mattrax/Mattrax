@@ -749,6 +749,24 @@ export function formatDate(value?: string | null) {
 }
 
 /**
+ * The same instant in UTC. A reader in another time zone sees which clock the
+ * timestamp is expressed in next to the local rendering.
+ */
+export function formatDateUtc(value?: string | null) {
+  return formatTimestamp(value, "UTC");
+}
+
+/** The instant in the machine-readable ISO 8601 form, always UTC. */
+export function formatIsoDate(value?: string | null) {
+  if (!value) return "Unknown";
+  const date = new Date(value);
+
+  if (Number.isNaN(date.getTime())) return value;
+
+  return date.toISOString();
+}
+
+/**
  * The device timestamps the search can match (enrollment and last seen) are
  * stored and searched in UTC. Rendering them in UTC means the day and clock
  * time a reader sees are the ones they can type into search (`2026-11-10`,

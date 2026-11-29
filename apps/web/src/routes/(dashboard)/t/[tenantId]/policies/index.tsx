@@ -7,9 +7,9 @@ import {
   LinkButton,
   Page,
   PageHeader,
-  relativeTime,
 } from "~/components/mdm/common";
 import EntityHoverCard from "~/components/entity-hover-card";
+import TimeHoverCard from "~/components/time-hover-card";
 import EntityActions from "~/components/mdm/entity-actions";
 import { EntityQueryBar, formatEntityQuery, parseEntityQuery } from "~/components/mdm/entity-query";
 import type { EntityCondition, EntityField } from "~/components/mdm/entity-query";
@@ -470,14 +470,11 @@ export default function PoliciesPage() {
             sort: (row) => row.updatedAt,
             sortId: "updatedAt",
             cell: (row) => (
-              <span class="block min-w-0">
-                <span class="block whitespace-nowrap text-xs">
-                  {relativeTime(row.updatedAt)}
-                </span>
-                <span class="block truncate text-xs text-muted-foreground">
-                  {formatDate(row.updatedAt)}
-                </span>
-              </span>
+              <TimeHoverCard
+                label="Updated"
+                value={row.updatedAt}
+                class="whitespace-nowrap text-xs"
+              />
             ),
           },
           {
