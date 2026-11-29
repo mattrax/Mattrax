@@ -78,6 +78,7 @@ export default function ManagementSettingsPage() {
   const autopilotProfiles = useQuery(() => enterpriseQueries.autopilotProfiles(params.tenantId));
 
   const connectAndroid = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.createAndroidSignup(params.tenantId),
     onSuccess: (result) => {
       window.location.href = result.url;
@@ -88,6 +89,7 @@ export default function ManagementSettingsPage() {
   const [androidSyncMessage, setAndroidSyncMessage] = createSignal<string | null>(null);
 
   const syncAndroid = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.syncTenantAndroid(params.tenantId),
     onSuccess: async (result) => {
       // A reconcile also retires devices Google no longer lists and resolves
@@ -113,6 +115,7 @@ export default function ManagementSettingsPage() {
   const [confirmAndroidDisconnect, setConfirmAndroidDisconnect] = createSignal(false);
 
   const disconnectAndroid = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.disconnectTenantAndroid(params.tenantId),
     onSuccess: async () => {
       setConfirmAndroidDisconnect(false);
@@ -123,6 +126,7 @@ export default function ManagementSettingsPage() {
   }));
 
   const setAndroidProvisioning = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: (provisioningMode: "work-profile" | "fully-managed" | "dedicated") =>
       enterprise.patchTenantAndroid(params.tenantId, { provisioningMode }),
     onSettled: () =>
@@ -130,6 +134,7 @@ export default function ManagementSettingsPage() {
   }));
 
   const toggleAndroid = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: (enabled: boolean) => enterprise.patchTenantAndroid(params.tenantId, { enabled }),
     onMutate: async (enabled) =>
       optimisticUpdate<AndroidEnterpriseInfo>(
@@ -194,6 +199,7 @@ export default function ManagementSettingsPage() {
   };
 
   const uploadAbm = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () =>
       enterprise.uploadAppleBusinessManagerToken(params.tenantId, {
         content: abmContent(),
@@ -211,11 +217,13 @@ export default function ManagementSettingsPage() {
   }));
 
   const syncAbm = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.syncAppleBusinessManager(params.tenantId),
     onSuccess: () => qc.invalidateQueries({ queryKey: enterpriseKeys.abm(params.tenantId) }),
   }));
 
   const deleteAbm = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.deleteAppleBusinessManagerToken(params.tenantId),
     onMutate: async () =>
       optimisticUpdate<AppleBusinessManagerInfo>(
@@ -239,6 +247,7 @@ export default function ManagementSettingsPage() {
   }));
 
   const uploadVpp = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () =>
       enterprise.uploadVppToken(params.tenantId, {
         content: vppContent(),
@@ -253,11 +262,13 @@ export default function ManagementSettingsPage() {
   }));
 
   const syncVpp = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.syncVpp(params.tenantId),
     onSuccess: () => qc.invalidateQueries({ queryKey: enterpriseKeys.vpp(params.tenantId) }),
   }));
 
   const deleteVpp = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.deleteVppToken(params.tenantId),
     onMutate: async () =>
       optimisticUpdate<VppInfo>(qc, enterpriseKeys.vpp(params.tenantId), (current) => ({
@@ -328,6 +339,7 @@ export default function ManagementSettingsPage() {
   };
 
   const importAutopilot = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () =>
       enterprise.importAutopilotDevices(params.tenantId, {
         content: autopilotContent(),
@@ -344,11 +356,13 @@ export default function ManagementSettingsPage() {
   }));
 
   const syncAutopilot = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.syncAutopilotDevices(params.tenantId),
     onSuccess: invalidateAutopilot,
   }));
 
   const deleteAutopilotDevice = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: (serial: string) => enterprise.deleteAutopilotDevice(params.tenantId, serial),
     onMutate: async (serial) =>
       optimisticallyUpdateCollection(
@@ -362,6 +376,7 @@ export default function ManagementSettingsPage() {
   }));
 
   const saveAutopilotProfile = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => {
       const payload = {
         name: profileName(),
@@ -419,6 +434,7 @@ export default function ManagementSettingsPage() {
   }));
 
   const assignAutopilotProfile = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: (input: { profileId: string; groupId: string }) =>
       enterprise.assignAutopilotProfile(params.tenantId, input.profileId, input.groupId),
     onMutate: async (input) =>
@@ -461,6 +477,7 @@ export default function ManagementSettingsPage() {
   };
 
   const upload = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.uploadApns(params.tenantId, { email: email(), cert: cert() }),
     onSuccess: async () => {
       setCert("");

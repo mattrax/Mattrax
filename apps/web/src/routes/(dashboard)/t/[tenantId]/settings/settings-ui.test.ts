@@ -129,6 +129,45 @@ describe("settings UI contracts", () => {
     expect(backups).not.toContain("Runs older than the configured retention window");
   });
 
+  it("keeps management provider mutations on inline error surfaces", () => {
+    const management = source("management.tsx");
+    const names = [
+      "connectAndroid",
+      "syncAndroid",
+      "disconnectAndroid",
+      "setAndroidProvisioning",
+      "toggleAndroid",
+      "uploadAbm",
+      "syncAbm",
+      "deleteAbm",
+      "uploadVpp",
+      "syncVpp",
+      "deleteVpp",
+      "importAutopilot",
+      "syncAutopilot",
+      "deleteAutopilotDevice",
+      "saveAutopilotProfile",
+      "assignAutopilotProfile",
+      "upload",
+    ];
+
+    for (const name of names) {
+      const index = management.indexOf(`const ${name} = useMutation`);
+      expect(index, `Missing ${name}`).toBeGreaterThanOrEqual(0);
+      expect(management.slice(index, index + 160)).toContain("meta: { inlineError: true }");
+    }
+  });
+
+  it("keeps billing portal and checkout failures on their inline surface", () => {
+    const billing = source("billing.tsx");
+
+    for (const name of ["portal", "checkout"]) {
+      const index = billing.indexOf(`const ${name} = useMutation`);
+      expect(index, `Missing ${name}`).toBeGreaterThanOrEqual(0);
+      expect(billing.slice(index, index + 160)).toContain("meta: { inlineError: true }");
+    }
+  });
+
   it("drops the How billing works section from billing settings", () => {
     const billing = source("billing.tsx");
 
