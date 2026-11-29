@@ -9,9 +9,28 @@ import type { AndroidDeliveryError } from "@mattrax/enterprise-backend";
 import { completeAndroidSignup, handleAndroidPubSub } from "@mattrax/enterprise-backend";
 import type { AndroidDeliveryConfig } from "@mattrax/enterprise-backend";
 import { PubSubOidcVerifierLive } from "@mattrax/dm-android";
+import { readBoundedBody } from "./appleByod.js";
 import { catchCausePreservingInterrupts } from "./errorBoundary.js";
 
 const json = (body: Schema.Json, status = 200) => HttpServerResponse.jsonUnsafe(body, { status });
+
+/**
+ * Android Enterprise Pub/Sub notifications are a small JSON envelope (a
+ * device, operation or usage-log resource plus its base64 data). One MiB is
+ * orders of magnitude above real deliveries and matches the pre-parse caps on
+ * the other protocol endpoints, while keeping an unauthenticated caller from
+ * making the Worker buffer an arbitrary upload before OIDC verification.
+ */
+export const ANDROID_PUBSUB_MAX_BODY_BYTES = 1024 * 1024;
+
+/** A trustworthy Content-Length early rejection; the stream cap still applies. */
+const declaresOversizedBody = (request: HttpServerRequest.HttpServerRequest) => {
+  const header = request.headers["content-length"];
+  const value = Array.isArray(header) ? header[0] : header;
+  const declared = Number(value);
+
+  return Number.isFinite(declared) && declared > ANDROID_PUBSUB_MAX_BODY_BYTES;
+};
 
 export type AndroidRoutesOptions = {
   readonly origin: string;
@@ -108,7 +127,18 @@ export const androidRoutes = (options: AndroidRoutesOptions) => {
       const db = yield* Db;
       const header = request.headers["authorization"];
       const authorization = Array.isArray(header) ? header[0] : header;
-      const body = yield* request.text;
+
+      // Bound the body before OIDC verification or any payload/DB work. A
+      // declared oversized Content-Length is rejected without reading; a
+      // chunked or lying client is stopped on the first chunk over the cap.
+      if (declaresOversizedBody(request))
+        return json({ error: "Android Pub/Sub request body is too large" }, 413);
+
+      const bounded = yield* readBoundedBody(request, ANDROID_PUBSUB_MAX_BODY_BYTES);
+
+      if (!bounded.ok) return json({ error: "Android Pub/Sub request body is too large" }, 413);
+
+      const body = new TextDecoder().decode(bounded.body);
 
       const result = yield* handleAndroidPubSub({
         db,

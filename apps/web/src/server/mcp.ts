@@ -270,7 +270,24 @@ const toolName = (identifier: string) => {
 const pathParameters = (path: string) =>
   [...path.matchAll(/:([A-Za-z][A-Za-z0-9]*)/g)].map((match) => match[1]);
 
-/** Exported for the MCP exposure test; paths are matched as substrings. */
+/** Split a REST path into whole, non-empty segments (ignoring any query string). */
+const pathSegments = (path: string) =>
+  (path.split("?")[0] ?? "").split("/").filter((segment) => segment.length > 0);
+
+const hasPathSegment = (path: string, segment: string) =>
+  pathSegments(path).includes(segment);
+
+const hasAdjacentPathSegments = (path: string, first: string, second: string) => {
+  const segments = pathSegments(path);
+
+  return segments.some((segment, index) => segment === first && segments[index + 1] === second);
+};
+
+/**
+ * Exported for the MCP exposure test. Account paths are matched as substrings;
+ * sensitive device and recovery endpoints use whole segments so a longer path
+ * or a trailing slash cannot slip through.
+ */
 export const shouldExposeMcpPath = (path: string) => {
   if (path.includes("/account")) return false;
 
@@ -283,6 +300,16 @@ export const shouldExposeMcpPath = (path: string) => {
   if (path.includes("email-change") || path.includes("email-verification")) return false;
 
   if (path.includes("/answers")) return false;
+
+  // Per-device secret reads are privileged, step-up and audited operations.
+  // They are never part of the consent grant an MCP client receives, and a
+  // model must not be able to retrieve a recovery key or bypass code.
+  for (const blocked of ["recovery-key", "local-admin", "activation-lock-bypass-code"])
+    if (hasPathSegment(path, blocked)) return false;
+
+  // Approving an account recovery is an account-security decision, not a
+  // delegated fleet operation.
+  if (hasAdjacentPathSegments(path, "recovery", "approve")) return false;
 
   // Credentials, secret material and administrator management are not part of
   // the consent grant an MCP client receives, even when the signed-in account
