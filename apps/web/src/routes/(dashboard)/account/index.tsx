@@ -1,9 +1,8 @@
 import { useSearchParams } from "@solidjs/router";
+import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useNavigate } from "~/lib/navigation";
 import { useQuery, useQueryClient } from "@tanstack/solid-query";
 import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
-import { isServer } from "@solidjs/web";
-import { Option, Schema } from "effect";
 import { PERMISSIONS } from "@mattrax/enterprise-domain/client";
 import type { Permission } from "@mattrax/enterprise-domain/client";
 import AccountActivity from "~/components/account-activity";
@@ -32,6 +31,30 @@ import { optimisticallyPatchMe, optimisticallyUpdateCollection } from "~/lib/opt
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import { routes } from "~/lib/routes";
 import { refreshMeAfterEmailVerification } from "~/lib/me-refresh";
+import { cachedMe, preloadAccountPage } from "~/lib/route-preload";
+import { queryClient } from "~/lib/query-client";
+import {
+  accountApiTokensKey,
+  accountApiTokensQueryOptions,
+} from "~/lib/account-queries";
+
+export const route = {
+  preload: (args: RoutePreloadFuncArgs) => {
+    const me = cachedMe();
+
+    if (!me) return;
+
+    const accountId = me.account.id;
+
+    return preloadAccountPage(args, [
+      () => queryClient.ensureQueryData(enterpriseQueries.mcpConnections()),
+      () => queryClient.ensureInfiniteQueryData(enterpriseQueries.accountActivity({ limit: 25 })),
+      () => queryClient.ensureQueryData(enterpriseQueries.loginAttempts(accountId)),
+      () => queryClient.ensureQueryData(enterpriseQueries.accountSessions()),
+      () => queryClient.ensureQueryData(accountApiTokensQueryOptions()),
+    ]);
+  },
+};
 
 /** "2h ago" style label for a session's last authenticated request. */
 const relativeTime = (value: string) => {
@@ -193,76 +216,47 @@ export default function AccountPage() {
 
   type ApiTokens = Awaited<ReturnType<typeof authClient.listApiTokens>>;
 
-  const [tokens, setTokens] = createSignal<ApiTokens>();
-  const [tokensPending, setTokensPending] = createSignal(false);
-  const [tokensError, setTokensError] = createSignal<string | null>(null);
+  const tokensQuery = useQuery(() => accountApiTokensQueryOptions());
+  const tokens = () => tokensQuery.data;
+  const tokensPending = () => tokensQuery.isPending;
+  const [tokensActionError, setTokensActionError] = createSignal<string | null>(null);
+  const tokensError = () =>
+    tokensQuery.error
+      ? errorMessage(raisedFailure(tokensQuery.error))
+      : tokensActionError();
   const [revokingToken, setRevokingToken] = createSignal<string | null>(null);
 
   const refetchTokens = async () => {
-    setTokensPending(true);
-    setTokensError(null);
-
-    try {
-      setTokens(await authClient.listApiTokens());
-    } catch (error) {
-      setTokens(undefined);
-      setTokensError(errorMessage(raisedFailure(error)));
-    } finally {
-      setTokensPending(false);
-    }
+    setTokensActionError(null);
+    await tokensQuery.refetch();
   };
 
-  onSettled(() => {
-    if (!isServer) void refetchTokens();
-  });
+  type AccountSessions = Awaited<ReturnType<typeof enterprise.listAccountSessions>>;
 
-  const Sessions = Schema.Struct({
-    sessions: Schema.Array(
-      Schema.Struct({
-        id: Schema.String,
-        current: Schema.Boolean,
-        createdAt: Schema.String,
-        expiresAt: Schema.String,
-        method: Schema.optional(Schema.NullOr(Schema.String)),
-        lastUsedAt: Schema.optional(Schema.NullOr(Schema.String)),
-        browser: Schema.optional(Schema.NullOr(Schema.String)),
-        platform: Schema.optional(Schema.NullOr(Schema.String)),
-        deviceType: Schema.optional(Schema.NullOr(Schema.String)),
-      }),
-    ),
-  });
-
-  type Sessions = typeof Sessions.Type;
-
-  const [sessions, setSessions] = createSignal<Sessions>();
-  const [sessionsError, setSessionsError] = createSignal<string | null>(null);
+  const sessionsQuery = useQuery(() => enterpriseQueries.accountSessions());
+  const sessions = () => sessionsQuery.data;
+  const [sessionsActionError, setSessionsActionError] = createSignal<string | null>(null);
+  const sessionsError = () =>
+    sessionsQuery.error
+      ? errorMessage(raisedFailure(sessionsQuery.error))
+      : sessionsActionError();
 
   const refetchSessions = async () => {
-    setSessionsError(null);
-
-    try {
-      const body = await enterprise.listAccountSessions();
-      const decoded = Option.getOrUndefined(Schema.decodeUnknownOption(Sessions)(body));
-
-      if (decoded === undefined) throw new Error("Unexpected sessions response");
-
-      setSessions(decoded);
-    } catch (error) {
-      setSessionsError(errorMessage(raisedFailure(error)));
-    }
+    setSessionsActionError(null);
+    await sessionsQuery.refetch();
   };
 
-  onSettled(() => {
-    if (!isServer) void refetchSessions();
-  });
-
   const revokeSession = async (id: string) => {
-    setSessionsError(null);
+    setSessionsActionError(null);
 
     // Drop the row immediately; a failed revoke puts it back.
-    const previous = sessions();
-    setSessions((value) =>
-      value ? { sessions: value.sessions.filter((item) => item.id !== id) } : value,
+    const previous = queryClient.getQueryData<AccountSessions>(
+      enterpriseKeys.accountSessions(),
+    );
+    queryClient.setQueryData<AccountSessions>(
+      enterpriseKeys.accountSessions(),
+      (value) =>
+        value ? { sessions: value.sessions.filter((item) => item.id !== id) } : value,
     );
 
     try {
@@ -271,8 +265,10 @@ export default function AccountPage() {
       // Already gone from the list above; the refetch confirms it.
       await refetchSessions();
     } catch (error) {
-      setSessions(previous);
-      setSessionsError(
+      if (previous) {
+        queryClient.setQueryData(enterpriseKeys.accountSessions(), previous);
+      }
+      setSessionsActionError(
         errorMessage(raisedFailure(error), "Could not revoke that session. Try again."),
       );
     }
@@ -286,7 +282,7 @@ export default function AccountPage() {
    * unauthenticated, so the page navigates to the sign-in screen.
    */
   const signOutEverywhere = async () => {
-    setSessionsError(null);
+    setSessionsActionError(null);
     setSigningOutEverywhere(true);
 
     try {
@@ -294,13 +290,13 @@ export default function AccountPage() {
       window.location.href = "/login";
     } catch (error) {
       setSigningOutEverywhere(false);
-      setSessionsError(
+      setSessionsActionError(
         errorMessage(raisedFailure(error), "Could not sign out everywhere. Try again."),
       );
     }
   };
 
-  const sessionLabel = (item: Sessions["sessions"][number]) => {
+  const sessionLabel = (item: AccountSessions["sessions"][number]) => {
     if (item.browser && item.platform) return `${item.browser} on ${item.platform}`;
 
     if (item.browser) return item.browser;
@@ -485,8 +481,8 @@ export default function AccountPage() {
     setRevokingToken(tokenId);
 
     // Mark the row revoked before the request; a failure restores the list.
-    const previous = tokens();
-    setTokens((value) =>
+    const previous = queryClient.getQueryData<ApiTokens>(accountApiTokensKey);
+    queryClient.setQueryData<ApiTokens>(accountApiTokensKey, (value) =>
       value
         ? {
             tokens: value.tokens.map((token) =>
@@ -500,7 +496,7 @@ export default function AccountPage() {
       await authClient.revokeApiToken(tokenId);
       await refetchTokens();
     } catch (error) {
-      setTokens(previous);
+      if (previous) queryClient.setQueryData(accountApiTokensKey, previous);
       setTokenError(errorMessage(raisedFailure(error), "Could not revoke that token. Try again."));
     } finally {
       setRevokingToken(null);

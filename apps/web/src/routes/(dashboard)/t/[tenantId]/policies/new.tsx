@@ -1,4 +1,5 @@
 import { useParams } from "@solidjs/router";
+import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useNavigate } from "~/lib/navigation";
 import { useMutation, useQueryClient } from "@tanstack/solid-query";
 import { createSignal, Show } from "solid-js";
@@ -9,13 +10,28 @@ import { Button } from "@mattrax/ui";
 import { Input } from "@mattrax/ui";
 import { ShieldCheck } from "~/components/ui/app-icons";
 import { toast } from "~/components/toast";
-import { enterprise, enterpriseKeys } from "~/lib/enterprise";
+import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
+import { preloadPageWithPermissions } from "~/lib/route-preload";
+import { queryClient } from "~/lib/query-client";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import { routes } from "~/lib/routes";
 import { AccessDenied, useCan } from "~/lib/permissions";
 import { ScopeTagSelect } from "~/components/scope-tags/scope-tag-select";
 import { policyToConfigurations } from "~/lib/policy-designer/build";
 import type { PolicyDraft } from "~/lib/policy-designer/build";
+
+export const route = {
+  preload: (args: RoutePreloadFuncArgs) => {
+    const { tenantId } = args.params;
+
+    return preloadPageWithPermissions(args, [
+      {
+        permission: "scope_tags.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.scopeTags(tenantId)),
+      },
+    ]);
+  },
+};
 
 const textareaClass =
   "min-h-28 w-full rounded-lg border border-input bg-transparent px-2.5 py-2 text-sm text-foreground outline-none transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30";

@@ -1,5 +1,4 @@
 import { useIsRouting, useLocation } from "@solidjs/router";
-import { useNavigate } from "~/lib/navigation";
 import { useQuery, useQueryClient } from "@tanstack/solid-query";
 import {
   createEffect,
@@ -374,7 +373,6 @@ function UserMenu(props: {
   collapsed?: boolean;
 }) {
   const user = () => props.user;
-  const navigate = useNavigate();
   const sidebar = () => props.variant !== "bar";
   const collapsed = () => sidebar() && props.collapsed === true;
 
@@ -436,12 +434,12 @@ function UserMenu(props: {
           </div>
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => navigate("/account")}>
+        <DropdownMenuItem as="a" role="menuitem" href={routes.account()}>
           <User class="size-3.5" />
           Account
         </DropdownMenuItem>
         <Show when={props.superadmin}>
-          <DropdownMenuItem onSelect={() => navigate(routes.adminAccounts())}>
+          <DropdownMenuItem as="a" role="menuitem" href={routes.adminAccounts()}>
             <ShieldCheck class="size-3.5" />
             Platform accounts
           </DropdownMenuItem>

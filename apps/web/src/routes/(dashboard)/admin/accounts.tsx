@@ -1,3 +1,4 @@
+import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useQuery, useQueryClient, keepPreviousData } from "@tanstack/solid-query";
 import { createMemo, createSignal } from "solid-js";
 import { isServer } from "@solidjs/web";
@@ -22,8 +23,23 @@ import { AccessDenied } from "~/lib/permissions";
 import { authClient } from "~/lib/auth";
 import { enterprise, enterpriseKeys, enterpriseQueries, meQueryOptions } from "~/lib/enterprise";
 import { errorMessage, raisedFailure } from "~/lib/errors";
+import { cachedMe, preloadAccountPage } from "~/lib/route-preload";
+import { queryClient } from "~/lib/query-client";
 
 const PAGE_SIZE = 25;
+
+export const route = {
+  preload: (args: RoutePreloadFuncArgs) => {
+    if (!cachedMe()?.account.superadmin) return;
+
+    return preloadAccountPage(args, [
+      () =>
+        queryClient.ensureQueryData(
+          enterpriseQueries.adminAccounts({ limit: PAGE_SIZE, offset: 0 }),
+        ),
+    ]);
+  },
+};
 
 export default function AdminAccountsPage() {
   const session = authClient.useSession();

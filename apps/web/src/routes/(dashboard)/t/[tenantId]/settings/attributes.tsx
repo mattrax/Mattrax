@@ -21,7 +21,7 @@ import {
   optimisticallyRemoveCollectionItems,
   optimisticallyUpdateCollection,
 } from "~/lib/optimistic";
-import { preloadPage } from "~/lib/page-data";
+import { preloadSettingsPage } from "~/components/settings/preload";
 import { queryClient } from "~/lib/query-client";
 import { ReadOnlyNotice, useCan } from "~/lib/permissions";
 
@@ -115,11 +115,19 @@ const optionsOf = (draft: Draft) =>
     : undefined;
 
 export const route = {
-  preload: ({ params, intent }: RoutePreloadFuncArgs) => {
-    if (intent === "initial") return;
+  preload: (args: RoutePreloadFuncArgs) => {
+    const { tenantId } = args.params;
 
-    return preloadPage([
-      () => queryClient.ensureQueryData(enterpriseQueries.attributes(params.tenantId)),
+    return preloadSettingsPage(args, [
+      {
+        permission: "devices.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.attributes(tenantId)),
+      },
+      {
+        // The always-rendered attribute form offers script-backed sources.
+        permission: "scripts.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.scripts(tenantId)),
+      },
     ]);
   },
 };

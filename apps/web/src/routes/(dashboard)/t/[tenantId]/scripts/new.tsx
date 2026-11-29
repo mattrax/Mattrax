@@ -9,17 +9,24 @@ import type { ScriptDraftValues } from "~/components/mdm/script-editor";
 import { toast } from "~/components/toast";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
 import { errorMessage, raisedFailure } from "~/lib/errors";
-import { preloadPage } from "~/lib/page-data";
+import { preloadPageWithPermissions } from "~/lib/route-preload";
 import { AccessDenied, useCan } from "~/lib/permissions";
 import { queryClient } from "~/lib/query-client";
 import { ScopeTagSelect } from "~/components/scope-tags/scope-tag-select";
 
 export const route = {
-  preload: ({ params, intent }: RoutePreloadFuncArgs) => {
-    if (intent === "initial") return;
+  preload: (args: RoutePreloadFuncArgs) => {
+    const { tenantId } = args.params;
 
-    return preloadPage([
-      () => queryClient.ensureQueryData(enterpriseQueries.scripts(params.tenantId)),
+    return preloadPageWithPermissions(args, [
+      {
+        permission: "scripts.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.scripts(tenantId)),
+      },
+      {
+        permission: "scope_tags.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.scopeTags(tenantId)),
+      },
     ]);
   },
 };

@@ -1,5 +1,5 @@
+import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
-import type { InfiniteData } from "@tanstack/solid-query";
 import {
   APPLE_LOCK_SCREEN_MESSAGE_MAX_LENGTH,
   DeviceAppleState,
@@ -11,11 +11,7 @@ import {
   normalizeDeviceCommandStatus,
   WINDOWS_COMMAND_REQUEST_LABELS,
 } from "@mattrax/enterprise-domain/client";
-import type {
-  DeviceActionName,
-  AttributeDefinitionRow,
-  DeviceActivityResponse,
-} from "@mattrax/enterprise-domain/client";
+import type { DeviceActionName, AttributeDefinitionRow } from "@mattrax/enterprise-domain/client";
 import { Match, Option, Schema } from "effect";
 import {
   createEffect,
@@ -27,7 +23,6 @@ import {
   Loading,
   Show,
 } from "solid-js";
-import { isServer } from "@solidjs/web";
 import type { JSX } from "@solidjs/web";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
@@ -56,7 +51,9 @@ import {
   Settings as SettingsIcon,
   Smartphone,
 } from "~/components/ui/app-icons";
-import { enterpriseKeys, entitySummaryPlaceholder } from "~/lib/enterprise";
+import { enterpriseKeys, enterpriseQueries, entitySummaryPlaceholder } from "~/lib/enterprise";
+import { preloadPageWithPermissions } from "~/lib/route-preload";
+import { queryClient } from "~/lib/query-client";
 import type { DeviceApplication } from "~/lib/enterprise";
 import {
   appleUserBindingLabel,
@@ -274,24 +271,20 @@ function WindowsSecurityCard(props: {
   const queryClient = useQueryClient();
   const [revealed, setRevealed] = createSignal<string | null>(null);
 
-  const security = useQuery(() => ({
-    queryKey: ["enterprise", "windows-security", props.tenantId, props.deviceId],
-    queryFn: () => enterprise.getDeviceWindowsSecurity(props.tenantId, props.deviceId),
-    enabled: Boolean(props.tenantId && props.deviceId),
-  }));
+  const security = useQuery(() =>
+    enterpriseQueries.deviceWindowsSecurity(props.tenantId, props.deviceId),
+  );
 
-  const diagnostics = useQuery(() => ({
-    queryKey: ["enterprise", "windows-diagnostics", props.tenantId, props.deviceId],
-    queryFn: () => enterprise.listDeviceDiagnostics(props.tenantId, props.deviceId),
-    enabled: Boolean(props.tenantId && props.deviceId),
-  }));
+  const diagnostics = useQuery(() =>
+    enterpriseQueries.deviceWindowsDiagnostics(props.tenantId, props.deviceId),
+  );
 
   const refresh = async () => {
     await queryClient.invalidateQueries({
-      queryKey: ["enterprise", "windows-security", props.tenantId, props.deviceId],
+      queryKey: enterpriseKeys.deviceWindowsSecurity(props.tenantId, props.deviceId),
     });
     await queryClient.invalidateQueries({
-      queryKey: ["enterprise", "windows-diagnostics", props.tenantId, props.deviceId],
+      queryKey: enterpriseKeys.deviceWindowsDiagnostics(props.tenantId, props.deviceId),
     });
   };
 
@@ -912,26 +905,121 @@ function AbmPanel(props: {
 }
 
 export const route = {
-  preload: ({
-    params,
-    intent,
-  }: {
-    params: { tenantId?: string; deviceId?: string };
-    intent: string;
-  }) => {
-    const tenantId = params.tenantId;
-    const deviceId = params.deviceId;
+  preload: (args: RoutePreloadFuncArgs) => {
+    const { tenantId, deviceId } = args.params;
 
-    if (intent === "initial" || !tenantId || !deviceId) return;
+    if (!tenantId || !deviceId) return;
 
-    // Preload runs outside a component tree, so the context supplies the
-    // production defaults here.
-    const { preloadPage, queryClient, enterpriseQueries } = useDevicePageDeps();
+    return preloadPageWithPermissions(args, [
+      {
+        permission: "devices.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.item(tenantId, "device", deviceId)),
+      },
+      {
+        permission: "devices.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.deviceUsers(tenantId, deviceId)),
+      },
+      {
+        permission: "devices.read",
+        load: () =>
+          queryClient.ensureQueryData(enterpriseQueries.deviceApplications(tenantId, deviceId)),
+      },
+      {
+        permission: "devices.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.deviceHealth(tenantId, deviceId)),
+      },
+      {
+        permission: "devices.read",
+        load: () =>
+          queryClient.ensureInfiniteQueryData(
+            enterpriseQueries.deviceActivity(tenantId, deviceId, ACTIVITY_PAGE_SIZE),
+          ),
+      },
+      {
+        permission: "members.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.directory(tenantId)),
+      },
+      {
+        permission: "devices.read",
+        load: () =>
+          queryClient.ensureQueryData(enterpriseQueries.deviceAppleUsers(tenantId, deviceId)),
+      },
+      {
+        permission: "devices.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.deviceCommands(tenantId, deviceId)),
+      },
+      {
+        permission: "devices.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.attributes(tenantId)),
+      },
+      {
+        permission: "devices.read",
+        load: () =>
+          queryClient.ensureQueryData(
+            enterpriseQueries.deviceAttributeCollection(tenantId, deviceId),
+          ),
+      },
+      {
+        permission: "restricted_software.read",
+        load: () =>
+          queryClient.ensureQueryData(
+            enterpriseQueries.deviceRestrictedSoftware(tenantId, deviceId),
+          ),
+      },
+      {
+        permission: "scope_tags.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.scopeTags(tenantId)),
+      },
+      {
+        permission: "scope_tags.read",
+        load: () =>
+          queryClient.ensureQueryData(
+            enterpriseQueries.scopeTagAssignments(tenantId, "device", [deviceId]),
+          ),
+      },
+      {
+        // Windows-only panels need the device row to know whether to open.
+        permission: "devices.read",
+        load: async () => {
+          await queryClient.ensureQueryData(enterpriseQueries.item(tenantId, "device", deviceId));
 
-    return preloadPage([
-      () => queryClient.ensureQueryData(enterpriseQueries.item(tenantId, "device", deviceId)),
-      () => queryClient.ensureQueryData(enterpriseQueries.deviceUsers(tenantId, deviceId)),
-      () => queryClient.ensureQueryData(enterpriseQueries.deviceApplications(tenantId, deviceId)),
+          const row = queryClient.getQueryData<DeviceRow>(
+            enterpriseKeys.item(tenantId, "device", deviceId),
+          );
+
+          if (row?.proto !== "win") return;
+
+          await Promise.all([
+            queryClient.ensureQueryData(
+              enterpriseQueries.deviceWindowsFailures(tenantId, deviceId),
+            ),
+            queryClient.ensureQueryData(
+              enterpriseQueries.deviceWindowsSecurity(tenantId, deviceId),
+            ),
+            queryClient.ensureQueryData(
+              enterpriseQueries.deviceWindowsDiagnostics(tenantId, deviceId),
+            ),
+          ]);
+        },
+      },
+      {
+        // The ABM card only renders for an Apple serial.
+        allPermissions: ["devices.read", "management.read"],
+        load: async () => {
+          await queryClient.ensureQueryData(enterpriseQueries.item(tenantId, "device", deviceId));
+
+          const row = queryClient.getQueryData<DeviceRow>(
+            enterpriseKeys.item(tenantId, "device", deviceId),
+          );
+
+          if (row?.proto !== "apple" || !row.serial) return;
+
+          await Promise.all([
+            queryClient.ensureQueryData(enterpriseQueries.abm(tenantId)),
+            queryClient.ensureQueryData(enterpriseQueries.abmDevice(tenantId, row.serial)),
+          ]);
+        },
+      },
     ]);
   },
 };
@@ -1666,30 +1754,15 @@ function DeviceDetailContent() {
     removeFromGroup.mutate(groupId);
   };
 
-  const commands = useQuery(() => ({
-    queryKey: [...enterpriseKeys.item(params.tenantId, "device", params.deviceId), "commands"],
-    queryFn: () => enterprise.listDeviceCommands(params.tenantId, params.deviceId),
-  }));
+  const commands = useQuery(() =>
+    enterpriseQueries.deviceCommands(params.tenantId, params.deviceId),
+  );
 
-  const activity = useInfiniteQuery<
-    DeviceActivityResponse,
-    Error,
-    InfiniteData<DeviceActivityResponse>,
-    readonly unknown[],
-    string | undefined
-  >(() => ({
-    queryKey: enterpriseKeys.deviceActivity(params.tenantId, params.deviceId),
-    queryFn: ({ pageParam }) =>
-      enterprise.getDeviceActivity(params.tenantId, params.deviceId, {
-        limit: ACTIVITY_PAGE_SIZE,
-        cursor: pageParam,
-      }),
-    initialPageParam: undefined,
-    getNextPageParam: (lastPage) => (lastPage.hasMore ? lastPage.nextCursor : undefined),
-    // Infinite queries are client-driven; the first page during SSR would not
-    // carry the request cookie and would render as unauthenticated.
-    enabled: Boolean(params.tenantId) && !isServer,
-  }));
+  // Infinite queries are client-driven; the first page during SSR would not
+  // carry the request cookie and would render as unauthenticated.
+  const activity = useInfiniteQuery(() =>
+    enterpriseQueries.deviceActivity(params.tenantId, params.deviceId, ACTIVITY_PAGE_SIZE),
+  );
 
   const activityEvents = createMemo(() => mergeActivityPages(settledQueryData(activity)?.pages));
 
@@ -1717,10 +1790,9 @@ function DeviceDetailContent() {
   const hasOlderCommands = () => commandRows().length > commandLimit();
   const commandHistoryTruncated = () => commandRows().length >= COMMAND_FETCH_LIMIT;
 
-  const health = useQuery(() => ({
-    queryKey: enterpriseKeys.deviceHealth(params.tenantId, params.deviceId),
-    queryFn: () => enterprise.getDeviceHealth(params.tenantId, params.deviceId),
-  }));
+  const health = useQuery(() =>
+    enterpriseQueries.deviceHealth(params.tenantId, params.deviceId),
+  );
 
   const windowsFailures = useQuery(() => ({
     ...enterpriseQueries.deviceWindowsFailures(params.tenantId, params.deviceId),
@@ -1936,10 +2008,10 @@ function DeviceDetailContent() {
 
       await invalidate();
       await queryClient.invalidateQueries({
-        queryKey: ["enterprise", "windows-security", params.tenantId, params.deviceId],
+        queryKey: enterpriseKeys.deviceWindowsSecurity(params.tenantId, params.deviceId),
       });
       await queryClient.invalidateQueries({
-        queryKey: ["enterprise", "windows-diagnostics", params.tenantId, params.deviceId],
+        queryKey: enterpriseKeys.deviceWindowsDiagnostics(params.tenantId, params.deviceId),
       });
     },
   }));
@@ -5558,17 +5630,13 @@ function DeviceAttributesPanel(props: {
   const { ErrorText, formatDate } = deps.common;
   const queryClient = useQueryClient();
 
-  const definitions = useQuery(() => ({
-    queryKey: enterpriseKeys.attributes(props.tenantId),
-    queryFn: () => enterprise.listAttributes(props.tenantId),
-  }));
+  const definitions = useQuery(() => enterpriseQueries.attributes(props.tenantId));
 
   // Collection state is a separate read so the device payload stays the same
   // shape; the panel is the only place that needs it.
-  const collection = useQuery(() => ({
-    queryKey: enterpriseKeys.deviceAttributeCollection(props.tenantId, props.deviceId),
-    queryFn: () => enterprise.listDeviceAttributeCollection(props.tenantId, props.deviceId),
-  }));
+  const collection = useQuery(() =>
+    enterpriseQueries.deviceAttributeCollection(props.tenantId, props.deviceId),
+  );
 
   const collect = useMutation(() => ({
     meta: { inlineError: true },

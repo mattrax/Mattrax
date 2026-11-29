@@ -1,5 +1,6 @@
 import { ApplicationId } from "@mattrax/crypto";
 import { useParams } from "@solidjs/router";
+import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { Checkbox } from "@mattrax/ui";
 import { createMemo, createSignal, For, Show } from "solid-js";
@@ -23,6 +24,8 @@ import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise"
 import type { CatalogueDeployment, CatalogueTitleResponse } from "~/lib/enterprise";
 import { optimisticUpdate } from "~/lib/optimistic";
 import { AccessDenied, ReadOnlyNotice, useCan } from "~/lib/permissions";
+import { preloadPageWithPermissions } from "~/lib/route-preload";
+import { queryClient } from "~/lib/query-client";
 import { routes } from "~/lib/routes";
 
 const PLATFORM_LABELS = {
@@ -141,6 +144,24 @@ const methodReference = (method: CatalogueDeployment) =>
           : method.url
             ? "Vendor download"
             : "No public reference";
+
+export const route = {
+  preload: (args: RoutePreloadFuncArgs) => {
+    const { tenantId, titleId } = args.params;
+
+    if (!tenantId || !titleId) return;
+
+    return preloadPageWithPermissions(args, [
+      {
+        permission: "applications.read",
+        load: () =>
+          queryClient.ensureQueryData(
+            enterpriseQueries.softwareCatalogueTitle(tenantId, titleId),
+          ),
+      },
+    ]);
+  },
+};
 
 export default function SoftwareCatalogueTitlePage() {
   const params = useParams();

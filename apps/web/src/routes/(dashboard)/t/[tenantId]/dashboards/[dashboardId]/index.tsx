@@ -32,7 +32,7 @@ import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise"
 import type { DashboardWidget, DashboardWidgetType } from "~/lib/enterprise";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import { optimisticUpdate } from "~/lib/optimistic";
-import { preloadPage } from "~/lib/page-data";
+import { preloadPageWithPermissions } from "~/lib/route-preload";
 import { queryClient as appQueryClient } from "~/lib/query-client";
 import { cn } from "~/lib/utils";
 import { useCan } from "~/lib/permissions";
@@ -43,14 +43,28 @@ import { createDashboardLayoutResolver } from "./dashboard-layout";
 import type { DashboardLayout } from "./dashboard-layout";
 
 export const route = {
-  preload: ({ params, intent }: RoutePreloadFuncArgs) => {
-    if (intent === "initial") return;
+  preload: (args: RoutePreloadFuncArgs) => {
+    const { tenantId, dashboardId } = args.params;
 
-    return preloadPage([
-      () =>
-        appQueryClient.ensureQueryData(
-          enterpriseQueries.dashboard(params.tenantId, params.dashboardId),
-        ),
+    if (!tenantId || !dashboardId) return;
+
+    return preloadPageWithPermissions(args, [
+      {
+        permission: "dashboards.read",
+        load: () =>
+          appQueryClient.ensureQueryData(enterpriseQueries.dashboard(tenantId, dashboardId)),
+      },
+      {
+        permission: "scope_tags.read",
+        load: () => appQueryClient.ensureQueryData(enterpriseQueries.scopeTags(tenantId)),
+      },
+      {
+        permission: "scope_tags.read",
+        load: () =>
+          appQueryClient.ensureQueryData(
+            enterpriseQueries.scopeTagAssignments(tenantId, "dashboard", [dashboardId]),
+          ),
+      },
     ]);
   },
 };

@@ -1,4 +1,5 @@
 import { useParams } from "@solidjs/router";
+import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useNavigate } from "~/lib/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { GroupNode } from "@mattrax/enterprise-domain/client";
@@ -57,7 +58,7 @@ import {
 import { useCan } from "~/lib/permissions";
 import { ScopeTagAssignmentEditor } from "~/components/scope-tags/scope-tag-select";
 import { useUnsavedChanges } from "~/lib/unsaved-changes";
-import { preloadPage } from "~/lib/page-data";
+import { preloadPageWithPermissions } from "~/lib/route-preload";
 import { queryClient } from "~/lib/query-client";
 import { enterpriseQueries } from "~/lib/enterprise";
 
@@ -68,27 +69,59 @@ const decodeAssignmentMode = Schema.decodeUnknownOption(Schema.Literals(["includ
 const GROUP_DEVICE_PAGE_SIZE = 50;
 
 export const route = {
-  preload: ({
-    params,
-    intent,
-  }: {
-    params: { tenantId?: string; groupId?: string };
-    intent: string;
-  }) => {
-    const tenantId = params.tenantId;
-    const groupId = params.groupId;
+  preload: (args: RoutePreloadFuncArgs) => {
+    const { tenantId, groupId } = args.params;
 
-    if (intent === "initial" || !tenantId || !groupId) return;
+    if (!tenantId || !groupId) return;
 
-    return preloadPage([
-      () => queryClient.ensureQueryData(enterpriseQueries.item(tenantId, "group", groupId)),
-      () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "policy")),
-      () => queryClient.ensureQueryData(enterpriseQueries.directory(tenantId)),
-      () =>
-        queryClient.ensureQueryData({
-          queryKey: [...enterpriseKeys.item(tenantId, "group", groupId), "preview"],
-          queryFn: () => enterprise.previewGroup(tenantId, groupId),
-        }),
+    return preloadPageWithPermissions(args, [
+      {
+        permission: "groups.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.item(tenantId, "group", groupId)),
+      },
+      {
+        permission: "policies.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "policy")),
+      },
+      {
+        permission: "members.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.directory(tenantId)),
+      },
+      {
+        permission: "groups.read",
+        load: () =>
+          queryClient.ensureQueryData({
+            queryKey: [...enterpriseKeys.item(tenantId, "group", groupId), "preview"],
+            queryFn: () => enterprise.previewGroup(tenantId, groupId),
+          }),
+      },
+      {
+        permission: "groups.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.groupScope(tenantId, groupId)),
+      },
+      {
+        permission: "devices.read",
+        load: () =>
+          queryClient.ensureQueryData(
+            enterpriseQueries.deviceSearch(tenantId, {
+              limit: GROUP_DEVICE_PAGE_SIZE,
+              offset: 0,
+              sort: "name",
+              groupId,
+            }),
+          ),
+      },
+      {
+        permission: "scope_tags.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.scopeTags(tenantId)),
+      },
+      {
+        permission: "scope_tags.read",
+        load: () =>
+          queryClient.ensureQueryData(
+            enterpriseQueries.scopeTagAssignments(tenantId, "group", [groupId]),
+          ),
+      },
     ]);
   },
 };
