@@ -49,6 +49,12 @@ export type ResolvedTenantBranding = {
   readonly brandColor: string;
 };
 
+/** The branding fields a tenant can set; each one validates independently. */
+export type TenantBrandingField = "displayName" | "logo" | "supportEmail" | "brandColor";
+
+/** Field-level validation messages, keyed by the field they apply to. */
+export type TenantBrandingErrors = Partial<Record<TenantBrandingField, string>>;
+
 const nonEmpty = (value: string | null | undefined): string | undefined => {
   const trimmed = value?.trim();
 
@@ -102,9 +108,8 @@ export const validateTenantBranding = (input: {
   readonly logo?: string | null;
   readonly supportEmail?: string | null;
   readonly brandColor?: string | null;
-}): Partial<Record<"displayName" | "logo" | "supportEmail" | "brandColor", string>> => {
-  const errors: Partial<Record<"displayName" | "logo" | "supportEmail" | "brandColor", string>> =
-    {};
+}): TenantBrandingErrors => {
+  const errors: TenantBrandingErrors = {};
 
   if (input.displayName && input.displayName.trim().length > 255)
     errors.displayName = "Display name must be 255 characters or fewer";

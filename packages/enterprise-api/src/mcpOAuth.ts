@@ -6,6 +6,7 @@ import { Db, schema } from "@mattrax/enterprise-core";
 import type { EnterpriseDb } from "@mattrax/enterprise-core";
 import {
   EnterpriseService,
+  MeResponse,
   PERMISSION_GROUPS,
   PERMISSIONS,
   credentialPermissions,
@@ -13,7 +14,7 @@ import {
   isPermission,
   permissionLabel,
 } from "@mattrax/enterprise-domain";
-import type { Permission } from "@mattrax/enterprise-domain";
+import type { Permission, TenantInfo } from "@mattrax/enterprise-domain";
 import { ACCOUNT_AUDIT, recordAccountAudit, sessionCookie } from "@mattrax/enterprise-backend";
 import { catchCausePreservingInterrupts } from "./errorBoundary.js";
 
@@ -155,15 +156,21 @@ const clientAndRedirect = (
     return uris.includes(redirectUri) ? client : null;
   });
 
+/**
+ * Consent reads a reduced view of `/me`: who is signing in, and which tenant
+ * role supplies the permissions on offer. The fields are picked from the
+ * contract rather than restated, so a rename cannot leave this page reading a
+ * property the API no longer sends.
+ */
 type McpSessionView = {
-  readonly account: { readonly id: string; readonly name: string; readonly email: string };
-  readonly tenants: ReadonlyArray<{
-    readonly id: string;
-    readonly name: string;
-    readonly role: string;
-    readonly permissions?: ReadonlyArray<string>;
-  }>;
+  readonly account: Pick<MeResponse["account"], "id" | "name" | "email">;
+  readonly tenants: ReadonlyArray<Pick<TenantInfo, "id" | "name" | "role" | "permissions">>;
 };
+
+const toMcpSessionView = (me: MeResponse): McpSessionView => ({
+  account: { id: me.account.id, name: me.account.name, email: me.account.email },
+  tenants: me.tenants.map(({ id, name, role, permissions }) => ({ id, name, role, permissions })),
+});
 
 const resolveUser = (request: HttpServerRequest.HttpServerRequest) =>
   Effect.gen(function* () {
@@ -172,9 +179,11 @@ const resolveUser = (request: HttpServerRequest.HttpServerRequest) =>
     if (!request.cookies[sessionCookie]) return null;
     const service = yield* EnterpriseService;
 
-    const session: McpSessionView = yield* service.me(request);
+    // The service contract is erased to `any`, so decode the real response
+    // instead of trusting its shape on a security-relevant consent screen.
+    const me = yield* Schema.decodeUnknownEffect(MeResponse)(yield* service.me(request));
 
-    return session;
+    return toMcpSessionView(me);
   }).pipe(
     catchCausePreservingInterrupts((cause) =>
       Effect.logWarning("MCP OAuth session lookup failed", cause).pipe(Effect.as(null)),
@@ -573,7 +582,7 @@ export const mcpOAuthRoutes = (options: { origin: string }) => {
       }
 
       const availableSet = new Set(
-        me.tenants.flatMap((tenant) => (tenant.permissions ?? []).filter(isPermission)),
+        me.tenants.flatMap((tenant) => tenant.permissions.filter(isPermission)),
       );
 
       const available = PERMISSIONS.filter((permission) => availableSet.has(permission));

@@ -10,6 +10,7 @@ import type {
   DashboardQueryRequest,
   DashboardQueryResponse,
   DashboardWidget,
+  DashboardWidgetConfig,
 } from "@mattrax/enterprise-domain/client";
 import { asFake, recorder } from "../../../../../packages/config/testing/recorder.ts";
 import {
@@ -101,8 +102,8 @@ const COLUMNS = [
 
 const countedConfig = () => {
   const accesses = { dataset: 0, columns: 0, limit: 0 };
-  const config = {
-    get dataset() {
+  const config: DashboardWidgetConfig = {
+    get dataset(): DashboardWidgetConfig["dataset"] {
       accesses.dataset += 1;
 
       return "devices";
@@ -256,6 +257,24 @@ describe("dashboard widget config decoding", () => {
     expect(accesses).toEqual(probe.accesses);
   });
 
+  it("degrades a widget whose stored config predates the typed fields", () => {
+    const legacy = widget({ config: {} });
+
+    expect(dashboardWidgetQueryRequest(legacy)).toEqual(dashboardQueryForWidget(legacy));
+
+    const { html } = renderHtml(() =>
+      withServices(() =>
+        createComponent(DashboardWidgetView, {
+          widget: legacy,
+          tenantId: "tenant-1",
+          batch,
+        }),
+      ),
+    );
+
+    expect(html).toContain("Devices matching this widget");
+  });
+
   it("shares one decode between the batch provider and its widget view", () => {
     const probe = countedConfig();
 
@@ -288,17 +307,20 @@ describe("dashboard widget query requests", () => {
     { dataset: "devices", query: { all: [] }, limit: 200 },
     {
       dataset: "software",
-      query: { any: [{ field: "status", op: "eq", value: "active" }] },
+      query: { any: [{ field: "status", op: "eq", value: "enrolled" }] },
       limit: 25,
     },
     { dataset: "users", userFilter: { status: "active", source: "entra" }, limit: 10 },
     { dataset: "devices", dimension: "platform", limit: 50 },
     {},
-  ])("keeps full-dashboard request semantics for $dataset", (config) => {
-    const device = widget({ config });
+  ] satisfies ReadonlyArray<DashboardWidgetConfig>)(
+    "keeps full-dashboard request semantics for $dataset",
+    (config) => {
+      const device = widget({ config });
 
-    expect(dashboardWidgetQueryRequest(device)).toEqual(dashboardQueryForWidget(device));
-  });
+      expect(dashboardWidgetQueryRequest(device)).toEqual(dashboardQueryForWidget(device));
+    },
+  );
 
   it("clamps preview rows without mutating the full request or dropping count-only stats", () => {
     const request: DashboardQueryRequest = {

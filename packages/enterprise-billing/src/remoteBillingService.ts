@@ -1,12 +1,9 @@
-import { Effect, Option, Schema } from "effect";
-import { HttpClient, HttpClientRequest } from "effect/http";
-import {
-  BillingInvoicesResponse,
-  BillingSummary,
-  EnterpriseNotConfigured,
-  EnterpriseStripeError,
-} from "@mattrax/enterprise-domain";
-import type { BillingError, BillingOperations } from "./billingService.ts";
+import { Effect, Schema } from "effect";
+import { HttpClient } from "effect/http";
+import { BillingInvoicesResponse, BillingSummary } from "@mattrax/enterprise-domain";
+import type { BillingOperations } from "./billingService.ts";
+import type { BillingTransport } from "./billingHttp.ts";
+import { BillingUrl, decodeBillingBody, postBillingJson } from "./billingHttp.ts";
 
 /**
  * Billing for a self-hosted deployment.
@@ -28,85 +25,34 @@ export type RemoteBillingOptions = {
   readonly httpClient?: HttpClient.HttpClient;
 };
 
-const BillingUrl = Schema.Struct({ url: Schema.String, quantity: Schema.optional(Schema.Number) });
-
-const ErrorBody = Schema.Struct({ message: Schema.optional(Schema.String) });
-
-/** Licence calls are routine and must fail fast rather than pin a request. */
-export const BILLING_REQUEST_TIMEOUT_MS = 15_000;
-
-const failure = (message: string) => new EnterpriseStripeError({ message });
-
-const endpoint = (base: string, path: string) => {
-  const url = new URL(path, base.endsWith("/") ? base : `${base}/`);
-
-  if (url.protocol !== "https:") throw new Error("MATTRAX_SERVICES_URL must be an https: URL");
-
-  return url.toString();
-};
-
 export const makeRemoteBillingService = ({
   url,
   licenseKey,
   origin,
   httpClient,
 }: RemoteBillingOptions): BillingOperations => {
-  const post = (
-    path: string,
-    body: Readonly<Record<string, Schema.Json>>,
-  ): Effect.Effect<Schema.Json | undefined, BillingError> =>
-    Effect.gen(function* () {
-      const target = yield* Effect.try({
-        try: () => endpoint(url, path),
-        catch: (cause) => failure(cause instanceof Error ? cause.message : "Invalid billing URL"),
-      });
+  const transport: BillingTransport = {
+    baseUrl: url,
+    token: licenseKey,
+    invalidUrl: "MATTRAX_SERVICES_URL must be an https: URL",
+    unavailable: "The billing service is unavailable. Try again shortly.",
+    rejected: "The billing service rejected the request.",
+    target: "The billing service",
+    notConfiguredOn503: true,
+    // The licence server scopes every call to the calling deployment.
+    wrap: (body: Readonly<Record<string, Schema.Json>>) => ({ ...body, origin }),
+  };
 
-      const client =
-        httpClient ?? Option.getOrUndefined(yield* Effect.serviceOption(HttpClient.HttpClient));
+  const post = (path: string, body: Readonly<Record<string, Schema.Json>>) => {
+    const effect = postBillingJson(transport, path, body);
 
-      if (!client) return yield* Effect.fail(failure("The billing HTTP client is not configured."));
+    return httpClient
+      ? Effect.provideService(effect, HttpClient.HttpClient, httpClient)
+      : effect;
+  };
 
-      // The deadline covers the response body as well as the headers.
-      const exchange = Effect.gen(function* () {
-        const response = yield* client.execute(
-          HttpClientRequest.post(target).pipe(
-            HttpClientRequest.bearerToken(licenseKey),
-            HttpClientRequest.acceptJson,
-            HttpClientRequest.bodyText(JSON.stringify({ origin, ...body }), "application/json"),
-          ),
-        );
-
-        return { status: response.status, text: yield* response.text };
-      }).pipe(
-        Effect.mapError(() => failure("The billing service is unavailable. Try again shortly.")),
-        Effect.timeoutOrElse({
-          duration: BILLING_REQUEST_TIMEOUT_MS,
-          orElse: () =>
-            Effect.fail(
-              failure(`The billing service did not answer within ${BILLING_REQUEST_TIMEOUT_MS}ms.`),
-            ),
-        }),
-      );
-
-      const { status, text } = yield* exchange;
-
-      if (status < 200 || status > 299) {
-        const parsed = Option.getOrUndefined(Schema.decodeUnknownOption(ErrorBody)(safeJson(text)));
-        const message = parsed?.message ?? "The billing service rejected the request.";
-
-        return yield* Effect.fail(
-          status === 503 ? new EnterpriseNotConfigured({ message }) : failure(message),
-        );
-      }
-
-      return safeJson(text);
-    });
-
-  const decode = <A>(schema: Schema.Decoder<A>, value: Schema.Json | undefined) =>
-    Option.match(Schema.decodeUnknownOption(schema)(value), {
-      onNone: () => Effect.fail(failure("The billing service returned an invalid response.")),
-      onSome: (decoded) => Effect.succeed(decoded),
-    });
+  const decode = <A>(codec: Schema.Decoder<A>, value: Schema.Json | undefined) =>
+    decodeBillingBody(codec, value, "The billing service returned an invalid response.");
 
   return {
     summary: () =>
@@ -155,12 +101,4 @@ export const makeRemoteBillingService = ({
 
     cancelTenant: () => Effect.succeed("none"),
   };
-};
-
-const safeJson = (text: string): Schema.Json | undefined => {
-  try {
-    return Option.getOrUndefined(Schema.decodeUnknownOption(Schema.Json)(JSON.parse(text)));
-  } catch {
-    return undefined;
-  }
 };

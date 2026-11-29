@@ -1,10 +1,21 @@
 import { Match, Option, Schema } from "effect";
-import { DeviceQuery, deviceQueryProblem, EnterpriseBadRequest } from "@mattrax/enterprise-domain";
-import type { DashboardQueryBucket, DashboardWidgetType } from "@mattrax/enterprise-domain";
+import {
+  DashboardDataset,
+  DashboardUserFilter,
+  DeviceQuery,
+  deviceQueryProblem,
+  EnterpriseBadRequest,
+} from "@mattrax/enterprise-domain";
+import type {
+  DashboardQueryBucket,
+  DashboardStatConfig,
+  DashboardTableConfig,
+  DashboardWidgetType,
+  NormalizedDashboardWidgetConfig,
+  WidgetLayout,
+} from "@mattrax/enterprise-domain";
 
 const decodeQuery = Schema.decodeUnknownSync(DeviceQuery);
-
-export type WidgetLayout = { x: number; y: number; w: number; h: number };
 
 const NumericValue = Schema.Union([Schema.Finite, Schema.FiniteFromString]);
 
@@ -54,12 +65,17 @@ const queryValue = (value: Schema.Json | undefined) => {
   }
 };
 
-const datasetValue = (value: Schema.Json | undefined): "devices" | "software" => {
-  if (value !== "devices" && value !== "software")
-    throw new EnterpriseBadRequest({ message: "Choose a devices or software dataset" });
+const datasetValue = (value: Schema.Json | undefined): DashboardDataset => {
+  const dataset = Option.getOrUndefined(Schema.decodeUnknownOption(DashboardDataset)(value));
 
-  return value;
+  if (dataset === undefined)
+    throw new EnterpriseBadRequest({ message: "Choose a devices, software or users dataset" });
+
+  return dataset;
 };
+
+const userFilterValue = (value: Schema.Json | undefined) =>
+  Option.getOrUndefined(Schema.decodeUnknownOption(DashboardUserFilter)(value));
 
 const columnsValue = (value: Schema.Json | undefined) => {
   if (value === undefined) return undefined;
@@ -72,46 +88,17 @@ const columnsValue = (value: Schema.Json | undefined) => {
   return decoded.value.slice(0, 20);
 };
 
-type StatWidgetConfig = {
-  dataset: "devices" | "software";
-  query: DeviceQuery;
-  label?: string;
-};
-
-type TableWidgetConfig = {
-  dataset: "devices" | "software";
-  query: DeviceQuery;
-  columns?: ReadonlyArray<string>;
-  limit?: number;
-};
-
-export type DashboardWidgetConfig =
-  | { readonly markdown: string }
-  | {
-      readonly dataset: "devices" | "software";
-      readonly query: DeviceQuery;
-      readonly label?: string;
-    }
-  | {
-      readonly dataset: "devices" | "software";
-      readonly query: DeviceQuery;
-      readonly dimension: string;
-    }
-  | {
-      readonly dataset: "devices" | "software";
-      readonly query: DeviceQuery;
-      readonly columns?: ReadonlyArray<string>;
-      readonly limit?: number;
-    };
-
 /**
  * Validate widget configuration before it reaches the database. Unknown fields
  * are dropped so a widget only ever stores the options its type understands.
+ *
+ * The result is the domain's normalised union, so the report renderer and the
+ * dashboard read the same fields this writes.
  */
 export const normalizeWidgetConfig = (
   type: DashboardWidgetType,
   value: Schema.Json | undefined,
-): DashboardWidgetConfig => {
+): NormalizedDashboardWidgetConfig => {
   const config = record(value);
 
   switch (type) {
@@ -125,33 +112,40 @@ export const normalizeWidgetConfig = (
       const label = Option.getOrUndefined(
         Schema.decodeUnknownOption(Schema.String)(config.label),
       )?.trim();
+      const userFilter = userFilterValue(config.userFilter);
 
-      const stat: StatWidgetConfig = {
+      const stat: DashboardStatConfig = {
         dataset: datasetValue(config.dataset),
         query: queryValue(config.query),
+        ...(userFilter ? { userFilter } : {}),
       };
 
       return label ? { ...stat, label: label.slice(0, 80) } : stat;
     }
 
-    case "pie":
+    case "pie": {
+      const userFilter = userFilterValue(config.userFilter);
+
       return {
         dataset: datasetValue(config.dataset),
         query: queryValue(config.query),
         dimension: text(config.dimension, "Dimension", 80),
+        ...(userFilter ? { userFilter } : {}),
       };
+    }
     case "table": {
       const columns = columnsValue(config.columns);
+      const userFilter = userFilterValue(config.userFilter);
 
-      const table: TableWidgetConfig = {
+      const table: DashboardTableConfig = {
         dataset: datasetValue(config.dataset),
         query: queryValue(config.query),
+        ...(userFilter ? { userFilter } : {}),
+        ...(columns ? { columns } : {}),
+        ...(config.limit === undefined
+          ? {}
+          : { limit: Math.min(Math.max(integer(config.limit, 100), 1), 200) }),
       };
-
-      if (columns) table.columns = columns;
-
-      if (config.limit !== undefined)
-        table.limit = Math.min(Math.max(integer(config.limit, 100), 1), 200);
 
       return table;
     }

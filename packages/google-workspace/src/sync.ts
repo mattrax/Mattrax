@@ -1,4 +1,4 @@
-import { Cause, Effect, Exit, Schema } from "effect";
+import { Cause, Effect, Exit, Option, Schema } from "effect";
 import { and, eq, gt, lt, ne } from "drizzle-orm";
 import { openSecret } from "@mattrax/crypto";
 import { isDirectorySyncDue, nextDirectorySyncAt, syncDirectory } from "@mattrax/directory-sync";
@@ -219,7 +219,12 @@ export type GoogleDirectorySyncStatusView = {
   readonly lastHeartbeatAt: Date | null;
   readonly lastRunTrigger: "manual" | "scheduled" | null;
   readonly lastError: string | null;
-  readonly lastCounts: unknown;
+  /**
+   * The stored counts as JSON. The API decodes them to the shared
+   * `DirectorySyncCounts` contract and falls back to null for a row that no
+   * longer matches, so a provider rename cannot fail the status response.
+   */
+  readonly lastCounts: Schema.Json | null;
   readonly syncIntervalMinutes: number;
   readonly nextSyncAt: Date | null;
   readonly adminDirectoryUrl: string;
@@ -255,7 +260,7 @@ export const googleDirectorySyncStatus = (
     lastHeartbeatAt: row?.updatedAt ?? null,
     lastRunTrigger: row?.lastRunTrigger ?? null,
     lastError: row?.lastError ?? null,
-    lastCounts: row?.lastCounts ?? null,
+    lastCounts: Option.getOrUndefined(Schema.decodeUnknownOption(Schema.Json)(row?.lastCounts)) ?? null,
     syncIntervalMinutes: row?.syncIntervalMinutes ?? 0,
     nextSyncAt: row?.nextSyncAt ?? null,
     adminDirectoryUrl: GOOGLE_ADMIN_USERS_URL,

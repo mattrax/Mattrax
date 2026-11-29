@@ -8,7 +8,7 @@ import {
   isBuiltInTenantRole,
   PERMISSION_SET,
 } from "@mattrax/enterprise-domain";
-import type { Permission } from "@mattrax/enterprise-domain";
+import type { EnterpriseApiMethod, Permission } from "@mattrax/enterprise-domain";
 
 /** Ambient permission attached by the service proxy to one method invocation. */
 export class RequiredPermission extends Context.Service<
@@ -16,7 +16,15 @@ export class RequiredPermission extends Context.Service<
   { readonly permission: Permission; readonly method: string }
 >()("@mattrax/enterprise-backend/RequiredPermission") {}
 
-const DEVICE_READ = new Set([
+/**
+ * Membership of the closed method catalogue. The tables are typed with the
+ * contract union, so a misspelled or renamed method fails to compile; the
+ * lookup still takes the runtime method string the service proxy supplies.
+ */
+const methodIn = (table: ReadonlySet<EnterpriseApiMethod>, method: string): boolean =>
+  table.has(method as EnterpriseApiMethod);
+
+const DEVICE_READ = new Set<EnterpriseApiMethod>([
   "listDevices",
   "searchDevices",
   "exportDevices",
@@ -47,7 +55,7 @@ const DEVICE_READ = new Set([
   "listWindowsFailures",
 ]);
 
-const DEVICE_WRITE = new Set([
+const DEVICE_WRITE = new Set<EnterpriseApiMethod>([
   "patchDevice",
   "deleteDevices",
   "deleteDevicePreRegistration",
@@ -72,7 +80,7 @@ const DEVICE_WRITE = new Set([
   "unbindAppleUserIdentity",
 ]);
 
-const GROUP_READ = new Set([
+const GROUP_READ = new Set<EnterpriseApiMethod>([
   "listGroups",
   "searchGroups",
   "getGroup",
@@ -80,7 +88,7 @@ const GROUP_READ = new Set([
   "previewGroup",
 ]);
 
-const GROUP_WRITE = new Set([
+const GROUP_WRITE = new Set<EnterpriseApiMethod>([
   "createGroup",
   "deleteGroups",
   "patchGroup",
@@ -89,7 +97,7 @@ const GROUP_WRITE = new Set([
   "duplicateGroup",
 ]);
 
-const POLICY_READ = new Set([
+const POLICY_READ = new Set<EnterpriseApiMethod>([
   "listPolicies",
   "searchPolicies",
   "getPolicy",
@@ -100,7 +108,7 @@ const POLICY_READ = new Set([
   "downloadPolicyApplication",
 ]);
 
-const POLICY_WRITE = new Set([
+const POLICY_WRITE = new Set<EnterpriseApiMethod>([
   "createPolicy",
   "deletePolicies",
   "patchPolicy",
@@ -111,7 +119,7 @@ const POLICY_WRITE = new Set([
   "duplicatePolicy",
 ]);
 
-const APPLICATION_READ = new Set([
+const APPLICATION_READ = new Set<EnterpriseApiMethod>([
   "listApplications",
   "searchApplications",
   "getApplication",
@@ -122,7 +130,7 @@ const APPLICATION_READ = new Set([
   "getSoftwareCatalogueTitle",
 ]);
 
-const APPLICATION_WRITE = new Set([
+const APPLICATION_WRITE = new Set<EnterpriseApiMethod>([
   "createApplication",
   "patchApplication",
   "deleteApplications",
@@ -137,7 +145,7 @@ const APPLICATION_WRITE = new Set([
   "addSoftwareCatalogueTitle",
 ]);
 
-const SCRIPT_READ = new Set([
+const SCRIPT_READ = new Set<EnterpriseApiMethod>([
   "listScripts",
   "getScript",
   "getScriptSettings",
@@ -145,7 +153,7 @@ const SCRIPT_READ = new Set([
   "listScriptExecutions",
 ]);
 
-const SCRIPT_WRITE = new Set([
+const SCRIPT_WRITE = new Set<EnterpriseApiMethod>([
   "createScript",
   "patchScript",
   "deleteScript",
@@ -157,21 +165,21 @@ const SCRIPT_WRITE = new Set([
   "collectDeviceAttribute",
 ]);
 
-const RESTRICTED_SOFTWARE_READ = new Set([
+const RESTRICTED_SOFTWARE_READ = new Set<EnterpriseApiMethod>([
   "listRestrictedSoftware",
   "getRestrictedSoftware",
   "listRestrictedSoftwareViolations",
   "getDeviceRestrictedSoftware",
 ]);
 
-const RESTRICTED_SOFTWARE_WRITE = new Set([
+const RESTRICTED_SOFTWARE_WRITE = new Set<EnterpriseApiMethod>([
   "createRestrictedSoftware",
   "patchRestrictedSoftware",
   "deleteRestrictedSoftware",
   "patchRestrictedSoftwareAssignments",
 ]);
 
-const DASHBOARD_READ = new Set([
+const DASHBOARD_READ = new Set<EnterpriseApiMethod>([
   "listDashboards",
   "getDashboard",
   "queryDashboard",
@@ -181,7 +189,7 @@ const DASHBOARD_READ = new Set([
   "exportDashboardReport",
 ]);
 
-const DASHBOARD_WRITE = new Set([
+const DASHBOARD_WRITE = new Set<EnterpriseApiMethod>([
   "createDashboard",
   "patchDashboard",
   "deleteDashboard",
@@ -195,7 +203,7 @@ const DASHBOARD_WRITE = new Set([
   "sendDashboardReport",
 ]);
 
-const ENROLLMENT_READ = new Set([
+const ENROLLMENT_READ = new Set<EnterpriseApiMethod>([
   "getTenantEnrollment",
   "getTenantScepCa",
   "listEnrollmentAttempts",
@@ -204,7 +212,7 @@ const ENROLLMENT_READ = new Set([
   "getAppleByodConfig",
 ]);
 
-const ENROLLMENT_WRITE = new Set([
+const ENROLLMENT_WRITE = new Set<EnterpriseApiMethod>([
   "patchTenantEnrollment",
   "resetTenantEnrollment",
   "rotateTenantScepCa",
@@ -215,7 +223,7 @@ const ENROLLMENT_WRITE = new Set([
   "confirmAppleByodHardware",
 ]);
 
-const IDENTITY_READ = new Set([
+const IDENTITY_READ = new Set<EnterpriseApiMethod>([
   "getSsoConfig",
   "getEntraDirectorySync",
   "getGoogleDirectorySync",
@@ -223,7 +231,7 @@ const IDENTITY_READ = new Set([
   "listScimTokens",
 ]);
 
-const IDENTITY_WRITE = new Set([
+const IDENTITY_WRITE = new Set<EnterpriseApiMethod>([
   "patchSsoConfig",
   "patchEntraDirectorySync",
   "syncEntraDirectory",
@@ -237,7 +245,7 @@ const IDENTITY_WRITE = new Set([
   "revokeScimToken",
 ]);
 
-const MANAGEMENT_READ = new Set([
+const MANAGEMENT_READ = new Set<EnterpriseApiMethod>([
   "getAutopilotSettings",
   "listAutopilotDevices",
   "listAutopilotProfiles",
@@ -252,7 +260,7 @@ const MANAGEMENT_READ = new Set([
   "getApns",
 ]);
 
-const MANAGEMENT_WRITE = new Set([
+const MANAGEMENT_WRITE = new Set<EnterpriseApiMethod>([
   // Generating a CSR creates/replaces a pending APNs key pair.
   "getApnsCsr",
   "importAutopilotDevices",
@@ -277,13 +285,13 @@ const MANAGEMENT_WRITE = new Set([
   "deleteApns",
 ]);
 
-const WEBHOOK_READ = new Set([
+const WEBHOOK_READ = new Set<EnterpriseApiMethod>([
   "listWebhookEndpoints",
   "listWebhookDeliveries",
   "getWebhookDelivery",
 ]);
 
-const WEBHOOK_WRITE = new Set([
+const WEBHOOK_WRITE = new Set<EnterpriseApiMethod>([
   "createWebhookEndpoint",
   "patchWebhookEndpoint",
   "deleteWebhookEndpoint",
@@ -292,14 +300,14 @@ const WEBHOOK_WRITE = new Set([
   "replayWebhookDelivery",
 ]);
 
-const MEMBER_READ = new Set([
+const MEMBER_READ = new Set<EnterpriseApiMethod>([
   "listTenantAccounts",
   "listTenantInvitations",
   "getTenantInvitationOptions",
   "getTenantOwnershipTransfer",
 ]);
 
-const MEMBER_WRITE = new Set([
+const MEMBER_WRITE = new Set<EnterpriseApiMethod>([
   "inviteTenantAccount",
   "cancelTenantInvitation",
   "resendTenantInvitation",
@@ -312,13 +320,13 @@ const MEMBER_WRITE = new Set([
   "requestTenantOwnershipTransfer",
 ]);
 
-const ROLE_READ = new Set(["listTenantRoles"]);
+const ROLE_READ = new Set<EnterpriseApiMethod>(["listTenantRoles"]);
 
-const ROLE_WRITE = new Set(["createTenantRole", "patchTenantRole", "deleteTenantRole"]);
+const ROLE_WRITE = new Set<EnterpriseApiMethod>(["createTenantRole", "patchTenantRole", "deleteTenantRole"]);
 
-const SCOPE_TAG_READ = new Set(["listScopeTags", "listScopeTagAssignments"]);
+const SCOPE_TAG_READ = new Set<EnterpriseApiMethod>(["listScopeTags", "listScopeTagAssignments"]);
 
-const SCOPE_TAG_WRITE = new Set([
+const SCOPE_TAG_WRITE = new Set<EnterpriseApiMethod>([
   "createScopeTag",
   "patchScopeTag",
   "deleteScopeTag",
@@ -429,7 +437,7 @@ const EXPLICIT = {
   approveApprovalRequest: "approvals.write",
   rejectApprovalRequest: "approvals.write",
   cancelApprovalRequest: "tenant.read",
-} satisfies Record<string, Permission>;
+} satisfies Partial<Record<EnterpriseApiMethod, Permission>>;
 
 const EXPLICIT_PERMISSIONS = new Map(Object.entries(EXPLICIT));
 
@@ -439,7 +447,7 @@ const EXPLICIT_PERMISSIONS = new Map(Object.entries(EXPLICIT));
  * gain access to them by name. `bootstrap` is the SSR shell read: it returns
  * only the caller's own account and memberships.
  */
-const ACCOUNT_METHODS = new Set([
+const ACCOUNT_METHODS = new Set<EnterpriseApiMethod>([
   "bootstrap",
   // The MCP gateway's identity + allowed-method lookup. It is authenticated by
   // the same bearer credential as the MCP call; tenant authorisation still
@@ -488,7 +496,7 @@ const ACCOUNT_METHODS = new Set([
   "completeStepUpPasskey",
 ]);
 
-export const isAccountMethod = (method: string): boolean => ACCOUNT_METHODS.has(method);
+export const isAccountMethod = (method: string): boolean => methodIn(ACCOUNT_METHODS, method);
 
 /**
  * Endpoints that resolve no tenant membership. They are either account-scoped
@@ -496,7 +504,7 @@ export const isAccountMethod = (method: string): boolean => ACCOUNT_METHODS.has(
  * tenant permission. Keep this list explicit: a new tenant method that is not
  * mapped below fails closed instead of inheriting the coarse tenant fallback.
  */
-const PUBLIC_METHODS = new Set([
+const PUBLIC_METHODS = new Set<EnterpriseApiMethod>([
   // Public invitations: accepting and previewing are token-bound and gated by
   // the caller layer's rate limit instead of a tenant membership.
   "acceptInvitation",
@@ -526,7 +534,7 @@ const PUBLIC_METHODS = new Set([
  * account methods so the exhaustive matrix can tell "public by design" apart
  * from "forgot to classify".
  */
-export const isPublicMethod = (method: string): boolean => PUBLIC_METHODS.has(method);
+export const isPublicMethod = (method: string): boolean => methodIn(PUBLIC_METHODS, method);
 
 /**
  * Permission returned for a method with no resource mapping. It is not part of
@@ -536,69 +544,69 @@ export const isPublicMethod = (method: string): boolean => PUBLIC_METHODS.has(me
 export const UNMAPPED_METHOD_PERMISSION = "tenant.unmapped" as Permission;
 
 export const permissionForMethod = (method: string): Permission | undefined => {
-  if (ACCOUNT_METHODS.has(method)) return undefined;
+  if (methodIn(ACCOUNT_METHODS, method)) return undefined;
 
   const explicit = EXPLICIT_PERMISSIONS.get(method);
 
   if (explicit) return explicit;
 
-  if (DEVICE_READ.has(method)) return "devices.read";
+  if (methodIn(DEVICE_READ, method)) return "devices.read";
 
-  if (DEVICE_WRITE.has(method)) return "devices.write";
+  if (methodIn(DEVICE_WRITE, method)) return "devices.write";
 
-  if (GROUP_READ.has(method)) return "groups.read";
+  if (methodIn(GROUP_READ, method)) return "groups.read";
 
-  if (GROUP_WRITE.has(method)) return "groups.write";
+  if (methodIn(GROUP_WRITE, method)) return "groups.write";
 
-  if (POLICY_READ.has(method)) return "policies.read";
+  if (methodIn(POLICY_READ, method)) return "policies.read";
 
-  if (POLICY_WRITE.has(method)) return "policies.write";
+  if (methodIn(POLICY_WRITE, method)) return "policies.write";
 
-  if (APPLICATION_READ.has(method)) return "applications.read";
+  if (methodIn(APPLICATION_READ, method)) return "applications.read";
 
-  if (APPLICATION_WRITE.has(method)) return "applications.write";
+  if (methodIn(APPLICATION_WRITE, method)) return "applications.write";
 
-  if (SCRIPT_READ.has(method)) return "scripts.read";
+  if (methodIn(SCRIPT_READ, method)) return "scripts.read";
 
-  if (SCRIPT_WRITE.has(method)) return "scripts.write";
+  if (methodIn(SCRIPT_WRITE, method)) return "scripts.write";
 
-  if (RESTRICTED_SOFTWARE_READ.has(method)) return "restricted_software.read";
+  if (methodIn(RESTRICTED_SOFTWARE_READ, method)) return "restricted_software.read";
 
-  if (RESTRICTED_SOFTWARE_WRITE.has(method)) return "restricted_software.write";
+  if (methodIn(RESTRICTED_SOFTWARE_WRITE, method)) return "restricted_software.write";
 
-  if (DASHBOARD_READ.has(method)) return "dashboards.read";
+  if (methodIn(DASHBOARD_READ, method)) return "dashboards.read";
 
-  if (DASHBOARD_WRITE.has(method)) return "dashboards.write";
+  if (methodIn(DASHBOARD_WRITE, method)) return "dashboards.write";
 
-  if (ENROLLMENT_READ.has(method)) return "enrollment.read";
+  if (methodIn(ENROLLMENT_READ, method)) return "enrollment.read";
 
-  if (ENROLLMENT_WRITE.has(method)) return "enrollment.write";
+  if (methodIn(ENROLLMENT_WRITE, method)) return "enrollment.write";
 
-  if (IDENTITY_READ.has(method)) return "identity.read";
+  if (methodIn(IDENTITY_READ, method)) return "identity.read";
 
-  if (IDENTITY_WRITE.has(method)) return "identity.write";
+  if (methodIn(IDENTITY_WRITE, method)) return "identity.write";
 
-  if (MANAGEMENT_READ.has(method)) return "management.read";
+  if (methodIn(MANAGEMENT_READ, method)) return "management.read";
 
-  if (MANAGEMENT_WRITE.has(method)) return "management.write";
+  if (methodIn(MANAGEMENT_WRITE, method)) return "management.write";
 
-  if (WEBHOOK_READ.has(method)) return "webhooks.read";
+  if (methodIn(WEBHOOK_READ, method)) return "webhooks.read";
 
-  if (WEBHOOK_WRITE.has(method)) return "webhooks.write";
+  if (methodIn(WEBHOOK_WRITE, method)) return "webhooks.write";
 
-  if (MEMBER_READ.has(method)) return "members.read";
+  if (methodIn(MEMBER_READ, method)) return "members.read";
 
-  if (MEMBER_WRITE.has(method)) return "members.write";
+  if (methodIn(MEMBER_WRITE, method)) return "members.write";
 
-  if (ROLE_READ.has(method)) return "roles.read";
+  if (methodIn(ROLE_READ, method)) return "roles.read";
 
-  if (ROLE_WRITE.has(method)) return "roles.write";
+  if (methodIn(ROLE_WRITE, method)) return "roles.write";
 
-  if (SCOPE_TAG_READ.has(method)) return "scope_tags.read";
+  if (methodIn(SCOPE_TAG_READ, method)) return "scope_tags.read";
 
-  if (SCOPE_TAG_WRITE.has(method)) return "scope_tags.write";
+  if (methodIn(SCOPE_TAG_WRITE, method)) return "scope_tags.write";
 
-  if (PUBLIC_METHODS.has(method)) return undefined;
+  if (methodIn(PUBLIC_METHODS, method)) return undefined;
 
   // Fail closed. The exhaustive permission-matrix test keeps every known
   // service method mapped, so this is only reached by a method that was added

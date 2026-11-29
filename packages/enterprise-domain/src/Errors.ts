@@ -1,7 +1,6 @@
 import { RequestId } from "@mattrax/crypto";
 import { HttpApiSchema } from "effect/http-api";
 import { Context, Effect, Layer } from "effect";
-import { STEP_UP_ACTIONS } from "./stepUp.js";
 import { Schema } from "effect";
 import { StepUpRequired } from "./stepUp.js";
 import { StepUpUnavailable } from "./stepUp.js";
@@ -384,8 +383,6 @@ export const EnterpriseStepUpErrors = [
 ] as const;
 
 export const EnterpriseStepUpFactorErrors = [...EnterpriseStepUpErrors] as const;
-
-export const StepUpActionSchema = Schema.Literals(STEP_UP_ACTIONS);
 
 export const EnterprisePublicEmailErrors = [
   ...EnterpriseAuthRequiredErrors,
