@@ -26,13 +26,16 @@ const requestWith = async (
     "user-agent": chrome,
     "x-mattrax-client-address": "203.0.113.8",
   },
+  write?: Effect.Effect<void>,
 ): Promise<Response> => {
   const db = {
     insert: () => ({
       values: (row: Schema.Json) =>
-        Effect.sync(() => {
+        Effect.gen(function* () {
           rows.push(row);
           onWrite?.(row);
+
+          if (write) yield* write;
         }),
     }),
     select: () => ({
@@ -79,7 +82,8 @@ const request = (
   body: Schema.Json,
   path: string,
   onWrite?: (row: Schema.Json) => void,
-) => requestWith(rows, HttpServerResponse.json(body), path, onWrite);
+  write?: Effect.Effect<void>,
+) => requestWith(rows, HttpServerResponse.json(body), path, onWrite, undefined, write);
 
 describe("login attempt observer", () => {
   it("stores no address when only spoofable forwarding headers are present", async () => {
@@ -253,5 +257,59 @@ describe("login attempt observer", () => {
     await flush();
 
     expect(rows).toEqual([]);
+  });
+
+  it("owns the audit write: it completes before the response resolves", async () => {
+    const rows: Array<Schema.Json> = [];
+    const body = {
+      _tag: "Success",
+      value: {
+        _tag: "Authenticated",
+        session: {
+          subjectId: "account-1",
+          claims: { email: "owner@example.com" },
+          assurance: { method: "passkey" },
+        },
+      },
+    };
+
+    const response = await request(
+      rows,
+      body,
+      "/api/v1/completePasskeySignIn",
+      undefined,
+      Effect.sleep("10 millis"),
+    );
+
+    // No `flush()`: the request joined the write, so a host that freezes the
+    // isolate when the response ends cannot drop it.
+    expect(response.status).toBe(200);
+    expect(rows).toHaveLength(1);
+  });
+
+  it("never fails the sign-in when the audit write rejects", async () => {
+    const rows: Array<Schema.Json> = [];
+    const body = {
+      _tag: "Success",
+      value: {
+        _tag: "Authenticated",
+        session: {
+          subjectId: "account-1",
+          claims: { email: "owner@example.com" },
+          assurance: { method: "passkey" },
+        },
+      },
+    };
+
+    const response = await request(
+      rows,
+      body,
+      "/api/v1/completePasskeySignIn",
+      undefined,
+      Effect.fail(new Error("database unavailable")),
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(body);
   });
 });

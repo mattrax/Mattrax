@@ -357,6 +357,35 @@ describe("software update feed cache", () => {
     expect(selects()).toBe(1);
   });
 
+  it("joins revalidation when the host provides no keep-alive", async () => {
+    const configured = feedUrl();
+    const { db, rows } = makeFeedDb();
+    let version = "26.7.2";
+    const fetch = countingFetch(() => jsonResponse(feedBody(version)));
+    const options = optionsFor(db, fetch.client, { feedUrl: configured });
+
+    await runEffect(loadSoftwareUpdateCatalog(options));
+
+    version = "26.7.3";
+
+    const expiresAt = new Date(now.getTime() + 60_000);
+    const stale = await runEffect(loadSoftwareUpdateCatalog({ ...options, now: expiresAt }));
+
+    // Without a request-scoped keep-alive the loader must not leave the
+    // refresh detached: the request owns it and waits for the cache write.
+    expect(stale.stale).toBe(true);
+    expect(fetch.calls()).toBe(2);
+    expect(rows[0]?.fetchedAt?.getTime()).toBe(expiresAt.getTime());
+
+    const fresh = await runEffect(
+      loadSoftwareUpdateCatalog({ ...options, now: new Date(expiresAt.getTime() + 1) }),
+    );
+
+    expect(fresh.stale).toBe(false);
+    expect(fresh.catalog?.majors[0]?.latest.version).toBe("26.7.3");
+    expect(fetch.calls()).toBe(2);
+  });
+
   it("single-flights revalidation for concurrent expired loads", async () => {
     const configured = feedUrl();
     const { db, rows, selects, writes } = makeFeedDb();

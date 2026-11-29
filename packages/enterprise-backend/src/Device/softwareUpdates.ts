@@ -599,10 +599,18 @@ export const loadSoftwareUpdateCatalog = (
           iso(memoryCatalog.fetchedAt),
         );
 
-      const revalidate = refresh(httpClient, sourceUrl).pipe(Effect.catch(() => Effect.void));
+      // Failures are logged here, not swallowed: a background refresh has no
+      // caller left to observe its exit. The host keep-alive owns the work when
+      // one is available; otherwise the request joins it, so the refresh cannot
+      // be frozen between the response and the database write.
+      const revalidate = refresh(httpClient, sourceUrl).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Software update feed revalidation failed", cause),
+        ),
+      );
 
       if (background) background(revalidate);
-      else yield* Effect.forkDetach(revalidate);
+      else yield* revalidate;
 
       return catalogState(sourceUrl, memoryCatalog.catalog, memoryCatalog.fetchedAt, true);
     }

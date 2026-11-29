@@ -16,7 +16,16 @@ import { normalisePath } from "./rateLimit.js";
  *
  * It never changes the response. A missing database service or a failed write
  * only loses the log entry.
+ *
+ * The write is joined inside the request, with a short deadline, rather than
+ * detached. A detached fiber is not owned by the request or by the host, so a
+ * Worker can freeze it when the response ends and the audit row disappears. A
+ * joined write is at worst a bounded delay, and its failure is logged.
  */
+
+/** A wedged database must not hold a sign-in open indefinitely. */
+export const LOGIN_ATTEMPT_WRITE_TIMEOUT_MS = 1_000;
+
 export const loginAttemptObserver = HttpRouter.middleware(
   (handler) =>
     Effect.gen(function* () {
@@ -46,14 +55,23 @@ export const loginAttemptObserver = HttpRouter.middleware(
         }
       });
 
-      // The write is bookkeeping: start it detached and uninterruptible so a
-      // slow or unavailable database never delays the response, and losing the
-      // row never fails the sign-in.
+      // The write is bookkeeping, but it is joined so the request owns it: the
+      // fiber cannot outlive the response untracked, and a Worker cannot freeze
+      // it before the row is committed. The deadline keeps a wedged database
+      // from holding a sign-in open; a timeout only loses the log entry.
       yield* recordObservedLoginAttempt(db.value, {
         path,
         headers: request.headers,
         body,
-      }).pipe(Effect.forkDetach({ uninterruptible: true }));
+      }).pipe(
+        Effect.timeoutOrElse({
+          duration: LOGIN_ATTEMPT_WRITE_TIMEOUT_MS,
+          orElse: () => Effect.logWarning("Observed login attempt write timed out"),
+        }),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Observed login attempt write failed", cause),
+        ),
+      );
 
       return HttpServerResponse.fromWeb(web);
     }),
