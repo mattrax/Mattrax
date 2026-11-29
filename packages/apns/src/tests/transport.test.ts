@@ -267,8 +267,76 @@ describe("APNs outbound timeouts", () => {
     const error = await push(transport);
 
     expect(error).toBeInstanceOf(ApnsError);
+    expect(error).toMatchObject({ reason: "timeout" });
     expect(error.message).toContain("timed out");
     expect(destroyed).toBe(1);
+  });
+
+  it("reports a connect failure with a typed reason", async () => {
+    const transport = NodePushTransport({
+      certPem: "CERT",
+      privateKeyPem: "KEY",
+      connect: () => {
+        throw new Error("TLS handshake failed");
+      },
+    });
+
+    const error = await push(transport);
+
+    expect(error).toMatchObject({ reason: "connect" });
+    expect(error.message).toContain("connection failed");
+  });
+
+  it("reports a request failure with a typed reason", async () => {
+    const request = Object.assign(new EventEmitter(), {
+      end: () => queueMicrotask(() => request.emit("error", new Error("stream reset"))),
+    });
+    const session = Object.assign(new EventEmitter(), {
+      close: () => {},
+      destroy: () => {},
+      setTimeout: () => {},
+      request: () => request,
+    });
+
+    const transport = NodePushTransport({
+      certPem: "CERT",
+      privateKeyPem: "KEY",
+      connect: () => session as never,
+    });
+
+    const error = await push(transport);
+
+    expect(error).toMatchObject({ reason: "request" });
+    expect(error.message).toContain("request failed");
+  });
+
+  it("reports a rejected push with a typed reason and Apple's body", async () => {
+    const request = Object.assign(new EventEmitter(), {
+      end: () =>
+        queueMicrotask(() => {
+          request.emit("response", { ":status": 400 });
+          request.emit("data", Buffer.from("BadDeviceToken"));
+          request.emit("end");
+        }),
+    });
+    const session = Object.assign(new EventEmitter(), {
+      close: () => {},
+      destroy: () => {},
+      setTimeout: () => {},
+      request: () => request,
+    });
+
+    const transport = NodePushTransport({
+      certPem: "CERT",
+      privateKeyPem: "KEY",
+      connect: () => session as never,
+    });
+
+    const error = await push(transport);
+
+    expect(error).toMatchObject({ reason: "rejected" });
+    expect(error.message).toContain("400");
+    expect(error.message).toContain("BadDeviceToken");
   });
 
   it("closes the HTTP/2 session when the parent fiber is interrupted", async () => {

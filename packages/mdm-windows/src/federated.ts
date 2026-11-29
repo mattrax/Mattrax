@@ -1,4 +1,4 @@
-import { Effect, Layer, Schema } from "effect";
+import { Effect, Layer, Schedule, Schema } from "effect";
 import { SecureRandom, Signature } from "effect/crypto";
 import { JoseError, Jwk, Jwt, Jwks } from "effect/jose";
 
@@ -12,6 +12,15 @@ export type FederatedTokenFailureReason =
   | "tenant"
   | "expired"
   | "not_yet_valid";
+
+export type FederatedJwksFailure =
+  | "timeout"
+  | "network"
+  | "http"
+  | "too_large"
+  | "invalid"
+  | "cooldown"
+  | "unavailable";
 
 export class FederatedTokenError extends Schema.TaggedError<FederatedTokenError>()(
   "FederatedTokenError",
@@ -29,6 +38,12 @@ export class FederatedTokenError extends Schema.TaggedError<FederatedTokenError>
     ]),
     message: Schema.String,
     cause: Schema.optional(Schema.Unknown),
+    /** More specific JWKS failure mode while `reason` stays `jwks`. */
+    jwksFailure: Schema.optional(
+      Schema.Literals(["timeout", "network", "http", "too_large", "invalid", "cooldown", "unavailable"]),
+    ),
+    /** Upstream HTTP status, when the JWKS endpoint answered with an error. */
+    status: Schema.optional(Schema.Finite),
   },
 ) {}
 
@@ -134,8 +149,19 @@ const failure = (reason: FederatedTokenFailureReason, message: string): Federate
   message,
 });
 
-const tokenError = (reason: FederatedTokenFailureReason, message: string, cause?: unknown) =>
-  new FederatedTokenError({ reason, message, cause });
+const tokenError = (
+  reason: FederatedTokenFailureReason,
+  message: string,
+  cause?: unknown,
+  details: { readonly jwksFailure?: FederatedJwksFailure; readonly status?: number } = {},
+) =>
+  new FederatedTokenError({
+    reason,
+    message,
+    ...(cause === undefined ? {} : { cause }),
+    ...(details.jwksFailure === undefined ? {} : { jwksFailure: details.jwksFailure }),
+    ...(details.status === undefined ? {} : { status: details.status }),
+  });
 
 export const federatedIssuer = (tenantId: string): string =>
   `https://login.microsoftonline.com/${tenantId}/v2.0`;
@@ -196,13 +222,24 @@ export function unverifiedFederatedTenantId(token: string): string | null {
   );
 }
 
-async function readBoundedBody(response: Response): Promise<Schema.Json> {
+async function readBoundedBody(
+  response: Response,
+  signal: AbortSignal,
+): Promise<Schema.Json> {
   if (!response.body) return Schema.decodeUnknownSync(Schema.Json)(await response.json());
 
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   const chunks: Array<string> = [];
   let size = 0;
+
+  // Effect interruption aborts the request signal. Cancel the body reader too,
+  // so a slow JWKS response cannot keep streaming after the caller has gone.
+  const onAbort = () => {
+    void reader.cancel().catch(() => undefined);
+  };
+
+  signal.addEventListener("abort", onAbort, { once: true });
 
   try {
     while (true) {
@@ -214,7 +251,9 @@ async function readBoundedBody(response: Response): Promise<Schema.Json> {
 
       if (size > JWKS_MAX_RESPONSE_BYTES) {
         await reader.cancel();
-        throw new Error("Entra JWKS response is too large");
+        throw tokenError("jwks", "Entra JWKS response is too large", undefined, {
+          jwksFailure: "too_large",
+        });
       }
 
       chunks.push(decoder.decode(value, { stream: true }));
@@ -222,42 +261,76 @@ async function readBoundedBody(response: Response): Promise<Schema.Json> {
 
     chunks.push(decoder.decode());
 
-    return Schema.decodeUnknownSync(Schema.Json)(JSON.parse(chunks.join("")));
+    try {
+      return Schema.decodeUnknownSync(Schema.Json)(JSON.parse(chunks.join("")));
+    } catch (error) {
+      throw tokenError("jwks", "Entra JWKS response is not valid JSON", error, {
+        jwksFailure: "invalid",
+      });
+    }
   } finally {
+    signal.removeEventListener("abort", onAbort);
     reader.releaseLock();
   }
 }
 
-async function fetchJwks(
+function fetchJwks(
   uri: string,
   fetchImpl: typeof globalThis.fetch,
   timeoutMs: number,
-): Promise<Schema.Json> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+): Effect.Effect<Schema.Json, FederatedTokenError> {
+  return Effect.tryPromise({
+    try: async (signal) => {
+      const response = await fetchImpl(uri, {
+        method: "GET",
+        headers: { accept: "application/json" },
+        signal,
+      });
 
-  try {
-    const response = await fetchImpl(uri, {
-      method: "GET",
-      headers: { accept: "application/json" },
-      signal: controller.signal,
-    });
+      if (response.status !== 200) {
+        throw tokenError(
+          "jwks",
+          `Entra JWKS request returned HTTP ${response.status}`,
+          undefined,
+          { jwksFailure: "http", status: response.status },
+        );
+      }
 
-    if (response.status !== 200) {
-      throw new Error(`Entra JWKS request returned HTTP ${response.status}`);
-    }
+      const contentLength = response.headers.get("content-length");
 
-    const contentLength = response.headers.get("content-length");
+      if (contentLength !== null && Number(contentLength) > JWKS_MAX_RESPONSE_BYTES) {
+        throw tokenError("jwks", "Entra JWKS response is too large", undefined, {
+          jwksFailure: "too_large",
+        });
+      }
 
-    if (contentLength !== null && Number(contentLength) > JWKS_MAX_RESPONSE_BYTES) {
-      throw new Error("Entra JWKS response is too large");
-    }
-
-    return await readBoundedBody(response);
-  } finally {
-    clearTimeout(timeout);
-  }
+      return await readBoundedBody(response, signal);
+    },
+    catch: (cause) =>
+      cause instanceof FederatedTokenError
+        ? cause
+        : tokenError("jwks", `Entra JWKS request failed: ${String(cause)}`, cause, {
+            jwksFailure: "network",
+          }),
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: timeoutMs,
+      orElse: () =>
+        Effect.fail(
+          tokenError("jwks", `Entra JWKS request timed out after ${timeoutMs}ms`, undefined, {
+            jwksFailure: "timeout",
+          }),
+        ),
+    }),
+  );
 }
+
+const isTransientJwksFailure = (error: FederatedTokenError): boolean =>
+  error.reason === "jwks" &&
+  (error.jwksFailure === "network" ||
+    (error.jwksFailure === "http" &&
+      error.status !== undefined &&
+      (error.status === 429 || error.status >= 500)));
 
 interface CacheState {
   value: Jwks.KeySet | undefined;
@@ -295,7 +368,9 @@ export const makeFederatedTokenVerifier = (
   const decodeKeySet = (value: unknown): Effect.Effect<Jwks.KeySet, FederatedTokenError> =>
     Schema.decodeUnknownEffect(Jwks.KeySet)(value).pipe(
       Effect.mapError((cause) =>
-        tokenError("jwks", "Entra JWKS response did not contain a valid public key set", cause),
+        tokenError("jwks", "Entra JWKS response did not contain a valid public key set", cause, {
+          jwksFailure: "invalid",
+        }),
       ),
     );
 
@@ -311,24 +386,36 @@ export const makeFederatedTokenVerifier = (
 
     if (!force && state.value && state.expiresAt > now) return state.value;
     if (now < state.cooldownUntil) {
-      return yield* tokenError("jwks", "Entra JWKS refresh is cooling down");
+      return yield* tokenError("jwks", "Entra JWKS refresh is cooling down", undefined, {
+        jwksFailure: "cooldown",
+      });
     }
     if (state.inFlight) return yield* state.inFlight;
 
     const fetchImpl = options.fetch ?? defaults.fetch ?? globalThis.fetch;
 
-    if (!fetchImpl) return yield* tokenError("jwks", "No fetch implementation is available");
+    if (!fetchImpl)
+      return yield* tokenError("jwks", "No fetch implementation is available", undefined, {
+        jwksFailure: "unavailable",
+      });
 
     const request = Effect.gen(function* () {
-      const raw = yield* Effect.tryPromise({
-        try: () =>
-          fetchJwks(
-            uri,
-            fetchImpl,
-            options.jwksTimeoutMs ?? defaults.jwksTimeoutMs ?? DEFAULT_JWKS_TIMEOUT_MS,
-          ),
-        catch: (cause) => tokenError("jwks", `Entra JWKS request failed: ${String(cause)}`, cause),
-      });
+      const raw = yield* fetchJwks(
+        uri,
+        fetchImpl,
+        options.jwksTimeoutMs ?? defaults.jwksTimeoutMs ?? DEFAULT_JWKS_TIMEOUT_MS,
+      ).pipe(
+        // Entra occasionally rate-limits or has a transient blip. Retry only
+        // those failures a bounded number of times with a jittered backoff; a
+        // timeout is not retried because a black-holed endpoint would multiply
+        // the caller's deadline, and a 4xx, oversized body or malformed key set
+        // will not improve on a second attempt.
+        Effect.retry({
+          times: 2,
+          while: isTransientJwksFailure,
+          schedule: Schedule.exponential("250 millis").pipe(Schedule.jittered),
+        }),
+      );
 
       if (
         !Schema.is(Schema.Struct({ keys: Schema.Array(Schema.Unknown) }))(raw) ||
@@ -337,6 +424,8 @@ export const makeFederatedTokenVerifier = (
         return yield* tokenError(
           "jwks",
           "Entra JWKS response has an invalid or oversized keys array",
+          undefined,
+          { jwksFailure: "invalid" },
         );
       }
 

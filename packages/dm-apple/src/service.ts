@@ -33,7 +33,7 @@ import { AppleMdmConfig } from "./config.js";
 import { buildAppleEnrollmentProfile } from "./enrollment.js";
 import { PlistValue, serializePlist } from "@mattrax/plist";
 import { verifyAppleProfileTokenEffect } from "./tokens.js";
-import { verifyMdmSignature } from "./signature.js";
+import { verifyMdmSignatureEffect } from "./signature.js";
 import type { VerifiedMdmSignature } from "./signature.js";
 import { AppleMdmTrust } from "./trust.js";
 import type { AppleMdmTrustService } from "./trust.js";
@@ -377,21 +377,24 @@ const makeAppleMdmService = (
         return null;
       }
 
-      return yield* Effect.tryPromise({
-        try: () =>
-          verifyMdmSignature({
-            signature: input.signature!,
-            body: input.body,
-            caCertPems,
-            identityCertificateSubject: input.identityCertificateSubject,
-            identityCertificateSerial: input.identityCertificateSerial,
-            identityCertificateFingerprintSha256: input.identityCertificateFingerprintSha256,
-          }),
-        catch: (cause) =>
-          new MdmError({
-            message: cause instanceof Error ? cause.message : "Invalid Mdm-Signature",
-          }),
-      });
+      return yield* verifyMdmSignatureEffect({
+        signature: input.signature!,
+        body: input.body,
+        caCertPems,
+        identityCertificateSubject: input.identityCertificateSubject,
+        identityCertificateSerial: input.identityCertificateSerial,
+        identityCertificateFingerprintSha256: input.identityCertificateFingerprintSha256,
+      }).pipe(
+        Effect.mapError(
+          (cause) =>
+            new MdmError({
+              message: cause.message,
+              // Keep the typed reason on the cause so diagnostics can tell an
+              // expired certificate from a malformed CMS signature.
+              cause,
+            }),
+        ),
+      );
     });
 
   const mdmOrigin = new MdmOrigin({ url: config.origin });

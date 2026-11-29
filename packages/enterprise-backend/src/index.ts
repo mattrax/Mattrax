@@ -580,6 +580,7 @@ export {
   SERVER_CERTIFICATE_CRITICAL_DAYS,
   SERVER_CERTIFICATE_PROBE_TIMEOUT_MS,
   SERVER_CERTIFICATE_WARNING_DAYS,
+  ServerCertificateProbeError,
   loadServerCertificateInfo,
   probeServerCertificate,
   runServerCertificateCheck,
@@ -590,6 +591,7 @@ export type {
   ServerCertificateCheckResult,
   ServerCertificatePeer,
   ServerCertificateProbe,
+  ServerCertificateProbeFailureKind,
   ServerCertificateProbeOptions,
 } from "./Scep/serverCertificate.ts";
 

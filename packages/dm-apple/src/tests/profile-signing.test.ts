@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import * as asn1js from "asn1js";
 import * as pkijs from "pkijs";
@@ -6,6 +7,7 @@ import {
   AppleProfileSigningError,
   createAppleProfileSigner,
   signAppleProfilePlist,
+  signAppleProfilePlistEffect,
 } from "../profile-signing.js";
 
 const pemToPkcs8 = (pem: string): ArrayBuffer => {
@@ -202,6 +204,30 @@ describe("Apple profile signing", () => {
     });
 
     await expect(signer.sign("<plist/>")).rejects.toBeInstanceOf(AppleProfileSigningError);
+  });
+
+  it("preserves typed signing errors through the Effect API", async () => {
+    const materialError = await Effect.runPromise(
+      Effect.flip(
+        signAppleProfilePlistEffect("<plist/>", {
+          certificatePem: "not a certificate",
+          privateKey: "not a key",
+        }),
+      ),
+    );
+
+    expect(materialError).toBeInstanceOf(AppleProfileSigningError);
+    expect(materialError.message).toContain("not a PEM certificate");
+
+    const signer = createAppleProfileSigner({
+      certificatePem: undefined,
+      privateKeyPem: undefined,
+    });
+
+    const cachedError = await Effect.runPromise(Effect.flip(signer.signEffect("<plist/>")));
+
+    expect(cachedError).toBeInstanceOf(AppleProfileSigningError);
+    expect(cachedError.message).toContain("not configured");
   });
 
   it("accepts a WebCrypto key instead of a PEM private key", async () => {

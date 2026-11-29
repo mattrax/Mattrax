@@ -1,5 +1,5 @@
 import { CommandId, Crypto, DeviceId, TokenId, pemEncode } from "@mattrax/crypto";
-import { Cause, Effect, Layer, Match, Option, Predicate, Schema } from "effect";
+import { Cause, Effect, Layer, Match, Option, Predicate, Result, Schema } from "effect";
 import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lte } from "drizzle-orm";
 import {
   Db,
@@ -49,7 +49,7 @@ import {
   buildRestrictedSoftwareProfile,
   buildScriptProfile,
   createAppleProfileSigner,
-  signAppleProfilePlist,
+  signAppleProfilePlistEffect,
   appleInstallAssetExpiresAt,
   scriptProfileDocumentIdentifier,
   signAppleAssetTokenEffect,
@@ -243,6 +243,24 @@ const now = () => new Date();
 
 const internal = () => new InternalServerError();
 
+const asInternalFailure = (cause: unknown): UnknownDevice | InternalServerError =>
+  cause instanceof UnknownDevice || cause instanceof InternalServerError ? cause : internal();
+
+const withInternalFailure = <A, E, R>(
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, UnknownDevice | InternalServerError, R> =>
+  effect.pipe(
+    Effect.tapError((cause) =>
+      cause instanceof AppleDeclarationTokenError
+        ? Effect.logWarning("Apple declaration token failed", {
+            operation: cause.operation,
+            message: cause.message,
+          })
+        : Effect.void,
+    ),
+    Effect.mapError(asInternalFailure),
+  );
+
 const record = (value: PlistInput): PlistObject | undefined =>
   isPlistObject(value) ? value : undefined;
 
@@ -289,6 +307,42 @@ const hashToken = async (parts: Iterable<string>) => {
 
 const jsonHash = async (value: Schema.Json) => hashToken([JSON.stringify(value)]);
 
+/** Bound declaration-token fan-out so a large policy cannot flood the CPU. */
+const DECLARATION_TOKEN_CONCURRENCY = 4;
+
+export class AppleDeclarationTokenError extends Schema.TaggedError<AppleDeclarationTokenError>()(
+  "AppleDeclarationTokenError",
+  {
+    operation: Schema.Literals([
+      "hash",
+      "configuration",
+      "asset",
+      "legacy-payload",
+      "installed-profiles",
+    ]),
+    message: Schema.String,
+    cause: Schema.optional(Schema.Unknown),
+  },
+) {}
+
+const tokenFailure = (
+  operation: "hash" | "configuration" | "asset" | "legacy-payload" | "installed-profiles",
+  cause: unknown,
+): AppleDeclarationTokenError =>
+  new AppleDeclarationTokenError({
+    operation,
+    message: cause instanceof Error ? cause.message : String(cause),
+    cause,
+  });
+
+const hashTokenEffect = (
+  parts: Iterable<string>,
+): Effect.Effect<string, AppleDeclarationTokenError> =>
+  Effect.tryPromise({
+    try: () => hashToken(parts),
+    catch: (cause) => tokenFailure("hash", cause),
+  });
+
 /**
  * The status-subscription declaration's server token must change whenever the
  * subscribed item list changes, otherwise devices keep their cached declaration
@@ -297,6 +351,28 @@ const jsonHash = async (value: Schema.Json) => hashToken([JSON.stringify(value)]
 export const deviceInformationConfigurationToken = (
   items: ReadonlyArray<string> = DEVICE_INFORMATION_STATUS_ITEMS,
 ) => hashToken(items);
+
+const deviceInformationConfigurationTokenEffect = (
+  items: ReadonlyArray<string> = DEVICE_INFORMATION_STATUS_ITEMS,
+): Effect.Effect<string, AppleDeclarationTokenError> => hashTokenEffect(items);
+
+const configurationServerTokenEffect = (
+  row: ScopedConfiguration,
+  context: Pick<DeclarationContext, "origin" | "deviceToken">,
+): Effect.Effect<string, AppleDeclarationTokenError> =>
+  Effect.tryPromise({
+    try: () => configurationServerToken(row, context),
+    catch: (cause) => tokenFailure("configuration", cause),
+  });
+
+const configurationAssetServerTokenEffect = (
+  row: ScopedConfiguration,
+  context: Pick<DeclarationContext, "origin" | "deviceToken">,
+): Effect.Effect<string, AppleDeclarationTokenError> =>
+  Effect.tryPromise({
+    try: () => configurationAssetServerToken(row, context),
+    catch: (cause) => tokenFailure("asset", cause),
+  });
 
 type DeviceRow = typeof s.device.$inferSelect;
 
@@ -690,15 +766,13 @@ const osUpdateEnforcementForDevice = (
 
     if (!declaration) return null;
 
-    const serverToken = (yield* Effect.promise(() =>
-      hashToken(
-        JSON.stringify({
-          identifier: OS_UPDATE_ENFORCEMENT_CONFIGURATION_ID,
-          platform,
-          updatedAt: row.updatedAt.toISOString(),
-          declaration,
-        }),
-      ),
+    const serverToken = (yield* hashTokenEffect(
+      JSON.stringify({
+        identifier: OS_UPDATE_ENFORCEMENT_CONFIGURATION_ID,
+        platform,
+        updatedAt: row.updatedAt.toISOString(),
+        declaration,
+      }),
     )).toUpperCase();
 
     return { declaration, serverToken };
@@ -734,10 +808,8 @@ const declarationItemsForDevice = (
     for (const [groupId, configurations] of groups) {
       activations.push({
         identifier: groupId,
-        serverToken: yield* Effect.promise(() =>
-          hashToken(
-            configurations.map((row) => configurationDeclarationIdentifier(row.policyId, row.kind)),
-          ),
+        serverToken: yield* hashTokenEffect(
+          configurations.map((row) => configurationDeclarationIdentifier(row.policyId, row.kind)),
         ),
       });
     }
@@ -747,25 +819,25 @@ const declarationItemsForDevice = (
     for (const row of rows)
       uniqueConfigurations.set(configurationDeclarationIdentifier(row.policyId, row.kind), row);
 
-    const deviceInformationServerToken = yield* Effect.promise(() =>
-      deviceInformationConfigurationToken(appleStatusItemsForDevice(device)),
+    const deviceInformationServerToken = yield* deviceInformationConfigurationTokenEffect(
+      appleStatusItemsForDevice(device),
     );
 
+    // A failed token would produce an incomplete declaration set, so these
+    // fan-outs are intentionally fatal rather than silently omitting a policy.
     const configurations = [
       {
         identifier: DEVICE_INFORMATION_CONFIGURATION_ID,
         serverToken: deviceInformationServerToken,
       },
-      ...(yield* Effect.promise(() =>
-        Promise.all(
-          [...uniqueConfigurations].map(async ([identifier, row]) => ({
-            identifier,
-            serverToken: await configurationServerToken(row, {
-              origin: context.origin,
-              deviceToken,
-            }),
-          })),
-        ),
+      ...(yield* Effect.forEach(
+        [...uniqueConfigurations],
+        ([identifier, row]) =>
+          configurationServerTokenEffect(row, {
+            origin: context.origin,
+            deviceToken,
+          }).pipe(Effect.map((serverToken) => ({ identifier, serverToken }))),
+        { concurrency: DECLARATION_TOKEN_CONCURRENCY },
       )),
     ];
 
@@ -786,22 +858,20 @@ const declarationItemsForDevice = (
       });
     }
 
-    const assets = yield* Effect.promise(() =>
-      Promise.all(
-        [...uniqueConfigurations.values()].flatMap((row) =>
-          isAppleCertificateKind(row.kind)
-            ? [
-                configurationAssetServerToken(row, {
-                  origin: context.origin,
-                  deviceToken,
-                }).then((serverToken) => ({
-                  identifier: configurationAssetIdentifier(row.policyId, row.kind),
-                  serverToken,
-                })),
-              ]
-            : [],
+    // Intentionally fatal for the same reason as the configuration tokens.
+    const assets = yield* Effect.forEach(
+      [...uniqueConfigurations.values()].filter((row) => isAppleCertificateKind(row.kind)),
+      (row) =>
+        configurationAssetServerTokenEffect(row, {
+          origin: context.origin,
+          deviceToken,
+        }).pipe(
+          Effect.map((serverToken) => ({
+            identifier: configurationAssetIdentifier(row.policyId, row.kind),
+            serverToken,
+          })),
         ),
-      ),
+      { concurrency: DECLARATION_TOKEN_CONCURRENCY },
     );
 
     return {
@@ -994,6 +1064,31 @@ type UserDeclarationSet = {
   readonly groups: ReadonlyMap<string, ReadonlyArray<ScopedConfiguration>>;
 };
 
+/** Category and aggregate tokens for one already-built declaration set. */
+const declarationTokensForItems = (
+  items: DdmDeclarationItems,
+): Effect.Effect<DdmTokens, AppleDeclarationTokenError> => {
+  const categoryToken = (category: keyof DdmDeclarationItems) =>
+    hashTokenEffect(
+      items[category].map((item) => `${item.identifier}_MTTX_${item.serverToken}`),
+    );
+
+  return Effect.all(
+    {
+      activationsToken: categoryToken("activations"),
+      configurationsToken: categoryToken("configurations"),
+      assetsToken: categoryToken("assets"),
+      managementToken: categoryToken("management"),
+      declarationsToken: hashTokenEffect(
+        [...items.activations, ...items.configurations, ...items.assets, ...items.management].map(
+          (item) => `${item.identifier}_MTTX_${item.serverToken}`,
+        ),
+      ),
+    },
+    { concurrency: DECLARATION_TOKEN_CONCURRENCY },
+  );
+};
+
 /**
  * Build the declarations one bound user channel should sync.
  *
@@ -1067,15 +1162,13 @@ const userDeclarationItems = (
       groups.set(row.groupId, group);
     }
 
-    const activations = yield* Effect.promise(() =>
-      Promise.all(
-        [...groups].map(async ([groupId, configurations]) => ({
-          identifier: groupId,
-          serverToken: await hashToken(
-            configurations.map((row) => configurationDeclarationIdentifier(row.policyId, row.kind)),
-          ),
-        })),
-      ),
+    const activations = yield* Effect.forEach(
+      [...groups],
+      ([groupId, configurations]) =>
+        hashTokenEffect(
+          configurations.map((row) => configurationDeclarationIdentifier(row.policyId, row.kind)),
+        ).pipe(Effect.map((serverToken) => ({ identifier: groupId, serverToken }))),
+      { concurrency: DECLARATION_TOKEN_CONCURRENCY },
     );
 
     const unique = new Map<string, ScopedConfiguration>();
@@ -1083,34 +1176,32 @@ const userDeclarationItems = (
     for (const row of delivered)
       unique.set(configurationDeclarationIdentifier(row.policyId, row.kind), row);
 
-    const configurations = yield* Effect.promise(() =>
-      Promise.all(
-        [...unique].map(async ([identifier, row]) => ({
-          identifier,
-          serverToken: await configurationServerToken(row, {
-            origin: context.origin,
-            deviceToken,
-          }),
-        })),
-      ),
+    // A failed token would produce an incomplete user declaration set, so the
+    // fan-out is intentionally fatal rather than omitting a configuration.
+    const configurations = yield* Effect.forEach(
+      [...unique],
+      ([identifier, row]) =>
+        configurationServerTokenEffect(row, {
+          origin: context.origin,
+          deviceToken,
+        }).pipe(Effect.map((serverToken) => ({ identifier, serverToken }))),
+      { concurrency: DECLARATION_TOKEN_CONCURRENCY },
     );
 
-    const assets = yield* Effect.promise(() =>
-      Promise.all(
-        [...unique.values()].flatMap((row) =>
-          isAppleCertificateKind(row.kind)
-            ? [
-                configurationAssetServerToken(row, {
-                  origin: context.origin,
-                  deviceToken,
-                }).then((serverToken) => ({
-                  identifier: configurationAssetIdentifier(row.policyId, row.kind),
-                  serverToken,
-                })),
-              ]
-            : [],
+    // Intentionally fatal for the same reason as the configuration tokens.
+    const assets = yield* Effect.forEach(
+      [...unique.values()].filter((row) => isAppleCertificateKind(row.kind)),
+      (row) =>
+        configurationAssetServerTokenEffect(row, {
+          origin: context.origin,
+          deviceToken,
+        }).pipe(
+          Effect.map((serverToken) => ({
+            identifier: configurationAssetIdentifier(row.policyId, row.kind),
+            serverToken,
+          })),
         ),
-      ),
+      { concurrency: DECLARATION_TOKEN_CONCURRENCY },
     );
 
     const items: DdmDeclarationItems = {
@@ -1120,11 +1211,9 @@ const userDeclarationItems = (
       management: [],
     };
 
-    const token = yield* Effect.promise(() =>
-      hashToken(
-        [...items.activations, ...items.configurations, ...items.assets, ...items.management].map(
-          (item) => `${item.identifier}_MTTX_${item.serverToken}`,
-        ),
+    const token = yield* hashTokenEffect(
+      [...items.activations, ...items.configurations, ...items.assets, ...items.management].map(
+        (item) => `${item.identifier}_MTTX_${item.serverToken}`,
       ),
     );
 
@@ -2648,34 +2737,36 @@ const installedLegacyProfiles = (
     // and script callers keep the bounded default.
     const history = limit === null ? yield* query : yield* query.limit(limit);
 
-    const results = yield* Effect.promise(() =>
-      Promise.all(
-        history.map(async (row) => {
-          try {
-            return {
-              ok: true as const,
-              command: {
-                requestType: row.requestType,
-                payload: await openCommandPayload(authSecret, row.payload),
-              },
-            };
-          } catch {
-            return { ok: false as const, id: row.id };
-          }
-        }),
-      ),
+    const results = yield* Effect.forEach(
+      history,
+      (row) =>
+        Effect.tryPromise({
+          try: async () => ({
+            requestType: row.requestType,
+            payload: await openCommandPayload(authSecret, row.payload),
+          }),
+          catch: (cause) => tokenFailure("legacy-payload", cause),
+        }).pipe(Effect.result),
+      { concurrency: DECLARATION_TOKEN_CONCURRENCY },
     );
-    for (const failure of results) {
-      if (failure.ok) continue;
+
+    const commands: Array<{ readonly requestType: string; readonly payload: Schema.Json }> = [];
+
+    for (const [index, result] of results.entries()) {
+      if (Result.isSuccess(result)) {
+        commands.push(result.success);
+        continue;
+      }
 
       yield* Effect.logWarning(
-        `Skipping unreadable sealed profile command ${failure.id} for device ${deviceId}`,
+        `Skipping unreadable sealed profile command ${history[index]!.id} for device ${deviceId}: ${result.failure.message}`,
       );
     }
 
-    return yield* Effect.promise(() =>
-      installedProfiles(results.flatMap((result) => (result.ok ? [result.command] : []))),
-    );
+    return yield* Effect.tryPromise({
+      try: () => installedProfiles(commands),
+      catch: (cause) => tokenFailure("installed-profiles", cause),
+    });
   });
 
 export class ManagementBackendEnterpriseLive extends ManagementBackend {
@@ -2836,18 +2927,16 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
           ttlSeconds: enrollmentProfileTtlSeconds,
           sign: (plist) =>
             appleProfileSigner
-              ? Effect.tryPromise(() => appleProfileSigner.sign(plist))
+              ? appleProfileSigner.signEffect(plist)
               : Effect.gen(function* () {
                   const ca = yield* ensureScepCa(ScepRepositoryLive.make(db, { authSecret }), {
                     organizationId: input.organizationId,
                   });
 
-                  return yield* Effect.tryPromise(() =>
-                    signAppleProfilePlist(plist, {
-                      certificatePem: ca.certPem,
-                      privateKey: ca.privateKey,
-                    }),
-                  );
+                  return yield* signAppleProfilePlistEffect(plist, {
+                    certificatePem: ca.certPem,
+                    privateKey: ca.privateKey,
+                  });
                 }),
         });
 
@@ -6843,18 +6932,11 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
               "ddm",
             ).pipe(Effect.mapError(internal));
 
-            const token = yield* Effect.tryPromise({
-              try: () =>
-                hashToken(
-                  [
-                    ...items.activations,
-                    ...items.configurations,
-                    ...items.assets,
-                    ...items.management,
-                  ].map((item) => `${item.identifier}_MTTX_${item.serverToken}`),
-                ),
-              catch: internal,
-            });
+            const token = yield* hashTokenEffect(
+              [...items.activations, ...items.configurations, ...items.assets, ...items.management].map(
+                (item) => `${item.identifier}_MTTX_${item.serverToken}`,
+              ),
+            );
 
             if (device.ddmDeclarationsToken === token) return { _tag: "Idle" as const };
 
@@ -6951,10 +7033,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
             if (Predicate.isTagged(scope, "user")) {
               yield* requireDeviceUser(device, scope.userId);
 
-              const emptyToken = yield* Effect.tryPromise({
-                try: () => hashToken([]),
-                catch: internal,
-              });
+              const emptyToken = yield* hashTokenEffect([]);
 
               const bound = yield* boundAppleUser(device, scope.userId);
 
@@ -6976,28 +7055,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
                 bound.directoryUserId,
               ).pipe(Effect.mapError(internal));
 
-              const categoryToken = (category: keyof DdmDeclarationItems) =>
-                hashToken(
-                  items[category].map((item) => `${item.identifier}_MTTX_${item.serverToken}`),
-                );
-
-              return yield* Effect.tryPromise({
-                try: async () => ({
-                  activationsToken: await categoryToken("activations"),
-                  configurationsToken: await categoryToken("configurations"),
-                  assetsToken: await categoryToken("assets"),
-                  managementToken: await categoryToken("management"),
-                  declarationsToken: await hashToken(
-                    [
-                      ...items.activations,
-                      ...items.configurations,
-                      ...items.assets,
-                      ...items.management,
-                    ].map((item) => `${item.identifier}_MTTX_${item.serverToken}`),
-                  ),
-                }),
-                catch: internal,
-              });
+              return yield* declarationTokensForItems(items);
             }
 
             const deviceToken = yield* deviceTokenFor(device.id);
@@ -7011,35 +7069,14 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
               mode,
             ).pipe(Effect.mapError(internal));
 
-            const categoryToken = (category: keyof DdmDeclarationItems) =>
-              hashToken(
-                items[category].map((item) => `${item.identifier}_MTTX_${item.serverToken}`),
-              );
-
-            const tokens = yield* Effect.tryPromise({
-              try: async () => ({
-                activationsToken: await categoryToken("activations"),
-                configurationsToken: await categoryToken("configurations"),
-                assetsToken: await categoryToken("assets"),
-                managementToken: await categoryToken("management"),
-                declarationsToken: await hashToken(
-                  [
-                    ...items.activations,
-                    ...items.configurations,
-                    ...items.assets,
-                    ...items.management,
-                  ].map((item) => `${item.identifier}_MTTX_${item.serverToken}`),
-                ),
-              }),
-              catch: internal,
-            });
+            const tokens = yield* declarationTokensForItems(items);
 
             // Do not persist the token here: a device can fetch tokens and
             // then drop before fetching items. The items handler records it
             // only once the payload has actually been delivered, so the next
             // check-in retries a failed sync.
             return tokens;
-          }),
+          }).pipe(withInternalFailure),
         ),
 
       getAppleDeclarationItems: (
@@ -7127,18 +7164,11 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
               mode,
             ).pipe(Effect.mapError(internal));
 
-            const token = yield* Effect.tryPromise({
-              try: () =>
-                hashToken(
-                  [
-                    ...items.activations,
-                    ...items.configurations,
-                    ...items.assets,
-                    ...items.management,
-                  ].map((item) => `${item.identifier}_MTTX_${item.serverToken}`),
-                ),
-              catch: internal,
-            });
+            const token = yield* hashTokenEffect(
+              [...items.activations, ...items.configurations, ...items.assets, ...items.management].map(
+                (item) => `${item.identifier}_MTTX_${item.serverToken}`,
+              ),
+            );
 
             if (device.ddmDeclarationsToken !== token)
               yield* writeSystemAudit(
@@ -7175,7 +7205,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
               .pipe(Effect.mapError(internal));
 
             return items;
-          }),
+          }).pipe(withInternalFailure),
         ),
 
       getAppleDeclaration: (scope: CheckinScope, type: string, identifier: string) =>
@@ -7315,10 +7345,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
               return {
                 Type: "com.apple.activation.simple",
                 Identifier: identifier,
-                ServerToken: yield* Effect.tryPromise({
-                  try: () => hashToken(configurations),
-                  catch: internal,
-                }),
+                ServerToken: yield* hashTokenEffect(configurations),
                 Payload: { StandardConfigurations: configurations },
               };
             }
@@ -7329,9 +7356,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
               return {
                 Type: "com.apple.configuration.management.status-subscriptions",
                 Identifier: DEVICE_INFORMATION_CONFIGURATION_ID,
-                ServerToken: yield* Effect.promise(() =>
-                  deviceInformationConfigurationToken(statusItems),
-                ),
+                ServerToken: yield* deviceInformationConfigurationTokenEffect(statusItems),
                 Payload: { StatusItems: statusItems.map((Name) => ({ Name })) },
               };
             }
@@ -7412,7 +7437,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
             }
 
             return null;
-          }),
+          }).pipe(withInternalFailure),
         ),
 
       getAppleAsset: (identityCertificate, identifier, token) =>

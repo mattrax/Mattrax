@@ -14,6 +14,7 @@ import {
   sendTransactionalEmail,
 } from "../src/Mail/emailOutbox.ts";
 import { makeEmailTransport } from "@mattrax/enterprise-backend";
+import { EmailFailure } from "@mattrax/email";
 import type { OutboundEmailMessage } from "@mattrax/email";
 import { runMaintenance } from "../src/Tenant/maintenance.ts";
 import { makeDb, runEffect } from "./helpers.js";
@@ -296,6 +297,36 @@ describe("email outbox drain", () => {
       await runEffect(drainEmailOutbox({ db, email, now: new Date(now.getTime() + 7 * MINUTE) })),
     ).toMatchObject({ due: 1, retried: 1 });
     expect(db.store.email_outbox[0]).toMatchObject({ attempts: 2 });
+  });
+
+  it("fails a non-retryable typed failure immediately", async () => {
+    const db = makeDb({ email_outbox: [record()] });
+
+    const result = await runEffect(
+      drainEmailOutbox({
+        db,
+        email: {
+          send: () =>
+            Effect.fail(
+              new EmailFailure({
+                provider: "SMTP",
+                message: "SMTP AUTH failed with status 535",
+                stage: "auth",
+                retryable: false,
+                code: 535,
+              }),
+            ),
+        },
+        now: new Date(now.getTime() + MINUTE),
+      }),
+    );
+
+    expect(result).toMatchObject({ sent: 0, retried: 0, failed: 1 });
+    expect(db.store.email_outbox[0]).toMatchObject({
+      status: "failed",
+      attempts: 1,
+      lastError: "SMTP AUTH failed with status 535",
+    });
   });
 
   it("marks a permanently failed row and audits it once", async () => {

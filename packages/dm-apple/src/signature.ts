@@ -11,7 +11,7 @@
  * binds the signer to the certificate the device presented over mTLS. Callers
  * decide what to do on failure; nothing here touches the request pipeline.
  */
-import { Schema } from "effect";
+import { Data, Effect, Schema } from "effect";
 import type * as pkijs from "pkijs";
 import { loadPkijs } from "@mattrax/mdm-pki";
 import type { PkijsModule } from "@mattrax/mdm-pki";
@@ -42,6 +42,55 @@ const BASIC_CONSTRAINTS_OID = "2.5.29.19";
 const EXT_KEY_USAGE_OID = "2.5.29.37";
 
 // ─── Public Types ────────────────────────────────────────────────
+
+export type AppleSignatureFailureReason =
+  | "empty_base64"
+  | "invalid_base64"
+  | "not_yet_valid"
+  | "expired"
+  | "invalid_ca"
+  | "untrusted_chain"
+  | "empty_signature"
+  | "invalid_cms"
+  | "wrong_content_type"
+  | "missing_content"
+  | "signer_count"
+  | "missing_certificate"
+  | "econtent_unreadable"
+  | "econtent_mismatch"
+  | "detached_without_body"
+  | "invalid_signature"
+  | "missing_signer_certificate"
+  | "missing_client_auth_eku"
+  | "identity_subject"
+  | "identity_serial"
+  | "identity_fingerprint"
+  | "too_large"
+  | "missing_ca"
+  | "scep_econtent"
+  | "invalid_self_signed";
+
+/**
+ * Typed failure from CMS parsing and verification. The `reason` distinguishes
+ * a malformed signature from an expired certificate, a missing EKU or an
+ * identity mismatch, so callers no longer have to match error strings.
+ */
+export class AppleSignatureError extends Data.TaggedError("AppleSignatureError")<{
+  readonly reason: AppleSignatureFailureReason;
+  readonly message: string;
+  readonly cause?: unknown;
+}> {}
+
+const signatureError = (
+  reason: AppleSignatureFailureReason,
+  message: string,
+  cause?: unknown,
+): AppleSignatureError =>
+  new AppleSignatureError({
+    reason,
+    message,
+    ...(cause === undefined ? {} : { cause }),
+  });
 
 export type VerifyMdmSignatureOptions = {
   /** Raw `Mdm-Signature` header value (base64 DER detached CMS). */
@@ -117,10 +166,10 @@ const bytesToHex = (bytes: Uint8Array): string =>
 const decodeBase64 = (value: string, label: string): Uint8Array => {
   const cleaned = value.replaceAll(/\s/g, "");
 
-  if (cleaned.length === 0) throw new Error(`${label} is empty`);
+  if (cleaned.length === 0) throw signatureError("empty_base64", `${label} is empty`);
 
   if (!/^[A-Za-z0-9+/]*={0,2}$/.test(cleaned)) {
-    throw new Error(`${label} is not valid base64`);
+    throw signatureError("invalid_base64", `${label} is not valid base64`);
   }
 
   const padded = cleaned.padEnd(cleaned.length + ((4 - (cleaned.length % 4)) % 4), "=");
@@ -130,7 +179,7 @@ const decodeBase64 = (value: string, label: string): Uint8Array => {
 
     return Uint8Array.from(binary, (char) => char.charCodeAt(0));
   } catch {
-    throw new Error(`${label} is not valid base64`);
+    throw signatureError("invalid_base64", `${label} is not valid base64`);
   }
 };
 
@@ -376,11 +425,11 @@ const hasClientAuthEku = (pkijs: PkijsModule, cert: pkijs.Certificate): boolean 
 
 const assertValidityWindow = (cert: pkijs.Certificate, now: Date): void => {
   if (now.getTime() < cert.notBefore.value.getTime()) {
-    throw new Error("signer certificate is not yet valid");
+    throw signatureError("not_yet_valid", "signer certificate is not yet valid");
   }
 
   if (now.getTime() > cert.notAfter.value.getTime()) {
-    throw new Error("signer certificate has expired");
+    throw signatureError("expired", "signer certificate has expired");
   }
 };
 
@@ -389,9 +438,11 @@ const parseCaCertificates = (pkijs: PkijsModule, pems: readonly string[]): pkijs
     try {
       return pkijs.Certificate.fromBER(toArrayBuffer(decodePemCertificate(pem)));
     } catch (error) {
-      throw new Error(`CA certificate could not be parsed: ${errorMessage(error)}`, {
-        cause: error,
-      });
+      throw signatureError(
+        "invalid_ca",
+        `CA certificate could not be parsed: ${errorMessage(error)}`,
+        error,
+      );
     }
   });
 
@@ -413,7 +464,7 @@ const findIssuerCertificate = async (
     }
   }
 
-  throw new Error("signer certificate does not chain to a supplied CA");
+  throw signatureError("untrusted_chain", "signer certificate does not chain to a supplied CA");
 };
 
 // ─── CMS Parsing / Verification ─────────────────────────────────
@@ -424,30 +475,40 @@ type ParsedSignedData = {
 };
 
 const parseSignedData = (pkijs: PkijsModule, bytes: Uint8Array): ParsedSignedData => {
-  if (bytes.byteLength === 0) throw new Error("signature is empty");
+  if (bytes.byteLength === 0) throw signatureError("empty_signature", "signature is empty");
 
   let contentInfo: pkijs.ContentInfo;
 
   try {
     contentInfo = pkijs.ContentInfo.fromBER(toArrayBuffer(bytes));
   } catch (error) {
-    throw new Error(`signature is not valid CMS: ${errorMessage(error)}`, { cause: error });
+    throw signatureError(
+      "invalid_cms",
+      `signature is not valid CMS: ${errorMessage(error)}`,
+      error,
+    );
   }
 
   if (contentInfo.contentType !== SIGNED_DATA_OID) {
-    throw new Error(`signature is not CMS SignedData (content type ${contentInfo.contentType})`);
+    throw signatureError(
+      "wrong_content_type",
+      `signature is not CMS SignedData (content type ${contentInfo.contentType})`,
+    );
   }
 
-  if (!contentInfo.content) throw new Error("signature is missing SignedData content");
+  if (!contentInfo.content)
+    throw signatureError("missing_content", "signature is missing SignedData content");
 
   let signedData: pkijs.SignedData;
 
   try {
     signedData = new pkijs.SignedData({ schema: contentInfo.content });
   } catch (error) {
-    throw new Error(`signature SignedData could not be parsed: ${errorMessage(error)}`, {
-      cause: error,
-    });
+    throw signatureError(
+      "invalid_cms",
+      `signature SignedData could not be parsed: ${errorMessage(error)}`,
+      error,
+    );
   }
 
   const certificates = (signedData.certificates ?? []).filter(
@@ -464,13 +525,17 @@ const verifyCmsSignature = async (
   now: Date,
 ): Promise<pkijs.Certificate> => {
   if (signedData.signerInfos.length !== 1) {
-    throw new Error(
+    throw signatureError(
+      "signer_count",
       `CMS signature must contain exactly one SignerInfo (found ${signedData.signerInfos.length})`,
     );
   }
 
   if (certificates.length === 0) {
-    throw new Error("CMS signature must contain at least one certificate");
+    throw signatureError(
+      "missing_certificate",
+      "CMS signature must contain at least one certificate",
+    );
   }
 
   const eContent = signedData.encapContentInfo.eContent;
@@ -481,14 +546,21 @@ const verifyCmsSignature = async (
     try {
       embedded = new Uint8Array(eContent.getValue());
     } catch (error) {
-      throw new Error(`CMS eContent could not be read: ${errorMessage(error)}`, { cause: error });
+      throw signatureError(
+        "econtent_unreadable",
+        `CMS eContent could not be read: ${errorMessage(error)}`,
+        error,
+      );
     }
 
     if (body && !bytesEqual(embedded, body)) {
-      throw new Error("CMS eContent does not match the request body");
+      throw signatureError("econtent_mismatch", "CMS eContent does not match the request body");
     }
   } else if (!body || body.byteLength === 0) {
-    throw new Error("CMS signature is detached but no body was supplied");
+    throw signatureError(
+      "detached_without_body",
+      "CMS signature is detached but no body was supplied",
+    );
   }
 
   const data = toArrayBuffer(body ?? new Uint8Array(0));
@@ -503,12 +575,18 @@ const verifyCmsSignature = async (
       extendedMode: true,
     });
   } catch (error) {
-    throw new Error(`CMS signature is invalid: ${errorMessage(error)}`, { cause: error });
+    throw signatureError(
+      "invalid_signature",
+      `CMS signature is invalid: ${errorMessage(error)}`,
+      error,
+    );
   }
 
-  if (result.signatureVerified !== true) throw new Error("CMS signature is invalid");
+  if (result.signatureVerified !== true)
+    throw signatureError("invalid_signature", "CMS signature is invalid");
 
-  if (!result.signerCertificate) throw new Error("CMS signer certificate was not found");
+  if (!result.signerCertificate)
+    throw signatureError("missing_signer_certificate", "CMS signer certificate was not found");
 
   return result.signerCertificate;
 };
@@ -531,15 +609,15 @@ export async function verifyMdmSignature(
   const { signature, body, caCertPems } = options;
 
   if (!Schema.is(Schema.String)(signature) || signature.length === 0) {
-    throw new Error("Mdm-Signature is empty");
+    throw signatureError("empty_signature", "Mdm-Signature is empty");
   }
 
   if (signature.length > MAX_MDM_SIGNATURE_BASE64_LENGTH) {
-    throw new Error("Mdm-Signature is too large");
+    throw signatureError("too_large", "Mdm-Signature is too large");
   }
 
   if (!Array.isArray(caCertPems) || caCertPems.length === 0) {
-    throw new Error("at least one CA certificate is required");
+    throw signatureError("missing_ca", "at least one CA certificate is required");
   }
 
   const pkijs = await loadPkijs();
@@ -554,7 +632,10 @@ export async function verifyMdmSignature(
   assertValidityWindow(signer, now);
 
   if (!hasClientAuthEku(pkijs, signer)) {
-    throw new Error("signer certificate is missing the client authentication EKU");
+    throw signatureError(
+      "missing_client_auth_eku",
+      "signer certificate is missing the client authentication EKU",
+    );
   }
 
   const caCertificates = parseCaCertificates(pkijs, caCertPems);
@@ -569,21 +650,30 @@ export async function verifyMdmSignature(
     options.identityCertificateSubject !== undefined &&
     !identitySubjectMatches(signerSubject, options.identityCertificateSubject)
   ) {
-    throw new Error("signer certificate subject does not match the mTLS identity certificate");
+    throw signatureError(
+      "identity_subject",
+      "signer certificate subject does not match the mTLS identity certificate",
+    );
   }
 
   if (
     options.identityCertificateSerial !== undefined &&
     normalizeSerial(options.identityCertificateSerial) !== normalizeSerial(serial)
   ) {
-    throw new Error("signer certificate serial does not match the mTLS identity certificate");
+    throw signatureError(
+      "identity_serial",
+      "signer certificate serial does not match the mTLS identity certificate",
+    );
   }
 
   if (
     options.identityCertificateFingerprintSha256 !== undefined &&
     normalizeFingerprint(options.identityCertificateFingerprintSha256) !== fingerprintSha256
   ) {
-    throw new Error("signer certificate fingerprint does not match the mTLS identity certificate");
+    throw signatureError(
+      "identity_fingerprint",
+      "signer certificate fingerprint does not match the mTLS identity certificate",
+    );
   }
 
   return {
@@ -593,6 +683,22 @@ export async function verifyMdmSignature(
     organizationId: signerSubject.find((attribute) => attribute.type === "OU")?.value,
   };
 }
+
+/** Effect form of {@link verifyMdmSignature} with a typed failure reason. */
+export const verifyMdmSignatureEffect = (
+  options: VerifyMdmSignatureOptions,
+): Effect.Effect<VerifiedMdmSignature, AppleSignatureError> =>
+  Effect.tryPromise({
+    try: () => verifyMdmSignature(options),
+    catch: (cause) =>
+      cause instanceof AppleSignatureError
+        ? cause
+        : signatureError(
+            "invalid_signature",
+            `MDM signature verification failed: ${errorMessage(cause)}`,
+            cause,
+          ),
+  });
 
 // ─── SCEP PKCSReq Signature ─────────────────────────────────────
 
@@ -612,7 +718,7 @@ export async function verifyScepPkcsReqSignature(
 
   if (Schema.is(Schema.String)(input)) {
     if (input.length > MAX_SCEP_CMS_BASE64_LENGTH) {
-      throw new Error("SCEP PKCSReq signature is too large");
+      throw signatureError("too_large", "SCEP PKCSReq signature is too large");
     }
 
     cmsBytes = decodeBase64(input, "SCEP PKCSReq signature");
@@ -621,7 +727,7 @@ export async function verifyScepPkcsReqSignature(
   }
 
   if (cmsBytes.byteLength > MAX_SCEP_CMS_BASE64_LENGTH) {
-    throw new Error("SCEP PKCSReq signature is too large");
+    throw signatureError("too_large", "SCEP PKCSReq signature is too large");
   }
 
   const pkijs = await loadPkijs();
@@ -629,7 +735,8 @@ export async function verifyScepPkcsReqSignature(
   const { signedData, certificates } = parseSignedData(pkijs, cmsBytes);
   const eContent = signedData.encapContentInfo.eContent;
 
-  if (!eContent) throw new Error("SCEP PKCSReq signature must encapsulate eContent");
+  if (!eContent)
+    throw signatureError("scep_econtent", "SCEP PKCSReq signature must encapsulate eContent");
 
   const now = new Date();
   const signer = await verifyCmsSignature(signedData, certificates, undefined, now);
@@ -646,7 +753,11 @@ export async function verifyScepPkcsReqSignature(
       valid = false;
     }
 
-    if (!valid) throw new Error("SCEP PKCSReq signer certificate is self-signed but invalid");
+    if (!valid)
+      throw signatureError(
+        "invalid_self_signed",
+        "SCEP PKCSReq signer certificate is self-signed but invalid",
+      );
   } else if (options.caCertPems && options.caCertPems.length > 0) {
     await findIssuerCertificate(pkijs, signer, parseCaCertificates(pkijs, options.caCertPems));
   }
