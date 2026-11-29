@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { EmailAddress } from "./Email.js";
 import { NullableString } from "./Errors.js";
 import { CredentialLevel } from "./Device.js";
 
@@ -27,4 +28,4 @@ export const ApnsCsrResponse = Schema.Struct({ plist: Schema.String });
 
 export type ApnsCsrResponse = typeof ApnsCsrResponse.Type;
 
-export const UploadApnsRequest = Schema.Struct({ email: Schema.String, cert: Schema.String });
+export const UploadApnsRequest = Schema.Struct({ email: EmailAddress, cert: Schema.String });

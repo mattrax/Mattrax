@@ -1,5 +1,6 @@
 import { Effect, identity, Layer, Option, Schema } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
+import { HttpApiSchema } from "effect/http-api";
 import { BillingEntitlement } from "@mattrax/enterprise-domain";
 
 /**
@@ -29,12 +30,74 @@ export type Entitlement = BillingEntitlement;
 /** An entitlement push is best-effort and must not pin the caller open. */
 export const ENTITLEMENT_SYNC_TIMEOUT_MS = 15_000;
 
+/** The target URL or the shared HTTP client is not configured. */
+export class EntitlementSyncMisconfigured extends Schema.TaggedError<EntitlementSyncMisconfigured>()(
+  "EntitlementSyncMisconfigured",
+  {
+    message: Schema.String,
+  },
+) {}
+
+/** The entitlement snapshot does not satisfy the shared billing contract. */
+export class EntitlementSyncInvalid extends Schema.TaggedError<EntitlementSyncInvalid>()(
+  "EntitlementSyncInvalid",
+  {
+    message: Schema.String,
+  },
+) {}
+
+/** The application deployment could not be reached. */
+export class EntitlementSyncUnavailable extends Schema.TaggedError<EntitlementSyncUnavailable>()(
+  "EntitlementSyncUnavailable",
+  {
+    message: Schema.String,
+  },
+) {}
+
+/** The application deployment did not answer inside the sync budget. */
+export class EntitlementSyncTimeout extends Schema.TaggedError<EntitlementSyncTimeout>()(
+  "EntitlementSyncTimeout",
+  {
+    message: Schema.String,
+  },
+) {}
+
+/** The application deployment answered with a non-2xx status. */
+export class EntitlementSyncRejected extends Schema.TaggedError<EntitlementSyncRejected>()(
+  "EntitlementSyncRejected",
+  {
+    message: Schema.String,
+    status: Schema.Number,
+  },
+) {}
+
+export type EntitlementSyncError =
+  | EntitlementSyncMisconfigured
+  | EntitlementSyncInvalid
+  | EntitlementSyncUnavailable
+  | EntitlementSyncTimeout
+  | EntitlementSyncRejected;
+
+/**
+ * The HTTP status a caller should surface for each failure. These are not
+ * modelled on an endpoint here: the services runtime reports them to Stripe,
+ * and the map keeps a gateway timeout distinguishable from a bad gateway or a
+ * local misconfiguration when they are surfaced by an HTTP wrapper.
+ */
+export const EntitlementSyncErrors = [
+  EntitlementSyncMisconfigured.pipe(HttpApiSchema.status(500)),
+  EntitlementSyncInvalid.pipe(HttpApiSchema.status(500)),
+  EntitlementSyncUnavailable.pipe(HttpApiSchema.status(502)),
+  EntitlementSyncTimeout.pipe(HttpApiSchema.status(504)),
+  EntitlementSyncRejected.pipe(HttpApiSchema.status(502)),
+] as const;
+
 const fetchClientLayer = (fetchImpl: typeof globalThis.fetch) =>
   FetchHttpClient.layer.pipe(Layer.provide(Layer.succeed(FetchHttpClient.Fetch, fetchImpl)));
 
 export const makeEntitlementSync =
   ({ url, token, fetch, httpClient }: EntitlementSyncOptions) =>
-  (entitlement: Entitlement): Effect.Effect<void, Error> =>
+  (entitlement: Entitlement): Effect.Effect<void, EntitlementSyncError> =>
     Effect.gen(function* () {
       const target = new URL(
         "/api/internal/billing/entitlement",
@@ -42,19 +105,26 @@ export const makeEntitlementSync =
       );
 
       if (target.protocol !== "https:" && target.protocol !== "http:")
-        return yield* Effect.fail(new Error("CLOUD_URL must be an http(s) URL"));
+        return yield* Effect.fail(
+          new EntitlementSyncMisconfigured({ message: "CLOUD_URL must be an http(s) URL" }),
+        );
 
       const client =
         httpClient ?? Option.getOrUndefined(yield* Effect.serviceOption(HttpClient.HttpClient));
 
       if (!client)
-        return yield* Effect.fail(new Error("The entitlement HTTP client is not configured."));
+        return yield* Effect.fail(
+          new EntitlementSyncMisconfigured({
+            message: "The entitlement HTTP client is not configured.",
+          }),
+        );
 
       // Validate before the round trip: a revision the receiver will reject is
       // a defect in the caller, not something to discover over HTTP.
       const payload = yield* Effect.try({
         try: () => Schema.encodeUnknownSync(BillingEntitlement)(entitlement),
-        catch: () => new Error("The billing entitlement is not valid."),
+        catch: () =>
+          new EntitlementSyncInvalid({ message: "The billing entitlement is not valid." }),
       });
 
       const exchange = Effect.gen(function* () {
@@ -67,14 +137,19 @@ export const makeEntitlementSync =
 
         return { status: response.status, text: yield* response.text };
       }).pipe(
-        Effect.mapError(() => new Error("The application deployment is unavailable.")),
+        Effect.mapError(
+          () =>
+            new EntitlementSyncUnavailable({
+              message: "The application deployment is unavailable.",
+            }),
+        ),
         Effect.timeoutOrElse({
           duration: ENTITLEMENT_SYNC_TIMEOUT_MS,
           orElse: () =>
             Effect.fail(
-              new Error(
-                `The application deployment did not answer within ${ENTITLEMENT_SYNC_TIMEOUT_MS}ms.`,
-              ),
+              new EntitlementSyncTimeout({
+                message: `The application deployment did not answer within ${ENTITLEMENT_SYNC_TIMEOUT_MS}ms.`,
+              }),
             ),
         }),
       );
@@ -83,6 +158,9 @@ export const makeEntitlementSync =
 
       if (status < 200 || status > 299)
         return yield* Effect.fail(
-          new Error(text || "The application deployment rejected the entitlement."),
+          new EntitlementSyncRejected({
+            message: text || "The application deployment rejected the entitlement.",
+            status,
+          }),
         );
     }).pipe(fetch ? Effect.provide(fetchClientLayer(fetch)) : identity);

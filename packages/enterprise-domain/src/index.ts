@@ -14,6 +14,8 @@ export {
 
 export * from "./enterprise.ts";
 
+export * from "./Email.ts";
+
 export * from "./Errors.ts";
 
 export * from "./Preconditions.ts";

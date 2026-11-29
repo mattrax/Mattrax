@@ -1,8 +1,8 @@
-import { Effect } from "effect";
-import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import { Effect, Logger } from "effect";
+import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { describe, expect, it } from "vitest";
 import { ApiClient } from "./api-client";
-import { fetchMcpApi, shouldExposeMcpPath } from "./mcp.ts";
+import { fetchMcpApi, handleMcpRequestEffect, shouldExposeMcpPath } from "./mcp.ts";
 
 describe("MCP path exposure", () => {
   it("never exposes device handover, including the token download", () => {
@@ -50,6 +50,48 @@ describe("MCP path exposure", () => {
     expect(shouldExposeMcpPath("/api/v1/tenants/:tenantId/devices/:id/effective-policy")).toBe(
       true,
     );
+  });
+});
+
+describe("MCP request logging", () => {
+  it("logs a failed context lookup without the request headers", async () => {
+    const messages: Array<unknown> = [];
+    const logger = Logger.make((options) => messages.push(options.message));
+
+    const response = await Effect.runPromise(
+      Effect.scoped(
+        handleMcpRequestEffect(
+          new Request("https://app.test/mcp", {
+            method: "POST",
+            headers: { authorization: "Bearer secret-token" },
+          }),
+        ),
+      ).pipe(
+        Effect.provide(
+          ApiClient.fromClient(
+            HttpClient.make((request) =>
+              Effect.fail(
+                new HttpClientError.HttpClientError({
+                  reason: new HttpClientError.TransportError({
+                    request,
+                    cause: new Error("api down"),
+                  }),
+                }),
+              ),
+            ),
+          ),
+        ),
+        Effect.provide(Logger.layer([logger])),
+      ),
+    );
+
+    expect(response.status).toBe(503);
+    expect(messages).toHaveLength(1);
+
+    const [message, annotations] = messages[0] as [string, { error: string }];
+    expect(message).toBe("MCP context lookup failed");
+    expect(annotations.error).toEqual(expect.any(String));
+    expect(JSON.stringify(messages)).not.toContain("secret-token");
   });
 });
 

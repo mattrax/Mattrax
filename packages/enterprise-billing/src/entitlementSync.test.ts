@@ -2,6 +2,13 @@ import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import { makeEntitlementSync } from "./entitlementSync.ts";
 
+const entitlement = {
+  organizationId: "org-1",
+  plan: "device",
+  status: "canceled",
+  revision: 7,
+} as const;
+
 describe("entitlement sync", () => {
   it("sends the billing revision with the authenticated entitlement snapshot", async () => {
     let request: Request | undefined;
@@ -14,23 +21,33 @@ describe("entitlement sync", () => {
       },
     });
 
-    await Effect.runPromise(
-      sync({
-        organizationId: "org-1",
-        plan: "device",
-        status: "canceled",
-        revision: 7,
-      }),
-    );
+    await Effect.runPromise(sync(entitlement));
 
     expect(request?.url).toBe("https://app.example.com/api/internal/billing/entitlement");
     expect(request?.headers.get("authorization")).toBe("Bearer services-token");
-    await expect(request?.json()).resolves.toEqual({
-      organizationId: "org-1",
-      plan: "device",
-      status: "canceled",
-      revision: 7,
+    await expect(request?.json()).resolves.toEqual(entitlement);
+  });
+
+  it("reports a misconfigured target as a typed failure", async () => {
+    const sync = makeEntitlementSync({
+      url: "ftp://app.example.com",
+      token: "services-token",
+      fetch: async () => new Response(null, { status: 204 }),
     });
+
+    const error = await Effect.runPromise(sync(entitlement).pipe(Effect.flip));
+
+    expect(error).toMatchObject({
+      _tag: "EntitlementSyncMisconfigured",
+      message: "CLOUD_URL must be an http(s) URL",
+    });
+  });
+
+  it("distinguishes a missing HTTP client from a network failure", async () => {
+    const sync = makeEntitlementSync({ url: "https://app.example.com", token: "services-token" });
+    const error = await Effect.runPromise(sync(entitlement).pipe(Effect.flip));
+
+    expect(error).toMatchObject({ _tag: "EntitlementSyncMisconfigured" });
   });
 
   it("rejects a revision the receiver would refuse before the round trip", async () => {
@@ -45,23 +62,47 @@ describe("entitlement sync", () => {
       },
     });
 
-    await expect(
-      Effect.runPromise(
-        sync({ organizationId: "org-1", plan: "free", status: null, revision: 0 }),
-      ),
-    ).rejects.toThrow("The billing entitlement is not valid.");
+    const error = await Effect.runPromise(
+      sync({ organizationId: "org-1", plan: "free", status: null, revision: 0 }).pipe(Effect.flip),
+    );
+
+    expect(error).toMatchObject({
+      _tag: "EntitlementSyncInvalid",
+      message: "The billing entitlement is not valid.",
+    });
     expect(requested).toBe(false);
   });
 
-  it("surfaces a receiver rejection so Stripe can retry the event", async () => {
+  it("reports a transport failure as unavailable", async () => {
+    const sync = makeEntitlementSync({
+      url: "https://app.example.com",
+      token: "services-token",
+      fetch: async () => {
+        throw new Error("network down");
+      },
+    });
+
+    const error = await Effect.runPromise(sync(entitlement).pipe(Effect.flip));
+
+    expect(error).toMatchObject({
+      _tag: "EntitlementSyncUnavailable",
+      message: "The application deployment is unavailable.",
+    });
+  });
+
+  it("surfaces a receiver rejection with its status so Stripe can retry", async () => {
     const sync = makeEntitlementSync({
       url: "https://app.example.com",
       token: "services-token",
       fetch: async () => new Response("rejected", { status: 400 }),
     });
 
-    await expect(
-      Effect.runPromise(sync({ organizationId: "org-1", plan: "free", status: null, revision: 1 })),
-    ).rejects.toThrow("rejected");
+    const error = await Effect.runPromise(sync(entitlement).pipe(Effect.flip));
+
+    expect(error).toMatchObject({
+      _tag: "EntitlementSyncRejected",
+      message: "rejected",
+      status: 400,
+    });
   });
 });

@@ -100,14 +100,18 @@ const getHandler = (request: HttpServerRequest.HttpServerRequest) =>
       }
     }
   }).pipe(
+    Effect.tapError((err) =>
+      err.reason === "internal" || err.reason === "body_read_failed"
+        ? Effect.logError("SCEP infrastructure failure", {
+            reason: err.reason,
+            error: err.message,
+          })
+        : Effect.void,
+    ),
     Effect.match({
       onSuccess: (val) => val,
-      onFailure: (err) => {
-        if (err.reason === "internal" || err.reason === "body_read_failed")
-          console.error("SCEP infrastructure failure:", err);
-
-        return HttpServerResponse.text("Error", { status: scepErrorStatus(err) });
-      },
+      onFailure: (err) =>
+        HttpServerResponse.text("Error", { status: scepErrorStatus(err) }),
     }),
   );
 
@@ -149,16 +153,20 @@ const postHandler = (
       contentType: "application/x-pki-message",
     });
   }).pipe(
+    Effect.tapError((err) =>
+      err.reason === "internal" || err.reason === "body_read_failed"
+        ? Effect.logError("SCEP infrastructure failure", {
+            reason: err.reason,
+            error: err.message,
+          })
+        : Effect.void,
+    ),
     Effect.match({
       onSuccess: (val) => val,
-      onFailure: (err) => {
-        if (err.reason === "internal" || err.reason === "body_read_failed")
-          console.error("SCEP infrastructure failure:", err);
-
-        // PKIOperation failures are client/protocol errors (malformed CMS,
-        // unsupported message type, bad nonce), not server faults.
-        return HttpServerResponse.text("Invalid SCEP request", { status: scepErrorStatus(err) });
-      },
+      // PKIOperation failures are client/protocol errors (malformed CMS,
+      // unsupported message type, bad nonce), not server faults.
+      onFailure: (err) =>
+        HttpServerResponse.text("Invalid SCEP request", { status: scepErrorStatus(err) }),
     }),
   );
 

@@ -668,6 +668,17 @@ describe("email change ceremony", () => {
     expect(sent).toHaveLength(0);
   });
 
+  it("rejects an invalid new address with a typed bad request", async () => {
+    const { db, run } = makeEmailContext();
+    const grant = await grantFor("email-change");
+
+    await expect(
+      run((auth) => auth.requestEmailChange(session(grant), { newEmail: "nonsense" })),
+    ).rejects.toMatchObject({ _tag: "EnterpriseBadRequest" });
+    expect(db.store.account_email_change).toHaveLength(0);
+    expect(sent).toHaveLength(0);
+  });
+
   it("refuses an email change when the deployment cannot send email", async () => {
     const { db, run } = makeContext(seedAccountAndTenant());
     const grant = await grantFor("email-change");

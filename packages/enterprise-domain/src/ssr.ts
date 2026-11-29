@@ -33,6 +33,32 @@ export const SSR_REVISION_COOKIE = "__Host-mattrax_ssr_rev";
 /** Five minutes: long enough for a page and its navigations, short enough to ignore revocation lag. */
 export const SSR_TOKEN_TTL_MILLIS = 5 * 60 * 1000;
 
+/** The SSR token's signed expiry has passed; bootstrap again as usual. */
+export class SsrTokenExpired extends Schema.TaggedError<SsrTokenExpired>()("SsrTokenExpired", {
+  message: Schema.String,
+}) {}
+
+/** The SSR token's payload did not match the current contract. */
+export class SsrTokenInvalid extends Schema.TaggedError<SsrTokenInvalid>()("SsrTokenInvalid", {
+  message: Schema.String,
+}) {}
+
+/** The signed revision's expiry has passed, so a warm token must not be painted. */
+export class SsrRevisionExpired extends Schema.TaggedError<SsrRevisionExpired>()(
+  "SsrRevisionExpired",
+  {
+    message: Schema.String,
+  },
+) {}
+
+/** The signed revision's payload did not match the current contract. */
+export class SsrRevisionInvalid extends Schema.TaggedError<SsrRevisionInvalid>()(
+  "SsrRevisionInvalid",
+  {
+    message: Schema.String,
+  },
+) {}
+
 export const SsrRevisionPayload = Schema.Struct({
   purpose: Schema.Literal("ssr-rev"),
   /** Session the revision belongs to; must match the SSR token's `sid`. */

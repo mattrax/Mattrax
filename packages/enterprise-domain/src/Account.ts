@@ -2,6 +2,7 @@ import { TenantId } from "@mattrax/crypto";
 import { Schema } from "effect";
 import { AuditLogEntry } from "./Audit.js";
 import { AuditSearchResponse } from "./Audit.js";
+import { EmailAddress } from "./Email.js";
 import { NullableString } from "./Errors.js";
 import { AccountInfo, MeResponse } from "./Tenant.js";
 import { CredentialScope, Permission } from "./rbac.js";
@@ -240,7 +241,7 @@ export type AccountDeletionResponse = typeof AccountDeletionResponse.Type;
 
 export const AuthUser = AccountInfo;
 
-export const ChangeEmailRequest = Schema.Struct({ newEmail: Schema.String });
+export const ChangeEmailRequest = Schema.Struct({ newEmail: EmailAddress });
 
 export const VerifyEmailChangeRequest = Schema.Struct({ token: Schema.String });
 

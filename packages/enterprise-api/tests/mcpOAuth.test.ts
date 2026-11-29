@@ -264,6 +264,24 @@ describe("MCP OAuth redirect URI validation", () => {
     expect(response.headers.get("location")).toBeNull();
   });
 
+  it("rejects a registration body that is not JSON without escaping the route", async () => {
+    const db = makeDb();
+    const handler = makeHandler(db);
+
+    const response = await handler(
+      new Request(`${origin}/api/oauth/register`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{not json",
+      }),
+      emptyContext,
+    );
+
+    expect(response.status).toBe(400);
+    await expect(body(response)).resolves.toMatchObject({ error: "invalid_client_metadata" });
+    expect(db.store.mcp_oauth_client).toHaveLength(0);
+  });
+
   it("rejects fragments, credentials and non-loopback http at registration", async () => {
     const db = makeDb();
     const handler = makeHandler(db);

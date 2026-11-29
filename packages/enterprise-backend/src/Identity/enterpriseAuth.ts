@@ -2,6 +2,7 @@ import { EmailChangeId, RevisionId, TokenId } from "@mattrax/crypto";
 import { and, desc, eq, gt, inArray, isNull } from "drizzle-orm";
 import { Cause, DateTime, Effect, Layer, Option, Redacted, Schema } from "effect";
 import {
+  EmailAddress as EmailAddressSchema,
   EnterpriseAuth,
   EnterpriseBadRequest,
   EnterpriseConflict,
@@ -1218,9 +1219,11 @@ export const makeEnterpriseAuthLive = (options: EnterpriseAuthOptions) =>
                 message: "Verify your current email address before changing it",
               }),
             );
-          const newEmail = body.newEmail.trim().toLowerCase();
+          const newEmail = Option.getOrUndefined(
+            Schema.decodeUnknownOption(EmailAddressSchema)(body.newEmail),
+          );
 
-          if (!newEmail || !newEmail.includes("@"))
+          if (newEmail === undefined)
             return yield* Effect.fail(
               new EnterpriseBadRequest({ message: "Enter a valid email address" }),
             );

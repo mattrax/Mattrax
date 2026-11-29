@@ -229,6 +229,20 @@ const jsonHeaders = (headers: Record<string, string>) => ({
 });
 
 describe("native-router account authentication", () => {
+  it("rejects an invalid email-change address at the API boundary", async () => {
+    const { handler, db } = await makeAuthHandler();
+    const response = await handler(
+      new Request(`http://localhost/api/v1/account/email-change`, {
+        method: "POST",
+        headers: jsonHeaders(sessionHeaders("POST")),
+        body: JSON.stringify({ newEmail: "nonsense" }),
+      }),
+    );
+
+    expect(response.status).toBe(400);
+    expect(db.store.account_email_change).toHaveLength(0);
+  });
+
   it("denies OAuth API-token creation through canonical path", async () => {
     const { handler, db, rawOAuthToken } = await makeAuthHandler({ credential: "oauth" });
     const response = await handler(
