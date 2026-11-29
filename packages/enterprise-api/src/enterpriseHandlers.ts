@@ -12124,15 +12124,22 @@ export const createEnterpriseService = ({
         const branding = yield* brandingOrFail(body);
         const tenantId = TenantId.make();
         const timestamp = now();
+        // A new tenant's support email defaults to the creating user's own
+        // address rather than a hosted Mattrax support address; an explicit,
+        // non-blank support email in the payload still wins. Existing tenants
+        // are untouched (no retroactive rewrite); reads keep their current
+        // fallback behaviour.
+        const createdByEmail = user.email?.trim() || null;
+        const supportEmail = branding.supportEmail ?? createdByEmail;
         yield* db.insert(schema.organization).values({
           id: tenantId,
           name: body.name,
           slug: body.slug,
           logo: null,
           displayName: null,
-          supportEmail: null,
           brandColor: null,
           ...branding,
+          supportEmail,
           metadata: body.metadata ? JSON.stringify(body.metadata) : null,
           createdAt: timestamp,
           updatedAt: timestamp,
@@ -18259,7 +18266,31 @@ export const createEnterpriseService = ({
 
         if (!organization)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Enrollment not found" }));
-        const branding = resolveTenantBranding(organization);
+
+        // A tenant's own email is always preferred over the hosted Mattrax
+        // default: when no explicit support email is configured, fall back to
+        // the tenant's owner account email before the global default.
+        let tenantEmail = organization.supportEmail?.trim() || null;
+
+        if (!tenantEmail) {
+          const members = yield* db.query.member.findMany({
+            where: { organizationId: organization.id },
+          });
+          const owner = members.find(isBuiltInOwnerMember);
+
+          if (owner) {
+            const ownerAccount = yield* db.query.account.findFirst({
+              where: { id: owner.accountId },
+            });
+
+            tenantEmail = ownerAccount?.email?.trim() || null;
+          }
+        }
+
+        const branding = resolveTenantBranding({
+          ...organization,
+          supportEmail: tenantEmail,
+        });
 
         const platform = detectEnrollmentPlatform(options?.userAgent, options?.platform);
 

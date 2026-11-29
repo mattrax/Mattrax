@@ -2,7 +2,7 @@ import { Meta, Title } from "@solidjs/meta";
 import { query } from "@solidjs/router";
 import type { RouteProps } from "@solidjs/router";
 import { defineFileRoute } from "@solidjs/router/fs";
-import { DEFAULT_BRAND_COLOR, DEFAULT_SUPPORT_EMAIL } from "@mattrax/enterprise-domain/client";
+import { DEFAULT_BRAND_COLOR } from "@mattrax/enterprise-domain/client";
 import { createMemo, createSignal, Show } from "solid-js";
 import { getRequestEvent, isServer } from "@solidjs/web";
 import type { JSX } from "@solidjs/web";
@@ -25,6 +25,7 @@ import { lookupPublicEnrollment } from "~/lib/enrollment.server";
 import {
   deviceLimitCardDescription,
   enrollmentLinkProblemCopy,
+  enrollmentSupportEmail,
 } from "~/lib/enrollment-presentation";
 
 const isAuthenticatedEnrollment = (
@@ -86,7 +87,7 @@ function EnrollPage(props: { id: string; code: string; codeProvided: boolean }) 
   };
   const brandName = () => branding()?.displayName ?? "Mattrax";
   const brandColor = () => branding()?.brandColor ?? DEFAULT_BRAND_COLOR;
-  const supportEmail = () => branding()?.supportEmail ?? DEFAULT_SUPPORT_EMAIL;
+  const supportEmail = () => enrollmentSupportEmail(branding());
 
   const [detailsSaved, setDetailsSaved] = createSignal(false);
   const [passwordEdited, setPasswordEdited] = createSignal(false);
