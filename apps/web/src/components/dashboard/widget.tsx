@@ -601,7 +601,9 @@ function PieBuckets(props: {
 
   return (
     <Show
-      when={props.buckets.length > 0}
+      // A zero total yields no slices, and `conic-gradient()` with no stops is
+      // invalid CSS, so the empty case has to fall back rather than paint.
+      when={slices().length > 0}
       fallback={
         <div class="flex h-full items-center justify-center text-xs text-muted-foreground">
           No data to chart.
