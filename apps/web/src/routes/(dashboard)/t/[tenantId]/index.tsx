@@ -2,7 +2,7 @@ import { useTenantParam } from "~/lib/route-params";
 import { useNavigate } from "~/lib/navigation";
 import { Option, Schema } from "effect";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
-import { createMemo, For, Show } from "solid-js";
+import { createMemo, For, Match, Show, Switch } from "solid-js";
 import { defaultOverviewWidgets } from "@mattrax/enterprise-domain/client";
 import {
   EmptyState as UIEmptyState,
@@ -12,6 +12,7 @@ import {
   PageHeader,
   PageHeaderBody,
   PageTitle,
+  Skeleton,
 } from "@mattrax/ui";
 import { ErrorText, QueryError } from "~/components/mdm/common";
 import MigrationBanner from "~/components/migration-banner";
@@ -30,6 +31,7 @@ import { Star } from "~/components/ui/app-icons";
 import { cn } from "~/lib/utils";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
 import type { DashboardSummary, DashboardWidget } from "~/lib/enterprise";
+import { overviewListState, overviewSummary } from "~/components/dashboard/overview-state";
 import { useCan } from "~/lib/permissions";
 import { routes } from "~/lib/routes";
 import { preloadPage } from "~/lib/page-data";
@@ -324,6 +326,29 @@ function PreviewOverview(props: {
   );
 }
 
+/** The cold-load shell: the overview's shape with none of its content or actions. */
+function OverviewSkeleton() {
+  return (
+    <Page aria-busy="true">
+      <PageHeader>
+        <PageHeaderBody>
+          <Skeleton class="mb-2 h-2.5 w-16" />
+          <Skeleton class="h-6 w-52" />
+          <Skeleton class="mt-2 h-3 w-full max-w-xl" />
+        </PageHeaderBody>
+      </PageHeader>
+      <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <For each={[0, 1, 2, 3]}>{() => <Skeleton class="h-24 rounded-xl" />}</For>
+      </div>
+      <div class="grid gap-3 xl:grid-cols-3">
+        <Skeleton class="h-56 rounded-xl xl:col-span-2" />
+        <Skeleton class="h-56 rounded-xl" />
+      </div>
+      <Skeleton class="h-48 rounded-xl" />
+    </Page>
+  );
+}
+
 export const route = {
   preload: ({ params, intent }: { params: { tenantId?: string }; intent: string }) => {
     const tenantId = params.tenantId;
@@ -353,52 +378,40 @@ export default function TenantOverviewPage() {
     },
   }));
 
-  const selected = () =>
-    dashboards.data?.dashboards.find((dashboard) => dashboard.isDefault) ??
-    dashboards.data?.dashboards[0];
+  const state = () => overviewListState(dashboards);
+  const selected = () => overviewSummary(dashboards.data?.dashboards ?? []);
 
   return (
-    <Show
-      when={dashboards.data}
-      fallback={
-        <Show
-          when={!dashboards.error}
-          fallback={
-            <Page>
-              <QueryError error={dashboards.error} onRetry={() => void dashboards.refetch()} />
-            </Page>
-          }
-        >
-          <PreviewOverview
-            tenantId={tenantId()}
-            create={() => create.mutate()}
-            creating={create.isPending}
-            error={create.error}
-          />
+    <Switch>
+      <Match when={state() === "pending"}>
+        <OverviewSkeleton />
+      </Match>
+      <Match when={state() === "error"}>
+        <Page>
+          <QueryError error={dashboards.error} onRetry={() => void dashboards.refetch()} />
+        </Page>
+      </Match>
+      <Match when={state() === "empty"}>
+        <PreviewOverview
+          tenantId={tenantId()}
+          create={() => create.mutate()}
+          creating={create.isPending}
+          error={create.error}
+        />
+      </Match>
+      <Match when={state() === "ready"}>
+        <Show when={selected()} fallback={<OverviewSkeleton />}>
+          {(summary) => (
+            <LoadedOverview
+              tenantId={tenantId()}
+              summary={summary()}
+              create={() => create.mutate()}
+              creating={create.isPending}
+              error={create.error}
+            />
+          )}
         </Show>
-      }
-    >
-      <Show
-        when={selected()}
-        fallback={
-          <PreviewOverview
-            tenantId={tenantId()}
-            create={() => create.mutate()}
-            creating={create.isPending}
-            error={create.error}
-          />
-        }
-      >
-        {(summary) => (
-          <LoadedOverview
-            tenantId={tenantId()}
-            summary={summary()}
-            create={() => create.mutate()}
-            creating={create.isPending}
-            error={create.error}
-          />
-        )}
-      </Show>
-    </Show>
+      </Match>
+    </Switch>
   );
 }
