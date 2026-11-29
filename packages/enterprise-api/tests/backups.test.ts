@@ -2,6 +2,7 @@ import { Effect, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import type { R2Bucket } from "@mattrax/enterprise-core";
 import {
+  EnterpriseBadRequest,
   EnterpriseNotFound,
   EnterprisePermissionDenied,
   EnterpriseUnauthorized,
@@ -393,6 +394,65 @@ describe("backup API", () => {
 
     expect(download.filename).toMatch(/^tenant-acme-backup-\d{4}-\d{2}-\d{2}\.json$/);
     expect(JSON.parse(download.content).tenant.slug).toBe("acme");
+  });
+
+  it("restores an uploaded backup bundle and reports the pre-restore snapshot", async () => {
+    const { service } = makeContext();
+    const run = await runEffect(service.runTenantBackup(request(headers), "org-1"));
+    const download = await runEffect(
+      service.downloadTenantBackup(request(headers), "org-1", run.id),
+    );
+    const bundle = JSON.parse(download.content);
+
+    const result = await runEffect(
+      service.restoreTenantBackupFromUpload(request(headers), "org-1", {
+        confirm: "acme",
+        bundle,
+      }),
+    );
+
+    expect(result).not.toHaveProperty("backupId");
+    expect(result.preRestoreBackupId).toBeTruthy();
+    expect(result.counts.groups).toBe(bundle.groups.length);
+    expect(result.counts.policies).toBe(bundle.policies.length);
+  });
+
+  it("requires the tenant slug to confirm an uploaded restore", async () => {
+    const { service } = makeContext();
+    const run = await runEffect(service.runTenantBackup(request(headers), "org-1"));
+    const download = await runEffect(
+      service.downloadTenantBackup(request(headers), "org-1", run.id),
+    );
+    const bundle = JSON.parse(download.content);
+
+    await expect(
+      runEffect(
+        service.restoreTenantBackupFromUpload(request(headers), "org-1", {
+          confirm: "wrong",
+          bundle,
+        }),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseBadRequest);
+  });
+
+  it("rejects an uploaded restore for a role without backups.write", async () => {
+    const { service } = makeContext("admin");
+
+    await expect(
+      runEffect(
+        service.restoreTenantBackupFromUpload(request(headers), "org-1", {
+          confirm: "acme",
+          bundle: {
+            version: 1,
+            tenant: { name: "Acme" },
+            groups: [],
+            policies: [],
+            applications: [],
+            preRegistrations: [],
+          },
+        }),
+      ),
+    ).rejects.toBeInstanceOf(EnterprisePermissionDenied);
   });
 
   it("rejects manual backup and listing for non-owners", async () => {

@@ -714,7 +714,10 @@ import {
 } from "@mattrax/enterprise-backend";
 import { teardownTenant, TenantTeardownStepFailed } from "@mattrax/enterprise-backend";
 import type { DeviceUnenrollSummary, UnreachableDevice } from "@mattrax/enterprise-backend";
-import { restoreTenantFromBackup } from "@mattrax/enterprise-backend";
+import {
+  restoreTenantFromBackup,
+  restoreTenantFromUploadedBundle,
+} from "@mattrax/enterprise-backend";
 import {
   isMsiInstaller,
   isMsiProductCode,
@@ -12491,6 +12494,60 @@ export const createEnterpriseService = ({
           backupId,
           actor: { accountId: ctx.account.id, email: ctx.account.email },
           confirm: body.confirm ?? "",
+        }).pipe(
+          Effect.mapError((error) =>
+            error instanceof BackupActionError ? backupActionFailure(error) : restoreFailure(error),
+          ),
+        );
+      }),
+    restoreTenantBackupFromUpload: (request, tenantId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+        yield* requireStepUp(auth, request, origin, "backup-restore");
+
+        // The payload is already decoded. Bound what an upload can make us
+        // hold in memory before an approval request or a snapshot is created.
+        const bundle = payload.bundle;
+        const bytes = new TextEncoder().encode(JSON.stringify(bundle)).byteLength;
+
+        if (bytes > TENANT_IMPORT_MAX_BYTES)
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message: `The backup is too large (${Math.ceil(
+                bytes / 1024,
+              )} KB). The limit is ${TENANT_IMPORT_MAX_BYTES / 1024} KB.`,
+            }),
+          );
+        const declaredBytes = Number(request.headers?.["content-length"]);
+
+        if (Number.isFinite(declaredBytes) && declaredBytes > TENANT_IMPORT_MAX_BYTES)
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message: `The backup is too large. The limit is ${
+                TENANT_IMPORT_MAX_BYTES / 1024
+              } KB.`,
+            }),
+          );
+
+        // An uploaded restore performs the same destructive replacement as a
+        // stored restore, so it shares the policy.delete approval gate.
+        yield* requireApproval(ctx, request, {
+          action: "policy.delete",
+          resourceId: ctx.organization.id,
+          details: {
+            format: "restore-upload",
+            exportedAt: bundle.exportedAt?.slice(0, 40) ?? null,
+          },
+          summary: {
+            format: "restore-upload",
+            exportedAt: bundle.exportedAt?.slice(0, 40) ?? null,
+          },
+        });
+
+        return yield* restoreTenantFromUploadedBundle(db, storage, ctx.organization, {
+          bundle,
+          actor: { accountId: ctx.account.id, email: ctx.account.email },
+          confirm: payload.confirm ?? "",
         }).pipe(
           Effect.mapError((error) =>
             error instanceof BackupActionError ? backupActionFailure(error) : restoreFailure(error),
@@ -36290,6 +36347,11 @@ export const enterpriseApprovalHandlers = (
     .handle("restoreTenantBackup", ({ request, params, payload }) =>
       Effect.flatMap(EnterpriseService, (service) =>
         service.restoreTenantBackup(request, params.tenantId, params.id, payload),
+      ),
+    )
+    .handle("restoreTenantBackupFromUpload", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.restoreTenantBackupFromUpload(request, params.tenantId, payload),
       ),
     )
     .handle("deleteTenant", ({ request, params }) =>

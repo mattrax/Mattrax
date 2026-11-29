@@ -299,31 +299,39 @@ export const BackupRestoreRequest = Schema.Struct({
 
 export type BackupRestoreRequest = typeof BackupRestoreRequest.Type;
 
+export const BackupRestoreCounts = Schema.Struct({
+  groups: Schema.Number,
+  policies: Schema.Number,
+  applications: Schema.Number,
+  preRegistrations: Schema.Number,
+  /** Device group memberships re-linked to devices still in the tenant. */
+  devices: Schema.Number,
+  /** Device-level policy and application links restored. */
+  deviceAssignments: Schema.Number,
+});
+
+export type BackupRestoreCounts = typeof BackupRestoreCounts.Type;
+
+export const BackupRestoreSkipped = Schema.Struct({
+  members: Schema.Number,
+  devices: Schema.Number,
+  /** Device-level links whose device no longer exists in the tenant. */
+  deviceAssignments: Schema.Number,
+  /** Directory links dropped because the directory group is gone or the group is dynamic. */
+  directoryLinks: Schema.optional(Schema.Number),
+  certificates: Schema.Number,
+  auditLog: Schema.Number,
+});
+
+export type BackupRestoreSkipped = typeof BackupRestoreSkipped.Type;
+
 export const BackupRestoreResponse = Schema.Struct({
   backupId: BackupId.schema,
   /** Pinned snapshot taken immediately before the restore. */
   preRestoreBackupId: Schema.String,
   restoredAt: Schema.String,
-  counts: Schema.Struct({
-    groups: Schema.Number,
-    policies: Schema.Number,
-    applications: Schema.Number,
-    preRegistrations: Schema.Number,
-    /** Device group memberships re-linked to devices still in the tenant. */
-    devices: Schema.Number,
-    /** Device-level policy and application links restored. */
-    deviceAssignments: Schema.Number,
-  }),
-  skipped: Schema.Struct({
-    members: Schema.Number,
-    devices: Schema.Number,
-    /** Device-level links whose device no longer exists in the tenant. */
-    deviceAssignments: Schema.Number,
-    /** Directory links dropped because the directory group is gone or the group is dynamic. */
-    directoryLinks: Schema.optional(Schema.Number),
-    certificates: Schema.Number,
-    auditLog: Schema.Number,
-  }),
+  counts: BackupRestoreCounts,
+  skipped: BackupRestoreSkipped,
   applicationsWithoutFiles: Schema.Number,
 });
 
@@ -378,6 +386,29 @@ export const TenantImportRequest = Schema.Struct({
 });
 
 export type TenantImportRequest = typeof TenantImportRequest.Type;
+
+/**
+ * An uploaded backup or tenant export. The file decodes into the same bundle
+ * shape the importer accepts, so a backup downloaded from this or another
+ * deployment can restore in place.
+ */
+export const BackupUploadRestoreRequest = Schema.Struct({
+  confirm: Schema.String,
+  bundle: TenantImportRequest,
+});
+
+export type BackupUploadRestoreRequest = typeof BackupUploadRestoreRequest.Type;
+
+export const BackupUploadRestoreResponse = Schema.Struct({
+  /** Pinned snapshot taken immediately before the restore. */
+  preRestoreBackupId: Schema.String,
+  restoredAt: Schema.String,
+  counts: BackupRestoreCounts,
+  skipped: BackupRestoreSkipped,
+  applicationsWithoutFiles: Schema.Number,
+});
+
+export type BackupUploadRestoreResponse = typeof BackupUploadRestoreResponse.Type;
 
 export const TenantImportCounts = Schema.Struct({
   groups: Schema.Number,

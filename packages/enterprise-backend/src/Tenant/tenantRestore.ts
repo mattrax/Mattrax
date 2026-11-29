@@ -109,6 +109,12 @@ export type TenantRestoreResult = {
   readonly applicationsWithoutFiles: number;
 };
 
+/**
+ * A restore result without a stored backup id. Uploaded bundles have no row in
+ * the backup history, so they report the same result minus {@link backupId}.
+ */
+export type TenantBundleRestoreResult = Omit<TenantRestoreResult, "backupId">;
+
 type ParsedBundle = {
   name: string;
   branding: {
@@ -1529,28 +1535,31 @@ const applyBundle = (
   timestamp: Date,
 ) => db.transaction((tx) => applyTenantBundle(tx, organization, bundle, actor, timestamp));
 
+type RestoreSource =
+  | { readonly kind: "backup"; readonly backupId: string }
+  | { readonly kind: "upload"; readonly exportedAt?: string };
+
 /**
- * Restore one backup into its own tenant. A pinned snapshot is taken first so
- * the operator can restore the pre-restore state if the bundle turns out to be
- * the wrong one. The restore itself is a single transaction.
+ * Restore one decoded bundle into its own tenant. A pinned snapshot is taken
+ * first so the operator can restore the pre-restore state if the bundle turns
+ * out to be the wrong one. The restore itself is a single transaction.
  */
-export const restoreTenantFromBackup = (
+const restoreTenantFromText = (
   db: EnterpriseDb,
   storage: Parameters<typeof runTenantBackup>[1],
   organization: EnterpriseOrganization,
   options: {
-    readonly backupId: string;
+    readonly text: string;
+    readonly source: RestoreSource;
     readonly actor: BackupActor;
     readonly now?: Date;
     /** The operator must retype the tenant slug; ids cannot be restored blind. */
     readonly confirm: string;
   },
-): Effect.Effect<TenantRestoreResult, BackupActionError | TenantRestoreError, never> =>
+): Effect.Effect<TenantBundleRestoreResult, BackupActionError | TenantRestoreError, never> =>
   Effect.gen(function* () {
     if (options.confirm !== organization.slug)
       return yield* Effect.fail(invalid("Type the tenant slug to confirm this restore"));
-
-    const loaded = yield* readTenantBackup(db, storage, organization.id, options.backupId);
 
     // Restoring into the same tenant keeps its escrow key, so a policy that
     // escrows FileVault keys must validate against that key rather than the
@@ -1559,7 +1568,7 @@ export const restoreTenantFromBackup = (
       Effect.catch(() => Effect.succeed(undefined)),
     );
 
-    const bundle = yield* parseTenantRestoreBundle(loaded.text, {
+    const bundle = yield* parseTenantRestoreBundle(options.text, {
       escrowCertificateFingerprintSha256: escrowKey?.certificateFingerprintSha256 ?? null,
     });
 
@@ -1616,7 +1625,12 @@ export const restoreTenantFromBackup = (
         targetType: "tenant",
         targetId: organization.id,
         metadata: {
-          backupId: options.backupId,
+          ...(options.source.kind === "backup"
+            ? { backupId: options.source.backupId }
+            : {
+                source: "upload",
+                exportedAt: options.source.exportedAt?.slice(0, 40) ?? null,
+              }),
           preRestoreBackupId: snapshot.id,
           counts: applied.counts,
           skipped: {
@@ -1643,7 +1657,6 @@ export const restoreTenantFromBackup = (
     );
 
     return {
-      backupId: options.backupId,
       preRestoreBackupId: snapshot.id,
       restoredAt: timestamp.toISOString(),
       counts: applied.counts,
@@ -1657,4 +1670,61 @@ export const restoreTenantFromBackup = (
       },
       applicationsWithoutFiles: applied.applicationsWithoutFiles,
     };
+  });
+
+/** Restore a stored backup run after re-reading its object. */
+export const restoreTenantFromBackup = (
+  db: EnterpriseDb,
+  storage: Parameters<typeof runTenantBackup>[1],
+  organization: EnterpriseOrganization,
+  options: {
+    readonly backupId: string;
+    readonly actor: BackupActor;
+    readonly now?: Date;
+    /** The operator must retype the tenant slug; ids cannot be restored blind. */
+    readonly confirm: string;
+  },
+): Effect.Effect<TenantRestoreResult, BackupActionError | TenantRestoreError, never> =>
+  Effect.gen(function* () {
+    if (options.confirm !== organization.slug)
+      return yield* Effect.fail(invalid("Type the tenant slug to confirm this restore"));
+
+    const loaded = yield* readTenantBackup(db, storage, organization.id, options.backupId);
+    const restored = yield* restoreTenantFromText(db, storage, organization, {
+      text: loaded.text,
+      source: { kind: "backup", backupId: options.backupId },
+      actor: options.actor,
+      ...(options.now === undefined ? {} : { now: options.now }),
+      confirm: options.confirm,
+    });
+
+    return { backupId: options.backupId, ...restored };
+  });
+
+/**
+ * Restore an uploaded bundle into this tenant. The file may be a downloaded
+ * backup or a tenant export from another deployment, so the bundle parser
+ * validates its version and shape before the snapshot or any write happens.
+ */
+export const restoreTenantFromUploadedBundle = (
+  db: EnterpriseDb,
+  storage: Parameters<typeof runTenantBackup>[1],
+  organization: EnterpriseOrganization,
+  options: {
+    readonly bundle: TenantImportRequest;
+    readonly actor: BackupActor;
+    readonly now?: Date;
+    /** The operator must retype the tenant slug; ids cannot be restored blind. */
+    readonly confirm: string;
+  },
+): Effect.Effect<TenantBundleRestoreResult, BackupActionError | TenantRestoreError, never> =>
+  restoreTenantFromText(db, storage, organization, {
+    text: JSON.stringify(options.bundle),
+    source: {
+      kind: "upload",
+      ...(options.bundle.exportedAt === undefined ? {} : { exportedAt: options.bundle.exportedAt }),
+    },
+    actor: options.actor,
+    ...(options.now === undefined ? {} : { now: options.now }),
+    confirm: options.confirm,
   });

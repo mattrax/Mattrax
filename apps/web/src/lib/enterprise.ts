@@ -107,6 +107,7 @@ import type {
   TenantImportRequest,
   TenantInfo,
   BackupRestoreResponse,
+  BackupUploadRestoreResponse,
   CreateTenantRoleRequest,
   CreateApprovalPolicyRequest,
   PatchApprovalPolicyRequest,
@@ -213,6 +214,7 @@ export type {
   CredentialHealthResponse,
   BackupRunInfo,
   BackupRestoreResponse,
+  BackupUploadRestoreResponse,
   TenantBackupsResponse,
   StorageCategory,
   StorageObject,
@@ -1467,6 +1469,23 @@ export const enterprise = {
         api.restoreTenantBackup({
           params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
           payload: { confirm },
+        }),
+      { stepUp: "backup-restore" },
+    ),
+  /**
+   * Restore an uploaded backup or tenant export in place, after retyping the
+   * tenant slug. Requires step-up and the same approval as a stored restore.
+   */
+  restoreTenantBackupFromUpload: (
+    tenantId: RouteParam,
+    bundle: TenantImportRequest,
+    confirm: string,
+  ): Promise<BackupUploadRestoreResponse> =>
+    endpoint(
+      (api) =>
+        api.restoreTenantBackupFromUpload({
+          params: { tenantId: required(tenantId, "tenantId") },
+          payload: { confirm, bundle },
         }),
       { stepUp: "backup-restore" },
     ),

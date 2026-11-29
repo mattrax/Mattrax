@@ -803,7 +803,11 @@ export { applePushService, summarizeApplePushHealth } from "./Device/push.ts";
 
 export { cookieValue } from "./Account/ssrToken.ts";
 
-export { restoreTenantFromBackup, TenantRestoreError } from "./Tenant/tenantRestore.ts";
+export {
+  restoreTenantFromBackup,
+  restoreTenantFromUploadedBundle,
+  TenantRestoreError,
+} from "./Tenant/tenantRestore.ts";
 
 export { collectTenantStorageUsage, STORAGE_SCAN_MAX_OBJECTS } from "./Tenant/storageUsage.ts";
 
@@ -826,7 +830,7 @@ export type { DeviceActivityPage } from "./Device/deviceActivity.ts";
 
 export type { RecoveryRequestResult, RecoveryVerifyResult } from "./Account/recovery.ts";
 
-export type { TenantRestoreResult } from "./Tenant/tenantRestore.ts";
+export type { TenantBundleRestoreResult, TenantRestoreResult } from "./Tenant/tenantRestore.ts";
 
 export type { SubscriptionReclamation } from "./Tenant/tenantTeardown.ts";
 

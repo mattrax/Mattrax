@@ -808,6 +808,22 @@ describe("every gated endpoint asks for approval", () => {
         }),
     },
     {
+      name: "backup.restore upload",
+      action: "policy.delete",
+      run: (context) =>
+        context.service.restoreTenantBackupFromUpload(request(headers("owner")), "org-1", {
+          confirm: "acme",
+          bundle: {
+            version: 1,
+            tenant: { name: "Acme" },
+            groups: [],
+            policies: [],
+            applications: [],
+            preRegistrations: [],
+          },
+        }),
+    },
+    {
       name: "script.write",
       action: "script.write",
       run: (context) =>
@@ -1002,6 +1018,26 @@ describe("an approved request allows the original action", () => {
           "org-1",
           "backup-1",
           { confirm: "acme" },
+        ),
+    },
+    {
+      name: "backup.restore upload",
+      action: "policy.delete",
+      run: (context, approvalId) =>
+        context.service.restoreTenantBackupFromUpload(
+          request(approvalId ? withApproval(approvalId) : headers("owner")),
+          "org-1",
+          {
+            confirm: "acme",
+            bundle: {
+              version: 1,
+              tenant: { name: "Acme" },
+              groups: [],
+              policies: [],
+              applications: [],
+              preRegistrations: [],
+            },
+          },
         ),
     },
     {

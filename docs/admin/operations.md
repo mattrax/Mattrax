@@ -498,6 +498,7 @@ POST   /api/v1/tenants/:tenantId/backups/:id/pin
 POST   /api/v1/tenants/:tenantId/backups/:id/unpin
 DELETE /api/v1/tenants/:tenantId/backups/:id
 POST   /api/v1/tenants/:tenantId/backups/:id/restore
+POST   /api/v1/tenants/:tenantId/backups/restore
 ```
 
 Manual runs, pin, unpin, delete and restore require owner. Every action is audited
@@ -511,7 +512,15 @@ deleted.
 
 ### Restoring in place
 
-`POST /backups/:id/restore` recovers the **same** tenant rather than importing a
+The settings page restores only from an uploaded file: download a backup (or a tenant
+export from another deployment), then upload it. Before confirming, the page decodes the
+bundle and compares it with the current tenant, listing the groups, policies,
+applications and pre-registrations that will be added, replaced or removed. Wrong files,
+unsupported versions and tenant-slug mismatches are reported without writing anything.
+
+`POST /backups/restore` accepts `{ "confirm": "<tenant-slug>", "bundle": <export> }` and
+has the same step-up, approval and pre-restore snapshot semantics as restoring a stored
+run. Both restore endpoints recover the **same** tenant rather than importing a
 duplicate:
 
 1. Takes a pinned `manual` backup first (the pre-restore snapshot).
@@ -522,9 +531,11 @@ duplicate:
    memberships and direct device assignments are re-linked by device id with a
    serial-number fallback; entries whose device no longer exists are reported as
    skipped instead of failing the restore.
-4. Writes a `tenant.restored` audit entry containing the backup id and snapshot id.
+4. Writes a `tenant.restored` audit entry containing the source (backup id or upload)
+   and the pre-restore snapshot id.
 
-The caller must send `{ "confirm": "<tenant-slug>" }`. The restore is one transaction,
+Both callers must send `{ "confirm": "<tenant-slug>" }` (the upload also sends the
+bundle). The restore is one transaction,
 so a failed write leaves the previous configuration untouched. Uploaded application
 files are reused because they live under the same tenant's `a/<tenant>/` prefix. If the
 wrong backup was restored, restore the pinned pre-restore snapshot; its id is in the

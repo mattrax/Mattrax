@@ -29,6 +29,8 @@ import { BulkOperationResult, IdResponse, IdsRequest } from "../Common.js";
 import {
   BackupRestoreRequest,
   BackupRestoreResponse,
+  BackupUploadRestoreRequest,
+  BackupUploadRestoreResponse,
   DeleteTenantResponse,
   TenantExportQuery,
 } from "../Backup.js";
@@ -183,6 +185,21 @@ export const enterpriseApprovalApi = HttpApiGroup.make("EnterpriseApproval")
       params: TenantIdParam,
       payload: BackupRestoreRequest,
       success: BackupRestoreResponse,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("restoreTenantBackupFromUpload", "/v1/tenants/:tenantId/backups/restore", {
+      error: [
+        ...EnterpriseBackupWriteErrors,
+        EnterpriseConflict.pipe(HttpApiSchema.status(409)),
+        EnterpriseBadRequest.pipe(HttpApiSchema.status(400)),
+        EnterpriseInternal.pipe(HttpApiSchema.status(500)),
+        ...EnterpriseStepUpRequired,
+        ...EnterpriseApprovalRequired,
+      ],
+      params: TenantParam,
+      payload: BackupUploadRestoreRequest,
+      success: BackupUploadRestoreResponse,
     }),
   )
   .add(

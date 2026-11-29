@@ -96,7 +96,7 @@ test.describe("tenant backups", () => {
   test("runs a manual backup, lists it and downloads an authenticated bundle", async ({ page }) => {
     const tenant = await bootstrapFreshTenant(page, "Backup Tenant");
     await gotoHydrated(page, `/t/${tenant.id}/settings/backups`);
-    await expect(page.getByText("Automatic tenant backups")).toBeVisible();
+    await expect(page.getByText("Tenant backups")).toBeVisible();
 
     await page.getByRole("button", { name: "Back up now" }).click();
     await expect(page.getByText(/Last backup:/)).toBeVisible({ timeout: 30_000 });
