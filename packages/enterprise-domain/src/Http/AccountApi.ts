@@ -43,7 +43,7 @@ import { McpConnectionParam } from "./Params.js";
 import { McpConnectionsResponse } from "../Account.js";
 import { McpContextResponse } from "../Account.js";
 import { RequestAccountRecovery } from "../Account.js";
-import { StepUpActionSchema } from "../Errors.js";
+import { StepUpActionSchema } from "../stepUp.js";
 import { TenantParam } from "./Params.js";
 import { UpdateMeRequest } from "../Account.js";
 import { VerifyAccountRecoveryRequest } from "../Account.js";

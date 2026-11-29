@@ -1,3 +1,4 @@
+import { STEP_UP_ACTIONS } from "@mattrax/enterprise-domain/client";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   cancelStepUp,
@@ -5,6 +6,7 @@ import {
   forgetStepUpGrants,
   pendingStepUp,
   requestStepUp,
+  stepUpActionLabel,
 } from "./step-up-bus";
 
 describe("step-up bus", () => {
@@ -43,6 +45,14 @@ describe("step-up bus", () => {
     expect(pendingStepUp()?.action).toBe("backup-pin");
     completeStepUp("grant-1");
     await expect(retried).resolves.toBe("grant-1");
+  });
+
+  it("labels every action in the domain catalogue", () => {
+    for (const action of STEP_UP_ACTIONS)
+      expect(stepUpActionLabel(action), action).toMatch(/\S/);
+
+    // The action the server requires that this list used to omit.
+    expect(stepUpActionLabel("certificate-upload")).toBe("upload this certificate");
   });
 
   it("resolves concurrent waiters with one completed grant", async () => {
