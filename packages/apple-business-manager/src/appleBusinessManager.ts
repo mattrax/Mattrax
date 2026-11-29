@@ -230,74 +230,112 @@ const PRIVATE_KEY_PEM =
 
 const PKCS7_PEM = /-----BEGIN PKCS7-----[\s\S]*?-----END PKCS7-----/;
 
+/** Map a tagged parse failure (or any thrown value) onto this boundary's error. */
+const parseFailure = (cause: unknown) =>
+  cause instanceof AppleBusinessManagerError
+    ? cause
+    : fail("invalid_token", describeAppleError(cause), cause);
+
+/** Run synchronous credential parsing without letting a throw become a defect. */
+const attemptParse = <A>(run: () => A): Effect.Effect<A, AppleBusinessManagerError> =>
+  Effect.try({ try: run, catch: parseFailure });
+
 /** Validate that a PEM is an unencrypted PKCS#8 EC P-256 key. */
-export const validateAbmPrivateKey = async (pem: string): Promise<void> => {
-  if (!/-----BEGIN PRIVATE KEY-----/.test(pem))
-    throw fail(
-      "invalid_token",
-      "The ABM private key must be an unencrypted PKCS#8 PEM key (-----BEGIN PRIVATE KEY-----). Convert Apple's .p12 key before uploading it.",
-    );
-  let der: Uint8Array;
+export const validateAbmPrivateKey = (
+  pem: string,
+): Effect.Effect<void, AppleBusinessManagerError> =>
+  Effect.gen(function* () {
+    if (!/-----BEGIN PRIVATE KEY-----/.test(pem))
+      return yield* Effect.fail(
+        fail(
+          "invalid_token",
+          "The ABM private key must be an unencrypted PKCS#8 PEM key (-----BEGIN PRIVATE KEY-----). Convert Apple's .p12 key before uploading it.",
+        ),
+      );
 
-  try {
-    const body = pem
-      .replace(/-----BEGIN PRIVATE KEY-----/, "")
-      .replace(/-----END PRIVATE KEY-----/, "")
-      .replaceAll(/\s/g, "");
+    const der = yield* Effect.try({
+      try: () =>
+        base64ToBytes(
+          pem
+            .replace(/-----BEGIN PRIVATE KEY-----/, "")
+            .replace(/-----END PRIVATE KEY-----/, "")
+            .replaceAll(/\s/g, ""),
+        ),
+      catch: (cause) => fail("invalid_token", "The ABM private key is not valid PEM.", cause),
+    });
 
-    der = base64ToBytes(body);
-  } catch (error) {
-    throw fail("invalid_token", "The ABM private key is not valid PEM.", error);
-  }
+    yield* Effect.tryPromise({
+      try: () =>
+        crypto.subtle.importKey(
+          "pkcs8",
+          new Uint8Array(der).buffer,
+          { name: "ECDSA", namedCurve: "P-256" },
+          false,
+          ["sign"],
+        ),
+      catch: (cause) =>
+        fail(
+          "invalid_token",
+          "The ABM private key is not an EC P-256 key Apple can use for ES256 client assertions.",
+          cause,
+        ),
+    });
+  });
 
-  try {
-    await crypto.subtle.importKey(
-      "pkcs8",
-      new Uint8Array(der).buffer,
-      { name: "ECDSA", namedCurve: "P-256" },
-      false,
-      ["sign"],
-    );
-  } catch (error) {
-    throw fail(
-      "invalid_token",
-      "The ABM private key is not an EC P-256 key Apple can use for ES256 client assertions.",
-      error,
-    );
-  }
-};
+const legacyTokenFailure = (cause: unknown) =>
+  fail(
+    "invalid_token",
+    "Could not read the legacy DEP .p7m server token. Download a fresh token from Apple Business Manager, or upload the current API private key with its Client ID and Key ID.",
+    cause,
+  );
 
 /** Extract the plist payload from a legacy PKCS#7 `.p7m` DEP server token. */
-const extractPkcs7Plist = async (bytes: Uint8Array): Promise<CredentialRecord> => {
-  try {
-    const pkijs = await import("pkijs");
-    const der = new Uint8Array(bytes.byteLength);
-    der.set(bytes);
+const extractPkcs7Plist = (
+  bytes: Uint8Array,
+): Effect.Effect<CredentialRecord, AppleBusinessManagerError> =>
+  Effect.gen(function* () {
+    const signed = yield* Effect.gen(function* () {
+      const pkijs = yield* Effect.tryPromise({
+        try: () => import("pkijs"),
+        catch: legacyTokenFailure,
+      });
+      const der = new Uint8Array(bytes.byteLength);
+      der.set(bytes);
 
-    const contentInfo = pkijs.ContentInfo.fromBER(der.buffer);
+      const contentInfo = yield* Effect.try({
+        try: () => pkijs.ContentInfo.fromBER(der.buffer),
+        catch: legacyTokenFailure,
+      });
 
-    if (contentInfo.contentType !== pkijs.ContentInfo.SIGNED_DATA)
-      throw new Error("The token is not a PKCS#7 signed payload");
-    const signedData = new pkijs.SignedData({ schema: contentInfo.content });
+      if (contentInfo.contentType !== pkijs.ContentInfo.SIGNED_DATA)
+        return yield* Effect.fail(legacyTokenFailure("The token is not a PKCS#7 signed payload"));
 
-    const content = signedData.encapContentInfo.eContent;
-    const value = content?.getValue();
+      const signedData = yield* Effect.try({
+        try: () => new pkijs.SignedData({ schema: contentInfo.content }),
+        catch: legacyTokenFailure,
+      });
 
-    if (!value) throw new Error("The token has no signed content");
-    const parsed = await Effect.runPromise(parsePlist(new TextDecoder().decode(value)));
+      const value = yield* Effect.try({
+        try: () => signedData.encapContentInfo.eContent?.getValue(),
+        catch: legacyTokenFailure,
+      });
+
+      if (!value) return yield* Effect.fail(legacyTokenFailure("The token has no signed content"));
+
+      return value;
+    });
+
+    const parsed = yield* parsePlist(new TextDecoder().decode(signed)).pipe(
+      Effect.mapError(legacyTokenFailure),
+    );
+
     const result = record(parsed);
 
-    if (!result) throw new Error("The token content is not a dictionary");
+    if (!result)
+      return yield* Effect.fail(legacyTokenFailure("The token content is not a dictionary"));
 
     return result;
-  } catch (error) {
-    throw fail(
-      "invalid_token",
-      "Could not read the legacy DEP .p7m server token. Download a fresh token from Apple Business Manager, or upload the current API private key with its Client ID and Key ID.",
-      error,
-    );
-  }
-};
+  });
 
 const legacyCredentialFrom = (value: CredentialRecord): LegacyDepCredential => {
   const consumerKey = firstText(value, ["consumer_key", "consumerKey", "ConsumerKey"]);
@@ -416,87 +454,83 @@ const apiCredentialFrom = (
  *  - a PEM private key plus `clientId`/`keyId` fields;
  *  - a base64 or raw legacy DEP `.p7m` token.
  */
-export const parseAbmTokenUpload = async (upload: AbmTokenUpload): Promise<AbmCredential> => {
-  const decoded = decodeUpload(upload).trim();
+export const parseAbmTokenUpload = (
+  upload: AbmTokenUpload,
+): Effect.Effect<AbmCredential, AppleBusinessManagerError> =>
+  Effect.gen(function* () {
+    const decoded = (yield* attemptParse(() => decodeUpload(upload))).trim();
 
-  if (!decoded) throw fail("invalid_token", "The uploaded Apple token is empty.");
+    if (!decoded)
+      return yield* Effect.fail(fail("invalid_token", "The uploaded Apple token is empty."));
 
-  const json = tryJson(decoded) ?? tryBase64Json(decoded);
-  const jsonRecord = record(json);
+    const parsedCredential = (value: CredentialRecord, privateKeyPem?: string) =>
+      Effect.gen(function* () {
+        if (
+          "consumer_key" in value ||
+          "consumerKey" in value ||
+          "consumer_secret" in value ||
+          "consumerSecret" in value
+        )
+          return yield* attemptParse(() => legacyCredentialFrom(value));
 
-  if (jsonRecord) {
-    if (
-      "consumer_key" in jsonRecord ||
-      "consumerKey" in jsonRecord ||
-      "consumer_secret" in jsonRecord ||
-      "consumerSecret" in jsonRecord
-    )
-      return legacyCredentialFrom(jsonRecord);
-    const credential = apiCredentialFrom(jsonRecord, upload);
-    await validateAbmPrivateKey(credential.privateKeyPem);
+        const credential = yield* attemptParse(() =>
+          apiCredentialFrom(value, upload, privateKeyPem),
+        );
+        yield* validateAbmPrivateKey(credential.privateKeyPem);
 
-    return credential;
-  }
+        return credential;
+      });
 
-  const privateKey =
-    decoded.startsWith("<?xml") || decoded.startsWith("<plist")
-      ? undefined
-      : pemFrom(decoded, PRIVATE_KEY_PEM);
+    const json = tryJson(decoded) ?? tryBase64Json(decoded);
+    const jsonRecord = record(json);
 
-  if (privateKey) {
-    const credential = apiCredentialFrom({}, upload, privateKey);
-    await validateAbmPrivateKey(credential.privateKeyPem);
+    if (jsonRecord) return yield* parsedCredential(jsonRecord);
 
-    return credential;
-  }
+    const privateKey =
+      decoded.startsWith("<?xml") || decoded.startsWith("<plist")
+        ? undefined
+        : pemFrom(decoded, PRIVATE_KEY_PEM);
 
-  // A legacy `.p7m` may be raw DER, PEM-wrapped PKCS#7, or plist XML.
-  let bytes: Uint8Array | undefined;
-  const pkcs7Pem = pemFrom(decoded, PKCS7_PEM);
+    if (privateKey) return yield* parsedCredential({}, privateKey);
 
-  if (pkcs7Pem) {
-    bytes = base64ToBytes(
-      pkcs7Pem.replace(/-----BEGIN PKCS7-----/, "").replace(/-----END PKCS7-----/, ""),
-    );
-  } else if (decoded.startsWith("<?xml") || decoded.startsWith("<plist")) {
-    const parsed = await Effect.runPromise(parsePlist(decoded)).catch(() => undefined);
-    const value = record(parsed);
+    // A legacy `.p7m` may be raw DER, PEM-wrapped PKCS#7, or plist XML.
+    let bytes: Uint8Array | undefined;
+    const pkcs7Pem = pemFrom(decoded, PKCS7_PEM);
 
-    if (value) {
-      if (
-        "consumer_key" in value ||
-        "consumerKey" in value ||
-        "consumer_secret" in value ||
-        "consumerSecret" in value
-      )
-        return legacyCredentialFrom(value);
+    if (pkcs7Pem) {
+      bytes = yield* attemptParse(() =>
+        base64ToBytes(
+          pkcs7Pem.replace(/-----BEGIN PKCS7-----/, "").replace(/-----END PKCS7-----/, ""),
+        ),
+      );
+    } else if (decoded.startsWith("<?xml") || decoded.startsWith("<plist")) {
+      const parsed = yield* parsePlist(decoded).pipe(Effect.mapError(parseFailure));
+      const value = record(parsed);
 
-      const credential = apiCredentialFrom(value, upload);
-      await validateAbmPrivateKey(credential.privateKeyPem);
-
-      return credential;
+      if (value) return yield* parsedCredential(value);
+    } else if (upload.encoding === "base64") {
+      bytes = yield* attemptParse(() => base64ToBytes(upload.content));
+    } else if (
+      decoded.length > 0 &&
+      decoded.split("").every((char) => char.charCodeAt(0) <= 0xff) &&
+      decoded.charCodeAt(0) === 0x30
+    ) {
+      bytes = Uint8Array.from(decoded, (char) => char.charCodeAt(0));
     }
-  } else if (upload.encoding === "base64") {
-    bytes = base64ToBytes(upload.content);
-  } else if (
-    decoded.length > 0 &&
-    decoded.split("").every((char) => char.charCodeAt(0) <= 0xff) &&
-    decoded.charCodeAt(0) === 0x30
-  ) {
-    bytes = Uint8Array.from(decoded, (char) => char.charCodeAt(0));
-  }
 
-  if (bytes) {
-    const value = await extractPkcs7Plist(bytes);
+    if (bytes) {
+      const value = yield* extractPkcs7Plist(bytes);
 
-    return legacyCredentialFrom(value);
-  }
+      return yield* attemptParse(() => legacyCredentialFrom(value));
+    }
 
-  throw fail(
-    "invalid_token",
-    "Unrecognised Apple token. Upload the ABM API private key (.pem) with its Client ID and Key ID, a JSON credential bundle, or a legacy DEP .p7m server token.",
-  );
-};
+    return yield* Effect.fail(
+      fail(
+        "invalid_token",
+        "Unrecognised Apple token. Upload the ABM API private key (.pem) with its Client ID and Key ID, a JSON credential bundle, or a legacy DEP .p7m server token.",
+      ),
+    );
+  });
 
 export const sealAbmCredential = async (
   authSecret: string,
@@ -510,72 +544,78 @@ export const sealAbmCredential = async (
   return sealSecret(authSecret, JSON.stringify(payload));
 };
 
-export const openAbmCredential = async (
+export const openAbmCredential = (
   authSecret: string,
   sealed: string,
-): Promise<AbmCredential> => {
-  let parsed: CredentialValue;
+): Effect.Effect<AbmCredential, AppleBusinessManagerError> =>
+  Effect.gen(function* () {
+    const parsed = yield* Effect.tryPromise({
+      try: async () => JSON.parse(await openSecret(authSecret, sealed)) as CredentialValue,
+      catch: (cause) =>
+        fail(
+          "invalid_token",
+          "The stored Apple Business Manager credential could not be decrypted. Re-upload the token.",
+          cause,
+        ),
+    });
 
-  try {
-    parsed = JSON.parse(await openSecret(authSecret, sealed));
-  } catch (error) {
-    throw fail(
-      "invalid_token",
-      "The stored Apple Business Manager credential could not be decrypted. Re-upload the token.",
-      error,
-    );
-  }
+    const value = record(parsed);
 
-  const value = record(parsed);
+    if (!value)
+      return yield* Effect.fail(
+        fail("invalid_token", "The stored Apple Business Manager credential is malformed."),
+      );
 
-  if (!value)
-    throw fail("invalid_token", "The stored Apple Business Manager credential is malformed.");
-  const expiresAt = parseAppleDate(value.expiresAt);
+    const expiresAt = parseAppleDate(value.expiresAt);
 
-  if (value.kind === "legacy_dep") {
-    const consumerKey = text(value.consumerKey);
-    const consumerSecret = text(value.consumerSecret);
-    const orgId = text(value.orgId);
+    if (value.kind === "legacy_dep") {
+      const consumerKey = text(value.consumerKey);
+      const consumerSecret = text(value.consumerSecret);
+      const orgId = text(value.orgId);
 
-    if (!consumerKey || !consumerSecret || !orgId)
-      throw fail("invalid_token", "The stored legacy DEP credential is incomplete.");
+      if (!consumerKey || !consumerSecret || !orgId)
+        return yield* Effect.fail(
+          fail("invalid_token", "The stored legacy DEP credential is incomplete."),
+        );
 
-    return {
-      kind: "legacy_dep",
-      consumerKey,
-      consumerSecret,
-      orgId,
-      orgName: text(value.orgName) ?? orgId,
+      return {
+        kind: "legacy_dep",
+        consumerKey,
+        consumerSecret,
+        orgId,
+        orgName: text(value.orgName) ?? orgId,
+        expiresAt,
+      };
+    }
+
+    const clientId = text(value.clientId);
+    const keyId = text(value.keyId);
+    const privateKeyPem = text(value.privateKeyPem);
+
+    if (!clientId || !keyId || !privateKeyPem)
+      return yield* Effect.fail(
+        fail("invalid_token", "The stored ABM API credential is incomplete."),
+      );
+
+    const credential: Mutable<AbmApiCredential> = {
+      kind: "abm_api",
+      clientId,
+      teamId: text(value.teamId) ?? clientId,
+      keyId,
+      privateKeyPem,
+      scope: value.scope === "school.api" ? "school.api" : "business.api",
       expiresAt,
     };
-  }
 
-  const clientId = text(value.clientId);
-  const keyId = text(value.keyId);
-  const privateKeyPem = text(value.privateKeyPem);
+    const orgId = text(value.orgId);
+    const orgName = text(value.orgName);
 
-  if (!clientId || !keyId || !privateKeyPem)
-    throw fail("invalid_token", "The stored ABM API credential is incomplete.");
+    if (orgId) credential.orgId = orgId;
 
-  const credential: Mutable<AbmApiCredential> = {
-    kind: "abm_api",
-    clientId,
-    teamId: text(value.teamId) ?? clientId,
-    keyId,
-    privateKeyPem,
-    scope: value.scope === "school.api" ? "school.api" : "business.api",
-    expiresAt,
-  };
+    if (orgName) credential.orgName = orgName;
 
-  const orgId = text(value.orgId);
-  const orgName = text(value.orgName);
-
-  if (orgId) credential.orgId = orgId;
-
-  if (orgName) credential.orgName = orgName;
-
-  return credential;
-};
+    return credential;
+  });
 
 // ─── OAuth + typed API client ────────────────────────────────────
 
@@ -1427,13 +1467,7 @@ export const saveAppleBusinessManagerToken = (input: {
         ),
       );
 
-    const credential = yield* Effect.tryPromise({
-      try: () => parseAbmTokenUpload(input.upload),
-      catch: (cause) =>
-        cause instanceof AppleBusinessManagerError
-          ? cause
-          : fail("invalid_token", describeAppleError(cause), cause),
-    });
+    const credential = yield* parseAbmTokenUpload(input.upload);
 
     const sealed = yield* Effect.tryPromise({
       try: () => sealAbmCredential(input.authSecret!, credential),
@@ -1553,13 +1587,7 @@ export const syncAppleBusinessManagerDevices = (input: {
         ),
       );
 
-    const credential = yield* Effect.tryPromise({
-      try: () => openAbmCredential(input.authSecret!, row.encryptedToken),
-      catch: (cause) =>
-        cause instanceof AppleBusinessManagerError
-          ? cause
-          : fail("invalid_token", describeAppleError(cause), cause),
-    });
+    const credential = yield* openAbmCredential(input.authSecret!, row.encryptedToken);
 
     if (credential.kind === "legacy_dep")
       return yield* Effect.fail(
@@ -1752,13 +1780,7 @@ export const assignAppleBusinessManagerDevice = (input: {
         ),
       );
 
-    const credential = yield* Effect.tryPromise({
-      try: () => openAbmCredential(input.authSecret!, row.encryptedToken),
-      catch: (cause) =>
-        cause instanceof AppleBusinessManagerError
-          ? cause
-          : fail("invalid_token", describeAppleError(cause), cause),
-    });
+    const credential = yield* openAbmCredential(input.authSecret!, row.encryptedToken);
 
     if (credential.kind === "legacy_dep")
       return yield* Effect.fail(

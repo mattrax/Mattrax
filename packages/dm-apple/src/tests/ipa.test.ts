@@ -33,6 +33,8 @@ type ZipFixtureFile = {
   readonly rawName?: Uint8Array;
   readonly data: Uint8Array;
   readonly deflate?: boolean;
+  /** Inject bytes as the deflate payload instead of compressing `data`. */
+  readonly compressedData?: Uint8Array;
   /** Forge only the central-directory size, as a hostile archive would. */
   readonly declaredCompressedSize?: number;
   readonly declaredUncompressedSize?: number;
@@ -45,7 +47,7 @@ const makeZip = async (files: ReadonlyArray<ZipFixtureFile>) => {
 
   for (const file of files) {
     const name = file.rawName ?? encoder.encode(file.name);
-    const data = file.deflate ? await deflateRaw(file.data) : file.data;
+    const data = file.compressedData ?? (file.deflate ? await deflateRaw(file.data) : file.data);
     const method = file.deflate ? 8 : 0;
 
     const local = new Uint8Array(30 + name.length + data.length);
@@ -136,7 +138,7 @@ describe("ipa provisioning metadata", () => {
       },
     ]);
 
-    const profile = await extractIpaProvisioningProfile(bytes);
+    const profile = await Effect.runPromise(extractIpaProvisioningProfile(bytes));
 
     expect(profile).toBeTruthy();
     expect(new TextDecoder().decode(profile)).toContain("<key>ExpirationDate</key>");
@@ -174,10 +176,73 @@ describe("ipa provisioning metadata", () => {
     await expect(Effect.runPromise(ipaProvisioningExpiresAt(malformed))).resolves.toBeUndefined();
   });
 
+  it("reports a corrupt deflate stream as a typed failure with its cause", async () => {
+    const bytes = await ipa([
+      {
+        name: "Payload/Internal.app/embedded.mobileprovision",
+        data: encoder.encode("payload"),
+        deflate: true,
+        compressedData: new Uint8Array([0xff, 0xff, 0xff, 0xff]),
+        declaredUncompressedSize: 7,
+      },
+    ]);
+
+    const error = await Effect.runPromise(Effect.flip(extractIpaProvisioningProfile(bytes)));
+
+    expect(error).toMatchObject({ _tag: "IpaProfileReadError" });
+    expect(error.cause).toBeDefined();
+  });
+
+  it("times out a decompression stream that never emits a chunk", async () => {
+    const bytes = await ipa([
+      {
+        name: "Payload/Internal.app/embedded.mobileprovision",
+        data: mobileProvision(),
+        deflate: true,
+      },
+    ]);
+
+    const error = await Effect.runPromise(
+      Effect.flip(
+        extractIpaProvisioningProfile(bytes, {
+          inflateTimeoutMs: 20,
+          openDecompressionStream: () => new ReadableStream<Uint8Array>({ start() {} }),
+        }),
+      ),
+    );
+
+    expect(error).toMatchObject({ _tag: "IpaProfileReadError" });
+    expect(error.message).toContain("did not decompress within 20ms");
+  });
+
+  it("reports a decompressor that cannot be constructed as a typed failure", async () => {
+    const bytes = await ipa([
+      {
+        name: "Payload/Internal.app/embedded.mobileprovision",
+        data: mobileProvision(),
+        deflate: true,
+      },
+    ]);
+
+    const error = await Effect.runPromise(
+      Effect.flip(
+        extractIpaProvisioningProfile(bytes, {
+          openDecompressionStream: () => {
+            throw new Error("DecompressionStream is unavailable");
+          },
+        }),
+      ),
+    );
+
+    expect(error).toMatchObject({ _tag: "IpaProfileReadError" });
+    expect(error.message).toContain("decompressor could not be opened");
+    expect(error.cause).toBeDefined();
+  });
+
   it("ignores a file that is not a zip", async () => {
     const bytes = encoder.encode("definitely not a zip");
 
-    await expect(extractIpaProvisioningProfile(bytes)).resolves.toBeUndefined();
+    await expect(Effect.runPromise(extractIpaProvisioningProfile(bytes))).resolves.toBeUndefined();
   });
 
   it("rejects a forged compressed size above the cap without reading it", async () => {
@@ -189,7 +254,7 @@ describe("ipa provisioning metadata", () => {
       },
     ]);
 
-    await expect(extractIpaProvisioningProfile(bytes)).resolves.toBeUndefined();
+    await expect(Effect.runPromise(extractIpaProvisioningProfile(bytes))).resolves.toBeUndefined();
   });
 
   it("rejects a stored entry whose declared size is understated", async () => {
@@ -202,7 +267,7 @@ describe("ipa provisioning metadata", () => {
       },
     ]);
 
-    await expect(extractIpaProvisioningProfile(bytes)).resolves.toBeUndefined();
+    await expect(Effect.runPromise(extractIpaProvisioningProfile(bytes))).resolves.toBeUndefined();
   });
 
   it("stops a 1000:1 deflate bomb at the declared size", async () => {
@@ -218,7 +283,7 @@ describe("ipa provisioning metadata", () => {
 
     const startedAt = Date.now();
 
-    await expect(extractIpaProvisioningProfile(bytes)).resolves.toBeUndefined();
+    await expect(Effect.runPromise(extractIpaProvisioningProfile(bytes))).resolves.toBeUndefined();
     expect(Date.now() - startedAt).toBeLessThan(2_000);
   });
 
@@ -231,14 +296,14 @@ describe("ipa provisioning metadata", () => {
     ]);
 
     await expect(
-      extractIpaProvisioningProfile(bytes.slice(0, bytes.length - 10)),
+      Effect.runPromise(extractIpaProvisioningProfile(bytes.slice(0, bytes.length - 10))),
     ).resolves.toBeUndefined();
 
     // Keep the EOCD but point the central directory past the file.
     const broken = bytes.slice();
     writeU32(broken, broken.length - 22 + 16, broken.length);
 
-    await expect(extractIpaProvisioningProfile(broken)).resolves.toBeUndefined();
+    await expect(Effect.runPromise(extractIpaProvisioningProfile(broken))).resolves.toBeUndefined();
   });
 
   it("rejects duplicate provisioning-profile entries", async () => {
@@ -253,7 +318,7 @@ describe("ipa provisioning metadata", () => {
       },
     ]);
 
-    await expect(extractIpaProvisioningProfile(bytes)).resolves.toBeUndefined();
+    await expect(Effect.runPromise(extractIpaProvisioningProfile(bytes))).resolves.toBeUndefined();
   });
 
   it("ignores path traversal in the entry name", async () => {
@@ -264,7 +329,7 @@ describe("ipa provisioning metadata", () => {
       },
     ]);
 
-    await expect(extractIpaProvisioningProfile(bytes)).resolves.toBeUndefined();
+    await expect(Effect.runPromise(extractIpaProvisioningProfile(bytes))).resolves.toBeUndefined();
   });
 
   it("ignores a non-UTF8 entry name", async () => {
@@ -276,7 +341,7 @@ describe("ipa provisioning metadata", () => {
       },
     ]);
 
-    await expect(extractIpaProvisioningProfile(bytes)).resolves.toBeUndefined();
+    await expect(Effect.runPromise(extractIpaProvisioningProfile(bytes))).resolves.toBeUndefined();
   });
 
   it("ignores a non-UTF8 profile payload", async () => {

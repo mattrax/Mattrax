@@ -1,5 +1,5 @@
 import { Effect, Layer } from "effect";
-import { HttpRouter, HttpServer, HttpServerResponse } from "effect/http";
+import { FetchHttpClient, HttpRouter, HttpServer, HttpServerResponse } from "effect/http";
 import { describe, expect, it } from "vitest";
 import { installGlobal } from "../../config/testing/globals.ts";
 import { recorder } from "../../config/testing/recorder.ts";
@@ -21,8 +21,11 @@ import {
   appleByodDocumentJson,
   appleByodRoutes,
   appleByodTokenProblem,
+  AppleByodDiscoveryError,
   createEnterpriseService,
+  fetchAppleByodDiscoveryHop,
   normalizeAppleByodDomain,
+  probeAppleByodDiscovery,
 } from "@mattrax/enterprise-api";
 import { makeDb, request, runEffect, schema } from "./helpers.js";
 
@@ -810,5 +813,84 @@ describe("Apple BYOD route host and token security", () => {
     } finally {
       await dispose();
     }
+  });
+});
+
+describe("Apple BYOD discovery probe", () => {
+  const discoveryUrl = (domain: string) =>
+    new URL("https://" + domain + "/.well-known/com.apple.remotemanagement");
+
+  it("fails a hanging hop with a typed timeout", async () => {
+    const fetchImpl = (() => new Promise<Response>(() => {})) satisfies typeof globalThis.fetch;
+
+    const error = await Effect.runPromise(
+      Effect.flip(
+        fetchAppleByodDiscoveryHop(discoveryUrl("b.example"), {
+          timeoutMs: 20,
+          retryAttempts: 0,
+        }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetchImpl)),
+      ),
+    );
+
+    expect(error).toBeInstanceOf(AppleByodDiscoveryError);
+    expect(error).toMatchObject({ _tag: "AppleByodDiscoveryError", reason: "timeout" });
+  });
+
+  it("keeps the last hop's diagnostics when a later hop fails", async () => {
+    let calls = 0;
+
+    const fetchImpl = (async () => {
+      calls += 1;
+
+      if (calls === 1)
+        return new Response("<html>redirect</html>", {
+          status: 302,
+          headers: { location: "https://b.example/next", "content-type": "text/html" },
+        });
+
+      throw new TypeError("network down");
+    }) satisfies typeof globalThis.fetch;
+
+    const report = await Effect.runPromise(
+      probeAppleByodDiscovery({
+        organizationId: "org-1",
+        domain: "b.example",
+        timeoutMs: 1_000,
+        retryAttempts: 0,
+      }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetchImpl)),
+    );
+
+    expect(report.ok).toBe(false);
+    expect(report.status).toBe("302");
+    expect(report.contentType).toBe("text/html");
+    expect(report.body).toContain("redirect");
+    expect(report.errors.join(" ")).toContain("Could not reach https://b.example/");
+  });
+
+  it("retries a transient transport failure before reporting the document", async () => {
+    let calls = 0;
+
+    const fetchImpl = (async () => {
+      calls += 1;
+
+      if (calls === 1) throw new TypeError("network down");
+
+      return new Response(appleByodDocumentJson({ organizationId: "org-1", domain: "b.example" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) satisfies typeof globalThis.fetch;
+
+    const report = await Effect.runPromise(
+      probeAppleByodDiscovery({
+        organizationId: "org-1",
+        domain: "b.example",
+        timeoutMs: 1_000,
+        retryAttempts: 1,
+      }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetchImpl)),
+    );
+
+    expect(calls).toBe(2);
+    expect(report.ok).toBe(true);
   });
 });

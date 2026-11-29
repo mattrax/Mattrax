@@ -154,19 +154,42 @@ describe("credentialLevel", () => {
 describe("parseCertificateNotAfter", () => {
   it("reads notAfter from a PEM certificate", async () => {
     const notAfter = new Date("2027-04-01T00:00:00.000Z");
-    const parsed = await parseCertificateNotAfter(certs.parseCert);
+    const parsed = await runEffect(parseCertificateNotAfter(certs.parseCert));
     expect(parsed?.toISOString()).toBe(notAfter.toISOString());
   });
 
-  it("returns null instead of throwing for unparseable input", async () => {
-    expect(await parseCertificateNotAfter(undefined)).toBeNull();
-    expect(await parseCertificateNotAfter("")).toBeNull();
-    expect(await parseCertificateNotAfter("not a pem")).toBeNull();
-    expect(
-      await parseCertificateNotAfter(
-        "-----BEGIN CERTIFICATE-----\nZm9v\n-----END CERTIFICATE-----",
+  it("returns null for absent input without a failure", async () => {
+    expect(await runEffect(parseCertificateNotAfter(undefined))).toBeNull();
+    expect(await runEffect(parseCertificateNotAfter(""))).toBeNull();
+  });
+
+  it("times out a credential parser that never completes", async () => {
+    const error = await Effect.runPromise(
+      Effect.flip(
+        parseCertificateNotAfter(certs.parseCert, {
+          timeoutMs: 20,
+          loadPkijs: () => new Promise<never>(() => {}),
+        }),
       ),
-    ).toBeNull();
+    );
+
+    expect(error).toMatchObject({ _tag: "CredentialHealthReadError", stage: "certificate" });
+    expect(error.message).toContain("within 20ms");
+  });
+
+  it("reports unparseable input as a typed failure that keeps the cause", async () => {
+    const error = await Effect.runPromise(Effect.flip(parseCertificateNotAfter("not a pem")));
+
+    expect(error).toMatchObject({ _tag: "CredentialHealthReadError", stage: "certificate" });
+    expect(error.cause).toBeDefined();
+
+    await expect(
+      Effect.runPromise(
+        Effect.flip(
+          parseCertificateNotAfter("-----BEGIN CERTIFICATE-----\nZm9v\n-----END CERTIFICATE-----"),
+        ),
+      ),
+    ).resolves.toMatchObject({ _tag: "CredentialHealthReadError" });
   });
 });
 
@@ -506,13 +529,15 @@ describe("apnsCredentialHealth", () => {
   it("reports expiry and a matching key/topic as healthy", async () => {
     const material = apnsMaterials.healthy;
 
-    const health = await apnsCredentialHealth({
-      certificatePem: material.pem,
-      topic,
-      encryptedKey: await encryptedKey(material.jwk),
-      authSecret: secret,
-      now,
-    });
+    const health = await runEffect(
+      apnsCredentialHealth({
+        certificatePem: material.pem,
+        topic,
+        encryptedKey: await encryptedKey(material.jwk),
+        authSecret: secret,
+        now,
+      }),
+    );
 
     expect(health).toMatchObject({
       configured: true,
@@ -527,17 +552,57 @@ describe("apnsCredentialHealth", () => {
     });
   });
 
+  it("degrades a malformed certificate to an expiry-derived unknown level", async () => {
+    const health = await runEffect(
+      apnsCredentialHealth({
+        certificatePem: "not a pem",
+        topic,
+        encryptedKey: null,
+        authSecret: secret,
+        now,
+      }),
+    );
+
+    expect(health).toMatchObject({
+      configured: true,
+      level: "unknown",
+      daysLeft: null,
+      commonName: null,
+      topic,
+      keyMatchesCertificate: null,
+    });
+  });
+
+  it("treats an unreadable stored key as a critical mismatch", async () => {
+    const material = apnsMaterials.healthy;
+
+    const health = await runEffect(
+      apnsCredentialHealth({
+        certificatePem: material.pem,
+        topic,
+        encryptedKey: "not-a-sealed-jwk",
+        authSecret: secret,
+        now,
+      }),
+    );
+
+    expect(health.keyMatchesCertificate).toBe(false);
+    expect(health.level).toBe("critical");
+  });
+
   it("escalates a certificate whose stored key does not match", async () => {
     const material = apnsMaterials.healthy;
     const other = apnsMaterials.other;
 
-    const health = await apnsCredentialHealth({
-      certificatePem: material.pem,
-      topic,
-      encryptedKey: await encryptedKey(other.jwk),
-      authSecret: secret,
-      now,
-    });
+    const health = await runEffect(
+      apnsCredentialHealth({
+        certificatePem: material.pem,
+        topic,
+        encryptedKey: await encryptedKey(other.jwk),
+        authSecret: secret,
+        now,
+      }),
+    );
 
     // Expiry is still healthy, but pushes cannot be signed at all.
     expect(health.level).toBe("critical");
@@ -547,13 +612,15 @@ describe("apnsCredentialHealth", () => {
   it("escalates a topic mismatch between the row and the certificate", async () => {
     const material = apnsMaterials.topicMismatch;
 
-    const health = await apnsCredentialHealth({
-      certificatePem: material.pem,
-      topic,
-      encryptedKey: await encryptedKey(material.jwk),
-      authSecret: secret,
-      now,
-    });
+    const health = await runEffect(
+      apnsCredentialHealth({
+        certificatePem: material.pem,
+        topic,
+        encryptedKey: await encryptedKey(material.jwk),
+        authSecret: secret,
+        now,
+      }),
+    );
 
     expect(health.level).toBe("critical");
     expect(health.topicMatchesCertificate).toBe(false);
@@ -562,13 +629,15 @@ describe("apnsCredentialHealth", () => {
   it("leaves the key comparison unknown when no key is stored", async () => {
     const material = apnsMaterials.healthy;
 
-    const health = await apnsCredentialHealth({
-      certificatePem: material.pem,
-      topic,
-      encryptedKey: null,
-      authSecret: secret,
-      now,
-    });
+    const health = await runEffect(
+      apnsCredentialHealth({
+        certificatePem: material.pem,
+        topic,
+        encryptedKey: null,
+        authSecret: secret,
+        now,
+      }),
+    );
 
     expect(health).toMatchObject({
       keyConfigured: false,
@@ -580,13 +649,15 @@ describe("apnsCredentialHealth", () => {
   it("keeps an expired certificate expired even when the key matches", async () => {
     const material = apnsMaterials.expired;
 
-    const health = await apnsCredentialHealth({
-      certificatePem: material.pem,
-      topic,
-      encryptedKey: await encryptedKey(material.jwk),
-      authSecret: secret,
-      now,
-    });
+    const health = await runEffect(
+      apnsCredentialHealth({
+        certificatePem: material.pem,
+        topic,
+        encryptedKey: await encryptedKey(material.jwk),
+        authSecret: secret,
+        now,
+      }),
+    );
 
     expect(health.level).toBe("expired");
   });

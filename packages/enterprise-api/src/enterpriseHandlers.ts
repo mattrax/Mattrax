@@ -1,7 +1,37 @@
-import { ApplicationId, ApplicationUninstallId, ApprovalId, ArchiveId, AttributeId, AuditId, CommandId, DashboardId, DeploymentId, EnrollmentId, GroupId, InstallerId, InvitationId, MemberId, PolicyId, PreRegistrationId, RegistrationId, ReportId, RequestId, RevisionId, RoleId, TagId, TenantId, TokenId, TransferId, ViewId, WebhookId, WidgetId } from "@mattrax/crypto";
+import {
+  ApplicationId,
+  ApplicationUninstallId,
+  ApprovalId,
+  ArchiveId,
+  AttributeId,
+  AuditId,
+  CommandId,
+  DashboardId,
+  DeploymentId,
+  EnrollmentId,
+  GroupId,
+  InstallerId,
+  InvitationId,
+  MemberId,
+  PolicyId,
+  PreRegistrationId,
+  RegistrationId,
+  ReportId,
+  RequestId,
+  RevisionId,
+  RoleId,
+  TagId,
+  TenantId,
+  TokenId,
+  TransferId,
+  ViewId,
+  WebhookId,
+  WidgetId,
+} from "@mattrax/crypto";
 import {
   Cause,
   Context,
+  Data,
   Effect,
   Exit,
   Match,
@@ -127,7 +157,6 @@ import {
   policyApplicationKey,
   normalizeBrandColor,
   resolveTenantBranding,
-  isWebhookUrlAllowed,
   validateTenantBranding,
   dynamicGroupRulesProblem,
   dynamicGroupRuleGroupIds,
@@ -456,6 +485,7 @@ import {
   appleByodDocumentJson,
   normalizeAppleByodDomain,
 } from "./appleByodDocument.js";
+import { probeAppleByodDiscovery } from "./appleByod.js";
 import { certificateDer } from "@mattrax/scep";
 import { extractMobileconfigPlist, parseMobileconfigPreview } from "@mattrax/enterprise-backend";
 import { parseStoredCredentialScopes } from "@mattrax/enterprise-backend";
@@ -1014,8 +1044,7 @@ const ErrorMessage = Schema.Struct({ message: Schema.String });
  * cause (SQL, provider payloads, PII) in the response. The same value is
  * attached to the client error and the log line.
  */
-const failureReference = () =>
-  "mtrx-" + crypto.randomUUID().replaceAll("-", "").slice(0, 12);
+const failureReference = () => "mtrx-" + crypto.randomUUID().replaceAll("-", "").slice(0, 12);
 
 const logServiceFailure = (
   error: ServiceFailure,
@@ -1520,7 +1549,6 @@ const brandingOrFail = (body: BrandingPayload) =>
         : new EnterpriseBadRequest({ message: "Invalid tenant branding" }),
   });
 
-
 const ok = { status: "ok" as const };
 
 /**
@@ -1663,16 +1691,29 @@ const WINDOWS_BITLOCKER_FORCE_SYNC_COOLDOWN_MS = 30_000;
 /** Keep the per-isolate force-refresh map bounded on long-lived Workers. */
 const WINDOWS_BITLOCKER_FORCE_SYNC_MAX_DEVICES = 1_000;
 
-type BoundedBody = {
-  readonly ok: boolean;
-  readonly bytes?: Uint8Array;
-  readonly reason?: "too_large" | "read_error";
-};
+/** A body larger than the handler's cap; the request is abandoned. */
+class RequestBodyTooLarge extends Data.TaggedError("RequestBodyTooLarge")<{
+  readonly limit: number;
+}> {}
+
+/** A body read that failed or exceeded its deadline, with the underlying cause. */
+class RequestBodyReadFailed extends Data.TaggedError("RequestBodyReadFailed")<{
+  readonly message: string;
+  readonly cause: unknown;
+}> {}
+
+/**
+ * A client may be slow, so the deadline is idle time between chunks rather
+ * than a total budget for a multi-megabyte upload.
+ */
+const REQUEST_BODY_IDLE_TIMEOUT_MS = 30_000;
 
 /**
  * Read a request body with a hard byte cap before allocating the full buffer.
  * The Effect request exposes a stream; a Web Request is read through its
- * ReadableStream. Both cancel on the first chunk that crosses the cap.
+ * ReadableStream. Both stop on the first chunk that crosses the cap, and a
+ * failed read or an idle client keeps its cause instead of becoming a
+ * sentinel.
  *
  * Peak retention is the capped chunks plus the final contiguous copy (about
  * 2x the cap). The cap stays well below the Worker request-body limit so this
@@ -1681,81 +1722,48 @@ type BoundedBody = {
 const readBoundedRequestBody = (
   request: HttpServerRequest | Request,
   limit: number,
-): Effect.Effect<BoundedBody, never> =>
+): Effect.Effect<Uint8Array, RequestBodyTooLarge | RequestBodyReadFailed> =>
   Effect.gen(function* () {
-    if (request instanceof Request) {
-      return yield* Effect.tryPromise(async (): Promise<BoundedBody> => {
-        const reader = request.body?.getReader();
+    const readFailure = (cause: unknown) =>
+      new RequestBodyReadFailed({ message: "Could not read the request body.", cause });
 
-        if (!reader) return { ok: false, reason: "read_error" };
-
-        const chunks: Array<Uint8Array> = [];
-        let total = 0;
-
-        try {
-          while (true) {
-            const { done, value } = await reader.read();
-
-            if (done) break;
-            if (!value) continue;
-            total += value.byteLength;
-
-            if (total > limit) {
-              await reader.cancel().catch(() => undefined);
-
-              return { ok: false, reason: "too_large" };
-            }
-
-            chunks.push(value);
-          }
-        } catch {
-          return { ok: false, reason: "read_error" };
-        } finally {
-          reader.releaseLock();
-        }
-
-        const bytes = new Uint8Array(total);
-        let offset = 0;
-
-        for (const chunk of chunks) {
-          bytes.set(chunk, offset);
-          offset += chunk.byteLength;
-        }
-
-        return { ok: true, bytes };
-      }).pipe(Effect.catch(() => Effect.succeed<BoundedBody>({ ok: false, reason: "read_error" })));
-    }
+    const stream: Stream.Stream<Uint8Array, RequestBodyReadFailed> =
+      request instanceof Request
+        ? request.body === null
+          ? Stream.fail(readFailure(new Error("The request has no body stream.")))
+          : Stream.fromReadableStream({
+              evaluate: () => request.body!,
+              onError: readFailure,
+            })
+        : request.stream.pipe(Stream.mapError(readFailure));
 
     const chunks: Array<Uint8Array> = [];
     let total = 0;
 
-    const tooLarge = { _tag: "WindowsUploadTooLarge" } as const;
-    const outcome = yield* request.stream.pipe(
-      Stream.runForEach((chunk) =>
+    const idleFailure = readFailure(
+      new Error(`No request body chunk arrived within ${REQUEST_BODY_IDLE_TIMEOUT_MS}ms.`),
+    );
+
+    yield* Stream.runForEach(
+      stream.pipe(
+        // Resets after every chunk, so a slow but progressing upload still
+        // succeeds while a stalled one fails with its cause.
+        Stream.timeoutOrElse({
+          duration: REQUEST_BODY_IDLE_TIMEOUT_MS,
+          orElse: () => Stream.fail(idleFailure),
+        }),
+      ),
+      (chunk) =>
         Effect.suspend(() => {
           total += chunk.byteLength;
 
-          if (total > limit) return Effect.fail(tooLarge);
+          if (total > limit) return Effect.fail(new RequestBodyTooLarge({ limit }));
 
           chunks.push(chunk);
 
           return Effect.void;
         }),
-      ),
-      Effect.as("ok" as const),
-      Effect.catch((error) =>
-        Effect.succeed(
-          typeof error === "object" &&
-            error !== null &&
-            "_tag" in error &&
-            error._tag === tooLarge._tag
-            ? ("too_large" as const)
-            : ("read_error" as const),
-        ),
-      ),
     );
-
-    if (outcome !== "ok") return { ok: false, reason: outcome };
 
     const bytes = new Uint8Array(total);
     let offset = 0;
@@ -1765,7 +1773,7 @@ const readBoundedRequestBody = (
       offset += chunk.byteLength;
     }
 
-    return { ok: true, bytes };
+    return bytes;
   });
 
 /**
@@ -1784,20 +1792,27 @@ const readMobileconfigPayload = (
 
     if (Number.isFinite(declared) && declared > MOBILECONFIG_REQUEST_MAX_BYTES) return null;
 
-    const body = yield* readBoundedRequestBody(request, MOBILECONFIG_REQUEST_MAX_BYTES);
+    const body = yield* readBoundedRequestBody(request, MOBILECONFIG_REQUEST_MAX_BYTES).pipe(
+      Effect.catchTag("RequestBodyTooLarge", () => Effect.succeed(null)),
+      Effect.catchTag("RequestBodyReadFailed", (error) =>
+        Effect.logWarning("Mobileconfig request body read failed", error).pipe(
+          Effect.andThen(
+            Effect.fail(
+              new EnterpriseBadRequest({
+                message: "Could not read the mobileconfig request body.",
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
 
-    if (!body.ok || !body.bytes) {
-      if (body.reason === "too_large") return null;
-
-      return yield* Effect.fail(
-        new EnterpriseBadRequest({ message: "Could not read the mobileconfig request body." }),
-      );
-    }
+    if (body === null) return null;
 
     let json: unknown;
 
     try {
-      json = JSON.parse(new TextDecoder().decode(body.bytes));
+      json = JSON.parse(new TextDecoder().decode(body));
     } catch {
       return yield* Effect.fail(
         new EnterpriseBadRequest({ message: "The mobileconfig request body must be valid JSON." }),
@@ -7489,7 +7504,12 @@ export const createEnterpriseService = ({
 
       if (existing) return existing;
       const timestamp = now();
-      const enrollment = { id: EnrollmentId.make(), organizationId, createdAt: timestamp, updatedAt: timestamp };
+      const enrollment = {
+        id: EnrollmentId.make(),
+        organizationId,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      };
       yield* db.insert(schema.enterpriseEnrollment).ignore().values(enrollment);
 
       return (
@@ -7635,158 +7655,6 @@ export const createEnterpriseService = ({
           Boolean(config?.validatedAt) &&
           (!hardwareRequired || Boolean(config?.hardwareValidatedAt)),
         blockers,
-      };
-    });
-
-  /**
-   * Fetch the discovery document over the public origin, following only
-   * same-domain redirects. Workers cannot inspect DNS, so the selected domain
-   * is the SSRF bound; the same limitation is documented for webhooks.
-   */
-  const fetchAppleByodDiscovery = (input: {
-    readonly organizationId: string;
-    readonly domain: string;
-  }) =>
-    Effect.gen(function* () {
-      const allowedHosts = new Set([input.domain]);
-      const failures: string[] = [];
-      let current = new URL(
-        "https://" +
-          input.domain +
-          "/.well-known/com.apple.remotemanagement?user-identifier=" +
-          encodeURIComponent("byod-check@" + input.domain) +
-          "&model-family=iPhone",
-      );
-
-      if (!isWebhookUrlAllowed(current.toString())) {
-        return {
-          ok: false as const,
-          status: undefined,
-          contentType: undefined,
-          body: undefined,
-          errors: ["The selected domain is not a public HTTPS hostname."],
-        };
-      }
-
-      let response: Response | undefined;
-
-      for (let hop = 0; hop < 3; hop++) {
-        response = yield* Effect.tryPromise({
-          try: () =>
-            fetch(current, {
-              method: "GET",
-              redirect: "manual",
-              headers: { accept: "application/json" },
-              signal: AbortSignal.timeout(5_000),
-            }),
-          catch: () => new Error("request failed"),
-        }).pipe(Effect.catch(() => Effect.succeed(undefined)));
-
-        if (!response) {
-          failures.push("Could not reach https://" + current.host + "/.");
-
-          break;
-        }
-
-        if (response.status < 300 || response.status >= 400) break;
-
-        const location = response.headers.get("location");
-
-        if (!location) {
-          failures.push("The discovery endpoint redirected without a Location header.");
-
-          break;
-        }
-
-        const next = new URL(location, current);
-
-        if (
-          !allowedHosts.has(next.hostname.toLowerCase()) ||
-          !isWebhookUrlAllowed(next.toString())
-        ) {
-          failures.push("The discovery endpoint redirected outside the selected domain.");
-
-          break;
-        }
-
-        current = next;
-      }
-
-      if (!response) {
-        return {
-          ok: false as const,
-          status: undefined,
-          contentType: undefined,
-          body: undefined,
-          errors: failures.length > 0 ? failures : ["The discovery endpoint did not respond."],
-        };
-      }
-
-      const contentType = response.headers.get("content-type") ?? undefined;
-      const text = yield* Effect.tryPromise(() => response!.text()).pipe(
-        Effect.catch(() => Effect.succeed("")),
-      );
-      const body = text.length > 2_000 ? text.slice(0, 2_000) + "..." : text;
-
-      if (response.status !== 200) {
-        failures.push("The discovery endpoint answered HTTP " + response.status + ".");
-      }
-
-      if (!contentType?.toLowerCase().includes("application/json")) {
-        failures.push("The discovery endpoint did not answer with application/json.");
-      }
-
-      let decoded: unknown;
-
-      try {
-        decoded = JSON.parse(text);
-      } catch {
-        decoded = undefined;
-        failures.push("The discovery response is not valid JSON.");
-      }
-
-      const servers =
-        decoded && typeof decoded === "object" && "Servers" in decoded
-          ? (decoded as { Servers?: unknown }).Servers
-          : undefined;
-      const first = Array.isArray(servers) && servers.length === 1 ? servers[0] : undefined;
-      const version =
-        first && typeof first === "object" && "Version" in first
-          ? (first as { Version?: unknown }).Version
-          : undefined;
-      const baseUrl =
-        first && typeof first === "object" && "BaseURL" in first
-          ? (first as { BaseURL?: unknown }).BaseURL
-          : undefined;
-
-      if (version !== "mdm-byod") {
-        failures.push('The document must contain exactly one server with Version "mdm-byod".');
-      }
-
-      if (typeof baseUrl !== "string") {
-        failures.push("The document is missing a string BaseURL.");
-      } else {
-        try {
-          const parsed = new URL(baseUrl);
-
-          if (parsed.protocol !== "https:") failures.push("BaseURL must use https.");
-
-          if (!allowedHosts.has(parsed.hostname.toLowerCase()))
-            failures.push("BaseURL points at a host outside this tenant.");
-
-          if (parsed.pathname !== "/mdm/apple/byod/" + input.organizationId + "/enroll")
-            failures.push("BaseURL does not point at this tenant's BYOD enrollment endpoint.");
-        } catch {
-          failures.push("BaseURL is not a valid absolute URL.");
-        }
-      }
-
-      return {
-        ok: failures.length === 0,
-        status: String(response.status),
-        contentType,
-        body,
-        errors: failures,
       };
     });
 
@@ -8936,9 +8804,7 @@ export const createEnterpriseService = ({
    * `MeResponse`, so a field added to the contract fails this build instead of
    * silently missing from `/me`.
    */
-  const mePayload = (
-    user: EnterpriseAuthUser & { readonly superadmin?: boolean | null },
-  ) =>
+  const mePayload = (user: EnterpriseAuthUser & { readonly superadmin?: boolean | null }) =>
     Effect.gen(function* () {
       // Do not disclose tenant membership to an unverified account. The
       // verification screen only needs the user record.
@@ -19480,7 +19346,7 @@ export const createEnterpriseService = ({
             }),
           );
 
-        const result = yield* fetchAppleByodDiscovery({ organizationId, domain });
+        const result = yield* probeAppleByodDiscovery({ organizationId, domain });
         const checkedAt = now();
 
         // Only a test of the saved domain may stamp it; testing a different
@@ -20706,10 +20572,7 @@ export const createEnterpriseService = ({
 
           if (!abm) return undefined;
 
-          const credential = yield* Effect.tryPromise({
-            try: () => openAbmCredential(authSecret, abm.encryptedToken),
-            catch: () => new Error("ABM credential unavailable"),
-          });
+          const credential = yield* openAbmCredential(authSecret, abm.encryptedToken);
 
           if (credential.kind !== "abm_api") return undefined;
 
@@ -21125,16 +20988,12 @@ export const createEnterpriseService = ({
         // Health includes the key/certificate pairing: an APNs certificate
         // whose stored key no longer matches cannot sign a push even though its
         // expiry date is fine.
-        const health = yield* Effect.tryPromise({
-          try: () =>
-            apnsCredentialHealth({
-              certificatePem: apns?.certPem ?? null,
-              topic: apns?.topic ?? null,
-              encryptedKey: apns?.encryptedKey ?? null,
-              authSecret,
-              now: now(),
-            }),
-          catch: () => new EnterpriseInternal({ message: "Could not read APNs health." }),
+        const health = yield* apnsCredentialHealth({
+          certificatePem: apns?.certPem ?? null,
+          topic: apns?.topic ?? null,
+          encryptedKey: apns?.encryptedKey ?? null,
+          authSecret,
+          now: now(),
         });
 
         return {
@@ -34334,23 +34193,32 @@ export const createEnterpriseService = ({
 
         // The scoped token is proved before the first body pull. Keep the
         // streaming cap as defence in depth for authenticated uploads.
-        const bounded = yield* readBoundedRequestBody(request, windowsDiagnosticsMaxBytes);
+        const bounded = yield* readBoundedRequestBody(request, windowsDiagnosticsMaxBytes).pipe(
+          Effect.map((bytes) => ({ ok: true as const, bytes })),
+          Effect.catchTag("RequestBodyTooLarge", () =>
+            Effect.succeed({ ok: false as const, tooLarge: true }),
+          ),
+          Effect.catchTag("RequestBodyReadFailed", (error) =>
+            Effect.logWarning("Windows diagnostics upload read failed", error).pipe(
+              Effect.as({ ok: false as const, tooLarge: false }),
+            ),
+          ),
+        );
 
         if (!bounded.ok)
           return {
-            status: (bounded.reason === "too_large" ? 413 : 400) as 413 | 400,
+            status: (bounded.tooLarge ? 413 : 400) as 413 | 400,
             body: {
               status: "error" as const,
-              error:
-                bounded.reason === "too_large"
-                  ? "Diagnostic archives must be " +
-                    Math.floor(windowsDiagnosticsMaxBytes / 1024 / 1024) +
-                    " MB or smaller."
-                  : "The upload body could not be read.",
+              error: bounded.tooLarge
+                ? "Diagnostic archives must be " +
+                  Math.floor(windowsDiagnosticsMaxBytes / 1024 / 1024) +
+                  " MB or smaller."
+                : "The upload body could not be read.",
             },
           };
 
-        const bytes = bounded.bytes!;
+        const bytes = bounded.bytes;
 
         if (bytes.byteLength === 0)
           return {
@@ -35486,7 +35354,20 @@ export const createEnterpriseService = ({
           ? { "set-cookie": registrationNonceCookie(rotatedNonce, audience.startsWith("https:")) }
           : {};
 
-        if (tokenAttempted && (yield* proveRegistrationEmail(proof))) {
+        // A verifier outage or timeout is logged and treated as "no proof";
+        // the ordinary emailed code remains available.
+        let emailProven = false;
+
+        if (tokenAttempted)
+          emailProven = yield* proveRegistrationEmail(proof).pipe(
+            Effect.catchTag("RegistrationTokenVerificationError", (error) =>
+              Effect.logWarning("Registration email verification failed", error).pipe(
+                Effect.as(false),
+              ),
+            ),
+          );
+
+        if (emailProven) {
           const code = generateEmailCode();
           const codeHash = yield* emailCodeHash(authSecret, `register:${address}`, code);
           const grant = registrationGrant();

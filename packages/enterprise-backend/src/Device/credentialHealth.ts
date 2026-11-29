@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Data, Effect } from "effect";
 import { eq } from "drizzle-orm";
 import {
   certificatePemMatchesKey,
@@ -48,29 +48,80 @@ export type CredentialHealth = {
   readonly serverCertificate: ServerCertificateInfo;
 };
 
+/** A parser or key read that could not complete, with the underlying cause. */
+export class CredentialHealthReadError extends Data.TaggedError("CredentialHealthReadError")<{
+  readonly stage: "certificate" | "key";
+  readonly message: string;
+  readonly cause: unknown;
+}> {}
+
+/** Local crypto is fast; a stuck parser must not hold a dashboard request open. */
+export const CREDENTIAL_READ_TIMEOUT_MS = 5_000;
+
+const readFailure = (stage: "certificate" | "key", message: string, cause: unknown) =>
+  new CredentialHealthReadError({ stage, message, cause });
+
+const withReadDeadline = <A>(
+  effect: Effect.Effect<A, CredentialHealthReadError>,
+  timeoutMs: number,
+) =>
+  effect.pipe(
+    Effect.timeoutOrElse({
+      duration: timeoutMs,
+      orElse: () =>
+        Effect.fail(
+          readFailure(
+            "certificate",
+            `The credential could not be read within ${timeoutMs}ms.`,
+            new Error("credential read timed out"),
+          ),
+        ),
+    }),
+  );
+
 /**
  * Parse any PEM certificate's `notAfter` without validating its chain or
- * subject. Returns null for malformed input so a historical/rotated
- * certificate never breaks the dashboard or the maintenance job.
+ * subject. Absent input is `null`; malformed input fails with the cause so a
+ * caller can distinguish it from a parser/crypto failure.
  */
-export const parseCertificateNotAfter = async (
-  pem: string | null | undefined,
-): Promise<Date | null> => {
-  if (!pem) return null;
+type PkijsModule = typeof import("pkijs");
 
-  try {
-    const der = pemDecode("CERTIFICATE", pem);
-    const { Certificate } = await loadPkijs();
-    const certificate = Certificate.fromBER(der);
+export type ParseCertificateOptions = {
+  readonly timeoutMs?: number;
+  /** Injected certificate loader, used by tests to exercise the deadline. */
+  readonly loadPkijs?: () => Promise<PkijsModule>;
+};
+
+export const parseCertificateNotAfter = (
+  pem: string | null | undefined,
+  options: ParseCertificateOptions = {},
+): Effect.Effect<Date | null, CredentialHealthReadError> =>
+  Effect.gen(function* () {
+    if (!pem) return null;
+
+    const der = yield* Effect.try({
+      try: () => pemDecode("CERTIFICATE", pem),
+      catch: (cause) =>
+        readFailure("certificate", "The certificate is not a valid PEM certificate.", cause),
+    });
+
+    const { Certificate } = yield* Effect.tryPromise({
+      try: () => (options.loadPkijs ?? loadPkijs)(),
+      catch: (cause) =>
+        readFailure("certificate", "The certificate parser could not be loaded.", cause),
+    });
+
+    const certificate = yield* Effect.try({
+      try: () => Certificate.fromBER(der),
+      catch: (cause) => readFailure("certificate", "The certificate could not be parsed.", cause),
+    });
+
     const value = certificate.notAfter?.value;
 
     if (!(value instanceof Date) || Number.isNaN(value.getTime())) return null;
 
     return value;
-  } catch {
-    return null;
-  }
-};
+  }).pipe((effect) => withReadDeadline(effect, options.timeoutMs ?? CREDENTIAL_READ_TIMEOUT_MS));
 
 /**
  * Whole days between `now` and `notAfter`, rounded up so a certificate with
@@ -189,82 +240,118 @@ export const summarizeDeviceCertificates = (
  * is missing or does not match cannot sign a push at all, so that is reported
  * (and escalated) separately from the expiry window.
  */
-export const apnsCredentialHealth = async (input: {
+export const apnsCredentialHealth = (input: {
   readonly certificatePem: string | null;
   readonly topic: string | null;
   readonly encryptedKey: string | null;
   readonly authSecret?: string;
   readonly now: Date;
-}): Promise<ApnsCredentialHealth> => {
-  const configured = input.certificatePem !== null;
+}): Effect.Effect<ApnsCredentialHealth> =>
+  Effect.gen(function* () {
+    const configured = input.certificatePem !== null;
 
-  const base = credentialInfo(
-    configured,
-    await parseCertificateNotAfter(input.certificatePem),
-    input.now,
-  );
+    const notAfter = yield* parseCertificateNotAfter(input.certificatePem).pipe(
+      Effect.catchTag("CredentialHealthReadError", (error) =>
+        Effect.logWarning("APNs certificate could not be read", error).pipe(Effect.as(null)),
+      ),
+    );
 
-  if (!configured)
-    return {
-      ...base,
-      commonName: null,
-      topic: null,
-      keyConfigured: false,
-      keyMatchesCertificate: null,
-      topicMatchesCertificate: null,
-      renewalUrl: APNS_RENEWAL_URL,
-    };
+    const base = credentialInfo(configured, notAfter, input.now);
 
-  let parsed: Awaited<ReturnType<typeof parseApnsCertificate>> | null;
+    if (!configured)
+      return {
+        ...base,
+        commonName: null,
+        topic: null,
+        keyConfigured: false,
+        keyMatchesCertificate: null,
+        topicMatchesCertificate: null,
+        renewalUrl: APNS_RENEWAL_URL,
+      };
 
-  try {
-    parsed = await parseApnsCertificate(input.certificatePem);
-  } catch {
-    parsed = null;
-  }
+    const parsed = yield* Effect.tryPromise({
+      try: () => parseApnsCertificate(input.certificatePem!),
+      catch: (cause) =>
+        readFailure("certificate", "The APNs certificate could not be parsed.", cause),
+    }).pipe(
+      Effect.catchTag("CredentialHealthReadError", (error) =>
+        Effect.logWarning("APNs certificate details could not be read", error).pipe(
+          Effect.as(null),
+        ),
+      ),
+      Effect.timeoutOrElse({
+        duration: CREDENTIAL_READ_TIMEOUT_MS,
+        orElse: () => Effect.succeed(null),
+      }),
+    );
 
-  const topicMatchesCertificate = parsed
-    ? isApnsMdmTopic(parsed.topic) && parsed.topic === input.topic
-    : null;
+    const topicMatchesCertificate = parsed
+      ? isApnsMdmTopic(parsed.topic) && parsed.topic === input.topic
+      : null;
 
-  // No stored key means the certificate itself is the only credential we have;
-  // the comparison is impossible rather than failing.
-  let keyMatchesCertificate: boolean | null = null;
+    // No stored key means the certificate itself is the only credential we have;
+    // the comparison is impossible rather than failing.
+    let keyMatchesCertificate: boolean | null = null;
 
-  if (input.encryptedKey) {
-    if (!input.authSecret) {
-      keyMatchesCertificate = null;
-    } else if (parsed) {
-      try {
-        const jwk: JsonWebKey = JSON.parse(await openSecret(input.authSecret, input.encryptedKey));
+    if (input.encryptedKey) {
+      if (!input.authSecret) {
+        keyMatchesCertificate = null;
+      } else if (parsed && input.certificatePem) {
+        const certificatePem = input.certificatePem;
+        const encryptedKey = input.encryptedKey;
+        const authSecret = input.authSecret;
 
-        const privateKey = await importApnsKeyJwk(jwk);
-        keyMatchesCertificate = await certificatePemMatchesKey(input.certificatePem, privateKey);
-      } catch {
-        // The key exists but cannot be opened: pushes cannot be signed.
-        keyMatchesCertificate = false;
+        keyMatchesCertificate = yield* Effect.gen(function* () {
+          const jwk = yield* Effect.tryPromise({
+            try: async () => JSON.parse(await openSecret(authSecret, encryptedKey)) as JsonWebKey,
+            catch: (cause) => readFailure("key", "The stored APNs key could not be opened.", cause),
+          });
+
+          const privateKey = yield* Effect.tryPromise({
+            try: () => importApnsKeyJwk(jwk),
+            catch: (cause) => readFailure("key", "The stored APNs key is not usable.", cause),
+          });
+
+          return yield* Effect.tryPromise({
+            try: () => certificatePemMatchesKey(certificatePem, privateKey),
+            catch: (cause) =>
+              readFailure("key", "The APNs key could not be compared with the certificate.", cause),
+          });
+        }).pipe(
+          Effect.catchTag("CredentialHealthReadError", (error) =>
+            // The key exists but cannot be opened: pushes cannot be signed.
+            // Log stage/message only; the cause can quote decrypted JWK material.
+            Effect.logWarning("APNs private key could not be read", {
+              stage: error.stage,
+              message: error.message,
+            }).pipe(Effect.as(false)),
+          ),
+          Effect.timeoutOrElse({
+            duration: CREDENTIAL_READ_TIMEOUT_MS,
+            orElse: () => Effect.succeed(false),
+          }),
+        );
       }
     }
-  }
 
-  const level =
-    base.level === "expired"
-      ? "expired"
-      : keyMatchesCertificate === false || topicMatchesCertificate === false
-        ? "critical"
-        : base.level;
+    const level =
+      base.level === "expired"
+        ? "expired"
+        : keyMatchesCertificate === false || topicMatchesCertificate === false
+          ? "critical"
+          : base.level;
 
-  return {
-    ...base,
-    level,
-    commonName: parsed?.commonName ?? null,
-    topic: parsed?.topic ?? input.topic,
-    keyConfigured: input.encryptedKey !== null,
-    keyMatchesCertificate,
-    topicMatchesCertificate,
-    renewalUrl: APNS_RENEWAL_URL,
-  };
-};
+    return {
+      ...base,
+      level,
+      commonName: parsed?.commonName ?? null,
+      topic: parsed?.topic ?? input.topic,
+      keyConfigured: input.encryptedKey !== null,
+      keyMatchesCertificate,
+      topicMatchesCertificate,
+      renewalUrl: APNS_RENEWAL_URL,
+    };
+  });
 
 /**
  * A probe that never completed tells us nothing about the certificate; an
@@ -370,16 +457,14 @@ export const loadCredentialHealth = (
       .from(schema.scepIssuedCertificate)
       .where(eq(schema.scepIssuedCertificate.organizationId, organizationId));
 
-    const apns = yield* Effect.tryPromise({
-      try: () =>
-        apnsCredentialHealth({
-          certificatePem: apnsRow?.certPem ?? null,
-          topic: apnsRow?.topic ?? null,
-          encryptedKey: apnsRow?.encryptedKey ?? null,
-          authSecret: options.authSecret,
-          now,
-        }),
-      catch: () => new Error("Failed to read APNs credential health"),
+    // The APNs health reader logs and degrades a malformed certificate/key
+    // itself; nothing here should replace its cause with a generic error.
+    const apns = yield* apnsCredentialHealth({
+      certificatePem: apnsRow?.certPem ?? null,
+      topic: apnsRow?.topic ?? null,
+      encryptedKey: apnsRow?.encryptedKey ?? null,
+      authSecret: options.authSecret,
+      now,
     });
 
     const caState = yield* loadScepCaState(db, organizationId, now, certificates);

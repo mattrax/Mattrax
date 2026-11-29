@@ -37,7 +37,7 @@ const verifierFake = (outcome: "ok" | "invalid" = "ok") => {
     verify: (input) => {
       calls.push(input);
 
-      return Promise.resolve({ ok: outcome === "ok" });
+      return Effect.succeed({ ok: outcome === "ok" });
     },
   });
 

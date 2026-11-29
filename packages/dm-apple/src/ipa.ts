@@ -17,7 +17,7 @@
  * {@link IPA_MAX_PROFILE_BYTES}, and the scan for the XML plist is linear.
  */
 
-import { Effect, Option, Schema } from "effect";
+import { Data, Effect, Option, Schema } from "effect";
 import { parsePlist } from "@mattrax/plist";
 import { isPlistObject } from "./schema.js";
 
@@ -144,81 +144,152 @@ const provisioningProfileEntry = (bytes: Uint8Array): ProvisioningProfileEntry |
   return found;
 };
 
+/** A decompression stream that stalls must not hold an upload open. */
+export const IPA_INFLATE_TIMEOUT_MS = 10_000;
+
+/** A reader or decompressor failed; the cause is kept for the upload log. */
+export class IpaProfileReadError extends Data.TaggedError("IpaProfileReadError")<{
+  readonly message: string;
+  readonly cause: unknown;
+}> {}
+
+type OpenDecompressionStream = (data: Uint8Array) => ReadableStream<Uint8Array>;
+
+const defaultDecompressionStream: OpenDecompressionStream = (data) =>
+  // `slice` gives the copy a plain ArrayBuffer, which is what BlobPart accepts.
+  new Blob([data.slice().buffer]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+
+/** Per-read overrides, used by tests to exercise the deadline. */
+export type IpaReadOptions = {
+  readonly inflateTimeoutMs?: number;
+  /** Injected decompressor for tests and runtimes with a custom stream. */
+  readonly openDecompressionStream?: OpenDecompressionStream;
+};
+
 /** Inflate with a hard output cap, aborting the stream as soon as it is hit. */
-const inflateRaw = async (
+const inflateRaw = (
   data: Uint8Array,
   declaredSize: number,
-): Promise<Uint8Array | undefined> => {
-  // `slice` gives the copy a plain ArrayBuffer, which is what BlobPart accepts.
-  const reader = new Blob([data.slice().buffer])
-    .stream()
-    .pipeThrough(new DecompressionStream("deflate-raw"))
-    .getReader();
+  timeoutMs: number,
+  openDecompressionStream: OpenDecompressionStream,
+): Effect.Effect<Uint8Array | undefined, IpaProfileReadError> =>
+  Effect.gen(function* () {
+    // `slice` gives the copy a plain ArrayBuffer, which is what BlobPart accepts.
+    const reader = yield* Effect.acquireRelease(
+      Effect.try({
+        try: () => openDecompressionStream(data).getReader(),
+        catch: (cause) =>
+          new IpaProfileReadError({
+            message: "The provisioning profile decompressor could not be opened.",
+            cause,
+          }),
+      }),
+      (reader) =>
+        Effect.promise(async () => {
+          try {
+            await reader.cancel();
+          } catch {
+            // The stream may already be errored or closed.
+          }
 
-  const chunks: Uint8Array[] = [];
-  let total = 0;
+          try {
+            reader.releaseLock();
+          } catch {
+            // A pending read keeps the lock; cancellation above lets it settle.
+          }
+        }),
+    );
 
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    let tooLarge = false;
 
-      if (done) break;
+    yield* Effect.gen(function* () {
+      while (true) {
+        const { done, value } = yield* Effect.tryPromise({
+          try: () => reader.read(),
+          catch: (cause) =>
+            new IpaProfileReadError({
+              message: "The provisioning profile could not be decompressed.",
+              cause,
+            }),
+        });
 
-      total += value.byteLength;
+        if (done) break;
+        if (!value) continue;
 
-      // Both the cap and the declared size are enforced while reading, so a
-      // 1000:1 bomb stops after the first chunk instead of buffering itself.
-      if (total > IPA_MAX_PROFILE_BYTES || total > declaredSize) {
-        await reader.cancel();
+        total += value.byteLength;
 
-        return undefined;
+        // Both the cap and the declared size are enforced while reading, so a
+        // 1000:1 bomb stops after the first chunk instead of buffering itself.
+        if (total > IPA_MAX_PROFILE_BYTES || total > declaredSize) {
+          tooLarge = true;
+
+          return;
+        }
+
+        chunks.push(value);
       }
+    }).pipe(
+      Effect.timeoutOrElse({
+        duration: timeoutMs,
+        orElse: () =>
+          Effect.fail(
+            new IpaProfileReadError({
+              message: `The provisioning profile did not decompress within ${timeoutMs}ms.`,
+              cause: new Error("decompression timed out"),
+            }),
+          ),
+      }),
+    );
 
-      chunks.push(value);
+    // An oversized profile is reported as unreadable rather than failing the
+    // upload: the catalogue simply omits the expiry for it.
+    if (tooLarge || total !== declaredSize) return undefined;
+
+    const output = new Uint8Array(total);
+    let cursor = 0;
+
+    for (const chunk of chunks) {
+      output.set(chunk, cursor);
+      cursor += chunk.byteLength;
     }
-  } catch {
-    return undefined;
-  } finally {
-    reader.releaseLock();
-  }
 
-  if (total !== declaredSize) return undefined;
-
-  const output = new Uint8Array(total);
-  let cursor = 0;
-
-  for (const chunk of chunks) {
-    output.set(chunk, cursor);
-    cursor += chunk.byteLength;
-  }
-
-  return output;
-};
+    return output;
+  }).pipe(Effect.scoped);
 
 /** The raw `embedded.mobileprovision` bytes, or undefined when not present. */
-export const extractIpaProvisioningProfile = async (
+export const extractIpaProvisioningProfile = (
   bytes: Uint8Array,
-): Promise<Uint8Array | undefined> => {
-  const entry = provisioningProfileEntry(bytes);
+  options: IpaReadOptions = {},
+): Effect.Effect<Uint8Array | undefined, IpaProfileReadError> =>
+  Effect.gen(function* () {
+    const entry = provisioningProfileEntry(bytes);
 
-  if (!entry) return undefined;
+    if (!entry) return undefined;
 
-  if (entry.method === 0) {
-    // A stored entry has no decompression step, so the declared size must
-    // match the bytes exactly; a forged/truncated size is rejected.
-    if (
-      entry.uncompressedSize > IPA_MAX_PROFILE_BYTES ||
-      entry.data.byteLength !== entry.uncompressedSize
-    )
-      return undefined;
+    if (entry.method === 0) {
+      // A stored entry has no decompression step, so the declared size must
+      // match the bytes exactly; a forged/truncated size is rejected.
+      if (
+        entry.uncompressedSize > IPA_MAX_PROFILE_BYTES ||
+        entry.data.byteLength !== entry.uncompressedSize
+      )
+        return undefined;
 
-    return entry.data;
-  }
+      return entry.data;
+    }
 
-  if (entry.method === 8) return await inflateRaw(entry.data, entry.uncompressedSize);
+    if (entry.method === 8)
+      return yield* inflateRaw(
+        entry.data,
+        entry.uncompressedSize,
+        options.inflateTimeoutMs ?? IPA_INFLATE_TIMEOUT_MS,
+        options.openDecompressionStream ?? defaultDecompressionStream,
+      );
 
-  return undefined;
-};
+    return undefined;
+  });
 
 /**
  * Extract the first XML plist from the profile bytes with a bounded, linear
@@ -242,12 +313,18 @@ const firstPlistXml = (profile: Uint8Array): string | undefined => {
  * Undefined means the file had no readable `embedded.mobileprovision` or an
  * unparseable one; the catalogue then omits the expiry instead of guessing.
  */
-export const ipaProvisioningExpiresAt = (bytes: Uint8Array): Effect.Effect<Date | undefined> =>
+export const ipaProvisioningExpiresAt = (
+  bytes: Uint8Array,
+  options: IpaReadOptions = {},
+): Effect.Effect<Date | undefined> =>
   Effect.gen(function* () {
-    const profile = yield* Effect.tryPromise({
-      try: () => extractIpaProvisioningProfile(bytes),
-      catch: () => new Error("unreadable ipa"),
-    }).pipe(Effect.catch(() => Effect.succeed(undefined)));
+    // A malformed archive or an oversized profile is still just "no expiry";
+    // a reader/decompressor failure keeps its cause in the warning log.
+    const profile = yield* extractIpaProvisioningProfile(bytes, options).pipe(
+      Effect.catchTag("IpaProfileReadError", (error) =>
+        Effect.logWarning("IPA provisioning profile read failed", error).pipe(Effect.as(undefined)),
+      ),
+    );
 
     if (!profile) return undefined;
 

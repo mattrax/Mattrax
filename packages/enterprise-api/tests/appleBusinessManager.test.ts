@@ -60,6 +60,18 @@ describe("lazy Apple Business Manager access", () => {
     expect(failure.message).toContain("chunk load failed");
   });
 
+  it("reports a rejected chunk for a credential read as typed, not a defect", async () => {
+    const access = makeAppleBusinessManagerAccess(rejectingLoader);
+
+    const failure = await Effect.runPromise(
+      Effect.flip(access.openAbmCredential("secret", "sealed")),
+    );
+
+    expect(failure).toBeInstanceOf(AppleBusinessManagerError);
+    if (!(failure instanceof AppleBusinessManagerError)) throw new Error("Expected ABM error");
+    expect(failure.kind).toBe("upstream");
+  });
+
   it("reports a rejected chunk as an upstream VppError for the Apps and Books client", async () => {
     const access = makeAppleBusinessManagerAccess(rejectingLoader);
 
