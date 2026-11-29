@@ -556,11 +556,13 @@ export const defaultErrorCode = (tag: string): EnterpriseErrorCode | undefined =
  * log) cannot drift from what the endpoint actually returned.
  */
 const EnterpriseErrorStatusSources: ReadonlyArray<Schema.Constraint> = [
+  // Leaf sets.
   ...EnterpriseAuthRequiredErrors,
   ...EnterpriseDbErrors,
   ...EnterpriseStepUpUnavailable,
   ...EnterpriseStepUpRequired,
   ...EnterpriseApprovalRequired,
+  ...EnterpriseTenantReadErrors,
   ...EnterpriseTenantWriteErrors,
   ...EnterprisePreconditionErrors,
   ...EnterpriseTenantDeleteErrors,
@@ -569,6 +571,34 @@ const EnterpriseErrorStatusSources: ReadonlyArray<Schema.Constraint> = [
   ...EnterpriseDeviceHandoverDownloadErrors,
   ...EnterpriseBillingUnavailableErrors,
   ...EnterpriseAndroidReadErrors,
+  // Composed sets: scanning the full graph catches a status that is changed in
+  // one composition but not another.
+  ...EnterpriseTenantValidatedReadErrors,
+  ...EnterpriseConditionalWriteErrors,
+  ...EnterpriseBackupWriteErrors,
+  ...EnterprisePolicyApplicationUploadErrors,
+  ...EnterpriseDeviceHandoverErrors,
+  ...EnterpriseBillingPortalErrors,
+  ...EnterpriseBillingReadErrors,
+  ...EnterpriseTenantExportErrors,
+  ...EnterpriseTenantBackupDownloadErrors,
+  ...EnterpriseTenantImportErrors,
+  ...EnterpriseApnsErrors,
+  ...EnterpriseApplicationErrors,
+  ...EnterpriseSsoErrors,
+  ...EnterpriseAndroidErrors,
+  ...EnterpriseAppleReadErrors,
+  ...EnterpriseAppleWriteErrors,
+  ...EnterpriseNoDomainErrors,
+  ...EnterpriseAccountErrors,
+  ...EnterpriseAutopilotReadErrors,
+  ...EnterpriseAutopilotWriteErrors,
+  ...EnterpriseStepUpErrors,
+  ...EnterpriseStepUpFactorErrors,
+  ...EnterprisePublicEmailErrors,
+  ...EnterprisePublicNotFoundErrors,
+  ...EnterprisePublicEnrollmentProfileErrors,
+  ...EnterprisePublicAdeProfileErrors,
 ];
 
 /** The status HttpApiSchema.status(...) stored for a declaration. */
@@ -589,8 +619,20 @@ for (const schema of EnterpriseErrorStatusSources) {
 
   if (typeof tag !== "string") continue;
 
-  enterpriseErrorStatusByTag.set(tag, declaredErrorStatus(schema));
+  const status = declaredErrorStatus(schema);
+  const known = enterpriseErrorStatusByTag.get(tag);
+
+  if (known !== undefined && known !== status)
+    throw new Error(
+      `Conflicting HTTP statuses for ${tag}: ${known} and ${status}. Fix the error-set declarations.`,
+    );
+
+  enterpriseErrorStatusByTag.set(tag, status);
 }
+
+// The @yielded/auth contract wraps both failures in its 400 Failure envelope.
+enterpriseErrorStatusByTag.set("SsoRejected", 400);
+enterpriseErrorStatusByTag.set("RecoveryRejected", 400);
 
 /**
  * The HTTP status an endpoint declares for a modelled failure. Unknown or

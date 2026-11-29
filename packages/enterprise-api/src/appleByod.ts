@@ -9,7 +9,11 @@ import {
 } from "effect/http";
 import { and, eq, gt, isNull } from "drizzle-orm";
 import { Db, schema } from "@mattrax/enterprise-core";
-import { EnterpriseService, isWebhookUrlAllowed } from "@mattrax/enterprise-domain";
+import {
+  EnterpriseService,
+  enterpriseErrorStatus,
+  isWebhookUrlAllowed,
+} from "@mattrax/enterprise-domain";
 import { appleByodTokenProblem } from "./appleByodDocument.js";
 import { createAppleByodRateLimiter } from "./appleByodRateLimit.js";
 
@@ -94,30 +98,31 @@ const byodFailureReference = () => "byod-" + crypto.randomUUID().replaceAll("-",
 
 const byodProfileFailure = (error: unknown, reference: string) => {
   const message = errorMessageOf(error)?.replaceAll(/\s+/g, " ").trim().slice(0, 300);
+  const tag = errorTagOf(error);
 
-  switch (errorTagOf(error)) {
+  switch (tag) {
     case "EnterpriseNotFound":
-      return text(message || "Unknown tenant.", 404);
+      return text(message || "Unknown tenant.", enterpriseErrorStatus(tag));
     case "EnterpriseNotConfigured":
       return text(
         message || "Account-driven enrollment is not fully configured for this organisation.",
-        503,
+        enterpriseErrorStatus(tag),
       );
     case "EnterpriseForbidden":
       return text(
         message || "Account-driven enrollment is not allowed for this organisation.",
-        403,
+        enterpriseErrorStatus(tag),
       );
     case "EnterpriseBadRequest":
       return text(
         message || "The BYOD enrollment profile could not be prepared. Start the enrollment again.",
-        400,
+        enterpriseErrorStatus(tag),
       );
     case "EnterpriseConflict":
       return text(
         message ||
           "The BYOD enrollment conflicts with the current state. Start the enrollment again.",
-        409,
+        enterpriseErrorStatus(tag),
       );
     default:
       return text(

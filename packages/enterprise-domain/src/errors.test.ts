@@ -70,6 +70,10 @@ describe("enterprise error diagnostics", () => {
     expect(enterpriseErrorStatus("EnterpriseR2FileNotFound")).toBe(404);
     expect(enterpriseErrorStatus("EnterpriseNotConfigured")).toBe(503);
     expect(enterpriseErrorStatus("EnterpriseStripeError")).toBe(502);
+    // The auth contract wraps these in its 400 Failure envelope even though
+    // they are declared outside the REST error sets.
+    expect(enterpriseErrorStatus("SsoRejected")).toBe(400);
+    expect(enterpriseErrorStatus("RecoveryRejected")).toBe(400);
     // An unmodelled failure keeps the generic server-error status.
     expect(enterpriseErrorStatus("NotModelled")).toBe(500);
   });

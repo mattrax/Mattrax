@@ -101,6 +101,16 @@ const recoveryBrand = (deps: RecoveryDeps) =>
     origin: deps.origin,
   });
 
+/** Stable copy shared by the API pre-check and the backend guard. */
+export const RECOVERY_EMAIL_UNAVAILABLE_MESSAGE =
+  "Account recovery requires email delivery, which is not configured for this deployment.";
+
+/** A stable tag without serialising the cause, which can carry bound params. */
+const safeFailureTag = (error: unknown) =>
+  typeof error === "object" && error !== null && "_tag" in error && typeof error._tag === "string"
+    ? error._tag
+    : "unknown";
+
 const recoveryEmailFailed = (message: string) =>
   new EnterpriseInternal({
     message:
@@ -125,11 +135,7 @@ const sendEmail = (
         reason: "mail_transport_unconfigured",
       }).pipe(
         Effect.andThen(
-          Effect.fail(
-            recoveryEmailFailed(
-              "Account recovery requires email delivery, which is not configured for this deployment.",
-            ),
-          ),
+          Effect.fail(recoveryEmailFailed(RECOVERY_EMAIL_UNAVAILABLE_MESSAGE)),
         ),
       )
     : email
@@ -210,7 +216,11 @@ const ownerRecipients = (db: EnterpriseDb, organizationId: string, excludeUserId
   });
 
 /** Cancel every live ceremony for the account; one live request at a time. */
-const cancelLiveCeremonies = (db: EnterpriseDb, accountId: string, at: Date) =>
+const cancelLiveCeremonies = (
+  db: Pick<EnterpriseDb, "update">,
+  accountId: string,
+  at: Date,
+) =>
   db
     .update(schema.accountRecovery)
     .set({ status: "cancelled", cancelledAt: at, updatedAt: at })
@@ -225,7 +235,13 @@ export type RecoveryRequestResult = { readonly status: "ok" };
 
 /**
  * Start the ceremony. Unknown, unverified and disabled addresses get the exact
- * same answer so the endpoint cannot be used to enumerate accounts.
+ * same answer so the endpoint cannot be used to enumerate accounts. A
+ * deployment without a mail transport fails here, before the account lookup,
+ * so that answer is identical for every address too.
+ *
+ * The link is delivered before the cancel/insert/audit transaction: a failed
+ * send changes nothing, and a failed transaction leaves no pending ceremony
+ * behind.
  */
 export const requestAccountRecovery = (
   deps: RecoveryDeps,
@@ -236,6 +252,19 @@ export const requestAccountRecovery = (
 
     if (!email || !email.includes("@")) return { status: "ok" as const };
 
+    const emailTransport = deps.email;
+
+    // Fail before the account lookup so an unconfigured deployment cannot be
+    // used to tell real addresses from unknown ones.
+    if (emailTransport === undefined)
+      return yield* Effect.logWarning("Recovery email transport is not configured", {
+        event: "recovery_request",
+      }).pipe(
+        Effect.andThen(
+          Effect.fail(recoveryEmailFailed(RECOVERY_EMAIL_UNAVAILABLE_MESSAGE)),
+        ),
+      );
+
     const user = yield* deps.db.query.account.findFirst({ where: { email } });
 
     if (!user || user.disabled || !user.emailVerified) return { status: "ok" as const };
@@ -243,29 +272,10 @@ export const requestAccountRecovery = (
     const now = nowOf(deps);
     const approvalOrganizationId = yield* recoveryApprovalTenant(deps.db, user.id);
 
-    yield* cancelLiveCeremonies(deps.db, user.id, now);
-
     const proofToken = randomRecoveryToken();
     const approvalToken = approvalOrganizationId ? randomRecoveryToken() : null;
-
-    yield* deps.db.insert(schema.accountRecovery).values({
-      id: RecoveryId.make(),
-      accountId: user.id,
-      email: user.email,
-      status: "pending_proof",
-      approvalRequired: approvalOrganizationId !== null,
-      approvalOrganizationId,
-      proofTokenHash: yield* tokenHash(proofToken),
-      approvalTokenHash: approvalToken ? yield* tokenHash(approvalToken) : null,
-      completionTokenHash: null,
-      approvedByAccountId: null,
-      approvedAt: null,
-      completedAt: null,
-      cancelledAt: null,
-      expiresAt: new Date(now.getTime() + RECOVERY_PROOF_TTL_MILLIS),
-      createdAt: now,
-      updatedAt: now,
-    });
+    const proofTokenHash = yield* tokenHash(proofToken);
+    const approvalTokenHash = approvalToken ? yield* tokenHash(approvalToken) : null;
 
     const proofLink = linkFor(deps.origin, "/recover", proofToken);
     const brand = recoveryBrand(deps);
@@ -297,7 +307,7 @@ export const requestAccountRecovery = (
     });
 
     yield* sendEmail(
-      deps.email,
+      emailTransport,
       {
         to: user.email,
         subject: "Recover access to your Mattrax account",
@@ -339,7 +349,7 @@ export const requestAccountRecovery = (
 
       for (const recipient of recipients)
         yield* sendEmail(
-          deps.email,
+          emailTransport,
           {
             to: recipient,
             subject: "Account recovery needs your approval",
@@ -350,17 +360,46 @@ export const requestAccountRecovery = (
         );
     }
 
-    yield* recordAccountAudit(deps.db, {
-      subjectAccountId: user.id,
-      subjectEmail: user.email,
-      action: ACCOUNT_AUDIT.recoveryRequested,
-      targetType: "account_recovery",
-      metadata: {
-        approvalRequired: approvalOrganizationId !== null,
-        approvalOrganizationId,
-      },
-      at: now,
-    });
+    // Deliver the link before touching durable state: a failed send must
+    // leave every existing ceremony exactly as it was. The cancel, new row and
+    // audit entry then commit together so a database failure rolls all three
+    // back rather than stranding a pending ceremony without its link.
+    yield* deps.db.transaction((tx) =>
+      Effect.gen(function* () {
+        yield* cancelLiveCeremonies(tx, user.id, now);
+
+        yield* tx.insert(schema.accountRecovery).values({
+          id: RecoveryId.make(),
+          accountId: user.id,
+          email: user.email,
+          status: "pending_proof",
+          approvalRequired: approvalOrganizationId !== null,
+          approvalOrganizationId,
+          proofTokenHash,
+          approvalTokenHash,
+          completionTokenHash: null,
+          approvedByAccountId: null,
+          approvedAt: null,
+          completedAt: null,
+          cancelledAt: null,
+          expiresAt: new Date(now.getTime() + RECOVERY_PROOF_TTL_MILLIS),
+          createdAt: now,
+          updatedAt: now,
+        });
+
+        yield* recordAccountAudit(tx, {
+          subjectAccountId: user.id,
+          subjectEmail: user.email,
+          action: ACCOUNT_AUDIT.recoveryRequested,
+          targetType: "account_recovery",
+          metadata: {
+            approvalRequired: approvalOrganizationId !== null,
+            approvalOrganizationId,
+          },
+          at: now,
+        });
+      }),
+    );
 
     return { status: "ok" as const };
   }).pipe(
@@ -370,7 +409,9 @@ export const requestAccountRecovery = (
     Effect.catch((error) =>
       error instanceof EnterpriseInternal
         ? Effect.fail(error)
-        : Effect.logError("Account recovery request failed", error).pipe(
+        : Effect.logError("Account recovery request failed", {
+            tag: safeFailureTag(error),
+          }).pipe(
             Effect.andThen(
               Effect.fail(
                 new EnterpriseInternal({
@@ -689,7 +730,9 @@ export const cancelAccountRecovery = (
     Effect.catch((error) =>
       error instanceof EnterpriseInternal
         ? Effect.fail(error)
-        : Effect.logError("Account recovery cancellation failed", error).pipe(
+        : Effect.logError("Account recovery cancellation failed", {
+            tag: safeFailureTag(error),
+          }).pipe(
             Effect.andThen(
               Effect.fail(
                 new EnterpriseInternal({

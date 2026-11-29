@@ -46,7 +46,9 @@ export const makeRemoteBillingService = ({
   const post = (path: string, body: Readonly<Record<string, Schema.Json>>) => {
     const effect = postBillingJson(transport, path, body);
 
-    return httpClient ? Effect.provideService(effect, HttpClient.HttpClient, httpClient) : effect;
+    return httpClient
+      ? Effect.provideService(effect, HttpClient.HttpClient, httpClient)
+      : effect;
   };
 
   const decode = <A>(codec: Schema.Decoder<A>, value: Schema.Json | undefined) =>

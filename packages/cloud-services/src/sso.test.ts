@@ -965,6 +965,34 @@ describe("Entra SSO callback success and replay", () => {
     }
   });
 
+  it("fails the sign-in when the credential cannot be read", async () => {
+    const db = makeDb({
+      account: [account()],
+      ssoConfig: [config()],
+      ssoIdentity: [identity()],
+      member: [{ id: "member-1", organizationId: tenantId, accountId: "account-1" }],
+      authCredentials: [],
+    });
+    const originalSelect = db.select;
+
+    db.select = (() => ({
+      from: () => ({
+        where: () => ({
+          limit: () => Effect.fail(new Error("credential read failed")),
+        }),
+      }),
+    })) as typeof db.select;
+
+    try {
+      const { response } = await successfulRequest(db);
+
+      // The credential check must not be skipped by an unreadable store.
+      expectFailure(response, "sign_in_failed");
+    } finally {
+      db.select = originalSelect;
+    }
+  });
+
   it("drops a return path that is not a plain internal path", async () => {
     const db = makeDb({
       account: [account()],

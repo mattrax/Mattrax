@@ -1,4 +1,4 @@
-import { Effect, Exit, Layer, Schema } from "effect";
+import { Effect, Layer, Schema } from "effect";
 import type { HttpServerRequest } from "effect/http";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import { AzureOidc } from "@mattrax/azure-oidc";
@@ -389,13 +389,18 @@ export const ssoRoutes = (options: SsoRoutesOptions) => {
         });
 
       const user = resolved.user;
-      const credential = yield* Effect.exit(ensureCredential(db, user.id));
+      const credentialFailure = yield* ensureCredential(db, user.id).pipe(
+        Effect.match({
+          onFailure: (error) => error,
+          onSuccess: () => undefined,
+        }),
+      );
 
-      if (Exit.isFailure(credential)) {
-        yield* Effect.logError(
-          "Azure SSO credential persistence failed",
-          Exit.findErrorOption(credential),
-        );
+      if (credentialFailure) {
+        yield* Effect.logError("Azure SSO credential persistence failed", {
+          tag: credentialFailure._tag,
+          reason: credentialFailure.message,
+        });
 
         return completionFailure(options.origin, "sign_in_failed", returnTo);
       }
