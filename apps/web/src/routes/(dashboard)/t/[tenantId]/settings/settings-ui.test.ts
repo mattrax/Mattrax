@@ -348,3 +348,13 @@ describe("settings UI contracts", () => {
     expect(row).toContain("mt-1 shrink-0 sm:mt-0");
   });
 });
+
+describe("administrators preload", () => {
+  it("warms scope tags behind the read permission", () => {
+    const source = readFileSync(join(import.meta.dirname, "administrators.tsx"), "utf8");
+
+    expect(source).toContain("preloadSettingsPage");
+    expect(source).toContain('permission: "scope_tags.read"');
+    expect(source).toContain("enterpriseQueries.scopeTags(tenantId)");
+  });
+});

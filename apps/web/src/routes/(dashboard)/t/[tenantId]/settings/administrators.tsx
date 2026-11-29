@@ -1,5 +1,6 @@
 import { AccountId } from "@mattrax/crypto";
 import { useParams } from "@solidjs/router";
+import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { PERMISSION_GROUPS, BULK_MEMBER_LIMIT } from "@mattrax/enterprise-domain/client";
@@ -48,7 +49,7 @@ import {
 } from "~/lib/optimistic";
 import { cn } from "~/lib/utils";
 import Chip from "~/components/settings/status-chip";
-import { preloadPage } from "~/lib/page-data";
+import { preloadSettingsPage } from "~/components/settings/preload";
 import { queryClient } from "~/lib/query-client";
 
 /**
@@ -181,21 +182,41 @@ const invitationFilterFields: FilterField[] = [
 ];
 
 export const route = {
-  preload: ({ params, intent }: { params: { tenantId?: string }; intent: string }) => {
-    const tenantId = params.tenantId;
+  preload: (args: RoutePreloadFuncArgs) => {
+    const tenantId = args.params.tenantId;
 
-    if (intent === "initial" || !tenantId) return;
+    if (!tenantId) return;
 
-    return preloadPage([
-      () =>
-        queryClient.ensureQueryData({
-          queryKey: enterpriseKeys.accounts(tenantId),
-          queryFn: () => enterprise.listAccounts(tenantId),
-        }),
-      () => queryClient.ensureQueryData(enterpriseQueries.invitations(tenantId)),
-      () => queryClient.ensureQueryData(enterpriseQueries.roles(tenantId)),
-      () => queryClient.ensureQueryData(enterpriseQueries.invitationOptions(tenantId)),
-      () => queryClient.ensureQueryData(enterpriseQueries.ownershipTransfer(tenantId)),
+    return preloadSettingsPage(args, [
+      {
+        permission: "members.read",
+        load: () =>
+          queryClient.ensureQueryData({
+            queryKey: enterpriseKeys.accounts(tenantId),
+            queryFn: () => enterprise.listAccounts(tenantId),
+          }),
+      },
+      {
+        permission: "members.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.invitations(tenantId)),
+      },
+      {
+        permission: "members.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.roles(tenantId)),
+      },
+      {
+        permission: "members.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.invitationOptions(tenantId)),
+      },
+      {
+        permission: "members.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.ownershipTransfer(tenantId)),
+      },
+      {
+        // Administrators render their scope-tag badges on every row.
+        permission: "scope_tags.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.scopeTags(tenantId)),
+      },
     ]);
   },
 };
