@@ -274,15 +274,21 @@ export const EnterpriseDeviceHandoverDownloadErrors = [
   EnterpriseR2InternalError.pipe(HttpApiSchema.status(500)),
 ] as const;
 
+/** A deployment with no Stripe configuration is not the same as a Stripe outage. */
+export const EnterpriseBillingUnavailableErrors = [
+  EnterpriseNotConfigured.pipe(HttpApiSchema.status(503)),
+  EnterpriseStripeError.pipe(HttpApiSchema.status(502)),
+] as const;
+
 export const EnterpriseBillingPortalErrors = [
   ...EnterpriseTenantWriteErrors,
-  EnterpriseStripeError.pipe(HttpApiSchema.status(502)),
+  ...EnterpriseBillingUnavailableErrors,
 ] as const;
 
 /** Billing reads call Stripe too, so an outage is a typed 502, not a 500. */
 export const EnterpriseBillingReadErrors = [
   ...EnterpriseTenantReadErrors,
-  EnterpriseStripeError.pipe(HttpApiSchema.status(502)),
+  ...EnterpriseBillingUnavailableErrors,
 ] as const;
 
 export const EnterpriseTenantExportErrors = [
@@ -467,6 +473,8 @@ export type EnterpriseErrorDiagnostic = {
   readonly resource?: string;
   readonly resourceId?: string;
   readonly retryable?: boolean;
+  /** Correlation value included in the client response for this failure. */
+  readonly reference?: string;
   /** JSON-serializable context for backend logs; never sent to clients. */
   readonly details?: Schema.JsonObject;
 };

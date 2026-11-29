@@ -1004,6 +1004,14 @@ const expectedClientTags = new Set([
 
 const ErrorMessage = Schema.Struct({ message: Schema.String });
 
+/**
+ * Correlate an unexpected failure with its server log without putting the
+ * cause (SQL, provider payloads, PII) in the response. The same value is
+ * attached to the client error and the log line.
+ */
+const failureReference = () =>
+  "mtrx-" + crypto.randomUUID().replaceAll("-", "").slice(0, 12);
+
 const logServiceFailure = (
   error: ServiceFailure,
   diagnostics: EnterpriseErrorDiagnostics["Service"],
@@ -1056,13 +1064,18 @@ const mapServiceErrors = <A, E, R>(
       return Effect.flatMap(log, () => Effect.fail(error as E));
     }
 
+    const reference = failureReference();
     const internal = diagnostics.diagnose(
       new EnterpriseInternal({
-        message: "Something went wrong on our side. Try again shortly.",
+        // The schema deliberately carries only a message, so the correlation
+        // value travels with it. It names the log entry, never the cause.
+        message:
+          "Something went wrong on our side. Try again shortly. (Reference: " + reference + ")",
       }),
       {
         code: "internal_error",
         retryable: true,
+        reference,
         details: {
           cause: error instanceof Error ? error.message : String(error),
         },
@@ -1349,8 +1362,8 @@ type EnterpriseServiceConfig = EnterpriseHandlersConfig & {
 type Dynamic = ReturnType<typeof JSON.parse>;
 
 const notConfiguredBilling = () =>
-  new EnterpriseStripeError({
-    message: "Billing is not configured for this deployment.",
+  new EnterpriseNotConfigured({
+    message: "Billing is not configured for this deployment. Add Stripe credentials to enable it.",
   });
 
 const now = () => new Date();

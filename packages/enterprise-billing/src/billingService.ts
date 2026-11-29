@@ -14,6 +14,7 @@ import type {
   BillingInvoice,
   BillingInvoicesResponse,
   BillingSummary,
+  EnterpriseNotConfigured,
 } from "@mattrax/enterprise-domain";
 import type { ServicesDb } from "./db.ts";
 import type { Entitlement } from "./entitlementSync.ts";
@@ -67,7 +68,8 @@ export type BillingInvoicesInput = {
   readonly organization: BillingTenant;
 };
 
-export type BillingError = EnterpriseStripeError;
+/** Stripe outages and a deployment with no billing configuration. */
+export type BillingError = EnterpriseStripeError | EnterpriseNotConfigured;
 
 export type BillingOperations = {
   readonly summary: (input: BillingSummaryInput) => Effect.Effect<BillingSummary, BillingError>;
