@@ -1,6 +1,6 @@
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
-import { createEnterpriseService } from "@mattrax/enterprise-api";
+import { createEnterpriseService, scriptWritePayloadHash } from "@mattrax/enterprise-api";
 import { makeDb, request, runEffect, schema } from "./helpers.js";
 
 const origin = "https://enterprise.test";
@@ -1374,5 +1374,31 @@ describe("approval request edge cases", () => {
 
     expect(isFailure(outcome)).toBe(true);
     expect((outcome as any).failure._tag).toBe("EnterprisePermissionDenied");
+  });
+});
+
+describe("script write approval binding", () => {
+  it("hashes the payload without the optimistic-concurrency timestamp", async () => {
+    const withoutTimestamp = await runEffect(
+      scriptWritePayloadHash({ name: "Acme", language: "shell", body: "echo ok" }),
+    );
+    const withTimestamp = await runEffect(
+      scriptWritePayloadHash({
+        name: "Acme",
+        language: "shell",
+        body: "echo ok",
+        expectedUpdatedAt: "2026-11-23T09:00:00.000Z",
+      }),
+    );
+
+    expect(withTimestamp).toBe(withoutTimestamp);
+  });
+
+  it("fails a malformed payload instead of hashing a cast record", async () => {
+    const failure = await runEffect(
+      Effect.flip(scriptWritePayloadHash({ name: "Acme", body: () => "not json" })),
+    );
+
+    expect(failure._tag).toBe("EnterpriseBadRequest");
   });
 });

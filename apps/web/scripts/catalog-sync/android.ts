@@ -1,3 +1,4 @@
+import { Schema } from "effect";
 import type { Collection, Property, PropertyEnumValue, PropertyType } from "./catalog.ts";
 import { cleanText, fetchJson, SourceError } from "./util.ts";
 
@@ -6,50 +7,59 @@ const DISCOVERY = "https://androidmanagement.googleapis.com/$discovery/rest?vers
 const MAX_DEPTH = 5;
 
 /** One entry in Google's discovery document `schemas` map. */
-interface AndroidSchema {
-  $ref?: string;
-  type?: string;
-  format?: string;
-  description?: string;
-  deprecated?: boolean;
-  enum?: string[];
-  enumDescriptions?: string[];
-  properties?: Record<string, AndroidSchema>;
-  items?: AndroidSchema;
-}
+type AndroidSchema = {
+  readonly $ref?: string;
+  readonly type?: string;
+  readonly format?: string;
+  readonly description?: string;
+  readonly deprecated?: boolean;
+  readonly enum?: ReadonlyArray<string>;
+  readonly enumDescriptions?: ReadonlyArray<string>;
+  readonly properties?: Record<string, AndroidSchema>;
+  readonly items?: AndroidSchema;
+};
 
-interface DiscoveryDocument {
-  revision?: string;
-  schemas?: Record<string, AndroidSchema>;
-}
+const AndroidSchema: Schema.Codec<AndroidSchema> = Schema.suspend(() =>
+  Schema.Struct({
+    $ref: Schema.optional(Schema.String),
+    type: Schema.optional(Schema.String),
+    format: Schema.optional(Schema.String),
+    description: Schema.optional(Schema.String),
+    deprecated: Schema.optional(Schema.Boolean),
+    enum: Schema.optional(Schema.Array(Schema.String)),
+    enumDescriptions: Schema.optional(Schema.Array(Schema.String)),
+    properties: Schema.optional(Schema.Record(Schema.String, AndroidSchema)),
+    items: Schema.optional(AndroidSchema),
+  }),
+);
 
-interface Context {
-  schemas: Record<string, AndroidSchema>;
-  seen: Set<string>;
-  depth: number;
-}
+type DiscoveryDocument = {
+  readonly revision?: string;
+  readonly schemas?: Record<string, AndroidSchema>;
+};
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
+const DiscoveryDocument = Schema.Struct({
+  revision: Schema.optional(Schema.String),
+  schemas: Schema.optional(Schema.Record(Schema.String, AndroidSchema)),
+});
+
+type Context = {
+  readonly schemas: Record<string, AndroidSchema>;
+  readonly seen: Set<string>;
+  readonly depth: number;
+};
 
 /**
- * Google's discovery document is generated from the API's protos and is the
- * canonical description of every schema in it, so the declared `AndroidSchema`
- * shape is trusted once the top-level document is known to be an object.
+ * Decode Google's discovery document at the fetch boundary. A shape change in
+ * the generated API description becomes a `SourceError` here rather than an
+ * undefined schema deep inside the property walk.
  */
-const parseDiscovery = (value: unknown): DiscoveryDocument => {
-  if (!isRecord(value)) throw new SourceError(DISCOVERY, "invalid discovery document");
-
-  // SAFETY: Google's discovery document declares each schema inline, so the
-  // record check on `schemas` is the guard for the map indexed above.
-  const schemas = isRecord(value.schemas)
-    ? (value.schemas as Record<string, AndroidSchema>)
-    : undefined;
-
-  return {
-    revision: typeof value.revision === "string" ? value.revision : undefined,
-    schemas,
-  };
+export const parseAndroidDiscovery = (value: unknown): DiscoveryDocument => {
+  try {
+    return Schema.decodeUnknownSync(DiscoveryDocument)(value);
+  } catch (cause) {
+    throw new SourceError(DISCOVERY, "invalid discovery document", cause);
+  }
 };
 
 /** camelCase / snake_case → "Title Case" for a friendlier label. */
@@ -167,7 +177,7 @@ export const loadAndroid = async (): Promise<{
   collections: Collection[];
   revision: string | undefined;
 }> => {
-  const discovery = parseDiscovery(await fetchJson(DISCOVERY, "android/discovery"));
+  const discovery = parseAndroidDiscovery(await fetchJson(DISCOVERY, "android/discovery"));
   const policy = discovery.schemas?.Policy;
 
   if (!policy?.properties) {

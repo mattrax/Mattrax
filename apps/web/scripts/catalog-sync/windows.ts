@@ -1,3 +1,4 @@
+import { Schema } from "effect";
 import type { Collection, Property, PropertyEnumValue, PropertyType } from "./catalog.ts";
 import { cleanText, fetchJson, slugify, SourceError } from "./util.ts";
 
@@ -6,45 +7,83 @@ const RELEASE = "https://github.com/royklo/IntuneSettingsCatalogData/releases/do
 /**
  * Entries in the release's `settings.json` / `categories.json`. Both files are
  * generated from Microsoft Graph, whose schema is the contract for these
- * optional fields.
+ * optional fields; the Schemas below are the parse boundary for the release.
  */
-interface WindowsOption {
-  optionValue?: { value?: unknown };
-  itemId?: string;
-  name?: string;
-  displayName?: string;
-}
+const WindowsOption = Schema.Struct({
+  optionValue: Schema.optional(Schema.Struct({ value: Schema.optional(Schema.Unknown) })),
+  itemId: Schema.optional(Schema.String),
+  name: Schema.optional(Schema.String),
+  displayName: Schema.optional(Schema.String),
+});
 
-interface WindowsSetting {
-  "@odata.type"?: string;
-  name?: string;
-  id?: string;
-  displayName?: string;
-  description?: string;
-  baseUri?: string;
-  offsetUri?: string;
-  valueDefinition?: {
-    "@odata.type"?: string;
-    minimumValue?: number;
-    maximumValue?: number;
-  };
-  options?: WindowsOption[];
-  defaultValue?: { value?: unknown };
-  defaultOptionId?: string;
-  applicability?: {
-    platform?: string;
-    configurationServiceProviderVersion?: string;
-    minimumSupportedVersion?: string;
-  };
-  categoryId?: string;
-  infoUrls?: string[];
-}
+type WindowsOption = Schema.Schema.Type<typeof WindowsOption>;
 
-interface WindowsCategory {
-  id: string;
-  displayName?: string;
-  rootCategoryId?: string;
-}
+const WindowsSetting = Schema.Struct({
+  "@odata.type": Schema.optional(Schema.String),
+  name: Schema.optional(Schema.String),
+  id: Schema.optional(Schema.String),
+  displayName: Schema.optional(Schema.String),
+  description: Schema.optional(Schema.String),
+  baseUri: Schema.optional(Schema.String),
+  offsetUri: Schema.optional(Schema.String),
+  valueDefinition: Schema.optional(
+    Schema.Struct({
+      "@odata.type": Schema.optional(Schema.String),
+      minimumValue: Schema.optional(Schema.Number),
+      maximumValue: Schema.optional(Schema.Number),
+    }),
+  ),
+  options: Schema.optional(Schema.Array(WindowsOption)),
+  defaultValue: Schema.optional(Schema.Struct({ value: Schema.optional(Schema.Unknown) })),
+  defaultOptionId: Schema.optional(Schema.String),
+  applicability: Schema.optional(
+    Schema.Struct({
+      platform: Schema.optional(Schema.String),
+      configurationServiceProviderVersion: Schema.optional(Schema.String),
+      minimumSupportedVersion: Schema.optional(Schema.String),
+    }),
+  ),
+  categoryId: Schema.optional(Schema.String),
+  infoUrls: Schema.optional(Schema.Array(Schema.String)),
+});
+
+type WindowsSetting = Schema.Schema.Type<typeof WindowsSetting>;
+
+const WindowsCategory = Schema.Struct({
+  id: Schema.String,
+  displayName: Schema.optional(Schema.String),
+  rootCategoryId: Schema.optional(Schema.String),
+});
+
+type WindowsCategory = Schema.Schema.Type<typeof WindowsCategory>;
+
+const WindowsSettings = Schema.Array(WindowsSetting);
+
+const WindowsCategories = Schema.Array(WindowsCategory);
+
+const decodeCatalogFile = <A>(
+  schema: Schema.ConstraintDecoder<A>,
+  value: unknown,
+  file: string,
+): A => {
+  try {
+    return Schema.decodeUnknownSync(schema)(value);
+  } catch (cause) {
+    throw new SourceError(RELEASE, `${file} does not match the Settings Catalog shape`, cause);
+  }
+};
+
+/** Decode both release files at the fetch boundary; malformed entries fail here. */
+export const parseWindowsCatalog = (
+  settings: unknown,
+  categories: unknown,
+): {
+  readonly settings: ReadonlyArray<WindowsSetting>;
+  readonly categories: ReadonlyArray<WindowsCategory>;
+} => ({
+  settings: decodeCatalogFile(WindowsSettings, settings, "settings.json"),
+  categories: decodeCatalogFile(WindowsCategories, categories, "categories.json"),
+});
 
 interface WindowsGroup {
   name: string;
@@ -167,18 +206,7 @@ export const loadWindows = async (): Promise<Collection[]> => {
     fetchJson(`${RELEASE}/categories.json`, "windows/categories.json"),
   ]);
 
-  if (!Array.isArray(settingsRaw) || !Array.isArray(categoriesRaw)) {
-    throw new SourceError(RELEASE, "expected settings and categories arrays");
-  }
-
-  // Both entries are typed by the Graph shapes declared above; the array checks
-  // are the parse-boundary guard for the release files.
-  // SAFETY: the settings file is generated from Microsoft Graph, and the array
-  // check above establishes the container being indexed.
-  const settings = settingsRaw as WindowsSetting[];
-
-  // SAFETY: the categories file shares that source and guard.
-  const categories = categoriesRaw as WindowsCategory[];
+  const { settings, categories } = parseWindowsCatalog(settingsRaw, categoriesRaw);
 
   const categoryById = new Map(categories.map((category) => [category.id, category]));
   const grouped = new Map<string, WindowsGroup>();

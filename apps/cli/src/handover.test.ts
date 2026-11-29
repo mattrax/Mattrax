@@ -131,6 +131,19 @@ describe("handover archive CLI decoding", () => {
     expect(failure._tag).toBe("MalformedArchive");
   });
 
+  it.each([
+    ["null cipher", { cipher: null }],
+    ["numeric ciphertext", { ciphertext: 42 }],
+    ["missing salt", { kdf: { name: "PBKDF2", hash: "SHA-256", iterations: 600_000 } }],
+  ])("reports a malformed envelope shape: %s", async (_name, override) => {
+    const failure: BadPassphrase | MalformedArchive = await decodeFailure(
+      JSON.stringify({ ...JSON.parse(TEST_VECTOR), ...override }),
+      TEST_VECTOR_PASSPHRASE,
+    );
+
+    expect(failure._tag).toBe("MalformedArchive");
+  });
+
   it("round-trips a freshly sealed handover document", async () => {
     const document = {
       format: "mattrax.device-handover",

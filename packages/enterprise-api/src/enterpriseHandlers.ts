@@ -1,4 +1,5 @@
 import {
+  ApnsPrivateKeyJwk,
   ApplicationId,
   ApplicationUninstallId,
   ApprovalId,
@@ -2088,23 +2089,37 @@ const hashJson = (value: Schema.Json) =>
     ),
   );
 
+/** JSON object shape of a script write, minus the optimistic-concurrency field. */
+const ScriptWritePayload = Schema.Record(Schema.String, Schema.Json);
+
 /**
  * Canonical hash for a script write. Object key order must not change the
  * approval binding, and the optimistic-concurrency timestamp is not part of
  * the operation: the same logical edit sent twice must reuse one request.
+ *
+ * The payload is decoded rather than cast, so a shape change that the HTTP
+ * schema did not catch fails the approval request instead of silently changing
+ * the binding hash.
  */
-const scriptWritePayloadHash = (value: unknown) =>
-  Effect.promise(() => {
-    if (value !== null && typeof value === "object" && !Array.isArray(value)) {
-      const { expectedUpdatedAt: _expectedUpdatedAt, ...rest } = value as Record<
-        string,
-        Schema.Json
-      >;
+export const scriptWritePayloadHash = (
+  value: unknown,
+): Effect.Effect<string, EnterpriseBadRequest> =>
+  Effect.gen(function* () {
+    const payload = yield* Effect.try({
+      try: (): Schema.Json => {
+        if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+          const { expectedUpdatedAt: _expectedUpdatedAt, ...rest } =
+            Schema.decodeUnknownSync(ScriptWritePayload)(value);
 
-      return hashCanonicalJson(rest);
-    }
+          return rest;
+        }
 
-    return hashCanonicalJson(value as Schema.Json);
+        return Schema.decodeUnknownSync(Schema.Json)(value);
+      },
+      catch: () => new EnterpriseBadRequest({ message: "The script payload could not be hashed." }),
+    });
+
+    return yield* Effect.promise(() => hashCanonicalJson(payload));
   });
 
 const TENANT_ROLES = new Set(["owner", "admin", "member", "auditor"]);
@@ -7755,6 +7770,16 @@ export const createEnterpriseService = ({
       return authSecret;
     });
 
+  /**
+   * A decrypted APNs key is untrusted text from storage. Decode the RSA private
+   * JWK here so a truncated or non-RSA key never reaches WebCrypto.
+   */
+  const decodeApnsKeyJwk = (plaintext: string, message: string) =>
+    Effect.try({
+      try: () => Schema.decodeUnknownSync(ApnsPrivateKeyJwk)(JSON.parse(plaintext)),
+      catch: () => new EnterpriseBadRequest({ message }),
+    });
+
   const escapeLike = (value: string) =>
     value
       .replaceAll("\\", String.raw`\\`)
@@ -8428,13 +8453,11 @@ export const createEnterpriseService = ({
       });
 
       if (pending) {
-        const jwk: JsonWebKey = JSON.parse(
-          yield* Effect.tryPromise({
-            try: () => openSecret(secret, pending.encryptedPrivateKeyJwk),
-            catch: () =>
-              new EnterpriseBadRequest({ message: "Could not read the pending APNs key" }),
-          }),
-        );
+        const plaintext = yield* Effect.tryPromise({
+          try: () => openSecret(secret, pending.encryptedPrivateKeyJwk),
+          catch: () => new EnterpriseBadRequest({ message: "Could not read the pending APNs key" }),
+        });
+        const jwk = yield* decodeApnsKeyJwk(plaintext, "Could not read the pending APNs key");
 
         return { jwk, pending: true };
       }
@@ -8444,13 +8467,12 @@ export const createEnterpriseService = ({
       });
 
       if (certificate?.encryptedKey) {
-        const jwk: JsonWebKey = JSON.parse(
-          yield* Effect.tryPromise({
-            try: () => openSecret(secret, certificate.encryptedKey!),
-            catch: () =>
-              new EnterpriseBadRequest({ message: "Could not read the existing APNs key" }),
-          }),
-        );
+        const plaintext = yield* Effect.tryPromise({
+          try: () => openSecret(secret, certificate.encryptedKey!),
+          catch: () =>
+            new EnterpriseBadRequest({ message: "Could not read the existing APNs key" }),
+        });
+        const jwk = yield* decodeApnsKeyJwk(plaintext, "Could not read the existing APNs key");
 
         return { jwk, pending: false };
       }
@@ -21071,13 +21093,12 @@ export const createEnterpriseService = ({
           const encrypted = pending?.encryptedPrivateKeyJwk ?? existing?.encryptedKey;
 
           if (encrypted) {
-            const jwk: JsonWebKey = JSON.parse(
-              yield* Effect.tryPromise({
-                try: () => openSecret(authSecret, encrypted),
-                catch: () =>
-                  new EnterpriseBadRequest({ message: "Could not read the pending APNs key" }),
-              }),
-            );
+            const plaintext = yield* Effect.tryPromise({
+              try: () => openSecret(authSecret, encrypted),
+              catch: () =>
+                new EnterpriseBadRequest({ message: "Could not read the pending APNs key" }),
+            });
+            const jwk = yield* decodeApnsKeyJwk(plaintext, "Could not read the pending APNs key");
 
             const privateKey = yield* Effect.tryPromise({
               try: () => importApnsKeyJwk(jwk),

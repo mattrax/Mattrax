@@ -262,10 +262,7 @@ describe("makeApplePush outbound backstop", () => {
 
     const apple = makePush(
       makeFakeDb(sealedKey, captured),
-      () =>
-        Effect.fail(
-          new Error("APNs rejected push (HTTP 400): user@corp.test token=SECRET"),
-        ),
+      () => Effect.fail(new Error("APNs rejected push (HTTP 400): user@corp.test token=SECRET")),
       5_000,
     );
 
@@ -277,6 +274,34 @@ describe("makeApplePush outbound backstop", () => {
       lastPushError: "APNs rejected push (HTTP 400): [email] token=[redacted]",
       lastPushErrorCode: "delivery_failed",
     });
+  });
+
+  it("rejects a stored key that is not an RSA private JWK", async () => {
+    const captured: PushCapture = {};
+    const malformed = await sealSecret(
+      authSecret,
+      JSON.stringify({ kty: "oct", k: "c2VjcmV0", d: "not-a-private-key" }),
+    );
+    let transports = 0;
+
+    const apple = makePush(
+      makeFakeDb(malformed, captured),
+      () => {
+        transports += 1;
+
+        return Effect.void;
+      },
+      5_000,
+    );
+
+    await Effect.runPromise(
+      apple.pushAppleDevice("device-1").pipe(Effect.provide(TestClock.layer())),
+    );
+
+    // The key never reaches WebCrypto or the transport, so no outcome is
+    // recorded as a delivery attempt.
+    expect(transports).toBe(0);
+    expect(captured.patch).toBeUndefined();
   });
 
   it("records success without waiting for the backstop", async () => {
