@@ -5,6 +5,8 @@ import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 export class ApnsError extends Data.TaggedError("ApnsError")<{
   message: string;
   cause?: unknown;
+  /** Failure mode so callers can distinguish transport, timeout and rejection. */
+  reason?: "certificate" | "connect" | "request" | "timeout" | "rejected";
 }> {}
 
 export const APNS_PRODUCTION_ENDPOINT = "https://api.push.apple.com";
@@ -92,103 +94,124 @@ export function NodePushTransport(defaults?: {
         return Effect.fail(
           new ApnsError({
             message: "APNs push requires a certificate and private key for this transport",
+            reason: "certificate",
           }),
         );
 
-      return Effect.tryPromise({
-        try: (signal) => {
+      return Effect.scoped(
+        Effect.gen(function* () {
           const request = buildApnsRequest(input, endpoint);
           const url = new URL(request.url);
           const body = Buffer.from(request.body);
 
-          const client = connect(url.origin, {
-            cert: certPem,
-            key: privateKeyPem,
-          });
+          const client = yield* Effect.acquireRelease(
+            Effect.try({
+              try: () =>
+                connect(url.origin, {
+                  cert: certPem,
+                  key: privateKeyPem,
+                }),
+              catch: (cause) =>
+                new ApnsError({ message: "APNs connection failed", cause, reason: "connect" }),
+            }),
+            (client) =>
+              Effect.sync(() => {
+                // `close` only waits for existing streams; `destroy`
+                // guarantees the socket (and any in-flight TLS handshake) is
+                // released when the request succeeds, fails or is interrupted.
+                try {
+                  client.close();
+                } catch {
+                  // The socket may already be closed; destroy still releases it.
+                }
 
-          return new Promise<void>((resolve, reject) => {
+                try {
+                  client.destroy();
+                } catch {
+                  // Already destroyed by a concurrent failure path.
+                }
+              }),
+          );
+
+          const timeoutError = () =>
+            new ApnsError({
+              message: `APNs request timed out after ${timeoutMs}ms`,
+              reason: "timeout",
+            });
+
+          return yield* Effect.callback<void, ApnsError>((resume) => {
             let status = 0;
-            let settled = false;
-            // Assigned once, after the callbacks that read it are defined, so
-            // it cannot be a \`const\` declaration.
-            // oxlint-disable-next-line prefer-const -- assigned after the closures that capture it.
-            let timer: ReturnType<typeof setTimeout> | undefined;
-
-            const timeoutError = () =>
-              new ApnsError({ message: `APNs request timed out after ${timeoutMs}ms` });
-
-            const onAbort = () => fail(new ApnsError({ message: "APNs request was interrupted" }));
-
-            const close = () => {
-              // `close` only waits for existing streams; `destroy` guarantees
-              // the socket (and any in-flight TLS handshake) is released.
-              try {
-                client.close();
-              } catch {
-                // The socket may already be closed; destroy still releases it.
-              }
-
-              try {
-                client.destroy();
-              } catch {
-                // Already destroyed by a concurrent failure path.
-              }
-
-              signal.removeEventListener("abort", onAbort);
-            };
+            const chunks: Buffer[] = [];
 
             const fail = (cause: unknown) => {
-              if (settled) return;
-              settled = true;
-
-              if (timer !== undefined) clearTimeout(timer);
-              close();
-              reject(cause);
+              resume(
+                Effect.fail(
+                  cause instanceof ApnsError
+                    ? cause
+                    : new ApnsError({ message: "APNs request failed", cause, reason: "request" }),
+                ),
+              );
             };
 
-            timer = setTimeout(() => fail(timeoutError()), timeoutMs);
-            timer.unref?.();
-
-            // Parent interruption must release a TLS handshake or in-flight
-            // stream immediately rather than waiting for the deadline.
-            signal.addEventListener("abort", onAbort, { once: true });
-            if (signal.aborted) onAbort();
-
-            // Covers a stalled TCP/TLS connect as well as an idle socket.
-            client.setTimeout(timeoutMs, () => fail(timeoutError()));
-            client.on("error", fail);
-
-            const req = client.request({
-              ":method": request.method,
-              ":path": url.pathname + url.search,
-              ...request.headers,
-            });
-
-            const chunks: Buffer[] = [];
-            req.on("response", (headers) => {
+            const onClientError = (cause: unknown) => fail(cause);
+            const onRequestError = (cause: unknown) => fail(cause);
+            const onResponse = (headers: http2.IncomingHttpHeaders) => {
               status = Number(headers[":status"] ?? 0);
-            });
-            req.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
-            req.on("error", fail);
-            req.on("end", () => {
-              if (settled) return;
-              settled = true;
+            };
+            const onData = (chunk: Buffer) => chunks.push(Buffer.from(chunk));
+            const onEnd = () => {
+              if (status === 200) {
+                resume(Effect.void);
 
-              if (timer !== undefined) clearTimeout(timer);
-              close();
+                return;
+              }
 
-              if (status === 200) return resolve();
               const text = Buffer.concat(chunks).toString("utf8");
-              reject(new ApnsError({ message: rejected(status, text) }));
-            });
-            req.end(body);
-          });
-        },
-        catch: (cause) =>
-          cause instanceof ApnsError
-            ? cause
-            : new ApnsError({ message: "APNs request failed", cause }),
-      });
+
+              resume(
+                Effect.fail(
+                  new ApnsError({ message: rejected(status, text), reason: "rejected" }),
+                ),
+              );
+            };
+
+            try {
+              // Covers a stalled TCP/TLS connect as well as an idle socket.
+              client.setTimeout(timeoutMs, () => fail(timeoutError()));
+              client.on("error", onClientError);
+
+              const req = client.request({
+                ":method": request.method,
+                ":path": url.pathname + url.search,
+                ...request.headers,
+              });
+
+              req.on("response", onResponse);
+              req.on("data", onData);
+              req.on("error", onRequestError);
+              req.on("end", onEnd);
+              req.end(body);
+
+              return Effect.sync(() => {
+                client.off("error", onClientError);
+                req.off("response", onResponse);
+                req.off("data", onData);
+                req.off("error", onRequestError);
+                req.off("end", onEnd);
+              });
+            } catch (error) {
+              fail(error);
+
+              return Effect.void;
+            }
+          }).pipe(
+            Effect.timeoutOrElse({
+              duration: timeoutMs,
+              orElse: () => Effect.fail(timeoutError()),
+            }),
+          );
+        }),
+      );
     },
   };
 }

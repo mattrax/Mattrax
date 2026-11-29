@@ -4,7 +4,8 @@ import * as asn1js from "asn1js";
 import * as pkijs from "pkijs";
 import { createServer } from "node:https";
 import type { Server } from "node:https";
-import type { AddressInfo } from "node:net";
+import { createServer as createTcpServer } from "node:net";
+import type { AddressInfo, Socket } from "node:net";
 import { generateCaKeyPair, pemEncode } from "@mattrax/crypto";
 import {
   probeServerCertificate,
@@ -329,5 +330,35 @@ describe("probeServerCertificate", () => {
     await expect(
       runEffect(probeServerCertificate({ origin: "https://127.0.0.1:1", timeoutMs: 2_000 })),
     ).rejects.toBeInstanceOf(Error);
+  });
+
+  it("times out a TLS handshake that never completes", async () => {
+    const sockets = new Set<Socket>();
+    const tcp = createTcpServer((socket) => {
+      sockets.add(socket);
+      socket.on("close", () => sockets.delete(socket));
+      // Accept TCP but never answer the TLS ClientHello.
+    });
+
+    await new Promise<void>((resolve) => {
+      tcp.listen(0, "127.0.0.1", () => resolve());
+    });
+
+    try {
+      const port = (tcp.address() as AddressInfo).port;
+      const error = await runEffect(
+        probeServerCertificate({ origin: `https://127.0.0.1:${port}`, timeoutMs: 25 }).pipe(
+          Effect.flip,
+        ),
+      );
+
+      expect(error).toBeInstanceOf(Error);
+      expect(error.message).toContain("timed out");
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>((resolve) => {
+        tcp.close(() => resolve());
+      });
+    }
   });
 });

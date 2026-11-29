@@ -152,60 +152,56 @@ const countChain = (peer: import("node:tls").DetailedPeerCertificate): number =>
  * observe a bad certificate and warn about it.
  */
 export const probeServerCertificate: ServerCertificateProbe = (options) =>
-  Effect.tryPromise({
-    try: () =>
-      new Promise<ServerCertificatePeer>((resolve, reject) => {
-        const url = new URL(options.origin);
+  Effect.scoped(
+    Effect.gen(function* () {
+      const url = yield* Effect.try({
+        try: () => new URL(options.origin),
+        catch: (cause) =>
+          cause instanceof Error ? cause : new Error(`Invalid origin URL: ${String(cause)}`),
+      });
 
-        if (url.protocol !== "https:")
-          throw new Error(`The origin uses ${url.protocol}, not https`);
+      if (url.protocol !== "https:")
+        return yield* Effect.fail(new Error(`The origin uses ${url.protocol}, not https`));
 
-        const hostname = url.hostname.replaceAll(/^\[|\]$/g, "");
-        const port = url.port ? Number(url.port) : 443;
-        const timeoutMs = options.timeoutMs ?? SERVER_CERTIFICATE_PROBE_TIMEOUT_MS;
+      const hostname = url.hostname.replaceAll(/^\[|\]$/g, "");
+      const port = url.port ? Number(url.port) : 443;
+      const timeoutMs = options.timeoutMs ?? SERVER_CERTIFICATE_PROBE_TIMEOUT_MS;
 
+      const socket = yield* Effect.acquireRelease(
+        Effect.try({
+          try: () =>
+            connect({
+              host: hostname,
+              port,
+              // SNI is required for a virtual-hosted edge certificate; an IP
+              // literal has no name to send.
+              servername: isIpAddress(hostname) ? undefined : hostname,
+              rejectUnauthorized: false,
+            }),
+          catch: (cause) =>
+            cause instanceof Error ? cause : new Error(`TLS probe failed: ${String(cause)}`),
+        }),
+        (socket) => Effect.sync(() => socket.destroy()),
+      );
+
+      return yield* Effect.callback<ServerCertificatePeer, Error>((resume) => {
         let settled = false;
-        // Assigned once, after the callbacks that read it are defined, so it
-        // cannot be a \`const\` declaration.
-        // oxlint-disable-next-line prefer-const -- assigned after the closures that capture it.
-        let timer: ReturnType<typeof setTimeout> | undefined;
 
         const finish = (error: Error | null, peer?: ServerCertificatePeer) => {
           if (settled) return;
 
           settled = true;
-
-          if (timer !== undefined) clearTimeout(timer);
-          socket.destroy();
-
-          if (error || !peer) {
-            reject(error ?? new Error("The TLS handshake returned no certificate"));
-
-            return;
-          }
-
-          resolve(peer);
+          resume(
+            error || !peer
+              ? Effect.fail(error ?? new Error("The TLS handshake returned no certificate"))
+              : Effect.succeed(peer),
+          );
         };
 
-        const socket = connect({
-          host: hostname,
-          port,
-          // SNI is required for a virtual-hosted edge certificate; an IP literal
-          // has no name to send.
-          servername: isIpAddress(hostname) ? undefined : hostname,
-          rejectUnauthorized: false,
-        });
+        const onError = (cause: unknown) =>
+          finish(cause instanceof Error ? cause : new Error(String(cause)));
 
-        timer = setTimeout(
-          () => finish(new Error(`TLS probe timed out after ${timeoutMs}ms`)),
-          timeoutMs,
-        );
-
-        socket.once("error", (cause) =>
-          finish(cause instanceof Error ? cause : new Error(String(cause))),
-        );
-
-        socket.once("secureConnect", () => {
+        const onSecureConnect = () => {
           void (async () => {
             try {
               const peer = socket.getPeerCertificate(true);
@@ -233,11 +229,26 @@ export const probeServerCertificate: ServerCertificateProbe = (options) =>
               finish(error instanceof Error ? error : new Error(String(error)));
             }
           })();
+        };
+
+        socket.once("error", onError);
+        socket.once("secureConnect", onSecureConnect);
+
+        return Effect.sync(() => {
+          socket.off("error", onError);
+          socket.off("secureConnect", onSecureConnect);
         });
-      }),
-    catch: (cause) =>
-      cause instanceof Error ? cause : new Error(`TLS probe failed: ${String(cause)}`),
-  });
+      }).pipe(
+        Effect.timeoutOrElse({
+          duration: timeoutMs,
+          orElse: () =>
+            Effect.fail(
+              new Error(`TLS probe timed out after ${timeoutMs}ms`),
+            ),
+        }),
+      );
+    }),
+  );
 
 export type ServerCertificateCheckResult = {
   /** False when the previous observation is still fresh enough to reuse. */

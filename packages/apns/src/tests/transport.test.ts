@@ -267,6 +267,7 @@ describe("APNs outbound timeouts", () => {
     const error = await push(transport);
 
     expect(error).toBeInstanceOf(ApnsError);
+    expect(error).toMatchObject({ reason: "timeout" });
     expect(error.message).toContain("timed out");
     expect(destroyed).toBe(1);
   });
