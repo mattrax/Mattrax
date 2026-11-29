@@ -195,6 +195,46 @@ describe("break-glass recovery on a solo account", () => {
     expect(sent).toHaveLength(0);
   });
 
+  it("fails the request instead of reporting success when the proof email cannot be sent", async () => {
+    const { db, deps } = makeDeps();
+    deps.email = makeEmailTransport(async () => {
+      throw new Error("smtp is down");
+    });
+
+    await expect(
+      runEffect(requestAccountRecovery(deps, { email: "owner@example.com" })),
+    ).rejects.toMatchObject({
+      _tag: "EnterpriseInternal",
+      message: expect.stringContaining("could not send the account recovery email"),
+    });
+
+    // The ceremony row was written, but no audit row can claim the request
+    // succeeded when the link never left the deployment.
+    expect(db.store.account_recovery).toHaveLength(1);
+    expect(db.store.account_audit_log).toHaveLength(0);
+  });
+
+  it("fails the request when the recovery audit cannot be written", async () => {
+    const { db, deps } = makeDeps();
+    const originalInsert = db.insert;
+
+    db.insert = ((table: any) =>
+      table === schema.accountAuditLog
+        ? { values: () => Effect.fail(new Error("audit unavailable")) }
+        : originalInsert(table)) as typeof db.insert;
+
+    try {
+      await expect(
+        runEffect(requestAccountRecovery(deps, { email: "owner@example.com" })),
+      ).rejects.toMatchObject({
+        _tag: "EnterpriseInternal",
+        message: "Account recovery could not be started. Try again shortly.",
+      });
+    } finally {
+      db.insert = originalInsert;
+    }
+  });
+
   it("rejects a proof link after the thirty-minute window", async () => {
     const { sent, deps, db } = makeDeps();
 

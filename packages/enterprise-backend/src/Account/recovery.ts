@@ -8,7 +8,7 @@ import { and, eq, inArray, isNull } from "drizzle-orm";
 import { Db, authCredentials, authRequirementForSubject, schema } from "@mattrax/enterprise-core";
 import type { EnterpriseDb } from "@mattrax/enterprise-core";
 import type { AuthClaims } from "@mattrax/enterprise-domain";
-import { RecoveryRejected } from "@mattrax/enterprise-domain";
+import { EnterpriseInternal, RecoveryRejected } from "@mattrax/enterprise-domain";
 import { ACCOUNT_AUDIT, recordAccountAudit } from "./accountAudit.ts";
 import type { OnboardingEmailBranding } from "../Tenant/onboardingEmail.ts";
 import {
@@ -101,19 +101,44 @@ const recoveryBrand = (deps: RecoveryDeps) =>
     origin: deps.origin,
   });
 
+const recoveryEmailFailed = (message: string) =>
+  new EnterpriseInternal({
+    message:
+      message +
+      " Nothing was changed; request a new recovery link once the address can receive mail.",
+  });
+
+/**
+ * Deliver a recovery link. The link is the whole proof, so a missing transport
+ * or a delivery failure must fail the request instead of reporting success for
+ * an email that will never arrive. The safe event name is logged; the address
+ * and URL never are.
+ */
 const sendEmail = (
   email: EmailTransport | undefined,
   message: { to: string; subject: string; text: string; html: string },
   event: string,
 ) =>
   email === undefined
-    ? // A deployment without a mailer cannot complete recovery: the link is
-      // the whole proof. Log only the safe event name, never the address or URL.
-      Effect.logWarning("Recovery email skipped", {
+    ? Effect.logWarning("Recovery email skipped", {
         event,
         reason: "mail_transport_unconfigured",
-      })
-    : email.send({ from: FROM, ...message }).pipe(Effect.catch(() => Effect.void));
+      }).pipe(
+        Effect.andThen(
+          Effect.fail(
+            recoveryEmailFailed(
+              "Account recovery requires email delivery, which is not configured for this deployment.",
+            ),
+          ),
+        ),
+      )
+    : email
+        .send({ from: FROM, ...message })
+        .pipe(
+          Effect.mapError(() =>
+            recoveryEmailFailed("We could not send the account recovery email."),
+          ),
+        );
 
 /**
  * Whether recovery needs approval. An account is "shared" when at least one
@@ -205,7 +230,7 @@ export type RecoveryRequestResult = { readonly status: "ok" };
 export const requestAccountRecovery = (
   deps: RecoveryDeps,
   input: { readonly email: string },
-): Effect.Effect<RecoveryRequestResult> =>
+): Effect.Effect<RecoveryRequestResult, InstanceType<typeof EnterpriseInternal>> =>
   Effect.gen(function* () {
     const email = input.email.trim().toLowerCase();
 
@@ -338,7 +363,24 @@ export const requestAccountRecovery = (
     });
 
     return { status: "ok" as const };
-  }).pipe(Effect.catchCause(() => Effect.succeed({ status: "ok" as const })));
+  }).pipe(
+    // A proof email or audit write that fails is not success: the ceremony
+    // cannot complete without the link, and support must see the failure.
+    // Unknown causes (database, audit) are remapped rather than swallowed.
+    Effect.catch((error) =>
+      error instanceof EnterpriseInternal
+        ? Effect.fail(error)
+        : Effect.logError("Account recovery request failed", error).pipe(
+            Effect.andThen(
+              Effect.fail(
+                new EnterpriseInternal({
+                  message: "Account recovery could not be started. Try again shortly.",
+                }),
+              ),
+            ),
+          ),
+    ),
+  );
 
 export type RecoveryVerifyResult =
   | { readonly status: "pending_approval" }
@@ -606,7 +648,10 @@ export const approveAccountRecovery = (
   );
 
 /** Cancel a ceremony whose proof link is still live. */
-export const cancelAccountRecovery = (deps: RecoveryDeps, input: { readonly token: string }) =>
+export const cancelAccountRecovery = (
+  deps: RecoveryDeps,
+  input: { readonly token: string },
+): Effect.Effect<{ readonly status: "ok" }, InstanceType<typeof EnterpriseInternal>> =>
   Effect.gen(function* () {
     const hash = yield* tokenHash(input.token);
     const now = nowOf(deps);
@@ -638,7 +683,23 @@ export const cancelAccountRecovery = (deps: RecoveryDeps, input: { readonly toke
     });
 
     return { status: "ok" as const };
-  }).pipe(Effect.catchCause(() => Effect.succeed({ status: "ok" as const })));
+  }).pipe(
+    // Cancelling is a required write: a lost update or audit row must surface
+    // instead of telling the caller the ceremony is cancelled when it is not.
+    Effect.catch((error) =>
+      error instanceof EnterpriseInternal
+        ? Effect.fail(error)
+        : Effect.logError("Account recovery cancellation failed", error).pipe(
+            Effect.andThen(
+              Effect.fail(
+                new EnterpriseInternal({
+                  message: "The recovery request could not be cancelled. Try again shortly.",
+                }),
+              ),
+            ),
+          ),
+    ),
+  );
 
 /**
  * Consume a completion token. Returns the subject to sign in, or undefined when
