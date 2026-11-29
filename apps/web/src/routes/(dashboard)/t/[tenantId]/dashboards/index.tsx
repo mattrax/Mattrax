@@ -350,7 +350,7 @@ export default function DashboardsPage() {
                 value={search()}
                 onInput={(event) => setSearch(event.currentTarget.value)}
                 placeholder="Search dashboards"
-                class="h-7"
+                class="h-7 pr-8"
                 aria-label="Search dashboards"
               />
               <span class="pointer-events-none absolute right-2.5 top-1/2 inline-flex -translate-y-1/2 text-muted-foreground">
