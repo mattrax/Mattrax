@@ -123,14 +123,14 @@ describe("management webhook OpenAPI", () => {
       (candidate) => candidate.operationId === "ManagementWebhook.appleManagementCheckin",
     );
 
-    const ref = (status: string) =>
+    const ref = (status: number) =>
       operation?.responses[status]?.content?.["application/json"]?.schema;
 
-    expect(ref("401")).toEqual({ $ref: "#/components/schemas/WebhookUnauthorizedEncoded" });
-    expect(ref("404")).toEqual({ $ref: "#/components/schemas/UnknownDeviceEncoded" });
-    expect(ref("410")).toEqual({ $ref: "#/components/schemas/ServerInitiatedUnenrollmentEncoded" });
-    expect(ref("501")).toEqual({ $ref: "#/components/schemas/ManagementNotSupportedEncoded" });
-    expect(ref("503")).toEqual({ $ref: "#/components/schemas/WebhookNotConfiguredEncoded" });
+    expect(ref(401)).toEqual({ $ref: "#/components/schemas/WebhookUnauthorizedEncoded" });
+    expect(ref(404)).toEqual({ $ref: "#/components/schemas/UnknownDeviceEncoded" });
+    expect(ref(410)).toEqual({ $ref: "#/components/schemas/ServerInitiatedUnenrollmentEncoded" });
+    expect(ref(501)).toEqual({ $ref: "#/components/schemas/ManagementNotSupportedEncoded" });
+    expect(ref(503)).toEqual({ $ref: "#/components/schemas/WebhookNotConfiguredEncoded" });
   });
 
   it("keeps the legacy 500 tags for a mixed-version rollout", () => {

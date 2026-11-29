@@ -30,7 +30,7 @@ const requestWith = async (
     "user-agent": chrome,
     "x-mattrax-client-address": "203.0.113.8",
   },
-  write?: Effect.Effect<void>,
+  write?: Effect.Effect<void, unknown>,
   warnings?: string[],
   onBackground?: (work: Effect.Effect<unknown>) => void,
 ): Promise<Response> => {
@@ -106,7 +106,7 @@ const request = (
   body: Schema.Json,
   path: string,
   onWrite?: (row: Schema.Json) => void,
-  write?: Effect.Effect<void>,
+  write?: Effect.Effect<void, unknown>,
   warnings?: string[],
   onBackground?: (work: Effect.Effect<unknown>) => void,
 ) =>

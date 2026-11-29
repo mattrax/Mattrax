@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import { render } from "@solidjs/web";
 import type { JSX } from "@solidjs/web";
 import { flush } from "solid-js";
+import { AccountId } from "@mattrax/crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { recorder } from "../../../../../packages/config/testing/recorder.ts";
 import type { TenantAccount } from "~/lib/enterprise";
@@ -114,11 +115,13 @@ describe("AdministratorRow", () => {
   });
 
   it("does not offer role controls on the signed-in administrator", () => {
+    const selfAccountId = AccountId.fromParam("ac_account-1");
+
     const container = mount(() => (
       <AdministratorRow
-        account={account({ accountId: "account-1", name: "Owner Account", role: "owner" })}
+        account={account({ accountId: selfAccountId, name: "Owner Account", role: "owner" })}
         tenantId="tenant-1"
-        selfAccountId="account-1"
+        selfAccountId={selfAccountId}
         selected={false}
         canWrite
         isOwner
@@ -143,7 +146,7 @@ describe("AdministratorRow", () => {
 
   it("locks the owner role for an actor without owner authority", () => {
     const { container } = row({
-      account: account({ accountId: "owner-2", role: "owner" }),
+      account: account({ accountId: AccountId.fromParam("ac_owner-2"), role: "owner" }),
       canTransferOwnership: false,
       isOwner: false,
     });
