@@ -570,7 +570,7 @@ export default function AuditSettingsPage() {
                 placeholder="Search actor, action, target or IP…"
                 value={query()}
                 onInput={(event) => setQuery(event.currentTarget.value)}
-                class="w-full"
+                class="w-full pr-8"
               />
               <span class="pointer-events-none absolute right-2.5 top-1/2 inline-flex -translate-y-1/2 text-muted-foreground">
                 <Search class="size-3.5" />

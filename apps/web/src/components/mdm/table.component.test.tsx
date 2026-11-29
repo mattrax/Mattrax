@@ -147,6 +147,13 @@ describe("MdmTable cleanup ownership", () => {
     expect(container.querySelector('[data-testid="table-error"]')).toBeNull();
     expect(errors).toEqual([]);
     expect(container.querySelector("table")?.getAttribute("aria-rowcount")).toBe("81");
+
+    // The overlays are absolutely positioned, so the field reserves their space.
+    const search = container.querySelector<HTMLInputElement>('input[aria-label="Search table"]')!;
+    expect(search.className).toContain("pl-8");
+    expect(search.className).toContain("sm:pr-12");
+    expect(container.querySelector('[aria-label="Search shortcuts"]')).not.toBeNull();
+
     expect(container.querySelector('[data-virtualized="true"]')).not.toBeNull();
     expect(container.querySelector('[data-columns-virtualized="true"]')).not.toBeNull();
 

@@ -2092,7 +2092,7 @@ export default function PolicyDesigner(props: PolicyDesignerProps) {
                 onInput={(event) => setQuery(event.currentTarget.value)}
                 placeholder="Search settings…"
                 aria-label="Search settings"
-                class="h-8"
+                class="h-8 pl-8 pr-12"
               />
               <Show when={query()}>
                 <Button

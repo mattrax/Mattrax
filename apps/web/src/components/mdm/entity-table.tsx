@@ -1169,7 +1169,9 @@ export function MdmTable<T extends { id: string; name?: string }>(props: {
               aria-label="Search table"
               value={search()}
               onInput={(e) => setSearch(e.currentTarget.value)}
-              class="h-7 w-full"
+              // Reserve room for the leading magnifier and the trailing shortcut
+              // hint. The hint is hidden below sm, so its padding follows suit.
+              class="h-7 w-full pl-8 sm:pr-12"
             />
             <Tooltip>
               <TooltipTrigger

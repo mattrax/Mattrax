@@ -359,7 +359,7 @@ export function MergeUsersDialog(props: {
                   value={search()}
                   onInput={(event) => setSearch(event.currentTarget.value)}
                   placeholder="Search by name, email or external id…"
-                  class="w-full"
+                  class="w-full pl-8"
                   aria-label="Search directory people to merge"
                 />
               </div>
