@@ -1,42 +1,16 @@
 import "reflect-metadata";
 import { Context, DateTime, Effect, Exit, Layer, Predicate, Schema, Tracer } from "effect";
-import { HttpApi, HttpApiBuilder, OpenApi } from "effect/http-api";
+import { HttpApiBuilder, OpenApi } from "effect/http-api";
 import { HttpRouter, HttpServer, HttpServerResponse } from "effect/http";
 import { version } from "../package.json" with { type: "json" };
-import { AuthContract, Http } from "@yielded/auth";
+import { servedApiRoot } from "./api-root.ts";
+import { Http } from "@yielded/auth";
 import type { AuthLiveOptions } from "@mattrax/enterprise-backend";
 import {
-  AuthApi,
-  enterpriseAccountApi,
-  enterpriseAdminApi,
-  enterpriseApi,
-  enterpriseApplicationApi,
-  enterpriseCutoverApi,
-  enterpriseGroupApi,
-  enterpriseAdeApi,
-  enterpriseAttributeApi,
-  enterpriseDashboardApi,
-  enterpriseDeviceViewApi,
-  enterpriseDeviceHandoverApi,
-  enterpriseIdentityApi,
-  enterpriseOnboardingApi,
-  enterpriseUserApi,
-  enterpriseSoftwareUpdateApi,
-  enterpriseOsPolicyApi,
-  enterpriseListApi,
-  enterpriseSoftwareCatalogueApi,
-  enterpriseWindowsApi,
-  enterpriseApprovalApi,
   EnterpriseErrorDiagnostics,
   WINDOWS_DIAGNOSTICS_MAX_BYTES,
-  enterpriseScopeTagApi,
-  fleetMigrationApi,
   parseSuperadminEmails,
-  scriptAgentApi,
-  scriptApi,
   EnterpriseService as EnterpriseServiceTag,
-  restrictedSoftwareApi,
-  restrictedSoftwareAgentApi,
 } from "@mattrax/enterprise-domain";
 import {
   EnterpriseAnalyticsService,
@@ -76,7 +50,6 @@ import {
   ScimMembershipNotifier,
   appleBusinessManager,
 } from "@mattrax/enterprise-api";
-import { appleMdmApi } from "@mattrax/dm-apple";
 import {
   DEFAULT_EMAIL_FROM,
   DEFAULT_ONBOARDING_REPLY_TO,
@@ -315,8 +288,6 @@ const appAuth = makeAppAuth(apiEnv.ORIGIN, {
   recovery: makeRecoveryStrategy(),
 });
 
-const authHttp = AuthContract.httpGroup(AuthApi);
-
 const authHttps = Http.make(appAuth, {
   origin: apiEnv.ORIGIN,
   cookie: { name: sessionCookie },
@@ -328,43 +299,7 @@ const authHttps = Http.make(appAuth, {
 // Proof delivery is not part of authentication: passkeys never leave the
 // browser and verification codes are delivered by EnterpriseAuth.
 
-const apiRoot = HttpApi.make("Mattrax")
-  .add(enterpriseAccountApi)
-  .add(enterpriseAdminApi)
-  .add(enterpriseApi)
-  .add(enterpriseApplicationApi)
-  .add(enterpriseCutoverApi)
-  .add(enterpriseGroupApi)
-  .add(enterpriseAdeApi)
-  .add(enterpriseAttributeApi)
-  .add(enterpriseDashboardApi)
-  .add(enterpriseDeviceViewApi)
-  .add(enterpriseDeviceHandoverApi)
-  .add(enterpriseIdentityApi)
-  .add(enterpriseOnboardingApi)
-  .add(enterpriseUserApi)
-  .add(enterpriseSoftwareUpdateApi)
-  .add(enterpriseOsPolicyApi)
-  .add(enterpriseListApi)
-  .add(enterpriseSoftwareCatalogueApi)
-  .add(enterpriseWindowsApi)
-  .add(enterpriseApprovalApi)
-  .add(enterpriseScopeTagApi)
-  .add(fleetMigrationApi)
-  .add(scriptApi)
-  .add(scriptAgentApi)
-  .add(restrictedSoftwareApi)
-  .add(restrictedSoftwareAgentApi)
-  .add(authHttp)
-  .add(appleMdmApi)
-  .annotateMerge(
-    OpenApi.annotations({
-      title: "Mattrax Cloud API",
-      version,
-      description: "The Mattrax Cloud API",
-      servers: [{ url: "/" }],
-    }),
-  );
+const apiRoot = servedApiRoot;
 
 /**
  * The OpenAPI document is static for a build. Building it lazily once per
