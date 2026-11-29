@@ -1461,7 +1461,8 @@ export const createApiRuntime = (
   const handlers = new WeakMap<Env, ReturnType<typeof getAppHandler>>();
 
   const appHandler = (env: Env) => {
-    if (!options.cacheHandler) return getAppHandler(env, cryptoLayer, httpClientLayer, false);
+    if (!options.cacheHandler)
+      return getAppHandler(env, cryptoLayer, httpClientLayer, false);
 
     let handler = handlers.get(env);
 
