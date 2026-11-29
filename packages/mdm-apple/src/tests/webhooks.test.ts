@@ -575,6 +575,166 @@ describe("webhook delivery", () => {
   });
 });
 
+describe("webhook backoff", () => {
+  it("waits between retries instead of bursting the endpoint", async () => {
+    const { db } = await setup();
+    let calls = 0;
+    let started!: () => void;
+    const startedPromise = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const fetch: typeof globalThis.fetch = async () => {
+      calls += 1;
+      started();
+
+      return new Response("nope", { status: 503 });
+    };
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(
+          dispatchWebhookEvent(
+            webhookDb(db),
+            { organizationId: "org-1", type: "device.enrolled", id: "evt_backoff" },
+            { authSecret, now, attempts: 3, retryBaseDelayMs: 250 },
+          ).pipe(Effect.provide(transportLayer(fetch))),
+          { startImmediately: true },
+        );
+
+        yield* Effect.promise(() => startedPromise);
+        expect(calls).toBe(1);
+
+        // The first retry waits at least 0.8x the base delay (200ms), so a
+        // short wait must not produce another request.
+        yield* Effect.sleep("20 millis");
+        expect(calls).toBe(1);
+
+        yield* Fiber.join(fiber);
+      }),
+    );
+
+    expect(calls).toBe(3);
+    expect(deliveries(db)[0]).toMatchObject({
+      status: "failed",
+      attempt: 3,
+      responseStatus: 503,
+      error: "Endpoint responded with HTTP 503",
+    });
+  });
+
+  it("does not retry a permanent client error", async () => {
+    const { db } = await setup();
+    const { calls, fetch } = countingFetch(() => new Response("nope", { status: 400 }));
+
+    await runWithFetch(
+      dispatchWebhookEvent(
+        webhookDb(db),
+        { organizationId: "org-1", type: "device.enrolled", id: "evt_permanent" },
+        { authSecret, now, attempts: 3, retryBaseDelayMs: 1 },
+      ),
+      fetch,
+    );
+
+    expect(calls).toHaveLength(1);
+    expect(deliveries(db)[0]).toMatchObject({
+      status: "failed",
+      attempt: 1,
+      responseStatus: 400,
+    });
+  });
+
+  it.each([408, 425, 429])("retries HTTP %i with backoff", async (status) => {
+    const { db } = await setup();
+    const { calls, fetch } = countingFetch(() => new Response("busy", { status }));
+
+    await runWithFetch(
+      dispatchWebhookEvent(
+        webhookDb(db),
+        { organizationId: "org-1", type: "device.enrolled", id: `evt_retry_${status}` },
+        { authSecret, now, attempts: 2, retryBaseDelayMs: 0 },
+      ),
+      fetch,
+    );
+
+    expect(calls).toHaveLength(2);
+    expect(deliveries(db)[0]).toMatchObject({
+      status: "failed",
+      attempt: 2,
+      responseStatus: status,
+    });
+  });
+
+  it("retries a transport failure", async () => {
+    const { db } = await setup();
+    let calls = 0;
+    const fetch: typeof globalThis.fetch = async () => {
+      calls += 1;
+
+      if (calls === 1) throw new Error("connection reset");
+
+      return new Response("ok", { status: 200 });
+    };
+
+    await runWithFetch(
+      dispatchWebhookEvent(
+        webhookDb(db),
+        { organizationId: "org-1", type: "device.enrolled", id: "evt_retry_transport" },
+        { authSecret, now, attempts: 2, retryBaseDelayMs: 0 },
+      ),
+      fetch,
+    );
+
+    expect(calls).toBe(2);
+    expect(deliveries(db)[0]).toMatchObject({ status: "succeeded", attempt: 2 });
+  });
+
+  it("does not retry a redirect", async () => {
+    const { db } = await setup();
+    const { calls, fetch } = countingFetch(() => new Response(null, { status: 302 }));
+
+    await runWithFetch(
+      dispatchWebhookEvent(
+        webhookDb(db),
+        { organizationId: "org-1", type: "device.enrolled", id: "evt_redirect" },
+        { authSecret, now, attempts: 3, retryBaseDelayMs: 0 },
+      ),
+      fetch,
+    );
+
+    expect(calls).toHaveLength(1);
+    expect(deliveries(db)[0]).toMatchObject({
+      status: "failed",
+      attempt: 1,
+      responseStatus: 302,
+    });
+  });
+
+  it("records the successful attempt after a transient failure", async () => {
+    const { db } = await setup();
+    let calls = 0;
+    const fetch: typeof globalThis.fetch = async () => {
+      calls += 1;
+
+      return calls === 1
+        ? new Response("nope", { status: 503 })
+        : new Response("ok", { status: 200 });
+    };
+
+    await runWithFetch(
+      dispatchWebhookEvent(
+        webhookDb(db),
+        { organizationId: "org-1", type: "device.enrolled", id: "evt_recovered" },
+        { authSecret, now, attempts: 3, retryBaseDelayMs: 0 },
+      ),
+      fetch,
+    );
+
+    expect(calls).toBe(2);
+    expect(deliveries(db)[0]).toMatchObject({ status: "succeeded", attempt: 2 });
+    expect(endpoints(db)[0]).toMatchObject({ lastDeliveryStatus: "succeeded" });
+  });
+});
+
 describe("webhook retries", () => {
   it("retries a failed delivery once and records the new attempt", async () => {
     const { db } = await setup();
