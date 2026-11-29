@@ -98,7 +98,10 @@ export type AnalyticsConfig = {
   readonly deliveryTimeoutMs?: number;
   /** Maximum concurrent batch requests per request/session. Defaults to 8. */
   readonly maxInFlight?: number;
-  /** Observable delivery failure; the warning stays for unstructured logs. */
+  /**
+   * Observable delivery failure. When omitted the `warn` callback is the
+   * diagnostic sink; `flush` itself never rejects.
+   */
   readonly onDeliveryFailure?: (error: AnalyticsDeliveryError) => void;
   /** Test seam; production creates the PostHog edge client. */
   readonly client?: AnalyticsClient;
@@ -121,6 +124,11 @@ export type RequestAnalytics = {
   identify(identity: AnalyticsIdentity): void;
   capture(event: string, properties?: AnalyticsProperties): void;
   captureError(cause: unknown, properties?: AnalyticsProperties): void;
+  /**
+   * Best-effort drain of the request/session's bounded in-flight batches.
+   * The promise is not cancellable; a host should hand it to `waitUntil` (or
+   * an equivalent keep-alive) rather than awaiting it on the response path.
+   */
   flush(): Promise<void>;
 };
 
@@ -262,8 +270,8 @@ const createClient = (config: AnalyticsConfig & { key: string }): AnalyticsClien
       : DEFAULT_ANALYTICS_MAX_IN_FLIGHT;
   /**
    * One request/session owns its in-flight sends. The set is bounded so a slow
-   * endpoint cannot grow memory for the lifetime of an isolate, and it drains
-   * to empty as each deadline expires, so `flush` always awaits finite work.
+   * endpoint cannot grow memory for the lifetime of that request/session, and
+   * it drains to empty as each deadline expires, so `flush` awaits finite work.
    */
   const pending = new Set<Promise<void>>();
 

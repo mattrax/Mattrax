@@ -35,7 +35,7 @@ export type RelayAnalytics = {
   readonly enabled: boolean;
   /** Best-effort; never throws and never delays the relay response. */
   push(auth: RelayAnalyticsAuth, outcome: "ok" | "error"): void;
-  /** Wait for every flush started by `push`. Never rejects. */
+  /** Wait for flushes started before this call. Never rejects; bounded. */
   flush(): Promise<void>;
 };
 
@@ -99,6 +99,12 @@ export const createRelayAnalyticsTeardown = (
 /** Hosted Cloud authenticates the relay with SERVICES_TOKEN; it has no deployment id. */
 const sharedSecretIdentity = "relay:shared-secret";
 
+/**
+ * Best-effort cap for relay sessions whose flush has not settled. A relay at
+ * high volume with an unavailable PostHog must not grow this set unbounded.
+ */
+export const MAX_RELAY_ANALYTICS_IN_FLIGHT = 64;
+
 export const createRelayAnalytics = (config: RelayAnalyticsConfig = {}): RelayAnalytics => {
   const key = config.key?.trim();
   const enabled = Boolean(config.client || key);
@@ -115,6 +121,16 @@ export const createRelayAnalytics = (config: RelayAnalyticsConfig = {}): RelayAn
       .finally(() => {
         inFlight.delete(tracked);
       });
+
+    if (inFlight.size >= MAX_RELAY_ANALYTICS_IN_FLIGHT) {
+      // The promise is still observed by the catch above; only shutdown
+      // tracking is dropped under sustained provider pressure.
+      config.warn?.(
+        `PostHog relay analytics dropped shutdown tracking after ${MAX_RELAY_ANALYTICS_IN_FLIGHT} in-flight flushes`,
+      );
+
+      return;
+    }
 
     inFlight.add(tracked);
   };
@@ -154,7 +170,9 @@ export const createRelayAnalytics = (config: RelayAnalyticsConfig = {}): RelayAn
       track(session.flush());
     },
     flush: async () => {
-      while (inFlight.size > 0) await Promise.all(Array.from(inFlight));
+      // One snapshot bounds the drain: a provider that never settles cannot
+      // hold shutdown open while new flushes keep arriving.
+      if (inFlight.size > 0) await Promise.all(Array.from(inFlight));
     },
   };
 };

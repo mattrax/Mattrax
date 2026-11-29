@@ -4,7 +4,7 @@ import { Option, Schema } from "effect";
 import type { RaisedFailure } from "~/lib/errors";
 import { registerPostHogReader } from "./posthog-context";
 import { sanitizePostHogCapture } from "./posthog-sanitize";
-import { AnalyticsDeliveryError, AnalyticsQueue, AnalyticsStorageQueue } from "./analytics-queue";
+import { AnalyticsQueue, AnalyticsQueueError, AnalyticsStorageQueue } from "./analytics-queue";
 
 /**
  * Minimal browser analytics client.
@@ -178,9 +178,10 @@ const sendBatch = async (batch: ReadonlyArray<CapturedEvent>): Promise<void> => 
     timer = setTimeout(() => {
       controller.abort();
       reject(
-        new AnalyticsDeliveryError(
+        new AnalyticsQueueError(
           "timeout",
           `Analytics delivery exceeded ${ANALYTICS_DELIVERY_TIMEOUT_MS}ms`,
+          { retryable: true },
         ),
       );
     }, ANALYTICS_DELIVERY_TIMEOUT_MS);
@@ -196,23 +197,46 @@ const sendBatch = async (batch: ReadonlyArray<CapturedEvent>): Promise<void> => 
         mode: "cors",
         signal: controller.signal,
       }).then((response) => {
-        if (!response.ok)
-          throw new AnalyticsDeliveryError(
+        if (response.ok) return;
+
+        const status = response.status;
+
+        // 401/403/413-style client errors will not succeed on the same payload.
+        // 413 can succeed after splitting, and 408/429/5xx are transient.
+        if (status === 413) {
+          const splittable = batch.length > 1;
+
+          throw new AnalyticsQueueError(
             "http_status",
-            `Analytics endpoint responded ${response.status}`,
+            `Analytics endpoint rejected an oversized batch (${status})`,
+            { status, retryable: splittable, splitBatches: splittable },
           );
+        }
+
+        throw new AnalyticsQueueError("http_status", `Analytics endpoint responded ${status}`, {
+          status,
+          retryable: status === 408 || status === 429 || status >= 500,
+        });
       }),
       deadline,
     ]);
   } catch (error) {
-    if (error instanceof AnalyticsDeliveryError) throw error;
+    if (error instanceof AnalyticsQueueError) throw error;
 
-    throw new AnalyticsDeliveryError(
-      controller.signal.aborted ? "timeout" : "send_failed",
-      controller.signal.aborted
+    const aborted = controller.signal.aborted;
+
+    throw new AnalyticsQueueError(
+      aborted ? "timeout" : "send_failed",
+      aborted
         ? `Analytics delivery exceeded ${ANALYTICS_DELIVERY_TIMEOUT_MS}ms`
         : "Analytics delivery failed",
-      error,
+      {
+        cause: error,
+        retryable: true,
+        // A payload that fails before the response may be too large for the
+        // endpoint; retry halves rather than the unchanged batch.
+        splitBatches: !aborted && error instanceof TypeError,
+      },
     );
   } finally {
     if (timer !== undefined) clearTimeout(timer);
@@ -231,9 +255,10 @@ const flush = (beacon = false): Promise<void> => {
         ),
       ).then((sent) => {
         if (!sent)
-          throw new AnalyticsDeliveryError(
+          throw new AnalyticsQueueError(
             "beacon_rejected",
             "The browser rejected the analytics beacon",
+            { retryable: true },
           );
       }),
     );
@@ -315,7 +340,14 @@ const start = (server = isServer): void => {
   ready = true;
 
   registerPostHogReader(() => ({ distinctId, sessionId }));
-  analyticsQueue = new AnalyticsQueue({ delay: FLUSH_AFTER_MILLIS, send: sendBatch });
+  analyticsQueue = new AnalyticsQueue({
+    delay: FLUSH_AFTER_MILLIS,
+    send: sendBatch,
+    maxPending: MAX_QUEUE,
+    onError: (error) => {
+      console.warn(`mattrax analytics: ${error.reason}: ${error.message}`);
+    },
+  });
 
   document.addEventListener(
     "click",
