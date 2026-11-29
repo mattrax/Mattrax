@@ -44,6 +44,8 @@ const exchange = (options: {
   readonly oidc: ReturnType<typeof oidc>;
   readonly nonce?: string;
   readonly fetch?: typeof globalThis.fetch;
+  readonly timeoutMs?: number;
+  readonly retryAttempts?: number;
 }) =>
   Effect.runPromise(
     exchangeSsoCode({
@@ -54,6 +56,8 @@ const exchange = (options: {
       redirectUri: "https://app.test/api/v1/sso/azure/callback",
       nonce: options.nonce ?? "nonce-1",
       oidc: options.oidc as never,
+      ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+      ...(options.retryAttempts === undefined ? {} : { retryAttempts: options.retryAttempts }),
     }).pipe(Effect.provideService(FetchHttpClient.Fetch, options.fetch ?? tokenFetch)),
   );
 
@@ -86,6 +90,36 @@ describe("BYOD SSO code exchange", () => {
       ok: false,
       failure: { code: "idp_unavailable" },
     });
+  });
+
+  it("retries a transient token endpoint transport failure", async () => {
+    let calls = 0;
+
+    const flaky: typeof globalThis.fetch = async () => {
+      calls += 1;
+
+      if (calls === 1) throw new TypeError("network down");
+
+      return new Response(JSON.stringify({ id_token: "id-token" }), { status: 200 });
+    };
+
+    await expect(
+      exchange({ oidc: oidc({}), fetch: flaky, retryAttempts: 1, timeoutMs: 1_000 }),
+    ).resolves.toMatchObject({ ok: true, email: "student@school.example" });
+    expect(calls).toBe(2);
+  });
+
+  it("times out a token exchange that never answers", async () => {
+    const hanging: typeof globalThis.fetch = () => new Promise<Response>(() => {});
+    const startedAt = Date.now();
+
+    await expect(
+      exchange({ oidc: oidc({}), fetch: hanging, retryAttempts: 0, timeoutMs: 20 }),
+    ).resolves.toMatchObject({
+      ok: false,
+      failure: { code: "idp_unavailable" },
+    });
+    expect(Date.now() - startedAt).toBeLessThan(2_000);
   });
 
   it("rejects a token endpoint failure", async () => {

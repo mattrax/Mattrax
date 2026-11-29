@@ -1,9 +1,9 @@
 import { ByodEnrollmentId } from "@mattrax/crypto";
-import { Effect, Layer, Stream } from "effect";
-import { HttpRouter, HttpServerResponse } from "effect/http";
+import { Data, Effect, Layer, Schedule, Stream } from "effect";
+import { FetchHttpClient, HttpClient, HttpClientRequest, HttpRouter, HttpServerResponse } from "effect/http";
 import { and, eq, gt, isNull } from "drizzle-orm";
 import { Db, schema } from "@mattrax/enterprise-core";
-import { EnterpriseService } from "@mattrax/enterprise-domain";
+import { EnterpriseService, isWebhookUrlAllowed } from "@mattrax/enterprise-domain";
 import { appleByodTokenProblem } from "./appleByodDocument.js";
 import { createAppleByodRateLimiter } from "./appleByodRateLimit.js";
 
@@ -222,6 +222,256 @@ export const readBoundedBody = (
     }
 
     return { ok: true as const, body };
+  });
+
+/** Apple follows at most three same-domain hops during discovery. */
+export const APPLE_BYOD_DISCOVERY_MAX_HOPS = 3;
+
+/** A hanging discovery endpoint must fail the test, not the request. */
+export const APPLE_BYOD_DISCOVERY_TIMEOUT_MS = 5_000;
+
+export const APPLE_BYOD_DISCOVERY_RETRY_ATTEMPTS = 2;
+
+const APPLE_BYOD_DISCOVERY_RETRY_BASE_DELAY_MS = 100;
+
+/** A discovery hop that never produced a usable response. */
+export class AppleByodDiscoveryError extends Data.TaggedError("AppleByodDiscoveryError")<{
+  readonly reason: "unreachable" | "timeout" | "body";
+  readonly message: string;
+  readonly cause: unknown;
+}> {}
+
+export type AppleByodDiscoveryHop = {
+  readonly status: number;
+  readonly location: string | undefined;
+  readonly contentType: string | undefined;
+  readonly text: string;
+};
+
+/**
+ * Fetch one discovery hop with a deadline and a bounded retry for transport
+ * failures. Redirects are left to the caller so every hop can be validated
+ * against the selected domain before it is followed.
+ */
+export const fetchAppleByodDiscoveryHop = (
+  url: URL,
+  options: { readonly timeoutMs?: number; readonly retryAttempts?: number } = {},
+): Effect.Effect<AppleByodDiscoveryHop, AppleByodDiscoveryError> => {
+  const timeoutMs = options.timeoutMs ?? APPLE_BYOD_DISCOVERY_TIMEOUT_MS;
+
+  const request = HttpClientRequest.get(url).pipe(
+    HttpClientRequest.setHeader("accept", "application/json"),
+  );
+
+  return Effect.gen(function* () {
+    const response = yield* HttpClient.execute(request).pipe(
+      Effect.mapError(
+        (cause) =>
+          new AppleByodDiscoveryError({
+            reason: "unreachable",
+            message: "Could not reach https://" + url.host + "/.",
+            cause,
+          }),
+      ),
+    );
+
+    const text = yield* response.text.pipe(
+      Effect.mapError(
+        (cause) =>
+          new AppleByodDiscoveryError({
+            reason: "body",
+            message: "The discovery response body could not be read.",
+            cause,
+          }),
+      ),
+    );
+
+    return {
+      status: response.status,
+      location: response.headers["location"],
+      contentType: response.headers["content-type"],
+      text,
+    };
+  }).pipe(
+    Effect.provide(FetchHttpClient.layer),
+    // Manual redirects keep every hop on the same-origin allowlist.
+    Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
+    Effect.retry({
+      schedule: Schedule.exponential(APPLE_BYOD_DISCOVERY_RETRY_BASE_DELAY_MS),
+      times: options.retryAttempts ?? APPLE_BYOD_DISCOVERY_RETRY_ATTEMPTS,
+    }),
+    Effect.timeoutOrElse({
+      duration: timeoutMs,
+      orElse: () =>
+        Effect.fail(
+          new AppleByodDiscoveryError({
+            reason: "timeout",
+            message: `https://${url.host}/ did not answer within ${timeoutMs}ms.`,
+            cause: new Error("discovery timed out"),
+          }),
+        ),
+    }),
+  );
+};
+
+export type AppleByodDiscoveryReport = {
+  readonly ok: boolean;
+  readonly status: string | undefined;
+  readonly contentType: string | undefined;
+  readonly body: string | undefined;
+  readonly errors: ReadonlyArray<string>;
+};
+
+/**
+ * Fetch the discovery document over the public origin, following only
+ * same-domain redirects. Workers cannot inspect DNS, so the selected domain is
+ * the SSRF bound; the same limitation is documented for webhooks.
+ *
+ * Transport failures are folded into the report's errors so the admin test
+ * shows a cause-specific message, while the hop API keeps its typed failure.
+ */
+export const probeAppleByodDiscovery = (input: {
+  readonly organizationId: string;
+  readonly domain: string;
+  readonly timeoutMs?: number;
+  readonly retryAttempts?: number;
+}): Effect.Effect<AppleByodDiscoveryReport> =>
+  Effect.gen(function* () {
+    const allowedHosts = new Set([input.domain]);
+    const failures: string[] = [];
+    let current = new URL(
+      "https://" +
+        input.domain +
+        "/.well-known/com.apple.remotemanagement?user-identifier=" +
+        encodeURIComponent("byod-check@" + input.domain) +
+        "&model-family=iPhone",
+    );
+
+    if (!isWebhookUrlAllowed(current.toString())) {
+      return {
+        ok: false as const,
+        status: undefined,
+        contentType: undefined,
+        body: undefined,
+        errors: ["The selected domain is not a public HTTPS hostname."],
+      };
+    }
+
+    let response: AppleByodDiscoveryHop | undefined;
+
+    for (let hop = 0; hop < APPLE_BYOD_DISCOVERY_MAX_HOPS; hop++) {
+      response = yield* fetchAppleByodDiscoveryHop(current, {
+        ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
+        ...(input.retryAttempts === undefined ? {} : { retryAttempts: input.retryAttempts }),
+      }).pipe(
+        Effect.catchTag("AppleByodDiscoveryError", (error) =>
+          Effect.logWarning("Apple BYOD discovery hop failed", error).pipe(
+            Effect.map(() => {
+              failures.push(error.message);
+
+              return undefined;
+            }),
+          ),
+        ),
+      );
+
+      if (!response) break;
+
+      if (response.status < 300 || response.status >= 400) break;
+
+      const location = response.location;
+
+      if (!location) {
+        failures.push("The discovery endpoint redirected without a Location header.");
+
+        break;
+      }
+
+      const next = new URL(location, current);
+
+      if (!allowedHosts.has(next.hostname.toLowerCase()) || !isWebhookUrlAllowed(next.toString())) {
+        failures.push("The discovery endpoint redirected outside the selected domain.");
+
+        break;
+      }
+
+      current = next;
+    }
+
+    if (!response) {
+      return {
+        ok: false as const,
+        status: undefined,
+        contentType: undefined,
+        body: undefined,
+        errors: failures.length > 0 ? failures : ["The discovery endpoint did not respond."],
+      };
+    }
+
+    const contentType = response.contentType;
+    const text = response.text;
+    const body = text.length > 2_000 ? text.slice(0, 2_000) + "..." : text;
+
+    if (response.status !== 200) {
+      failures.push("The discovery endpoint answered HTTP " + response.status + ".");
+    }
+
+    if (!contentType?.toLowerCase().includes("application/json")) {
+      failures.push("The discovery endpoint did not answer with application/json.");
+    }
+
+    let decoded: unknown;
+
+    try {
+      decoded = JSON.parse(text);
+    } catch {
+      decoded = undefined;
+      failures.push("The discovery response is not valid JSON.");
+    }
+
+    const servers =
+      decoded && typeof decoded === "object" && "Servers" in decoded
+        ? (decoded as { Servers?: unknown }).Servers
+        : undefined;
+    const first = Array.isArray(servers) && servers.length === 1 ? servers[0] : undefined;
+    const version =
+      first && typeof first === "object" && "Version" in first
+        ? (first as { Version?: unknown }).Version
+        : undefined;
+    const baseUrl =
+      first && typeof first === "object" && "BaseURL" in first
+        ? (first as { BaseURL?: unknown }).BaseURL
+        : undefined;
+
+    if (version !== "mdm-byod") {
+      failures.push('The document must contain exactly one server with Version "mdm-byod".');
+    }
+
+    if (typeof baseUrl !== "string") {
+      failures.push("The document is missing a string BaseURL.");
+    } else {
+      try {
+        const parsed = new URL(baseUrl);
+
+        if (parsed.protocol !== "https:") failures.push("BaseURL must use https.");
+
+        if (!allowedHosts.has(parsed.hostname.toLowerCase()))
+          failures.push("BaseURL points at a host outside this tenant.");
+
+        if (parsed.pathname !== "/mdm/apple/byod/" + input.organizationId + "/enroll")
+          failures.push("BaseURL does not point at this tenant's BYOD enrollment endpoint.");
+      } catch {
+        failures.push("BaseURL is not a valid absolute URL.");
+      }
+    }
+
+    return {
+      ok: failures.length === 0,
+      status: String(response.status),
+      contentType,
+      body,
+      errors: failures,
+    };
   });
 
 /** Build the discovery response so its content type and cache policy are testable. */

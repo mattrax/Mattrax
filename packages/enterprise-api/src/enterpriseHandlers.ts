@@ -128,7 +128,6 @@ import {
   policyApplicationKey,
   normalizeBrandColor,
   resolveTenantBranding,
-  isWebhookUrlAllowed,
   validateTenantBranding,
   dynamicGroupRulesProblem,
   dynamicGroupRuleGroupIds,
@@ -457,6 +456,7 @@ import {
   appleByodDocumentJson,
   normalizeAppleByodDomain,
 } from "./appleByodDocument.js";
+import { probeAppleByodDiscovery } from "./appleByod.js";
 import { certificateDer } from "@mattrax/scep";
 import { extractMobileconfigPlist, parseMobileconfigPreview } from "@mattrax/enterprise-backend";
 import { parseStoredCredentialScopes } from "@mattrax/enterprise-backend";
@@ -7616,158 +7616,6 @@ export const createEnterpriseService = ({
           Boolean(config?.validatedAt) &&
           (!hardwareRequired || Boolean(config?.hardwareValidatedAt)),
         blockers,
-      };
-    });
-
-  /**
-   * Fetch the discovery document over the public origin, following only
-   * same-domain redirects. Workers cannot inspect DNS, so the selected domain
-   * is the SSRF bound; the same limitation is documented for webhooks.
-   */
-  const fetchAppleByodDiscovery = (input: {
-    readonly organizationId: string;
-    readonly domain: string;
-  }) =>
-    Effect.gen(function* () {
-      const allowedHosts = new Set([input.domain]);
-      const failures: string[] = [];
-      let current = new URL(
-        "https://" +
-          input.domain +
-          "/.well-known/com.apple.remotemanagement?user-identifier=" +
-          encodeURIComponent("byod-check@" + input.domain) +
-          "&model-family=iPhone",
-      );
-
-      if (!isWebhookUrlAllowed(current.toString())) {
-        return {
-          ok: false as const,
-          status: undefined,
-          contentType: undefined,
-          body: undefined,
-          errors: ["The selected domain is not a public HTTPS hostname."],
-        };
-      }
-
-      let response: Response | undefined;
-
-      for (let hop = 0; hop < 3; hop++) {
-        response = yield* Effect.tryPromise({
-          try: () =>
-            fetch(current, {
-              method: "GET",
-              redirect: "manual",
-              headers: { accept: "application/json" },
-              signal: AbortSignal.timeout(5_000),
-            }),
-          catch: () => new Error("request failed"),
-        }).pipe(Effect.catch(() => Effect.succeed(undefined)));
-
-        if (!response) {
-          failures.push("Could not reach https://" + current.host + "/.");
-
-          break;
-        }
-
-        if (response.status < 300 || response.status >= 400) break;
-
-        const location = response.headers.get("location");
-
-        if (!location) {
-          failures.push("The discovery endpoint redirected without a Location header.");
-
-          break;
-        }
-
-        const next = new URL(location, current);
-
-        if (
-          !allowedHosts.has(next.hostname.toLowerCase()) ||
-          !isWebhookUrlAllowed(next.toString())
-        ) {
-          failures.push("The discovery endpoint redirected outside the selected domain.");
-
-          break;
-        }
-
-        current = next;
-      }
-
-      if (!response) {
-        return {
-          ok: false as const,
-          status: undefined,
-          contentType: undefined,
-          body: undefined,
-          errors: failures.length > 0 ? failures : ["The discovery endpoint did not respond."],
-        };
-      }
-
-      const contentType = response.headers.get("content-type") ?? undefined;
-      const text = yield* Effect.tryPromise(() => response!.text()).pipe(
-        Effect.catch(() => Effect.succeed("")),
-      );
-      const body = text.length > 2_000 ? text.slice(0, 2_000) + "..." : text;
-
-      if (response.status !== 200) {
-        failures.push("The discovery endpoint answered HTTP " + response.status + ".");
-      }
-
-      if (!contentType?.toLowerCase().includes("application/json")) {
-        failures.push("The discovery endpoint did not answer with application/json.");
-      }
-
-      let decoded: unknown;
-
-      try {
-        decoded = JSON.parse(text);
-      } catch {
-        decoded = undefined;
-        failures.push("The discovery response is not valid JSON.");
-      }
-
-      const servers =
-        decoded && typeof decoded === "object" && "Servers" in decoded
-          ? (decoded as { Servers?: unknown }).Servers
-          : undefined;
-      const first = Array.isArray(servers) && servers.length === 1 ? servers[0] : undefined;
-      const version =
-        first && typeof first === "object" && "Version" in first
-          ? (first as { Version?: unknown }).Version
-          : undefined;
-      const baseUrl =
-        first && typeof first === "object" && "BaseURL" in first
-          ? (first as { BaseURL?: unknown }).BaseURL
-          : undefined;
-
-      if (version !== "mdm-byod") {
-        failures.push('The document must contain exactly one server with Version "mdm-byod".');
-      }
-
-      if (typeof baseUrl !== "string") {
-        failures.push("The document is missing a string BaseURL.");
-      } else {
-        try {
-          const parsed = new URL(baseUrl);
-
-          if (parsed.protocol !== "https:") failures.push("BaseURL must use https.");
-
-          if (!allowedHosts.has(parsed.hostname.toLowerCase()))
-            failures.push("BaseURL points at a host outside this tenant.");
-
-          if (parsed.pathname !== "/mdm/apple/byod/" + input.organizationId + "/enroll")
-            failures.push("BaseURL does not point at this tenant's BYOD enrollment endpoint.");
-        } catch {
-          failures.push("BaseURL is not a valid absolute URL.");
-        }
-      }
-
-      return {
-        ok: failures.length === 0,
-        status: String(response.status),
-        contentType,
-        body,
-        errors: failures,
       };
     });
 
@@ -19461,7 +19309,7 @@ export const createEnterpriseService = ({
             }),
           );
 
-        const result = yield* fetchAppleByodDiscovery({ organizationId, domain });
+        const result = yield* probeAppleByodDiscovery({ organizationId, domain });
         const checkedAt = now();
 
         // Only a test of the saved domain may stamp it; testing a different
@@ -35469,7 +35317,20 @@ export const createEnterpriseService = ({
           ? { "set-cookie": registrationNonceCookie(rotatedNonce, audience.startsWith("https:")) }
           : {};
 
-        if (tokenAttempted && (yield* proveRegistrationEmail(proof))) {
+        // A verifier outage or timeout is logged and treated as "no proof";
+        // the ordinary emailed code remains available.
+        let emailProven = false;
+
+        if (tokenAttempted)
+          emailProven = yield* proveRegistrationEmail(proof).pipe(
+            Effect.catchTag("RegistrationTokenVerificationError", (error) =>
+              Effect.logWarning("Registration email verification failed", error).pipe(
+                Effect.as(false),
+              ),
+            ),
+          );
+
+        if (emailProven) {
           const code = generateEmailCode();
           const codeHash = yield* emailCodeHash(authSecret, `register:${address}`, code);
           const grant = registrationGrant();

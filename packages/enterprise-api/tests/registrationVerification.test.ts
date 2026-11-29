@@ -8,6 +8,7 @@ import {
 } from "@mattrax/enterprise-domain";
 import {
   proveRegistrationEmail,
+  RegistrationTokenVerificationError,
   RegistrationTokenVerifier,
   registrationAudience,
   registrationTokenAttempted,
@@ -96,23 +97,33 @@ describe("registration audience", () => {
   });
 });
 
-const verifierFake = (outcome: "ok" | "invalid" | "throws") => {
+const verifierFake = (outcome: "ok" | "invalid" | "throws" | "hangs") => {
   const calls: Array<VerifyEmailTokenInput> = [];
   const service = RegistrationTokenVerifier.of({
     verify: (input) => {
       calls.push(input);
 
+      if (outcome === "hangs") return Effect.never;
+
       return outcome === "throws"
-        ? Promise.reject(new Error("issuer unreachable"))
-        : Promise.resolve({ ok: outcome === "ok" });
+        ? Effect.fail(
+            new RegistrationTokenVerificationError({
+              reason: "unavailable",
+              message: "The issuer is unreachable.",
+              cause: new Error("issuer unreachable"),
+            }),
+          )
+        : Effect.succeed({ ok: outcome === "ok" });
     },
   });
 
   return { calls, service };
 };
 
-const verifyWith = <A>(effect: Effect.Effect<A>, service: RegistrationTokenVerifier.Service) =>
-  Effect.runPromise(effect.pipe(Effect.provideService(RegistrationTokenVerifier, service)));
+const verifyWith = <A, E>(
+  effect: Effect.Effect<A, E>,
+  service: RegistrationTokenVerifier.Service,
+) => Effect.runPromise(effect.pipe(Effect.provideService(RegistrationTokenVerifier, service)));
 
 describe("registration email token proof", () => {
   it("verifies when the token and this session's nonce are present", async () => {
@@ -144,10 +155,57 @@ describe("registration email token proof", () => {
     await expect(verifyWith(proveRegistrationEmail(proof()), service)).resolves.toBe(false);
   });
 
-  it("is invalid when verification throws", async () => {
+  it("retries one transient issuer failure before giving up", async () => {
+    let calls = 0;
+
+    const service = RegistrationTokenVerifier.of({
+      verify: () =>
+        Effect.suspend(() => {
+          calls += 1;
+
+          return calls === 1
+            ? Effect.fail(
+                new RegistrationTokenVerificationError({
+                  reason: "unavailable",
+                  message: "The issuer is unreachable.",
+                  cause: new Error("issuer unreachable"),
+                }),
+              )
+            : Effect.succeed({ ok: true });
+        }),
+    });
+
+    await expect(verifyWith(proveRegistrationEmail(proof()), service)).resolves.toBe(true);
+    expect(calls).toBe(2);
+  });
+
+  it("keeps an unreachable issuer as a typed failure", async () => {
     const { service } = verifierFake("throws");
 
-    await expect(verifyWith(proveRegistrationEmail(proof()), service)).resolves.toBe(false);
+    const error = await Effect.runPromise(
+      Effect.flip(
+        proveRegistrationEmail(proof()).pipe(
+          Effect.provideService(RegistrationTokenVerifier, service),
+        ),
+      ),
+    );
+
+    expect(error).toMatchObject({ _tag: "RegistrationTokenVerificationError", reason: "unavailable" });
+    expect(error.cause).toBeDefined();
+  });
+
+  it("fails a hanging verifier at the deadline", async () => {
+    const { service } = verifierFake("hangs");
+
+    const error = await Effect.runPromise(
+      Effect.flip(
+        proveRegistrationEmail(proof(), { timeoutMs: 20 }).pipe(
+          Effect.provideService(RegistrationTokenVerifier, service),
+        ),
+      ),
+    );
+
+    expect(error).toMatchObject({ _tag: "RegistrationTokenVerificationError", reason: "timeout" });
   });
 
   it("never calls the verifier for a nonce from another session", async () => {
