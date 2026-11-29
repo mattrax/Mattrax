@@ -92,8 +92,8 @@ import type {
   CreateDashboardReportRequest,
   PatchDashboardReportRequest,
   DashboardSummary,
+  CreateDashboardWidgetRequest,
   PatchDashboardWidgetRequest,
-  DashboardWidgetType,
   DynamicGroupKind,
   DynamicGroupRules,
   Entity,
@@ -1743,15 +1743,7 @@ export const enterprise = {
   createDashboardWidget: (
     tenantId: RouteParam,
     dashboardId: RouteParam,
-    payload: {
-      type: DashboardWidgetType;
-      title: string;
-      config: unknown;
-      x?: number;
-      y?: number;
-      w?: number;
-      h?: number;
-    },
+    payload: CreateDashboardWidgetRequest,
   ) =>
     endpoint((api) =>
       api.createDashboardWidget({

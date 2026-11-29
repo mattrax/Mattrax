@@ -4,8 +4,12 @@ import type {
   DashboardQueryRequest,
   DashboardQueryResponse,
   DashboardQueryRow,
+  DashboardWidgetConfig,
 } from "@mattrax/enterprise-domain/client";
-import { DashboardUserFilter, DeviceQuery } from "@mattrax/enterprise-domain/client";
+import {
+  DashboardMarkdownConfig,
+  DashboardWidgetConfig as DashboardWidgetConfigSchema,
+} from "@mattrax/enterprise-domain/client";
 import { Match, Option, Schema } from "effect";
 import { For, Show, createContext, createMemo, createSignal, useContext } from "solid-js";
 import type { JSX } from "@solidjs/web";
@@ -29,23 +33,13 @@ const CHART_COLORS = [
   "var(--green-11)",
 ];
 
-const QueryConfig = Schema.Struct({
-  dataset: Schema.optional(Schema.Literals(["devices", "software", "users"])),
-  query: Schema.optional(DeviceQuery),
-  userFilter: Schema.optional(DashboardUserFilter),
-  label: Schema.optional(Schema.String),
-  dimension: Schema.optional(Schema.String),
-  columns: Schema.optional(Schema.Array(Schema.String)),
-  limit: Schema.optional(Schema.Number),
-});
+/**
+ * Widget config is decoded with the domain schema, so the fields the browser
+ * reads are the fields the backend wrote.
+ */
+const decodeQueryConfig = Schema.decodeUnknownOption(DashboardWidgetConfigSchema);
 
-type QueryConfig = typeof QueryConfig.Type;
-
-const MarkdownConfig = Schema.Struct({ markdown: Schema.optional(Schema.String) });
-
-const decodeQueryConfig = Schema.decodeUnknownOption(QueryConfig);
-
-const decodeMarkdownConfig = Schema.decodeUnknownOption(MarkdownConfig);
+const decodeMarkdownConfig = Schema.decodeUnknownOption(DashboardMarkdownConfig);
 
 const isString = Schema.is(Schema.String);
 
@@ -69,11 +63,11 @@ function settledQueryData<T>(query: {
 }
 
 export const createDashboardWidgetConfigResolver = (
-  decode: (config: unknown) => Option.Option<QueryConfig>,
+  decode: (config: unknown) => Option.Option<DashboardWidgetConfig>,
 ) => {
-  const cache = new WeakMap<object, QueryConfig>();
+  const cache = new WeakMap<object, DashboardWidgetConfig>();
 
-  return (config: unknown): QueryConfig => {
+  return (config: unknown): DashboardWidgetConfig => {
     if (isWeakKey(config)) {
       const cached = cache.get(config);
 
@@ -92,7 +86,7 @@ const resolveQueryConfig = createDashboardWidgetConfigResolver(decodeQueryConfig
 
 const queryRequestForConfig = (
   widget: Pick<DashboardWidget, "type">,
-  config: QueryConfig,
+  config: DashboardWidgetConfig,
 ): DashboardQueryRequest => ({
   dataset: config.dataset ?? "devices",
   query: config.query ?? { all: [] },

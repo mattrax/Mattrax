@@ -18,25 +18,137 @@ export const DashboardDataset = Schema.Literals(["devices", "software", "users"]
 
 export type DashboardDataset = typeof DashboardDataset.Type;
 
+/** Status filter for the user-inventory dataset. */
+export const DashboardUserStatus = Schema.Literals(["active", "disabled"]);
+
+export type DashboardUserStatus = typeof DashboardUserStatus.Type;
+
+export const DashboardUserFilter = Schema.Struct({
+  status: Schema.optional(DashboardUserStatus),
+  source: Schema.optional(Schema.Literals(["manual", "entra", "scim"])),
+});
+
+export type DashboardUserFilter = typeof DashboardUserFilter.Type;
+
 /**
- * Widget configuration is intentionally open-ended JSON so new widget options
- * do not require a migration. The backend normalises and validates it per
- * widget type before writing.
+ * One widget's cell in the twelve-column dashboard grid. The API normalises
+ * stored widgets to integers, and the browser resolves drags against the same
+ * shape.
  */
-export const DashboardWidget = Schema.Struct({
-  id: Schema.String,
-  type: DashboardWidgetType,
-  title: Schema.String,
-  config: Schema.Unknown,
+export const WidgetLayout = Schema.Struct({
   x: Schema.Number,
   y: Schema.Number,
   w: Schema.Number,
   h: Schema.Number,
+});
+
+export type WidgetLayout = typeof WidgetLayout.Type;
+
+/**
+ * Markdown widget configuration.
+ *
+ * The variants below name the fields each widget type reads. They are the
+ * authoritative shapes: the backend normaliser returns one of them and the
+ * browser derives its typed view from the same definitions.
+ */
+export const DashboardMarkdownConfig = Schema.Struct({ markdown: Schema.String });
+
+export type DashboardMarkdownConfig = typeof DashboardMarkdownConfig.Type;
+
+export const DashboardStatConfig = Schema.Struct({
+  dataset: DashboardDataset,
+  query: DeviceQuery,
+  userFilter: Schema.optional(DashboardUserFilter),
+  label: Schema.optional(Schema.String),
+});
+
+export type DashboardStatConfig = typeof DashboardStatConfig.Type;
+
+export const DashboardPieConfig = Schema.Struct({
+  dataset: DashboardDataset,
+  query: DeviceQuery,
+  userFilter: Schema.optional(DashboardUserFilter),
+  dimension: Schema.String,
+});
+
+export type DashboardPieConfig = typeof DashboardPieConfig.Type;
+
+export const DashboardTableConfig = Schema.Struct({
+  dataset: DashboardDataset,
+  query: DeviceQuery,
+  userFilter: Schema.optional(DashboardUserFilter),
+  columns: Schema.optional(Schema.Array(Schema.String)),
+  limit: Schema.optional(Schema.Number),
+});
+
+export type DashboardTableConfig = typeof DashboardTableConfig.Type;
+
+/**
+ * A normalised widget configuration, as the backend writes it. The widget's
+ * `type` selects the variant, so this is a plain union rather than a decode
+ * target: the wire schema keeps every optional field so a stored config always
+ * round-trips.
+ */
+export type NormalizedDashboardWidgetConfig =
+  | DashboardMarkdownConfig
+  | DashboardStatConfig
+  | DashboardPieConfig
+  | DashboardTableConfig;
+
+/**
+ * Widget configuration on the wire. Every variant's fields are optional here
+ * because the union of variants is not self-describing: the config does not
+ * carry the widget `type`, so a strict union decode would be order-dependent.
+ * The widget type decides which fields apply, and the backend normalises the
+ * result to {@link NormalizedDashboardWidgetConfig}.
+ */
+export type DashboardWidgetConfig = {
+  readonly dataset?: DashboardDataset;
+  readonly query?: DeviceQuery;
+  readonly userFilter?: DashboardUserFilter;
+  readonly dimension?: string;
+  readonly columns?: ReadonlyArray<string>;
+  readonly limit?: number;
+  readonly label?: string;
+  readonly markdown?: string;
+};
+
+// SAFETY: `Schema.Struct` for this field set produces exactly the declared
+// shape. The annotations keep the HTTP API group's emitted type under the
+// compiler's declaration-size limit.
+export const DashboardWidgetConfig: Schema.Codec<DashboardWidgetConfig> = Schema.Struct({
+  dataset: Schema.optional(DashboardDataset),
+  query: Schema.optional(DeviceQuery),
+  userFilter: Schema.optional(DashboardUserFilter),
+  dimension: Schema.optional(Schema.String),
+  columns: Schema.optional(Schema.Array(Schema.String)),
+  limit: Schema.optional(Schema.Number),
+  label: Schema.optional(Schema.String),
+  markdown: Schema.optional(Schema.String),
+});
+
+export type DashboardWidget = {
+  readonly id: string;
+  readonly type: DashboardWidgetType;
+  readonly title: string;
+  readonly config: DashboardWidgetConfig;
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+};
+
+export const DashboardWidget: Schema.Codec<DashboardWidget> = Schema.Struct({
+  id: Schema.String,
+  type: DashboardWidgetType,
+  title: Schema.String,
+  config: DashboardWidgetConfig,
+  ...WidgetLayout.fields,
   createdAt: Schema.String,
   updatedAt: Schema.String,
 });
-
-export type DashboardWidget = typeof DashboardWidget.Type;
 
 export const DashboardSummary = Schema.Struct({
   id: Schema.String,
@@ -89,7 +201,7 @@ export type PatchDashboardRequest = typeof PatchDashboardRequest.Type;
 export const CreateDashboardWidgetRequest = Schema.Struct({
   type: DashboardWidgetType,
   title: Schema.String,
-  config: Schema.Unknown,
+  config: DashboardWidgetConfig,
   x: Schema.optional(Schema.Number),
   y: Schema.optional(Schema.Number),
   w: Schema.optional(Schema.Number),
@@ -106,7 +218,7 @@ export type CreateDashboardWidgetRequest = typeof CreateDashboardWidgetRequest.T
 export const PatchDashboardWidgetRequest = Schema.Struct({
   type: Schema.optional(DashboardWidgetType),
   title: Schema.optional(Schema.String),
-  config: Schema.optional(Schema.Unknown),
+  config: Schema.optional(DashboardWidgetConfig),
   x: Schema.optional(Schema.Number),
   y: Schema.optional(Schema.Number),
   w: Schema.optional(Schema.Number),
@@ -128,18 +240,6 @@ export const DashboardLayoutRequest = Schema.Struct({
 });
 
 export type DashboardLayoutRequest = typeof DashboardLayoutRequest.Type;
-
-/** Status filter for the user-inventory dataset. */
-export const DashboardUserStatus = Schema.Literals(["active", "disabled"]);
-
-export type DashboardUserStatus = typeof DashboardUserStatus.Type;
-
-export const DashboardUserFilter = Schema.Struct({
-  status: Schema.optional(DashboardUserStatus),
-  source: Schema.optional(Schema.Literals(["manual", "entra", "scim"])),
-});
-
-export type DashboardUserFilter = typeof DashboardUserFilter.Type;
 
 export const DashboardQueryRequest = Schema.Struct({
   dataset: DashboardDataset,
@@ -226,33 +326,11 @@ export const DashboardQueryBatchResponse = Schema.Struct({
 
 export type DashboardQueryBatchResponse = typeof DashboardQueryBatchResponse.Type;
 
-/** Typed views of the open-ended widget config used by the UI. */
-export type DashboardQueryConfig = {
-  dataset: DashboardDataset;
-  query: DeviceQuery;
-  columns?: ReadonlyArray<string>;
-  limit?: number;
-};
-
-export type DashboardPieConfig = {
-  dataset: DashboardDataset;
-  query: DeviceQuery;
-  dimension: string;
-};
-
-export type DashboardStatConfig = {
-  dataset: DashboardDataset;
-  query: DeviceQuery;
-  label?: string;
-};
-
-export type DashboardMarkdownConfig = { markdown: string };
-
 /** Fallback dashboard used when a tenant has not created one yet. */
 export const defaultOverviewWidgets = (): ReadonlyArray<{
   type: DashboardWidgetType;
   title: string;
-  config: unknown;
+  config: DashboardWidgetConfig;
   x: number;
   y: number;
   w: number;
@@ -460,14 +538,6 @@ export const DashboardReportExportQuery = Schema.Struct({
 
 export type DashboardReportExportQuery = typeof DashboardReportExportQuery.Type;
 
-const WidgetQueryConfig = Schema.Struct({
-  dataset: Schema.optional(DashboardDataset),
-  query: Schema.optional(DeviceQuery),
-  userFilter: Schema.optional(DashboardUserFilter),
-  dimension: Schema.optional(Schema.String),
-  limit: Schema.optional(Schema.Number),
-});
-
 /**
  * The query a widget sends, shared by the browser and the report renderer.
  *
@@ -479,13 +549,10 @@ export const dashboardQueryForWidget = (widget: {
   readonly type: DashboardWidgetType;
   readonly config: unknown;
 }): DashboardQueryRequest => {
-  const config: {
-    readonly dataset?: DashboardDataset;
-    readonly query?: DeviceQuery;
-    readonly userFilter?: DashboardUserFilter;
-    readonly dimension?: string;
-    readonly limit?: number;
-  } = Option.getOrElse(Schema.decodeUnknownOption(WidgetQueryConfig)(widget.config), () => ({}));
+  const config: DashboardWidgetConfig = Option.getOrElse(
+    Schema.decodeUnknownOption(DashboardWidgetConfig)(widget.config),
+    () => ({}),
+  );
 
   return {
     dataset: config.dataset ?? "devices",
