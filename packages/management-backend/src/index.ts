@@ -30,6 +30,64 @@ export class InternalServerError extends Schema.TaggedError<InternalServerError>
   },
 ) {}
 
+/**
+ * The webhook request could not be authenticated: a signature header is
+ * missing, the timestamp is outside the accepted window, or the signature does
+ * not match the body.
+ *
+ * This is a caller/credential fault, not a backend outage, so it is sent as
+ * HTTP 401 and carries a stable reason an operator can act on. The signature,
+ * timestamp and secret are never echoed or logged.
+ */
+export class WebhookUnauthorized extends Schema.TaggedError<WebhookUnauthorized>()(
+  "WebhookUnauthorized",
+  {
+    reason: Schema.Literals(["missing-credentials", "stale-timestamp", "invalid-signature"]),
+  },
+) {}
+
+/**
+ * This backend has no webhook secret configured, so it cannot authenticate any
+ * request. That is a deployment fault rather than an outage of the backend's
+ * dependencies, so it is sent as HTTP 503 and named separately from
+ * `InternalServerError`.
+ */
+export class WebhookNotConfigured extends Schema.TaggedError<WebhookNotConfigured>()(
+  "WebhookNotConfigured",
+  {},
+) {}
+
+/**
+ * The request body is not valid JSON or does not decode to the endpoint's
+ * payload. Sent as HTTP 400 instead of an undeclared, bodyless response; the
+ * reason is stable and the body is never echoed back.
+ */
+export class MalformedWebhookPayload extends Schema.TaggedError<MalformedWebhookPayload>()(
+  "MalformedWebhookPayload",
+  {
+    reason: Schema.Literals(["invalid-json", "invalid-payload"]),
+  },
+) {}
+
+/**
+ * Failures of the webhook transport itself (authentication and configuration)
+ * rather than of the management backend's domain.
+ */
+export type ManagementWebhookError = WebhookUnauthorized | WebhookNotConfigured;
+
+/** Every error a management backend method can surface. */
+export type ManagementError =
+  | ManagementNotSupported
+  | UnknownDevice
+  | InternalServerError
+  | ManagementWebhookError;
+
+/**
+ * An Apple device event additionally parses its own body in the HTTP layer, so
+ * it can surface a declared 400 for input no other endpoint has to decode.
+ */
+export type AppleDeviceEventError = ManagementError | MalformedWebhookPayload;
+
 export class MdmOrigin extends Schema.Class<MdmOrigin>("MdmOrigin")({
   url: Schema.String,
 }) {
@@ -449,13 +507,10 @@ export declare namespace ManagementBackend {
     readonly appleDeviceEvent: (
       scope: CheckinScope,
       event: AppleDeviceEvent,
-    ) => Effect.Effect<
-      void | AppleDeviceEventResult,
-      ManagementNotSupported | UnknownDevice | InternalServerError
-    >;
+    ) => Effect.Effect<void | AppleDeviceEventResult, AppleDeviceEventError>;
     readonly getAppleBootstrapToken: (
       scope: CheckinScope,
-    ) => Effect.Effect<string | null, ManagementNotSupported | UnknownDevice | InternalServerError>;
+    ) => Effect.Effect<string | null, ManagementError>;
     /**
      * Answer Apple's `ReturnToService` check-in. Apple sends this before erasing
      * an ADE device that is configured for return to service; the response
@@ -466,7 +521,7 @@ export declare namespace ManagementBackend {
       scope: CheckinScope,
     ) => Effect.Effect<
       AppleReturnToServiceConfiguration,
-      ManagementNotSupported | UnknownDevice | InternalServerError
+      ManagementError
     >;
 
     // Regular device checkin: returns what the device should do next (imperative)
@@ -474,18 +529,18 @@ export declare namespace ManagementBackend {
       scope: CheckinScope,
     ) => Effect.Effect<
       ManagementManifest,
-      ManagementNotSupported | UnknownDevice | ServerInitiatedUnenrollment | InternalServerError
+      ManagementError | ServerInitiatedUnenrollment
     >;
 
     // DDM sub-endpoint handlers (device-initiated)
     readonly getAppleDeclarationTokens: (
       scope: CheckinScope,
-    ) => Effect.Effect<DdmTokens, ManagementNotSupported | UnknownDevice | InternalServerError>;
+    ) => Effect.Effect<DdmTokens, ManagementError>;
     readonly getAppleDeclarationItems: (
       scope: CheckinScope,
     ) => Effect.Effect<
       DdmDeclarationItems,
-      ManagementNotSupported | UnknownDevice | InternalServerError
+      ManagementError
     >;
     readonly getAppleDeclaration: (
       scope: CheckinScope,
@@ -493,7 +548,7 @@ export declare namespace ManagementBackend {
       identifier: string,
     ) => Effect.Effect<
       Schema.JsonObject | null,
-      ManagementNotSupported | UnknownDevice | InternalServerError
+      ManagementError
     >;
     readonly getAppleAsset: (
       identityCertificate: string | undefined,
@@ -501,7 +556,7 @@ export declare namespace ManagementBackend {
       token?: string,
     ) => Effect.Effect<
       { content: Uint8Array; contentType: string } | null,
-      ManagementNotSupported | UnknownDevice | InternalServerError
+      ManagementError
     >;
     /**
      * Serve the OTA manifest an iPhone/iPad downloads for an uploaded `.ipa`.
@@ -517,7 +572,7 @@ export declare namespace ManagementBackend {
       token?: string,
     ) => Effect.Effect<
       { content: Uint8Array; contentType: string } | null,
-      ManagementNotSupported | UnknownDevice | InternalServerError
+      ManagementError
     >;
     /**
      * Fetch the legacy `.mobileconfig` behind a DDM `com.apple.configuration.legacy`
@@ -530,39 +585,39 @@ export declare namespace ManagementBackend {
       deviceId: string,
     ) => Effect.Effect<
       { content: Uint8Array; contentType: string } | null,
-      ManagementNotSupported | UnknownDevice | InternalServerError
+      ManagementError
     >;
 
     readonly windowsDiscovery: (
       request: WindowsDiscoveryRequest,
     ) => Effect.Effect<
       WindowsDiscoveryResponse,
-      ManagementNotSupported | UnknownDevice | InternalServerError
+      ManagementError
     >;
     readonly getWindowsEnrollmentPolicy: (
       authToken: string,
       context?: WindowsEnrollmentContext,
     ) => Effect.Effect<
       WindowsEnrollmentPolicy,
-      ManagementNotSupported | UnknownDevice | InternalServerError
+      ManagementError
     >;
     readonly windowsEnroll: (
       request: WindowsEnrollmentRequest,
     ) => Effect.Effect<
       WindowsEnrollmentResult,
-      ManagementNotSupported | UnknownDevice | InternalServerError
+      ManagementError
     >;
     readonly windowsManagementCheckin: (
       scope: WindowsManagementScope,
       request: WindowsManagementRequest,
     ) => Effect.Effect<
       WindowsManagementResponse,
-      ManagementNotSupported | UnknownDevice | InternalServerError
+      ManagementError
     >;
     readonly windowsDeviceEvent: (
       scope: WindowsManagementScope,
       event: WindowsDeviceEvent,
-    ) => Effect.Effect<void, ManagementNotSupported | UnknownDevice | InternalServerError>;
+    ) => Effect.Effect<void, ManagementError>;
     /**
      * Persist an Apple check-in failure the protocol layer detected (an
      * unparseable payload, a bad signature or an invalid DDM report). Optional

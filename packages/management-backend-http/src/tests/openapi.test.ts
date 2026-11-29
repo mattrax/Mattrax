@@ -93,13 +93,29 @@ describe("management webhook OpenAPI", () => {
     expect(managementWebhookOpenApi()).toBe(document);
   });
 
-  it("declares both 200 and 204 for appleDeviceEvent", () => {
+  it("declares both 200 and 204 plus typed failures for appleDeviceEvent", () => {
     const operation = operations.find(
       (candidate) => candidate.operationId === "ManagementWebhook.appleDeviceEvent",
     );
 
     expect(operation).toBeDefined();
-    expect(Object.keys(operation!.responses).sort()).toEqual(["200", "204", "500"]);
+    expect(Object.keys(operation!.responses).sort()).toEqual([
+      "200",
+      "204",
+      "400",
+      "401",
+      "404",
+      "500",
+      "501",
+      "503",
+    ]);
+  });
+
+  it("declares distinct statuses for authentication and configuration failures", () => {
+    for (const operation of operations) {
+      expect(operation.responses["401"]).toBeDefined();
+      expect(operation.responses["503"]).toBeDefined();
+    }
   });
 
   it("documents optional Windows enrollment audit context", () => {

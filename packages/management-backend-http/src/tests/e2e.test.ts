@@ -99,6 +99,22 @@ async function makeHandler(
   return { handler: request, dispose };
 }
 
+/** Build the production client against the in-process test server. */
+const makeClient = (
+  handler: (request: Request) => Promise<Response>,
+  secret: string | null = TEST_WEBHOOK_SECRET,
+) => {
+  const fetchImpl: typeof globalThis.fetch = (input, init) => handler(new Request(input, init));
+
+  const httpClientLayer = FetchHttpClient.layer.pipe(
+    Layer.provide(Layer.succeed(FetchHttpClient.Fetch, fetchImpl)),
+  );
+
+  return ManagementBackendHttp({ baseUrl: "http://localhost", secret: secret ?? undefined }).pipe(
+    Layer.provide(httpClientLayer),
+  );
+};
+
 const deviceScope = {
   _tag: "device" as const,
   udid: "test-udid-001",
@@ -580,7 +596,11 @@ describe("Management Backend HTTP E2E", () => {
       }),
     );
 
-    expect(response.status).toBe(500);
+    expect(response.status).toBe(401);
+    expect(await readJson(response)).toEqual({
+      _tag: "WebhookUnauthorized",
+      reason: "missing-credentials",
+    });
     expect(received).toBeUndefined();
     await dispose();
   });
@@ -632,6 +652,96 @@ describe("Management Backend HTTP E2E", () => {
     const body = await readJson(res);
     expect(body._tag).toBe("InternalServerError");
     await dispose();
+  });
+
+  it("preserves the recorded flag through the HTTP client", async () => {
+    for (const tag of ["UnknownDevice", "InternalServerError"] as const) {
+      const backend = mockManagementBackend({
+        appleManagementCheckin: () =>
+          Effect.fail(
+            tag === "UnknownDevice"
+              ? new UnknownDevice({ recorded: true })
+              : new InternalServerError({ recorded: true }),
+          ),
+      });
+
+      const { handler, dispose } = await makeHandler(backend);
+
+      const error = await Effect.runPromise(
+        Effect.gen(function* () {
+          const service = yield* ManagementBackend;
+
+          return yield* Effect.flip(service.appleManagementCheckin(clientDeviceScope));
+        }).pipe(Effect.provide(makeClient(handler))),
+      );
+
+      expect(error).toMatchObject({ _tag: tag, recorded: true });
+      await dispose();
+    }
+  });
+
+  it("decodes the declared 401 through the HTTP client", async () => {
+    const client = makeClient(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ _tag: "WebhookUnauthorized", reason: "invalid-signature" }), {
+          status: 401,
+          headers: { "content-type": "application/json" },
+        }),
+      ),
+    );
+
+    const error = await Effect.runPromise(
+      Effect.gen(function* () {
+        const service = yield* ManagementBackend;
+
+        return yield* Effect.flip(
+          service.appleDeviceEvent(clientDeviceScope, { _tag: "CheckOut" as const }),
+        );
+      }).pipe(Effect.provide(client)),
+    );
+
+    expect(error).toMatchObject({ _tag: "WebhookUnauthorized", reason: "invalid-signature" });
+  });
+
+  it("surfaces a typed 503 when the backend has no secret", async () => {
+    const backend = mockManagementBackend({});
+    const { handler, dispose } = await makeHandler(backend, null);
+
+    const error = await Effect.runPromise(
+      Effect.gen(function* () {
+        const service = yield* ManagementBackend;
+
+        return yield* Effect.flip(
+          service.appleDeviceEvent(clientDeviceScope, { _tag: "CheckOut" as const }),
+        );
+      }).pipe(Effect.provide(makeClient(handler))),
+    );
+
+    expect(error).toMatchObject({ _tag: "WebhookNotConfigured" });
+    await dispose();
+  });
+
+  it("decodes the declared 400 through the HTTP client", async () => {
+    const client = makeClient(() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({ _tag: "MalformedWebhookPayload", reason: "invalid-json" }),
+          { status: 400, headers: { "content-type": "application/json" } },
+        ),
+      ),
+    );
+
+    const error = await Effect.runPromise(
+      Effect.gen(function* () {
+        const service = yield* ManagementBackend;
+
+        return yield* Effect.flip(
+          service.appleDeviceEvent(clientDeviceScope, { _tag: "CheckOut" as const }),
+        );
+      }).pipe(Effect.provide(client)),
+    );
+
+    expect(error).toMatchObject({ _tag: "MalformedWebhookPayload", reason: "invalid-json" });
   });
 });
 
@@ -690,7 +800,7 @@ describe("Management webhook signing", () => {
     await dispose();
   });
 
-  it("rejects unsigned and tampered requests", async () => {
+  it("returns a typed 401 for unsigned and tampered requests", async () => {
     const backend = mockManagementBackend({});
     const { handler, dispose } = await makeHandler(backend, secret);
     const payload = { scope: deviceScope, event: { _tag: "CheckOut" as const } };
@@ -706,7 +816,11 @@ describe("Management webhook signing", () => {
       }),
     );
 
-    expect(unsigned.status).toBe(500);
+    expect(unsigned.status).toBe(401);
+    expect(await readJson(unsigned)).toEqual({
+      _tag: "WebhookUnauthorized",
+      reason: "missing-credentials",
+    });
 
     const headers = await sign("appleDeviceEvent", payload);
 
@@ -725,11 +839,48 @@ describe("Management webhook signing", () => {
       }),
     );
 
-    expect(tampered.status).toBe(500);
+    expect(tampered.status).toBe(401);
+    expect(await readJson(tampered)).toEqual({
+      _tag: "WebhookUnauthorized",
+      reason: "invalid-signature",
+    });
     await dispose();
   });
 
-  it("fails closed when no secret is configured", async () => {
+  it("returns a typed 401 for a stale timestamp", async () => {
+    const backend = mockManagementBackend({});
+    const { handler, dispose } = await makeHandler(backend, secret);
+    const payload = { scope: deviceScope, event: { _tag: "CheckOut" as const } };
+    const staleTimestamp = String(Math.floor(Date.now() / 1000) - 3600);
+    const digest = createHash("sha256")
+      .update(JSON.stringify(payload ?? null))
+      .digest("hex");
+    const staleSignature = createHmac("sha256", secret)
+      .update(`appleDeviceEvent.${staleTimestamp}.${digest}`)
+      .digest("hex");
+
+    const response = await handler(
+      new Request("http://localhost/webhook/apple/event", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-mattrax-test-passthrough": "1",
+          "x-mattrax-timestamp": staleTimestamp,
+          "x-mattrax-signature": staleSignature,
+        },
+        body: JSON.stringify(payload),
+      }),
+    );
+
+    expect(response.status).toBe(401);
+    expect(await readJson(response)).toEqual({
+      _tag: "WebhookUnauthorized",
+      reason: "stale-timestamp",
+    });
+    await dispose();
+  });
+
+  it("fails closed with a typed 503 when no secret is configured", async () => {
     let received = false;
 
     const backend = mockManagementBackend({
@@ -753,8 +904,82 @@ describe("Management webhook signing", () => {
       }),
     );
 
-    expect(response.status).toBe(500);
+    expect(response.status).toBe(503);
+    expect(await readJson(response)).toEqual({ _tag: "WebhookNotConfigured" });
     expect(received).toBe(false);
+    await dispose();
+  });
+
+  it("returns a declared 400 for an unparseable apple device event body", async () => {
+    const backend = mockManagementBackend({});
+    const { handler, dispose } = await makeHandler(backend, secret);
+
+    const response = await handler(
+      new Request("http://localhost/webhook/apple/event", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-mattrax-test-passthrough": "1",
+          "x-mattrax-timestamp": Math.floor(Date.now() / 1000).toString(),
+          "x-mattrax-signature": "00",
+        },
+        body: "{",
+      }),
+    );
+
+    expect(response.status).toBe(400);
+    expect(await readJson(response)).toEqual({
+      _tag: "MalformedWebhookPayload",
+      reason: "invalid-json",
+    });
+    await dispose();
+  });
+
+  it("returns a declared 400 for a body that is not an apple device event", async () => {
+    const backend = mockManagementBackend({});
+    const { handler, dispose } = await makeHandler(backend, secret);
+
+    const response = await handler(
+      new Request("http://localhost/webhook/apple/event", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-mattrax-test-passthrough": "1",
+          "x-mattrax-timestamp": Math.floor(Date.now() / 1000).toString(),
+          "x-mattrax-signature": "00",
+        },
+        body: JSON.stringify({ event: { _tag: "CheckOut" } }),
+      }),
+    );
+
+    expect(response.status).toBe(400);
+    expect(await readJson(response)).toEqual({
+      _tag: "MalformedWebhookPayload",
+      reason: "invalid-payload",
+    });
+    await dispose();
+  });
+
+  it("rejects an unsigned malformed body as unauthorized before parsing it", async () => {
+    const backend = mockManagementBackend({});
+    const { handler, dispose } = await makeHandler(backend, secret);
+
+    const response = await handler(
+      new Request("http://localhost/webhook/apple/event", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-mattrax-test-passthrough": "1",
+        },
+        body: "{",
+      }),
+    );
+
+    expect(response.status).toBe(401);
+    expect(await readJson(response)).toEqual({
+      _tag: "WebhookUnauthorized",
+      reason: "missing-credentials",
+    });
     await dispose();
   });
 });

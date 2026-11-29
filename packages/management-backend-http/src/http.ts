@@ -12,6 +12,9 @@ import {
   UnknownDevice,
   ServerInitiatedUnenrollment,
   InternalServerError,
+  WebhookUnauthorized,
+  WebhookNotConfigured,
+  MalformedWebhookPayload,
   WindowsDeviceEvent,
   WindowsDiscoveryRequest,
   WindowsDiscoveryResponse,
@@ -22,6 +25,30 @@ import {
   WindowsManagementResponse,
   WindowsManagementScope,
 } from "@mattrax/management-backend";
+
+/**
+ * Errors every webhook endpoint can return. Each tag is annotated with a
+ * distinct HTTP status so the generated client decodes the typed error instead
+ * of treating a 401/503 as an undefined failure.
+ */
+const managementWebhookErrorResponses = [
+  ManagementNotSupported.pipe(HttpApiSchema.status(501)),
+  UnknownDevice.pipe(HttpApiSchema.status(404)),
+  InternalServerError.pipe(HttpApiSchema.status(500)),
+  WebhookUnauthorized.pipe(HttpApiSchema.status(401)),
+  WebhookNotConfigured.pipe(HttpApiSchema.status(503)),
+] as const;
+
+/** The event endpoint parses its own body, so it can reject malformed input. */
+const appleDeviceEventErrorResponses = [
+  ...managementWebhookErrorResponses,
+  MalformedWebhookPayload.pipe(HttpApiSchema.status(400)),
+] as const;
+
+const appleCheckinErrorResponses = [
+  ...managementWebhookErrorResponses,
+  ServerInitiatedUnenrollment.pipe(HttpApiSchema.status(410)),
+] as const;
 
 const signatureSchemeDescription =
   "HMAC-SHA256 signature, lowercase hex, over `${operation}.${timestamp}.${sha256hex(JSON.stringify(body ?? null))}`. `operation` is the bare endpoint identifier (for example `appleManagementCheckin`), not the prefixed `ManagementWebhook.<identifier>` OpenAPI operation id.";
@@ -91,47 +118,42 @@ export const managementWebhookGroup = HttpApiGroup.make("ManagementWebhook")
       // this backend has one to hand back. The tuple form keeps both statuses
       // in the contract so the client and OpenAPI accept either.
       success: [AppleDeviceEventResult, HttpApiSchema.NoContent],
-      error: Schema.Union([ManagementNotSupported, UnknownDevice, InternalServerError]),
+      error: appleDeviceEventErrorResponses,
     }),
   )
   .add(
     HttpApiEndpoint.post("appleManagementCheckin", "/apple/checkin", {
       payload: Schema.Struct({ scope: CheckinScope }),
       success: ManagementManifest,
-      error: Schema.Union([
-        ManagementNotSupported,
-        UnknownDevice,
-        ServerInitiatedUnenrollment,
-        InternalServerError,
-      ]),
+      error: appleCheckinErrorResponses,
     }),
   )
   .add(
     HttpApiEndpoint.post("getAppleBootstrapToken", "/apple/bootstrap-token", {
       payload: Schema.Struct({ scope: CheckinScope }),
       success: Schema.NullOr(Schema.String),
-      error: Schema.Union([ManagementNotSupported, UnknownDevice, InternalServerError]),
+      error: managementWebhookErrorResponses,
     }),
   )
   .add(
     HttpApiEndpoint.post("appleReturnToServiceConfiguration", "/apple/return-to-service", {
       payload: Schema.Struct({ scope: CheckinScope }),
       success: AppleReturnToServiceConfiguration,
-      error: Schema.Union([ManagementNotSupported, UnknownDevice, InternalServerError]),
+      error: managementWebhookErrorResponses,
     }),
   )
   .add(
     HttpApiEndpoint.post("getAppleDeclarationTokens", "/apple/declaration-tokens", {
       payload: Schema.Struct({ scope: CheckinScope }),
       success: DdmTokens,
-      error: Schema.Union([ManagementNotSupported, UnknownDevice, InternalServerError]),
+      error: managementWebhookErrorResponses,
     }),
   )
   .add(
     HttpApiEndpoint.post("getAppleDeclarationItems", "/apple/declaration-items", {
       payload: Schema.Struct({ scope: CheckinScope }),
       success: DdmDeclarationItems,
-      error: Schema.Union([ManagementNotSupported, UnknownDevice, InternalServerError]),
+      error: managementWebhookErrorResponses,
     }),
   )
   .add(
@@ -142,7 +164,7 @@ export const managementWebhookGroup = HttpApiGroup.make("ManagementWebhook")
         identifier: Schema.String,
       }),
       success: Schema.NullOr(Schema.JsonObject),
-      error: Schema.Union([ManagementNotSupported, UnknownDevice, InternalServerError]),
+      error: managementWebhookErrorResponses,
     }),
   )
   .add(
@@ -158,7 +180,7 @@ export const managementWebhookGroup = HttpApiGroup.make("ManagementWebhook")
           contentType: Schema.String,
         }),
       ),
-      error: Schema.Union([ManagementNotSupported, UnknownDevice, InternalServerError]),
+      error: managementWebhookErrorResponses,
     }),
   )
   .add(
@@ -174,7 +196,7 @@ export const managementWebhookGroup = HttpApiGroup.make("ManagementWebhook")
           contentType: Schema.String,
         }),
       ),
-      error: Schema.Union([ManagementNotSupported, UnknownDevice, InternalServerError]),
+      error: managementWebhookErrorResponses,
     }),
   )
   .add(
@@ -190,14 +212,14 @@ export const managementWebhookGroup = HttpApiGroup.make("ManagementWebhook")
           contentType: Schema.String,
         }),
       ),
-      error: Schema.Union([ManagementNotSupported, UnknownDevice, InternalServerError]),
+      error: managementWebhookErrorResponses,
     }),
   )
   .add(
     HttpApiEndpoint.post("windowsDiscovery", "/windows/discovery", {
       payload: WindowsDiscoveryRequest,
       success: WindowsDiscoveryResponse,
-      error: Schema.Union([ManagementNotSupported, UnknownDevice, InternalServerError]),
+      error: managementWebhookErrorResponses,
     }),
   )
   .add(
@@ -211,27 +233,27 @@ export const managementWebhookGroup = HttpApiGroup.make("ManagementWebhook")
         userAgent: Schema.optional(Schema.String),
       }),
       success: WindowsEnrollmentPolicy,
-      error: Schema.Union([ManagementNotSupported, UnknownDevice, InternalServerError]),
+      error: managementWebhookErrorResponses,
     }),
   )
   .add(
     HttpApiEndpoint.post("windowsEnroll", "/windows/enroll", {
       payload: WindowsEnrollmentRequest,
       success: WindowsEnrollmentResult,
-      error: Schema.Union([ManagementNotSupported, UnknownDevice, InternalServerError]),
+      error: managementWebhookErrorResponses,
     }),
   )
   .add(
     HttpApiEndpoint.post("windowsManagementCheckin", "/windows/checkin", {
       payload: Schema.Struct({ scope: WindowsManagementScope, request: WindowsManagementRequest }),
       success: WindowsManagementResponse,
-      error: Schema.Union([ManagementNotSupported, UnknownDevice, InternalServerError]),
+      error: managementWebhookErrorResponses,
     }),
   )
   .add(
     HttpApiEndpoint.post("windowsDeviceEvent", "/windows/event", {
       payload: Schema.Struct({ scope: WindowsManagementScope, event: WindowsDeviceEvent }),
-      error: Schema.Union([ManagementNotSupported, UnknownDevice, InternalServerError]),
+      error: managementWebhookErrorResponses,
     }),
   )
   .prefix("/webhook")
