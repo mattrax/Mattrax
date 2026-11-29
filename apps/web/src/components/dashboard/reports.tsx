@@ -20,6 +20,7 @@ import {
 import { Input } from "@mattrax/ui";
 import { ArrowUpRight, BookOpen, Download, Plus, X } from "~/components/ui/app-icons";
 import { Panel, QueryError, relativeTime } from "~/components/mdm/common";
+import { createPendingIds } from "~/components/dashboard/pending-ids";
 import { toast } from "~/components/toast";
 import { downloadBlob } from "~/lib/download";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
@@ -86,6 +87,10 @@ export default function DashboardReportsPanel(props: { tenantId: string; dashboa
       queryKey: enterpriseKeys.dashboardReports(props.tenantId, props.dashboardId),
     });
   };
+
+  // One mutation sends every report, so pending is tracked by id: a click must
+  // not blank the other rows' Send now buttons.
+  const sending = createPendingIds();
 
   const openCreate = () => {
     setEditing(null);
@@ -203,6 +208,8 @@ export default function DashboardReportsPanel(props: { tenantId: string; dashboa
     meta: { inlineError: true },
     mutationFn: (report: DashboardReport) =>
       enterprise.sendDashboardReport(props.tenantId, props.dashboardId, report.id),
+    onMutate: (report) => sending.begin(report.id),
+    onSettled: (_run, _error, report) => sending.end(report.id),
     onSuccess: (run, report) => {
       setExpanded(report.id);
       invalidate();
@@ -343,11 +350,11 @@ export default function DashboardReportsPanel(props: { tenantId: string; dashboa
                       <Button
                         size="xs"
                         variant="outline"
-                        disabled={send.isPending}
+                        disabled={sending.pending(report.id)}
                         onClick={() => send.mutate(report)}
                       >
                         <ArrowUpRight class="size-3" />
-                        {send.isPending ? "Sending…" : "Send now"}
+                        {sending.pending(report.id) ? "Sending…" : "Send now"}
                       </Button>
                       <Button size="xs" variant="ghost" onClick={() => openEdit(report)}>
                         Edit
