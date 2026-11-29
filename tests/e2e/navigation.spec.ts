@@ -159,7 +159,7 @@ test.describe("top navigation", () => {
     // Original: "opens the tenant switcher from an unscoped page"
     await gotoHydrated(page, "/account");
     await page.getByRole("button", { name: "Switch tenant" }).click();
-    const item = page.getByRole("menuitemradio", { name: /Second Tenant/i });
+    const item = page.getByRole("menuitemradio", { name: new RegExp(second.slug) });
     await expect(item).toBeVisible();
     await item.click();
     await expect(page).toHaveURL(new RegExp(`/t/${second.slug}`));
@@ -176,8 +176,8 @@ test.describe("top navigation", () => {
     await gotoHydrated(page, `/t/${second.id}/devices`);
     await gotoHydrated(page, "/dashboard");
     await page.getByRole("button", { name: "Switch tenant" }).click();
-    await expect(page.getByRole("menuitemradio", { name: /Switch Tenant/i })).toBeVisible();
-    await page.getByRole("menuitemradio", { name: /Switch Tenant/i }).click();
+    await expect(page.getByRole("menuitemradio", { name: new RegExp(tenant.slug) })).toBeVisible();
+    await page.getByRole("menuitemradio", { name: new RegExp(tenant.slug) }).click();
     await expect(page).toHaveURL(new RegExp(`/t/${tenant.slug}`));
   });
 });

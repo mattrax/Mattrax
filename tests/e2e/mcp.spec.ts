@@ -179,7 +179,7 @@ test.describe("MCP", () => {
 
     await gotoHydrated(page, "/account");
     await expect(page.getByText("Agent access (MCP)")).toBeVisible();
-    await expect(page.getByText("E2E Agent", { exact: true })).toBeVisible();
+    await expect(page.getByText("E2E Agent", { exact: true }).first()).toBeVisible();
 
     await api(page, `/api/v1/account/mcp-connections/${connection!.id}`, {
       method: "DELETE",
@@ -274,8 +274,8 @@ test.describe("MCP", () => {
     expect(names).not.toContain("query_data");
 
     await gotoHydrated(page, "/account");
-    await expect(page.getByText("Read-only Agent", { exact: true })).toBeVisible();
-    await expect(page.getByText(/1 permission · Connected/)).toBeVisible();
+    await expect(page.getByText("Read-only Agent", { exact: true }).first()).toBeVisible();
+    await expect(page.getByText(/1 permission · Connected/).first()).toBeVisible();
   });
 
   test("authenticates with an account API key and attributes actions to it", async ({ page }) => {
