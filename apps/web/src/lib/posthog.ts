@@ -4,7 +4,7 @@ import { Option, Schema } from "effect";
 import type { RaisedFailure } from "~/lib/errors";
 import { registerPostHogReader } from "./posthog-context";
 import { sanitizePostHogCapture } from "./posthog-sanitize";
-import { AnalyticsQueue, AnalyticsStorageQueue } from "./analytics-queue";
+import { AnalyticsDeliveryError, AnalyticsQueue, AnalyticsStorageQueue } from "./analytics-queue";
 
 /**
  * Minimal browser analytics client.
@@ -48,6 +48,9 @@ const FLUSH_AFTER_MILLIS = 2_000;
 const PERSIST_AFTER_MILLIS = 5_000;
 
 const MAX_QUEUE = 20;
+
+/** A hung analytics host must not keep a batch in flight forever. */
+export const ANALYTICS_DELIVERY_TIMEOUT_MS = 10_000;
 
 const randomId = (): string =>
   globalThis.crypto?.randomUUID?.() ??
@@ -168,14 +171,53 @@ const baseProperties = () => {
 
 const endpoint = (): string => `${config!.host.replace(/\/+$/, "")}/batch/`;
 
-const sendBatch = (batch: ReadonlyArray<CapturedEvent>): Promise<void> =>
-  fetch(endpoint(), {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ api_key: config!.key, batch }),
-    keepalive: true,
-    mode: "cors",
-  }).then(() => undefined);
+const sendBatch = async (batch: ReadonlyArray<CapturedEvent>): Promise<void> => {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(
+        new AnalyticsDeliveryError(
+          "timeout",
+          `Analytics delivery exceeded ${ANALYTICS_DELIVERY_TIMEOUT_MS}ms`,
+        ),
+      );
+    }, ANALYTICS_DELIVERY_TIMEOUT_MS);
+  });
+
+  try {
+    await Promise.race([
+      fetch(endpoint(), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ api_key: config!.key, batch }),
+        keepalive: true,
+        mode: "cors",
+        signal: controller.signal,
+      }).then((response) => {
+        if (!response.ok)
+          throw new AnalyticsDeliveryError(
+            "http_status",
+            `Analytics endpoint responded ${response.status}`,
+          );
+      }),
+      deadline,
+    ]);
+  } catch (error) {
+    if (error instanceof AnalyticsDeliveryError) throw error;
+
+    throw new AnalyticsDeliveryError(
+      controller.signal.aborted ? "timeout" : "send_failed",
+      controller.signal.aborted
+        ? `Analytics delivery exceeded ${ANALYTICS_DELIVERY_TIMEOUT_MS}ms`
+        : "Analytics delivery failed",
+      error,
+    );
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+};
 
 const flush = (beacon = false): Promise<void> => {
   if (!config || !analyticsQueue) return Promise.resolve();
@@ -188,7 +230,11 @@ const flush = (beacon = false): Promise<void> => {
           new Blob([JSON.stringify({ api_key: config!.key, batch })], { type: "application/json" }),
         ),
       ).then((sent) => {
-        if (!sent) throw new Error("Analytics beacon was rejected");
+        if (!sent)
+          throw new AnalyticsDeliveryError(
+            "beacon_rejected",
+            "The browser rejected the analytics beacon",
+          );
       }),
     );
 

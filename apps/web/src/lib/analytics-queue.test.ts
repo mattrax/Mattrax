@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { recorder } from "../../../../packages/config/testing/recorder.ts";
-import { AnalyticsQueue, AnalyticsStorageQueue } from "./analytics-queue";
+import { AnalyticsDeliveryError, AnalyticsQueue, AnalyticsStorageQueue } from "./analytics-queue";
 
 const controlledClock = () => {
   let run: (() => void) | undefined;
@@ -158,6 +158,59 @@ describe("AnalyticsQueue", () => {
     clock.fire();
     await Promise.resolve();
     expect(send.mock.calls[1]?.[0]).toEqual(["pageview"]);
+  });
+
+  it("bounds pending events and reports a typed queue-full failure", () => {
+    const clock = controlledClock();
+    const failures: AnalyticsDeliveryError[] = [];
+    const queue = new AnalyticsQueue<number>({
+      delay: 100,
+      send: async () => {},
+      schedule: clock.schedule,
+      maxPending: 2,
+      onError: (error) => failures.push(error),
+    });
+
+    for (const value of [1, 2, 3]) queue.push(value);
+
+    expect(queue.size).toBe(2);
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toBeInstanceOf(AnalyticsDeliveryError);
+    expect(failures[0]?.reason).toBe("queue_full");
+  });
+
+  it("reports a typed send failure and keeps a failed retry bounded", async () => {
+    const clock = controlledClock();
+    const failures: AnalyticsDeliveryError[] = [];
+    const send = recorder<[ReadonlyArray<string>], Promise<void>>().mockRejectedValue(
+      new Error("offline"),
+    );
+    const queue = new AnalyticsQueue<string>({
+      delay: 100,
+      send,
+      schedule: clock.schedule,
+      maxPending: 2,
+      onError: (error) => failures.push(error),
+    });
+
+    queue.push("first");
+    clock.fire();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(failures).toHaveLength(1);
+    expect(failures[0]?.reason).toBe("send_failed");
+    expect(queue.size).toBe(1);
+
+    for (const value of ["second", "third"]) queue.push(value);
+    expect(queue.size).toBe(2);
+    expect(failures.map((error) => error.reason)).toEqual(["send_failed", "queue_full"]);
+
+    clock.fire();
+    await Promise.resolve();
+    await Promise.resolve();
+    // A permanently failing sender never grows the queue beyond its bound.
+    expect(queue.size).toBeLessThanOrEqual(2);
   });
 
   it("cancels its timer and discards pending work on dispose", () => {

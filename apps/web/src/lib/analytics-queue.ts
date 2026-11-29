@@ -1,8 +1,31 @@
 type TimerSchedule = (run: () => void, delay: number) => () => void;
 
+/** A best-effort analytics batch could not be delivered. */
+export class AnalyticsDeliveryError extends Error {
+  readonly _tag = "AnalyticsDeliveryError";
+
+  constructor(
+    readonly reason: "send_failed" | "queue_full" | "beacon_rejected" | "http_status" | "timeout",
+    message: string,
+    readonly cause?: unknown,
+  ) {
+    super(message);
+    this.name = "AnalyticsDeliveryError";
+  }
+}
+
+const deliveryFailure = (cause: unknown): AnalyticsDeliveryError =>
+  cause instanceof AnalyticsDeliveryError
+    ? cause
+    : new AnalyticsDeliveryError("send_failed", "Analytics delivery failed", cause);
+
 export type AnalyticsQueueOptions<T> = {
   readonly delay: number;
   readonly send: (batch: ReadonlyArray<T>) => Promise<void>;
+  /** Drop oldest retries beyond this depth. Defaults to 100. */
+  readonly maxPending?: number;
+  /** Observe typed delivery failures instead of only retrying them. */
+  readonly onError?: (error: AnalyticsDeliveryError) => void;
   /** Injection seam for tests; production uses the browser timer. */
   readonly schedule?: TimerSchedule;
 };
@@ -78,11 +101,20 @@ export class AnalyticsQueue<T> {
   private inFlight: Promise<void> | undefined;
   private disposed = false;
   private readonly delay: number;
+  private readonly maxPending: number;
+  private readonly onError: ((error: AnalyticsDeliveryError) => void) | undefined;
   private readonly send: (batch: ReadonlyArray<T>) => Promise<void>;
   private readonly schedule: TimerSchedule;
 
   constructor(options: AnalyticsQueueOptions<T>) {
     this.delay = options.delay;
+    this.maxPending =
+      options.maxPending !== undefined &&
+      Number.isFinite(options.maxPending) &&
+      options.maxPending > 0
+        ? Math.max(1, Math.trunc(options.maxPending))
+        : 100;
+    this.onError = options.onError;
     this.send = options.send;
     this.schedule =
       options.schedule ??
@@ -99,6 +131,18 @@ export class AnalyticsQueue<T> {
 
   push(item: T): void {
     if (this.disposed) return;
+
+    if (this.pending.length >= this.maxPending) {
+      this.report(
+        new AnalyticsDeliveryError(
+          "queue_full",
+          `Analytics queue is full (${this.maxPending}); dropped an event`,
+        ),
+      );
+
+      return;
+    }
+
     this.pending.push(item);
     this.scheduleFlush();
   }
@@ -124,8 +168,10 @@ export class AnalyticsQueue<T> {
     const batch = this.pending;
     this.pending = [];
 
-    return send(batch).catch(() => {
-      this.pending.unshift(...batch);
+    return send(batch).catch((error: unknown) => {
+      this.report(deliveryFailure(error));
+      this.requeue(batch);
+
       if (!this.disposed && !this.inFlight) this.scheduleFlush();
     });
   };
@@ -134,10 +180,12 @@ export class AnalyticsQueue<T> {
     this.clearTimer();
     const batch = this.pending;
     this.pending = [];
-    const attempt = send(batch).catch(() => {
+    const attempt = send(batch).catch((error: unknown) => {
       // Analytics is best-effort, but a transient failure must not silently
-      // discard the batch or overlap the next scheduled attempt.
-      this.pending.unshift(...batch);
+      // discard the batch or overlap the next scheduled attempt. The bounded
+      // requeue keeps a permanently offline endpoint from growing memory.
+      this.report(deliveryFailure(error));
+      this.requeue(batch);
     });
     this.inFlight = attempt.finally(() => {
       this.inFlight = undefined;
@@ -151,6 +199,21 @@ export class AnalyticsQueue<T> {
     this.disposed = true;
     this.pending = [];
     this.clearTimer();
+  }
+
+  private report(error: AnalyticsDeliveryError): void {
+    try {
+      this.onError?.(error);
+    } catch {
+      // An observer must not break the queue.
+    }
+  }
+
+  /** Put a failed batch back at the front without exceeding the bound. */
+  private requeue(batch: ReadonlyArray<T>): void {
+    this.pending.unshift(...batch);
+
+    if (this.pending.length > this.maxPending) this.pending.length = this.maxPending;
   }
 
   private clearTimer(): void {
