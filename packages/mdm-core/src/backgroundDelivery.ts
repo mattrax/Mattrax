@@ -5,6 +5,7 @@ import {
   Effect,
   Exit,
   Fiber,
+  FiberSet,
   Layer,
   Metric,
   Option,
@@ -126,6 +127,10 @@ export const BackgroundDeliveryLive = (
         strategy: "dropping",
       });
       const workerFibers = yield* Ref.make<ReadonlyArray<Fiber.Fiber<void, unknown>>>([]);
+      // Hosts take a Promise, but this queue is already inside an Effect. Use
+      // the current runtime to fork the completion waiter into a FiberSet
+      // instead of starting a nested runtime with `Effect.runPromise`.
+      const runKeepAlive = yield* FiberSet.makeRuntimePromise<never, void, never>();
 
       const worker = Effect.fnUntraced(function* (): Effect.fn.Return<void, unknown> {
         while (true) {
@@ -212,7 +217,12 @@ export const BackgroundDeliveryLive = (
               const keepAlive = yield* Effect.serviceOption(BackgroundDeliveryKeepAlive);
 
               if (Option.isSome(keepAlive))
-                keepAlive.value.track(Effect.runPromise(Deferred.await(job.done)));
+                keepAlive.value.track(
+                  // The host only needs the settlement signal. Observe a
+                  // rejected promise (for example a layer shutdown interrupt)
+                  // rather than leaving it unhandled in `waitUntil`.
+                  runKeepAlive(Deferred.await(job.done)).catch(() => undefined),
+                );
             } else {
               yield* Metric.update(dropped, 1);
 

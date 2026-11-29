@@ -447,7 +447,7 @@ export type ScopedTenantRealtime = {
   readonly cursor: Effect.Effect<number | undefined>;
 };
 
-type RealtimeControl = "visibility" | "focus" | "online" | "offline";
+type RealtimeControl = "open" | "visibility" | "focus" | "online" | "offline";
 
 /**
  * Start a tenant subscription inside the caller's Scope. EventSource callbacks
@@ -504,11 +504,10 @@ export const startTenantRealtimeEffect = (
           return Effect.void;
         }
 
-        source.onopen = () => {
-          Effect.runSync(Ref.set(failures, 0));
-          Effect.runSync(Ref.set(polling, false));
-          Effect.runSync(Ref.set(status, "live"));
-        };
+        // Callbacks only enqueue; the scoped control loop owns the state. A
+        // `runSync` here would start a nested runtime inside the request's
+        // runtime and lose the surrounding cancellation and span context.
+        source.onopen = () => Queue.offerUnsafe(controls, "open");
         source.onmessage = (message) => {
           const event = decodeRealtimeEvent(message.data);
 
@@ -564,7 +563,11 @@ export const startTenantRealtimeEffect = (
     const controlLoop: Effect.Effect<void, never, Scope.Scope> = Queue.take(controls).pipe(
       Effect.flatMap((control) =>
         Effect.gen(function* () {
-          if (control === "visibility") {
+          if (control === "open") {
+            yield* Ref.set(failures, 0);
+            yield* Ref.set(polling, false);
+            yield* Ref.set(status, "live");
+          } else if (control === "visibility") {
             if (doc.hidden) {
               yield* disconnect;
               yield* Ref.set(polling, false);

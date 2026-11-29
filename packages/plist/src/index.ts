@@ -11,11 +11,27 @@ const plistPrefix = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">`;
 
+const parsePlistUnsafe = (content: string): PlistValue =>
+  Schema.decodeUnknownSync(PlistValue)(fastPlistParse(content));
+
 export const parsePlist = (content: string): Effect.Effect<PlistValue, PlistParseError> =>
   Effect.try({
-    try: () => Schema.decodeUnknownSync(PlistValue)(fastPlistParse(content)),
+    try: () => parsePlistUnsafe(content),
     catch: (cause) => new PlistParseError({ message: String(cause), cause }),
   });
+
+/**
+ * Synchronous variant for string-in/string-out helpers that cannot yield an
+ * Effect. The parser is CPU-only; callers that already have an Effect should
+ * use {@link parsePlist} so cancellation and the error channel are preserved.
+ */
+export const parsePlistSync = (content: string): PlistValue => {
+  try {
+    return parsePlistUnsafe(content);
+  } catch (error) {
+    throw new PlistParseError({ message: String(error), cause: error });
+  }
+};
 
 function escapeXml(value: string): string {
   return value
