@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Effect, Exit } from "effect";
 import type { HttpServerRequest } from "effect/http";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import { and, eq, gt, isNull } from "drizzle-orm";
@@ -408,7 +408,17 @@ export const handleAppleByodSsoCallback = (input: {
       return failure("directory_user_missing", 403);
     }
 
-    yield* ensureCredential(db, resolved.user.id);
+    const credential = yield* Effect.exit(ensureCredential(db, resolved.user.id));
+
+    if (Exit.isFailure(credential)) {
+      yield* Effect.logError(
+        "Apple BYOD credential persistence failed",
+        Exit.findErrorOption(credential),
+      );
+      yield* recordFailure(input, resolved.user.id, exchanged.email);
+
+      return failure("sign_in_failed", 500);
+    }
 
     const token = randomToken();
     const tokenHash = yield* Effect.tryPromise(() => sha256Hex(token)).pipe(

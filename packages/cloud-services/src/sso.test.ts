@@ -817,6 +817,44 @@ describe("No-code Apple BYOD callback", () => {
     });
   });
 
+  it("refuses enrollment when the credential cannot be stored", async () => {
+    const state = await byodState();
+    const dashboardState = await stateToken({ nonce: "dashboard-nonce" });
+    const db = makeDb(byodRows());
+    const originalInsert = db.insert;
+
+    db.store.authCredentials = [];
+    db.insert = ((table: any) =>
+      table === schema.authCredentials
+        ? { ignore: () => ({ values: () => Effect.fail(new Error("credential insert failed")) }) }
+        : originalInsert(table)) as typeof db.insert;
+
+    try {
+      const response = await serve({
+        db,
+        request: callbackRequest(
+          `code=code&state=${state}`,
+          `${byodCookie(state)}; ${cookie(dashboardState)}`,
+        ),
+        routeOptions: byodOptions,
+        oidc: oidc({ validateJwt: () => Effect.succeed(oidcClaims()) }),
+      });
+
+      // The device must not receive an access token when the account's
+      // credential row was never written.
+      expect(response.status).toBe(500);
+      expect(await response.text()).toContain("Single sign-on failed");
+      expect(db.store.appleByodEnrollment[0]).toMatchObject({
+        accountId: undefined,
+        directoryUserId: undefined,
+        tokenHash: null,
+        authorizedAt: null,
+      });
+    } finally {
+      db.insert = originalInsert;
+    }
+  });
+
   it("rejects an expired matching no-code state and clears only the BYOD cookie", async () => {
     const state = await byodState({ exp: NOW - 1 });
     const response = await serve({
@@ -898,6 +936,33 @@ describe("Entra SSO callback success and replay", () => {
     expect(payload.purpose).toBe("sso-assertion");
     expect(location).not.toContain("entra-object");
     expect(location).not.toContain("id-token-value");
+  });
+
+  it("fails the sign-in when the credential cannot be stored", async () => {
+    const db = makeDb({
+      account: [account()],
+      ssoConfig: [config()],
+      ssoIdentity: [identity()],
+      member: [{ id: "member-1", organizationId: tenantId, accountId: "account-1" }],
+      authCredentials: [],
+    });
+    const originalInsert = db.insert;
+
+    db.insert = ((table: any) =>
+      table === schema.authCredentials
+        ? { ignore: () => ({ values: () => Effect.fail(new Error("credential insert failed")) }) }
+        : originalInsert(table)) as typeof db.insert;
+
+    try {
+      const { response } = await successfulRequest(db);
+
+      // Signing in without a durable credential would leave later
+      // authorization and step-up checks disagreeing with this session.
+      expectFailure(response, "sign_in_failed");
+      expect(db.store.authCredentials).toHaveLength(0);
+    } finally {
+      db.insert = originalInsert;
+    }
   });
 
   it("drops a return path that is not a plain internal path", async () => {

@@ -41,23 +41,58 @@ export type SsoOidc = {
 export const safeEmail = (claims: { email?: string; preferred_username?: string; upn?: string }) =>
   (claims.email ?? claims.preferred_username ?? claims.upn ?? "").trim().toLowerCase();
 
-export const ensureCredential = (db: EnterpriseDb, subjectId: string) =>
+/**
+ * Sign-in cannot continue as though the credential were stored: later
+ * authorization and step-up checks read this row. Both the read and the insert
+ * therefore fail the callback with a typed failure.
+ */
+export class SsoCredentialPersistenceFailed extends Data.TaggedError(
+  "SsoCredentialPersistenceFailed",
+)<{
+  readonly message: string;
+  readonly cause: unknown;
+}> {}
+
+export const ensureCredential = (
+  db: EnterpriseDb,
+  subjectId: string,
+): Effect.Effect<void, SsoCredentialPersistenceFailed> =>
   Effect.gen(function* () {
-    const existing = yield* db
-      .select({ credentialId: authCredentials.credentialId })
-      .from(authCredentials)
-      .where(and(eq(authCredentials.subjectId, subjectId), eq(authCredentials.active, true)))
-      .limit(1);
+    const existing = yield* Effect.gen(function* () {
+      return yield* db
+        .select({ credentialId: authCredentials.credentialId })
+        .from(authCredentials)
+        .where(and(eq(authCredentials.subjectId, subjectId), eq(authCredentials.active, true)))
+        .limit(1);
+    }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new SsoCredentialPersistenceFailed({
+            message: "The SSO credential could not be read.",
+            cause,
+          }),
+      ),
+    );
 
     if (existing.length > 0) return;
 
-    yield* db.insert(authCredentials).ignore().values({
-      credentialId: CredentialId.make(),
-      subjectId,
-      revision: RevisionId.make(),
-      active: true,
-    });
-  }).pipe(Effect.catch(() => Effect.void));
+    yield* Effect.gen(function* () {
+      yield* db.insert(authCredentials).ignore().values({
+        credentialId: CredentialId.make(),
+        subjectId,
+        revision: RevisionId.make(),
+        active: true,
+      });
+    }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new SsoCredentialPersistenceFailed({
+            message: "The SSO credential could not be stored.",
+            cause,
+          }),
+      ),
+    );
+  });
 
 /**
  * Redeem the IdP authorization code and validate the resulting ID token.
