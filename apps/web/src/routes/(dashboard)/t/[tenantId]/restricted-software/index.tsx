@@ -10,9 +10,8 @@ import {
   PageHeader,
   Panel,
   QueryError,
-  formatDate,
-  relativeTime,
 } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
 import { enterpriseQueries } from "~/lib/enterprise";
@@ -30,9 +29,7 @@ import { restrictedSoftwareQueryAccess } from "./query-access";
 
 type View = "rules" | "violations";
 
-const enforcementTone = (
-  state: string,
-): "success" | "destructive" | "warning" | "outline" => {
+const enforcementTone = (state: string): "success" | "destructive" | "warning" | "outline" => {
   switch (state) {
     case "enforced":
       return "success";
@@ -152,9 +149,7 @@ export default function RestrictedSoftwarePage() {
           <span class="block text-xs text-muted-foreground">
             {RESTRICTED_SOFTWARE_MATCH_LABELS[row.matchType]}
           </span>
-          <span class="block truncate font-mono text-xs text-foreground">
-            {row.matchValue}
-          </span>
+          <span class="block truncate font-mono text-xs text-foreground">{row.matchValue}</span>
         </div>
       ),
     },
@@ -208,7 +203,13 @@ export default function RestrictedSoftwarePage() {
     {
       header: "Updated",
       cell: (row: RestrictedSoftwareRuleInfo) => (
-        <span class="text-muted-foreground">{formatDate(row.updatedAt)}</span>
+        <TimeHoverCard
+          label="Updated"
+          value={row.updatedAt}
+          display="local"
+          focusable={false}
+          class="w-auto whitespace-nowrap text-xs text-muted-foreground"
+        />
       ),
     },
   ];
@@ -266,9 +267,12 @@ export default function RestrictedSoftwarePage() {
     {
       header: "Last seen",
       cell: (row: RestrictedSoftwareViolationInfo) => (
-        <span class="text-muted-foreground" title={formatDate(row.lastDetectedAt)}>
-          {relativeTime(row.lastDetectedAt)}
-        </span>
+        <TimeHoverCard
+          label="Last detected"
+          value={row.lastDetectedAt}
+          focusable={false}
+          class="w-auto whitespace-nowrap text-xs text-muted-foreground"
+        />
       ),
     },
   ];

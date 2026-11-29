@@ -9,6 +9,7 @@ import type {
 } from "@mattrax/enterprise-domain/client";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { ErrorText, Panel, QueryError } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import { Button } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
 import {
@@ -131,8 +132,14 @@ function RestoreDiff(props: { preview: RestorePreview; pending: boolean; current
           </Show>
         </p>
         <p class="mt-0.5 text-muted-foreground">
-          Exported {new Date(props.preview.exportedAt).toLocaleString()} ·{" "}
-          {props.preview.totals.groups} groups · {props.preview.totals.policies} policies ·{" "}
+          Exported{" "}
+          <TimeHoverCard
+            label="Exported"
+            value={props.preview.exportedAt}
+            display="local"
+            class="inline w-auto"
+          />{" "}
+          · {props.preview.totals.groups} groups · {props.preview.totals.policies} policies ·{" "}
           {props.preview.totals.applications} applications · {props.preview.totals.preRegistrations}{" "}
           pre-registrations · {props.preview.totals.deviceAssignments} device assignments ·{" "}
           {props.preview.totals.userAssignments} user assignments
@@ -591,9 +598,22 @@ export default function BackupsSettingsPage() {
         >
           <div class="flex flex-wrap items-center justify-between gap-3">
             <p class="text-xs text-muted-foreground">
-              {latestBackup()
-                ? `Last backup: ${new Date(latestBackup()!.startedAt).toLocaleString()}`
-                : "No backup has run yet."}
+              <Show
+                when={latestBackup()}
+                fallback={<>No backup has run yet.</>}
+              >
+                {(latest) => (
+                  <>
+                    Last backup:{" "}
+                    <TimeHoverCard
+                      label="Last backup"
+                      value={latest().startedAt}
+                      display="local"
+                      class="inline w-auto"
+                    />
+                  </>
+                )}
+              </Show>
             </p>
             <div class="flex flex-wrap gap-2">
               <Button
@@ -651,7 +671,13 @@ export default function BackupsSettingsPage() {
                   {(backups.data?.backups ?? []).slice(0, 8).map((run) => (
                     <tr class="transition-colors duration-150 ease-swift hover:bg-surface">
                       <td class="whitespace-nowrap px-3 py-2 text-muted-foreground">
-                        {new Date(run.startedAt).toLocaleString()}
+                        <TimeHoverCard
+                          label="Backup started"
+                          value={run.startedAt}
+                          display="local"
+                          focusable={false}
+                          class="w-auto whitespace-nowrap"
+                        />
                       </td>
                       <td class="px-3 py-2 capitalize text-muted-foreground">{run.trigger}</td>
                       <td class="px-3 py-2">
@@ -901,9 +927,20 @@ export default function BackupsSettingsPage() {
           }}
           title="Delete this backup?"
           description={
-            deleteBackupTarget()
-              ? `The backup from ${new Date(deleteBackupTarget()!.startedAt).toLocaleString()} and its stored object are removed permanently.`
-              : ""
+            deleteBackupTarget() ? (
+              <>
+                The backup from{" "}
+                <TimeHoverCard
+                  label="Backup"
+                  value={deleteBackupTarget()!.startedAt}
+                  display="local"
+                  class="inline w-auto"
+                />{" "}
+                and its stored object are removed permanently.
+              </>
+            ) : (
+              ""
+            )
           }
           confirmLabel="Delete backup"
           destructive

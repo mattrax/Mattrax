@@ -19,7 +19,8 @@ import {
 } from "@mattrax/ui";
 import { Input } from "@mattrax/ui";
 import { ArrowUpRight, BookOpen, Download, Plus, X } from "~/components/ui/app-icons";
-import { Panel, QueryError, relativeTime } from "~/components/mdm/common";
+import { Panel, QueryError } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import { toast } from "~/components/toast";
 import { downloadBlob } from "~/lib/download";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
@@ -285,9 +286,7 @@ export default function DashboardReportsPanel(props: { tenantId: string; dashboa
                 <div class="flex flex-wrap items-start justify-between gap-2">
                   <div class="min-w-0">
                     <div class="flex flex-wrap items-center gap-2">
-                      <p class="truncate text-xs font-medium text-foreground">
-                        {report.name}
-                      </p>
+                      <p class="truncate text-xs font-medium text-foreground">{report.name}</p>
                       <Badge variant={report.enabled ? "secondary" : "outline"}>
                         {report.enabled ? "Active" : "Paused"}
                       </Badge>
@@ -304,11 +303,23 @@ export default function DashboardReportsPanel(props: { tenantId: string; dashboa
                       1
                         ? ""
                         : "s"}
-                      <Show when={report.nextRunAt}> · next {relativeTime(report.nextRunAt)}</Show>
+                      <Show when={report.nextRunAt}>
+                        {" · next "}
+                        <TimeHoverCard
+                          label="Next run"
+                          value={report.nextRunAt}
+                          class="inline w-auto"
+                        />
+                      </Show>
                     </p>
                     <p class="mt-0.5 text-xs text-muted-foreground">
                       <Show when={report.lastRunAt} fallback="Not sent yet">
-                        Last run {relativeTime(report.lastRunAt)}
+                        Last run{" "}
+                        <TimeHoverCard
+                          label="Last run"
+                          value={report.lastRunAt}
+                          class="inline w-auto"
+                        />
                       </Show>
                     </p>
                   </div>
@@ -406,9 +417,7 @@ export default function DashboardReportsPanel(props: { tenantId: string; dashboa
 
             <div class="grid gap-2 sm:grid-cols-2">
               <label>
-                <span class="mb-1 block text-xs font-medium text-muted-foreground">
-                  Schedule
-                </span>
+                <span class="mb-1 block text-xs font-medium text-muted-foreground">Schedule</span>
                 <select
                   class="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
                   value={frequency()}
@@ -424,9 +433,7 @@ export default function DashboardReportsPanel(props: { tenantId: string; dashboa
                 </select>
               </label>
               <label>
-                <span class="mb-1 block text-xs font-medium text-muted-foreground">
-                  Hour (UTC)
-                </span>
+                <span class="mb-1 block text-xs font-medium text-muted-foreground">Hour (UTC)</span>
                 <Input
                   class="h-8"
                   type="number"
@@ -477,9 +484,7 @@ export default function DashboardReportsPanel(props: { tenantId: string; dashboa
                           onChange={() => toggleMember(account.accountId)}
                         />
                         <span class="min-w-0 flex-1 truncate">{account.name || account.email}</span>
-                        <span class="truncate text-xs text-muted-foreground">
-                          {account.email}
-                        </span>
+                        <span class="truncate text-xs text-muted-foreground">{account.email}</span>
                       </label>
                     )}
                   </For>
@@ -577,12 +582,7 @@ function ToggleReportButton(props: {
   }));
 
   return (
-    <Button
-      size="xs"
-      variant="ghost"
-      disabled={toggle.isPending}
-      onClick={() => toggle.mutate()}
-    >
+    <Button size="xs" variant="ghost" disabled={toggle.isPending} onClick={() => toggle.mutate()}>
       {props.report.enabled ? "Pause" : "Resume"}
     </Button>
   );
@@ -639,7 +639,12 @@ function ReportRuns(props: {
                   {run.recipients.length > 0 ? ` · ${run.recipients.length} recipients` : ""}
                   {run.sizeBytes > 0 ? ` · ${formatBytes(run.sizeBytes)}` : ""}
                 </span>
-                <span class="ml-auto text-muted-foreground">{relativeTime(run.createdAt)}</span>
+                <TimeHoverCard
+                  label="Report run"
+                  value={run.createdAt}
+                  focusable={false}
+                  class="ml-auto w-auto whitespace-nowrap text-xs text-muted-foreground"
+                />
                 <Show when={run.error}>
                   <span class="w-full text-xs text-destructive">{run.error}</span>
                 </Show>

@@ -36,6 +36,12 @@ html {
   background-color: var(--background);
 }
 
+/* The highlighted script overlay sits behind the textarea. Reserve the same
+   scrollbar gutter in both so classic scrollbars do not shift the text. */
+[data-script-editor] {
+  scrollbar-gutter: stable;
+}
+
 :root {
   /* QR modules keep absolute contrast in every theme and in forced colors. */
   --qr-background: #ffffff;

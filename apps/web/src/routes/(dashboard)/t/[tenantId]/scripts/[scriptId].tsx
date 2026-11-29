@@ -4,16 +4,8 @@ import { useNavigate } from "~/lib/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { scriptTriggerLabel } from "@mattrax/enterprise-domain/client";
-import {
-  DataTable,
-  ErrorText,
-  Page,
-  PageHeader,
-  Panel,
-  QueryError,
-  formatDate,
-  relativeTime,
-} from "~/components/mdm/common";
+import { DataTable, ErrorText, Page, PageHeader, Panel, QueryError } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import { ScriptEditor } from "~/components/mdm/script-editor";
 import type { ScriptDraftValues } from "~/components/mdm/script-editor";
 import StaleWriteBanner from "~/components/stale-write-banner";
@@ -405,9 +397,7 @@ export default function ScriptDetailPage() {
     {
       header: "Status",
       cell: (row: ScriptExecutionInfo) => (
-        <Badge variant={statusVariant(row.status)}>
-          {row.status}
-        </Badge>
+        <Badge variant={statusVariant(row.status)}>{row.status}</Badge>
       ),
     },
     {
@@ -429,9 +419,12 @@ export default function ScriptDetailPage() {
     {
       header: "When",
       cell: (row: ScriptExecutionInfo) => (
-        <span class="text-muted-foreground" title={formatDate(row.createdAt)}>
-          {relativeTime(row.createdAt)}
-        </span>
+        <TimeHoverCard
+          label="Run started"
+          value={row.createdAt}
+          focusable={false}
+          class="w-auto whitespace-nowrap text-xs text-muted-foreground"
+        />
       ),
     },
     {
@@ -555,9 +548,9 @@ export default function ScriptDetailPage() {
               </Show>
 
               <div
-              class="grid gap-5 lg:grid-cols-(--script-grid) lg:items-start"
-              style={{ "--script-grid": "minmax(0,1fr) 360px" }}
-            >
+                class="grid gap-5 lg:grid-cols-(--script-grid) lg:items-start"
+                style={{ "--script-grid": "minmax(0,1fr) 360px" }}
+              >
                 <div class="space-y-5">
                   <Panel title="Script" description="Changing the body re-delivers the profile.">
                     <Show
@@ -722,11 +715,25 @@ export default function ScriptDetailPage() {
                       </div>
                       <div class="flex justify-between gap-3">
                         <dt class="text-muted-foreground">Created</dt>
-                        <dd>{formatDate(detail().script.createdAt)}</dd>
+                        <dd>
+                          <TimeHoverCard
+                            label="Created"
+                            value={detail().script.createdAt}
+                            display="local"
+                            class="w-auto text-right"
+                          />
+                        </dd>
                       </div>
                       <div class="flex justify-between gap-3">
                         <dt class="text-muted-foreground">Updated</dt>
-                        <dd>{formatDate(detail().script.updatedAt)}</dd>
+                        <dd>
+                          <TimeHoverCard
+                            label="Updated"
+                            value={detail().script.updatedAt}
+                            display="local"
+                            class="w-auto text-right"
+                          />
+                        </dd>
                       </div>
                     </dl>
                   </Panel>

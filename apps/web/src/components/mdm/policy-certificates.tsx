@@ -1,9 +1,10 @@
 import { Schema } from "effect";
 import { For, Show, createSignal } from "solid-js";
-import { NativeSelect , Checkbox } from "@mattrax/ui";
+import { NativeSelect, Checkbox } from "@mattrax/ui";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
 import { Input } from "@mattrax/ui";
+import TimeHoverCard from "~/components/time-hover-card";
 import { arrayBufferToBase64, selectFile } from "~/lib/upload-file";
 
 /**
@@ -122,9 +123,17 @@ export function CertificateEditor(props: {
     const data = row(kind);
 
     if (text(data.materialSha256))
-      return `${text(data.subject) || "Certificate"} · expires ${new Date(
-        text(data.notAfter),
-      ).toLocaleDateString()}`;
+      return (
+        <>
+          {text(data.subject) || "Certificate"} · expires{" "}
+          <TimeHoverCard
+            label="Certificate expires"
+            value={text(data.notAfter)}
+            display="local"
+            class="inline w-auto"
+          />
+        </>
+      );
 
     if (rootKinds.has(kind) && text(data.pem)) return "Trusted root certificate configured";
 
@@ -154,17 +163,17 @@ export function CertificateEditor(props: {
             {text(row(kind).pfx) ? "PFX selected" : "Select PFX"}
           </Button>
           <Button size="sm" variant="outline" onClick={() => void uploadLeaf(kind)}>
-            {text(row(kind).certificatePem) ? "Replace leaf certificate" : "Select leaf certificate"}
+            {text(row(kind).certificatePem)
+              ? "Replace leaf certificate"
+              : "Select leaf certificate"}
           </Button>
           <Show when={text(row(kind).materialSha256) && !text(row(kind).pfx)}>
-            <Badge variant="success">
-              Sealed at rest
-            </Badge>
+            <Badge variant="success">Sealed at rest</Badge>
           </Show>
         </div>
         <p class="text-xs leading-relaxed text-muted-foreground">
-          The PFX and password are sealed with the deployment secret and never returned by the
-          API. The leaf certificate supplies the expiry Mattrax shows; it must match the PFX.
+          The PFX and password are sealed with the deployment secret and never returned by the API.
+          The leaf certificate supplies the expiry Mattrax shows; it must match the PFX.
         </p>
         <Show when={text(row(kind).fileName)}>
           <p class="font-mono text-xs text-muted-foreground">{text(row(kind).fileName)}</p>
@@ -343,8 +352,8 @@ export function CertificateEditor(props: {
   return (
     <div class="space-y-4">
       <p class="text-xs leading-relaxed text-muted-foreground">
-        Certificates are delivered on the device channel unless the card is marked as user scope.
-        A trusted root is the prerequisite for SCEP, PKCS and S/MIME trust.
+        Certificates are delivered on the device channel unless the card is marked as user scope. A
+        trusted root is the prerequisite for SCEP, PKCS and S/MIME trust.
       </p>
       <Show when={error()}>{(message) => <p class="text-xs text-destructive">{message()}</p>}</Show>
       <For each={cards}>
@@ -386,8 +395,7 @@ export function MailEditor(props: {
 }) {
   const kind = CERTIFICATE_EDITOR_KINDS.mail;
   const row = (): ConfigObject => recordOf(props.config[kind]);
-  const update = (patch: Record<string, Schema.Json>) =>
-    props.setKey(kind, { ...row(), ...patch });
+  const update = (patch: Record<string, Schema.Json>) => props.setKey(kind, { ...row(), ...patch });
   const server = (key: "incoming" | "outgoing") => recordOf(row()[key]);
   const updateServer = (key: "incoming" | "outgoing", patch: Record<string, Schema.Json>) =>
     update({ [key]: { ...server(key), ...patch } });
@@ -405,9 +413,7 @@ export function MailEditor(props: {
             <span>Protocol</span>
             <NativeSelect
               value={text(server(key).serverType) || "IMAP"}
-              onChange={(event) =>
-                updateServer(key, { serverType: event.currentTarget.value })
-              }
+              onChange={(event) => updateServer(key, { serverType: event.currentTarget.value })}
             >
               <option value="IMAP">IMAP</option>
               <option value="POP">POP</option>
@@ -483,10 +489,12 @@ export function MailEditor(props: {
       <div class="space-y-3 rounded-lg border border-border p-3">
         <p class="text-xs font-medium text-foreground">S/MIME</p>
         <For
-          each={[
-            ["signing", "Sign messages"],
-            ["encryption", "Encrypt and decrypt messages"],
-          ] as const}
+          each={
+            [
+              ["signing", "Sign messages"],
+              ["encryption", "Encrypt and decrypt messages"],
+            ] as const
+          }
         >
           {([key, label]) => (
             <div class="space-y-2 rounded-lg border border-border/60 p-2.5">
@@ -494,9 +502,7 @@ export function MailEditor(props: {
                 <Checkbox
                   class="size-4"
                   checked={bool(direction(key).enabled)}
-                  onCheckedChange={(checked) =>
-                    updateDirection(key, { enabled: checked === true })
-                  }
+                  onCheckedChange={(checked) => updateDirection(key, { enabled: checked === true })}
                 />
                 <span>{label}</span>
               </label>

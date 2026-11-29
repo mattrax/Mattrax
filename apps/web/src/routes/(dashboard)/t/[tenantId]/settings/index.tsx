@@ -6,6 +6,7 @@ import { createEffect, createSignal, lazy, Loading, onSettled, Show } from "soli
 import type { JSX } from "@solidjs/web";
 import { DEFAULT_BRAND_COLOR, normalizeBrandColor } from "@mattrax/enterprise-domain/client";
 import { ErrorText, Panel, QueryError } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import { Button } from "@mattrax/ui";
 import { Checkbox } from "@mattrax/ui";
 import {
@@ -202,9 +203,13 @@ export default function GeneralSettingsPage() {
               </span>
             </ReadOnlyRow>
             <ReadOnlyRow label="Created" hint="When this tenant was provisioned.">
-              <span class="text-xs text-muted-foreground">
-                {tenant.data ? new Date(tenant.data.createdAt).toLocaleDateString() : "…"}
-              </span>
+              <TimeHoverCard
+                label="Tenant created"
+                value={tenant.data?.createdAt}
+                display="local"
+                fallback="…"
+                class="w-auto text-xs text-muted-foreground"
+              />
             </ReadOnlyRow>
             <FieldRow label="Name" hint="Internal tenant name used by the dashboard.">
               <Input

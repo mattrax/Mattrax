@@ -6,15 +6,14 @@ import { useInfiniteQuery, useQuery } from "@tanstack/solid-query";
 import { Option, Schema } from "effect";
 import { For, Show } from "solid-js";
 import {
-  formatDate,
   Page,
   PageBreadcrumbs,
   PageHeader,
   Panel,
   QueryError,
-  relativeTime,
   SkeletonRows,
 } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import PolicyProgressBar from "~/components/mdm/policy-progress";
 import { MdmTable } from "~/components/mdm/entity-table";
 import type { MdmColumn } from "~/components/mdm/entity-table";
@@ -90,16 +89,13 @@ const columns: MdmColumn<DeviceRow>[] = [
     id: "evidence",
     header: "Last evidence",
     cell: (row) => (
-      <Show
-        when={row.lastEvidenceAt}
-        fallback={<span class="text-xs text-muted-foreground">No report</span>}
-      >
-        {(value) => (
-          <span class="text-xs text-muted-foreground" title={formatDate(value())}>
-            {relativeTime(value())}
-          </span>
-        )}
-      </Show>
+      <TimeHoverCard
+        label="Last evidence"
+        value={row.lastEvidenceAt}
+        fallback="No report"
+        focusable={false}
+        class="w-auto whitespace-nowrap text-xs text-muted-foreground"
+      />
     ),
     sort: (row) => row.lastEvidenceAt ?? "",
   },
@@ -232,7 +228,15 @@ export default function PolicyDeploymentPage() {
                       <span class="text-muted-foreground/40" aria-hidden="true">
                         ·
                       </span>
-                      <span>Saved {formatDate(createdAt())}</span>
+                      <span>
+                        Saved{" "}
+                        <TimeHoverCard
+                          label="Saved"
+                          value={createdAt()}
+                          display="local"
+                          class="inline w-auto"
+                        />
+                      </span>
                     </>
                   )}
                 </Show>

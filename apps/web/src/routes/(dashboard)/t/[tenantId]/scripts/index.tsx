@@ -11,9 +11,8 @@ import {
   PageHeader,
   Panel,
   QueryError,
-  formatDate,
-  relativeTime,
 } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import { toast, toastFailure } from "~/components/toast";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
@@ -130,10 +129,14 @@ export default function ScriptsPage() {
             when={row.lastRunStatus}
             fallback={<span class="text-muted-foreground">Never</span>}
           >
-            <Badge variant={statusVariant(row.lastRunStatus)}>
-              {row.lastRunStatus}
-            </Badge>
-            <span class="text-xs text-muted-foreground">{relativeTime(row.lastRunAt)}</span>
+            <Badge variant={statusVariant(row.lastRunStatus)}>{row.lastRunStatus}</Badge>
+            <TimeHoverCard
+              label="Last run"
+              value={row.lastRunAt}
+              fallback="Never"
+              focusable={false}
+              class="w-auto whitespace-nowrap text-xs text-muted-foreground"
+            />
           </Show>
         </div>
       ),
@@ -141,7 +144,13 @@ export default function ScriptsPage() {
     {
       header: "Updated",
       cell: (row: ScriptInfo) => (
-        <span class="text-muted-foreground">{formatDate(row.updatedAt)}</span>
+        <TimeHoverCard
+          label="Updated"
+          value={row.updatedAt}
+          display="local"
+          focusable={false}
+          class="w-auto whitespace-nowrap text-xs text-muted-foreground"
+        />
       ),
     },
   ];

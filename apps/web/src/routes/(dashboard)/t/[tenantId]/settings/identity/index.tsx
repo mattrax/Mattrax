@@ -4,6 +4,7 @@ import { Option, Schema } from "effect";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { createEffect, createSignal, For, Show } from "solid-js";
 import { ErrorText, Panel, QueryError } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import { Button } from "@mattrax/ui";
 import { Switch } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
@@ -144,9 +145,31 @@ export default function IdentitySettingsPage() {
     const date = new Date(expiresAt);
     const days = Math.ceil((date.getTime() - Date.now()) / 86_400_000);
 
-    if (days <= 0) return `Expired ${date.toLocaleDateString()}`;
+    if (days <= 0)
+      return (
+        <>
+          Expired{" "}
+          <TimeHoverCard
+            label="Expired"
+            value={expiresAt}
+            display="local"
+            class="inline w-auto"
+          />
+        </>
+      );
 
-    return `Expires ${date.toLocaleDateString()} · ${days} day${days === 1 ? "" : "s"} left`;
+    return (
+      <>
+        Expires{" "}
+        <TimeHoverCard
+          label="Expires"
+          value={expiresAt}
+          display="local"
+          class="inline w-auto"
+        />{" "}
+        · {days} day{days === 1 ? "" : "s"} left
+      </>
+    );
   };
 
   const sso = useQuery(() => enterpriseQueries.sso(params.tenantId));
@@ -432,10 +455,23 @@ export default function IdentitySettingsPage() {
                       {token.name}
                     </strong>
                     <span class="block text-xs text-muted-foreground">
-                      Created {new Date(token.createdAt).toLocaleDateString()}
-                      {token.lastUsedAt
-                        ? ` · Last used ${new Date(token.lastUsedAt).toLocaleDateString()}`
-                        : " · Never used"}
+                      Created{" "}
+                      <TimeHoverCard
+                        label="SCIM token created"
+                        value={token.createdAt}
+                        display="local"
+                        class="inline w-auto"
+                      />
+                      {" · "}
+                      <Show when={token.lastUsedAt} fallback={<>Never used</>}>
+                        Last used{" "}
+                        <TimeHoverCard
+                          label="SCIM token last used"
+                          value={token.lastUsedAt}
+                          display="local"
+                          class="inline w-auto"
+                        />
+                      </Show>
                     </span>
                     <span
                       class={`mt-0.5 block text-xs ${
@@ -676,9 +712,7 @@ function ToggleSetting(props: {
   return (
     <label class="flex cursor-pointer items-start justify-between gap-4 py-3.5">
       <span class="min-w-0">
-        <span class="block text-xs font-medium leading-snug text-foreground">
-          {props.title}
-        </span>
+        <span class="block text-xs font-medium leading-snug text-foreground">{props.title}</span>
         <Show when={props.description}>
           <span class="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
             {props.description}

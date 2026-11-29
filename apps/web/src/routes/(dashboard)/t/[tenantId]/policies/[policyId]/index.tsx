@@ -13,15 +13,14 @@ import { createEffect, createSignal, createUniqueId, For, Show } from "solid-js"
 import {
   ErrorText,
   Field,
-  formatDate,
   Page,
   PageBreadcrumbs,
   PageHeader,
   Panel,
   QueryError,
-  relativeTime,
   SkeletonRows,
 } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import MobileconfigPreview from "~/components/mdm/mobileconfig-preview";
 import PolicyProgressBar from "~/components/mdm/policy-progress";
 import PolicyViewTabs from "~/components/mdm/policy-view-tabs";
@@ -208,16 +207,38 @@ const describe = (kind: string, data: Schema.Json | undefined) => {
 
     return {
       title: kindLabel(kind),
-      subtitle: [
-        isString(record.subject) ? record.subject : "Certificate identity",
-        isString(record.notAfter)
-          ? `expires ${new Date(record.notAfter).toLocaleDateString()}`
-          : null,
-        renewal ? `renewal due ${renewal.toLocaleDateString()}` : null,
-        isString(record.template) ? `template ${record.template}` : null,
-      ]
-        .filter(Boolean)
-        .join(" · "),
+      subtitle: (
+        <>
+          {isString(record.subject) ? record.subject : "Certificate identity"}
+          <Show when={isString(record.notAfter) ? record.notAfter : undefined}>
+            {(notAfter) => (
+              <>
+                {" · expires "}
+                <TimeHoverCard
+                  label="Certificate expires"
+                  value={notAfter()}
+                  display="local"
+                  class="inline w-auto"
+                />
+              </>
+            )}
+          </Show>
+          <Show when={renewal}>
+            {(due) => (
+              <>
+                {" · renewal due "}
+                <TimeHoverCard
+                  label="Renewal due"
+                  value={due().toISOString()}
+                  display="local"
+                  class="inline w-auto"
+                />
+              </>
+            )}
+          </Show>
+          {isString(record.template) ? ` · template ${record.template}` : ""}
+        </>
+      ),
       collections: [],
       platforms: [platformForKind(kind)],
     };
@@ -794,7 +815,15 @@ export default function PolicyDetailPage() {
             <Badge variant="outline">
               Priority <span class="tabular-nums text-foreground">{row()?.priority ?? 0}</span>
             </Badge>
-            <span class="text-xs">Updated {relativeTime(row()?.updatedAt)}</span>
+            <span class="text-xs">
+              Updated{" "}
+              <TimeHoverCard
+                label="Updated"
+                value={row()?.updatedAt}
+                fallback="unknown"
+                class="inline w-auto"
+              />
+            </span>
           </Show>
         }
         actions={
@@ -1380,9 +1409,12 @@ export default function PolicyDetailPage() {
                           Version {deployment.version}
                         </Badge>
                       </a>
-                      <span class="truncate text-muted-foreground">
-                        {formatDate(deployment.createdAt)}
-                      </span>
+                      <TimeHoverCard
+                        label="Deployed"
+                        value={deployment.createdAt}
+                        display="local"
+                        class="w-auto truncate text-xs text-muted-foreground"
+                      />
                     </span>
                     <Show when={writable()}>
                       <Button

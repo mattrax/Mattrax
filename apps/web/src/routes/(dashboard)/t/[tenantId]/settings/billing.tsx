@@ -30,13 +30,7 @@ import {
 import { cn } from "~/lib/utils";
 import Chip from "~/components/settings/status-chip";
 import type { StatusTone } from "~/components/settings/status-chip";
-
-const formatDate = (value: string | null | undefined) => {
-  if (!value) return "—";
-  const date = new Date(value);
-
-  return Number.isNaN(date.getTime()) ? "—" : date.toLocaleDateString();
-};
+import TimeHoverCard from "~/components/time-hover-card";
 
 /** Stripe totals are minor units; an unknown currency renders as a number. */
 const formatAmount = (amount: number, currency: string) => {
@@ -278,7 +272,14 @@ export default function BillingSettingsPage() {
             <dl class="mt-6 divide-y divide-border text-xs">
               <DefinitionRow
                 label="Current period ends"
-                value={formatDate(billing.data?.periodEnd)}
+                value={
+                  <TimeHoverCard
+                    label="Current period ends"
+                    value={billing.data?.periodEnd}
+                    display="local"
+                    class="w-auto"
+                  />
+                }
               />
               <DefinitionRow label="Billable devices" value={billing.data?.billableDevices ?? 0} />
               <DefinitionRow
@@ -408,7 +409,13 @@ export default function BillingSettingsPage() {
                           </Chip>
                         </td>
                         <td class="py-3 pr-3 text-muted-foreground">
-                          {formatDate(invoice.createdAt)}
+                          <TimeHoverCard
+                            label="Invoice created"
+                            value={invoice.createdAt}
+                            display="local"
+                            focusable={false}
+                            class="w-auto whitespace-nowrap"
+                          />
                         </td>
                         <td class="py-3 pr-3 text-right font-medium tabular-nums">
                           {formatAmount(invoice.total, invoice.currency)}

@@ -20,6 +20,7 @@ import type {
 import { Checkbox, FilterBar } from "@mattrax/ui";
 import type { FilterCondition, FilterField } from "@mattrax/ui";
 import { ErrorText, Field, Panel, QueryError } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import SectionTabs from "~/components/settings/section-tabs";
 import { copyToClipboard } from "~/components/toast";
 import { Button } from "@mattrax/ui";
@@ -518,9 +519,7 @@ export default function IntegrationsSettingsPage() {
                     <div class="rounded-lg border border-border bg-surface p-4">
                       <div class="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
                         <div class="min-w-0 space-y-1.5">
-                          <p class="break-all font-mono text-xs text-foreground">
-                            {endpoint.url}
-                          </p>
+                          <p class="break-all font-mono text-xs text-foreground">{endpoint.url}</p>
                           <Show when={endpoint.description}>
                             <p class="text-xs text-muted-foreground">{endpoint.description}</p>
                           </Show>
@@ -535,7 +534,13 @@ export default function IntegrationsSettingsPage() {
                             </Show>
                             <Show when={endpoint.lastDeliveryAt}>
                               <span class="text-xs text-muted-foreground">
-                                Last delivery {new Date(endpoint.lastDeliveryAt!).toLocaleString()}{" "}
+                                Last delivery{" "}
+                                <TimeHoverCard
+                                  label="Last delivery"
+                                  value={endpoint.lastDeliveryAt}
+                                  display="local"
+                                  class="inline w-auto"
+                                />{" "}
                                 · {endpoint.lastDeliveryStatus ?? "unknown"}
                               </span>
                             </Show>
@@ -727,9 +732,13 @@ export default function IntegrationsSettingsPage() {
                               <span class="font-mono text-xs text-foreground">
                                 {delivery.event}
                               </span>
-                              <span class="text-xs text-muted-foreground">
-                                {new Date(delivery.createdAt).toLocaleString()}
-                              </span>
+                              <TimeHoverCard
+                                label="Delivery"
+                                value={delivery.createdAt}
+                                display="local"
+                                focusable={false}
+                                class="w-auto whitespace-nowrap text-xs text-muted-foreground"
+                              />
                             </div>
                             <p class="text-xs text-muted-foreground">
                               Attempt {delivery.attempt} · Response{" "}

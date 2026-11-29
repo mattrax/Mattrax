@@ -1,7 +1,7 @@
 import { useParams, useSearchParams } from "@solidjs/router";
 import { useInfiniteQuery } from "@tanstack/solid-query";
 import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
-import { EmptyState, formatDate, LinkButton, Page, PageHeader } from "~/components/mdm/common";
+import { EmptyState, LinkButton, Page, PageHeader } from "~/components/mdm/common";
 import EntityHoverCard from "~/components/entity-hover-card";
 import TimeHoverCard from "~/components/time-hover-card";
 import EntityActions from "~/components/mdm/entity-actions";
@@ -243,7 +243,11 @@ export default function PoliciesPage() {
         pageToken={policies.data?.pages.length ?? 0}
         onRefresh={() => void policies.refetch()}
         onLoadMore={() => {
-          if (policies.hasNextPage && !policies.isFetchingNextPage && !policies.isFetchNextPageError)
+          if (
+            policies.hasNextPage &&
+            !policies.isFetchingNextPage &&
+            !policies.isFetchNextPageError
+          )
             void policies.fetchNextPage().catch(() => {});
         }}
         hasMore={policies.hasNextPage}
@@ -438,6 +442,7 @@ export default function PoliciesPage() {
               <TimeHoverCard
                 label="Updated"
                 value={row.updatedAt}
+                focusable={false}
                 class="whitespace-nowrap text-xs"
               />
             ),
@@ -449,9 +454,13 @@ export default function PoliciesPage() {
             sort: (row) => row.createdAt,
             sortId: "createdAt",
             cell: (row) => (
-              <span class="whitespace-nowrap text-xs text-muted-foreground">
-                {formatDate(row.createdAt)}
-              </span>
+              <TimeHoverCard
+                label="Created"
+                value={row.createdAt}
+                display="local"
+                focusable={false}
+                class="w-auto whitespace-nowrap text-xs text-muted-foreground"
+              />
             ),
           },
         ]}

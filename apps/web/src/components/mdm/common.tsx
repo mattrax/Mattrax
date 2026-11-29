@@ -173,7 +173,7 @@ export function Panel(props: {
   class?: string;
   header?: JSX.Element;
   title?: string;
-  description?: string;
+  description?: JSX.Element;
   actions?: JSX.Element;
   flush?: boolean;
 }) {
@@ -805,20 +805,66 @@ export function relativeAge(value?: string | null) {
 
   if (Number.isNaN(date.getTime())) return value;
   const diff = Date.now() - date.getTime();
-  const minutes = Math.round(diff / 60_000);
+  const future = diff < 0;
+  const minutes = Math.round(Math.abs(diff) / 60_000);
+  const age = (amount: number, unit: string) =>
+    future ? `in ${amount}${unit}` : `${amount}${unit} ago`;
 
-  if (minutes < 1) return "Just now";
+  if (minutes < 1) return future ? "in a moment" : "Just now";
 
-  if (minutes < 60) return `${minutes}m ago`;
+  if (minutes < 60) return age(minutes, "m");
   const hours = Math.round(minutes / 60);
 
-  if (hours < 24) return `${hours}h ago`;
+  if (hours < 24) return age(hours, "h");
   const days = Math.round(hours / 24);
 
-  if (days < 30) return `${days}d ago`;
+  if (days < 30) return age(days, "d");
   const months = Math.round(days / 30);
 
-  if (months < 12) return `${months}mo ago`;
+  if (months < 12) return age(months, "mo");
 
-  return `${Math.round(months / 12)}y ago`;
+  return age(Math.round(months / 12), "y");
+}
+
+const DURATION_UNITS = [
+  ["year", 365 * 24 * 60 * 60],
+  ["month", 30 * 24 * 60 * 60],
+  ["day", 24 * 60 * 60],
+  ["hour", 60 * 60],
+  ["minute", 60],
+  ["second", 1],
+] as const;
+
+/**
+ * The same instant as `relativeAge`, spelled out with the two largest units,
+ * such as "1 day 10 hours ago". Time cards use it for the headline so the
+ * trigger can stay compact while the card still explains the interval.
+ */
+export function relativeDuration(value?: string | null, now = Date.now()) {
+  if (!value) return "Never";
+  const date = new Date(value);
+
+  if (Number.isNaN(date.getTime())) return value;
+  const diff = date.getTime() - now;
+  const future = diff > 0;
+  let remaining = Math.abs(diff) / 1000;
+
+  if (remaining < 60) return future ? "in a moment" : "Just now";
+
+  const parts: string[] = [];
+
+  for (const [unit, seconds] of DURATION_UNITS) {
+    if (remaining < seconds || parts.length === 2) continue;
+
+    const amount = Math.floor(remaining / seconds);
+
+    if (amount > 0) {
+      parts.push(`${amount} ${unit}${amount === 1 ? "" : "s"}`);
+      remaining -= amount * seconds;
+    }
+  }
+
+  const text = parts.join(" ");
+
+  return future ? `in ${text}` : `${text} ago`;
 }

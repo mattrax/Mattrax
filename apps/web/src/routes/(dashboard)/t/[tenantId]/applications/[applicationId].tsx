@@ -18,8 +18,8 @@ import {
   Panel,
   PlatformBadge,
   QueryError,
-  relativeTime,
 } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
@@ -797,9 +797,7 @@ export default function ApplicationDetailPage() {
         meta={
           <Show when={row()}>
             <PlatformBadge proto={row()!.platform} />
-            <Badge variant="outline">
-              {sourceLabel(row()!.source)}
-            </Badge>
+            <Badge variant="outline">{sourceLabel(row()!.source)}</Badge>
             <Show when={row()?.version}>
               <span class="font-mono text-xs text-muted-foreground">v{row()!.version}</span>
             </Show>
@@ -884,7 +882,17 @@ export default function ApplicationDetailPage() {
                         {application().availabilityReason ??
                           "No configured App Store storefront currently lists this app."}
                         <Show when={application().lastSeenAt}>
-                          {(lastSeen) => <> Last seen {relativeTime(lastSeen())}.</>}
+                          {(lastSeen) => (
+                            <>
+                              {" Last seen "}
+                              <TimeHoverCard
+                                label="Last seen"
+                                value={lastSeen()}
+                                class="inline w-auto"
+                              />
+                              .
+                            </>
+                          )}
                         </Show>
                       </p>
                       <p class="mt-1 text-xs leading-relaxed text-warning-foreground/80">
@@ -919,9 +927,7 @@ export default function ApplicationDetailPage() {
                   </Show>
                   <div class="flex flex-wrap items-center gap-2 text-xs">
                     <PlatformBadge proto={application().platform} />
-                    <Badge variant="outline">
-                      {sourceLabel(application().source)}
-                    </Badge>
+                    <Badge variant="outline">{sourceLabel(application().source)}</Badge>
                     <Show when={application().sha256}>
                       {(sha) => (
                         <span class="truncate font-mono text-xs text-muted-foreground">
@@ -944,9 +950,7 @@ export default function ApplicationDetailPage() {
                       <div class="rounded-lg border border-border bg-surface p-3">
                         <div class="flex flex-wrap items-center gap-2">
                           <Badge variant="secondary">VPP</Badge>
-                          <span class="text-xs font-medium text-foreground">
-                            {asset().name}
-                          </span>
+                          <span class="text-xs font-medium text-foreground">{asset().name}</span>
                           <Show when={asset().bundleId}>
                             <span class="font-mono text-xs text-muted-foreground">
                               {asset().bundleId}
@@ -1248,9 +1252,13 @@ export default function ApplicationDetailPage() {
                                 {(expiresAt) => (
                                   <p class="text-xs leading-relaxed text-muted-foreground">
                                     The embedded provisioning profile expires{" "}
-                                    {relativeTime(expiresAt())}. Mattrax does not re-sign the
-                                    upload; renew the enterprise or ad-hoc profile and upload the
-                                    signed .ipa again before then.
+                                    <TimeHoverCard
+                                      label="Provisioning profile expires"
+                                      value={expiresAt()}
+                                      class="inline w-auto"
+                                    />
+                                    . Mattrax does not re-sign the upload; renew the enterprise or
+                                    ad-hoc profile and upload the signed .ipa again before then.
                                   </p>
                                 )}
                               </Show>
@@ -1363,11 +1371,7 @@ export default function ApplicationDetailPage() {
               <Panel
                 title="Assignments"
                 description="Saved with the form above."
-                actions={
-                  <Badge variant="secondary">
-                    {assignedCount()}
-                  </Badge>
-                }
+                actions={<Badge variant="secondary">{assignedCount()}</Badge>}
               >
                 <div class="space-y-4">
                   <div>
@@ -1404,9 +1408,7 @@ export default function ApplicationDetailPage() {
                     <Show
                       when={(settledQueryData(directory)?.groups.length ?? 0) > 0}
                       fallback={
-                        <p class="text-xs text-muted-foreground">
-                          No directory groups synced yet.
-                        </p>
+                        <p class="text-xs text-muted-foreground">No directory groups synced yet.</p>
                       }
                     >
                       <div class="max-h-48 divide-y divide-border/60 overflow-auto rounded-lg border border-border">
@@ -1417,7 +1419,9 @@ export default function ApplicationDetailPage() {
                                 class="size-3.5"
                                 checked={userGroupIds().has(group.id)}
                                 disabled={!writable()}
-                                onCheckedChange={() => toggle(userGroupIds, setUserGroupIds, group.id)}
+                                onCheckedChange={() =>
+                                  toggle(userGroupIds, setUserGroupIds, group.id)
+                                }
                               />
                               <span class="min-w-0 flex-1 truncate">{group.name}</span>
                               <span class="shrink-0 text-xs tabular-nums text-muted-foreground">
@@ -1528,11 +1532,7 @@ export default function ApplicationDetailPage() {
                 <Panel
                   title="App Store regions"
                   description="Storefront-specific ids and availability. The tenant's default region is preferred when resolving an id for a device."
-                  actions={
-                    <Badge variant="secondary">
-                      {storefronts().length}
-                    </Badge>
-                  }
+                  actions={<Badge variant="secondary">{storefronts().length}</Badge>}
                 >
                   <div class="space-y-3">
                     <Show
@@ -1558,11 +1558,7 @@ export default function ApplicationDetailPage() {
                                 <div class="flex flex-wrap items-center gap-1.5">
                                   <Show
                                     when={server()}
-                                    fallback={
-                                      <Badge variant="outline">
-                                        Not checked
-                                      </Badge>
-                                    }
+                                    fallback={<Badge variant="outline">Not checked</Badge>}
                                   >
                                     {(storefront) => (
                                       <Badge
@@ -1633,9 +1629,25 @@ export default function ApplicationDetailPage() {
                                       when={storefront().lastSeenAt}
                                       fallback={<>Not seen in this storefront yet.</>}
                                     >
-                                      {(lastSeen) => <>Last seen {relativeTime(lastSeen())}. </>}
+                                      {(lastSeen) => (
+                                        <>
+                                          Last seen{" "}
+                                          <TimeHoverCard
+                                            label="Last seen"
+                                            value={lastSeen()}
+                                            class="inline w-auto"
+                                          />
+                                          .{" "}
+                                        </>
+                                      )}
                                     </Show>
-                                    Checked {relativeTime(storefront().checkedAt)}.
+                                    Checked{" "}
+                                    <TimeHoverCard
+                                      label="Storefront checked"
+                                      value={storefront().checkedAt}
+                                      class="inline w-auto"
+                                    />
+                                    .
                                     <Show when={storefront().reason}>
                                       {(reason) => <> {reason()}</>}
                                     </Show>

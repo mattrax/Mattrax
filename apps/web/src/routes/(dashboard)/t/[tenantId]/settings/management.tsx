@@ -4,6 +4,7 @@ import { Option, Schema } from "effect";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { createSignal, For, Show } from "solid-js";
 import { ErrorText, Field, Panel, QueryError } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import { LoadingState } from "@mattrax/ui";
 import SetupNotice from "~/components/settings/setup-notice";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
@@ -540,16 +541,20 @@ export default function ManagementSettingsPage() {
             )}
           </Show>
           <Show when={apns.data?.topic}>
-            <span class="break-all font-mono text-xs text-muted-foreground">
-              {apns.data.topic}
-            </span>
+            <span class="break-all font-mono text-xs text-muted-foreground">{apns.data.topic}</span>
           </Show>
           <Show when={apns.data?.email}>
             <span class="text-xs text-muted-foreground">· {apns.data.email}</span>
           </Show>
           <Show when={apns.data?.expiresAt}>
             <span class="text-xs text-muted-foreground">
-              · expires {new Date(apns.data.expiresAt!).toLocaleDateString()}
+              · expires{" "}
+              <TimeHoverCard
+                label="APNs certificate expires"
+                value={apns.data.expiresAt}
+                display="local"
+                class="inline w-auto"
+              />
             </span>
           </Show>
         </div>
@@ -559,7 +564,9 @@ export default function ManagementSettingsPage() {
           fallback={
             <Show when={apns.data}>
               <div class="mt-4 flex items-start gap-3 rounded-lg border border-success/25 bg-success/[0.06] p-4 text-xs">
-                <span class="mt-0.5 inline-flex shrink-0 text-success"><CheckCircle2 class="size-4" /></span>
+                <span class="mt-0.5 inline-flex shrink-0 text-success">
+                  <CheckCircle2 class="size-4" />
+                </span>
                 <div>
                   <p class="font-medium text-foreground">
                     Apple devices can receive push notifications
@@ -780,9 +787,18 @@ export default function ManagementSettingsPage() {
                       <p>
                         {data().deviceCount} Android device
                         {data().deviceCount === 1 ? "" : "s"} linked
-                        {data().lastSyncedAt
-                          ? ` · last sync ${new Date(data().lastSyncedAt!).toLocaleString()}`
-                          : " · not synced yet"}
+                        <Show
+                          when={data().lastSyncedAt}
+                          fallback={" · not synced yet"}
+                        >
+                          {" · last sync "}
+                          <TimeHoverCard
+                            label="Last sync"
+                            value={data().lastSyncedAt}
+                            display="local"
+                            class="inline w-auto"
+                          />
+                        </Show>
                       </p>
                     </div>
                     <div class="flex flex-wrap gap-2">
@@ -920,13 +936,28 @@ export default function ManagementSettingsPage() {
                       <p>
                         {data().deviceCount} ABM device{data().deviceCount === 1 ? "" : "s"} ·{" "}
                         {data().assignedCount} assigned
-                        {data().lastSyncedAt
-                          ? ` · last sync ${new Date(data().lastSyncedAt!).toLocaleString()}`
-                          : " · not synced yet"}
+                        <Show
+                          when={data().lastSyncedAt}
+                          fallback={" · not synced yet"}
+                        >
+                          {" · last sync "}
+                          <TimeHoverCard
+                            label="Last sync"
+                            value={data().lastSyncedAt}
+                            display="local"
+                            class="inline w-auto"
+                          />
+                        </Show>
                       </p>
                       <Show when={data().tokenExpiresAt}>
                         <p>
-                          Credential expires {new Date(data().tokenExpiresAt!).toLocaleDateString()}
+                          Credential expires{" "}
+                          <TimeHoverCard
+                            label="Credential expires"
+                            value={data().tokenExpiresAt}
+                            display="local"
+                            class="inline w-auto"
+                          />
                         </p>
                       </Show>
                     </div>
@@ -1071,12 +1102,29 @@ export default function ManagementSettingsPage() {
                       <p>
                         {data().assets} asset{data().assets === 1 ? "" : "s"} ·{" "}
                         {data().availableLicenses} available · {data().assignedLicenses} assigned
-                        {data().lastSyncedAt
-                          ? ` · last sync ${new Date(data().lastSyncedAt!).toLocaleString()}`
-                          : " · not synced yet"}
+                        <Show
+                          when={data().lastSyncedAt}
+                          fallback={" · not synced yet"}
+                        >
+                          {" · last sync "}
+                          <TimeHoverCard
+                            label="Last sync"
+                            value={data().lastSyncedAt}
+                            display="local"
+                            class="inline w-auto"
+                          />
+                        </Show>
                       </p>
                       <Show when={data().tokenExpiresAt}>
-                        <p>Token expires {new Date(data().tokenExpiresAt!).toLocaleDateString()}</p>
+                        <p>
+                          Token expires{" "}
+                          <TimeHoverCard
+                            label="Token expires"
+                            value={data().tokenExpiresAt}
+                            display="local"
+                            class="inline w-auto"
+                          />
+                        </p>
                       </Show>
                     </div>
                     <div class="flex flex-wrap gap-2">
@@ -1151,7 +1199,9 @@ export default function ManagementSettingsPage() {
       >
         <QueryError error={autopilot.error} onRetry={() => void autopilot.refetch()} />
         <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <span class="inline-flex text-muted-foreground"><MonitorSmartphone class="size-4" /></span>
+          <span class="inline-flex text-muted-foreground">
+            <MonitorSmartphone class="size-4" />
+          </span>
           <Show when={autopilot.data}>
             {(data) => (
               <Chip capitalize tone={data().configured ? "success" : "warning"}>
@@ -1204,9 +1254,18 @@ export default function ManagementSettingsPage() {
                   profile{data().profileCount === 1 ? "" : "s"}
                 </p>
                 <p>
-                  {data().lastSyncedAt
-                    ? `Last synced ${new Date(data().lastSyncedAt!).toLocaleString()}`
-                    : "Not synced yet"}
+                  <Show
+                    when={data().lastSyncedAt}
+                    fallback={<>Not synced yet</>}
+                  >
+                    Last synced{" "}
+                    <TimeHoverCard
+                      label="Last synced"
+                      value={data().lastSyncedAt}
+                      display="local"
+                      class="inline w-auto"
+                    />
+                  </Show>
                 </p>
               </div>
 
@@ -1419,9 +1478,7 @@ export default function ManagementSettingsPage() {
                     <label class="flex items-center gap-2 text-xs text-muted-foreground">
                       <Checkbox
                         checked={profileDevicePreparation()}
-                        onCheckedChange={(checked) =>
-                          setProfileDevicePreparation(checked === true)
-                        }
+                        onCheckedChange={(checked) => setProfileDevicePreparation(checked === true)}
                       />
                       Enable device preparation (pre-provisioning)
                     </label>

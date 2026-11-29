@@ -29,7 +29,8 @@ import {
 } from "@mattrax/ui";
 import { Input } from "@mattrax/ui";
 import { toast } from "~/components/toast";
-import { ErrorText, Panel, QueryError, relativeTime } from "~/components/mdm/common";
+import { ErrorText, Panel, QueryError } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
 import { preloadSettingsPage } from "~/components/settings/preload";
 import { queryClient } from "~/lib/query-client";
@@ -162,12 +163,24 @@ function RequestCard(props: {
           <p class="mt-1 text-xs text-muted-foreground">
             {props.request.requesterName ?? "An administrator"}
             <Show when={props.request.requesterEmail}> ({props.request.requesterEmail})</Show>{" "}
-            requested this {relativeTime(props.request.createdAt)}.{" "}
-            {props.request.approvalsReceived} of {props.request.approvalsRequired} approvals.
+            requested this{" "}
+            <TimeHoverCard
+              label="Requested"
+              value={props.request.createdAt}
+              class="inline w-auto"
+            />
+            . {props.request.approvalsReceived} of {props.request.approvalsRequired} approvals.
           </p>
         </div>
         <div class="text-right text-xs text-muted-foreground">
-          <div>Expires {relativeTime(props.request.expiresAt)}</div>
+          <div>
+            Expires{" "}
+            <TimeHoverCard
+              label="Request expires"
+              value={props.request.expiresAt}
+              class="inline w-auto"
+            />
+          </div>
           <div class="font-mono text-xs">{props.request.id}</div>
         </div>
       </div>
@@ -196,7 +209,7 @@ function RequestCard(props: {
                   {decision.decision === "reject" ? "Rejected" : "Approved"}
                 </span>{" "}
                 by {decision.approverName ?? decision.approverEmail ?? "an administrator"}{" "}
-                {relativeTime(decision.createdAt)}
+                <TimeHoverCard label="Decision" value={decision.createdAt} class="inline w-auto" />
                 <Show when={decision.note}>
                   {" — "}
                   <span class="text-foreground">{decision.note}</span>
@@ -577,11 +590,7 @@ export default function ApprovalsSettingsPage() {
                             <Button size="sm" variant="ghost" onClick={() => openEdit(policy)}>
                               Edit
                             </Button>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              onClick={() => setDeleting(policy)}
-                            >
+                            <Button size="sm" variant="ghost" onClick={() => setDeleting(policy)}>
                               <span class="text-destructive">Delete</span>
                             </Button>
                           </div>
@@ -612,7 +621,11 @@ export default function ApprovalsSettingsPage() {
                     <li class="flex items-center justify-between gap-2 text-xs">
                       <span class="min-w-0 truncate">
                         {request.actionLabel}{" "}
-                        <span class="text-muted-foreground">{relativeTime(request.createdAt)}</span>
+                        <TimeHoverCard
+                          label="Requested"
+                          value={request.createdAt}
+                          class="inline w-auto text-xs text-muted-foreground"
+                        />
                         <span class="ml-1.5 font-mono text-xs text-muted-foreground">
                           {request.id}
                         </span>

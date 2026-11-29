@@ -79,6 +79,7 @@ import {
 } from "~/lib/device-artwork";
 import { reportRenderFailure } from "~/components/error-boundary";
 import { copyToClipboard } from "~/components/toast";
+import TimeHoverCard from "~/components/time-hover-card";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import { defaultApplyNameToDevice, shouldQueueDeviceNamePush } from "~/lib/device-name";
 import { optimisticallyPatchItem, optimisticallyRemoveDevices } from "~/lib/optimistic";
@@ -191,7 +192,7 @@ function DeviceHealthTag(props: { level: string }) {
  */
 function DetailCard(props: {
   title: string;
-  description?: string;
+  description?: JSX.Element;
   action?: JSX.Element;
   flush?: boolean;
   children: JSX.Element;
@@ -267,7 +268,7 @@ function WindowsSecurityCard(props: {
   // Test seam: lookups and presentational helpers come from the page context.
   const deps = useDevicePageDeps();
   const { enterprise } = deps;
-  const { ErrorText, formatDate, QueryError, SkeletonRows } = deps.common;
+  const { ErrorText, QueryError, SkeletonRows } = deps.common;
   const queryClient = useQueryClient();
   const [revealed, setRevealed] = createSignal<string | null>(null);
 
@@ -425,14 +426,22 @@ function WindowsSecurityCard(props: {
                   {state().laps.backupDirectory ?? "Not configured"}
                 </MetaRow>
                 <MetaRow label="Password backed up">
-                  {state().laps.passwordBackedUpAt
-                    ? formatDate(state().laps.passwordBackedUpAt)
-                    : "Not yet"}
+                  <TimeHoverCard
+                    label="Password backed up"
+                    value={state().laps.passwordBackedUpAt}
+                    display="local"
+                    fallback="Not yet"
+                    class="w-auto"
+                  />
                 </MetaRow>
                 <MetaRow label="Next Entra refresh">
-                  {state().laps.passwordRefreshAt
-                    ? formatDate(state().laps.passwordRefreshAt)
-                    : "Not reported"}
+                  <TimeHoverCard
+                    label="Next Entra refresh"
+                    value={state().laps.passwordRefreshAt}
+                    display="local"
+                    fallback="Not reported"
+                    class="w-auto"
+                  />
                 </MetaRow>
                 <MetaRow label="Password age">
                   {state().laps.passwordAgeDays === null ||
@@ -520,7 +529,13 @@ function WindowsSecurityCard(props: {
                         <span class="min-w-0">
                           <span class="block font-medium text-foreground">{key.volumeType}</span>
                           <span class="block truncate font-mono text-xs text-muted-foreground">
-                            key {key.keyId} · {key.keyType} · captured {formatDate(key.capturedAt)}
+                            key {key.keyId} · {key.keyType} · captured{" "}
+                            <TimeHoverCard
+                              label="Key captured"
+                              value={key.capturedAt}
+                              display="local"
+                              class="inline w-auto"
+                            />
                           </span>
                         </span>
                         <span class="flex items-center gap-2">
@@ -579,14 +594,26 @@ function WindowsSecurityCard(props: {
                 <Show when={state().bitlocker.lastRotationAt}>
                   {(at) => (
                     <span class="text-xs text-muted-foreground">
-                      Key replaced {formatDate(at())}
+                      Key replaced{" "}
+                      <TimeHoverCard
+                        label="Key replaced"
+                        value={at()}
+                        display="local"
+                        class="inline w-auto"
+                      />
                     </span>
                   )}
                 </Show>
                 <Show when={state().bitlocker.lastSyncedAt}>
                   {(at) => (
                     <span class="text-xs text-muted-foreground">
-                      Entra key list {formatDate(at())}
+                      Entra key list{" "}
+                      <TimeHoverCard
+                        label="Entra key list synced"
+                        value={at()}
+                        display="local"
+                        class="inline w-auto"
+                      />
                     </span>
                   )}
                 </Show>
@@ -637,14 +664,25 @@ function WindowsSecurityCard(props: {
                           <li class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
                             <span>
                               <span class="block font-medium text-foreground">
-                                {formatDate(archive.requestedAt)}
+                                <TimeHoverCard
+                                  label="Archive requested"
+                                  value={archive.requestedAt}
+                                  display="local"
+                                  class="w-auto"
+                                />
                               </span>
                               <span class="block text-muted-foreground">
                                 {archive.status} ·{" "}
                                 {archive.sizeBytes
                                   ? formatArchiveBytes(archive.sizeBytes)
                                   : "size pending"}{" "}
-                                · expires {formatDate(archive.expiresAt)}
+                                · expires{" "}
+                                <TimeHoverCard
+                                  label="Archive expires"
+                                  value={archive.expiresAt}
+                                  display="local"
+                                  class="inline w-auto"
+                                />
                               </span>
                             </span>
                             <span class="flex items-center gap-2">
@@ -789,7 +827,7 @@ function AbmPanel(props: {
   // Test seam: lookups and presentational helpers come from the page context.
   const deps = useDevicePageDeps();
   const { enterpriseQueries } = deps;
-  const { ErrorText, formatDate, QueryError } = deps.common;
+  const { ErrorText, QueryError } = deps.common;
   const abmConfig = useQuery(() => enterpriseQueries.abm(props.tenantId));
   const [configured, setConfigured] = createSignal(false);
 
@@ -864,7 +902,13 @@ function AbmPanel(props: {
                 </p>
               </Show>
               <p class="text-xs text-muted-foreground">
-                Last ABM update {formatDate(abm().lastSeenAt)}
+                Last ABM update{" "}
+                <TimeHoverCard
+                  label="Last ABM update"
+                  value={abm().lastSeenAt}
+                  display="local"
+                  class="inline w-auto"
+                />
               </p>
               <div class="flex flex-wrap gap-2">
                 <Show when={abm().enrollmentState !== "ASSIGNED" && props.writable}>
@@ -913,7 +957,8 @@ export const route = {
     return preloadPageWithPermissions(args, [
       {
         permission: "devices.read",
-        load: () => queryClient.ensureQueryData(enterpriseQueries.item(tenantId, "device", deviceId)),
+        load: () =>
+          queryClient.ensureQueryData(enterpriseQueries.item(tenantId, "device", deviceId)),
       },
       {
         permission: "devices.read",
@@ -946,7 +991,8 @@ export const route = {
       },
       {
         permission: "devices.read",
-        load: () => queryClient.ensureQueryData(enterpriseQueries.deviceCommands(tenantId, deviceId)),
+        load: () =>
+          queryClient.ensureQueryData(enterpriseQueries.deviceCommands(tenantId, deviceId)),
       },
       {
         permission: "devices.read",
@@ -1051,8 +1097,6 @@ function DeviceDetailContent() {
     devicePresence,
     ErrorText,
     Field,
-    formatDate,
-    formatDeviceDate,
     Page,
     PageBreadcrumbs,
     PageSkeleton,
@@ -1790,9 +1834,7 @@ function DeviceDetailContent() {
   const hasOlderCommands = () => commandRows().length > commandLimit();
   const commandHistoryTruncated = () => commandRows().length >= COMMAND_FETCH_LIMIT;
 
-  const health = useQuery(() =>
-    enterpriseQueries.deviceHealth(params.tenantId, params.deviceId),
-  );
+  const health = useQuery(() => enterpriseQueries.deviceHealth(params.tenantId, params.deviceId));
 
   const windowsFailures = useQuery(() => ({
     ...enterpriseQueries.deviceWindowsFailures(params.tenantId, params.deviceId),
@@ -2173,9 +2215,17 @@ function DeviceDetailContent() {
       },
       {
         label: "Name applied",
-        value: device.appliedName
-          ? `${device.appliedName} · ${formatDate(device.appliedNameAt)}`
-          : undefined,
+        value: device.appliedName ? (
+          <>
+            {device.appliedName} ·{" "}
+            <TimeHoverCard
+              label="Name applied"
+              value={device.appliedNameAt}
+              display="local"
+              class="inline w-auto"
+            />
+          </>
+        ) : undefined,
       },
       { label: "Device vendor", value: device.vendor },
       { label: "Model name", value: device.model },
@@ -2279,12 +2329,9 @@ function DeviceDetailContent() {
       {
         label: "Last seen",
         value: device.lastSeenAt ? (
-          <span
-            title={formatDeviceDate(device.lastSeenAt)}
-            class="inline-flex items-center gap-1.5"
-          >
+          <span class="inline-flex items-center gap-1.5">
             <PresenceDot online={devicePresence(device, presenceNow()).online} />
-            {relativeTime(device.lastSeenAt)}
+            <TimeHoverCard label="Last seen" value={device.lastSeenAt} class="inline w-auto" />
             <span class="text-muted-foreground">
               {devicePresence(device, presenceNow()).online ? "· online" : "· offline"}
             </span>
@@ -2294,7 +2341,7 @@ function DeviceDetailContent() {
       {
         label: "Enrolled",
         value: device.enrolledAt ? (
-          <span title={formatDeviceDate(device.enrolledAt)}>{relativeTime(device.enrolledAt)}</span>
+          <TimeHoverCard label="Enrolled" value={device.enrolledAt} class="w-auto" />
         ) : undefined,
       },
     ].filter((entry) => entry.value !== undefined && entry.value !== null && entry.value !== "");
@@ -2369,13 +2416,25 @@ function DeviceDetailContent() {
 
     if (!activation) return null;
 
-    const parts = [
-      activation.edition,
-      activation.productKeyChannel,
-      activation.updatedAt ? `updated ${relativeTime(activation.updatedAt)}` : null,
-    ].filter((part): part is string => Boolean(part));
+    const details = [activation.edition, activation.productKeyChannel]
+      .filter((part): part is string => Boolean(part))
+      .join(" · ");
 
-    return parts.length > 0 ? parts.join(" · ") : null;
+    if (!details && !activation.updatedAt) return null;
+
+    return (
+      <>
+        {details}
+        <Show when={activation.updatedAt}>
+          {(updatedAt) => (
+            <>
+              {details ? " · " : ""}updated{" "}
+              <TimeHoverCard label="Activation sampled" value={updatedAt()} class="inline w-auto" />
+            </>
+          )}
+        </Show>
+      </>
+    );
   };
 
   /**
@@ -2524,29 +2583,6 @@ function DeviceDetailContent() {
     const days = Math.ceil(remaining / (24 * 60 * 60 * 1000));
 
     return `${days}d left`;
-  };
-
-  const relativeTime = (value?: string | null) => {
-    if (!value) return "Unknown";
-    const date = new Date(value);
-
-    if (Number.isNaN(date.getTime())) return value;
-    const seconds = Math.round((date.getTime() - Date.now()) / 1000);
-    const format = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
-
-    const units: Array<[Intl.RelativeTimeFormatUnit, number]> = [
-      ["year", 365 * 24 * 60 * 60],
-      ["month", 30 * 24 * 60 * 60],
-      ["day", 24 * 60 * 60],
-      ["hour", 60 * 60],
-      ["minute", 60],
-    ];
-
-    for (const [unit, size] of units) {
-      if (Math.abs(seconds) >= size) return format.format(Math.round(seconds / size), unit);
-    }
-
-    return format.format(seconds, "second");
   };
 
   const activityTone = (kind: string): ChipTone => {
@@ -2874,7 +2910,17 @@ function DeviceDetailContent() {
                     <Show when={info().latestVersion}>
                       {" "}
                       The latest release is macOS {info().latestVersion}
-                      <Show when={info().releaseDate}> ({formatDate(info().releaseDate)})</Show>.
+                      <Show when={info().releaseDate}>
+                        {" ("}
+                        <TimeHoverCard
+                          label="Release date"
+                          value={info().releaseDate}
+                          display="local"
+                          class="inline w-auto"
+                        />
+                        {")"}
+                      </Show>
+                      .
                     </Show>
                   </p>
                   <Show when={info().securityInfoUrl}>
@@ -3004,7 +3050,12 @@ function DeviceDetailContent() {
                           </span>
                         </MetaRow>
                         <MetaRow label="Recovery key updated">
-                          {formatDate(row()!.recoveryKeyUpdatedAt)}
+                          <TimeHoverCard
+                            label="Recovery key updated"
+                            value={row()!.recoveryKeyUpdatedAt}
+                            display="local"
+                            class="w-auto"
+                          />
                         </MetaRow>
                         <MetaRow label="Battery health">
                           {row()!.batteryHealth ?? "Not reported"}
@@ -3016,7 +3067,12 @@ function DeviceDetailContent() {
                           {row()!.modelNumber ?? "Not reported"}
                         </MetaRow>
                         <MetaRow label="Inventory updated">
-                          {formatDate(row()!.inventoryUpdatedAt)}
+                          <TimeHoverCard
+                            label="Inventory updated"
+                            value={row()!.inventoryUpdatedAt}
+                            display="local"
+                            class="w-auto"
+                          />
                         </MetaRow>
                       </dl>
                       <Show when={row()!.awaitingConfiguration}>
@@ -3125,12 +3181,12 @@ function DeviceDetailContent() {
                                           {failure.message}
                                         </strong>
                                       </span>
-                                      <span
-                                        class="shrink-0 text-muted-foreground"
-                                        title={formatDate(failure.at)}
-                                      >
-                                        {relativeTime(failure.at)}
-                                      </span>
+                                      <TimeHoverCard
+                                        label="Failure"
+                                        value={failure.at}
+                                        focusable={false}
+                                        class="w-auto shrink-0 whitespace-nowrap text-xs text-muted-foreground"
+                                      />
                                     </div>
                                     <Show when={failure.code || failure.detail}>
                                       <p class="mt-1 break-all text-muted-foreground">
@@ -3158,9 +3214,19 @@ function DeviceDetailContent() {
                     flush
                     title="Applications"
                     description={
-                      appNames().length > 0
-                        ? `${appNames().length} reported · updated ${formatDate(row()!.applicationsUpdatedAt)}`
-                        : "Installed applications reported by the device."
+                      appNames().length > 0 ? (
+                        <>
+                          {appNames().length} reported · updated{" "}
+                          <TimeHoverCard
+                            label="Applications updated"
+                            value={row()!.applicationsUpdatedAt}
+                            display="local"
+                            class="inline w-auto"
+                          />
+                        </>
+                      ) : (
+                        "Installed applications reported by the device."
+                      )
                     }
                     action={
                       <span class="flex flex-wrap items-center justify-end gap-2">
@@ -3449,9 +3515,13 @@ function DeviceDetailContent() {
                             </span>
                           </MetaRow>
                           <MetaRow label="Last Autopilot sync">
-                            {autopilot().lastSyncedAt
-                              ? formatDate(autopilot().lastSyncedAt)
-                              : "Never"}
+                            <TimeHoverCard
+                              label="Last Autopilot sync"
+                              value={autopilot().lastSyncedAt}
+                              display="local"
+                              fallback="Never"
+                              class="w-auto"
+                            />
                           </MetaRow>
                         </dl>
                         <p class="mt-3 text-xs text-muted-foreground">
@@ -3496,12 +3566,12 @@ function DeviceDetailContent() {
                                       {event.title}
                                     </strong>
                                   </span>
-                                  <span
-                                    class="shrink-0 text-muted-foreground"
-                                    title={formatDate(event.at)}
-                                  >
-                                    {relativeTime(event.at)}
-                                  </span>
+                                  <TimeHoverCard
+                                    label="Activity"
+                                    value={event.at}
+                                    focusable={false}
+                                    class="w-auto shrink-0 whitespace-nowrap text-xs text-muted-foreground"
+                                  />
                                 </div>
                                 <Show when={event.detail || event.status}>
                                   <p class="mt-1 text-muted-foreground">
@@ -3592,12 +3662,23 @@ function DeviceDetailContent() {
                                 >
                                   {(deadline) => (
                                     <p class="mt-1 text-muted-foreground">
-                                      Deadline {formatDate(deadline())}
+                                      Deadline{" "}
+                                      <TimeHoverCard
+                                        label="Deadline"
+                                        value={deadline()}
+                                        display="local"
+                                        class="inline w-auto"
+                                      />
                                     </p>
                                   )}
                                 </Show>
                                 <p class="mt-1 text-muted-foreground">
-                                  {formatDate(historyItem.createdAt)}
+                                  <TimeHoverCard
+                                    label="Command created"
+                                    value={historyItem.createdAt}
+                                    display="local"
+                                    class="w-auto"
+                                  />
                                 </p>
                               </li>
                             )}
@@ -3652,7 +3733,13 @@ function DeviceDetailContent() {
                           <div class="space-y-2">
                             <p class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                               Last seen{" "}
-                              {formatDeviceDate(settledQueryData(health)?.health.lastSeenAt)}
+                              <TimeHoverCard
+                                label="Last seen"
+                                value={settledQueryData(health)?.health.lastSeenAt}
+                                display="utc"
+                                fallback="Never"
+                                class="inline w-auto"
+                              />
                               <Show when={settledQueryData(health)?.health.level === "missing"}>
                                 <Chip tone="brand">MIA</Chip>
                               </Show>
@@ -3798,7 +3885,13 @@ function DeviceDetailContent() {
                                     </span>
                                     <span class="flex flex-wrap items-center gap-2">
                                       <span class="text-muted-foreground">
-                                        expires {formatDate(certificate.notAfter)}
+                                        expires{" "}
+                                        <TimeHoverCard
+                                          label="Certificate expires"
+                                          value={certificate.notAfter}
+                                          display="local"
+                                          class="inline w-auto"
+                                        />
                                       </span>
                                       <Chip
                                         tone={certificateTone(
@@ -3812,9 +3905,19 @@ function DeviceDetailContent() {
                                       </Chip>
                                     </span>
                                     <Chip tone={certificate.revokedAt ? "danger" : "success"}>
-                                      {certificate.revokedAt
-                                        ? `revoked ${formatDate(certificate.revokedAt)}`
-                                        : "active"}
+                                      <Show when={certificate.revokedAt} fallback="active">
+                                        {(revokedAt) => (
+                                          <>
+                                            revoked{" "}
+                                            <TimeHoverCard
+                                              label="Certificate revoked"
+                                              value={revokedAt()}
+                                              display="local"
+                                              class="inline w-auto"
+                                            />
+                                          </>
+                                        )}
+                                      </Show>
                                     </Chip>
                                   </li>
                                 )}
@@ -3870,7 +3973,13 @@ function DeviceDetailContent() {
                                         {(notAfter) => (
                                           <>
                                             <span class="text-muted-foreground">
-                                              expires {formatDate(notAfter())}
+                                              expires{" "}
+                                              <TimeHoverCard
+                                                label="Certificate expires"
+                                                value={notAfter()}
+                                                display="local"
+                                                class="inline w-auto"
+                                              />
                                             </span>
                                             <Chip tone={certificateTone(notAfter(), false)}>
                                               {certificateDaysLabel(notAfter())}
@@ -3896,10 +4005,20 @@ function DeviceDetailContent() {
                             </div>
                             <dl class="grid">
                               <MetaRow label="Last attempt">
-                                {relativeTime(settledQueryData(health)?.push.lastAttemptAt)}
+                                <TimeHoverCard
+                                  label="Push last attempt"
+                                  value={settledQueryData(health)?.push.lastAttemptAt}
+                                  fallback="Never"
+                                  class="w-auto"
+                                />
                               </MetaRow>
                               <MetaRow label="Last success">
-                                {relativeTime(settledQueryData(health)?.push.lastSuccessAt)}
+                                <TimeHoverCard
+                                  label="Push last success"
+                                  value={settledQueryData(health)?.push.lastSuccessAt}
+                                  fallback="Never"
+                                  class="w-auto"
+                                />
                               </MetaRow>
                               <MetaRow label="Consecutive failures">
                                 {settledQueryData(health)?.push.consecutiveFailures}
@@ -4074,9 +4193,12 @@ function DeviceDetailContent() {
                                   >
                                     {entry().statusLabel}
                                   </Chip>
-                                  <span title={formatDate(entry().updatedAt)}>
-                                    {relativeTime(entry().updatedAt)}
-                                  </span>
+                                  <TimeHoverCard
+                                    label="Lock screen delivery"
+                                    value={entry().updatedAt}
+                                    focusable={false}
+                                    class="w-auto whitespace-nowrap text-xs"
+                                  />
                                 </span>
                               )}
                             </Show>
@@ -4096,9 +4218,13 @@ function DeviceDetailContent() {
                                   </Show>
                                 </p>
                                 <p>
-                                  {row()!.appliedLockScreenAt
-                                    ? formatDate(row()!.appliedLockScreenAt)
-                                    : "Acknowledgement time not recorded"}
+                                  <TimeHoverCard
+                                    label="Lock screen applied"
+                                    value={row()!.appliedLockScreenAt}
+                                    display="local"
+                                    fallback="Acknowledgement time not recorded"
+                                    class="inline w-auto"
+                                  />
                                   <Show when={row()!.appliedLockScreenName}>
                                     {" "}
                                     · device name {row()!.appliedLockScreenName}
@@ -4281,7 +4407,13 @@ function DeviceDetailContent() {
                                         </span>
                                         <span class="block truncate text-xs text-muted-foreground">
                                           {appleUserLoginName(user)} · Last check-in{" "}
-                                          {user.lastSeenAt ? formatDate(user.lastSeenAt) : "never"}
+                                          <TimeHoverCard
+                                            label="Last check-in"
+                                            value={user.lastSeenAt}
+                                            display="local"
+                                            fallback="never"
+                                            class="inline w-auto"
+                                          />
                                         </span>
                                         <span class="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
                                           <Show
@@ -4429,9 +4561,15 @@ function DeviceDetailContent() {
                         <Show when={lostMode()?.enabled}>
                           <div class="rounded-lg bg-warning/[0.07] px-3 py-2 text-xs text-warning">
                             This device is in Lost Mode
-                            {lostMode()?.acknowledgedAt
-                              ? ` since ${formatDeviceDate(lostMode()!.acknowledgedAt!)}`
-                              : ""}
+                            <Show when={lostMode()?.acknowledgedAt}>
+                              {" since "}
+                              <TimeHoverCard
+                                label="Lost Mode acknowledged"
+                                value={lostMode()!.acknowledgedAt}
+                                display="utc"
+                                class="inline w-auto"
+                              />
+                            </Show>
                             .
                           </div>
                           <Show
@@ -4453,9 +4591,15 @@ function DeviceDetailContent() {
                                   {location().horizontalAccuracy
                                     ? `±${location().horizontalAccuracy} m`
                                     : "Accuracy not reported"}
-                                  {location().reportedAt
-                                    ? ` · reported ${formatDeviceDate(location().reportedAt!)}`
-                                    : ""}
+                                  <Show when={location().reportedAt}>
+                                    {" · reported "}
+                                    <TimeHoverCard
+                                      label="Location reported"
+                                      value={location().reportedAt}
+                                      display="utc"
+                                      class="inline w-auto"
+                                    />
+                                  </Show>
                                 </p>
                                 <a
                                   class="text-xs text-primary underline underline-offset-2"
@@ -4549,9 +4693,18 @@ function DeviceDetailContent() {
                       <div class="space-y-3">
                         <div class="flex items-center justify-between gap-2">
                           <p class="text-xs text-muted-foreground">
-                            {appleState()?.localAccountsUpdatedAt
-                              ? `Last refreshed ${formatDeviceDate(appleState()!.localAccountsUpdatedAt!)}`
-                              : "Never refreshed"}
+                            <Show
+                              when={appleState()?.localAccountsUpdatedAt}
+                              fallback={<>Never refreshed</>}
+                            >
+                              Last refreshed{" "}
+                              <TimeHoverCard
+                                label="Local accounts refreshed"
+                                value={appleState()!.localAccountsUpdatedAt}
+                                display="utc"
+                                class="inline w-auto"
+                              />
+                            </Show>
                           </p>
                           <Show when={supports("refresh-local-accounts")}>
                             <Button
@@ -5434,10 +5587,22 @@ function DeviceDetailContent() {
                   </Button>
                 </div>
                 <p class="text-xs text-muted-foreground">
-                  Last received {formatDate(row()?.recoveryKeyUpdatedAt)}
+                  Last received{" "}
+                  <TimeHoverCard
+                    label="Recovery key received"
+                    value={row()?.recoveryKeyUpdatedAt}
+                    display="local"
+                    class="inline w-auto"
+                  />
                   <Show when={row()?.recoveryKeyRotatedAt}>
                     {" "}
-                    · rotated {formatDate(row()?.recoveryKeyRotatedAt)}
+                    · rotated{" "}
+                    <TimeHoverCard
+                      label="Recovery key rotated"
+                      value={row()?.recoveryKeyRotatedAt}
+                      display="local"
+                      class="inline w-auto"
+                    />
                   </Show>
                 </p>
                 <DialogFooter>
@@ -5503,7 +5668,13 @@ function DeviceDetailContent() {
                   </div>
                 </dl>
                 <p class="text-xs text-muted-foreground">
-                  Last generated {formatDate(row()?.localAdminUpdatedAt)}
+                  Last generated{" "}
+                  <TimeHoverCard
+                    label="Local admin generated"
+                    value={row()?.localAdminUpdatedAt}
+                    display="local"
+                    class="inline w-auto"
+                  />
                 </p>
                 <DialogFooter>
                   <Button variant="outline" onClick={() => setLocalAdminOpen(false)}>
@@ -5627,7 +5798,7 @@ function DeviceAttributesPanel(props: {
   // Test seam: lookups and notices come from the page context.
   const deps = useDevicePageDeps();
   const { enterprise, toast } = deps;
-  const { ErrorText, formatDate } = deps.common;
+  const { ErrorText } = deps.common;
   const queryClient = useQueryClient();
 
   const definitions = useQuery(() => enterpriseQueries.attributes(props.tenantId));
@@ -5819,9 +5990,18 @@ function DeviceAttributesPanel(props: {
                             <p class="text-xs text-muted-foreground">
                               From script
                               {definition.scriptName ? ` · ${definition.scriptName}` : ""}
-                              {collectionState()?.lastCollectedAt
-                                ? ` · last collected ${formatDate(collectionState()!.lastCollectedAt)}`
-                                : " · not collected yet"}
+                              <Show
+                                when={collectionState()?.lastCollectedAt}
+                                fallback={" · not collected yet"}
+                              >
+                                {" · last collected "}
+                                <TimeHoverCard
+                                  label="Last collected"
+                                  value={collectionState()!.lastCollectedAt}
+                                  display="local"
+                                  class="inline w-auto"
+                                />
+                              </Show>
                             </p>
                             <Show when={collectionState()?.lastError}>
                               <p class="text-xs text-destructive">{collectionState()!.lastError}</p>

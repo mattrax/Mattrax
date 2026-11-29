@@ -1,8 +1,9 @@
 import { useParams, useSearchParams } from "@solidjs/router";
 import { useInfiniteQuery } from "@tanstack/solid-query";
 import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
-import { EmptyState, formatDate, LinkButton, Page, PageHeader } from "~/components/mdm/common";
+import { EmptyState, LinkButton, Page, PageHeader } from "~/components/mdm/common";
 import EntityHoverCard from "~/components/entity-hover-card";
+import TimeHoverCard from "~/components/time-hover-card";
 import EntityActions from "~/components/mdm/entity-actions";
 import { EntityQueryBar, formatEntityQuery, parseEntityQuery } from "~/components/mdm/entity-query";
 import type { EntityCondition, EntityField } from "~/components/mdm/entity-query";
@@ -312,9 +313,13 @@ export default function GroupsPage() {
             sort: (row) => row.updatedAt,
             sortId: "updatedAt",
             cell: (row) => (
-              <span class="whitespace-nowrap text-xs text-muted-foreground">
-                {formatDate(row.updatedAt)}
-              </span>
+              <TimeHoverCard
+                label="Updated"
+                value={row.updatedAt}
+                display="local"
+                focusable={false}
+                class="w-auto whitespace-nowrap text-xs text-muted-foreground"
+              />
             ),
           },
         ]}
