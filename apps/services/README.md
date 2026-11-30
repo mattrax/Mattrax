@@ -45,7 +45,10 @@ MATTRAX_SERVICES_D1_ID=<database-uuid> pnpm --filter @mattrax/services db:migrat
 
 The command uses `cf d1 migrations apply <id> --dir ./migrations --pattern
 './migrations/*/migration.sql'`; Drizzle's nested layout does not match the
-default `<dir>/*.sql` glob. Migrations are **not** applied at Worker startup.
+default `<dir>/*.sql` glob. For local Worker development set
+`MATTRAX_SERVICES_D1_ID` to any valid UUID (for example
+`11111111-1111-4111-8111-111111111111`) and use `db:migrate:local`; Miniflare
+keeps that database under `.cloudflare/state`. Migrations are **not** applied at Worker startup.
 The pre-D1 MySQL migrations are kept under `apps/services/migrations-mysql` for
 the legacy relay and the historical cutover only.
 

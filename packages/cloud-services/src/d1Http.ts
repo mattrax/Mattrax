@@ -140,5 +140,9 @@ export const d1HttpConfigFromEnv = (
   const databaseId = env.MATTRAX_SERVICES_D1_ID?.trim();
   const apiToken = env.CLOUDFLARE_API_TOKEN?.trim();
 
-  return accountId && databaseId && apiToken ? { accountId, databaseId, apiToken } : undefined;
+  const apiBase = env.CLOUDFLARE_API_BASE?.trim();
+
+  return accountId && databaseId && apiToken
+    ? { accountId, databaseId, apiToken, ...(apiBase ? { apiBase } : {}) }
+    : undefined;
 };

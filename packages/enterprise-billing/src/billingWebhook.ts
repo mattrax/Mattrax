@@ -1,5 +1,5 @@
 import { SubscriptionId } from "@mattrax/crypto";
-import { Data, Effect, Exit, Option, Schema } from "effect";
+import { Cause, Data, Effect, Exit, Option, Schema } from "effect";
 import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import { verifyStripeWebhookSignature } from "@mattrax/effect-stripe";
@@ -519,14 +519,14 @@ const applyInvoice = (input: ApplyInvoiceInput) =>
     }
 
     if (license) {
+      // A canceled licence is terminal, matching subscriptions. A late
+      // invoice.paid must not reactivate a deployment that was cancelled.
+      if (license.status === "canceled") return { licenseId: license.id };
+
       yield* input.db
         .update(schema.deploymentLicense)
         .set({
-          status: input.paymentFailed
-            ? license.status === "canceled"
-              ? "canceled"
-              : "past_due"
-            : "active",
+          status: input.paymentFailed ? "past_due" : "active",
           updatedAt: input.now,
         })
         .where(eq(schema.deploymentLicense.id, license.id));
@@ -874,8 +874,12 @@ export const processStripeWebhook = (input: ProcessStripeWebhookInput) =>
 
     if (Exit.isFailure(transactionExit)) {
       // A guarded update may have matched no rows. D1 batches commit before we
-      // can inspect meta.changes, so release the ledger claim and let Stripe
-      // retry against the now-committed state.
+      // can inspect meta.changes, so this is a compensating step: the batch is
+      // already committed, then we delete its ledger claim and ask Stripe to
+      // retry. A crash between COMMIT and DELETE leaves the claim behind; the
+      // retry then takes the duplicate path and replays the entitlement push,
+      // but it cannot repair a lost conditional write. Keep the WHERE guards
+      // strong enough that this window only affects retry bookkeeping.
       if (isServicesNoRowsChanged(transactionExit.cause)) {
         yield* input.db.delete(schema.stripeEvent).where(eq(schema.stripeEvent.id, eventId));
 
@@ -902,19 +906,6 @@ export const processStripeWebhook = (input: ProcessStripeWebhookInput) =>
 
     const outcome = transactionExit.value;
 
-    if ("duplicate" in outcome) {
-      const [recorded] = yield* input.db
-        .select({ tenantId: schema.stripeEvent.tenantId, licenseId: schema.stripeEvent.licenseId })
-        .from(schema.stripeEvent)
-        .where(eq(schema.stripeEvent.id, eventId))
-        .limit(1);
-
-      if (recorded?.tenantId) yield* syncApplied(input, { tenantId: recorded.tenantId });
-      if (recorded?.licenseId) yield* syncApplied(input, { licenseId: recorded.licenseId });
-
-      return { duplicate: true } satisfies StripeWebhookOutcome;
-    }
-
     if ("ignored" in outcome) return { ignored: true } satisfies StripeWebhookOutcome;
 
     if ("tenantId" in outcome && outcome.tenantId) {
@@ -931,6 +922,13 @@ export const processStripeWebhook = (input: ProcessStripeWebhookInput) =>
 
     return { ignored: true } satisfies StripeWebhookOutcome;
   }).pipe(
+    Effect.tapCause((cause) => {
+      const expected = cause.reasons.every(
+        (reason) => Cause.isFailReason(reason) && reason.error instanceof BillingWebhookError,
+      );
+
+      return expected ? Effect.void : Effect.logError("Stripe webhook processing failed", cause);
+    }),
     Effect.mapError((cause) =>
       cause instanceof BillingWebhookError ? cause : fail("Webhook processing failed", 500),
     ),

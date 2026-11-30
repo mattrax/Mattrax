@@ -94,5 +94,4 @@ jobs:
           MATTRAX_SERVICES_D1_NAME: ${{ vars.MATTRAX_SERVICES_D1_NAME || 'mattrax-services' }}
           MATTRAX_SERVICES_ORIGIN: ${{ vars.PRODUCTION_SERVICES_ORIGIN || 'https://services.mattrax.app' }}
           MATTRAX_ZONE: ${{ vars.PRODUCTION_ZONE }}
-          MATTRAX_PRODUCTION: "true"
         run: pnpm --filter @mattrax/services deploy:prod

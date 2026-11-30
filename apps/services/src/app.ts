@@ -28,6 +28,8 @@ export type ServicesAppConfig = {
   readonly licensePriceId?: string;
   readonly webhookSecret?: string;
   readonly planLimits?: PlanLimitsConfig;
+  /** Test seam for entitlement pushes; production uses the platform fetch. */
+  readonly fetch?: typeof globalThis.fetch;
   readonly postHogProxy: PostHogProxyConfig;
 };
 
@@ -40,6 +42,9 @@ export type ServicesAppConfig = {
  * teardown.
  */
 export const makeServicesLayer = (config: ServicesAppConfig) => {
+  const fetchLayer = config.fetch
+    ? FetchHttpClient.layer.pipe(Layer.provide(Layer.succeed(FetchHttpClient.Fetch, config.fetch)))
+    : FetchHttpClient.layer;
   const stripe = config.stripeKey ? StripeService.make(config.stripeKey) : undefined;
   const stripeLayer = stripe ? Layer.succeed(StripeService, stripe) : Layer.empty;
   const entitlementSync =
@@ -113,7 +118,7 @@ export const makeServicesLayer = (config: ServicesAppConfig) => {
   return routes.pipe(
     Layer.provideMerge(config.dbLayer),
     Layer.provideMerge(stripeLayer),
-    Layer.provide(FetchHttpClient.layer),
+    Layer.provideMerge(fetchLayer),
   );
 };
 

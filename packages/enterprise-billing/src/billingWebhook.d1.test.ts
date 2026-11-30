@@ -110,14 +110,28 @@ describe("Stripe webhook through the D1 batch adapter", () => {
 
     try {
       await fixture.deliver("evt_created", "customer.subscription.created", subscription());
-      await Promise.allSettled([
-        fixture.deliver("evt_update", "customer.subscription.updated", subscription()),
-        fixture.deliver(
-          "evt_delete",
-          "customer.subscription.deleted",
-          subscription({ status: "canceled" }),
+
+      const settle = <T>(promise: Promise<T>) =>
+        promise.then(
+          (value) => ({ status: "fulfilled" as const, value }),
+          (error: unknown) => ({ status: "rejected" as const, error }),
+        );
+
+      const [updateResult, deleteResult] = await Promise.all([
+        settle(fixture.deliver("evt_update", "customer.subscription.updated", subscription())),
+        settle(
+          fixture.deliver(
+            "evt_delete",
+            "customer.subscription.deleted",
+            subscription({ status: "canceled" }),
+          ),
         ),
       ]);
+
+      expect(deleteResult.status).toBe("fulfilled");
+
+      if (updateResult.status === "rejected")
+        expect(updateResult.error).toMatchObject({ _tag: "BillingWebhookError", statusCode: 500 });
 
       const [row] = await fixture.runtime.runPromise(
         fixture.db.select().from(servicesSchema.subscription),
@@ -125,6 +139,14 @@ describe("Stripe webhook through the D1 batch adapter", () => {
 
       expect(row?.status).toBe("canceled");
       expect(row?.entitlementRevision).toBeGreaterThanOrEqual(1);
+
+      // The losing update either committed (then this is a duplicate) or was
+      // compensated; Stripe's retry must be a 200 either way.
+      await expect(
+        fixture.deliver("evt_update", "customer.subscription.updated", subscription()),
+      ).resolves.toMatchObject(
+        updateResult.status === "rejected" ? { tenantId: "org-1" } : { duplicate: true },
+      );
     } finally {
       await fixture.dispose();
     }

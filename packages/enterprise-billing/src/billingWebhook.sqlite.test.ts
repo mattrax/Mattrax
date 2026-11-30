@@ -169,6 +169,29 @@ describe("Stripe webhook on SQLite/D1", () => {
     expect(ledger?.count).toBe(0);
   });
 
+  it("does not reactivate a canceled deployment licence from a late invoice", async () => {
+    await fixture.run(
+      sql`INSERT INTO services_deployment_license
+        (id, name, license_key_hash, license_key_prefix, stripe_customer_id, plan,
+         status, device_count, tenant_count, cancel_at_period_end, created_at, updated_at)
+        VALUES ('lic-1', 'Acme', 'hash', 'mtx_lic_', 'cus_lic',
+          'device', 'canceled', 1, 1, 0, ${now.getTime()}, ${now.getTime()})`,
+    );
+
+    await deliverEvent(fixture, "invoice.paid", {
+      id: "in_license",
+      object: "invoice",
+      customer: "cus_lic",
+      status: "paid",
+    });
+
+    const row = await fixture.get<{ status: string }>(
+      sql`SELECT status FROM services_deployment_license WHERE id = 'lic-1'`,
+    );
+
+    expect(row?.status).toBe("canceled");
+  });
+
   it("upserts tenant usage by tenant id", async () => {
     const billing = makeStripeBillingService({ db: fixture.db, origin: "https://mattrax.app" });
 

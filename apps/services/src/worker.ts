@@ -8,6 +8,40 @@ type WorkerContext = {
   readonly waitUntil: (promise: Promise<unknown>) => void;
 };
 
+type ServicesHandler = ReturnType<typeof createServicesHandler>;
+
+/**
+ * Bindings are stable for an isolate, so build the route layer once per D1
+ * binding instead of on every request. Analytics remains request-scoped.
+ */
+const handlers = new WeakMap<object, ServicesHandler>();
+
+const handlerFor = (env: ServicesWorkerEnv, config: ReturnType<typeof servicesRuntimeConfig>) => {
+  const cached = handlers.get(env.DB);
+
+  if (cached) return cached;
+
+  const handler = createServicesHandler({
+    dbLayer: ServicesDbService.layerFromD1(env.DB),
+    stripeKey: config.stripeKey,
+    servicesToken: config.servicesToken,
+    cloudUrl: config.cloudUrl,
+    deviceMonthlyPriceId: config.deviceMonthlyPriceId,
+    licensePriceId: config.licensePriceId,
+    webhookSecret: config.webhookSecret,
+    planLimits: config.planLimits,
+    postHogProxy: {
+      enabled: config.postHogProxyEnabled,
+      apiKey: config.postHogKey,
+      upstream: config.postHogUpstream,
+    },
+  });
+
+  handlers.set(env.DB, handler);
+
+  return handler;
+};
+
 /**
  * Cloudflare Worker entrypoint for the hosted services.
  *
@@ -33,21 +67,7 @@ export default {
     });
 
     const started = Date.now();
-    const app = createServicesHandler({
-      dbLayer: ServicesDbService.layerFromD1(env.DB),
-      stripeKey: config.stripeKey,
-      servicesToken: config.servicesToken,
-      cloudUrl: config.cloudUrl,
-      deviceMonthlyPriceId: config.deviceMonthlyPriceId,
-      licensePriceId: config.licensePriceId,
-      webhookSecret: config.webhookSecret,
-      planLimits: config.planLimits,
-      postHogProxy: {
-        enabled: config.postHogProxyEnabled,
-        apiKey: config.postHogKey,
-        upstream: config.postHogUpstream,
-      },
-    });
+    const app = handlerFor(env, config);
 
     try {
       const response = await app.handler(request);

@@ -364,14 +364,14 @@ per-isolate limits.
 
 ## Analytics and error tracking
 
-| Variable                              | Default                    | Purpose                 |
-| ------------------------------------- | -------------------------- | ----------------------- |
-| `POSTHOG_KEY`                         | —                          | PostHog project API key |
-| `POSTHOG_HOST`                        | `https://us.i.posthog.com` | PostHog ingestion host  |
+| Variable                              | Default                    | Purpose                                                                          |
+| ------------------------------------- | -------------------------- | -------------------------------------------------------------------------------- |
+| `POSTHOG_KEY`                         | —                          | PostHog project API key                                                          |
+| `POSTHOG_HOST`                        | `https://us.i.posthog.com` | PostHog ingestion host                                                           |
 | `POSTHOG_PROXY_URL`                   | —                          | Optional services Worker ingestion proxy (`https://services.mattrax.app/ingest`) |
-| `POSTHOG_ENVIRONMENT`                 | —                          | Environment tag         |
-| `POSTHOG_ERROR_SAMPLE_RATE`           | `1`                        | Error sampling, `0`–`1` |
-| `POSTHOG_ERROR_MAX_EVENTS_PER_MINUTE` | `20`                       | Per-isolate error cap   |
+| `POSTHOG_ENVIRONMENT`                 | —                          | Environment tag                                                                  |
+| `POSTHOG_ERROR_SAMPLE_RATE`           | `1`                        | Error sampling, `0`–`1`                                                          |
+| `POSTHOG_ERROR_MAX_EVENTS_PER_MINUTE` | `20`                       | Per-isolate error cap                                                            |
 
 `POSTHOG_KEY` is a write-only project key. Set it on both the dashboard and API
 Workers: the dashboard injects it into the HTML for browser analytics, and the API

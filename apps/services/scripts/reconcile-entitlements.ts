@@ -31,7 +31,11 @@ if (!d1 || !cloudUrl || !servicesToken) {
 const text = (value: unknown): string | undefined =>
   typeof value === "string" && value.trim() ? value : undefined;
 
-const sync = makeEntitlementSync({ url: cloudUrl, token: servicesToken });
+const sync = makeEntitlementSync({
+  url: cloudUrl,
+  token: servicesToken,
+  fetch: globalThis.fetch,
+});
 
 const select = async () =>
   d1Query(

@@ -95,6 +95,42 @@ describe("services Worker app", () => {
     expect(row).toEqual({ tenant_id: "org-1", entitlement_revision: 1 });
   });
 
+  it("pushes the committed entitlement after a webhook", async () => {
+    const pushed: unknown[] = [];
+    const handlerWithSync = createServicesHandler({
+      dbLayer: Layer.succeed(ServicesDbService, fixture.db),
+      deviceMonthlyPriceId: "price_device",
+      webhookSecret,
+      servicesToken: "services-token",
+      cloudUrl: "https://cloud.test",
+      fetch: async (input, init) => {
+        pushed.push(await new Request(input, init).json());
+
+        return new Response(null, { status: 204 });
+      },
+      postHogProxy: { enabled: false },
+    }).handler;
+
+    const payload = JSON.stringify(event("evt_sync", subscription));
+    const response = await handlerWithSync(
+      new Request("https://services.test/api/v1/billing/webhook", {
+        method: "POST",
+        headers: { "content-type": "application/json", "stripe-signature": signatureFor(payload) },
+        body: payload,
+      }),
+    );
+
+    expect(response.status).toBe(200);
+    expect(pushed).toEqual([
+      {
+        organizationId: "org-1",
+        plan: "device",
+        status: "active",
+        revision: 1,
+      },
+    ]);
+  });
+
   it("rejects an unsigned Stripe webhook", async () => {
     const response = await handler(
       new Request("https://services.test/api/v1/billing/webhook", {

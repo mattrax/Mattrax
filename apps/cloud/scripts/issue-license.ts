@@ -58,12 +58,10 @@ const insert = `INSERT INTO services_deployment_license
    device_count, tenant_count, cancel_at_period_end, created_at, updated_at)
  VALUES (?, ?, ?, ?, ?, ?, 'device', 0, 0, 0, ?, ?)`;
 
-if (d1) {
-  await d1Query(d1, insert, [id, name, hash, prefix, origin, email, now.getTime(), now.getTime()]);
-
-  console.log("Wrote the licence to D1.");
-}
-
+// Dual-write is not atomic. Write the relay's MySQL row first so an
+// already-running APNs relay can authenticate the key immediately; then write
+// D1, which is authoritative for billing. If the D1 write fails, delete the
+// MySQL row before retrying.
 if (databaseUrl) {
   const connection = await mysql.createConnection({ uri: databaseUrl, timezone: "Z" });
 
@@ -74,6 +72,12 @@ if (databaseUrl) {
   }
 
   console.log("Wrote the licence to legacy MySQL.");
+}
+
+if (d1) {
+  await d1Query(d1, insert, [id, name, hash, prefix, origin, email, now.getTime(), now.getTime()]);
+
+  console.log("Wrote the licence to D1.");
 }
 
 console.log(`Deployment licence created.

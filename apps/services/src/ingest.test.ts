@@ -134,6 +134,37 @@ describe("PostHog ingestion proxy", () => {
     expect(requests).toHaveLength(0);
   });
 
+  it("returns 404 for OPTIONS when the proxy is disabled", async () => {
+    const { handler } = makeHandler({ enabled: false });
+
+    const response = await handler(
+      new Request("https://services.test/ingest/batch/", { method: "OPTIONS" }),
+    );
+
+    expect(response.status).toBe(404);
+  });
+
+  it("rejects a chunked body over the cap", async () => {
+    const { handler, requests } = makeHandler();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(MAX_INGEST_BYTES + 1));
+        controller.close();
+      },
+    });
+
+    const response = await handler(
+      new Request("https://services.test/ingest/batch/", {
+        method: "POST",
+        body,
+        duplex: "half",
+      } as RequestInit),
+    );
+
+    expect(response.status).toBe(413);
+    expect(requests).toHaveLength(0);
+  });
+
   it("answers CORS preflight", async () => {
     const { handler } = makeHandler();
 

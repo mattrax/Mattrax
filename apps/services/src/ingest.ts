@@ -248,7 +248,11 @@ export const createPostHogProxyRoutes = (config: PostHogProxyConfig) => {
   );
 
   const optionsRoute = HttpRouter.add("OPTIONS", "/ingest/batch/", () =>
-    Effect.succeed(HttpServerResponse.empty({ status: 204, headers: CORS_HEADERS })),
+    Effect.succeed(
+      enabled
+        ? HttpServerResponse.empty({ status: 204, headers: CORS_HEADERS })
+        : problem("PostHog ingestion proxy is not configured.", 404),
+    ),
   );
 
   return Layer.mergeAll(batchRoute, optionsRoute);
