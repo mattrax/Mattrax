@@ -12,13 +12,11 @@ const token = "services-token";
  * decode and the count defaulting.
  */
 const fakeDb = {
-  insert: () => ({ values: () => ({ onDuplicateKeyUpdate: () => Effect.void }) }),
+  insert: () => ({ values: () => ({ onConflictDoUpdate: () => Effect.void }) }),
 };
 
 const handler = HttpRouter.toWebHandler(
-  hostedBillingRoutes({ token }).pipe(
-    Layer.provideMerge(Layer.succeed(Db, fakeDb as never)),
-  ),
+  hostedBillingRoutes({ token }).pipe(Layer.provideMerge(Layer.succeed(Db, fakeDb as never))),
 ).handler;
 
 const emptyContext = Context.makeUnsafe<unknown>(new Map());

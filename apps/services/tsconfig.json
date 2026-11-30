@@ -14,5 +14,5 @@
     { "path": "../../packages/enterprise-billing" },
     { "path": "../../packages/enterprise-core" }
   ],
-  "include": ["src"]
+  "include": ["src", ".cloudflare/types"]
 }

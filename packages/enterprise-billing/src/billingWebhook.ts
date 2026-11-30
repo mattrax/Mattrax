@@ -1,10 +1,9 @@
 import { SubscriptionId } from "@mattrax/crypto";
-import { Data, Effect, Option, Schema } from "effect";
+import { Data, Effect, Exit, Option, Schema } from "effect";
 import { and, eq, isNull } from "drizzle-orm";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import { verifyStripeWebhookSignature } from "@mattrax/effect-stripe";
-import { isUniqueViolationForConstraint } from "@mattrax/enterprise-core";
-import { Db } from "./db.ts";
+import { Db, isDuplicateServicesEventFailure } from "./db.ts";
 import type { ServicesDb } from "./db.ts";
 import { servicesSchema as schema } from "./schema.ts";
 
@@ -373,8 +372,7 @@ const applySubscription = (input: ApplySubscriptionInput) =>
       .select()
       .from(schema.subscription)
       .where(eq(schema.subscription.stripeSubscriptionId, stripeSubscriptionId))
-      .limit(1)
-      .for("update");
+      .limit(1);
 
     if (byStripeId && byStripeId.tenantId !== tenant.id)
       return yield* Effect.fail(
@@ -388,8 +386,7 @@ const applySubscription = (input: ApplySubscriptionInput) =>
         .select()
         .from(schema.subscription)
         .where(eq(schema.subscription.tenantId, tenant.id))
-        .limit(1)
-        .for("update");
+        .limit(1);
 
       if (tenantSubscription && !input.allowReplacement)
         return yield* Effect.fail(
@@ -451,11 +448,12 @@ const applySubscription = (input: ApplySubscriptionInput) =>
                 : eq(schema.subscription.stripeSubscriptionId, existing.stripeSubscriptionId)
               : eq(schema.subscription.stripeSubscriptionId, stripeSubscriptionId),
           ),
-        );
+        )
+        .returning({ id: schema.subscription.id });
 
       // The pointer can change while this event is in flight. Never write by
       // local id alone after a replacement has committed.
-      if (updated.affectedRows === 0)
+      if (updated.length === 0)
         return yield* Effect.fail(fail("Stripe subscription is no longer current for this tenant"));
     } else {
       yield* input.db.insert(schema.subscription).values({
@@ -575,8 +573,7 @@ const applyInvoice = (input: ApplyInvoiceInput) =>
       .select()
       .from(schema.subscription)
       .where(eq(schema.subscription.stripeSubscriptionId, stripeSubscriptionId))
-      .limit(1)
-      .for("update");
+      .limit(1);
 
     if (!existing)
       return yield* Effect.fail(fail("Invoice does not match a known Mattrax subscription"));
@@ -602,9 +599,10 @@ const applyInvoice = (input: ApplyInvoiceInput) =>
           eq(schema.subscription.id, existing.id),
           eq(schema.subscription.stripeSubscriptionId, stripeSubscriptionId),
         ),
-      );
+      )
+      .returning({ id: schema.subscription.id });
 
-    if (updated.affectedRows === 0)
+    if (updated.length === 0)
       return yield* Effect.fail(fail("Stripe invoice subscription is no longer current"));
 
     return { tenantId: tenant.id };
@@ -727,14 +725,6 @@ export type ProcessStripeWebhookInput = BillingWebhookConfig & {
   readonly now?: Date;
 };
 
-/** Only the ledger insert can claim an event id for this transaction. */
-const isDuplicateEventError = (cause: unknown): boolean => {
-  return (
-    isUniqueViolationForConstraint(cause, "services_stripe_event.PRIMARY") ||
-    isUniqueViolationForConstraint(cause, "PRIMARY")
-  );
-};
-
 /** The database surface the apply helpers use; transaction handles included. */
 type BillingDb = Pick<ServicesDb, "select" | "insert" | "update">;
 
@@ -837,9 +827,12 @@ export const processStripeWebhook = (input: ProcessStripeWebhookInput) =>
 
     if (!eventId) return yield* Effect.fail(fail("Stripe event is missing an id"));
 
-    const outcome = yield* input.db.transaction((tx: BillingDb) =>
-      Effect.gen(function* () {
-        const marker = yield* Effect.gen(function* () {
+    const transactionExit = yield* Effect.exit(
+      input.db.transaction((tx: BillingDb) =>
+        Effect.gen(function* () {
+          // D1 has no interactive transaction: every write below is queued and
+          // executed as one atomic batch. The ledger primary key aborts that
+          // batch when a duplicate delivery races this one.
           yield* tx.insert(schema.stripeEvent).values({
             id: eventId,
             type: event.type,
@@ -848,41 +841,37 @@ export const processStripeWebhook = (input: ProcessStripeWebhookInput) =>
             receivedAt: now,
           });
 
-          return { inserted: true as const };
-        }).pipe(
-          Effect.catchCause((cause) =>
-            isDuplicateEventError(cause)
-              ? Effect.succeed({ duplicate: true as const })
-              : Effect.failCause(cause),
-          ),
-        );
+          const applied = yield* applyVerifiedEvent(
+            { ...input, db: tx },
+            { type: event.type, data: { object: event.data.object } },
+            now,
+          );
 
-        // A redelivery loses the primary-key race before any billing writes
-        // run. Other failures, including later writes in this transaction,
-        // must propagate so Stripe retries the event.
-        if ("duplicate" in marker) return marker;
+          if ("tenantId" in applied && applied.tenantId)
+            yield* tx
+              .update(schema.stripeEvent)
+              .set({ tenantId: applied.tenantId })
+              .where(eq(schema.stripeEvent.id, eventId));
 
-        const applied = yield* applyVerifiedEvent(
-          { ...input, db: tx },
-          { type: event.type, data: { object: event.data.object } },
-          now,
-        );
+          if ("licenseId" in applied && applied.licenseId)
+            yield* tx
+              .update(schema.stripeEvent)
+              .set({ licenseId: applied.licenseId })
+              .where(eq(schema.stripeEvent.id, eventId));
 
-        if ("tenantId" in applied && applied.tenantId)
-          yield* tx
-            .update(schema.stripeEvent)
-            .set({ tenantId: applied.tenantId })
-            .where(eq(schema.stripeEvent.id, eventId));
-
-        if ("licenseId" in applied && applied.licenseId)
-          yield* tx
-            .update(schema.stripeEvent)
-            .set({ licenseId: applied.licenseId })
-            .where(eq(schema.stripeEvent.id, eventId));
-
-        return applied;
-      }),
+          return applied;
+        }),
+      ),
     );
+
+    if (Exit.isFailure(transactionExit)) {
+      if (isDuplicateServicesEventFailure(transactionExit.cause))
+        return { duplicate: true } satisfies StripeWebhookOutcome;
+
+      return yield* Effect.failCause(transactionExit.cause);
+    }
+
+    const outcome = transactionExit.value;
 
     if ("duplicate" in outcome) {
       const [recorded] = yield* input.db

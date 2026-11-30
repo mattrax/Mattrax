@@ -4,7 +4,9 @@ import { databaseConfigFromUrl, mysqlConnectionOptions } from "@mattrax/cloud-se
 
 /**
  * Copy legacy billing rows from a pre-split application database into the
- * services database.
+ * old MySQL services database. The hosted services schema now lives in D1; use
+ * this only while cutting an installation over from the legacy Railway MySQL
+ * deployment. D1 import is a manual `cf d1 execute` step in the rollout.
  *
  * Run this BEFORE applying the application migration that drops
  * `subscription`, `stripe_event` and `deployment_license`:
