@@ -1,6 +1,6 @@
 import type { Schema } from "effect";
 import { Effect, Layer, Predicate } from "effect";
-import { HttpRouter } from "effect/http";
+import { FetchHttpClient, HttpRouter } from "effect/http";
 import {
   AppleEnrollmentProfiles,
   AppleMdmConfig,
@@ -179,7 +179,10 @@ export const createAppleHarness = (
     ),
   );
 
-  const layer = appleMdmRoutes.pipe(Layer.provideMerge(serviceLayer));
+  const layer = appleMdmRoutes.pipe(
+    Layer.provideMerge(serviceLayer),
+    Layer.provideMerge(FetchHttpClient.layer),
+  );
   const { handler } = HttpRouter.toWebHandler(layer, { disableLogger: true });
 
   return { handler, state, enrollmentProfiles, config };

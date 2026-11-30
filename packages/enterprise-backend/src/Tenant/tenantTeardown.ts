@@ -1,5 +1,6 @@
 import { JobId } from "@mattrax/crypto";
 import { Data, Effect, Match } from "effect";
+import type { HttpClient } from "effect/http";
 import { and, eq, lte, or } from "drizzle-orm";
 import { isUniqueViolationForConstraint, schema } from "@mattrax/enterprise-core";
 import type { R2Bucket, TenantDeletionStep } from "@mattrax/enterprise-core";
@@ -98,7 +99,7 @@ export type TenantTeardownDependencies = {
   readonly preflight?: () => Effect.Effect<void, unknown>;
   readonly unenrollDevices: (
     organizationId: string,
-  ) => Effect.Effect<DeviceUnenrollSummary, unknown>;
+  ) => Effect.Effect<DeviceUnenrollSummary, unknown, HttpClient.HttpClient>;
   readonly cancelSubscription: (
     organization: EnterpriseOrganization,
   ) => Effect.Effect<SubscriptionReclamation, unknown>;
@@ -189,7 +190,7 @@ export const teardownTenant = (
 ): Effect.Effect<
   TenantTeardownResult,
   TenantTeardownStepFailed | TenantTeardownInProgress,
-  never
+  HttpClient.HttpClient
 > =>
   Effect.gen(function* () {
     const existing = yield* db.query.tenantDeletion.findFirst({

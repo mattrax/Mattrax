@@ -1,5 +1,6 @@
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
+import { HttpClientTest } from "./httpClient.js";
 import { openSecret } from "@mattrax/crypto";
 import { schema } from "@mattrax/enterprise-core";
 import { MdmOrigin } from "@mattrax/management-backend";
@@ -15,7 +16,8 @@ const mdmOrigin = new MdmOrigin({ url: origin });
 
 const now = new Date("2026-11-11T10:00:00.000Z");
 
-const run = <A, E>(effect: Effect.Effect<A, E, never>) => Effect.runPromise(effect);
+const run = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.runPromise(effect.pipe(Effect.provide(HttpClientTest)) as Effect.Effect<A, E, never>);
 
 const organization = {
   id: "org-1",

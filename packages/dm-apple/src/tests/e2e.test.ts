@@ -12,6 +12,7 @@ import type {
 } from "@mattrax/management-backend";
 import { ManagementManifest } from "@mattrax/management-backend";
 import { appleMdmRoutes } from "../handlers.js";
+import { HttpClientTest } from "./httpClient.js";
 import { parsePlist, PlistValue } from "@mattrax/plist";
 import { mockManagementBackend } from "./helpers.js";
 
@@ -51,7 +52,10 @@ async function makeMdmHandler(backendLayer: Layer.Layer<ManagementBackend>) {
     ),
   );
 
-  const appLayer = appleMdmRoutes.pipe(Layer.provideMerge(serviceLayer));
+  const appLayer = appleMdmRoutes.pipe(
+    Layer.provideMerge(serviceLayer),
+    Layer.provideMerge(HttpClientTest),
+  );
   const { handler } = HttpRouter.toWebHandler(appLayer);
 
   return handler;

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { HttpClientTest } from "./httpClient.js";
 import type { Schema } from "effect";
 import { Effect } from "effect";
 import { schema } from "@mattrax/enterprise-core";
@@ -13,7 +14,8 @@ const authSecret = "policy-delivery-secret";
 
 const mdmOrigin = new MdmOrigin({ url: origin });
 
-const run = <A, E>(effect: Effect.Effect<A, E, never>) => Effect.runPromise(effect);
+const run = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.runPromise(effect.pipe(Effect.provide(HttpClientTest)) as Effect.Effect<A, E, never>);
 
 const organization = (id: string) => ({
   id,

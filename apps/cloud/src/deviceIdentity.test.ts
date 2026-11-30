@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { Effect, Layer } from "effect";
-import { HttpRouter } from "effect/http";
-import { WindowsCheckinError, WindowsCheckinPort, WindowsMdmServiceLive, windowsMdmRoutes } from "@mattrax/dm-windows";
-import type {
-  WindowsEnrollmentRequest,
-  WindowsManagementScope,
+import { FetchHttpClient, HttpRouter } from "effect/http";
+import {
+  WindowsCheckinError,
+  WindowsCheckinPort,
+  WindowsMdmServiceLive,
+  windowsMdmRoutes,
 } from "@mattrax/dm-windows";
+import type { WindowsEnrollmentRequest, WindowsManagementScope } from "@mattrax/dm-windows";
 import { deviceIdentityHeaders, NODE_PEER_ADDRESS_HEADER } from "./deviceIdentity.js";
 import { parseTrustedPeerAddresses } from "./trustedPeer.js";
 
@@ -262,6 +264,7 @@ describe("Windows device identity ingress", () => {
             Layer.provideMerge(Layer.succeed(WindowsCheckinPort, port)),
           ),
         ),
+        Layer.provideMerge(FetchHttpClient.layer),
       ),
     ).handler;
   };

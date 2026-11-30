@@ -6,6 +6,7 @@ import { AppleCheckin } from "../checkin.js";
 import { AppleDdm } from "../ddm.js";
 import { AppleMdmOrigin, AppleRequestIdentity, appleCheckinScope } from "../request.js";
 import { mockManagementBackend } from "./helpers.js";
+import { HttpClientTest } from "./httpClient.js";
 
 const origin = "https://test.mattrax.app";
 
@@ -77,7 +78,10 @@ describe("AppleDdm narrow layer", () => {
         }),
     });
 
-    const layer = AppleDdm.layer.pipe(Layer.provide(backend));
+    const layer = AppleDdm.layer.pipe(
+      Layer.provide(backend),
+      Layer.provideMerge(HttpClientTest),
+    );
 
     const result = await Effect.runPromise(
       Effect.gen(function* () {
@@ -112,6 +116,7 @@ describe("AppleCheckin narrow layer", () => {
       AppleCheckin.layer.pipe(Layer.provide(backend)),
       identityLayer,
       originLayer,
+      HttpClientTest,
     );
 
     await Effect.runPromise(

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { HttpClientTest } from "./httpClient.js";
 import { Deferred, Effect, Fiber, Ref } from "effect";
 import { exportPrivateKeyJwk, generateCaKeyPair, sealSecret } from "@mattrax/crypto";
 import { schema } from "@mattrax/enterprise-core";
@@ -143,7 +144,7 @@ describe("APNs fan-out", () => {
         yield* Deferred.succeed(release, undefined);
 
         return yield* Fiber.join(fiber);
-      }),
+      }).pipe(Effect.provide(HttpClientTest)),
     );
 
     expect(peak).toBeLessThanOrEqual(2);
