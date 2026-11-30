@@ -137,7 +137,9 @@ describe("SSR bootstrap token", () => {
         sub: "user-1",
         email: "owner@example.com",
         exp: Date.now() + 60_000,
-        purpose: "password-reset",
+        purpose: "sso-assertion",
+        tenantId: "tenant-1",
+        jti: "assertion-1",
       }),
     );
     const invalid = await run(verifySsrToken(secret, foreignPurpose).pipe(Effect.flip));
@@ -174,7 +176,9 @@ describe("SSR bootstrap token", () => {
         sub: "user-1",
         email: "owner@example.com",
         exp: Date.now() + 60_000,
-        purpose: "password-reset",
+        purpose: "sso-assertion",
+        tenantId: "tenant-1",
+        jti: "assertion-1",
       }),
     );
 
