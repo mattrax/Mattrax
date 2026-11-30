@@ -540,6 +540,7 @@ import {
 import type { DeviceActivitySourceKeyset } from "@mattrax/enterprise-backend";
 import {
   clearTenantAccountDirectoryState,
+  descriptorForMethod,
   hasOwnerRole,
   isBuiltInOwnerMember,
   isUnscopedMember,
@@ -548,6 +549,7 @@ import {
   permissionForMethod,
   RequiredPermission,
   resolveTenantRoleFrom,
+  tenantIdForDispatch,
 } from "@mattrax/enterprise-identity";
 import {
   directoryProviderRegistry,
@@ -1375,8 +1377,12 @@ function wrapServiceErrors<S extends object>(
 
         if (!Effect.isEffect(result)) return result;
         const method = String(property);
-        const permission = permissions ? permissionForMethod(method) : undefined;
-        const tenantId = Schema.is(Schema.String)(args[1]) ? args[1] : undefined;
+        // The descriptor, not the argument's runtime type, says where this
+        // method's tenant id lives. Methods with no tenant (`"none"`) or one
+        // the handler resolves itself (`"manual"`) get no RequiredPermission.
+        const descriptor = permissions ? descriptorForMethod(method) : undefined;
+        const permission = descriptor?.permission ?? undefined;
+        const tenantId = descriptor ? tenantIdForDispatch(descriptor, args) : undefined;
         const startedAt = Date.now();
 
         const mapped =

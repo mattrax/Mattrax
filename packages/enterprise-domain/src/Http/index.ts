@@ -134,10 +134,6 @@ const authHttpGroup = AuthContract.httpGroup(AuthApi);
 type EnterpriseHttpApiGroups =
   typeof enterpriseHttpApi extends HttpApi.HttpApi<string, infer Groups> ? Groups : never;
 
-
-
-
-
 /**
  * The complete REST contract served by the Cloud API.
  *
@@ -173,6 +169,55 @@ type EnterpriseApiRootGroups =
   typeof enterpriseApiRoot extends HttpApi.HttpApi<string, infer Groups> ? Groups : never;
 
 /**
+ * Endpoint identifiers contributed by groups whose endpoint map has literal
+ * keys.
+ *
+ * The auth group is excluded: the auth contract types its actions as
+ * `Record<string, AnyAuthAction>`, so its endpoint map is string-keyed and would
+ * widen the whole union to `string`. {@link AUTH_API_METHODS} carries those
+ * identifiers instead, and the dispatch test keeps the list equal to the group
+ * the server actually mounts.
+ */
+type ContractEndpointIdentifiers<Group> = Group extends unknown
+  ? string extends HttpApiEndpoint.Identifier<HttpApiGroup.Endpoints<Group>>
+    ? never
+    : HttpApiEndpoint.Identifier<HttpApiGroup.Endpoints<Group>>
+  : never;
+
+/**
+ * Auth operations. The auth library cannot expose their identifiers as literals
+ * (see {@link ContractEndpointIdentifiers}), so they are enumerated here. A
+ * missing name removes the operation from {@link EnterpriseApiMethod}, which
+ * makes the dispatch descriptor table fail to compile.
+ */
+export const AUTH_API_METHODS = [
+  "beginPasskeyEnrollment",
+  "beginPasskeyPending",
+  "beginPasskeyRegistration",
+  "beginPasskeySignIn",
+  "beginPasskeyStepUp",
+  "beginTotpEnrollment",
+  "completePasskeyEnrollment",
+  "completePasskeyPending",
+  "completePasskeyRegistration",
+  "completePasskeySignIn",
+  "completePasskeyStepUp",
+  "confirmTotpEnrollment",
+  "disableTotp",
+  "getSession",
+  "listPasskeys",
+  "recoverTotpPending",
+  "recoverySignIn",
+  "regenerateTotpRecoveryCodes",
+  "renamePasskey",
+  "renewSession",
+  "requireSession",
+  "signOut",
+  "ssoSignIn",
+  "verifyTotpPending",
+] as const;
+
+/**
  * Every RPC method name the served contract exposes, including the groups only
  * composed into {@link enterpriseApiRoot} (fleet migration, scripts, restricted
  * software and the auth group).
@@ -181,9 +226,9 @@ type EnterpriseApiRootGroups =
  * this union, so a misspelled or unknown method fails to compile instead of
  * silently falling back.
  */
-export type EnterpriseApiMethod = HttpApiEndpoint.Identifier<
-  HttpApiGroup.Endpoints<EnterpriseApiRootGroups>
->;
+export type EnterpriseApiMethod =
+  | ContractEndpointIdentifiers<EnterpriseApiRootGroups>
+  | (typeof AUTH_API_METHODS)[number];
 
 /** The flattened client groups the dashboard can call. */
 export type EnterpriseClient = HttpApiClient.Client<typeof enterpriseAccountApi> &

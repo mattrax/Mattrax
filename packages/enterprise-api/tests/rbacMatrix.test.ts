@@ -2,6 +2,7 @@ import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import { PERMISSION_SET } from "@mattrax/enterprise-domain";
 import {
+  descriptorForMethod,
   isAccountMethod,
   isPublicMethod,
   permissionForMethod,
@@ -55,6 +56,9 @@ describe("permission message matrix", () => {
     for (const method of methods) {
       const permission = permissionForMethod(method);
 
+      // The service also exposes a handful of raw routes that are not contract
+      // endpoints, so this covers descriptors the endpoint union cannot.
+      expect(descriptorForMethod(method), method).toBeDefined();
       expect(permission, method).not.toBe(UNMAPPED_METHOD_PERMISSION);
 
       if (permission === undefined) {
