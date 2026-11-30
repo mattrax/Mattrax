@@ -16,6 +16,16 @@ export type HostedRelayApnsOptions = {
  * self-hosted or Node host supplies a direct transport instead (see
  * `@mattrax/docker`), which lets this helper remain the Worker default.
  */
+/**
+ * Pick the host's push service. A host that can present per-tenant client
+ * certificates passes one explicitly (the Node entry); otherwise the Worker's
+ * relay remains the default.
+ */
+export const resolveHostApns = (
+  override: ApnsService.Service | undefined,
+  fallback: () => ApnsService.Service,
+): ApnsService.Service => override ?? fallback();
+
 export const hostedRelayApns = ({
   relayUrl,
   servicesToken,

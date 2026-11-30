@@ -143,19 +143,29 @@ type MutableApplePushBatchResult = {
   failed: Array<{ deviceId: string; error: string }>;
   skipped: string[];
   queued: number;
+  dropped: number;
 };
 
-/** Per-device outcome of a fan-out. `skipped` means nothing was pushable. */
+/**
+ * Outcome of a fan-out. `skipped` means nothing was pushable.
+ *
+ * `queued + succeeded + failed + skipped + dropped === requested` at every
+ * point in time. Inline delivery has `queued: 0, dropped: 0`; a queued batch
+ * has `queued: requested` until its job settles; a batch rejected by a full
+ * queue has `dropped: requested` and no per-device outcome.
+ */
 export type ApplePushBatchResult = {
   readonly requested: number;
   readonly succeeded: ReadonlyArray<string>;
   readonly failed: ReadonlyArray<{ readonly deviceId: string; readonly error: string }>;
   readonly skipped: ReadonlyArray<string>;
   /**
-   * Device ids accepted by the background queue. Zero for inline delivery;
-   * when non-zero, `succeeded`/`failed`/`skipped` settle later in the job.
+   * Device ids accepted by the background queue at return time. These are
+   * pending, not delivered; `onComplete` receives the settled result.
    */
   readonly queued: number;
+  /** Device ids the queue refused because it was full or closing. */
+  readonly dropped: number;
 };
 
 export type ApplePushBatchOptions = {
@@ -347,7 +357,7 @@ export const applePushService = ({
       // A DB/decrypt failure is per-device: report it to the batch instead of
       // aborting every other device.
       Effect.catchCause((cause) => {
-        const error = Cause.pretty(cause).slice(0, 255);
+        const error = redactApnsDiagnostics(Cause.pretty(cause), 255) || "APNs push failed";
 
         return Effect.logWarning(`Failed to send APNs push for device ${deviceId}: ${error}`).pipe(
           Effect.as({ status: "failed" as const, error }),
@@ -458,7 +468,7 @@ export const applePushService = ({
       return { status: "pushed" as const };
     }).pipe(
       Effect.catchCause((cause) => {
-        const error = Cause.pretty(cause).slice(0, 255);
+        const error = redactApnsDiagnostics(Cause.pretty(cause), 255) || "APNs push failed";
 
         return Effect.logWarning(
           `Failed to send APNs push for user channel ${userId} on device ${deviceId}: ${error}`,
@@ -500,6 +510,7 @@ export const applePushService = ({
         failed: [],
         skipped: [],
         queued: 0,
+        dropped: 0,
       };
 
       ids.forEach((deviceId, index) => {
@@ -527,7 +538,10 @@ export const applePushService = ({
     onComplete
       ? onComplete(result).pipe(
           Effect.catchCause((cause) =>
-            Effect.logWarning("APNs push completion hook failed", cause),
+            Effect.logWarning(
+              "APNs push completion hook failed",
+              redactApnsDiagnostics(Cause.pretty(cause), 255),
+            ),
           ),
         )
       : Effect.void;
@@ -553,6 +567,16 @@ export const applePushService = ({
     Effect.gen(function* () {
       const ids = [...new Set(deviceIds)];
 
+      if (ids.length === 0)
+        return {
+          requested: 0,
+          succeeded: [],
+          failed: [],
+          skipped: [],
+          queued: 0,
+          dropped: 0,
+        } satisfies ApplePushBatchResult;
+
       if (!backgroundDelivery || options?.inline === true) {
         const result = yield* runPushBatch(ids, options);
         yield* observeCompletion(result, options?.onComplete);
@@ -572,18 +596,35 @@ export const applePushService = ({
         organizationId: options?.organizationId,
       });
 
-      if (!accepted)
-        yield* Effect.logWarning(
-          `APNs push batch of ${ids.length} device(s) was dropped by the delivery queue; devices will poll`,
-        );
+      if (accepted)
+        return {
+          requested: ids.length,
+          succeeded: [],
+          failed: [],
+          skipped: [],
+          queued: ids.length,
+          dropped: 0,
+        } satisfies ApplePushBatchResult;
 
-      return {
+      const tenant = options?.organizationId ? ` for tenant ${options.organizationId}` : "";
+      yield* Effect.logWarning(
+        `APNs push batch of ${ids.length} device(s) was dropped by the delivery queue${tenant}; devices will poll`,
+      );
+
+      // The caller still gets an explicit completion signal: a dropped batch
+      // must be able to raise its policy-deployment webhook rather than look
+      // like a successful empty push.
+      const dropped: ApplePushBatchResult = {
         requested: ids.length,
         succeeded: [],
         failed: [],
         skipped: [],
-        queued: accepted ? ids.length : 0,
+        queued: 0,
+        dropped: ids.length,
       };
+      yield* observeCompletion(dropped, options?.onComplete);
+
+      return dropped;
     });
 
   /** Device ids assigned to any of the given groups, including unenrolled ones. */

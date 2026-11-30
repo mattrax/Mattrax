@@ -147,8 +147,8 @@ The container uses the same application code with Node entry points instead of W
 | ----------------------------------------- | ------------------------------------------------------------------------ |
 | `AUTH_SECRET`                             | Sessions, sealed APNs/SCEP/device secrets, webhook secrets, WSTEP tokens |
 | `CLOUD_APPLE_VENDOR_*`                    | APNs CSR signing                                                         |
-| `SERVICES_TOKEN`                          | Hosted billing, entitlements and the APNs relay HMAC                     |
-| `MATTRAX_LICENSE_KEY`                     | Self-hosted licence, billing and APNs relay bearer                       |
+| `SERVICES_TOKEN`                          | Hosted billing, entitlements and the Worker APNs relay HMAC              |
+| `MATTRAX_LICENSE_KEY`                     | Self-hosted licence and billing (push is direct, not relayed)            |
 | `AZURE_CLIENT_SECRET`                     | Entra OIDC/Graph                                                         |
 | `ANDROID_MANAGEMENT_SERVICE_ACCOUNT_JSON` | AMAPI                                                                    |
 

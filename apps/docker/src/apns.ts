@@ -1,4 +1,5 @@
-import { makeApnsService, NodePushTransport } from "@mattrax/apns";
+import { makeApnsService } from "@mattrax/apns";
+import { NodePushTransport } from "@mattrax/apns/node";
 import type { ApnsService } from "@mattrax/apns";
 
 export type DirectApnsOptions = {

@@ -8,11 +8,11 @@ import {
   ApnsRelayPushRequest,
   MtlsPushTransport,
   NoopPushTransport,
-  NodePushTransport,
   RelayPushTransport,
   buildApnsRequest,
   relaySignature,
 } from "../transport.js";
+import { NodePushTransport } from "../node.js";
 
 describe("APNs push request", () => {
   it("uses Apple's MDM push shape", () => {
@@ -206,6 +206,8 @@ describe("APNs direct transport tenant selection", () => {
           key: String(options.key),
         });
 
+        // SAFETY: the fake session implements the http2 surface the transport
+        // calls (setTimeout, on/off, request, close, destroy).
         return okSession() as never;
       },
     });
@@ -233,6 +235,46 @@ describe("APNs direct transport tenant selection", () => {
       { origin: "https://api.push.apple.com", cert: "CERT-A", key: "KEY-A" },
       { origin: "https://api.push.apple.com", cert: "CERT-B", key: "KEY-B" },
     ]);
+  });
+
+  it("closes the HTTP/2 session after a successful push", async () => {
+    let closed = 0;
+    let destroyed = 0;
+    const request = Object.assign(new EventEmitter(), {
+      end: () =>
+        queueMicrotask(() => {
+          request.emit("response", { ":status": 200 });
+          request.emit("end");
+        }),
+    });
+    const session = Object.assign(new EventEmitter(), {
+      close: () => {
+        closed++;
+      },
+      destroy: () => {
+        destroyed++;
+      },
+      setTimeout: () => {},
+      request: () => request,
+    });
+    const transport = NodePushTransport({
+      certPem: "CERT",
+      privateKeyPem: "KEY",
+      // SAFETY: the fake session implements the http2 surface used by the
+      // transport and never opens a socket.
+      connect: () => session as never,
+    });
+
+    await Effect.runPromise(
+      transport.push({
+        pushToken: "token-a",
+        pushMagic: "magic-a",
+        topic: "com.apple.mgmt.External.a",
+      }),
+    );
+
+    expect(closed).toBe(1);
+    expect(destroyed).toBe(1);
   });
 
   it("refuses a push with no tenant credential rather than reusing another tenant's", async () => {
@@ -265,10 +307,7 @@ describe("APNs outbound timeouts", () => {
     );
 
   /** Fetch-backed transports use an Effect deadline; drive it virtually. */
-  const pushWithClock = (
-    transport: ReturnType<typeof MtlsPushTransport>,
-    started: Promise<void>,
-  ) =>
+  const pushWithClock = (transport: ReturnType<typeof MtlsPushTransport>, started: Promise<void>) =>
     Effect.runPromise(
       Effect.gen(function* () {
         const fiber = yield* Effect.forkChild(

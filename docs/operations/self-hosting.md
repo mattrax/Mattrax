@@ -376,7 +376,7 @@ would ship the files twice. Licences are kept.
 | `MAIL_TRANSPORT`                | no         | `smtp`; unset disables outbound email.                                                          |
 | `MAIL_FROM`                     | with mail  | Verified sender, e.g. `Mattrax <notifications@example.com>`.                                    |
 | `MATTRAX_VERSION`               | no         | Compose image tag. Defaults to `latest`; set a release version to pin.                          |
-| `GITHUB_TOKEN`                  | no         | Read-only token for the release manifest. Optional; raises GitHub's anonymous rate limit.        |
+| `GITHUB_TOKEN`                  | no         | Read-only token for the release manifest. Optional; raises GitHub's anonymous rate limit.       |
 
 Optional integrations use the same names as the hosted deployment. See
 [Configuration](/operations/configuration) for the full list. Anything unset is
@@ -408,7 +408,14 @@ in-process and best-effort: it drops work when its capacity is reached, and a
 crash or shutdown past the 10-second deadline loses accepted work. Devices
 still poll for commands, so a lost wake-up delays convergence; it does not lose
 the configuration. The delivery panel records per-device success and failure
-from the queued job, including invalid-token audits.
+from the queued job, including invalid-token audits. Shutdown waits for queued
+jobs only until the existing 10-second grace period ends; work that outlives it
+is interrupted rather than promised to finish.
+
+Each push opens its own HTTP/2 connection to Apple. A queued batch runs up to 12
+pushes at once, and the queue runs up to 4 batches concurrently, so a large
+fan-out can briefly open roughly 48 outbound connections to `api.push.apple.com`
+(single-device actions open one). Size proxy connection limits accordingly.
 
 ### Email
 

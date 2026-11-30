@@ -120,7 +120,12 @@ export type { AccountSession } from "./Account/sessions.ts";
 
 export { makeApplePush } from "./Device/push.ts";
 
-export type { ApplePush, ApplePushOptions } from "./Device/push.ts";
+export type {
+  ApplePush,
+  ApplePushBatchOptions,
+  ApplePushBatchResult,
+  ApplePushOptions,
+} from "./Device/push.ts";
 
 // Apple Business Manager and the volume-purchase client are admin/cron-only
 // paths. Their runtime exports are not re-exported here: every consumer imports

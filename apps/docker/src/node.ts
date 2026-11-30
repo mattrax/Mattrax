@@ -5,11 +5,11 @@ import { NodeFileSystem } from "@effect/platform-node";
 import { Effect } from "effect";
 import { createApiRuntime } from "@mattrax/cloud/runtime";
 import { databaseConfigFromFields, databaseConfigFromUrl } from "@mattrax/cloud-services";
-import { directApns } from "./apns.js";
 import { nodeCryptoLayer } from "./cryptoNode.js";
 import { fileSystemR2 } from "./r2Node.js";
 import { drainBackgroundTasks, idleBackgroundTasks } from "./cloudflareWorkersNode.js";
 import { decodeRuntimeBindings } from "./bindings.js";
+import { nodeApiRuntimeOptions } from "./runtimeOptions.js";
 import type { RuntimeContext, ScheduledController } from "./runtimeBundle.js";
 
 /**
@@ -22,13 +22,7 @@ import type { RuntimeContext, ScheduledController } from "./runtimeBundle.js";
  * routes and scheduled work are identical on both hosts.
  */
 
-const runtime = createApiRuntime(nodeCryptoLayer, {
-  cacheHandler: true,
-  // Unlike the Cloudflare Worker, this process can present a different client
-  // certificate per request. Deliver straight to Apple with the tenant's
-  // certificate; the background queue turns bulk wake-ups into queued work.
-  apns: directApns(),
-});
+const runtime = createApiRuntime(nodeCryptoLayer, nodeApiRuntimeOptions());
 
 const requireEnv = (name: string): string => {
   const value = process.env[name]?.trim();

@@ -3,6 +3,7 @@ import { Deferred, Effect } from "effect";
 import { exportPrivateKeyJwk, generateCaKeyPair, sealSecret } from "@mattrax/crypto";
 import { schema } from "@mattrax/enterprise-core";
 import { BackgroundDelivery, BackgroundDeliveryLive } from "@mattrax/mdm-core";
+import type { BackgroundDeliveryService } from "@mattrax/mdm-core";
 import { ApnsError } from "@mattrax/apns";
 import type { ApnsService } from "@mattrax/apns";
 import { makeApplePush } from "../src/Device/push.ts";
@@ -73,9 +74,12 @@ describe("APNs background fan-out", () => {
     const started = Deferred.makeUnsafe<void>();
     const release = Deferred.makeUnsafe<void>();
     const completed = Deferred.makeUnsafe<{
+      readonly requested: number;
       readonly succeeded: ReadonlyArray<string>;
       readonly failed: ReadonlyArray<{ readonly deviceId: string }>;
       readonly skipped: ReadonlyArray<string>;
+      readonly queued: number;
+      readonly dropped: number;
     }>();
     let inFlight = 0;
 
@@ -108,6 +112,7 @@ describe("APNs background fan-out", () => {
         expect(batch).toMatchObject({
           requested: 3,
           queued: 3,
+          dropped: 0,
           succeeded: [],
           failed: [],
           skipped: [],
@@ -124,6 +129,15 @@ describe("APNs background fan-out", () => {
         expect(settled.succeeded).toEqual(["device-1", "device-2", "device-3"]);
         expect(settled.failed).toEqual([]);
         expect(settled.skipped).toEqual([]);
+        expect(settled.queued).toBe(0);
+        expect(settled.dropped).toBe(0);
+        expect(
+          settled.queued +
+            settled.succeeded.length +
+            settled.failed.length +
+            settled.skipped.length +
+            settled.dropped,
+        ).toBe(settled.requested);
         expect(db.store.device_apple?.every((row) => row.lastPushAt instanceof Date)).toBe(true);
         expect(db.store.device_apple?.every((row) => row.consecutivePushFailures === 0)).toBe(true);
       }).pipe(
@@ -145,6 +159,10 @@ describe("APNs background fan-out", () => {
     const started = Deferred.makeUnsafe<void>();
     const release = Deferred.makeUnsafe<void>();
     const second = Deferred.makeUnsafe<void>();
+    const thirdDropped = Deferred.makeUnsafe<{
+      readonly dropped: number;
+      readonly queued: number;
+    }>();
     let inFlight = 0;
 
     const apns = makeApns(() =>
@@ -175,11 +193,19 @@ describe("APNs background fan-out", () => {
         const secondBatch = yield* apple.pushAppleDevices(["device-2"], {
           onComplete: () => Deferred.succeed(second, undefined).pipe(Effect.asVoid),
         });
-        const third = yield* apple.pushAppleDevices(["device-3"]);
+        const third = yield* apple.pushAppleDevices(["device-3"], {
+          onComplete: (settled) =>
+            Deferred.succeed(thirdDropped, {
+              queued: settled.queued,
+              dropped: settled.dropped,
+            }).pipe(Effect.asVoid),
+        });
 
         expect(first.queued).toBe(1);
         expect(secondBatch.queued).toBe(1);
         expect(third.queued).toBe(0);
+        expect(third.dropped).toBe(1);
+        expect(yield* Deferred.await(thirdDropped)).toEqual({ queued: 0, dropped: 1 });
 
         yield* Deferred.succeed(release, undefined);
         yield* Deferred.await(second);
@@ -193,6 +219,82 @@ describe("APNs background fan-out", () => {
     // were not queued keep their previous (never-attempted) state.
     const thirdRow = db.store.device_apple?.find((row) => row.deviceId === "device-3");
     expect(thirdRow?.lastPushAt).toBeNull();
+  });
+
+  it("completes an explicit inline batch without touching the queue", async () => {
+    const db = makeDb({
+      device: [device("device-1")],
+      device_apple: [appleDevice("device-1")],
+      apple_push_certificate: [certificate()],
+    });
+    let enqueued = 0;
+
+    const delivery = {
+      enqueue: () => {
+        enqueued++;
+
+        return Effect.succeed(true);
+      },
+      workerCount: Effect.succeed(0),
+    } satisfies BackgroundDeliveryService;
+
+    const completed = Deferred.makeUnsafe<{ readonly queued: number; readonly dropped: number }>();
+
+    await run(
+      Effect.gen(function* () {
+        const apple = makeApplePush({
+          db,
+          schema,
+          apns: makeApns(() => Effect.void),
+          authSecret,
+          backgroundDelivery: delivery,
+        });
+
+        const result = yield* apple.pushAppleDevices(["device-1"], {
+          inline: true,
+          onComplete: (settled) =>
+            Deferred.succeed(completed, {
+              queued: settled.queued,
+              dropped: settled.dropped,
+            }).pipe(Effect.asVoid),
+        });
+
+        // This mirrors a cron tick: the per-device outcome and its DB write are
+        // finished before the caller's scoped database layer would close.
+        expect(result).toMatchObject({
+          requested: 1,
+          succeeded: ["device-1"],
+          queued: 0,
+          dropped: 0,
+        });
+        expect(enqueued).toBe(0);
+        expect(db.store.device_apple?.[0]?.lastPushAt).toBeInstanceOf(Date);
+        expect(yield* Deferred.await(completed)).toEqual({ queued: 0, dropped: 0 });
+      }).pipe(Effect.provide(HttpClientTest)),
+    );
+  });
+
+  it("returns an empty batch without enqueuing or reading devices", async () => {
+    const db = makeDb();
+    const apple = makeApplePush({
+      db,
+      schema,
+      apns: makeApns(() => Effect.void),
+      authSecret,
+    });
+
+    const result = await Effect.runPromise(
+      apple.pushAppleDevices([]).pipe(Effect.provide(HttpClientTest)),
+    );
+
+    expect(result).toEqual({
+      requested: 0,
+      succeeded: [],
+      failed: [],
+      skipped: [],
+      queued: 0,
+      dropped: 0,
+    });
   });
 
   it("records invalid-token audits and redacted failures inside the job", async () => {

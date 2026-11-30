@@ -122,7 +122,8 @@ import {
 } from "@mattrax/enterprise-core";
 import type { EnterpriseDb } from "@mattrax/enterprise-core";
 import { ApnsService } from "@mattrax/apns";
-import { hostedRelayApns } from "./apnsRuntime.js";
+import { hostedRelayApns, resolveHostApns } from "./apnsRuntime.js";
+import { runScheduledApplePush } from "./scheduledPush.js";
 import { MysqlClient } from "@effect/sql-mysql2";
 import { decodeDeploymentCredentials } from "@mattrax/google-workspace";
 import type { GoogleWorkspaceCredentials } from "@mattrax/google-workspace";
@@ -758,20 +759,16 @@ const makeHostedApns = () =>
  * change written during that tick is never seen by a later run (there are no
  * changed users to report).
  */
-const makeMembershipRefresher = (
-  db: EnterpriseDb,
-  env: Env,
-  apns: ApnsService.Service,
-  backgroundDelivery: BackgroundDeliveryService | undefined,
-) => {
+const makeMembershipRefresher = (db: EnterpriseDb, env: Env, apns: ApnsService.Service) => {
   const androidConfig = androidDeliveryConfig(apiEnv);
 
+  // A cron tick owns a scoped DB pool that closes when the job returns, so
+  // pushes here stay inline. The process-lifetime queue is request-only.
   const applePush = makeApplePush({
     db,
     schema,
     apns,
     authSecret: env.AUTH_SECRET,
-    backgroundDelivery,
   });
 
   return (organizationId: string, userIds: ReadonlyArray<string>) =>
@@ -785,9 +782,9 @@ const makeMembershipRefresher = (
 
       if (deviceIds.length === 0) return;
 
-      yield* applePush
-        .pushAppleDevices(deviceIds)
-        .pipe(logBestEffortFailure("apple_push", organizationId));
+      yield* runScheduledApplePush(applePush, deviceIds).pipe(
+        logBestEffortFailure("apple_push", organizationId),
+      );
       yield* syncAndroidPoliciesForTenant({
         db,
         config: androidConfig,
@@ -801,17 +798,13 @@ const makeMembershipRefresher = (
 };
 
 /** Standalone scheduled Entra sweep used by the hourly trigger. */
-const entraSyncJob = (
-  env: Env,
-  apns: ApnsService.Service,
-  backgroundDelivery: BackgroundDeliveryService | undefined,
-) =>
+const entraSyncJob = (env: Env, apns: ApnsService.Service) =>
   Effect.gen(function* () {
     const db = yield* Db;
 
     // Directory membership changes can add or remove user-assigned policies.
     // Wake the linked devices so they converge without waiting for a poll.
-    const refreshMemberships = makeMembershipRefresher(db, env, apns, backgroundDelivery);
+    const refreshMemberships = makeMembershipRefresher(db, env, apns);
 
     return yield* entraSyncEffect(
       db,
@@ -822,14 +815,10 @@ const entraSyncJob = (
   });
 
 /** Standalone scheduled Google Workspace sweep used by the hourly trigger. */
-const googleSyncJob = (
-  env: Env,
-  apns: ApnsService.Service,
-  backgroundDelivery: BackgroundDeliveryService | undefined,
-) =>
+const googleSyncJob = (env: Env, apns: ApnsService.Service) =>
   Effect.gen(function* () {
     const db = yield* Db;
-    const refreshMemberships = makeMembershipRefresher(db, env, apns, backgroundDelivery);
+    const refreshMemberships = makeMembershipRefresher(db, env, apns);
 
     return yield* googleSyncEffect(
       db,
@@ -1297,7 +1286,7 @@ const makeAppLayer = (
         });
 
         yield* applePush
-          .pushAppleDevices(deviceIds)
+          .pushAppleDevices(deviceIds, { organizationId })
           .pipe(logBestEffortFailure("apple_push", organizationId));
         yield* syncAndroidPoliciesForTenant({
           db,
@@ -1562,7 +1551,7 @@ export const createApiRuntime = (
   const httpClientLayer = options.httpClientLayer ?? FetchHttpClient.layer;
   // Built once per runtime. The relay transport is stateless and resolves the
   // request client from context, so it is safe to share across requests.
-  const apns = options.apns ?? makeHostedApns();
+  const apns = resolveHostApns(options.apns, makeHostedApns);
 
   // A Node process serves many requests from one runtime, so rebuilding the
   // service graph per request would create a new MySQL pool every time. The
@@ -1855,10 +1844,6 @@ export const createApiRuntime = (
       // successful tick that did no work.
       const trigger = scheduledTriggerFor(controller.cron);
 
-      // A cached host owns one process-lifetime queue. Scheduled pushes use it
-      // too, and the tick's waitUntil context drains their completion.
-      const delivery = await deliveryQueue();
-
       const graphConfigured = Boolean(env.AZURE_CLIENT_ID && env.AZURE_CLIENT_SECRET);
 
       const observeJob = <A>(
@@ -1916,7 +1901,7 @@ export const createApiRuntime = (
             ? [
                 observeJob(
                   "Scheduled Entra directory sync failed",
-                  entraSyncJob(env, apns, delivery),
+                  entraSyncJob(env, apns),
                   (result) => {
                     console.log("Scheduled Entra directory sync complete", result);
                   },
@@ -1925,7 +1910,7 @@ export const createApiRuntime = (
             : []),
           observeJob(
             "Scheduled Google directory sync failed",
-            googleSyncJob(env, apns, delivery),
+            googleSyncJob(env, apns),
             (result) => {
               console.log("Scheduled Google directory sync complete", result);
             },
@@ -2107,7 +2092,7 @@ export const createApiRuntime = (
         // tenant. Without Graph credentials the sweep is a no-op. The same
         // callback as the hourly sweep re-derives linked groups and wakes their
         // devices, so memberships written by this tick converge immediately.
-        const refreshMemberships = makeMembershipRefresher(db, env, apns, delivery);
+        const refreshMemberships = makeMembershipRefresher(db, env, apns);
 
         const entra = yield* Effect.exit(
           entraSyncEffect(db, env, apiEnv.MAINTENANCE_ENTRA_SYNC_CONCURRENCY, refreshMemberships),
