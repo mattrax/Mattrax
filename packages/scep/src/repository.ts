@@ -1,5 +1,4 @@
-import type { Effect } from "effect";
-import { Context } from "effect";
+import { Context, Effect, Layer } from "effect";
 import type { ScepError } from "./schema.js";
 
 /** Domain view of a PKCSReq passed to repository authentication hooks. */
@@ -66,67 +65,143 @@ export type ScepRetiredCa = {
   readonly trustUntil: Date;
 };
 
-export class ScepRepository extends Context.Service<
-  ScepRepository,
-  {
-    readonly getCa: (scope: ScepCaScope) => Effect.Effect<ScepStoredCa | null, ScepError>;
-    /**
-     * Atomically store a CA for the tenant if none exists. Returns the row that
-     * is actually persisted: when two cold requests bootstrap concurrently the
-     * loser receives the winner's CA instead of overwriting it.
-     */
-    readonly saveCa: (
-      scope: ScepCaScope,
-      ca: ScepStoredCa,
-    ) => Effect.Effect<ScepStoredCa, ScepError>;
-    /**
-     * Replace the tenant CA. Used for an operator-supplied CA, which is a
-     * deliberate trust-root change; a tenant that has not bootstrapped yet is
-     * created.
-     */
-    readonly replaceCa: (
-      scope: ScepCaScope,
-      ca: ScepStoredCa,
-    ) => Effect.Effect<ScepStoredCa, ScepError>;
-    /**
-     * Staged rotation. Persists `ca` as the tenant's current CA and retains the
-     * previously persisted CA as a verification anchor until `trustUntil`.
-     *
-     * Implementations must write the retired anchor before replacing the
-     * current CA: if the replacement then fails, the old CA is still current and
-     * an extra anchor for it is harmless, whereas the reverse order would leave
-     * issued identities untrusted.
-     */
-    readonly rotateCa: (
-      scope: ScepCaScope,
-      ca: ScepStoredCa,
-      options: { readonly retiredAt: Date; readonly trustUntil: Date },
-    ) => Effect.Effect<ScepStoredCa, ScepError>;
-    /**
-     * Certificates that may verify a device identity: the current CA followed by
-     * retired anchors whose `trustUntil` has not passed. Empty when the tenant
-     * has not bootstrapped yet.
-     */
-    readonly trustedCaCertificates: (
-      scope: ScepCaScope,
-      now?: Date,
-    ) => Effect.Effect<ReadonlyArray<string>, ScepError>;
-    /** Retired anchors, newest first. Used for health and the dashboard. */
-    readonly listRetiredCa: (
-      scope: ScepCaScope,
-    ) => Effect.Effect<ReadonlyArray<ScepRetiredCa>, ScepError>;
-    /** Hook for authenticating incoming SCEP PKCSReq messages. Throw/return a failed Effect to reject. */
-    readonly authenticatePkcsReq: (
-      scope: ScepCaScope,
-      req: ScepAuthenticationRequest,
-    ) => Effect.Effect<ScepAuthentication | void, ScepError>;
-    /** Optional persistence for renewal authentication. */
-    readonly recordIssuedCertificate?: (
-      certificate: ScepIssuedCertificate,
-    ) => Effect.Effect<void, ScepError>;
-    readonly findIssuedCertificate?: (
-      scope: ScepCaScope,
-      serial: string,
-    ) => Effect.Effect<ScepIssuedCertificate | null, ScepError>;
-  }
->()("ScepRepository") {}
+/**
+ * CA lifecycle and trust-anchor persistence: bootstrap, replacement, staged
+ * rotation, the anchors that may verify a device identity, and retired-anchor
+ * queries for health and the dashboard.
+ */
+export interface ScepCaStoreShape {
+  readonly getCa: (scope: ScepCaScope) => Effect.Effect<ScepStoredCa | null, ScepError>;
+  /**
+   * Atomically store a CA for the tenant if none exists. Returns the row that
+   * is actually persisted: when two cold requests bootstrap concurrently the
+   * loser receives the winner's CA instead of overwriting it.
+   */
+  readonly saveCa: (scope: ScepCaScope, ca: ScepStoredCa) => Effect.Effect<ScepStoredCa, ScepError>;
+  /**
+   * Replace the tenant CA. Used for an operator-supplied CA, which is a
+   * deliberate trust-root change; a tenant that has not bootstrapped yet is
+   * created.
+   */
+  readonly replaceCa: (
+    scope: ScepCaScope,
+    ca: ScepStoredCa,
+  ) => Effect.Effect<ScepStoredCa, ScepError>;
+  /**
+   * Staged rotation. Persists `ca` as the tenant's current CA and retains the
+   * previously persisted CA as a verification anchor until `trustUntil`.
+   *
+   * Implementations must write the retired anchor before replacing the
+   * current CA: if the replacement then fails, the old CA is still current and
+   * an extra anchor for it is harmless, whereas the reverse order would leave
+   * issued identities untrusted.
+   */
+  readonly rotateCa: (
+    scope: ScepCaScope,
+    ca: ScepStoredCa,
+    options: { readonly retiredAt: Date; readonly trustUntil: Date },
+  ) => Effect.Effect<ScepStoredCa, ScepError>;
+  /**
+   * Certificates that may verify a device identity: the current CA followed by
+   * retired anchors whose `trustUntil` has not passed. Empty when the tenant
+   * has not bootstrapped yet.
+   */
+  readonly trustedCaCertificates: (
+    scope: ScepCaScope,
+    now?: Date,
+  ) => Effect.Effect<ReadonlyArray<string>, ScepError>;
+  /** Retired anchors, newest first. Used for health and the dashboard. */
+  readonly listRetiredCa: (
+    scope: ScepCaScope,
+  ) => Effect.Effect<ReadonlyArray<ScepRetiredCa>, ScepError>;
+}
+
+export class ScepCaStore extends Context.Service<ScepCaStore, ScepCaStoreShape>()("ScepCaStore") {}
+
+/** Authentication of an incoming SCEP PKCSReq before any identity is issued. */
+export interface ScepChallengeAuthenticatorShape {
+  /** Hook for authenticating incoming SCEP PKCSReq messages. Throw/return a failed Effect to reject. */
+  readonly authenticatePkcsReq: (
+    scope: ScepCaScope,
+    req: ScepAuthenticationRequest,
+  ) => Effect.Effect<ScepAuthentication | void, ScepError>;
+}
+
+export class ScepChallengeAuthenticator extends Context.Service<
+  ScepChallengeAuthenticator,
+  ScepChallengeAuthenticatorShape
+>()("ScepChallengeAuthenticator") {}
+
+/**
+ * Issued-certificate persistence. Both hooks are optional: a deployment that
+ * does not keep an issuance ledger can still issue identities, and renewals
+ * then fall back to the signer certificate carried by the request.
+ */
+export interface ScepIssuedCertificateStoreShape {
+  /** Optional persistence for issuance and renewal. */
+  readonly recordIssuedCertificate?: (
+    certificate: ScepIssuedCertificate,
+  ) => Effect.Effect<void, ScepError>;
+  readonly findIssuedCertificate?: (
+    scope: ScepCaScope,
+    serial: string,
+  ) => Effect.Effect<ScepIssuedCertificate | null, ScepError>;
+}
+
+export class ScepIssuedCertificateStore extends Context.Service<
+  ScepIssuedCertificateStore,
+  ScepIssuedCertificateStoreShape
+>()("ScepIssuedCertificateStore") {}
+
+/**
+ * The complete persistence surface, as implemented by the database adapter.
+ * Protocol code depends on the narrow ports above instead; this tag remains for
+ * lifecycle and administration code that genuinely owns the whole CA.
+ */
+export interface ScepRepositoryShape
+  extends ScepCaStoreShape, ScepChallengeAuthenticatorShape, ScepIssuedCertificateStoreShape {}
+
+export class ScepRepository extends Context.Service<ScepRepository, ScepRepositoryShape>()(
+  "ScepRepository",
+) {}
+
+// Adapted methods are detached from the repository value, so they must not use `this`.
+const caStoreFrom = (repository: ScepRepositoryShape): ScepCaStore["Service"] =>
+  ScepCaStore.of({
+    getCa: repository.getCa,
+    saveCa: repository.saveCa,
+    replaceCa: repository.replaceCa,
+    rotateCa: repository.rotateCa,
+    trustedCaCertificates: repository.trustedCaCertificates,
+    listRetiredCa: repository.listRetiredCa,
+  });
+
+const challengeAuthenticatorFrom = (
+  repository: ScepRepositoryShape,
+): ScepChallengeAuthenticator["Service"] =>
+  ScepChallengeAuthenticator.of({
+    authenticatePkcsReq: repository.authenticatePkcsReq,
+  });
+
+const issuedCertificateStoreFrom = (
+  repository: ScepRepositoryShape,
+): ScepIssuedCertificateStore["Service"] =>
+  ScepIssuedCertificateStore.of({
+    recordIssuedCertificate: repository.recordIssuedCertificate,
+    findIssuedCertificate: repository.findIssuedCertificate,
+  });
+
+/**
+ * Back the three narrow ports with a single {@link ScepRepository}
+ * implementation. Hosts keep providing the one database adapter; protocol
+ * consumers then require only the ports they use.
+ */
+export const ScepRepositoryPorts: Layer.Layer<
+  ScepCaStore | ScepChallengeAuthenticator | ScepIssuedCertificateStore,
+  never,
+  ScepRepository
+> = Layer.mergeAll(
+  Layer.effect(ScepCaStore, Effect.map(ScepRepository, caStoreFrom)),
+  Layer.effect(ScepChallengeAuthenticator, Effect.map(ScepRepository, challengeAuthenticatorFrom)),
+  Layer.effect(ScepIssuedCertificateStore, Effect.map(ScepRepository, issuedCertificateStoreFrom)),
+);

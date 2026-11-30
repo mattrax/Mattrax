@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import * as pkijs from "pkijs";
 import {
   ScepRepository,
+  ScepRepositoryPorts,
   ScepService,
   ScepServiceTag,
   certToPem,
@@ -145,7 +146,11 @@ describe("SCEP renewal during a CA rotation (management layer)", () => {
         const scep = yield* ScepServiceTag;
 
         return yield* scep.pkiOperation(scope, renewal);
-      }).pipe(Effect.provide(ScepService.pipe(Layer.provide(repositoryLayer)))),
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(ScepService, ScepRepositoryPorts.pipe(Layer.provide(repositoryLayer))),
+        ),
+      ),
     );
 
     const signedData = new pkijs.SignedData({
@@ -197,7 +202,11 @@ describe("SCEP renewal during a CA rotation (management layer)", () => {
         const scep = yield* ScepServiceTag;
 
         return yield* scep.pkiOperation(scope, renewal);
-      }).pipe(Effect.provide(ScepService.pipe(Layer.provide(repositoryLayer)))),
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(ScepService, ScepRepositoryPorts.pipe(Layer.provide(repositoryLayer))),
+        ),
+      ),
     );
 
     const signedData = new pkijs.SignedData({
