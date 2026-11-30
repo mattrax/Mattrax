@@ -173,6 +173,7 @@ export const saveAppleBusinessManagerToken = (input: {
         profileUuid,
         status: "active",
         lastError: null,
+        updatedAt: now(),
       },
       existing,
     );
@@ -189,7 +190,11 @@ export const saveAppleBusinessManagerToken = (input: {
         yield* writeTenant(
           input.store,
           input.organizationId,
-          { status: "error", lastError: describeAppleError(validation.failure.message) },
+          {
+            status: "error",
+            lastError: describeAppleError(validation.failure.message),
+            updatedAt: now(),
+          },
           existing ?? (yield* input.store.loadTenant(input.organizationId)),
         );
 

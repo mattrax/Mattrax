@@ -44,6 +44,42 @@ describe("ABM Drizzle store", () => {
     });
   });
 
+  it("does not update another tenant's credential row", async () => {
+    const db = makeDb();
+    const store = makeAbmStore(db);
+
+    await runEffect(
+      store.insertTenant("org-1", {
+        encryptedToken: "sealed-1",
+        status: "active",
+        updatedAt: new Date("2026-01-01T00:00:00.000Z"),
+      }),
+    );
+    await runEffect(
+      store.insertTenant("org-2", {
+        encryptedToken: "sealed-2",
+        status: "active",
+        updatedAt: new Date("2026-01-01T00:00:00.000Z"),
+      }),
+    );
+
+    await runEffect(
+      store.updateTenant("org-1", {
+        status: "error",
+        lastError: "org-1 failed",
+        updatedAt: new Date("2026-01-02T00:00:00.000Z"),
+      }),
+    );
+
+    const other = db.store.apple_business_manager.find(
+      (row: { organizationId: string }) => row.organizationId === "org-2",
+    );
+    expect(other).toMatchObject({
+      status: "active",
+      encryptedToken: "sealed-2",
+    });
+  });
+
   it("inserts, updates and removes ABM device rows tenant-scoped", async () => {
     const db = makeDb();
     const store = makeAbmStore(db);

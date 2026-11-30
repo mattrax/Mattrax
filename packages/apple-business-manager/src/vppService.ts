@@ -133,6 +133,7 @@ export const saveVppToken = (input: {
         appleOrgId: token.orgName,
         status: "active",
         lastError: null,
+        updatedAt: now(),
       },
       existing,
     );
@@ -147,7 +148,11 @@ export const saveVppToken = (input: {
       yield* writeTenant(
         input.store,
         input.organizationId,
-        { status: "error", lastError: describeAppleError(validation.failure.message) },
+        {
+          status: "error",
+          lastError: describeAppleError(validation.failure.message),
+          updatedAt: now(),
+        },
         existing ?? (yield* input.store.loadTenant(input.organizationId)),
       );
 
@@ -238,6 +243,16 @@ export const syncVppAssets = (input: {
           name,
           bundleId,
           storeId: asset.adamId,
+          platform: "apple",
+          source: "store",
+          version: null,
+          manifestUrl: null,
+          fileName: null,
+          contentType: null,
+          size: null,
+          sha256: null,
+          r2Key: null,
+          notes: "Synced from Apple Apps and Books",
         });
       } else {
         const patch: VppCataloguePatch = {};

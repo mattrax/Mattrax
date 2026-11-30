@@ -4,6 +4,22 @@ import { makeDb, runEffect } from "./helpers.js";
 
 const organizationId = "org-1";
 
+const catalogueEntry = (overrides: { name?: string; storeId?: string } = {}) => ({
+  name: overrides.name ?? "Pages",
+  bundleId: "com.apple.Pages",
+  storeId: overrides.storeId ?? "361309726",
+  platform: "apple" as const,
+  source: "store" as const,
+  version: null,
+  manifestUrl: null,
+  fileName: null,
+  contentType: null,
+  size: null,
+  sha256: null,
+  r2Key: null,
+  notes: "Synced from Apple Apps and Books",
+});
+
 describe("Apps and Books Drizzle store", () => {
   it("persists the token and reports every tenant for the scheduled sync", async () => {
     const db = makeDb();
@@ -34,13 +50,7 @@ describe("Apps and Books Drizzle store", () => {
     const db = makeDb();
     const store = makeVppStore(db);
 
-    await runEffect(
-      store.insertCatalogue(organizationId, {
-        name: "Pages",
-        bundleId: "com.apple.Pages",
-        storeId: "361309726",
-      }),
-    );
+    await runEffect(store.insertCatalogue(organizationId, catalogueEntry()));
 
     const [application] = db.store.application;
     expect(application).toMatchObject({
@@ -60,6 +70,46 @@ describe("Apps and Books Drizzle store", () => {
 
     expect(db.store.application).toHaveLength(1);
     expect(db.store.application[0]).toMatchObject({ name: "Pages 2" });
+  });
+
+  it("does not update another tenant's catalogue or assignment", async () => {
+    const db = makeDb();
+    const store = makeVppStore(db);
+    const createdAt = new Date("2026-01-01T00:00:00.000Z");
+
+    await runEffect(store.insertCatalogue("org-1", catalogueEntry({ name: "Pages 1" })));
+    await runEffect(store.insertCatalogue("org-2", catalogueEntry({ name: "Pages 2" })));
+    await runEffect(
+      store.insertAssignment("org-1", {
+        deviceId: "device-1",
+        adamId: "361309726",
+        serial: "SERIAL-1",
+        state: "assigned",
+        createdAt,
+      }),
+    );
+    await runEffect(
+      store.insertAssignment("org-2", {
+        deviceId: "device-1",
+        adamId: "361309726",
+        serial: "SERIAL-1",
+        state: "assigned",
+        createdAt,
+      }),
+    );
+
+    const [first, second] = db.store.application;
+    const [firstAssignment, secondAssignment] = db.store.device_vpp_assignment;
+
+    await runEffect(store.updateCatalogue("org-1", first.id, { name: "Pages 1 updated" }));
+    await runEffect(store.updateAssignment("org-1", "device-1", "361309726", { state: "revoked" }));
+
+    expect(db.store.application[1]).toMatchObject({ id: second.id, name: "Pages 2" });
+    expect(db.store.device_vpp_assignment[1]).toMatchObject({
+      organizationId: "org-2",
+      state: "assigned",
+    });
+    expect(firstAssignment).not.toBe(secondAssignment);
   });
 
   it("persists licence pools and assignments, then clears the tenant", async () => {

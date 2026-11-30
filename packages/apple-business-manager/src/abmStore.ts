@@ -103,13 +103,19 @@ export interface AbmStore {
     organizationId: string,
   ) => Effect.Effect<AbmTenantRecord | undefined, unknown>;
 
-  /** Insert a tenant with the host's defaults plus `patch`. */
+  /**
+   * Insert a tenant with the host's defaults plus `patch`. The service always
+   * includes `updatedAt`, so adapters only need to persist it.
+   */
   readonly insertTenant: (
     organizationId: string,
     patch: AbmTenantPatch,
   ) => Effect.Effect<void, unknown>;
 
-  /** Update an existing tenant; does nothing when the row is absent. */
+  /**
+   * Update an existing tenant; does nothing when the row is absent. The
+   * service always includes `updatedAt`, so adapters only need to persist it.
+   */
   readonly updateTenant: (
     organizationId: string,
     patch: AbmTenantPatch,
@@ -138,7 +144,7 @@ export interface AbmStore {
     patch: AbmDevicePatch,
   ) => Effect.Effect<void, unknown>;
 
-  /** Map the tenant's checked-in device serials to their device rows. */
+  /** Map serials to the linked tenant `device` row ids; absent serials are omitted. */
   readonly deviceIdsBySerial: (
     organizationId: string,
     serials: ReadonlyArray<string>,

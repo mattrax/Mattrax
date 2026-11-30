@@ -50,11 +50,27 @@ export type VppCataloguePatch = Partial<{
   bundleId: string | null;
 }>;
 
-/** A catalogue entry the sync creates for a purchased App Store app. */
+/**
+ * A catalogue entry the sync creates for a purchased App Store app.
+ *
+ * The port carries the full provenance, not just the display fields: every
+ * adapter must create an Apple store entry with no uploaded artefact, so a
+ * second host cannot produce a row the install UI cannot use.
+ */
 export type VppCatalogueInsert = {
   readonly name: string;
   readonly bundleId: string | null;
   readonly storeId: string;
+  readonly platform: "apple";
+  readonly source: "store";
+  readonly version: null;
+  readonly manifestUrl: null;
+  readonly fileName: null;
+  readonly contentType: null;
+  readonly size: null;
+  readonly sha256: null;
+  readonly r2Key: null;
+  readonly notes: string;
 };
 
 /** A licence pool reported by Apple. */
@@ -71,6 +87,7 @@ export type VppAssetRecord = {
   readonly deviceAssignable: boolean;
   readonly revocable: boolean;
   readonly productType: string | null;
+  /** Opaque Apple JSON; the tenant column is untyped. */
   readonly supportedPlatforms: unknown;
   readonly lastSyncedAt: Date | null;
   readonly createdAt: Date;
@@ -142,14 +159,25 @@ export interface VppStore {
     organizationId: string,
   ) => Effect.Effect<VppTenantRecord | undefined, unknown>;
 
-  /** Every configured tenant token, used by the scheduled sync. */
+  /**
+   * Every tenant token, including unconfigured and errored rows. The scheduled
+   * sync filters for the due/active subset itself.
+   */
   readonly listTenants: () => Effect.Effect<ReadonlyArray<VppTenantRecord>, unknown>;
 
+  /**
+   * Insert a tenant with the host's defaults plus `patch`. The service always
+   * includes `updatedAt`, so adapters only need to persist it.
+   */
   readonly insertTenant: (
     organizationId: string,
     patch: VppTenantPatch,
   ) => Effect.Effect<void, unknown>;
 
+  /**
+   * Update an existing tenant; does nothing when the row is absent. The
+   * service always includes `updatedAt`, so adapters only need to persist it.
+   */
   readonly updateTenant: (
     organizationId: string,
     patch: VppTenantPatch,
