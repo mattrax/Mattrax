@@ -52,11 +52,20 @@ function previewHeight(type: string): number | undefined {
   return undefined;
 }
 
-const previewWidgetIds = defaultOverviewWidgets().map(() => WidgetId.make());
+/**
+ * Preview ids are minted on first render, not at module load: Workers forbid
+ * `crypto.randomUUID()` in the global scope, and a module-level call crashes
+ * the isolate before any request can be served.
+ */
+let previewWidgetIds: ReadonlyArray<ReturnType<typeof WidgetId.make>> | undefined;
+const getPreviewWidgetIds = (): ReadonlyArray<ReturnType<typeof WidgetId.make>> =>
+  (previewWidgetIds ??= defaultOverviewWidgets().map(() => WidgetId.make()));
 
 const previewWidgets = (): DashboardWidget[] => {
+  const previewIds = getPreviewWidgetIds();
+
   const widgets = defaultOverviewWidgets().map((widget, index) => ({
-    id: previewWidgetIds[index]!,
+    id: previewIds[index]!,
     type: widget.type,
     title: widget.title,
     config: widget.config,
