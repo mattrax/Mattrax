@@ -543,6 +543,7 @@ snapshots:
 				"@mattrax/effect-stripe": "workspace:*",
 				"@mattrax/enterprise-billing": "workspace:*",
 				"@mattrax/enterprise-core": "workspace:*",
+				"@mattrax/enterprise-domain": "workspace:*",
 				"effect": "catalog:",
 				"mysql2": "catalog:",
 			},

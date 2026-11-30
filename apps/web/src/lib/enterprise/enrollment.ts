@@ -233,4 +233,8 @@ export const createEnrollmentClient = () => ({
     ),
   getApnsCsr: (tenantId: RouteParam) =>
     endpoint((api) => api.getApnsCsr({ params: { tenantId: required(tenantId, "tenantId") } })),
+  getApnsIdentity: (tenantId: RouteParam) =>
+    endpoint((api) =>
+      api.getApnsIdentity({ params: { tenantId: required(tenantId, "tenantId") } }),
+    ),
 });

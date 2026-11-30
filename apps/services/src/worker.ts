@@ -35,6 +35,10 @@ const handlerFor = (env: ServicesWorkerEnv, config: ReturnType<typeof servicesRu
       apiKey: config.postHogKey,
       upstream: config.postHogUpstream,
     },
+    apnsIdentity: {
+      vendorCertificatePem: config.appleVendorCert,
+      vendorPrivateKeyPem: config.appleVendorKey,
+    },
   });
 
   handlers.set(env.DB, handler);

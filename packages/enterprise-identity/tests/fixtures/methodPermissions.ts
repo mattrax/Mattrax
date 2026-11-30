@@ -130,6 +130,7 @@ export const PREVIOUS_METHOD_PERMISSIONS = {
   getAdeEnrollmentProfile: "enrollment.read",
   getApns: "management.read",
   getApnsCsr: "management.write",
+  getApnsIdentity: "management.read",
   getAppleBusinessManager: "management.read",
   getAppleByodConfig: "enrollment.read",
   getAppleEnrollmentProfile: "enrollment.read",

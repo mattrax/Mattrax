@@ -2,21 +2,23 @@
 
 Hosted services shared by Mattrax Cloud and self-hosted deployments.
 
-Billing, licence checkout and the Stripe webhook run on a Cloudflare Worker
-backed by D1. APNs delivery still runs on the legacy Node service until the
-push queue moves into the main application binary; that entrypoint no longer
-contains billing code.
+Billing, licence checkout, vendor-signed APNs identities and the Stripe
+webhook run on a Cloudflare Worker backed by D1. APNs delivery still runs on
+the legacy Node service until the push queue moves into the main application
+binary; that entrypoint no longer contains billing code.
 
-| Endpoint                            | Runtime | Auth                                               | Purpose                                                            |
-| ----------------------------------- | ------- | -------------------------------------------------- | ------------------------------------------------------------------ |
-| `GET /`                             | Worker  | none                                               | Redirects people to `https://mattrax.app`.                         |
-| `GET /health`                       | Worker  | none                                               | Liveness and feature flags.                                        |
-| `GET /health/db`                    | Worker  | none                                               | D1 connectivity probe.                                             |
-| `POST /api/platform/billing/*`      | Worker  | Deployment licence bearer                          | Self-hosted licence summary, portal, checkout, invoices and usage. |
-| `POST /v1/billing/hosted/*`         | Worker  | `SERVICES_TOKEN` bearer                            | Hosted tenant billing, usage reports, renames and teardown.        |
-| `POST /api/v1/billing/webhook`      | Worker  | Stripe signature                                   | Stripe subscription lifecycle for licences and hosted tenants.     |
-| `POST /ingest/batch/`               | Worker  | none (opt-in, size-limited, rate-limited)          | Privacy-preserving PostHog batch proxy.                            |
-| `POST /v1/apns/push` (also `/apns`) | Railway | `SERVICES_TOKEN` HMAC or deployment licence bearer | Relay a certificate-based MDM push to Apple.                       |
+| Endpoint                             | Runtime | Auth                                               | Purpose                                                              |
+| ------------------------------------ | ------- | -------------------------------------------------- | -------------------------------------------------------------------- |
+| `GET /`                              | Worker  | none                                               | Redirects people to `https://mattrax.app`.                           |
+| `GET /health`                        | Worker  | none                                               | Liveness and feature flags.                                          |
+| `GET /health/db`                     | Worker  | none                                               | D1 connectivity probe.                                               |
+| `POST /api/platform/billing/*`       | Worker  | Deployment licence bearer                          | Self-hosted licence summary, portal, checkout, invoices and usage.   |
+| `POST /v1/billing/hosted/*`          | Worker  | `SERVICES_TOKEN` bearer                            | Hosted tenant billing, usage reports, renames and teardown.          |
+| `POST /v1/apns/identity/status`      | Worker  | Deployment licence bearer + bound origin           | Subscription/approval/vendor state for self-hosted APNs identity.    |
+| `POST /v1/apns/identity/csr`         | Worker  | Deployment licence bearer + bound origin           | Vendor-sign a public CSR as an Apple plist. Never returns a key.     |
+| `POST /api/v1/billing/webhook`       | Worker  | Stripe signature                                   | Stripe subscription lifecycle for licences and hosted tenants.       |
+| `POST /ingest/batch/`                | Worker  | none (opt-in, size-limited, rate-limited)          | Privacy-preserving PostHog batch proxy.                              |
+| `POST /v1/apns/push` (also `/apns`)  | Railway | `SERVICES_TOKEN` HMAC or deployment licence bearer | Relay a certificate-based MDM push to Apple.                         |
 
 ## Database (D1)
 
@@ -28,6 +30,9 @@ database:
 - `services_subscription`
 - `services_tenant_usage`
 - `services_stripe_event`
+- `services_apns_identity_approval`
+- `services_apns_identity_request`
+- `services_apns_identity_rate_limit`
 
 It contains no foreign keys into the application database. The application
 reports usage and caches the plan on its organisation row; the Stripe customer
@@ -67,6 +72,10 @@ Worker secrets (never in source):
 - `POSTHOG_KEY` — optional PostHog project key for Worker-side analytics and
   the ingestion proxy. The proxy rejects any other project key.
 - `POSTHOG_ENVIRONMENT` — optional environment tag.
+- `CLOUD_APPLE_VENDOR_CERT` — Apple MDM vendor certificate for self-hosted
+  APNs CSR signing. PEM; exactly one CERTIFICATE block, no private key.
+- `CLOUD_APPLE_VENDOR_KEY` — matching unencrypted PKCS#8 RSA private key.
+  Only sign/verify nonces and CSRs; it is never returned or logged.
 
 Text bindings:
 
@@ -93,11 +102,35 @@ browser can use it; set `POSTHOG_PROXY_URL=https://services.mattrax.app/ingest`
 on the dashboard Worker to opt in. Without `POSTHOG_PROXY_ENABLED=true` the
 route answers 404 and browsers/APIs continue to post directly to PostHog.
 
+## Vendor APNs identities
+
+Self-hosted deployments keep the APNs private key locally and send only a
+public CSR to `POST /v1/apns/identity/csr`. The route requires an active
+licence subscription, a manually approved `services_apns_identity_approval`
+row and a valid vendor certificate/key pair. The response is the Apple plist;
+the vendor private key and tenant private key are never returned.
+
+Approve or revoke a deployment licence with:
+
+```bash
+CLOUDFLARE_ACCOUNT_ID=… CLOUDFLARE_API_TOKEN=… MATTRAX_SERVICES_D1_ID=… \
+  pnpm --filter @mattrax/services apns:identity approve \
+    --license <id> --by "ops@example.com" --note "ticket 1003"
+```
+
+`list` shows every licence, including pending ones; `revoke` requires
+`--by` and preserves the original approval fields. `prune --days 365`
+removes old identity-request and rate-limit rows. `apns:identity --help`
+works without Cloudflare credentials.
+
 ## Delivery order (APNs / Railway cutover)
 
-1. Deploy the Worker and apply the D1 migration. The Worker takes billing and
-   ingest routes on `services.mattrax.app`; the Railway relay keeps
-   `/v1/apns/push`, `/apns` and `/health`.
+1. Deploy the Worker, apply the D1 migration, then deploy the application.
+   The application must see the identity routes before it offers vendor
+   signing; if the application is upgraded first, its identity status stays
+   in the manual-CSR fallback until services is live. The Worker takes billing,
+   identity and ingest routes on `services.mattrax.app`; the Railway relay
+   keeps `/v1/apns/push`, `/apns` and `/health`.
 2. Copy the legacy MySQL rows into D1 before traffic moves:
 
    ```bash

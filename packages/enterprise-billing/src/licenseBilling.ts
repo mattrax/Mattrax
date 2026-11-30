@@ -115,7 +115,8 @@ export const deploymentLicenseIdForKeyHash = (db: ServicesDb, hash: string) =>
     return license?.id;
   });
 
-const authenticate = (request: HttpServerRequest.HttpServerRequest) =>
+/** Resolve the deployment licence named by the request's bearer key. */
+export const authenticateDeploymentLicense = (request: HttpServerRequest.HttpServerRequest) =>
   Effect.gen(function* () {
     const db = yield* Db;
     const header = bearer(request);
@@ -137,7 +138,8 @@ const authenticate = (request: HttpServerRequest.HttpServerRequest) =>
     return license;
   });
 
-const bindOrigin = (license: LicenseRow, originValue: string) =>
+/** Bind a licence to the deployment origin on first contact. */
+export const bindDeploymentLicenseOrigin = (license: LicenseRow, originValue: string) =>
   Effect.gen(function* () {
     const db = yield* Db;
     const origin = normalizedOrigin(originValue);
@@ -285,7 +287,7 @@ const routes = ({ priceId }: LicenseBillingConfig) =>
   Layer.mergeAll(
     HttpRouter.add("POST", "/api/platform/billing/summary", (request) =>
       Effect.gen(function* () {
-        const license = yield* authenticate(request);
+        const license = yield* authenticateDeploymentLicense(request);
 
         if (!license) return problem("Unauthorized.", 401);
 
@@ -293,7 +295,7 @@ const routes = ({ priceId }: LicenseBillingConfig) =>
 
         if (!body) return problem("Invalid request body.", 400);
 
-        const bound = yield* bindOrigin(license, body.origin);
+        const bound = yield* bindDeploymentLicenseOrigin(license, body.origin);
 
         if (!bound) return problem("Licence origin does not match.", 403);
 
@@ -305,7 +307,7 @@ const routes = ({ priceId }: LicenseBillingConfig) =>
 
     HttpRouter.add("POST", "/api/platform/billing/portal", (request) =>
       Effect.gen(function* () {
-        const license = yield* authenticate(request);
+        const license = yield* authenticateDeploymentLicense(request);
 
         if (!license) return problem("Unauthorized.", 401);
 
@@ -313,7 +315,7 @@ const routes = ({ priceId }: LicenseBillingConfig) =>
 
         if (!body) return problem("Invalid request body.", 400);
 
-        const bound = yield* bindOrigin(license, body.origin);
+        const bound = yield* bindDeploymentLicenseOrigin(license, body.origin);
 
         if (!bound) return problem("Licence origin does not match.", 403);
 
@@ -342,7 +344,7 @@ const routes = ({ priceId }: LicenseBillingConfig) =>
 
     HttpRouter.add("POST", "/api/platform/billing/checkout", (request) =>
       Effect.gen(function* () {
-        const license = yield* authenticate(request);
+        const license = yield* authenticateDeploymentLicense(request);
 
         if (!license) return problem("Unauthorized.", 401);
 
@@ -350,7 +352,7 @@ const routes = ({ priceId }: LicenseBillingConfig) =>
 
         if (!body) return problem("Invalid request body.", 400);
 
-        const bound = yield* bindOrigin(license, body.origin);
+        const bound = yield* bindDeploymentLicenseOrigin(license, body.origin);
 
         if (!bound) return problem("Licence origin does not match.", 403);
 
@@ -399,7 +401,7 @@ const routes = ({ priceId }: LicenseBillingConfig) =>
 
     HttpRouter.add("POST", "/api/platform/billing/invoices", (request) =>
       Effect.gen(function* () {
-        const license = yield* authenticate(request);
+        const license = yield* authenticateDeploymentLicense(request);
 
         if (!license) return problem("Unauthorized.", 401);
 
@@ -407,7 +409,7 @@ const routes = ({ priceId }: LicenseBillingConfig) =>
 
         if (!body) return problem("Invalid request body.", 400);
 
-        const bound = yield* bindOrigin(license, body.origin);
+        const bound = yield* bindDeploymentLicenseOrigin(license, body.origin);
 
         if (!bound) return problem("Licence origin does not match.", 403);
 
@@ -447,7 +449,7 @@ const routes = ({ priceId }: LicenseBillingConfig) =>
 
     HttpRouter.add("POST", "/api/platform/billing/usage", (request) =>
       Effect.gen(function* () {
-        const license = yield* authenticate(request);
+        const license = yield* authenticateDeploymentLicense(request);
 
         if (!license) return problem("Unauthorized.", 401);
 
@@ -455,7 +457,7 @@ const routes = ({ priceId }: LicenseBillingConfig) =>
 
         if (!body) return problem("Invalid request body.", 400);
 
-        const bound = yield* bindOrigin(license, body.origin);
+        const bound = yield* bindDeploymentLicenseOrigin(license, body.origin);
 
         if (!bound) return problem("Licence origin does not match.", 403);
 

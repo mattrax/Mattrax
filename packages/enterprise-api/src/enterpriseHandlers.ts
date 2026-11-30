@@ -456,6 +456,7 @@ import {
   validateConfiguration,
 } from "@mattrax/mdm-apple";
 import { parseCertificateConfigurationKind } from "@mattrax/enterprise-domain";
+import type { ApnsIdentityStatus } from "@mattrax/enterprise-domain";
 import { serializePlist } from "@mattrax/plist";
 import {
   appleByodBlockers,
@@ -474,13 +475,16 @@ import type { ApnsService } from "@mattrax/apns";
 import {
   NoopPushTransport,
   buildApnsCsr,
+  createApnsCsrDer,
   generateApnsKeyPair,
   importApnsKeyJwk,
   makeApnsService,
   validateApnsCertificate,
+  verifyApnsCsrSignature,
 } from "@mattrax/apns";
 import {
   Crypto,
+  arrayBufferToBase64,
   exportPrivateKeyJwk,
   openSecret,
   sealSecret,
@@ -644,6 +648,7 @@ import {
   selectInstaller,
 } from "@mattrax/enterprise-domain";
 import type { BillingOperations } from "@mattrax/enterprise-billing";
+import type { ApnsIdentityClient } from "@mattrax/enterprise-billing";
 import {
   listWebhookDeliveries as listStoredWebhookDeliveries,
   loadWebhookDelivery as loadStoredWebhookDelivery,
@@ -912,6 +917,11 @@ export type EnterpriseAppleConfig = {
   /** Apple MDM vendor certificate/key used to sign APNs CSRs (optional). */
   readonly cloudAppleVendorCert?: string;
   readonly cloudAppleVendorKey?: string;
+  /**
+   * Vendor signing for self-hosted deployments. When present, a CSR is signed
+   * by the services deployment instead of a local vendor key.
+   */
+  readonly apnsIdentity?: ApnsIdentityClient;
   /** Push transport. Defaults to a no-op transport when omitted (tests). */
   readonly apns?: ApnsService.Service;
   /**
@@ -2472,6 +2482,7 @@ const createEnterpriseServiceImpl = ({
   apple: {
     cloudAppleVendorCert,
     cloudAppleVendorKey,
+    apnsIdentity,
     apns: apnsService,
     android: androidConfig,
     appleApi,
@@ -20050,6 +20061,33 @@ const createEnterpriseServiceImpl = ({
           renewalUrl: APNS_RENEWAL_URL,
         };
       }),
+    getApnsIdentity: (request, tenantId) =>
+      Effect.gen(function* () {
+        yield* requireTenant(request, tenantId);
+
+        const unavailable: ApnsIdentityStatus = {
+          available: false,
+          state: "not_configured",
+          message:
+            "Vendor APNs identity signing is not configured for this deployment. Download a CSR and sign it with your own Apple push certificate.",
+          approval: null,
+        };
+
+        // Hosted Cloud has its own vendor flow; only a self-hosted deployment
+        // forwards its licence to the services deployment.
+        if (mode === "hosted" || !apnsIdentity) return unavailable;
+
+        return yield* apnsIdentity.status({ origin }).pipe(
+          Effect.catch((error) =>
+            Effect.succeed<ApnsIdentityStatus>({
+              available: true,
+              state: "error",
+              message: error.message,
+              approval: null,
+            }),
+          ),
+        );
+      }),
     getApnsCsr: (request, tenantId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
@@ -20075,14 +20113,68 @@ const createEnterpriseServiceImpl = ({
           catch: () => new EnterpriseBadRequest({ message: "Could not load the pending APNs key" }),
         });
 
+        const subject = {
+          organization: ctx.organization.name,
+          organizationalUnit: ctx.organization.id,
+        };
+
+        // A self-hosted deployment keeps the private key here and sends only the
+        // public CSR to the vendor. Hosted Cloud keeps its existing local
+        // vendor-signing path.
+        if (apnsIdentity && mode !== "hosted") {
+          const csrDer = yield* Effect.tryPromise({
+            try: () => createApnsCsrDer(keyPair, subject),
+            catch: () => new EnterpriseBadRequest({ message: "Could not generate the APNs CSR" }),
+          });
+
+          const attempt = yield* apnsIdentity
+            .requestCsr({
+              origin,
+              csrDer: arrayBufferToBase64(csrDer),
+              organization: subject.organization,
+              organizationalUnit: subject.organizationalUnit,
+            })
+            .pipe(
+              Effect.map((issued) => ({ type: "issued" as const, issued })),
+              Effect.catch((error) => Effect.succeed({ type: "failed" as const, error })),
+            );
+
+          if (attempt.type === "issued") {
+            const expectedCsr = arrayBufferToBase64(csrDer);
+            const echoesCsr = attempt.issued.certificateSigningRequest === expectedCsr;
+            const signatureValid =
+              echoesCsr &&
+              (yield* Effect.tryPromise({
+                try: () =>
+                  verifyApnsCsrSignature({
+                    csrDer,
+                    signature: attempt.issued.signature,
+                    certificateChain: attempt.issued.certificateChain,
+                  }),
+                catch: () => false,
+              }));
+
+            if (!signatureValid)
+              return yield* Effect.fail(
+                new EnterpriseUpstreamError({
+                  message:
+                    "The APNs identity service returned a CSR signature that could not be verified. Use the manual CSR path.",
+                }),
+              );
+
+            return { plist: attempt.issued.plist, requestId: attempt.issued.requestId };
+          }
+
+          // The vendor gate never blocks the existing BYO path: an unapproved,
+          // lapsed, unreachable or misconfigured vendor falls back to the local
+          // manual CSR. The UI still shows the vendor state separately.
+        }
+
         const result = yield* Effect.tryPromise({
           try: () =>
             buildApnsCsr({
               keyPair,
-              subject: {
-                organization: ctx.organization.name,
-                organizationalUnit: ctx.organization.id,
-              },
+              subject,
               vendor: remoteApnsVendor(),
             }),
           catch: () => new EnterpriseBadRequest({ message: "Could not generate the APNs CSR" }),
@@ -35931,6 +36023,11 @@ export const enterpriseHandlers = (
     )
     .handle("getApns", ({ request, params }) =>
       Effect.flatMap(EnterpriseService, (service) => service.getApns(request, params.tenantId)),
+    )
+    .handle("getApnsIdentity", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getApnsIdentity(request, params.tenantId),
+      ),
     )
     .handle("getApnsCsr", ({ request, params }) =>
       Effect.flatMap(EnterpriseService, (service) => service.getApnsCsr(request, params.tenantId)),

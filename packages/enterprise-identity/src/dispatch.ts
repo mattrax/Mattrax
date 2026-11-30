@@ -358,6 +358,7 @@ export const DISPATCH_DESCRIPTORS = {
   deleteVppToken: tenant("management.write"),
   // Generating a CSR creates/replaces a pending APNs key pair.
   getApnsCsr: tenant("management.write"),
+  getApnsIdentity: tenant("management.read"),
   importAutopilotDevices: tenant("management.write"),
   installVppAsset: tenant("management.write"),
   patchTenantAndroid: tenant("management.write"),

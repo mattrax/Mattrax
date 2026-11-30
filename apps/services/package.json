@@ -16,6 +16,7 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "sh -c 'cf d1 migrations apply \"${MATTRAX_SERVICES_D1_ID:?MATTRAX_SERVICES_D1_ID is required}\" --dir ./migrations --pattern \"./migrations/*/migration.sql\"'",
     "db:migrate:local": "sh -c 'cf d1 migrations apply \"${MATTRAX_SERVICES_D1_ID:?MATTRAX_SERVICES_D1_ID is required}\" --local --dir ./migrations --pattern \"./migrations/*/migration.sql\"'",
+    "apns:identity": "tsx scripts/apns-identity.ts",
     "entitlements:reconcile": "tsx scripts/reconcile-entitlements.ts",
     "db:import-legacy": "tsx scripts/import-legacy-d1.ts",
     "cf:types": "cf workers types",
@@ -28,6 +29,7 @@
     "@mattrax/effect-stripe": "workspace:*",
     "@mattrax/enterprise-billing": "workspace:*",
     "@mattrax/enterprise-core": "workspace:*",
+    "@mattrax/enterprise-domain": "workspace:*",
     "effect": "catalog:",
     "mysql2": "catalog:"
   },

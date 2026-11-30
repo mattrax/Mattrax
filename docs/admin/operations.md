@@ -407,6 +407,42 @@ stores Stripe credentials; the existing tenant billing page renders the
 deployment licence for the operator. APNs push does not use the licence: the
 container sends it directly with each tenant's certificate.
 
+### Approve vendor-signed APNs identities
+
+A self-hosted deployment may ask the services deployment to sign its APNs CSR with the
+Apple MDM vendor identity. Issuance requires an active subscription **and** a manual
+approval record for the deployment licence. There is no platform superadmin UI; use the
+services CLI against D1:
+
+```bash
+CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=... MATTRAX_SERVICES_D1_ID=... \
+  pnpm --filter @mattrax/services apns:identity approve \
+    --license <deployment-licence-id> --by "ops@example.com" --note "ticket 1003"
+```
+
+List, inspect, and revoke with the same command. `list` includes pending
+licences (no approval row yet), and every reason is printed with the licence id:
+
+```bash
+pnpm --filter @mattrax/services apns:identity list
+pnpm --filter @mattrax/services apns:identity status --license <id>
+pnpm --filter @mattrax/services apns:identity revoke \
+  --license <id> --by "ops@example.com" --note "offboarded"
+pnpm --filter @mattrax/services apns:identity prune --days 365
+```
+
+`--by` is mandatory for both approve and revoke. Revocation stores
+`revoked_by`/`revoked_note` without overwriting the original approval. The
+customer API returns only generic approval timestamps, never operator identity
+or internal notes. Deploy the services Worker and its D1 migration before the
+application: an older services deployment makes the app fall back to manual
+CSRs, but the vendor action only appears once the route exists.
+
+Approval only unlocks signing. The customer still signs in to Apple's Push Certificates
+Portal with their own Apple Account and uploads the returned certificate to their own
+deployment. Revoking approval prevents new signatures; it does not revoke a certificate
+Apple already issued. The API returns the signed plist and never the vendor private key.
+
 ### Portal and summary
 
 ```text

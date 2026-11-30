@@ -686,6 +686,10 @@ export type EnterpriseServiceContract<R> = {
     request: HttpServerRequest,
     tenantId: ParamOf<"getApnsCsr", "tenantId">,
   ) => ServiceEffect<"getApnsCsr", R>;
+  getApnsIdentity: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"getApnsIdentity", "tenantId">,
+  ) => ServiceEffect<"getApnsIdentity", R>;
   getAppleBusinessManager: (
     request: HttpServerRequest,
     tenantId: ParamOf<"getAppleBusinessManager", "tenantId">,

@@ -17,6 +17,9 @@ export type ServicesWorkerEnv = {
   readonly MATTRAX_RELEASE?: string;
   readonly POSTHOG_PROXY_ENABLED?: string;
   readonly POSTHOG_UPSTREAM_HOST?: string;
+  /** Apple MDM vendor certificate/key used to sign self-hosted APNs CSRs. */
+  readonly CLOUD_APPLE_VENDOR_CERT?: string;
+  readonly CLOUD_APPLE_VENDOR_KEY?: string;
 };
 
 /** Runtime configuration derived from bindings; empty strings mean "unset". */
@@ -34,6 +37,8 @@ export type ServicesRuntimeConfig = {
   readonly release?: string;
   readonly postHogProxyEnabled: boolean;
   readonly postHogUpstream?: string;
+  readonly appleVendorCert?: string;
+  readonly appleVendorKey?: string;
 };
 
 const text = (value: string | undefined): string | undefined => {
@@ -59,5 +64,7 @@ export const servicesRuntimeConfig = (env: ServicesWorkerEnv): ServicesRuntimeCo
     release: text(env.MATTRAX_RELEASE),
     postHogProxyEnabled: /^(1|true|yes|on)$/i.test(env.POSTHOG_PROXY_ENABLED?.trim() ?? ""),
     postHogUpstream: upstream ?? "https://us.i.posthog.com",
+    appleVendorCert: text(env.CLOUD_APPLE_VENDOR_CERT),
+    appleVendorKey: text(env.CLOUD_APPLE_VENDOR_KEY),
   };
 };
