@@ -331,16 +331,6 @@ export const ByodEnrollmentId = {
   is: (value: unknown): value is ByodEnrollmentId => Schema.is(ByodEnrollmentIdSchema)(value),
 };
 
-export const RunIdSchema = Schema.String.pipe(Schema.brand("RunId"));
-export type RunId = typeof RunIdSchema.Type;
-export const RunId = {
-  prefix: "rn_" as const,
-  schema: RunIdSchema,
-  make: (): RunId => `rn_${newId()}` as RunId,
-  fromParam: (value: string): RunId => value as RunId,
-  is: (value: unknown): value is RunId => Schema.is(RunIdSchema)(value),
-};
-
 export const OutboxMessageIdSchema = Schema.String.pipe(Schema.brand("OutboxMessageId"));
 export type OutboxMessageId = typeof OutboxMessageIdSchema.Type;
 export const OutboxMessageId = {
