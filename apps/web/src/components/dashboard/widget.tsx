@@ -4,6 +4,7 @@ import type {
   DashboardQueryRequest,
   DashboardQueryResponse,
   DashboardQueryRow,
+  DashboardWidget,
   DashboardWidgetConfig,
 } from "@mattrax/enterprise-domain/client";
 import {
@@ -16,8 +17,8 @@ import type { JSX } from "@solidjs/web";
 import { isServer } from "@solidjs/web";
 import TimeHoverCard from "~/components/time-hover-card";
 import Markdown from "~/components/dashboard/markdown";
-import { enterprise, enterpriseKeys } from "~/lib/enterprise";
-import type { DashboardWidget } from "~/lib/enterprise";
+import { useEnterprise } from "~/lib/enterprise/context";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
 import { cn } from "~/lib/utils";
 import { errorPresentation, raisedFailure } from "~/lib/errors";
 import { Button } from "@mattrax/ui";
@@ -315,15 +316,29 @@ export type DashboardWidgetServices = {
   ) => Promise<DashboardQueryBatchResponse>;
 };
 
-const defaultWidgetServices: DashboardWidgetServices = {
-  useQueries,
-  useQuery,
-  queryDashboard: (tenantId, request) => enterprise.queryDashboard(tenantId, request),
-  queryDashboardBatch: (tenantId, requests) => enterprise.queryDashboardBatch(tenantId, requests),
+/**
+ * Resolve the widget's query seams. A test can provide the whole seam object,
+ * or only override the dashboards domain client through the enterprise
+ * provider; the remaining query hooks stay the live implementations.
+ */
+const useDashboardWidgetServices = (): DashboardWidgetServices => {
+  const provided = useContext(DashboardWidgetServicesProvider);
+  const dashboards = useEnterprise().clients.dashboards;
+
+  return (
+    provided ?? {
+      useQueries,
+      useQuery,
+      queryDashboard: (tenantId, request) => dashboards.queryDashboard(tenantId, request),
+      queryDashboardBatch: (tenantId, requests) =>
+        dashboards.queryDashboardBatch(tenantId, requests),
+    }
+  );
 };
 
-/** Provider for the widget query seams; defaults to the live implementations. */
-export const DashboardWidgetServicesProvider = createContext(defaultWidgetServices);
+/** Provider for the widget query seams; defaults to the injected dashboards client. */
+export const DashboardWidgetServicesProvider =
+  createContext<DashboardWidgetServices | null>(null);
 
 /**
  * Fetch every widget on a dashboard with one request.
@@ -358,7 +373,7 @@ export function DashboardWidgetBatchProvider(props: {
     ...(previewRequested() ? groupsFor("preview", { preview: true }) : []),
   ]);
 
-  const services = useContext(DashboardWidgetServicesProvider);
+  const services = useDashboardWidgetServices();
   const batches = services.useQueries(() => ({
     queries: activeGroups().map(({ queries }) => ({
       queryKey: enterpriseKeys.dashboardQueryBatch(props.tenantId, queries),
@@ -456,7 +471,7 @@ export function DashboardWidgetView(props: {
     return configured && configured.length > 0 ? configured : defaultColumns(dataset());
   });
 
-  const services = useContext(DashboardWidgetServicesProvider);
+  const services = useDashboardWidgetServices();
   const result = services.useQuery(() => ({
     queryKey: enterpriseKeys.dashboardQuery(props.tenantId, queryRequest()),
     queryFn: () => services.queryDashboard(props.tenantId, queryRequest()),

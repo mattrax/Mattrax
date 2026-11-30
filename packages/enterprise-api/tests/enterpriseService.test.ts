@@ -530,8 +530,8 @@ describe("enterprise service tenant flow", () => {
       service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
     );
 
-    const now = new Date(REFERENCE);
-    const stale = new Date(REFERENCE - 10 * 24 * 60 * 60 * 1000);
+    const now = new Date();
+    const stale = new Date(now.getTime() - 10 * 24 * 60 * 60 * 1000);
 
     const devices = [
       ["device-1", "apple", "S1", now],

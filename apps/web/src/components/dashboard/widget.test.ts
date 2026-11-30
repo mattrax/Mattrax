@@ -1,6 +1,8 @@
 // @vitest-environment happy-dom
 import { createComponent, flush } from "solid-js";
 import { render } from "@solidjs/web";
+import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
+import { createEnterpriseServices, EnterpriseProvider } from "~/lib/enterprise/context";
 import type { JSX } from "@solidjs/web";
 import { Option } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -481,5 +483,53 @@ describe("dashboard pie widget", () => {
     expect(text).toContain("macOS");
     expect(text).toContain("Windows");
     expect(text).toContain("10");
+  });
+});
+
+describe("dashboard widget enterprise injection", () => {
+  it("uses a substituted dashboards client without a widget services provider", async () => {
+    const queryDashboard = recorder(
+      async (_tenantId: string, _request: DashboardQueryRequest) => ({
+        total: 0,
+        rows: [],
+        buckets: [],
+      }),
+    );
+    const services = createEnterpriseServices({
+      dashboards: { queryDashboard: queryDashboard as never },
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const container = document.createElement("div");
+
+    document.body.append(container);
+    cleanups.push(
+      render(
+        () =>
+          createComponent(EnterpriseProvider, {
+            value: services,
+            get children() {
+              return createComponent(QueryClientProvider, {
+                client,
+                get children() {
+                  return createComponent(DashboardWidgetView, {
+                    widget: widget(),
+                    tenantId: "tenant-1",
+                  });
+                },
+              });
+            },
+          }),
+        container,
+      ),
+    );
+    flush();
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 0);
+    });
+    flush();
+
+    expect(queryDashboard.calls.length).toBeGreaterThan(0);
+    expect(queryDashboard.calls[0]?.[0]).toBe("tenant-1");
+    client.clear();
   });
 });
