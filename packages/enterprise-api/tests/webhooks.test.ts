@@ -1,5 +1,5 @@
-import type { Schema } from "effect";
 import { Effect, Layer } from "effect";
+import type { CreateWebhookEndpointRequest } from "@mattrax/enterprise-domain";
 import { FetchHttpClient } from "effect/http";
 import { describe, expect, it } from "vitest";
 import {
@@ -123,7 +123,7 @@ const transportLayer = (fetchImpl: typeof globalThis.fetch) =>
 const runWithFetch = <A, E>(effect: Effect.Effect<A, E, any>, fetchImpl: typeof globalThis.fetch) =>
   runEffect(effect.pipe(Effect.provide(transportLayer(fetchImpl))));
 
-const create = (service: Service, payload: Schema.JsonObject, tenantId = "org-1") =>
+const create = (service: Service, payload: CreateWebhookEndpointRequest, tenantId = "org-1") =>
   runEffect(service.createWebhookEndpoint(request({ cookie: "1" }), tenantId, payload));
 
 const list = (service: Service, tenantId = "org-1") =>
@@ -136,7 +136,7 @@ describe("webhook endpoint CRUD", () => {
     const created = await create(service, {
       url: "https://hooks.example.com/mattrax",
       description: "SIEM",
-      events: ["device.enrolled", "device.enrolled", "not.real"],
+      events: ["device.enrolled", "device.enrolled", "not.real" as never],
       enabled: true,
     });
 

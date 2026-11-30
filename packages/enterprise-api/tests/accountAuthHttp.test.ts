@@ -210,7 +210,7 @@ const makeAuthHandler = async (
         ),
       ),
     ),
-    Layer.provide(Layer.succeed(EnterpriseService, service as any)),
+    Layer.provide(Layer.succeed(EnterpriseService, service)),
     Layer.provide(HttpRouter.layer),
     Layer.provide(HttpServer.layerServices),
   );

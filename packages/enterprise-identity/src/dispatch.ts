@@ -1,3 +1,4 @@
+import { RAW_ROUTE_SERVICE_METHODS } from "@mattrax/enterprise-domain";
 import type { EnterpriseApiMethod, Permission } from "@mattrax/enterprise-domain";
 
 /**
@@ -43,12 +44,7 @@ export type DispatchDescriptor = TenantDispatchDescriptor | UnprivilegedDispatch
  * are not part of {@link EnterpriseApiMethod}. They still flow through the
  * service proxy, so they need a descriptor too.
  */
-export const RAW_ROUTE_METHODS = [
-  "appleByodDiscovery",
-  "getAppleByodEnrollmentProfile",
-  "mcpContext",
-  "uploadWindowsDiagnostics",
-] as const;
+export const RAW_ROUTE_METHODS = RAW_ROUTE_SERVICE_METHODS;
 
 type RawRouteMethod = (typeof RAW_ROUTE_METHODS)[number];
 
@@ -572,7 +568,6 @@ export const DISPATCH_DESCRIPTORS = {
   // The MCP gateway's identity + allowed-method lookup. It is authenticated by
   // the same bearer credential as the MCP call; tenant authorisation still
   // happens on every method that resolves a tenant.
-  mcpContext: account,
   // Account settings, sessions, credentials and step-up ceremonies. These
   // resolve the caller's account, not a tenant membership, so a tenant role
   // cannot grant or widen them. Superadmin checks remain in the handlers.

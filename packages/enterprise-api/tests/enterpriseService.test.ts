@@ -522,6 +522,7 @@ describe("enterprise service tenant flow", () => {
         service.createDashboardWidget(request(headers), tenant.id, dashboard.id, {
           type: "not-a-widget" as never,
           title: "Bad widget",
+          config: {},
         }),
       ),
     ).rejects.toMatchObject({
@@ -1118,7 +1119,7 @@ describe("enterprise service tenant flow", () => {
       apiToken: { id: "token-1", name: "CLI", tenantId: null, scopes: ["devices.read"] },
     });
 
-    const context = await runEffect(reader.service.mcpContext(request(reader.headers)));
+    const context = await runEffect(reader.service.getMcpContext(request(reader.headers)));
 
     expect(context.me.tenants[0]?.id).toBe(tenant.id);
     expect(context.permissions).toContain("devices.read");
@@ -1133,7 +1134,7 @@ describe("enterprise service tenant flow", () => {
       apiToken: { tenantId: null, scopes: ["devices.write"] },
     });
 
-    const writeContext = await runEffect(writer.service.mcpContext(request(writer.headers)));
+    const writeContext = await runEffect(writer.service.getMcpContext(request(writer.headers)));
 
     expect(writeContext.permissions).toEqual(["devices.read", "devices.write"]);
     expect(writeContext.methods).toContain("patchDevice");
@@ -1143,7 +1144,7 @@ describe("enterprise service tenant flow", () => {
     // Handover exports carry every escrowed secret and the derived zip download
     // is a token-bearing GET, so the methods are never advertised even when
     // the account's role holds the permission.
-    const ownerContext = await runEffect(base.service.mcpContext(request(base.headers)));
+    const ownerContext = await runEffect(base.service.getMcpContext(request(base.headers)));
 
     expect(ownerContext.permissions).toContain("devices.handover");
     expect(ownerContext.methods).not.toContain("createDeviceHandover");
@@ -2763,7 +2764,7 @@ describe("enterprise service policy list", () => {
     });
 
     const { rows } = await runEffect(service.listPolicies(request(headers), tenant.id));
-    const byId = new Map(rows.map((row) => [row.id, row]));
+    const byId = new Map(rows.map((row) => [String(row.id), row]));
 
     expect(byId.get(included.id)).toMatchObject({
       id: included.id,
@@ -6392,7 +6393,13 @@ describe("enterprise policy validation and enrollment", () => {
     const result = await runEffect(service.getEnrollment(enrollment.id, undefined));
     expect(result.authenticated).toBe(true);
 
-    if (!result.authenticated || !("profile" in result.apple)) throw new Error("expected profile");
+    if (
+      !result.authenticated ||
+      typeof result.apple !== "object" ||
+      result.apple === null ||
+      !("profile" in result.apple)
+    )
+      throw new Error("expected profile");
     const profile = result.apple.profile;
     expect(profile).toContain("com.apple.security.scep");
     expect(profile).toContain("Acme Identity");
@@ -6438,7 +6445,13 @@ describe("enterprise policy validation and enrollment", () => {
     const enrollment = await runEffect(service.getTenantEnrollment(request(headers), tenant.id));
     const result = await runEffect(service.getEnrollment(enrollment.id, undefined));
 
-    if (!result.authenticated || !("profile" in result.apple)) throw new Error("expected profile");
+    if (
+      !result.authenticated ||
+      typeof result.apple !== "object" ||
+      result.apple === null ||
+      !("profile" in result.apple)
+    )
+      throw new Error("expected profile");
 
     expect(result.branding).toEqual({
       displayName: "Acme Corp",

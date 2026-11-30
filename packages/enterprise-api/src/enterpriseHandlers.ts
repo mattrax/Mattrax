@@ -10,6 +10,7 @@ import {
   CommandId,
   DashboardId,
   DeploymentId,
+  DeviceId,
   EnrollmentId,
   GroupId,
   InstallerId,
@@ -64,6 +65,8 @@ import {
 } from "./scope.js";
 import type { ScopeContext } from "./scope.js";
 import type {
+  EnterpriseServiceFactoryContract,
+  EnterpriseServiceResults,
   enterpriseAccountApi,
   enterpriseAdminApi,
   enterpriseCutoverApi,
@@ -305,7 +308,6 @@ import type {
   AdminAccountInfo,
   AdminAccountMembership,
   CatalogueSearchQuery,
-  AddCatalogueTitleRequest,
   CatalogueAddition,
   EnterpriseApiMethod,
   EnterpriseAuthUser,
@@ -1496,8 +1498,6 @@ export function wrapServiceErrors<S extends object>(
   });
 }
 
-type Dynamic = ReturnType<typeof JSON.parse>;
-
 const notConfiguredBilling = () =>
   new EnterpriseNotConfigured({
     message: "Billing is not configured for this deployment. Add Stripe credentials to enable it.",
@@ -2463,7 +2463,7 @@ const securityInfoIsStale = (updatedAt: Date | null, at: Date): boolean =>
   updatedAt === null ||
   at.getTime() - updatedAt.getTime() > DEVICE_SECURITY_INFO_STALE_AFTER_DAYS * 24 * 60 * 60 * 1000;
 
-export const createEnterpriseService = ({
+const createEnterpriseServiceImpl = ({
   database: { db, schema },
   deployment: { mode, origin },
   auth: authGroup,
@@ -11412,7 +11412,7 @@ export const createEnterpriseService = ({
 
         return yield* mePayload(user);
       }),
-    mcpContext: (request) =>
+    getMcpContext: (request) =>
       Effect.gen(function* () {
         const { user, apiToken, oauth } = yield* requireUser(auth, request, origin);
         yield* identifyUser(user);
@@ -12121,15 +12121,7 @@ export const createEnterpriseService = ({
             }),
           );
 
-        const body: {
-          name: string;
-          slug: string;
-          logo?: string | null;
-          displayName?: string | null;
-          supportEmail?: string | null;
-          brandColor?: string | null;
-          metadata?: Record<string, Schema.Json>;
-        } = payload;
+        const body = payload;
 
         yield* assertTenantCreationAllowed(user.id);
 
@@ -13498,19 +13490,7 @@ export const createEnterpriseService = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
 
-        const body: {
-          name?: string;
-          slug?: string;
-          logo?: string | null;
-          displayName?: string | null;
-          supportEmail?: string | null;
-          brandColor?: string | null;
-          metadata?: Record<string, Schema.Json> | null;
-          appStoreRegion?: string | null;
-          autoUnlinkUnavailableApplications?: boolean;
-          localAccountHealthEnabled?: boolean;
-          localAdminRotationDays?: 30 | 60 | 90 | null;
-        } = payload;
+        const body = payload;
 
         let appStoreRegion: string | null | undefined;
 
@@ -18757,7 +18737,7 @@ export const createEnterpriseService = ({
       },
     ): Effect.Effect<
       { profile: Uint8Array; filename: string },
-      Dynamic,
+      unknown,
       AndroidManagement | HttpClient.HttpClient
     > =>
       Effect.gen(function* () {
@@ -20790,7 +20770,7 @@ export const createEnterpriseService = ({
           return yield* Effect.fail(
             new EnterpriseBadRequest({ message: "A VPP adamId must be numeric." }),
           );
-        const body: { devices?: string[]; groups?: string[] } = payload;
+        const body = payload;
 
         yield* assertResourcesScope(ctx, db, "device", body.devices ?? [], "A device");
         yield* assertResourcesScope(ctx, db, "group", body.groups ?? [], "A group");
@@ -20928,7 +20908,7 @@ export const createEnterpriseService = ({
     releaseVppAsset: (request, tenantId, adamId, payload) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
-        const body: { devices: string[] } = payload;
+        const body = payload;
         yield* assertTenantDevices(ctx.organization.id, body.devices);
         yield* assertResourcesScope(ctx, db, "device", body.devices, "A device");
         let released = 0;
@@ -26186,16 +26166,7 @@ export const createEnterpriseService = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
 
-        const body: {
-          name: string;
-          notes?: string | null;
-          kind?: "manual" | "dynamic";
-          rules?: DynamicGroupRules | null;
-          directoryGroupId?: string | null;
-          devices?: Array<string>;
-          policies?: Array<string>;
-          childGroups?: Array<string>;
-        } = payload;
+        const body = payload;
 
         const kind = body.kind ?? "manual";
         const rules = kind === "dynamic" ? (body.rules ?? null) : null;
@@ -26630,20 +26601,7 @@ export const createEnterpriseService = ({
 
         yield* assertResourceScope(ctx, db, "group", groupId, "This group");
 
-        const body: {
-          assign?: {
-            devices?: Array<string>;
-            policies?: Array<string | { id: string; mode?: "include" | "exclude" }>;
-            childGroups?: Array<string>;
-          };
-          unassign?: {
-            devices?: Array<string>;
-            policies?: Array<string | { id: string; mode?: "include" | "exclude" }>;
-            childGroups?: Array<string>;
-          };
-          exclude?: { devices?: Array<string>; users?: Array<string> };
-          unexclude?: { devices?: Array<string>; users?: Array<string> };
-        } = payload;
+        const body = payload;
 
         if (
           (group.kind === "dynamic" || group.directoryGroupId) &&
@@ -26911,7 +26869,10 @@ export const createEnterpriseService = ({
         ) {
           const afterDevices = yield* applePush.deviceIdsInGroups([...affectedIds]);
 
-          affectedDevices.push(...beforeDevices, ...afterDevices);
+          affectedDevices.push(
+            ...beforeDevices.map(DeviceId.fromParam),
+            ...afterDevices.map(DeviceId.fromParam),
+          );
         }
 
         yield* applePush.pushAppleDevices(affectedDevices);
@@ -27069,14 +27030,7 @@ export const createEnterpriseService = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
 
-        const body: {
-          name: string;
-          notes?: string | null;
-          priority?: number;
-          enabled?: boolean;
-          configurations?: Record<string, Schema.Json>;
-          configurationScopes?: Record<string, "device" | "user">;
-        } = payload;
+        const body = payload;
 
         if (body.priority !== undefined && !Number.isSafeInteger(body.priority))
           return yield* Effect.fail(
@@ -27085,7 +27039,12 @@ export const createEnterpriseService = ({
 
         // A create has no stored kinds, so an explicit null (a delete in the
         // patch shape) has nothing to remove and is dropped.
-        const configurations = Object.entries(body.configurations ?? {}).flatMap(([kind, data]) =>
+        // JsonRecord types values as unknown; policy configurations are JSON
+        // by contract and are validated by preparePolicyConfigurations.
+        const configurationEntries = Object.entries(body.configurations ?? {}) as Array<
+          [string, Schema.Json]
+        >;
+        const configurations = configurationEntries.flatMap(([kind, data]) =>
           data === null ? [] : [[kind, data] as const],
         );
 
@@ -27266,15 +27225,7 @@ export const createEnterpriseService = ({
 
         yield* assertResourceScope(ctx, db, "policy", policyId, "This policy");
 
-        const body: {
-          expectedUpdatedAt?: string;
-          name?: string;
-          notes?: string | null;
-          priority?: number;
-          enabled?: boolean;
-          configurations?: Record<string, Schema.Json>;
-          configurationScopes?: Record<string, "device" | "user">;
-        } = payload;
+        const body = payload;
 
         if (body.priority !== undefined && !Number.isSafeInteger(body.priority))
           return yield* Effect.fail(
@@ -27290,7 +27241,11 @@ export const createEnterpriseService = ({
 
         const precondition = yield* preconditionFromRequest(request, body.expectedUpdatedAt);
 
-        const configurations = Object.entries(body.configurations ?? {});
+        // JsonRecord types values as unknown; policy configurations are JSON
+        // by contract and are validated by preparePolicyConfigurations.
+        const configurations = Object.entries(body.configurations ?? {}) as Array<
+          [string, Schema.Json]
+        >;
         const escrowFingerprint = yield* tenantEscrowFingerprint(ctx.organization.id);
 
         // An omitted scope map means "leave scopes alone": the designer and
@@ -28289,14 +28244,7 @@ export const createEnterpriseService = ({
         yield* assertTenantPolicies(ctx.organization.id, [policyId]);
         yield* assertResourceScope(ctx, db, "policy", policyId, "This policy");
 
-        const body: {
-          assign?: Array<string | { id: string; mode?: "include" | "exclude" }>;
-          unassign?: Array<string | { id: string; mode?: "include" | "exclude" }>;
-          assignUsers?: Array<string | { id: string; mode?: "include" | "exclude" }>;
-          unassignUsers?: Array<string | { id: string; mode?: "include" | "exclude" }>;
-          assignUserGroups?: Array<string | { id: string; mode?: "include" | "exclude" }>;
-          unassignUserGroups?: Array<string | { id: string; mode?: "include" | "exclude" }>;
-        } = payload;
+        const body = payload;
 
         const assign = assignmentRefs(body.assign);
         const unassign = assignmentRefs(body.unassign);
@@ -29238,12 +29186,7 @@ export const createEnterpriseService = ({
 
         return { title, additions, verifiedAt: CATALOGUE_VERIFIED_AT };
       }),
-    addSoftwareCatalogueTitle: (
-      request,
-      tenantId,
-      titleId: string,
-      payload: AddCatalogueTitleRequest,
-    ) =>
+    addSoftwareCatalogueTitle: (request, tenantId, titleId, payload) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
 
@@ -29997,14 +29940,7 @@ export const createEnterpriseService = ({
 
         yield* assertResourceScope(ctx, db, "application", applicationId, "This application");
 
-        const body: {
-          assign?: { groups?: Array<string>; userGroups?: Array<string>; devices?: Array<string> };
-          unassign?: {
-            groups?: Array<string>;
-            userGroups?: Array<string>;
-            devices?: Array<string>;
-          };
-        } = payload;
+        const body = payload;
 
         const groupIds = [...(body.assign?.groups ?? []), ...(body.unassign?.groups ?? [])];
         const deviceIds = [...(body.assign?.devices ?? []), ...(body.unassign?.devices ?? [])];
@@ -32635,14 +32571,7 @@ export const createEnterpriseService = ({
         yield* assertTenantWideRead(ctx, "dashboards.write", "Dashboard reports");
         const dashboardRow = yield* requireDashboard(ctx, dashboardId);
 
-        const body: {
-          name?: string;
-          frequency?: "daily" | "weekly" | "monthly";
-          hourUtc?: number;
-          format?: "csv" | "pdf";
-          recipients?: { memberAccountIds: AccountId[]; emails: string[] };
-          enabled?: boolean;
-        } = payload;
+        const body = payload;
 
         const name = body.name?.trim();
 
@@ -32727,14 +32656,7 @@ export const createEnterpriseService = ({
           reportId,
         );
 
-        const body: {
-          name?: string;
-          frequency?: "daily" | "weekly" | "monthly";
-          hourUtc?: number;
-          format?: "csv" | "pdf";
-          recipients?: { memberAccountIds: AccountId[]; emails: string[] };
-          enabled?: boolean;
-        } = payload;
+        const body = payload;
 
         if (body.name !== undefined && !body.name.trim())
           return yield* Effect.fail(
@@ -36136,7 +36058,7 @@ export const createEnterpriseService = ({
       auth.beginStepUpPasskey(webRequestFromRequest(request, origin), payload),
     completeStepUpPasskey: (request, payload) =>
       auth.completeStepUpPasskey(webRequestFromRequest(request, origin), payload),
-  } satisfies Record<string, (...args: Array<Dynamic>) => Effect.Effect<Dynamic, Dynamic, Dynamic>>;
+  } satisfies EnterpriseServiceResults<R2 | HttpClient.HttpClient | AndroidManagement>;
 
   const observeMcpActivity: McpActivityObserver = (dispatch) =>
     Effect.gen(function* () {
@@ -36182,6 +36104,31 @@ export const createEnterpriseService = ({
     }).pipe(Effect.catchCause((cause) => Effect.logWarning("MCP activity audit failed", cause)));
 
   return wrapServiceErrors(service, true, analytics, diagnostics, observeMcpActivity, r2);
+};
+
+/**
+ * The assembled service before the factory surface widens branded ids. Kept as
+ * its own type so `EveryServiceMethodNeedsNoService` checks the real
+ * requirement channel rather than the factory contract's declared `never`.
+ */
+export type AssembledEnterpriseService = ReturnType<typeof createEnterpriseServiceImpl>;
+
+/**
+ * Build the enterprise service.
+ *
+ * The proxy maps every failure to the declared error channel (`mapServiceErrors`
+ * re-fails modelled errors as-is and converts everything else to
+ * `EnterpriseInternal`), and the factory surface widens branded ids so direct
+ * callers (including tests) do not have to brand values they only pass through.
+ * The implementation literal above and the tag in `service.ts` are what check
+ * the shape, so this is one boundary narrowing, not a per-method cast.
+ */
+export const createEnterpriseService = (
+  config: EnterpriseRuntimeConfig,
+): EnterpriseServiceFactoryContract<never> => {
+  const assembled: unknown = createEnterpriseServiceImpl(config);
+
+  return assembled as EnterpriseServiceFactoryContract<never>;
 };
 
 /** Device handover export and one-time download. */
@@ -36730,7 +36677,7 @@ export const enterpriseAccountHandlers = (
       Effect.flatMap(EnterpriseService, (service) => service.listApiTokens(request)),
     )
     .handle("getMcpContext", ({ request }) =>
-      Effect.flatMap(EnterpriseService, (service) => service.mcpContext(request)),
+      Effect.flatMap(EnterpriseService, (service) => service.getMcpContext(request)),
     )
     .handle("listMcpConnections", ({ request }) =>
       Effect.flatMap(EnterpriseService, (service) => service.listMcpConnections(request)),
@@ -36860,7 +36807,16 @@ export const enterpriseAdeHandlers = (
   handlers.handleRaw("enrollAdeDevice", ({ request }) =>
     Effect.flatMap(EnterpriseService, (service) =>
       Effect.gen(function* () {
-        const body = new Uint8Array(yield* request.arrayBuffer);
+        const body = new Uint8Array(
+          yield* request.arrayBuffer.pipe(
+            Effect.mapError(
+              () =>
+                new EnterpriseInternal({
+                  message: "The ADE enrollment request could not be read.",
+                }),
+            ),
+          ),
+        );
 
         if (body.byteLength === 0)
           return yield* Effect.fail(

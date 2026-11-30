@@ -6,6 +6,7 @@ import {
   EnterpriseForbidden,
   EnterpriseNotFound,
 } from "@mattrax/enterprise-domain";
+import type { Permission } from "@mattrax/enterprise-domain";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
 import { makeEmailTransport } from "@mattrax/enterprise-backend";
 import { sendTransactionalEmail } from "@mattrax/enterprise-backend";
@@ -130,7 +131,7 @@ const createRole = (
   context: ReturnType<typeof makeContext>,
   tenantId: string,
   name: string,
-  permissions: ReadonlyArray<string>,
+  permissions: ReadonlyArray<Permission>,
 ) =>
   runEffect(
     context.service.createTenantRole(request(context.headers), tenantId, { name, permissions }),

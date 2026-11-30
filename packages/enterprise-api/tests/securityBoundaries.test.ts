@@ -9,6 +9,7 @@ import {
   EnterpriseNotFound,
   EnterpriseUnauthorized,
 } from "@mattrax/enterprise-domain";
+import type { Permission } from "@mattrax/enterprise-domain";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
 import { ScimOperations, makeScimOperations, scimHandler } from "@mattrax/enterprise-api";
 import {
@@ -143,7 +144,7 @@ const createRole = (
   context: Awaited<ReturnType<typeof makeContext>>,
   tenantId: string,
   name: string,
-  permissions: ReadonlyArray<string>,
+  permissions: ReadonlyArray<Permission>,
 ) =>
   runEffect(
     context.service.createTenantRole(request(context.headers), tenantId, { name, permissions }),
@@ -505,7 +506,7 @@ describe("custom role delegation ceiling", () => {
     addMember(owner.db, tenant.id, admin.user, "admin");
 
     // Owner-only permissions are refused even before the general ceiling.
-    for (const permission of ["tenant.delete", "tenant.export", "backups.write"]) {
+    for (const permission of ["tenant.delete", "tenant.export", "backups.write"] as const) {
       await expect(
         runEffect(
           admin.service.createTenantRole(request(admin.headers), tenant.id, {
@@ -623,7 +624,7 @@ describe("custom role delegation ceiling", () => {
 
     // `roles.write` is enough to reach the endpoint, but the actor does not
     // hold tenant.write or tenant.delete, so neither can be delegated onward.
-    for (const permission of ["tenant.write", "tenant.delete", "devices.write"]) {
+    for (const permission of ["tenant.write", "tenant.delete", "devices.write"] as const) {
       await expect(
         runEffect(
           delegated.service.createTenantRole(request(delegated.headers), tenant.id, {

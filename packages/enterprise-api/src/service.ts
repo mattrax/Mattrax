@@ -10,6 +10,7 @@ import {
 } from "@mattrax/enterprise-domain";
 import { ApnsService } from "@mattrax/apns";
 import { createEnterpriseService } from "./enterpriseHandlers.js";
+import type { AssembledEnterpriseService } from "./enterpriseHandlers.js";
 import { makeApplicationStoreService } from "./appStore.js";
 import type {
   EnterpriseAnalyticsConfig,
@@ -66,7 +67,7 @@ type Equal<A, B> =
 
 type Expect<T extends true> = T;
 
-type AssembledService = ReturnType<typeof createEnterpriseService>;
+type AssembledService = AssembledEnterpriseService;
 
 /**
  * Every method must be callable without asking the route for another service.
