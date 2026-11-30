@@ -46,12 +46,15 @@ describe("CloudFront viewer certificate mapping", () => {
     expect(identity?.certificate).toBe("CN=device,ou=org + lab,OU=org-dummy");
   });
 
-  it("discards the whole bundle when the certificate is absent", () => {
-    expect(
-      cloudFrontDeviceIdentity(
-        headers({ ...certificateHeaders, "cloudfront-viewer-cert-present": "0" }),
-      ),
-    ).toBeUndefined();
+  it("discards the whole bundle unless the present header is exactly 1", () => {
+    for (const candidate of [
+      without(certificateHeaders, "cloudfront-viewer-cert-present"),
+      { ...certificateHeaders, "cloudfront-viewer-cert-present": "" },
+      { ...certificateHeaders, "cloudfront-viewer-cert-present": "0" },
+      { ...certificateHeaders, "cloudfront-viewer-cert-present": "true" },
+    ])
+      expect(cloudFrontDeviceIdentity(headers(candidate))).toBeUndefined();
+
     expect(
       cloudFrontDeviceIdentity(
         headers({ ...certificateHeaders, "cloudfront-viewer-cert-subject": "" }),
@@ -67,12 +70,19 @@ describe("CloudFront viewer certificate mapping", () => {
     ).toBeUndefined();
   });
 
-  it("drops a malformed fingerprint rather than forwarding an invented value", () => {
-    const identity = cloudFrontDeviceIdentity(
-      headers({ ...certificateHeaders, "cloudfront-viewer-cert-sha256": "not-a-fingerprint" }),
-    );
+  it("normalises a hex fingerprint and drops a malformed one", () => {
+    const spaced = "A".repeat(32) + ":" + "B".repeat(32);
 
-    expect(identity?.fingerprint).toBeUndefined();
+    expect(
+      cloudFrontDeviceIdentity(
+        headers({ ...certificateHeaders, "cloudfront-viewer-cert-sha256": spaced }),
+      )?.fingerprint,
+    ).toBe("a".repeat(32) + "b".repeat(32));
+    expect(
+      cloudFrontDeviceIdentity(
+        headers({ ...certificateHeaders, "cloudfront-viewer-cert-sha256": "not-a-fingerprint" }),
+      )?.fingerprint,
+    ).toBeUndefined();
   });
 
   it("omits DER when the PEM is absent, malformed or not a certificate", () => {

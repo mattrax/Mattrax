@@ -85,10 +85,11 @@ const validAddress = (value: string | undefined): string | null =>
   value !== undefined && Result.isSuccess(NetAddress.ipFromString(value)) ? value : null;
 
 /**
- * CloudFront's `CloudFront-Viewer-Address` is `address:port`, with IPv6
- * enclosed in brackets (`[2001:db8::1]:443`). The rate limiter and audit log
- * only want the address, and a malformed value must become "unknown" rather
- * than a string that merely looks like an address.
+ * CloudFront's `CloudFront-Viewer-Address` is `address:port`. IPv6 is sent
+ * **without** brackets as `2001:db8::1:443`, so the final colon is the port
+ * even though the address itself contains colons. The rate limiter and audit
+ * log only want the address, and a malformed value must become "unknown"
+ * rather than a string that merely looks like an address.
  */
 export const cloudFrontViewerAddress = (value: string | undefined): string | null => {
   const trimmed = value?.trim();
@@ -103,32 +104,34 @@ export const cloudFrontViewerAddress = (value: string | undefined): string | nul
     const address = trimmed.slice(1, closing);
     const suffix = trimmed.slice(closing + 1);
 
-    // CloudFront always sends `[address]:port`; a bracketed value without a
-    // port is not a shape the edge produces, so do not invent one.
-    if (!isPort(suffix)) return null;
+    // A bracketed value without a valid port is not a shape the edge produces.
+    if (!suffix.startsWith(":") || parsePort(suffix.slice(1)) === null) return null;
 
     return validAddress(address);
   }
 
-  // An unbracketed value with one colon is IPv4:port. IPv6 without brackets
-  // has at least two colons and is passed through as the address itself.
-  if (trimmed.split(":").length === 2) {
-    const separator = trimmed.indexOf(":");
-    const address = trimmed.slice(0, separator);
-    const port = trimmed.slice(separator);
+  // Separate the final colon only when its suffix is a decimal port and the
+  // prefix is a valid address. This handles IPv4:port and unbracketed IPv6:port
+  // without treating a bare IPv6 hextet (for example `::1`) as a port.
+  const separator = trimmed.lastIndexOf(":");
 
-    return isPort(port) ? validAddress(address) : null;
+  if (separator > 0 && parsePort(trimmed.slice(separator + 1)) !== null) {
+    const address = validAddress(trimmed.slice(0, separator));
+
+    if (address !== null) return address;
   }
 
+  // Keep a bare-address fallback for values a probe or a future edge sends
+  // without a port.
   return validAddress(trimmed);
 };
 
-const isPort = (value: string): boolean => {
-  if (!/^:\d{1,5}$/.test(value)) return false;
+const parsePort = (value: string): number | null => {
+  if (!/^\d{1,5}$/.test(value)) return null;
 
-  const port = Number(value.slice(1));
+  const port = Number(value);
 
-  return port >= 1 && port <= 65_535;
+  return port >= 1 && port <= 65_535 ? port : null;
 };
 
 /** Validate an already-extracted address, e.g. one set by a trusted boundary. */

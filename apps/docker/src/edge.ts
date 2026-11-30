@@ -21,10 +21,16 @@ import type { EdgeConfig } from "./config.js";
  * the internal bundle, and marks the request for the shared API runtime.
  */
 
-/** Railway's healthcheck must reach the container without the edge secret. */
-export const EDGE_HEALTH_PATHS: ReadonlySet<string> = new Set(["/api/health", "/health"]);
+/**
+ * Railway's healthcheck must reach the container without the edge secret.
+ * Only the liveness route is exempt, and only for the methods a health probe
+ * uses; every other request, including POST to the same path, needs the secret.
+ */
+export const isEdgeHealthRequest = (method: string | undefined, pathname: string): boolean => {
+  const verb = method?.toUpperCase();
 
-export const isEdgeHealthPath = (pathname: string): boolean => EDGE_HEALTH_PATHS.has(pathname);
+  return (verb === "GET" || verb === "HEAD") && pathname === "/api/health";
+};
 
 const remove = (headers: IncomingHttpHeaders, name: string): void => {
   delete headers[name];
@@ -59,10 +65,11 @@ const stripCallerControlledHeaders = (headers: IncomingHttpHeaders): void => {
 export const prepareEdgeRequest = (
   edge: EdgeConfig,
   headers: IncomingHttpHeaders,
+  method: string | undefined,
   pathname: string,
 ): boolean => {
   if (edge.mode === "off") return true;
-  if (isEdgeHealthPath(pathname)) {
+  if (isEdgeHealthRequest(method, pathname)) {
     stripCallerControlledHeaders(headers);
 
     return true;

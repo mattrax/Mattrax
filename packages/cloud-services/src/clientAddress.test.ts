@@ -71,14 +71,26 @@ describe("CloudFront viewer address", () => {
     expect(cloudFrontViewerAddress("203.0.113.42")).toBe("203.0.113.42");
   });
 
-  it("extracts an IPv6 address from brackets and keeps the whole host", () => {
-    expect(cloudFrontViewerAddress("[2001:db8:85a3::8a2e:370:7334]:443")).toBe(
-      "2001:db8:85a3::8a2e:370:7334",
-    );
-    expect(cloudFrontViewerAddress("[::1]:443")).toBe("::1");
-    expect(cloudFrontViewerAddress("2001:db8:85a3::8a2e:370:7334")).toBe(
-      "2001:db8:85a3::8a2e:370:7334",
-    );
+  it("extracts the address from CloudFront's bracketed and bare forms", () => {
+    for (const [value, expected] of [
+      ["[2001:db8:85a3::8a2e:370:7334]:443", "2001:db8:85a3::8a2e:370:7334"],
+      ["[::1]:443", "::1"],
+      // A bare address is only unambiguous when its final hextet is not a
+      // possible port; CloudFront's real IPv6 form always ends in `:port`.
+      ["2001:db8:85a3::8a2e:370:abcd", "2001:db8:85a3::8a2e:370:abcd"],
+      ["2001:db8::1:4444", "2001:db8::1"],
+      ["2001:db8::1:44444", "2001:db8::1"],
+      ["::1:4444", "::1"],
+      ["::1:44444", "::1"],
+    ] as const)
+      expect(cloudFrontViewerAddress(value)).toBe(expected);
+  });
+
+  it("uses the final colon for an unbracketed IPv6 address", () => {
+    // If the port were treated as part of the address, these would be three
+    // different rate-limit keys for the same viewer.
+    expect(cloudFrontViewerAddress("2001:db8::1:1234")).toBe("2001:db8::1");
+    expect(cloudFrontViewerAddress("2001:db8::1:12345")).toBe("2001:db8::1");
   });
 
   it("rejects malformed or ambiguous values instead of storing them", () => {

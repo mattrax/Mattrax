@@ -7,9 +7,9 @@ import { createBackgroundTasks } from "./backgroundTasks.js";
 import { runtimeConfigFromEnv } from "./config.js";
 import { createCronLock } from "./cronLock.js";
 import { startCronScheduler } from "./cron.js";
-import { prepareEdgeRequest } from "./edge.js";
 import { migrate } from "./migrate.js";
 import { makeApiHttpHandler } from "./httpBridge.js";
+import { createRequestListener, isApiPath } from "./serverHandler.js";
 import type { RuntimeContext } from "./runtimeBundle.js";
 import { decodeApiRuntime, decodeWebRuntime } from "./runtimeBundle.js";
 import { SHUTDOWN_DEADLINE_MS, SHUTDOWN_FORCE_EXIT_MS, shutdown } from "./shutdown.js";
@@ -45,45 +45,21 @@ const context: RuntimeContext = {
   signal: backgroundTasks.signal,
 };
 
-const apiPath = (pathname: string): boolean =>
-  pathname === "/api" ||
-  pathname.startsWith("/api/") ||
-  pathname === "/mdm" ||
-  pathname.startsWith("/mdm/") ||
-  pathname === "/scim" ||
-  pathname.startsWith("/scim/");
-
 // A single Effect scope owns every API request fiber. NodeHttpServer handles
 // streaming, client disconnects and post-header failures without allowing this
 // bridge to append a second error body.
 const requestScope = await Effect.runPromise(Scope.make());
 const apiHandler = await Effect.runPromise(makeApiHttpHandler(api, context, requestScope));
 
-const server = createServer((request, response) => {
-  const pathname = new URL(request.url ?? "/", origin).pathname;
-
-  // Edge mode authenticates the CloudFront distribution before any routing.
-  // Health is exempt because Railway polls the container over its private
-  // network. Everything else without the origin secret is rejected rather than
-  // handed to the app with untrusted identity headers.
-  if (!prepareEdgeRequest(edge, request.headers, pathname)) {
-    response.writeHead(403, {
-      "content-type": "text/plain; charset=utf-8",
-      "cache-control": "no-store",
-    });
-    response.end("Forbidden");
-
-    return;
-  }
-
-  if (!apiPath(pathname)) {
-    web.listener(request, response);
-
-    return;
-  }
-
-  apiHandler(request, response);
-});
+const server = createServer(
+  createRequestListener({
+    origin: new URL(origin),
+    edge,
+    apiPath: isApiPath,
+    api: apiHandler,
+    web: (request, response) => web.listener(request, response),
+  }),
+);
 
 if (!skipMigrations)
   await migrate({ databaseUrl, migrationsDirectory: path.join(root, "migrations") });

@@ -284,6 +284,23 @@ describe("CloudFront edge identity boundary", () => {
     expect(identity(headers)).toEqual(noIdentity);
   });
 
+  it("never trusts the boundary marker on a Cloudflare request", () => {
+    const headers = deviceIdentityHeaders(
+      request(
+        {
+          ...identityHeaders,
+          "x-mattrax-client-address": "203.0.113.9",
+          [EDGE_VERIFIED_HEADER]: EDGE_VERIFIED_VALUE,
+        },
+        {},
+      ),
+      { trustIdentityHeaders: false, trustedPeers, trustForwarded: false, edge },
+    );
+
+    expect(identity(headers)).toEqual(noIdentity);
+    expect(headers.get("x-mattrax-client-address")).toBeNull();
+  });
+
   it("keeps the existing off behaviour when no edge adapter is configured", () => {
     const headers = deviceIdentityHeaders(
       request({

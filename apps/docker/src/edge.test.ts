@@ -39,7 +39,7 @@ describe("CloudFront Node boundary", () => {
   it("leaves requests untouched when edge mode is off", () => {
     const headers = trustedHeaders();
 
-    expect(prepareEdgeRequest(off, headers, "/api/v1/me")).toBe(true);
+    expect(prepareEdgeRequest(off, headers, "GET", "/api/v1/me")).toBe(true);
     expect(headers["x-device-identity-certificate"]).toBe("CN=forged,OU=org-dummy");
     expect(headers[EDGE_ORIGIN_SECRET_HEADER]).toBe(originSecret);
   });
@@ -47,7 +47,7 @@ describe("CloudFront Node boundary", () => {
   it("rejects a request without the origin secret and never forwards forged fields", () => {
     const headers = trustedHeaders({ [EDGE_ORIGIN_SECRET_HEADER]: undefined });
 
-    expect(prepareEdgeRequest(cloudfront, headers, "/api/v1/me")).toBe(false);
+    expect(prepareEdgeRequest(cloudfront, headers, "GET", "/api/v1/me")).toBe(false);
     expect(headers["x-device-identity-certificate"]).toBeUndefined();
     expect(headers["cloudfront-viewer-cert-subject"]).toBeUndefined();
     expect(headers["x-forwarded-for"]).toBeUndefined();
@@ -58,26 +58,30 @@ describe("CloudFront Node boundary", () => {
       prepareEdgeRequest(
         cloudfront,
         trustedHeaders({ [EDGE_ORIGIN_SECRET_HEADER]: "wrong-secret" }),
+        "POST",
         "/mdm/windows/management",
       ),
     ).toBe(false);
   });
 
-  it("allows Railway's health probe without the edge secret", () => {
-    for (const path of ["/api/health", "/health"]) {
+  it("allows only GET/HEAD /api/health without the edge secret", () => {
+    for (const method of ["GET", "HEAD"]) {
       const headers = trustedHeaders({ [EDGE_ORIGIN_SECRET_HEADER]: undefined });
 
-      expect(prepareEdgeRequest(cloudfront, headers, path)).toBe(true);
+      expect(prepareEdgeRequest(cloudfront, headers, method, "/api/health")).toBe(true);
       expect(headers["x-device-identity-certificate"]).toBeUndefined();
       expect(headers["cloudfront-viewer-cert-subject"]).toBeUndefined();
     }
-    expect(prepareEdgeRequest(cloudfront, {}, "/api/ready")).toBe(false);
+
+    expect(prepareEdgeRequest(cloudfront, {}, "GET", "/health")).toBe(false);
+    expect(prepareEdgeRequest(cloudfront, {}, "POST", "/api/health")).toBe(false);
+    expect(prepareEdgeRequest(cloudfront, {}, "GET", "/api/ready")).toBe(false);
   });
 
   it("rebuilds identity and address from the verified CloudFront fields only", () => {
     const headers = trustedHeaders();
 
-    expect(prepareEdgeRequest(cloudfront, headers, "/mdm/apple/mdm")).toBe(true);
+    expect(prepareEdgeRequest(cloudfront, headers, "POST", "/mdm/apple/mdm")).toBe(true);
     expect(headers["x-device-identity-certificate"]).toBe("CN=device-dummy,OU=org-dummy");
     expect(headers["x-device-identity-certificate-serial"]).toBe("A1:B2:C3");
     expect(headers["x-device-identity-certificate-sha256"]).toBe("a".repeat(64));
@@ -99,13 +103,17 @@ describe("CloudFront Node boundary", () => {
     expect(Object.keys(headers).some((name) => name.startsWith("x-forwarded-"))).toBe(false);
   });
 
-  it("keeps IPv6 viewer addresses and strips the port", () => {
-    const headers = trustedHeaders({
-      "cloudfront-viewer-address": "[2001:db8:85a3::8a2e:370:7334]:443",
-    });
+  it("keeps bracketed and unbracketed IPv6 viewer addresses and strips the port", () => {
+    for (const [viewerAddress, expected] of [
+      ["[2001:db8:85a3::8a2e:370:7334]:443", "2001:db8:85a3::8a2e:370:7334"],
+      ["2001:db8:85a3::8a2e:370:7334:4444", "2001:db8:85a3::8a2e:370:7334"],
+      ["2001:db8:85a3::8a2e:370:7334:44444", "2001:db8:85a3::8a2e:370:7334"],
+    ] as const) {
+      const headers = trustedHeaders({ "cloudfront-viewer-address": viewerAddress });
 
-    expect(prepareEdgeRequest(cloudfront, headers, "/mdm/apple/mdm")).toBe(true);
-    expect(headers["x-mattrax-client-address"]).toBe("2001:db8:85a3::8a2e:370:7334");
+      expect(prepareEdgeRequest(cloudfront, headers, "POST", "/mdm/apple/mdm")).toBe(true);
+      expect(headers["x-mattrax-client-address"]).toBe(expected);
+    }
   });
 
   it("still marks a browser request with no client certificate", () => {
@@ -115,7 +123,7 @@ describe("CloudFront Node boundary", () => {
       "cloudfront-viewer-cert-serial-number": undefined,
     });
 
-    expect(prepareEdgeRequest(cloudfront, headers, "/api/v1/me")).toBe(true);
+    expect(prepareEdgeRequest(cloudfront, headers, "GET", "/api/v1/me")).toBe(true);
     expect(headers["x-device-identity-certificate"]).toBeUndefined();
     expect(headers["x-device-identity-certificate-serial"]).toBeUndefined();
     expect(headers[EDGE_VERIFIED_HEADER]).toBe(EDGE_VERIFIED_VALUE);
@@ -125,7 +133,7 @@ describe("CloudFront Node boundary", () => {
   it("drops a malformed CloudFront certificate without keeping caller identity", () => {
     const headers = trustedHeaders({ "cloudfront-viewer-cert-subject": "" });
 
-    expect(prepareEdgeRequest(cloudfront, headers, "/mdm/windows/management")).toBe(true);
+    expect(prepareEdgeRequest(cloudfront, headers, "POST", "/mdm/windows/management")).toBe(true);
     expect(headers["x-device-identity-certificate"]).toBeUndefined();
     expect(headers["x-device-identity-certificate-serial"]).toBeUndefined();
   });

@@ -42,9 +42,9 @@ export const pemToDerBase64 = (value: string): string | undefined => {
 };
 
 const validFingerprint = (value: string | undefined): string | undefined => {
-  const fingerprint = value?.trim();
+  const fingerprint = value?.replaceAll(/[^0-9a-f]/gi, "").toLowerCase();
 
-  return fingerprint !== undefined && /^[0-9a-f]{64}$/i.test(fingerprint) ? fingerprint : undefined;
+  return fingerprint?.length === 64 ? fingerprint : undefined;
 };
 
 /**
@@ -60,9 +60,10 @@ const validFingerprint = (value: string | undefined): string | undefined => {
 export const cloudFrontDeviceIdentity = (
   headers: HeaderSource,
 ): CloudFrontDeviceIdentity | undefined => {
-  // In optional-mTLS mode CloudFront sets this to "0" when the viewer did not
-  // present a certificate. Trust that signal over any stale-looking headers.
-  if (headerValue(headers, CLOUDFRONT_VIEWER_CERT_PRESENT_HEADER) === "0") return undefined;
+  // CloudFront sets this to "1" only when the viewer presented a certificate.
+  // Require the positive signal: a missing header is a protocol/configuration
+  // failure, not an implicit certificate.
+  if (headerValue(headers, CLOUDFRONT_VIEWER_CERT_PRESENT_HEADER) !== "1") return undefined;
 
   const subject = headerValue(headers, CLOUDFRONT_VIEWER_CERT_SUBJECT_HEADER);
   const serial = headerValue(headers, CLOUDFRONT_VIEWER_CERT_SERIAL_HEADER);

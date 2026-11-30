@@ -52,7 +52,8 @@ RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
     pnpm --filter @mattrax/docker deploy --prod --legacy \
       --config.allow-unused-patches=true /out/selfhost \
     && node apps/docker/scripts/prune-node-modules.mjs /out/selfhost/node_modules \
-    && rm -rf /out/selfhost/node_modules/.pnpm/@types+node@* \
+    && rm -rf /out/selfhost/src /out/selfhost/scripts \
+      /out/selfhost/node_modules/.pnpm/@types+node@* \
       /out/selfhost/node_modules/.pnpm/undici-types@* \
     && find /out/selfhost/node_modules -xtype l -delete
 

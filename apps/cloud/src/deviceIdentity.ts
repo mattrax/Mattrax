@@ -111,7 +111,12 @@ export const deviceIdentityHeaders = (
     // the origin secret, then wrote this marker and the canonical headers. Any
     // request without the marker contributes nothing: a caller cannot reach
     // the boundary with it, and the boundary removes one that arrives.
-    const trusted = headers.get(EDGE_VERIFIED_HEADER) === EDGE_VERIFIED_VALUE;
+    //
+    // A Worker request carries CloudFront's `cf` object. It must never trust
+    // this marker even if someone accidentally enables MATTRAX_EDGE there.
+    const requestCf = (request as { cf?: unknown }).cf;
+    const trusted =
+      requestCf === undefined && headers.get(EDGE_VERIFIED_HEADER) === EDGE_VERIFIED_VALUE;
     const edgeCertificate = headers.get("x-device-identity-certificate")?.trim();
     const edgeSerial = headers.get("x-device-identity-certificate-serial")?.trim();
     const edgeFingerprint = headers.get("x-device-identity-certificate-sha256")?.trim();

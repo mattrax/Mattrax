@@ -194,39 +194,29 @@ describe("services URL environment resolution", () => {
 
   describe("CloudFront edge adapter", () => {
     it("stays off unless explicitly enabled", () => {
-      expect(resolveApiEnv(base)).toMatchObject({
-        MATTRAX_EDGE: undefined,
-        MATTRAX_EDGE_ORIGIN_SECRET: undefined,
-      });
+      expect(resolveApiEnv(base).MATTRAX_EDGE).toBeUndefined();
     });
 
-    it("requires the origin secret when CloudFront is enabled", () => {
-      expect(() => resolveApiEnv({ ...base, MATTRAX_EDGE: "cloudfront" })).toThrow(
-        /MATTRAX_EDGE_ORIGIN_SECRET/,
+    it("rejects an unknown adapter", () => {
+      expect(() => resolveApiEnv({ ...base, MATTRAX_EDGE: "cloudflare" })).toThrow(/MATTRAX_EDGE/);
+    });
+
+    it("normalizes the adapter name without requiring a secret in shared env", () => {
+      expect(resolveApiEnv({ ...base, MATTRAX_EDGE: " CloudFront " }).MATTRAX_EDGE).toBe(
+        "cloudfront",
       );
     });
 
-    it("rejects an unknown adapter and a short origin secret", () => {
-      expect(() => resolveApiEnv({ ...base, MATTRAX_EDGE: "cloudflare" })).toThrow(/MATTRAX_EDGE/);
-      expect(() =>
-        resolveApiEnv({
-          ...base,
-          MATTRAX_EDGE: "cloudfront",
-          MATTRAX_EDGE_ORIGIN_SECRET: "too-short",
-        }),
-      ).toThrow(/at least 32/);
-    });
-
-    it("normalizes a valid edge configuration", () => {
+    it("never exposes the Node-only origin secret", () => {
       const secret = "a".repeat(48);
+      const resolved = resolveApiEnv({
+        ...base,
+        MATTRAX_EDGE: "cloudfront",
+        MATTRAX_EDGE_ORIGIN_SECRET: secret,
+      });
 
-      expect(
-        resolveApiEnv({
-          ...base,
-          MATTRAX_EDGE: " CloudFront ",
-          MATTRAX_EDGE_ORIGIN_SECRET: `  ${secret}  `,
-        }),
-      ).toMatchObject({ MATTRAX_EDGE: "cloudfront", MATTRAX_EDGE_ORIGIN_SECRET: secret });
+      expect(resolved.MATTRAX_EDGE).toBe("cloudfront");
+      expect("MATTRAX_EDGE_ORIGIN_SECRET" in resolved).toBe(false);
     });
   });
 });

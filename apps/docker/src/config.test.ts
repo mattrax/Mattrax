@@ -28,6 +28,11 @@ describe("self-hosted compose configuration", () => {
     expect(compose).toContain("TRUSTED_DEVICE_IDENTITY_PEERS: ${TRUSTED_DEVICE_IDENTITY_PEERS:-}");
   });
 
+  it("passes the opt-in CloudFront settings through compose", () => {
+    expect(compose).toContain("MATTRAX_EDGE: ${MATTRAX_EDGE:-}");
+    expect(compose).toContain("MATTRAX_EDGE_ORIGIN_SECRET: ${MATTRAX_EDGE_ORIGIN_SECRET:-}");
+  });
+
   it("documents a supported proxy that forwards the verified SHA-256 fingerprint", () => {
     // Docs use nginx highlighting because no Caddy grammar is bundled.
     const caddyExample = selfHostingDocs.match(/```(?:caddy|nginx)\n([\s\S]*?)\n```/)?.[1];
@@ -79,6 +84,10 @@ describe("self-hosted image layout", () => {
   it("uses the liveness endpoint for the container healthcheck", () => {
     expect(dockerfile).toContain("/api/health");
     expect(dockerfile).toContain("HEALTHCHECK");
+  });
+
+  it("does not ship the host TypeScript sources or build scripts", () => {
+    expect(dockerfile).toContain("rm -rf /out/selfhost/src /out/selfhost/scripts");
   });
 });
 

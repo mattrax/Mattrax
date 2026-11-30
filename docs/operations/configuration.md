@@ -83,7 +83,9 @@ Cloudflare Worker and on a self-hosted container behind its own reverse proxy.
 | `MATTRAX_EDGE_ORIGIN_SECRET` | —       | At least 32 characters; must match the CloudFront origin custom header `x-mattrax-edge-secret`. |
 
 With `MATTRAX_EDGE=cloudfront`, a request without the origin secret is rejected
-except for `/api/health`, which Railway polls directly. Caller-supplied
+except for `GET`/`HEAD /api/health`, which Railway polls directly. The origin
+secret is read by the Node host configuration only and is never copied into the
+shared API environment. Caller-supplied
 `x-device-identity-*`, `x-mattrax-*`, `CloudFront-*`, `x-forwarded-*`,
 `cf-connecting-ip` and `x-real-ip` values are removed before the runtime
 sees them. See [CloudFront](/operations/cloudfront) for the distribution

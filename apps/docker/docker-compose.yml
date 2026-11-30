@@ -40,6 +40,9 @@ services:
       # address must be explicitly trusted. Startup fails otherwise.
       TRUST_DEVICE_IDENTITY_HEADERS: ${TRUST_DEVICE_IDENTITY_HEADERS:-}
       TRUSTED_DEVICE_IDENTITY_PEERS: ${TRUSTED_DEVICE_IDENTITY_PEERS:-}
+      # Opt-in CloudFront adapter. Both are empty for a normal reverse proxy.
+      MATTRAX_EDGE: ${MATTRAX_EDGE:-}
+      MATTRAX_EDGE_ORIGIN_SECRET: ${MATTRAX_EDGE_ORIGIN_SECRET:-}
       # Optional integrations, all disabled when unset.
       POSTHOG_KEY: ${POSTHOG_KEY:-}
       POSTHOG_HOST: ${POSTHOG_HOST:-}

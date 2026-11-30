@@ -58,8 +58,11 @@ If the service builds from source, point its config-as-code file at
 sets the Dockerfile, healthcheck, restart policy, one replica, the `/data`
 mount requirement and a 20-second drain. Railway's config-as-code is being
 replaced by its Infrastructure as Code format; if the project has migrated,
-encode the same values there. The dashboard and source deploy do not need the
-file to be at the repository root.
+encode the same values there. `numReplicas` in config-as-code is a legacy
+deployment setting: also confirm **1** replica in the service settings after
+each migration, because the dashboard is authoritative on newer Railway
+projects. The dashboard and source deploy do not need the file at the
+repository root.
 
 The Docker build context must be the repository root: the Dockerfile copies the
 whole monorepo, builds the dashboard/API bundles and stages the production
@@ -148,8 +151,8 @@ Run one replica; storage still requires it, not only cron.
 ## Health and observability
 
 - `GET /api/health` is the Railway healthcheck. It returns `200` without
-  touching MySQL and is exempt from the edge origin secret so Railway can poll
-  the container directly.
+  touching MySQL and is the only edge-secret exemption (`GET`/`HEAD` on that
+  exact path) so Railway can poll the container directly.
 - `GET /api/ready` runs database, `/data` write/read/delete and mailer probes.
   In edge mode it requires the CloudFront origin secret; call it through the
   distribution or add `x-mattrax-edge-secret` when testing the origin.
@@ -163,12 +166,18 @@ Run one replica; storage still requires it, not only cron.
 
 1. Create MySQL and bind `DATABASE_URL`.
 2. Mount the volume at `/data`; set one replica.
-3. Set `ORIGIN`, `AUTH_SECRET` and the integration variables.
-4. Deploy with the healthcheck. Confirm `/api/health` is green.
-5. Create the CloudFront distribution (see [CloudFront](/operations/cloudfront)),
-   set `MATTRAX_EDGE=cloudfront` and the origin secret, and redeploy.
-6. Test a device check-in and a dashboard login through CloudFront before
-   changing DNS. Keep the Worker route as the rollback.
+3. Generate the edge secret and set `MATTRAX_EDGE=cloudfront` and
+   `MATTRAX_EDGE_ORIGIN_SECRET` **before the first deploy**. Without edge mode
+   the Railway public domain exposes the dashboard and API directly during
+   setup; with it, everything except `GET`/`HEAD /api/health` answers 403 until
+   CloudFront presents the same secret.
+4. Set `ORIGIN`, `AUTH_SECRET` and the integration variables.
+5. Deploy with the healthcheck. Confirm `/api/health` is green and a direct
+   `/api/version` is 403.
+6. Create the CloudFront distribution with the same origin secret (see
+   [CloudFront](/operations/cloudfront)), then test a device check-in and a
+   dashboard login through CloudFront before changing DNS. Keep the Worker
+   route as the rollback.
 
 ## Rolling back to Cloudflare
 

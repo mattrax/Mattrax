@@ -83,16 +83,21 @@ it runs on Workers. The Node host used by Railway builds the same runtime with
 [Railway hosting](/operations/railway) and [CloudFront](/operations/cloudfront)
 for the deployment and edge configuration:
 
-1. Point the Railway API at the same MySQL, R2 endpoint and secrets as the
-   Worker. Keep `SERVICES_TOKEN` for billing while both hosts run.
-2. Deploy the Node host and move `/api`, `/mdm` and `/scim` traffic to it.
-   Its pushes use each tenant's certificate over HTTP/2 and no longer call the
-   relay.
+1. Point the Railway API at the same MySQL and secrets as the Worker. The Node
+   host does not use R2: object storage is the `/data` volume. Copy the R2
+   objects into `/data/storage` using the same keys before the Node host is
+   authoritative for uploads and backups. Keep `SERVICES_TOKEN` for billing
+   while both hosts run.
+2. Set `MATTRAX_EDGE=cloudfront` and the origin secret on Railway before its
+   public domain is reachable, then put CloudFront in front and move `/api`,
+   `/mdm` and `/scim` traffic to it. Its pushes use each tenant's certificate
+   over HTTP/2 and no longer call the relay.
 3. Drain the Worker, then remove its routes and (once no Worker sends pushes)
    the relay's `SERVICES_TOKEN` use. Billing still uses the services token.
 
 Roll back by restoring the Worker routes; the relay is stateless and needs no
-migration. A self-hosted image needs no changes for either step.
+migration. Before the Worker serves uploads again, copy `/data/storage` back to
+R2 (same keys). A self-hosted image needs no changes for either step.
 
 ## Cloudflare resources
 

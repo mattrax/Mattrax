@@ -23,6 +23,8 @@ public hostname. Devices keep the `ServerURL` from their installed profile.
 - **Alternate domain name (CNAME)**: the canonical `ORIGIN` hostname.
 - **Viewer certificate**: the us-east-1 ACM certificate.
 - **Viewer protocol policy**: redirect HTTP to HTTPS. Minimum TLS 1.2.
+- **HTTP/3**: disable it for the distribution. Viewer mTLS is not supported on
+  HTTP/3; CloudFront requires an HTTP/2-capable distribution.
 - **Allowed methods**: GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE.
 - **Cache policy**: `CachingDisabled` for the whole distribution. The dashboard
   is server-rendered, and `/api`, `/mdm` and `/scim` must never be cached.
@@ -55,8 +57,9 @@ Add these CloudFront headers to the policy:
 
 The adapter ignores the PEM if it is absent, but Windows needs it to carry the
 leaf certificate through WSTEP. Serial and subject are mandatory for a device
-identity. `CloudFront-Viewer-Cert-Present` is `0` for a browser with no client
-certificate in optional mode.
+identity. The adapter requires `CloudFront-Viewer-Cert-Present: 1`; a missing
+header is treated as no certificate, and `0` is the normal browser case in
+optional mode.
 
 ### Host header
 
@@ -65,15 +68,19 @@ certificate in optional mode.
 domain, so add a viewer-request CloudFront Function that sets the origin host:
 
 ```js
+import cf from "cloudfront";
+
 function handler(event) {
   cf.updateRequestOrigin({ hostHeader: "mattrax-production.up.railway.app" });
   return event.request;
 }
 ```
 
-Replace the value with the Railway origin domain. Do not include `https://` or a
-port. If the Railway service is instead mapped to a custom origin hostname that
-already matches the viewer Host, this function can be omitted; test it first.
+Use **JavaScript runtime 2.0** for the function; origin modification is not
+available in runtime 1.0. Replace the value with the Railway origin domain. Do
+not include `https://` or a port. If the Railway service is instead mapped to a
+custom origin hostname that already matches the viewer Host, this function can
+be omitted; test it first.
 
 The Node server uses `ORIGIN` for links, cookies and WebAuthn, so the Railway
 hostname is not exposed to users.
@@ -96,7 +103,7 @@ openssl rand -base64 48
 
 Set `MATTRAX_EDGE=cloudfront` on Railway and redeploy. The Node boundary then:
 
-1. rejects any request that does not carry the secret (except
+1. rejects any request that does not carry the secret (except `GET`/`HEAD`
    `/api/health`, used by Railway's own healthcheck);
 2. removes every caller-supplied `x-device-identity-*`,
    `x-mattrax-*`, `CloudFront-*`, `x-forwarded-*`, `x-real-ip`,
@@ -142,15 +149,62 @@ openssl crl2pkcs7 -nocrl -certfile bundle.pem |
   openssl pkcs7 -print_certs -noout >/dev/null
 ```
 
-CloudFront limits a trust-store CA bundle to 64 KB. A fleet with very large
-retired-CA sets can exceed it; plan CA cleanup and rotation before that point.
+### Trust-store quota
+
+CloudFront's default limits are **25 certificates per CA bundle**, **1 MB per
+bundle**, **16 KB per certificate** and **chain depth 4**. Those are account
+quotas, not a 64 KB cap; the certificate-count limit is the one that usually
+bites a multi-tenant deployment. Count before cutover:
+
+```bash
+grep -c -- '-----BEGIN CERTIFICATE-----' apple-roots.pem
+docker compose -f apps/docker/docker-compose.yml exec -T mysql \
+  sh -c 'mysql --batch --raw --skip-column-names -umattrax -p"$MYSQL_PASSWORD" mattrax -e "
+    SELECT
+      (SELECT COUNT(*) FROM scep_ca) AS current_cas,
+      (SELECT COUNT(*) FROM scep_ca_trust
+       WHERE trust_until > UTC_TIMESTAMP()) AS retired_cas;
+  "'
+```
+
+The total (Apple roots + current tenant CAs + retired tenant CAs) must fit in
+the quota with headroom for the next rotation. If it does not:
+
+- request a Service Quotas increase for CloudFront's **Number of certificates
+  in CA bundle** and, if needed, **CA bundle size**; and
+- plan tenant-CA retirement so the bundle shrinks as trust windows expire.
+
+A per-tenant strategy is only needed if the quota cannot be raised. Splitting
+tenants across distributions/trust stores means separate hostnames and a
+profile refresh (the installed `ServerURL` is the hostname). CloudFront
+passthrough mode avoids the trust store but requires the origin to validate the
+client chain and possession; this slice does not implement that path, so do not
+use it as an unreviewed fallback.
+
 Even with a broad trust store, Mattrax still verifies the device signature and
 tenant CA in the application; CloudFront verification is an additional gate,
 not the authorization decision.
 
+### Trust-store rotation
+
+CloudFront reads the CA bundle from S3 **once** when the trust store is created.
+It does not follow later S3 changes, and has no CRL support. After adding a
+tenant CA or retiring one:
+
+1. rebuild and validate `bundle.pem`;
+2. upload it to the configured S3 object;
+3. edit the trust store and choose **Update trust store**;
+4. verify the trust store shows the expected certificate count;
+5. test a Windows management call and an Apple check-in before removing the
+   previous CA from the bundle.
+
+Keep a known-good bundle for rollback. The distribution association stays in
+place during the update.
+
 The certificate headers only reach the origin because the origin request policy
 forwards them. If devices fail to check in with no certificate logged, check
-that header forwarding and the trust store first.
+that header forwarding, the strict `CloudFront-Viewer-Cert-Present: 1` header,
+and the trust store first.
 
 ## DNS and cutover
 
@@ -192,6 +246,12 @@ unavailable until copied. See [Railway hosting](/operations/railway#storage).
 - Do not attach a Lambda@Edge function with body access: viewer bodies are
   truncated at 40 KB and origin bodies at 1 MB. The host-header CloudFront
   Function above does not read the body.
+- Node's default maximum HTTP header size is 16 KB. The forwarded certificate
+  PEM plus the app's cookies normally fit, but a large trust chain or many
+  oversized app headers can exceed it. If you see `431` or connection resets
+  before the app logs a request, raise it in the container with
+  `NODE_OPTIONS=--max-http-header-size=32768` (matching CloudFront's 32,768
+  header limit) and keep total client headers under that bound.
 - Mattrax applies its own limits (for example the Windows diagnostics upload
   cap). Those remain authoritative; CloudFront is not the place to shrink them.
 
@@ -211,12 +271,14 @@ unavailable until copied. See [Railway hosting](/operations/railway#storage).
 - **CloudFront**: watch 4xx/5xx rates, origin latency and cache statistics in
   the distribution metrics. Enable standard logs if you need per-request
   records; they contain the viewer IP and path, so treat them as personal data.
-- **Railway**: `/api/health` is polled by Railway for deployment health.
-  `/api/ready` is the deep check; through CloudFront it carries the origin
-  secret automatically. A direct call needs `x-mattrax-edge-secret`.
-- If you add a CloudFront origin health check, point it at `/api/health` (the
-  one path exempt from the origin secret) or configure the same custom header;
-  otherwise the origin correctly answers 403.
+- **Railway**: `GET /api/health` is polled by Railway for deployment health.
+  Only `GET`/`HEAD` on that exact path bypass the origin secret; `/health` and
+  other methods do not. `/api/ready` is the deep check; through CloudFront it
+  carries the origin secret automatically. A direct call needs
+  `x-mattrax-edge-secret`.
+- If you add a CloudFront origin health check, point it at `GET /api/health`
+  (the one exempt request) or configure the same custom header; otherwise the
+  origin correctly answers 403.
 - **Common errors**:
   - `403` from the Node origin: the origin secret is missing or mismatched, or
     `MATTRAX_EDGE` is set without the secret.
@@ -226,8 +288,14 @@ unavailable until copied. See [Railway hosting](/operations/railway#storage).
     host-header function points at the wrong service.
   - Device check-ins work but audit IPs are missing: the origin request policy
     is not forwarding `CloudFront-Viewer-Address`.
+  - IPv6 clients share a rate-limit bucket or audit address: check the
+    `CloudFront-Viewer-Address` value and the adapter version. CloudFront sends
+    unbracketed `IPv6:port`; the final `:port` must be removed with
+    `lastIndexOf(":")`, not treated as part of the address. A 5-digit port must
+    not collapse the key to `local`.
   - Windows identity is missing while Apple works: the PEM header is not
-    forwarded or the certificate has no CN.
+    forwarded, `CloudFront-Viewer-Cert-Present` is not exactly `1`, or the
+    certificate has no CN.
 
 ## Rollback to Cloudflare
 
