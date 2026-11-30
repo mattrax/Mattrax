@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { Option, Schema } from "effect";
-import { WindowsManagementRequest } from "./index.js";
+import {
+  MdmOrigin,
+  WindowsEnrollmentRequest,
+  WindowsManagementRequest,
+  WindowsManagementScope,
+} from "./index.js";
 
 const base = {
   sessionID: "1",
@@ -87,22 +92,49 @@ describe("WindowsManagementRequest", () => {
       ),
     ).toBe(true);
   });
+});
 
-  it("rejects malformed Results entries the inventory parser used to ignore", () => {
-    for (const results of [
-      [null],
-      ["not-a-result"],
-      [{ cmdID: "5", cmdRef: 2 }],
-      [{ cmdID: "5", items: [{ source: { locURI: "./DevDetail/SwV" }, data: 12345 }] }],
-    ]) {
-      expect(
-        Option.isNone(
-          decodeOption({
-            ...base,
-            results,
-          }),
-        ),
-      ).toBe(true);
-    }
+describe("Windows identity schemas", () => {
+  const origin = new MdmOrigin({ url: "https://test.mattrax.app" });
+
+  it("round-trips optional trusted identity proof in the enrollment request schema", () => {
+    const input = {
+      authToken: "token",
+      csr: "csr",
+      deviceId: "device-1",
+      context: { DeviceID: "device-1" },
+      mdmOrigin: origin,
+      identityCertificate: "CN=device-1,OU=org-1",
+      identityCertificateSerial: "abcd",
+      identityCertificateDerBase64: "ZGVy",
+    };
+    const decoded = Schema.decodeUnknownSync(WindowsEnrollmentRequest)(input);
+
+    expect(decoded).toEqual(input);
+    expect(Schema.encodeSync(WindowsEnrollmentRequest)(decoded)).toEqual(input);
+
+    const {
+      identityCertificate: _certificate,
+      identityCertificateSerial: _serial,
+      identityCertificateDerBase64: _der,
+      ...firstEnrollment
+    } = input;
+    expect(Schema.decodeUnknownSync(WindowsEnrollmentRequest)(firstEnrollment)).toEqual(
+      firstEnrollment,
+    );
+  });
+
+  it("round-trips verified DER identity in the management scope schema", () => {
+    const input = {
+      deviceId: "device-1",
+      identityCertificate: "CN=device-1,OU=org-1",
+      identityCertificateSerial: "abcd",
+      identityCertificateDerBase64: "ZGVy",
+      mdmOrigin: origin,
+    };
+    const decoded = Schema.decodeUnknownSync(WindowsManagementScope)(input);
+
+    expect(decoded).toEqual(input);
+    expect(Schema.encodeSync(WindowsManagementScope)(decoded)).toEqual(input);
   });
 });

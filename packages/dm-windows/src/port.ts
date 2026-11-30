@@ -61,7 +61,7 @@ export type WindowsDiscoveryRequest = {
   readonly osEdition: number;
   readonly authPolicies: ReadonlyArray<string>;
   readonly mdmOrigin: WindowsMdmOrigin;
-} & WindowsCheckinContext;
+} & Pick<WindowsCheckinContext, "tenantToken" | "clientIp" | "userAgent">;
 
 export type WindowsDiscoveryResult = {
   readonly authPolicy: string;
@@ -179,9 +179,10 @@ export class WindowsCheckinError extends Data.TaggedError("WindowsCheckinError")
  * not require the Apple check-in graph (or any database at all). A caller that
  * only wants the wire codec can provide a small in-memory implementation.
  *
- * `checkin` owns every persistence decision, including recording the
- * `ManagementCheckin` device event. The protocol only encodes the returned
- * commands.
+ * `checkin` owns every persistence decision. The protocol only encodes the
+ * returned commands. Implementations also own device authentication; the
+ * protocol trusts the request context the host supplies, so mount the routes
+ * only with an authenticated adapter (Cloud does).
  */
 export interface WindowsCheckinPortContract {
   readonly discovery: (

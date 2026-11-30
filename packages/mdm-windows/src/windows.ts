@@ -1077,9 +1077,7 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
   const tenantQuery = (token: string | undefined): string =>
     token?.trim() ? `?tenant=${encodeURIComponent(token.trim())}` : "";
 
-  // Referenced by `windowsManagementCheckin` to record its acknowledgement
-  // event. The object is fully constructed before any method can run.
-  const backend: WindowsBackend = {
+  return {
     windowsDiscovery: (
       request: WindowsDiscoveryRequest,
     ): Effect.Effect<WindowsDiscoveryResponse, UnknownDevice | InternalServerError> => {
@@ -3088,24 +3086,6 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
           { concurrency: 2, discard: true },
         );
 
-        // The check-in event is an acknowledgement: the device has already
-        // received its policy and commands once we return them. Recording it
-        // here keeps the persistence decision beside every other write, and a
-        // failure is logged rather than changing the SyncML status.
-        yield* backend
-          .windowsDeviceEvent(scope, { _tag: "ManagementCheckin", deviceId: scope.deviceId })
-          .pipe(
-            Effect.catchCause((cause) =>
-              Cause.hasInterrupts(cause)
-                ? Effect.failCause(
-                    Cause.fromReasons<never>(cause.reasons.filter(Cause.isInterruptReason)),
-                  )
-                : Effect.logWarning(
-                    `Windows device event failed for ${scope.deviceId}: ${String(cause)}`,
-                  ),
-            ),
-          );
-
         return { commands };
       }).pipe(
         Effect.tapCause((cause) =>
@@ -3463,8 +3443,6 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
         ),
       ),
   };
-
-  return backend;
 };
 
 /**

@@ -41,6 +41,46 @@ const backend = (overrides?: Partial<Backend>): Backend =>
 
 const origin = { url: "https://mdm.example.test" };
 
+const identity = {
+  identityCertificate: "CN=device-1,OU=org-1",
+  identityCertificateSerial: "abcd",
+  identityCertificateDerBase64: "ZGVy",
+};
+
+const enrollment = {
+  authToken: "enroll-token",
+  csr: "csr",
+  deviceId: "device-1",
+  deviceName: "DESKTOP-TEST",
+  enrollmentType: "Full",
+  context: { DeviceID: "device-1" },
+  mdmOrigin: origin,
+  tenantToken: "tenant-token",
+  clientIp: "203.0.113.9",
+  userAgent: "Windows MDM/1.0",
+  ...identity,
+};
+
+const checkin = {
+  scope: {
+    deviceId: "device-1",
+    tenantToken: "tenant-token",
+    clientIp: "203.0.113.9",
+    userAgent: "Windows MDM/1.0",
+    mdmOrigin: origin,
+    ...identity,
+  },
+  request: {
+    sessionID: "1",
+    msgID: "1",
+    source: "device-1",
+    target: "https://mdm.example.test/mdm/windows/management",
+    statuses: [],
+    alerts: [],
+    results: [],
+  },
+};
+
 describe("WindowsCheckinPort from ManagementBackend", () => {
   it("translates the protocol discovery request into the backend contract", async () => {
     let received: Parameters<Backend["windowsDiscovery"]>[0] | undefined;
@@ -86,7 +126,76 @@ describe("WindowsCheckinPort from ManagementBackend", () => {
     expect(result.enrollmentServiceUrl).toBe("https://enroll");
   });
 
-  it("passes the protocol scope and SyncML request through to the backend", async () => {
+  it("forwards the policy token and request context", async () => {
+    let received:
+      | {
+          authToken: string;
+          context: Parameters<Backend["getWindowsEnrollmentPolicy"]>[1];
+        }
+      | undefined;
+    const port = makeWindowsCheckinPort(
+      backend({
+        getWindowsEnrollmentPolicy: (authToken, context) => {
+          received = { authToken, context };
+
+          return Effect.succeed({
+            minimalKeyLength: "2048",
+            certificateValidityPeriodSeconds: "31536000",
+            renewalPeriodSeconds: "18144000",
+            authToken,
+          });
+        },
+      }),
+    );
+
+    const result = await Effect.runPromise(
+      port.policy({
+        authToken: "policy-token",
+        tenantToken: "tenant-token",
+        clientIp: "203.0.113.9",
+        userAgent: "Windows MDM/1.0",
+      }),
+    );
+
+    expect(received).toEqual({
+      authToken: "policy-token",
+      context: {
+        tenantToken: "tenant-token",
+        clientIp: "203.0.113.9",
+        userAgent: "Windows MDM/1.0",
+      },
+    });
+    expect(result.authToken).toBe("policy-token");
+  });
+
+  it("forwards enrollment identity and MdmOrigin into the backend contract", async () => {
+    let received: Parameters<Backend["windowsEnroll"]>[0] | undefined;
+    const port = makeWindowsCheckinPort(
+      backend({
+        windowsEnroll: (request) => {
+          received = request;
+
+          return Effect.succeed({
+            deviceId: "device-1",
+            signedCertificate: "signed",
+            identityCertificate: "identity",
+            username: "device-1",
+            secret: "secret",
+            providerId: "Mattrax",
+          });
+        },
+      }),
+    );
+
+    await Effect.runPromise(port.enroll(enrollment));
+
+    expect(received).toMatchObject(identity);
+    expect(received?.mdmOrigin).toBeInstanceOf(MdmOrigin);
+    expect(received?.mdmOrigin.url).toBe(origin.url);
+    expect(received?.context).toEqual({ DeviceID: "device-1" });
+  });
+
+  it("passes the protocol scope, identity proof and SyncML request to the backend", async () => {
     let received:
       | {
           scope: Parameters<Backend["windowsManagementCheckin"]>[0];
@@ -105,43 +214,71 @@ describe("WindowsCheckinPort from ManagementBackend", () => {
       }),
     );
 
-    const response = await Effect.runPromise(
-      port.checkin({
-        scope: {
-          deviceId: "device-1",
-          identityCertificate: "CN=device-1,OU=org-1",
-          identityCertificateSerial: "abcd",
-          tenantToken: "tenant-token",
-          clientIp: "203.0.113.9",
-          userAgent: "Windows MDM/1.0",
-          mdmOrigin: origin,
-        },
-        request: {
-          sessionID: "1",
-          msgID: "1",
-          source: "device-1",
-          target: "https://mdm.example.test/mdm/windows/management",
-          statuses: [],
-          alerts: [],
-          results: [],
-        },
-      }),
-    );
+    const response = await Effect.runPromise(port.checkin(checkin));
 
     expect(received?.scope).toMatchObject({
       deviceId: "device-1",
-      identityCertificate: "CN=device-1,OU=org-1",
       tenantToken: "tenant-token",
+      ...identity,
     });
     expect(received?.scope.mdmOrigin).toBeInstanceOf(MdmOrigin);
+    expect(received?.scope.mdmOrigin.url).toBe(origin.url);
     expect(received?.request).toMatchObject({ sessionID: "1", source: "device-1" });
     expect(response.commands).toEqual([
       { kind: "Get", cmdID: "2", locURI: "./DevInfo/DevId" },
     ]);
   });
 
-  it("reduces backend failures to the protocol decisions", async () => {
-    const notRecorded = await Effect.runPromise(
+  it("emits the ManagementCheckin event after a successful check-in", async () => {
+    const events: Array<Parameters<Backend["windowsDeviceEvent"]>[1]> = [];
+    const port = makeWindowsCheckinPort(
+      backend({
+        windowsManagementCheckin: () => Effect.succeed({ commands: [] }),
+        windowsDeviceEvent: (_scope, event) =>
+          Effect.sync(() => {
+            events.push(event);
+          }),
+      }),
+    );
+
+    await Effect.runPromise(port.checkin(checkin));
+
+    expect(events).toEqual([{ _tag: "ManagementCheckin", deviceId: "device-1" }]);
+  });
+
+  it("does not emit the ManagementCheckin event when the check-in fails", async () => {
+    const events: Array<Parameters<Backend["windowsDeviceEvent"]>[1]> = [];
+    const port = makeWindowsCheckinPort(
+      backend({
+        windowsManagementCheckin: () => Effect.fail(new UnknownDevice()),
+        windowsDeviceEvent: (_scope, event) =>
+          Effect.sync(() => {
+            events.push(event);
+          }),
+      }),
+    );
+
+    const result = await Effect.runPromise(port.checkin(checkin).pipe(Effect.flip));
+
+    expect(result).toMatchObject({ kind: "unknown_device" });
+    expect(events).toEqual([]);
+  });
+
+  it("logs a device-event failure without changing the check-in response", async () => {
+    const port = makeWindowsCheckinPort(
+      backend({
+        windowsManagementCheckin: () => Effect.succeed({ commands: [] }),
+        windowsDeviceEvent: () => Effect.fail(new InternalServerError()),
+      }),
+    );
+
+    const response = await Effect.runPromise(port.checkin(checkin));
+
+    expect(response.commands).toEqual([]);
+  });
+
+  it("reduces backend failures to the protocol decisions on every operation", async () => {
+    const discoveryFailure = await Effect.runPromise(
       makeWindowsCheckinPort(
         backend({ windowsDiscovery: () => Effect.fail(new UnknownDevice()) }),
       )
@@ -155,7 +292,7 @@ describe("WindowsCheckinPort from ManagementBackend", () => {
         })
         .pipe(Effect.flip),
     );
-    const recorded = await Effect.runPromise(
+    const recordedFailure = await Effect.runPromise(
       makeWindowsCheckinPort(
         backend({ windowsDiscovery: () => Effect.fail(new UnknownDevice({ recorded: true })) }),
       )
@@ -169,24 +306,33 @@ describe("WindowsCheckinPort from ManagementBackend", () => {
         })
         .pipe(Effect.flip),
     );
-    const internal = await Effect.runPromise(
+    const policyFailure = await Effect.runPromise(
       makeWindowsCheckinPort(
-        backend({ windowsDiscovery: () => Effect.fail(new InternalServerError()) }),
+        backend({ getWindowsEnrollmentPolicy: () => Effect.fail(new InternalServerError()) }),
       )
-        .discovery({
-          requestVersion: "5.0",
-          deviceType: "CIMClient_Windows",
-          applicationVersion: "10.0",
-          osEdition: 48,
-          authPolicies: ["OnPremise"],
-          mdmOrigin: origin,
-        })
+        .policy({ authToken: "token" })
+        .pipe(Effect.flip),
+    );
+    const enrollFailure = await Effect.runPromise(
+      makeWindowsCheckinPort(
+        backend({ windowsEnroll: () => Effect.fail(new UnknownDevice()) }),
+      )
+        .enroll(enrollment)
+        .pipe(Effect.flip),
+    );
+    const checkinFailure = await Effect.runPromise(
+      makeWindowsCheckinPort(
+        backend({ windowsManagementCheckin: () => Effect.fail(new UnknownDevice()) }),
+      )
+        .checkin(checkin)
         .pipe(Effect.flip),
     );
 
-    expect(notRecorded).toMatchObject({ kind: "unknown_device", recorded: false });
-    expect(recorded).toMatchObject({ kind: "unknown_device", recorded: true });
-    expect(internal).toMatchObject({ kind: "internal_error", recorded: false });
+    expect(discoveryFailure).toMatchObject({ kind: "unknown_device", recorded: false });
+    expect(recordedFailure).toMatchObject({ kind: "unknown_device", recorded: true });
+    expect(policyFailure).toMatchObject({ kind: "internal_error", recorded: false });
+    expect(enrollFailure).toMatchObject({ kind: "unknown_device" });
+    expect(checkinFailure).toMatchObject({ kind: "unknown_device" });
   });
 
   it("forwards protocol faults to the backend recorder", async () => {
@@ -214,5 +360,19 @@ describe("WindowsCheckinPort from ManagementBackend", () => {
       code: "missing_token",
       tenantToken: "tenant-token",
     });
+  });
+
+  it("treats a missing backend recorder as a no-op", async () => {
+    const port = makeWindowsCheckinPort(backend({ windowsRecordFailure: undefined }));
+
+    await expect(
+      Effect.runPromise(
+        port.recordFailure!({
+          phase: "command",
+          code: "invalid_syncml",
+          message: "Invalid SyncML request",
+        }),
+      ),
+    ).resolves.toBeUndefined();
   });
 });

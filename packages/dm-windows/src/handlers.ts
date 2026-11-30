@@ -139,6 +139,12 @@ function managementHandler(request: HttpServerRequest.HttpServerRequest) {
   });
 }
 
+/**
+ * Protocol routes only. They trust the request context assembled from the
+ * deployment boundary's mTLS identity headers, so they must be mounted with an
+ * authenticated `WindowsCheckinPort` adapter; a bare fake port is for tests
+ * and must authenticate its own callers.
+ */
 export const windowsMdmRoutes = Layer.mergeAll(
   HttpRouter.add(
     "POST",

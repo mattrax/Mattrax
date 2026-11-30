@@ -152,8 +152,13 @@ export const makeWindowsMdmService = (
    * A port failure carries whether the backend already wrote it to the
    * durable history, so an unattributable failure is still recorded here.
    */
+  const protocolFailure = (cause: unknown): WindowsCheckinError | undefined =>
+    Predicate.isTagged(cause, "WindowsCheckinError")
+      ? (cause as WindowsCheckinError)
+      : undefined;
+
   const checkinError = (message: string, cause: unknown) => {
-    const failure = cause instanceof WindowsCheckinError ? cause : undefined;
+    const failure = protocolFailure(cause);
     const recorded = failure?.recorded === true;
     const backendCause = failure?.cause ?? cause;
 
@@ -203,11 +208,12 @@ export const makeWindowsMdmService = (
 
       if (mdmError?.recorded) return Effect.void;
 
+      const portError = protocolFailure(error);
       const code =
         mdmError?.code ??
-        (Predicate.isTagged(error, "UnknownDevice")
+        (portError?.kind === "unknown_device"
           ? "unknown_device"
-          : Predicate.isTagged(error, "InternalServerError")
+          : portError?.kind === "internal_error"
             ? "internal_error"
             : "soap_fault");
 
