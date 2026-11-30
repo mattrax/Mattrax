@@ -43,7 +43,15 @@ import {
 } from "@mattrax/enterprise-api";
 import { makeEmailTransport } from "@mattrax/enterprise-backend";
 import type { EmailTransport, OutboundEmailMessage } from "@mattrax/email";
-import { makeDb, request, requireField, runEffect, schema } from "./helpers.js";
+import {
+  makeDb,
+  makeTestR2,
+  request,
+  requireField,
+  runEffect,
+  schema,
+  makeTestEnterpriseConfig,
+} from "./helpers.js";
 
 if (typeof crypto !== "undefined" && crypto.subtle !== undefined) {
   try {
@@ -166,7 +174,7 @@ const makeContext = async (
     storage?: any;
     analytics?: any;
     auth?: { requireStepUp?: (request: any, action: any) => Effect.Effect<any, any> };
-    android?: Parameters<typeof createEnterpriseService>[0]["android"];
+    android?: Parameters<typeof makeTestEnterpriseConfig>[0]["android"];
     enrollmentProfileTtlSeconds?: number;
   } = {},
 ) => {
@@ -202,21 +210,22 @@ const makeContext = async (
     ...overrides.auth,
   };
 
-  const service = createEnterpriseService({
-    db,
-    schema,
-    origin,
-    // SAFETY: this test never reaches R2; the service only stores the binding.
-    storage: overrides.storage ?? ({} as any),
-    // SAFETY: the fake only implements the auth methods these tests exercise.
-    auth: auth as any,
-    authSecret: overrides.authSecret === null ? undefined : (overrides.authSecret ?? authSecret),
-    apns: overrides.apns,
-    android: overrides.android,
-    email: overrides.email,
-    analytics: overrides.analytics,
-    enrollmentProfileTtlSeconds: overrides.enrollmentProfileTtlSeconds,
-  });
+  const service = createEnterpriseService(
+    makeTestEnterpriseConfig({
+      db,
+      schema,
+      origin,
+      r2: makeTestR2(overrides.storage),
+      // SAFETY: the fake only implements the auth methods these tests exercise.
+      auth: auth as any,
+      authSecret: overrides.authSecret === null ? undefined : (overrides.authSecret ?? authSecret),
+      apns: overrides.apns,
+      android: overrides.android,
+      email: overrides.email,
+      analytics: overrides.analytics,
+      enrollmentProfileTtlSeconds: overrides.enrollmentProfileTtlSeconds,
+    }),
+  );
 
   return { db, service, auth, user, headers: { cookie: "mattrax_session=test" } };
 };
@@ -1348,7 +1357,9 @@ describe("enterprise service tenant flow", () => {
       service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
     );
 
-    await expect(runEffect(service.deleteTenant(request(headers), tenant.id))).rejects.toMatchObject({
+    await expect(
+      runEffect(service.deleteTenant(request(headers), tenant.id)),
+    ).rejects.toMatchObject({
       _tag: "EnterpriseTenantTeardownFailed",
       step: "storage",
       message: expect.stringContaining("The tenant was kept"),
@@ -3816,7 +3827,9 @@ describe("enterprise service APNs", () => {
 
   // SAFETY: the service only checks that Android delivery is configured; every
   // outbound Google call goes through the injected fake below.
-  const androidConfig = {} as NonNullable<Parameters<typeof createEnterpriseService>[0]["android"]>;
+  const androidConfig = {} as NonNullable<
+    Parameters<typeof makeTestEnterpriseConfig>[0]["android"]
+  >;
 
   const makeAndroidDeleteService = (
     deleteDevice: (input: { deviceName: string }) => Effect.Effect<void, GoogleApiError>,

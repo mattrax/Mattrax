@@ -399,7 +399,7 @@ export { makeAuthLive, sessionCookie } from "./Account/auth.ts";
 export { makeAppAuth } from "./Account/auth.ts";
 export type { AppAuthService } from "./Account/auth.ts";
 
-export type { AuthLiveOptions } from "./Account/auth.ts";
+export type { AuthLiveOptions, AuthLiveServices } from "./Account/auth.ts";
 
 export { makeEnterpriseAuthLive } from "./Identity/enterpriseAuth.ts";
 
@@ -866,7 +866,6 @@ export { extractMobileconfigPlist, parseMobileconfigPreview } from "./Policy/mob
 
 export {
   R2Storage,
-  R2StorageLive,
   base64ToBytes,
   bytesToBase64,
   sha256Hex as storageSha256Hex,

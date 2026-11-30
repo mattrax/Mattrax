@@ -27,7 +27,14 @@ import {
 } from "@mattrax/enterprise-backend";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
 import { permissionForMethod } from "@mattrax/enterprise-identity";
-import { makeDb, request, runEffect, schema } from "./helpers.js";
+import {
+  makeDb,
+  makeTestEnterpriseConfig,
+  makeTestR2,
+  request,
+  runEffect,
+  schema,
+} from "./helpers.js";
 
 const now = new Date("2026-11-16T12:00:00.000Z");
 
@@ -674,16 +681,18 @@ describe("handler enforcement", () => {
       verifyEmailChange: () => Effect.succeed({ status: "ok" }),
     };
 
-    const service = createEnterpriseService({
-      db,
-      schema,
-      origin: "https://enterprise.test",
-      // SAFETY: no script path touches R2; the service only stores the binding.
-      storage: {} as never,
-      // SAFETY: the fake implements only the auth methods these handlers use.
-      auth: auth as never,
-      authSecret: "script-test-secret",
-    });
+    const service = createEnterpriseService(
+      makeTestEnterpriseConfig({
+        db,
+        schema,
+        origin: "https://enterprise.test",
+        // SAFETY: no script path touches R2; the service only stores the binding.
+        r2: makeTestR2(),
+        // SAFETY: the fake implements only the auth methods these handlers use.
+        auth: auth as never,
+        authSecret: "script-test-secret",
+      }),
+    );
 
     return { db, service, headers: { cookie: "mattrax_session=test" } };
   };
@@ -783,18 +792,20 @@ describe("handler enforcement", () => {
 
     const outsider = makeDb({ account: [user], organization: [organization] });
 
-    const service = createEnterpriseService({
-      db: outsider,
-      schema,
-      origin: "https://enterprise.test",
-      // SAFETY: the outsider path fails in auth before any storage call.
-      storage: {} as never,
-      // SAFETY: only requireUser is reached for an unauthenticated caller.
-      auth: {
-        requireUser: () => Effect.fail(new EnterpriseUnauthorized({ message: "no" })),
-      } as never,
-      authSecret: "script-test-secret",
-    });
+    const service = createEnterpriseService(
+      makeTestEnterpriseConfig({
+        db: outsider,
+        schema,
+        origin: "https://enterprise.test",
+        // SAFETY: the outsider path fails in auth before any storage call.
+        r2: makeTestR2(),
+        // SAFETY: only requireUser is reached for an unauthenticated caller.
+        auth: {
+          requireUser: () => Effect.fail(new EnterpriseUnauthorized({ message: "no" })),
+        } as never,
+        authSecret: "script-test-secret",
+      }),
+    );
 
     const denied = await runEffect(
       service

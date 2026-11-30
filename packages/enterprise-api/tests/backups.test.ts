@@ -1,5 +1,6 @@
 import { Effect, Schema } from "effect";
 import { describe, expect, it } from "vitest";
+import { R2 } from "@mattrax/enterprise-core";
 import type { R2Bucket } from "@mattrax/enterprise-core";
 import {
   EnterpriseBadRequest,
@@ -16,7 +17,14 @@ import {
   describeBackupError,
 } from "@mattrax/enterprise-backend";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
-import { makeDb, request, runEffect, schema } from "./helpers.js";
+import {
+  makeDb,
+  makeTestR2,
+  request,
+  runEffect,
+  schema,
+  makeTestEnterpriseConfig,
+} from "./helpers.js";
 
 const origin = "https://enterprise.test";
 
@@ -99,6 +107,10 @@ const makeStorage = (): FakeStorage => {
   return storage;
 };
 
+/** Run a storage-backed helper with the same fake the service receives. */
+const runWithStorage = <A, E>(effect: Effect.Effect<A, E, R2>, storage: R2Bucket) =>
+  runEffect(effect.pipe(Effect.provideService(R2, R2.make(storage))));
+
 const makeContext = (role = "owner") => {
   const db = makeDb();
   const timestamp = new Date();
@@ -154,19 +166,19 @@ const makeContext = (role = "owner") => {
     verifyEmailChange: () => Effect.succeed({ status: "ok" }),
   };
 
-  const service = createEnterpriseService({
-    // SAFETY: the in-memory fake implements the query/insert/update surface the
-    // service uses at runtime, but not the full `Db` service type.
-    db,
-    schema,
-    origin,
-    // SAFETY: the fake exposes the R2 methods backups call; it is not a full
-    // `R2Bucket` (no signing, no metadata).
-    storage,
-    // SAFETY: the fake only implements the auth methods these tests exercise.
-    auth: auth as any,
-    authSecret: "backup-test-secret",
-  });
+  const service = createEnterpriseService(
+    makeTestEnterpriseConfig({
+      // SAFETY: the in-memory fake implements the query/insert/update surface the
+      // service uses at runtime, but not the full `Db` service type.
+      db,
+      schema,
+      origin,
+      r2: makeTestR2(storage),
+      // SAFETY: the fake only implements the auth methods these tests exercise.
+      auth: auth as any,
+      authSecret: "backup-test-secret",
+    }),
+  );
 
   return { db, service, storage };
 };
@@ -175,11 +187,12 @@ describe("tenant backup runs", () => {
   it("writes the export bundle to a deterministic tenant-scoped key and records success", async () => {
     const { db, storage } = makeContext();
 
-    const result = await runEffect(
-      runTenantBackup(db, storage, "org-1", "manual", {
+    const result = await runWithStorage(
+      runTenantBackup(db, "org-1", "manual", {
         now,
         actor: { accountId: "user-1", email: "owner@example.com" },
       }),
+      storage,
     );
 
     expect(result.status).toBe("succeeded");
@@ -211,7 +224,10 @@ describe("tenant backup runs", () => {
     const { db, storage } = makeContext();
     storage.failNextPut();
 
-    const result = await runEffect(runTenantBackup(db, storage, "org-1", "scheduled", { now }));
+    const result = await runWithStorage(
+      runTenantBackup(db, "org-1", "scheduled", { now }),
+      storage,
+    );
 
     expect(result.status).toBe("failed");
     expect(result.r2Key).toBeNull();
@@ -243,11 +259,12 @@ describe("tenant backup runs", () => {
       createdAt: new Date(),
       updatedAt: new Date(),
     });
-    await runEffect(runTenantBackup(db, storage, "org-1", "manual", { now }));
-    await runEffect(
-      runTenantBackup(db, storage, "org-2", "manual", {
+    await runWithStorage(runTenantBackup(db, "org-1", "manual", { now }), storage);
+    await runWithStorage(
+      runTenantBackup(db, "org-2", "manual", {
         now: new Date(now.getTime() + 1_000),
       }),
+      storage,
     );
 
     const first = await runEffect(listTenantBackups(db, "org-1"));
@@ -308,7 +325,7 @@ describe("backup retention", () => {
       },
     );
 
-    const pruned = await runEffect(pruneBackups(db, storage, { now, retentionDays: 30 }));
+    const pruned = await runWithStorage(pruneBackups(db, { now, retentionDays: 30 }), storage);
 
     expect(pruned).toEqual({ runsDeleted: 1, objectsDeleted: 1 });
     expect(storage.objects.has(oldKey)).toBe(false);
@@ -332,7 +349,7 @@ describe("backup retention", () => {
       retention: "default",
     });
 
-    const pruned = await runEffect(pruneBackups(db, storage, { now, retentionDays: 0 }));
+    const pruned = await runWithStorage(pruneBackups(db, { now, retentionDays: 0 }), storage);
 
     expect(pruned).toEqual({ runsDeleted: 0, objectsDeleted: 0 });
     expect(db.store.backup_run).toHaveLength(1);
@@ -358,7 +375,9 @@ describe("scheduled backup sweep", () => {
     };
 
     const result = await runEffect(
-      runScheduledBackups(db, storage, { now, concurrency: 2, retentionDays: 30 }),
+      runScheduledBackups(db, { now, concurrency: 2, retentionDays: 30 }).pipe(
+        Effect.provideService(R2, R2.make(storage)),
+      ),
     );
 
     expect(result).toEqual({

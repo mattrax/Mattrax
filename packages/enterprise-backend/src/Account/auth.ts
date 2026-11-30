@@ -9,7 +9,12 @@ import {
   TOTP_MODULE_ID,
 } from "@mattrax/enterprise-domain";
 import { AuthApi } from "@mattrax/enterprise-domain";
-import type { AppAuthSession, AppAuthSessions, AuthClaims } from "@mattrax/enterprise-domain";
+import type {
+  AppAuthSession,
+  AppAuthSessions,
+  AuthClaims,
+  StepUpService,
+} from "@mattrax/enterprise-domain";
 import {
   Database,
   makePasskeyRegistrationServices,
@@ -301,13 +306,22 @@ export const makePasskeyProtocolLayer = (
     }),
   );
 
+/**
+ * The auth graph's service surface. The upstream layer is built from an
+ * untyped definition, so this is the one place the adapter names its output:
+ * the signed-in auth service and the step-up factor verifier. Keeping it
+ * explicit stops the requirement channel at the app boundary collapsing to
+ * `unknown`.
+ */
+export type AuthLiveServices = Auth.AuthService<"mattrax/auth", AuthClaims> | StepUpService;
+
 export const makeAuthLive = ({
   appAuth,
   cryptoLayer,
   authSecret,
   origin,
   trustedOrigins,
-}: AuthLiveOptions) => {
+}: AuthLiveOptions): Layer.Layer<AuthLiveServices, unknown, Db> => {
   const LifecycleHooksLive = Layer.effect(
     Hooks.LifecycleHooks,
     Effect.gen(function* () {
@@ -849,5 +863,8 @@ export const makeAuthLive = ({
     Layer.provide(cryptoLayer),
   );
 
-  return Layer.merge(withRequestBinding, stepUpLayer);
+  // SAFETY: the upstream definition is intentionally untyped at this adapter
+  // boundary. The two services below are exactly the keys the auth graph and
+  // its step-up companion provide.
+  return Layer.merge(withRequestBinding, stepUpLayer) as Layer.Layer<AuthLiveServices>;
 };

@@ -3,7 +3,7 @@ import { FetchHttpClient } from "effect/http";
 import { getTableName } from "drizzle-orm";
 import { beforeAll, describe, expect, it } from "vitest";
 import * as pkijs from "pkijs";
-import { Db } from "@mattrax/enterprise-core";
+import { Db, R2 } from "@mattrax/enterprise-core";
 import { TestConsole } from "effect/testing";
 import { pruneWebhookDeliveries } from "@mattrax/mdm-core";
 import { sweepWindowsStateCommands } from "@mattrax/mdm-windows";
@@ -16,7 +16,7 @@ import {
   VPP_CLIENT_LOAD_FAILED,
 } from "../src/Tenant/maintenance.ts";
 import { ServerCertificateProbeError } from "../src/Scep/serverCertificate.ts";
-import { makeDb, runEffect } from "./helpers.js";
+import { makeDb, makeTestR2, runEffect } from "./helpers.js";
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -1546,7 +1546,11 @@ describe("maintenance Apps and Books client", () => {
             typeof entry === "string" ? entry : JSON.stringify(entry),
           ),
         };
-      }).pipe(Effect.provide(Layer.merge(TestConsole.layer, FetchHttpClient.layer))),
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(TestConsole.layer, FetchHttpClient.layer, Layer.succeed(R2, makeTestR2())),
+        ),
+      ),
     );
 
     // The sweep was skipped, the run still finished, and nothing died.
@@ -1660,7 +1664,7 @@ describe("maintenance handover archive retention", () => {
     downloadedAt: null,
   });
 
-  it("prunes expired rows without storage and keeps live ones", async () => {
+  it("prunes expired and downloaded rows and keeps live ones", async () => {
     const db = makeDb();
 
     db.store.device_handover_archive.push(
@@ -1679,7 +1683,7 @@ describe("maintenance handover archive retention", () => {
     expect(db.store.device_handover_archive.map((row: any) => row.id)).toEqual(["live"]);
   });
 
-  it("deletes the sealed object before the row when storage is available", async () => {
+  it("deletes the sealed object before the row", async () => {
     const db = makeDb();
     const objects = new Set(["handovers/org-1/expired.json"]);
     const deleted: string[] = [];
@@ -1705,9 +1709,11 @@ describe("maintenance handover archive retention", () => {
         now,
         auditRetentionDays: 0,
         credentialAlerts: false,
+      }).pipe(
+        Effect.provideService(Db, db),
         // SAFETY: the fake implements the R2 operations this step uses.
-        storage: storage as any,
-      }).pipe(Effect.provideService(Db, db)),
+        Effect.provideService(R2, R2.make(storage as any)),
+      ),
     );
 
     expect(result.purgedHandoverArchives).toBe(1);
@@ -1737,9 +1743,11 @@ describe("maintenance handover archive retention", () => {
         now,
         auditRetentionDays: 0,
         credentialAlerts: false,
+      }).pipe(
+        Effect.provideService(Db, db),
         // SAFETY: the fake implements the R2 operations this step uses.
-        storage: storage as any,
-      }).pipe(Effect.provideService(Db, db)),
+        Effect.provideService(R2, R2.make(storage as any)),
+      ),
     );
 
     expect(result.purgedHandoverArchives).toBe(0);
@@ -1768,7 +1776,7 @@ describe("maintenance diagnostic archive retention", () => {
     updatedAt: new Date(now.getTime() - ageDays * DAY),
   });
 
-  it("prunes keyless expired rows without storage but keeps R2-backed rows", async () => {
+  it("prunes expired rows and keeps live ones", async () => {
     const db = makeDb();
 
     db.store.device_diagnostics_archive.push(
@@ -1783,14 +1791,11 @@ describe("maintenance diagnostic archive retention", () => {
       ),
     );
 
-    expect(result.purgedDiagnosticsArchives).toBe(1);
-    expect(db.store.device_diagnostics_archive.map((row: any) => row.id)).toEqual([
-      "uploaded",
-      "live",
-    ]);
+    expect(result.purgedDiagnosticsArchives).toBe(2);
+    expect(db.store.device_diagnostics_archive.map((row: any) => row.id)).toEqual(["live"]);
   });
 
-  it("deletes the object before the row when storage is available", async () => {
+  it("deletes the object before the row", async () => {
     const db = makeDb();
     const deleted: string[] = [];
     const storage = {
@@ -1814,8 +1819,11 @@ describe("maintenance diagnostic archive retention", () => {
         now,
         auditRetentionDays: 0,
         credentialAlerts: false,
-        storage: storage as any,
-      }).pipe(Effect.provideService(Db, db)),
+      }).pipe(
+        Effect.provideService(Db, db),
+        // SAFETY: the fake implements the R2 operations this step uses.
+        Effect.provideService(R2, R2.make(storage as any)),
+      ),
     );
 
     expect(result.purgedDiagnosticsArchives).toBe(1);

@@ -4,10 +4,8 @@ import type { R2Bucket, R2ObjectBody, R2PutOptions } from "@mattrax/enterprise-c
 
 export type { R2Bucket, R2ObjectBody, R2PutOptions };
 
-/** The storage layer used to persist policy application binaries. */
+/** The storage service used to persist policy application binaries. */
 export const R2Storage = R2;
-
-export const R2StorageLive = (bucket: R2Bucket) => R2.layer(bucket);
 
 export const base64ToBytes = (value: string): Uint8Array => {
   const binary = atob(value);

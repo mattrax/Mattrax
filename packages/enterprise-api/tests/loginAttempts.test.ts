@@ -2,7 +2,14 @@ import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
 import { EnterpriseUnauthorized } from "@mattrax/enterprise-domain";
-import { makeDb, request, runEffect, schema } from "./helpers.js";
+import {
+  makeDb,
+  request,
+  runEffect,
+  schema,
+  makeTestR2,
+  makeTestEnterpriseConfig,
+} from "./helpers.js";
 
 const origin = "https://enterprise.test";
 
@@ -31,16 +38,18 @@ const makeContext = (db = makeDb()) => {
     },
   };
 
-  const service = createEnterpriseService({
-    db,
-    schema,
-    origin,
-    // SAFETY: this test never reaches R2; the service only stores the binding.
-    storage: {} as any,
-    // SAFETY: the fake implements the only auth method under test.
-    auth: auth as any,
-    authSecret: "enterprise-test-secret",
-  });
+  const service = createEnterpriseService(
+    makeTestEnterpriseConfig({
+      db,
+      schema,
+      origin,
+      // SAFETY: this test never reaches R2; the service only stores the binding.
+      r2: makeTestR2(),
+      // SAFETY: the fake implements the only auth method under test.
+      auth: auth as any,
+      authSecret: "enterprise-test-secret",
+    }),
+  );
 
   return { db, service, headers: { cookie: "mattrax_session=test" } };
 };

@@ -27,7 +27,14 @@ import {
   normalizeAppleByodDomain,
   probeAppleByodDiscovery,
 } from "@mattrax/enterprise-api";
-import { makeDb, request, runEffect, schema } from "./helpers.js";
+import {
+  makeDb,
+  request,
+  runEffect,
+  schema,
+  makeTestR2,
+  makeTestEnterpriseConfig,
+} from "./helpers.js";
 
 const origin = "https://app.test";
 
@@ -53,14 +60,16 @@ const makeService = (initial: Parameters<typeof makeDb>[0] = {}) => {
     requireUser: () => Effect.succeed({ user }),
     requireStepUp: () => Effect.void,
   } as never;
-  const service = createEnterpriseService({
-    db,
-    schema,
-    origin,
-    storage: {} as never,
-    auth,
-    authSecret: "test-secret",
-  });
+  const service = createEnterpriseService(
+    makeTestEnterpriseConfig({
+      db,
+      schema,
+      origin,
+      r2: makeTestR2(),
+      auth,
+      authSecret: "test-secret",
+    }),
+  );
 
   return { db, service, auth };
 };

@@ -6,7 +6,14 @@ import { StepUpRequired, substitutePolicyVariables } from "@mattrax/enterprise-d
 import { recordScriptAgentResult } from "@mattrax/enterprise-backend";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
 import { permissionForMethod } from "@mattrax/enterprise-identity";
-import { makeDb, request, runEffect, schema } from "./helpers.js";
+import {
+  makeDb,
+  request,
+  runEffect,
+  schema,
+  makeTestR2,
+  makeTestEnterpriseConfig,
+} from "./helpers.js";
 
 const now = new Date("2026-11-20T10:00:00.000Z");
 
@@ -201,16 +208,18 @@ const context = async (options: { stepUp?: boolean; extras?: SeedExtras } = {}) 
     verifyEmailChange: () => Effect.succeed({ status: "ok" }),
   };
 
-  const service = createEnterpriseService({
-    db,
-    schema,
-    origin: "https://enterprise.test",
-    // SAFETY: no attribute path touches R2; the service only stores the binding.
-    storage: {} as never,
-    // SAFETY: the fake implements only the auth methods these handlers use.
-    auth: auth as never,
-    authSecret: "attribute-test-secret",
-  });
+  const service = createEnterpriseService(
+    makeTestEnterpriseConfig({
+      db,
+      schema,
+      origin: "https://enterprise.test",
+      // SAFETY: no attribute path touches R2; the service only stores the binding.
+      r2: makeTestR2(),
+      // SAFETY: the fake implements only the auth methods these handlers use.
+      auth: auth as never,
+      authSecret: "attribute-test-secret",
+    }),
+  );
 
   return { db, service, headers: { cookie: "mattrax_session=test" } };
 };

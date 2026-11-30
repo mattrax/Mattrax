@@ -11,7 +11,14 @@ import {
 } from "@mattrax/enterprise-domain";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
 import { ScimOperations, makeScimOperations, scimHandler } from "@mattrax/enterprise-api";
-import { makeDb, request, runEffect, schema } from "./helpers.js";
+import {
+  makeDb,
+  request,
+  runEffect,
+  schema,
+  makeTestR2,
+  makeTestEnterpriseConfig,
+} from "./helpers.js";
 
 const origin = "https://enterprise.test";
 
@@ -77,16 +84,18 @@ const makeContext = async (
     requireStepUp: () => Effect.void,
   };
 
-  const service = createEnterpriseService({
-    db,
-    schema,
-    origin,
-    // SAFETY: these tests never reach R2; the service only stores the binding.
-    storage: {} as any,
-    // SAFETY: the fake implements only the auth methods these tests exercise.
-    auth: auth as any,
-    authSecret,
-  });
+  const service = createEnterpriseService(
+    makeTestEnterpriseConfig({
+      db,
+      schema,
+      origin,
+      // SAFETY: these tests never reach R2; the service only stores the binding.
+      r2: makeTestR2(),
+      // SAFETY: the fake implements only the auth methods these tests exercise.
+      auth: auth as any,
+      authSecret,
+    }),
+  );
 
   return { db, service, user, headers: { cookie: "mattrax_session=test" } };
 };
@@ -1351,10 +1360,7 @@ describe("SCIM token expiry and rotation", () => {
       expiresAt: new Date(Date.now() - 1_000),
     });
 
-    const response = await runScim(
-      owner.db,
-      scimRequest({ token, tenantId: tenant.id }),
-    );
+    const response = await runScim(owner.db, scimRequest({ token, tenantId: tenant.id }));
 
     expect(response.status).toBe(401);
     expect(row.lastUsedAt).toBeNull();
@@ -1367,10 +1373,7 @@ describe("SCIM token expiry and rotation", () => {
 
     const row = await seedScimToken(owner.db, tenant.id, token);
 
-    const response = await runScim(
-      owner.db,
-      scimRequest({ token, tenantId: tenant.id }),
-    );
+    const response = await runScim(owner.db, scimRequest({ token, tenantId: tenant.id }));
 
     expect(response.status).toBe(200);
     expect(row.lastUsedAt).toBeInstanceOf(Date);

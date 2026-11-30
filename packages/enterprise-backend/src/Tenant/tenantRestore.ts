@@ -17,7 +17,7 @@ import {
 import type { TenantExportGroup } from "@mattrax/enterprise-domain";
 import { syncDirectoryGroupsForTenant, syncGroupInheritance } from "@mattrax/mdm-core";
 import { validateConfiguration } from "@mattrax/mdm-apple";
-import { schema } from "@mattrax/enterprise-core";
+import { R2, schema } from "@mattrax/enterprise-core";
 import { loadTenantEscrowKey } from "../Device/fdeEscrow.ts";
 import { readTenantBackup, runTenantBackup } from "./backup.ts";
 import type { BackupActionError, BackupActor } from "./backup.ts";
@@ -1580,7 +1580,6 @@ export const validateTenantRestoreBundle = (
  */
 const restoreTenantFromText = (
   db: EnterpriseDb,
-  storage: Parameters<typeof runTenantBackup>[1],
   organization: EnterpriseOrganization,
   options: {
     readonly text: string;
@@ -1590,7 +1589,7 @@ const restoreTenantFromText = (
     /** The operator must retype the tenant slug; ids cannot be restored blind. */
     readonly confirm: string;
   },
-): Effect.Effect<TenantBundleRestoreResult, BackupActionError | TenantRestoreError, never> =>
+): Effect.Effect<TenantBundleRestoreResult, BackupActionError | TenantRestoreError, R2> =>
   Effect.gen(function* () {
     if (options.confirm !== organization.slug)
       return yield* Effect.fail(invalid("Type the tenant slug to confirm this restore"));
@@ -1599,7 +1598,7 @@ const restoreTenantFromText = (
 
     const timestamp = options.now ?? new Date();
 
-    const snapshot = yield* runTenantBackup(db, storage, organization.id, "manual", {
+    const snapshot = yield* runTenantBackup(db, organization.id, "manual", {
       retention: "pinned",
       actor: options.actor,
       now: timestamp,
@@ -1700,7 +1699,6 @@ const restoreTenantFromText = (
 /** Restore a stored backup run after re-reading its object. */
 export const restoreTenantFromBackup = (
   db: EnterpriseDb,
-  storage: Parameters<typeof runTenantBackup>[1],
   organization: EnterpriseOrganization,
   options: {
     readonly backupId: string;
@@ -1709,13 +1707,13 @@ export const restoreTenantFromBackup = (
     /** The operator must retype the tenant slug; ids cannot be restored blind. */
     readonly confirm: string;
   },
-): Effect.Effect<TenantRestoreResult, BackupActionError | TenantRestoreError, never> =>
+): Effect.Effect<TenantRestoreResult, BackupActionError | TenantRestoreError, R2> =>
   Effect.gen(function* () {
     if (options.confirm !== organization.slug)
       return yield* Effect.fail(invalid("Type the tenant slug to confirm this restore"));
 
-    const loaded = yield* readTenantBackup(db, storage, organization.id, options.backupId);
-    const restored = yield* restoreTenantFromText(db, storage, organization, {
+    const loaded = yield* readTenantBackup(db, organization.id, options.backupId);
+    const restored = yield* restoreTenantFromText(db, organization, {
       text: loaded.text,
       source: { kind: "backup", backupId: options.backupId },
       actor: options.actor,
@@ -1733,7 +1731,6 @@ export const restoreTenantFromBackup = (
  */
 export const restoreTenantFromUploadedBundle = (
   db: EnterpriseDb,
-  storage: Parameters<typeof runTenantBackup>[1],
   organization: EnterpriseOrganization,
   options: {
     readonly bundle: TenantImportRequest;
@@ -1742,8 +1739,8 @@ export const restoreTenantFromUploadedBundle = (
     /** The operator must retype the tenant slug; ids cannot be restored blind. */
     readonly confirm: string;
   },
-): Effect.Effect<TenantBundleRestoreResult, BackupActionError | TenantRestoreError, never> =>
-  restoreTenantFromText(db, storage, organization, {
+): Effect.Effect<TenantBundleRestoreResult, BackupActionError | TenantRestoreError, R2> =>
+  restoreTenantFromText(db, organization, {
     text: JSON.stringify(options.bundle),
     source: {
       kind: "upload",

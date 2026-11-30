@@ -8,7 +8,7 @@ import {
   UNMAPPED_METHOD_PERMISSION,
 } from "@mattrax/enterprise-identity";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
-import { makeDb, schema } from "./helpers.js";
+import { makeDb, schema, makeTestR2, makeTestEnterpriseConfig } from "./helpers.js";
 
 /**
  * The permission map is the only place a service method becomes a tenant
@@ -31,15 +31,17 @@ const serviceMethods = () => {
     requireStepUp: () => Effect.void,
   };
 
-  const service = createEnterpriseService({
-    db,
-    schema,
-    origin: "https://enterprise.test",
-    // SAFETY: permission classification never reaches storage or the database.
-    storage: {} as never,
-    auth: auth as never,
-    authSecret: "rbac-matrix-test-secret",
-  });
+  const service = createEnterpriseService(
+    makeTestEnterpriseConfig({
+      db,
+      schema,
+      origin: "https://enterprise.test",
+      // SAFETY: permission classification never reaches storage or the database.
+      r2: makeTestR2(),
+      auth: auth as never,
+      authSecret: "rbac-matrix-test-secret",
+    }),
+  );
 
   return Object.keys(service);
 };

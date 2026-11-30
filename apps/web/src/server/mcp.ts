@@ -285,8 +285,7 @@ const pathParameters = (path: string) =>
 const pathSegments = (path: string) =>
   (path.split("?")[0] ?? "").split("/").filter((segment) => segment.length > 0);
 
-const hasPathSegment = (path: string, segment: string) =>
-  pathSegments(path).includes(segment);
+const hasPathSegment = (path: string, segment: string) => pathSegments(path).includes(segment);
 
 const hasAdjacentPathSegments = (path: string, first: string, second: string) => {
   const segments = pathSegments(path);
@@ -561,11 +560,20 @@ const mcpLayer = (authorization: string, me: MeResponse, methods: ReadonlyArray<
   const built = buildTools(authorization, me, methods);
   const toolkit = Toolkit.make(...built.tools);
 
-  const registrations = McpServer.toolkit(toolkit).pipe(
-    // SAFETY: handler keys are the same tool names registered in `toolkit`,
-    // and each handler returns the JSON payload the tool's success schema accepts.
+  // SAFETY: handler keys are the same tool names registered in `toolkit`,
+  // and each handler returns the JSON payload the tool's success schema accepts.
+  const registrationsRaw = McpServer.toolkit(toolkit).pipe(
     Layer.provide(toolkit.toLayer(built.handlers as Parameters<typeof toolkit.toLayer>[0])),
   );
+
+  // SAFETY: the REST tool set is built from a runtime allowlist, so every tool
+  // is typed `Tool.Any` and the toolkit's inferred requirement is `any`. The
+  // only service the handlers use is `ApiClient`, which the caller provides.
+  const registrations = registrationsRaw as Layer.Layer<
+    Layer.Success<typeof registrationsRaw>,
+    Layer.Error<typeof registrationsRaw>,
+    ApiClient
+  >;
 
   return McpServer.layerHttpRequestScoped({
     name: SERVER_NAME,
@@ -644,11 +652,7 @@ export const handleMcpRequestEffect = (
       Layer.provide(Layer.succeed(ApiClient, client)),
     );
 
-    // SAFETY: the built layer provides every service the router reads; the
-    // cast only hides the opaque registration layer's concrete type.
-    const web = HttpRouter.toWebHandler(
-      layer as Layer.Layer<unknown, unknown, HttpRouter.HttpRouter>,
-    );
+    const web = HttpRouter.toWebHandler(layer);
     const response = yield* Effect.acquireUseRelease(
       Effect.succeed(web),
       (handler) =>

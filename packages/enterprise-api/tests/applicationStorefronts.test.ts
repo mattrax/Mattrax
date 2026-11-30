@@ -9,7 +9,14 @@ import {
 } from "@mattrax/enterprise-domain";
 import { permissionForMethod } from "@mattrax/enterprise-identity";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
-import { makeDb, request, runEffect, schema } from "./helpers.js";
+import {
+  makeDb,
+  request,
+  runEffect,
+  schema,
+  makeTestR2,
+  makeTestEnterpriseConfig,
+} from "./helpers.js";
 
 const organizationId = TenantId.fromParam("tn_org-1");
 
@@ -183,19 +190,21 @@ const makeContext = async (overrides: { lookup?: LookupHandler; autoUnlink?: boo
 
   const { fetchImpl } = lookupFetch(overrides.lookup ?? ((region) => jsonResponse(found(region))));
 
-  const service = createEnterpriseService({
-    // SAFETY: the in-memory fake implements the query/insert/update surface the
-    // service uses at runtime, but not the full `Db` service type.
-    db,
-    schema,
-    origin: "https://enterprise.test",
-    // SAFETY: this test never reaches R2; the service only stores the binding.
-    storage: {} as any,
-    // SAFETY: the fake only implements the auth methods this test exercises.
-    auth: auth as any,
-    authSecret: "app-storefront-test-secret",
-    appleApi: { fetch: fetchImpl },
-  });
+  const service = createEnterpriseService(
+    makeTestEnterpriseConfig({
+      // SAFETY: the in-memory fake implements the query/insert/update surface the
+      // service uses at runtime, but not the full `Db` service type.
+      db,
+      schema,
+      origin: "https://enterprise.test",
+      // SAFETY: this test never reaches R2; the service only stores the binding.
+      r2: makeTestR2(),
+      // SAFETY: the fake only implements the auth methods this test exercises.
+      auth: auth as any,
+      authSecret: "app-storefront-test-secret",
+      appleApi: { fetch: fetchImpl },
+    }),
+  );
 
   return { db, service, headers: { cookie: "mattrax_session=test" } };
 };

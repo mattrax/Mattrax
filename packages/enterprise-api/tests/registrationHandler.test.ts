@@ -9,7 +9,13 @@ import type { OutboundEmailMessage } from "@mattrax/email";
 import { EnterpriseService, enterpriseAccountApi } from "@mattrax/enterprise-domain";
 import type { VerifyEmailTokenInput } from "email-verification-api";
 import { describe, expect, it } from "vitest";
-import { makeDb, makeHttpHandler, schema } from "./helpers.js";
+import {
+  makeDb,
+  makeHttpHandler,
+  schema,
+  makeTestR2,
+  makeTestEnterpriseConfig,
+} from "./helpers.js";
 
 import { createEnterpriseService } from "../src/enterpriseHandlers.js";
 import { enterpriseAccountHandlers } from "../src/enterpriseHandlers.js";
@@ -47,23 +53,25 @@ const verifierFake = (outcome: "ok" | "invalid" = "ok") => {
 const makeService = () => {
   const db = makeDb();
   const sent: OutboundEmailMessage[] = [];
-  const service = createEnterpriseService({
-    db,
-    schema,
-    origin,
-    // SAFETY: the guest registration endpoints never touch storage or the
-    // session auth service; the fakes only satisfy constructor requirements.
-    storage: {} as never,
-    auth: {} as never,
-    authSecret: "registration-handler-test-secret",
-    email: {
-      local: true,
-      send: (message) =>
-        Effect.sync(() => {
-          sent.push(message);
-        }),
-    },
-  });
+  const service = createEnterpriseService(
+    makeTestEnterpriseConfig({
+      db,
+      schema,
+      origin,
+      // SAFETY: the guest registration endpoints never touch storage or the
+      // session auth service; the fakes only satisfy constructor requirements.
+      r2: makeTestR2(),
+      auth: {} as never,
+      authSecret: "registration-handler-test-secret",
+      email: {
+        local: true,
+        send: (message) =>
+          Effect.sync(() => {
+            sent.push(message);
+          }),
+      },
+    }),
+  );
 
   return { db, service, sent };
 };
