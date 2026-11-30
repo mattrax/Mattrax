@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Cause, Effect, Exit, Fiber, Layer } from "effect";
 import { WindowsMdmService, WindowsMdmServiceLive, retryingLazyImport } from "../src/service.js";
-import { mockManagementBackend } from "./helpers.js";
+import { mockWindowsCheckinPort } from "./helpers.js";
 
 describe("Windows lazy implementation loading", () => {
   it("shares one in-flight import and retries after a rejected import", async () => {
@@ -64,7 +64,7 @@ describe("Windows lazy implementation loading", () => {
 });
 
 describe("Windows interrupt boundaries", () => {
-  it("does not swallow an interrupted best-effort device event", async () => {
+  it("does not swallow an interrupted check-in port", async () => {
     const program = Effect.gen(function* () {
       const implementation = yield* WindowsMdmService;
 
@@ -77,9 +77,8 @@ describe("Windows interrupt boundaries", () => {
       Effect.provide(
         WindowsMdmServiceLive({ origin: "https://test.mattrax.app" }).pipe(
           Layer.provide(
-            mockManagementBackend({
-              windowsManagementCheckin: () => Effect.succeed({ commands: [] }),
-              windowsDeviceEvent: () => Effect.failCause(Cause.interrupt(123)),
+            mockWindowsCheckinPort({
+              checkin: () => Effect.failCause(Cause.interrupt(123)),
             }),
           ),
         ),
