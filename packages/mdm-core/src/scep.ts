@@ -804,12 +804,6 @@ export class ScepRepositoryLive extends ScepRepository {
    * repository. Hosts provide these instead of the full tag so a route can
    * only reach the persistence it actually uses.
    */
-  static readonly ports: Layer.Layer<
-    ScepCaStore | ScepChallengeAuthenticator | ScepIssuedCertificateStore,
-    never,
-    Db
-  > = ScepRepositoryPorts.pipe(Layer.provide(ScepRepositoryLive.layer));
-
   static readonly portsWithOptions = (
     options: ScepRepositoryOptions,
   ): Layer.Layer<

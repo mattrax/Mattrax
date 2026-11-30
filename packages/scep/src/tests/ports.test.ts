@@ -110,6 +110,39 @@ describe("SCEP repository ports", () => {
     expect(new Uint8Array(result.raw)).toEqual(expected);
   });
 
+  it("bootstraps a CA through the narrow CA store", async () => {
+    const saved: ScepStoredCa[] = [];
+    const caStore = Layer.succeed(
+      ScepCaStore,
+      ScepCaStore.of({
+        getCa: () => Effect.succeed(null),
+        saveCa: (_scope, candidate) =>
+          Effect.sync(() => {
+            saved.push(candidate);
+
+            return candidate;
+          }),
+        replaceCa: (_scope, candidate) => Effect.succeed(candidate),
+        rotateCa: (_scope, candidate) => Effect.succeed(candidate),
+        trustedCaCertificates: () => Effect.succeed([]),
+        listRetiredCa: () => Effect.succeed([]),
+      }),
+    );
+
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const scep = yield* ScepServiceTag;
+
+        return yield* scep.getCaCert(scope);
+      }).pipe(Effect.provide(Layer.mergeAll(ScepService, caStore))),
+    );
+
+    expect(result.raw.byteLength).toBeGreaterThan(0);
+    expect(saved).toHaveLength(1);
+    expect(saved[0]?.source).toBe("generated");
+    expect(saved[0]?.privateKeyJwk.kty).toBe("RSA");
+  });
+
   it("runs PKIOperation with the three narrow ports and no repository tag", async () => {
     const caKeyPair = await generateKeyPair();
     const caCert = await createTestCaCert(caKeyPair, "Ports PKI CA");
@@ -241,9 +274,14 @@ describe("SCEP repository ports", () => {
       Effect.gen(function* () {
         const store = yield* ScepIssuedCertificateStore;
 
-        yield* store.recordIssuedCertificate!(certificate);
+        const { recordIssuedCertificate, findIssuedCertificate } = store;
 
-        return yield* store.findIssuedCertificate!(scope, certificate.serial);
+        if (!recordIssuedCertificate || !findIssuedCertificate)
+          throw new Error("issued-certificate hooks were not adapted");
+
+        yield* recordIssuedCertificate(certificate);
+
+        return yield* findIssuedCertificate(scope, certificate.serial);
       }).pipe(Effect.provide(layer)),
     );
 

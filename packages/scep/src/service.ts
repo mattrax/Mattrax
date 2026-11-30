@@ -48,7 +48,7 @@ export class ScepServiceTag extends Context.Service<
      *
      * This is always the *current* CA: a profile fetched after a rotation
      * trusts only its successor, while identities issued by the retired CA keep
-     * renewing against the trust anchors in the repository.
+     * renewing against the trust anchors in the CA store.
      */
     readonly getCaCert: (
       scope: ScepCaScope,
@@ -67,7 +67,7 @@ export class ScepServiceTag extends Context.Service<
 /**
  * Protocol operations. Building the service requires no storage: each
  * operation declares the narrow port(s) it uses in its Effect channel, so a
- * constant-only operation such as GetCACaps runs with no repository at all.
+ * constant-only operation such as GetCACaps runs without any persistence port.
  */
 export const ScepService = Layer.effect(
   ScepServiceTag,
@@ -217,7 +217,7 @@ export const ScepService = Layer.effect(
               }
             : undefined;
         } else {
-          // Allow repository to authenticate/validate the incoming request before issuance.
+          // Allow the challenge authenticator to validate the request before issuance.
           const authenticationRequest: ScepAuthenticationRequest = {
             transactionId: req.transactionId,
             challengePassword: req.challengePassword,

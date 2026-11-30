@@ -165,6 +165,7 @@ export class ScepRepository extends Context.Service<ScepRepository, ScepReposito
   "ScepRepository",
 ) {}
 
+// Adapted methods are detached from the repository value, so they must not use `this`.
 const caStoreFrom = (repository: ScepRepositoryShape): ScepCaStore["Service"] =>
   ScepCaStore.of({
     getCa: repository.getCa,

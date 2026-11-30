@@ -290,7 +290,7 @@ export const openScepCa = (
  * same CA and no device identity is issued from a discarded key.
  */
 export const ensureScepCa = (
-  repository: ScepCaStore["Service"],
+  repository: Pick<ScepCaStore["Service"], "getCa" | "saveCa">,
   scope: ScepCaScope,
 ): Effect.Effect<ScepLoadedCa, ScepError> =>
   Effect.gen(function* () {
@@ -312,7 +312,7 @@ export const ensureScepCa = (
  * invalidates. Use {@link rotateScepCa} for a rotation that a fleet survives.
  */
 export const replaceScepCa = (
-  repository: ScepCaStore["Service"],
+  repository: Pick<ScepCaStore["Service"], "replaceCa">,
   scope: ScepCaScope,
   ca: ScepStoredCa,
 ): Effect.Effect<ScepLoadedCa, ScepError> =>
@@ -329,7 +329,7 @@ export const replaceScepCa = (
  * to re-enrol.
  */
 export const rotateScepCa = (
-  repository: ScepCaStore["Service"],
+  repository: Pick<ScepCaStore["Service"], "getCa" | "saveCa" | "rotateCa">,
   scope: ScepCaScope,
   options: { readonly now?: Date; readonly lifetimeDays?: number } = {},
 ): Effect.Effect<ScepLoadedCa, ScepError> =>
