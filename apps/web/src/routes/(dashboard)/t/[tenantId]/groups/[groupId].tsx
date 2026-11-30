@@ -678,7 +678,7 @@ export default function GroupDetailPage() {
             <>
               <Button
                 variant="outline"
-                disabled={save.isPending}
+                disabled={save.isPending || !seeded()}
                 onClick={() => (edit() ? (dirty() ? save.mutate() : setEdit(false)) : startEdit())}
               >
                 {!edit() ? "Edit" : dirty() ? "Save" : "Done"}

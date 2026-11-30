@@ -853,14 +853,14 @@ export default function PolicyDetailPage() {
           >
             <Field label="Name">
               <Input
-                disabled={!writable()}
+                disabled={!writable() || !seeded()}
                 value={name()}
                 onInput={(e) => setName(e.currentTarget.value)}
               />
             </Field>
             <Field label="Notes">
               <textarea
-                disabled={!writable()}
+                disabled={!writable() || !seeded()}
                 class={textareaClass}
                 value={notes()}
                 onInput={(e) => setNotes(e.currentTarget.value)}
@@ -872,7 +872,7 @@ export default function PolicyDetailPage() {
                 type="number"
                 min="0"
                 step="1"
-                disabled={!writable()}
+                disabled={!writable() || !seeded()}
                 value={priority()}
                 onInput={(e) => {
                   const next = e.currentTarget.value;
