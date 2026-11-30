@@ -7,7 +7,7 @@ import TimeHoverCard from "~/components/time-hover-card";
 import EntityActions from "~/components/mdm/entity-actions";
 import { EntityQueryBar, formatEntityQuery, parseEntityQuery } from "~/components/mdm/entity-query";
 import type { EntityCondition, EntityField } from "~/components/mdm/entity-query";
-import { MdmTable } from "~/components/mdm/entity-table";
+import { MdmServerTable } from "~/components/mdm/entity-table";
 import type { MdmSortState } from "~/components/mdm/entity-table";
 import { UsersRound } from "~/components/ui/app-icons";
 import { enterprise } from "~/lib/enterprise";
@@ -178,8 +178,7 @@ export default function GroupsPage() {
           </Show>
         }
       />
-      <MdmTable<GroupRow>
-        mode="server"
+      <MdmServerTable<GroupRow>
         rows={rows()}
         total={total()}
         selectable={can("groups.write")}

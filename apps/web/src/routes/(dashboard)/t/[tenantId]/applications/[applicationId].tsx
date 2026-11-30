@@ -435,7 +435,7 @@ export default function ApplicationDetailPage() {
         removeOnUnassign: draft.removeOnUnassign,
         expectedUpdatedAt: draft.expectedUpdatedAt,
         installers: draft.installers.map((installer) => ({
-          id: installer.id,
+          id: installer.id ? InstallerId.fromParam(installer.id) : undefined,
           platform: installer.platform,
           source: installer.source,
           bundleId: installer.bundleId || null,

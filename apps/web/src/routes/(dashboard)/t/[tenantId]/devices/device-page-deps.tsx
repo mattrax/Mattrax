@@ -65,7 +65,7 @@ export type DevicePageDeps = {
     | "relativeTime"
     | "usePresenceNow"
   >;
-  readonly table: Pick<typeof table, "MdmTable">;
+  readonly table: Pick<typeof table, "MdmTable" | "MdmServerTable">;
   readonly hoverCard: typeof EntityHoverCard;
   readonly entityActions: typeof EntityActions;
   readonly queryBuilder: Pick<typeof queryBuilder, "DeviceQueryBuilder">;
@@ -100,7 +100,7 @@ const productionDeps: DevicePageDeps = {
   unsavedChanges: { useUnsavedChanges },
   toast,
   common,
-  table: { MdmTable: table.MdmTable },
+  table: { MdmTable: table.MdmTable, MdmServerTable: table.MdmServerTable },
   hoverCard: EntityHoverCard,
   entityActions: EntityActions,
   queryBuilder: { DeviceQueryBuilder: queryBuilder.DeviceQueryBuilder },

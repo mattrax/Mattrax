@@ -1,3 +1,5 @@
+import { Effect, Layer } from "effect";
+import { FetchHttpClient } from "effect/http";
 import { describe, expect, it } from "vitest";
 import { RestrictedSoftwareId, sealSecret } from "@mattrax/crypto";
 import { makeEmailTransport } from "@mattrax/email";
@@ -768,16 +770,18 @@ describe("restricted software notifications", () => {
       return new Response("ok", { status: 200 });
     }) as typeof globalThis.fetch;
 
+    const transport = FetchHttpClient.layer.pipe(
+      Layer.provide(Layer.succeed(FetchHttpClient.Fetch, fakeFetch)),
+    );
     const result = await runEffect(
       notifyRestrictedSoftwareViolations({
         db,
         authSecret,
-        fetch: fakeFetch,
         email: makeEmailTransport(async (message) => {
           emails.push({ to: message.to, subject: message.subject });
         }),
         now,
-      }),
+      }).pipe(Effect.provide(transport)),
     );
 
     expect(result).toEqual({ due: 1, notified: 1 });
@@ -798,10 +802,9 @@ describe("restricted software notifications", () => {
       notifyRestrictedSoftwareViolations({
         db,
         authSecret,
-        fetch: fakeFetch,
         email: makeEmailTransport(async () => {}),
         now,
-      }),
+      }).pipe(Effect.provide(transport)),
     );
 
     expect(second).toEqual({ due: 0, notified: 0 });

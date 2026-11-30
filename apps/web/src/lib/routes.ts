@@ -1,3 +1,9 @@
+import {
+  DEVICE_HEALTH_LEVELS,
+  DEVICE_PROTOCOLS as DEVICE_PROTOCOL_VALUES,
+  DEVICE_STATUSES as DEVICE_STATUS_VALUES,
+  WINDOWS_ACTIVATION_STATUSES,
+} from "@mattrax/enterprise-domain/client";
 import { Schema } from "effect";
 import { canonicalTenantSegment } from "./tenant";
 
@@ -64,18 +70,11 @@ export const DashboardRouteParams = Schema.Struct({
 
 export type DashboardRouteParams = typeof DashboardRouteParams.Type;
 
-export const DEVICE_STATUSES = ["enrolling", "enrolled", "unenrolling", "unenrolled"] as const;
+export const DEVICE_STATUSES = DEVICE_STATUS_VALUES;
 
-export const DEVICE_PROTOCOLS = ["apple", "win", "android"] as const;
+export const DEVICE_PROTOCOLS = DEVICE_PROTOCOL_VALUES;
 
-export const DEVICE_HEALTH_FILTERS = [
-  "healthy",
-  "attention",
-  "missing",
-  "critical",
-  "unknown",
-  "stale",
-] as const;
+export const DEVICE_HEALTH_FILTERS = [...DEVICE_HEALTH_LEVELS, "stale"] as const;
 
 export const DEVICE_STALE_DAYS = ["7", "30", "90"] as const;
 
@@ -86,7 +85,7 @@ export const DEVICE_LOST_MODE_FILTERS = ["active", "inactive"] as const;
 export const DEVICE_LOCAL_ACCOUNT_FILTERS = ["without-secure-token", "not-seen-30-days"] as const;
 
 /** Windows activation states reported by mattraxd. */
-export const DEVICE_ACTIVATION_FILTERS = ["activated", "not-activated", "unknown"] as const;
+export const DEVICE_ACTIVATION_FILTERS = WINDOWS_ACTIVATION_STATUSES;
 
 export const DEVICE_SORT_FIELDS = [
   "name",

@@ -1,4 +1,8 @@
-import type { DeviceConditionField, DeviceQuery } from "@mattrax/enterprise-domain/client";
+import type {
+  DashboardDataset,
+  DeviceConditionField,
+  DeviceQuery,
+} from "@mattrax/enterprise-domain/client";
 import { DeviceCondition } from "@mattrax/enterprise-domain/client";
 import { FilterBar } from "@mattrax/ui";
 import type { FilterCondition, FilterField, FilterOperator } from "@mattrax/ui";
@@ -429,7 +433,7 @@ export function DeviceQueryBuilder(props: {
   disabled?: boolean;
   compact?: boolean;
   /** Explain that a software widget filters the devices that reported apps. */
-  dataset?: "devices" | "software" | "users";
+  dataset?: DashboardDataset;
   /**
    * Offer conditions on the device's linked directory people. Only the
    * dynamic-group builder sets this; device tables have no user data.

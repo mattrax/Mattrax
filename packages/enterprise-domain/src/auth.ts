@@ -6,13 +6,15 @@ import {
   Operations,
   Passkey,
   PasskeyContract,
-  Schema as AuthSchema,
   Sessions,
   Totp,
   TotpContract,
 } from "@yielded/auth";
+import { Registration } from "./registration.js";
 import type { Effect } from "effect";
 import { Match, Schema } from "effect";
+
+export * from "./registration.js";
 
 /** Stable TOTP module namespace. It is also the persistence scope for secrets. */
 export const TOTP_MODULE_ID = "mattrax/auth/totp";
@@ -140,19 +142,6 @@ export const authenticationRequirement = (
       ],
   maximumAgeMillis: AUTH_REQUIREMENT_MAX_AGE_MILLIS,
 });
-
-export const Registration = Schema.Struct({
-  name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120)),
-  email: Schema.String.check(Schema.isMaxLength(320)).pipe(Schema.decodeTo(AuthSchema.Email)),
-  /**
-   * Proof that the address completed the guest verification code. The created
-   * subject starts verified only when it matches a live challenge. Registration
-   * cannot provision an account without this mailbox proof.
-   */
-  grant: Schema.NonEmptyString.check(Schema.isMaxLength(128)),
-});
-
-export type Registration = typeof Registration.Type;
 
 export class SsoRejected extends Schema.TaggedError<SsoRejected>()("SsoRejected", {
   message: Schema.String,
@@ -419,6 +408,33 @@ export const AuthApi: AppAuthContract = AuthContract.make("mattrax/auth", {
 });
 
 /**
+ * The session module bound to this application's auth contract. Its completion
+ * service is generic over the claims codec, so naming it here keeps strategy
+ * adapters from erasing the service to `any`.
+ */
+type AppSessionModule = ReturnType<
+  typeof Sessions.make<typeof AuthClaims, "mattrax/auth/sessions">
+>;
+
+/** The session module bound to {@link AuthClaims}. */
+export type AppAuthSessions = AppSessionModule;
+
+/**
+ * The library's authentication-completion service bound to {@link AuthClaims}.
+ *
+ * The service is generic over the strategy's claims codec. This alias is the
+ * contract-bound instance, so a strategy factory using it must only be mounted
+ * under {@link AuthApi}; its `claims` input and `value` output are AuthClaims.
+ */
+export type AppAuthCompletion = AppSessionModule["AuthenticationCompletion"]["Service"];
+
+/** A session issued by this application's auth contract. */
+export type AppAuthSession = AppSessionModule["Session"]["Type"];
+
+/** The shape of one host-defined strategy accepted by `makeAppAuth`. */
+export type AppAuthStrategyDefinition = StrategyDefinition<StrategyTypeLambda, string | undefined>;
+
+/**
  * Session policy shared by the auth definition and the server Layers. Pending
  * MFA is configured separately in the server layer so password, email and SSO
  * sign-in can all return `PendingAuthentication`.
@@ -490,25 +506,62 @@ const buildAppAuth = (_origin: string, extraStrategies: ExtraAuthStrategies = {}
     defaultStrategy: "passkey",
   });
 
+/** Persistence metadata carried by one bound auth strategy. */
+type AppAuthStrategy = {
+  readonly strategy: object;
+  readonly persistence?: AppAuthPasskeyPersistence;
+};
+
+type AppAuthPasskeyPersistence = {
+  readonly kind: "passkey";
+  readonly moduleId: string;
+  readonly policy: Effect.Effect<
+    Passkey.PasskeyMethodPolicy,
+    Passkey.PasskeyConfigurationError,
+    Passkey.PasskeyConfig
+  >;
+};
+
+type AppAuthPasskeyManagementPersistence = AppAuthPasskeyPersistence & {
+  readonly management: true;
+  readonly managementPolicy: Passkey.PasskeyManagementPolicy;
+};
+
 /**
  * Portable definition metadata used by persistence. The upstream service type
  * mentions private strategy lambdas, so the runtime adapter in
  * enterprise-backend owns that cast instead of leaking it through this package.
+ *
+ * The strategy map is deliberately concrete: persistence derives its generated
+ * table roles from which strategies are passkey-backed, so erasing this to a
+ * generic record loses `passkeyCredentials`/`passkeyFlows` and defeats the
+ * storage type.
  */
 export type AppAuthDefinition = {
   readonly claims: typeof AuthClaims;
-  readonly namespace: string;
-  readonly sessions: object;
-  readonly strategies: Readonly<Record<string, { readonly persistence?: object }>>;
+  readonly namespace: "mattrax/auth";
+  readonly sessions: ReturnType<typeof Sessions.make<typeof AuthClaims, "mattrax/auth/sessions">>;
+  readonly strategies: {
+    readonly totp: AppAuthStrategy;
+    readonly registration: AppAuthStrategy;
+    readonly passkey: AppAuthStrategy & {
+      readonly persistence: AppAuthPasskeyPersistence;
+    };
+    readonly passkeyManagement: AppAuthStrategy & {
+      readonly persistence: AppAuthPasskeyManagementPersistence;
+    };
+    readonly passkeyPending: AppAuthStrategy;
+    readonly passkeyStepUp: AppAuthStrategy;
+  };
   readonly sessionMode: "stateful";
 };
 
 export const makeAppAuth = (origin: string, extraStrategies?: ExtraAuthStrategies): object =>
   buildAppAuth(origin, extraStrategies);
 
-export const AuthDefinition = Object.freeze({
+export const AuthDefinition: AppAuthDefinition = Object.freeze({
   ...buildAppAuth("https://mattrax.invalid"),
   // Persistence roles are selected from the session mode even though the
   // runtime layers are supplied by the server.
   sessionMode: "stateful" as const,
-}) as AppAuthDefinition;
+});

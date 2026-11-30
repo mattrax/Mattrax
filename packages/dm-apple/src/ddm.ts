@@ -1,4 +1,5 @@
 import { Context, Effect, Layer, Schema } from "effect";
+import type { HttpClient } from "effect/http";
 import { CheckinScope, ManagementBackend } from "@mattrax/management-backend";
 import { toMdmError } from "./errors.js";
 import { MdmError, ddmDeclarationItemsResponse, ddmTokensResponse } from "./schema.js";
@@ -17,7 +18,7 @@ export class AppleDdm extends Context.Service<AppleDdm, AppleDdm.Service>()(
   static readonly make = (backend: ManagementBackend.Service): AppleDdm.Service => {
     const handleDeclarativeTokens = (
       scope: CheckinScope,
-    ): Effect.Effect<DdmTokensResponse, MdmError> =>
+    ): Effect.Effect<DdmTokensResponse, MdmError, HttpClient.HttpClient> =>
       Effect.gen(function* () {
         const tokens = yield* backend.getAppleDeclarationTokens(scope).pipe(
           Effect.catchTag("UnknownDevice", () =>
@@ -31,7 +32,7 @@ export class AppleDdm extends Context.Service<AppleDdm, AppleDdm.Service>()(
 
     const handleDeclarationItems = (
       scope: CheckinScope,
-    ): Effect.Effect<DdmDeclarationItemsResponse, MdmError> =>
+    ): Effect.Effect<DdmDeclarationItemsResponse, MdmError, HttpClient.HttpClient> =>
       Effect.gen(function* () {
         const items = yield* backend.getAppleDeclarationItems(scope).pipe(
           Effect.catchTag("UnknownDevice", () =>
@@ -54,7 +55,7 @@ export class AppleDdm extends Context.Service<AppleDdm, AppleDdm.Service>()(
       scope: CheckinScope,
       type: string,
       identifier: string,
-    ): Effect.Effect<Schema.JsonObject, MdmError> =>
+    ): Effect.Effect<Schema.JsonObject, MdmError, HttpClient.HttpClient> =>
       Effect.gen(function* () {
         const decl = yield* backend.getAppleDeclaration(scope, type, identifier).pipe(
           Effect.catchTag("UnknownDevice", () =>
@@ -92,14 +93,14 @@ export declare namespace AppleDdm {
   export type Service = {
     readonly handleDeclarativeTokens: (
       scope: CheckinScope,
-    ) => Effect.Effect<DdmTokensResponse, MdmError>;
+    ) => Effect.Effect<DdmTokensResponse, MdmError, HttpClient.HttpClient>;
     readonly handleDeclarationItems: (
       scope: CheckinScope,
-    ) => Effect.Effect<DdmDeclarationItemsResponse, MdmError>;
+    ) => Effect.Effect<DdmDeclarationItemsResponse, MdmError, HttpClient.HttpClient>;
     readonly handleDeclaration: (
       scope: CheckinScope,
       type: string,
       identifier: string,
-    ) => Effect.Effect<Schema.JsonObject, MdmError>;
+    ) => Effect.Effect<Schema.JsonObject, MdmError, HttpClient.HttpClient>;
   };
 }

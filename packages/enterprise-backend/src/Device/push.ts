@@ -1,4 +1,5 @@
 import { Cause, Effect, Schema } from "effect";
+import type { HttpClient } from "effect/http";
 import { and, eq, inArray } from "drizzle-orm";
 import type { ApnsService } from "@mattrax/apns";
 import { APNS_REQUEST_TIMEOUT_MS, ApnsError, redactApnsDiagnostics } from "@mattrax/apns";
@@ -252,7 +253,7 @@ export const applePushService = ({
   const pushAppleDeviceInternal = (
     deviceId: string,
     allowUnenrolling = false,
-  ): Effect.Effect<PushOutcome> =>
+  ): Effect.Effect<PushOutcome, never, HttpClient.HttpClient> =>
     Effect.gen(function* () {
       const device = yield* db.query.device.findFirst({ where: { id: deviceId } });
 
@@ -320,7 +321,10 @@ export const applePushService = ({
       }),
     );
 
-  const pushAppleDevice = (deviceId: string, allowUnenrolling = false): Effect.Effect<void> =>
+  const pushAppleDevice = (
+    deviceId: string,
+    allowUnenrolling = false,
+  ): Effect.Effect<void, never, HttpClient.HttpClient> =>
     Effect.asVoid(pushAppleDeviceInternal(deviceId, allowUnenrolling));
 
   /**
@@ -438,7 +442,7 @@ export const applePushService = ({
   const pushAppleDevices = (
     deviceIds: ReadonlyArray<string>,
     options?: { readonly concurrency?: number; readonly chunkSize?: number },
-  ): Effect.Effect<ApplePushBatchResult> =>
+  ): Effect.Effect<ApplePushBatchResult, never, HttpClient.HttpClient> =>
     Effect.gen(function* () {
       const ids = [...new Set(deviceIds)];
       const outcomes: Array<PushOutcome | undefined> = [];

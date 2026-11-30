@@ -3,7 +3,7 @@ import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useQuery } from "@tanstack/solid-query";
 import { Show } from "solid-js";
 import { EmptyState, LinkButton, Page, PageHeader } from "~/components/mdm/common";
-import { MdmTable } from "~/components/mdm/entity-table";
+import { MdmPersistentColumnsTable } from "~/components/mdm/entity-table";
 import type { MdmColumn } from "~/components/mdm/entity-table";
 import { User } from "~/components/ui/app-icons";
 import { enterpriseQueries } from "~/lib/enterprise";
@@ -71,9 +71,7 @@ export default function UsersPage() {
         defaultHidden: true,
         sort: (row) => row.email,
         search: (row) => row.email,
-        cell: (row) => (
-          <span class="truncate text-xs text-muted-foreground">{row.email}</span>
-        ),
+        cell: (row) => <span class="truncate text-xs text-muted-foreground">{row.email}</span>,
       },
       {
         id: "source",
@@ -140,7 +138,7 @@ export default function UsersPage() {
         title="Users"
         description="People synced from your directory providers. Open a person to see their groups, linked devices and assigned policies."
       />
-      <MdmTable<UserListRow>
+      <MdmPersistentColumnsTable<UserListRow>
         rows={rows()}
         columns={columns()}
         loading={users.isPending}

@@ -8,6 +8,7 @@ import {
 } from "../src/Tenant/maintenance.ts";
 import type { MaintenanceSweepDefinition } from "../src/Tenant/sweeps/index.ts";
 import { makeDb, runEffect } from "./helpers.js";
+import { HttpClientTest } from "./httpClient.js";
 
 const now = new Date("2026-11-10T12:00:00.000Z");
 
@@ -93,7 +94,10 @@ describe("maintenance orchestrator", () => {
     ];
 
     const exit = await Effect.runPromiseExit(
-      runMaintenanceSweeps(sweeps, { now }).pipe(Effect.provideService(Db, db)),
+      runMaintenanceSweeps(sweeps, { now }).pipe(
+        Effect.provideService(Db, db),
+        Effect.provide(HttpClientTest),
+      ),
     );
 
     expect(Exit.isFailure(exit)).toBe(true);

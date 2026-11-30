@@ -10,7 +10,7 @@ import { ErrorText, Field, Page, PageHeader, Panel, QueryError } from "~/compone
 import TimeHoverCard from "~/components/time-hover-card";
 import GroupRuleBuilder from "~/components/mdm/group-rules";
 import StaleWriteBanner from "~/components/stale-write-banner";
-import { MdmTable } from "~/components/mdm/entity-table";
+import { MdmSelectionTable, MdmServerTable } from "~/components/mdm/entity-table";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
 import { Info } from "~/components/ui/app-icons";
@@ -1371,8 +1371,7 @@ export default function GroupDetailPage() {
               }
             >
               <div class="p-3">
-                <MdmTable<DeviceRow>
-                  mode="server"
+                <MdmServerTable<DeviceRow>
                   rows={deviceRows()}
                   selectable={membershipMode() === "manual" && editable() && edit()}
                   selectedIds={deviceIds}
@@ -1667,7 +1666,7 @@ export default function GroupDetailPage() {
             description="Include delivers the policy to members; exclude removes it for this group."
           >
             <div class="p-3">
-              <MdmTable<PolicyRow>
+              <MdmSelectionTable<PolicyRow>
                 rows={settledQueryData(policies)?.rows ?? []}
                 selectable={editable() && edit()}
                 selectedIds={() => new Set(policyModes().keys())}

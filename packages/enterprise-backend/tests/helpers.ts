@@ -1,4 +1,5 @@
 import { Effect, Schema } from "effect";
+import { HttpClientTest } from "./httpClient.js";
 import type { HttpServerRequest } from "effect/http";
 import { MySqlTable } from "drizzle-orm/mysql-core";
 import { createEnterpriseSchema } from "../src/schema.ts";
@@ -57,9 +58,10 @@ type DrizzleTable = MySqlTable;
 
 const isDrizzleTable = (value: unknown): value is DrizzleTable => value instanceof MySqlTable;
 
+// oxlint-disable-next-line quality/no-chained-type-assertions -- Entries are filtered by the runtime table predicate immediately above.
 const defaultTables = Object.fromEntries(
   Object.entries(schema).filter(([, value]) => isDrizzleTable(value)),
-);
+) as unknown as Record<string, DrizzleTable>;
 
 export type TestDb = EnterpriseDb & {
   readonly store: Record<string, any[]>;
@@ -753,7 +755,10 @@ export const makeDb = (
 // remain at the boundary; `any` keeps the call sites free of layer plumbing.
 export const runEffect = async <A, E>(
   effect: Effect.Effect<A, E, any> | Promise<Effect.Effect<A, E, any>>,
-) => Effect.runPromise((await effect) as Effect.Effect<A, E, never>);
+) =>
+  Effect.runPromise(
+    (await effect).pipe(Effect.provide(HttpClientTest)) as Effect.Effect<A, E, never>,
+  );
 
 export const request = (
   headers: Record<string, string> = {},

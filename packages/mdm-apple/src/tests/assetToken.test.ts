@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { HttpClientTest } from "./httpClient.js";
 import { Effect } from "effect";
 import { schema } from "@mattrax/enterprise-core";
 import { DeviceId, PolicyId, sealSecret } from "@mattrax/crypto";
@@ -86,7 +87,8 @@ const setup = () => {
   return { db, backend };
 };
 
-const run = <A, E>(effect: Effect.Effect<A, E, never>) => Effect.runPromise(effect);
+const run = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.runPromise(effect.pipe(Effect.provide(HttpClientTest)) as Effect.Effect<A, E, never>);
 
 const tokenFor = (deviceId: string, at = TOKEN_BASE, assetKind = kind) =>
   signAppleAssetToken(authSecret, {

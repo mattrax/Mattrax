@@ -16,6 +16,9 @@ import type { WindowsEnrollmentContext } from "@mattrax/management-backend";
 import { ManagementBackendHttp, managementApi, managementWebhookHandlers } from "../index.js";
 import { mockManagementBackend } from "./helpers.js";
 
+const runPromiseTest = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.runPromise(effect as Effect.Effect<A, E, never>);
+
 const webhookOperations = new Map([
   ["/webhook/apple/event", "appleDeviceEvent"],
   ["/webhook/apple/checkin", "appleManagementCheckin"],
@@ -56,6 +59,9 @@ async function makeHandler(
   const appLayer = apiLayer.pipe(
     Layer.provideMerge(backendLayer),
     Layer.provide(HttpServer.layerServices),
+    // Management methods may emit audit webhooks; the server-side graph needs
+    // the transport in its request context even when the fake never uses it.
+    Layer.provideMerge(FetchHttpClient.layer),
   );
 
   const { handler, dispose } = HttpRouter.toWebHandler(appLayer);
@@ -240,7 +246,7 @@ describe("Management Backend HTTP E2E", () => {
         secret: TEST_WEBHOOK_SECRET,
       }).pipe(Layer.provide(httpClientLayer));
 
-      const result = await Effect.runPromise(
+      const result = await runPromiseTest(
         Effect.gen(function* () {
           const service = yield* ManagementBackend;
 
@@ -571,7 +577,7 @@ describe("Management Backend HTTP E2E", () => {
       secret: TEST_WEBHOOK_SECRET,
     }).pipe(Layer.provide(httpClientLayer));
 
-    const policy = await Effect.runPromise(
+    const policy = await runPromiseTest(
       Effect.gen(function* () {
         const service = yield* ManagementBackend;
 
@@ -688,7 +694,7 @@ describe("Management Backend HTTP E2E", () => {
 
       const { handler, dispose } = await makeHandler(backend);
 
-      const error = await Effect.runPromise(
+      const error = await runPromiseTest(
         Effect.gen(function* () {
           const service = yield* ManagementBackend;
 
@@ -708,7 +714,7 @@ describe("Management Backend HTTP E2E", () => {
 
     const { handler, dispose } = await makeHandler(backend);
 
-    const error = await Effect.runPromise(
+    const error = await runPromiseTest(
       Effect.gen(function* () {
         const service = yield* ManagementBackend;
 
@@ -733,7 +739,7 @@ describe("Management Backend HTTP E2E", () => {
       ),
     );
 
-    const error = await Effect.runPromise(
+    const error = await runPromiseTest(
       Effect.gen(function* () {
         const service = yield* ManagementBackend;
 
@@ -754,7 +760,7 @@ describe("Management Backend HTTP E2E", () => {
       ),
     );
 
-    const error = await Effect.runPromise(
+    const error = await runPromiseTest(
       Effect.gen(function* () {
         const service = yield* ManagementBackend;
 
@@ -775,7 +781,7 @@ describe("Management Backend HTTP E2E", () => {
       ),
     );
 
-    const error = await Effect.runPromise(
+    const error = await runPromiseTest(
       Effect.gen(function* () {
         const service = yield* ManagementBackend;
 
@@ -792,7 +798,7 @@ describe("Management Backend HTTP E2E", () => {
     const backend = mockManagementBackend({});
     const { handler, dispose } = await makeHandler(backend, null);
 
-    const error = await Effect.runPromise(
+    const error = await runPromiseTest(
       Effect.gen(function* () {
         const service = yield* ManagementBackend;
 
@@ -825,7 +831,7 @@ describe("Management Backend HTTP E2E", () => {
       );
     });
 
-    const error = await Effect.runPromise(
+    const error = await runPromiseTest(
       Effect.gen(function* () {
         const service = yield* ManagementBackend;
 

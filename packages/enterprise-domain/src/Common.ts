@@ -34,6 +34,8 @@ export const BulkUpdateResult = Schema.Struct({
   failed: Schema.Array(Schema.Struct({ id: Schema.String, reason: Schema.String })),
 });
 
+export type BulkUpdateResult = typeof BulkUpdateResult.Type;
+
 /** Upper bound for one bulk member request; the dashboard selects client-side. */
 export const BULK_MEMBER_LIMIT = 500;
 

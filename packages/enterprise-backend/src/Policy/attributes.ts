@@ -1,5 +1,6 @@
 import { AttributeId, ScriptId } from "@mattrax/crypto";
 import { Effect, Option, Schema } from "effect";
+import type { HttpClient } from "effect/http";
 import { and, eq, inArray } from "drizzle-orm";
 import { schema } from "@mattrax/enterprise-core";
 import type { EnterpriseDb } from "@mattrax/enterprise-core";
@@ -670,7 +671,7 @@ export const collectScriptAttributeValues = (
     readonly failure?: string | null;
     readonly now: Date;
   },
-): Effect.Effect<ScriptAttributeCollection, unknown> =>
+): Effect.Effect<ScriptAttributeCollection, unknown, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const bindings = yield* (
       db

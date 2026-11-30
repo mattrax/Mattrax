@@ -1,8 +1,13 @@
 import { Cause, Effect, Exit } from "effect";
+import type { HttpClient } from "effect/http";
 import { describe, expect, it } from "vitest";
 import { recorder } from "../../config/testing/recorder.ts";
 import { ScimMembershipNotifier, makeScimOperations } from "@mattrax/enterprise-api";
 import { makeDb, runEffect } from "./helpers.js";
+import { HttpClientTest } from "./httpClient.js";
+
+const runExitTest = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.runPromiseExit(effect.pipe(Effect.provide(HttpClientTest)) as Effect.Effect<A, E, never>);
 
 const organizationId = "tenant-acme";
 
@@ -19,14 +24,17 @@ const makeNotifier = () =>
 const operations = (db: ReturnType<typeof makeDb>) => makeScimOperations(db);
 
 const run = <A, E>(
-  effect: Effect.Effect<A, E>,
+  effect: Effect.Effect<A, E, HttpClient.HttpClient>,
   notifier?: ReturnType<typeof makeNotifier>,
 ) =>
   runEffect(
-    notifier ? effect.pipe(Effect.provideService(ScimMembershipNotifier, notifier)) : effect,
+    (notifier ? effect.pipe(Effect.provideService(ScimMembershipNotifier, notifier)) : effect).pipe(
+      Effect.provide(HttpClientTest),
+    ),
   );
 
-const fail = <A, E>(effect: Effect.Effect<A, E>) => runEffect(Effect.flip(effect));
+const fail = <A, E>(effect: Effect.Effect<A, E, HttpClient.HttpClient>) =>
+  runEffect(Effect.flip(effect).pipe(Effect.provide(HttpClientTest)));
 
 const createUser = async (db: ReturnType<typeof makeDb>, userName = "ada@example.com") => {
   const result = await run(operations(db).createUser({ organizationId, userName }));
@@ -273,7 +281,7 @@ describe("ScimOperations error contract", () => {
     const db = makeDb();
     db.failNextWrite("insert", "user");
 
-    const exit = await Effect.runPromiseExit(
+    const exit = await runExitTest(
       operations(db).createUser({ organizationId, userName: "ada@example.com" }),
     );
 

@@ -1,14 +1,13 @@
-/** One row a bulk member action could not complete, with a readable reason. */
+import type { BulkUpdateResult } from "@mattrax/enterprise-domain/client";
+
+/** One row a bulk member action could not complete, with a readable name. */
 export type BulkFailure = { id: string; name: string; reason: string };
 
 /** Per-row outcome returned by the member bulk endpoints. */
 export type BulkOutcome = { succeeded: number; failed: BulkFailure[] };
 
 /** Raw per-row response from a member bulk endpoint. */
-export type BulkResult = {
-  readonly updated: ReadonlyArray<string>;
-  readonly failed: ReadonlyArray<{ id: string; reason: string }>;
-};
+export type BulkResult = BulkUpdateResult;
 
 /** Split an id list into requests the endpoint accepts in one call. */
 export function chunkIds(ids: ReadonlyArray<string>, limit: number): string[][] {

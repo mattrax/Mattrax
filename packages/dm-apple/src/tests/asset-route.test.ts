@@ -3,6 +3,7 @@ import { Effect, Layer } from "effect";
 import { HttpRouter } from "effect/http";
 import { AppleAssets } from "../assets.js";
 import { appleMdmAssetRoutes } from "../handlers.js";
+import { HttpClientTest } from "./httpClient.js";
 import { mockManagementBackend } from "./helpers.js";
 
 /**
@@ -13,7 +14,9 @@ import { mockManagementBackend } from "./helpers.js";
 const handler = (backend: ReturnType<typeof mockManagementBackend>) => {
   const serviceLayer = AppleAssets.layer.pipe(Layer.provide(backend));
 
-  return HttpRouter.toWebHandler(appleMdmAssetRoutes.pipe(Layer.provideMerge(serviceLayer))).handler;
+  return HttpRouter.toWebHandler(
+    appleMdmAssetRoutes.pipe(Layer.provideMerge(serviceLayer), Layer.provideMerge(HttpClientTest)),
+  ).handler;
 };
 
 describe("GET /mdm/apple/assets", () => {

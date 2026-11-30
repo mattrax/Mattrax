@@ -221,7 +221,7 @@ const makeDeps = (): DevicePageDeps =>
     },
     toast: { success: recorder(), error: recorder(), warning: recorder() },
     common,
-    table: { MdmTable },
+    table: { MdmTable, MdmServerTable: MdmTable },
     hoverCard: (props: { href: string; children?: JSX.Element }) => (
       <a href={props.href}>{props.children}</a>
     ),

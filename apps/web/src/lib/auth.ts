@@ -9,7 +9,7 @@ import {
   MeResponse,
   Permission,
 } from "@mattrax/enterprise-domain/client";
-import type { UpdateMeRequest } from "@mattrax/enterprise-domain/client";
+import type { RegistrationPayload, UpdateMeRequest } from "@mattrax/enterprise-domain/client";
 import { Context, Effect, Layer, Option, Schema } from "effect";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { webHttpClientLayer } from "~/lib/web-http";
@@ -35,6 +35,9 @@ import {
   PasskeySignInError,
   startConditionalPasskey,
 } from "~/lib/passkey-sign-in";
+
+/** Re-exported so the registration page and contract tests share one name. */
+export type { RegistrationPayload };
 
 type WebAuthnBridge = typeof import("@simplewebauthn/browser");
 
@@ -94,9 +97,6 @@ type AuthResult<T = unknown> = Promise<{
   data?: T;
   error?: { message?: string; tag?: string };
 }>;
-
-/** The passkey registration claim sent to `beginPasskeyRegistration`. */
-type RegistrationPayload = { name: string; email: string; grant?: string };
 
 const PrivateReveal = Schema.Struct({
   kind: Schema.Literals(["totp-enrollment", "recovery-codes"]),
@@ -860,19 +860,20 @@ export const authClient = {
    * registration and credential are committed together; the account cannot
    * exist without a passkey.
    */
-  register: (payload: { name: string; email: string; grant?: string }) =>
+  register: (payload: RegistrationPayload) =>
     result(async () => {
       if (!passkeyEnvironmentAvailable())
         throw new Error(
           "Passkeys need a secure browser with WebAuthn support. Open Mattrax over HTTPS in a current browser and try again.",
         );
 
+      // The domain contract's wire shape: registration cannot provision an
+      // account without the mailbox proof.
       const registration: RegistrationPayload = {
         name: payload.name,
         email: payload.email,
+        grant: payload.grant,
       };
-
-      if (payload.grant !== undefined) registration.grant = payload.grant;
 
       let started: typeof PasskeyCreationStart.Type;
 

@@ -13,6 +13,7 @@ import type {
 } from "@mattrax/management-backend";
 import { ManagementManifest, UnknownDevice } from "@mattrax/management-backend";
 import { appleMdmRoutesWith } from "../handlers.js";
+import { HttpClientTest } from "./httpClient.js";
 import { buildAuthenticatePlist, mockManagementBackend } from "./helpers.js";
 
 const TEST_CONFIG = { origin: "https://test.mattrax.app", topic: "com.apple.mgmt.External.test" };
@@ -36,7 +37,10 @@ async function makeMdmHandler(
     ),
   );
 
-  const appLayer = appleMdmRoutesWith(maxBodySize).pipe(Layer.provideMerge(serviceLayer));
+  const appLayer = appleMdmRoutesWith(maxBodySize).pipe(
+    Layer.provideMerge(serviceLayer),
+    Layer.provideMerge(HttpClientTest),
+  );
   const { handler } = HttpRouter.toWebHandler(appLayer);
 
   return handler;

@@ -1,6 +1,6 @@
 import { AccountId, DeviceId, GroupId, PreRegistrationId, ViewId } from "@mattrax/crypto";
 import { Option, Schema } from "effect";
-import { DeviceHealth } from "./Device.js";
+import { DeviceGroupRelation, DeviceHealth } from "./Device.js";
 import { DeviceProtocol } from "./Device.js";
 import { DeviceRow } from "./Device.js";
 import { DeviceStatus } from "./Device.js";
@@ -288,7 +288,7 @@ export type DeviceSearchQuery = typeof DeviceSearchQuery.Type;
 /** A device row plus its group memberships, populated by the search endpoint. */
 export const DeviceSearchRow = Schema.Struct({
   ...DeviceRow.fields,
-  groups: Schema.Array(GroupRelation),
+  groups: Schema.Array(DeviceGroupRelation),
   /** Always present on search rows: the table renders it as a column. */
   health: Schema.suspend(() => DeviceHealth),
 });

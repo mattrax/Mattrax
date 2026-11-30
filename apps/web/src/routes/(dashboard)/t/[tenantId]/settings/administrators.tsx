@@ -1,4 +1,4 @@
-import { AccountId, InvitationId, RoleId } from "@mattrax/crypto";
+import { AccountId, InvitationId } from "@mattrax/crypto";
 import { useParams } from "@solidjs/router";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
@@ -37,6 +37,7 @@ import {
   isBuiltInOwnerUser,
 } from "~/lib/administrator-permissions";
 import { copyToClipboard } from "~/lib/clipboard";
+import type { RoleChoice } from "~/lib/role-choice";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
 import type {
   RequestTenantOwnershipTransferResponse,
@@ -57,14 +58,6 @@ import Chip from "~/components/settings/status-chip";
 import { preloadSettingsPage } from "~/components/settings/preload";
 import { queryClient } from "~/lib/query-client";
 
-type RoleChoice = {
-  value: string;
-  label: string;
-  role?: string;
-  roleId?: RoleId;
-  assignable: boolean;
-  blockedReason: string | null;
-};
 
 const roleValue = (account: { role: string; roleId?: string | null }) =>
   account.roleId ? `role:${account.roleId}` : `builtin:${account.role}`;

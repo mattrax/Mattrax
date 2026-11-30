@@ -1,5 +1,6 @@
 import { DeviceId, base64ToArrayBuffer, openSecret, sealSecret } from "@mattrax/crypto";
 import { Cause, Effect, Option, Predicate, Schema } from "effect";
+import type { HttpClient } from "effect/http";
 import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
 import { DN } from "./ldapjs-dn.js";
 import {
@@ -840,7 +841,7 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
     readonly userAgent?: string | null;
     /** How the device was identified: a bound certificate or an asserted id. */
     readonly attribution?: "bound" | "asserted";
-  }): Effect.Effect<boolean> =>
+  }): Effect.Effect<boolean, never, HttpClient.HttpClient> =>
     input.organizationId
       ? recordWindowsFailure(db, {
           organizationId: input.organizationId,
@@ -943,7 +944,7 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
     readonly cause: Cause.Cause<unknown>;
     readonly clientIp?: string | null;
     readonly userAgent?: string | null;
-  }): Effect.Effect<boolean> =>
+  }): Effect.Effect<boolean, never, HttpClient.HttpClient> =>
     Effect.gen(function* () {
       const details = failureDetails(input.cause);
 
@@ -1080,7 +1081,11 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
   return {
     windowsDiscovery: (
       request: WindowsDiscoveryRequest,
-    ): Effect.Effect<WindowsDiscoveryResponse, UnknownDevice | InternalServerError> => {
+    ): Effect.Effect<
+      WindowsDiscoveryResponse,
+      UnknownDevice | InternalServerError,
+      HttpClient.HttpClient
+    > => {
       let attributableOrganizationId: string | null = null;
 
       let boundaryRecorded = false;
@@ -1187,7 +1192,11 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
     getWindowsEnrollmentPolicy: (
       authToken: string,
       context = {},
-    ): Effect.Effect<WindowsEnrollmentPolicy, UnknownDevice | InternalServerError> => {
+    ): Effect.Effect<
+      WindowsEnrollmentPolicy,
+      UnknownDevice | InternalServerError,
+      HttpClient.HttpClient
+    > => {
       let attributableOrganizationId: string | null = null;
       let reported = false;
 
@@ -1342,7 +1351,11 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
 
     windowsEnroll: (
       request: WindowsEnrollmentRequest,
-    ): Effect.Effect<WindowsEnrollmentResult, UnknownDevice | InternalServerError> => {
+    ): Effect.Effect<
+      WindowsEnrollmentResult,
+      UnknownDevice | InternalServerError,
+      HttpClient.HttpClient
+    > => {
       let attributableOrganizationId: string | null = null;
       let reported = false;
 
@@ -1860,7 +1873,11 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
     windowsManagementCheckin: (
       scope: WindowsManagementScope,
       checkinRequest: WindowsManagementRequest,
-    ): Effect.Effect<WindowsManagementResponse, UnknownDevice | InternalServerError> => {
+    ): Effect.Effect<
+      WindowsManagementResponse,
+      UnknownDevice | InternalServerError,
+      HttpClient.HttpClient
+    > => {
       let attributableOrganizationId: string | null = null;
       let reported = false;
 
@@ -3116,7 +3133,7 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
     windowsDeviceEvent: (
       scope: WindowsManagementScope,
       event: WindowsDeviceEvent,
-    ): Effect.Effect<void, UnknownDevice | InternalServerError> => {
+    ): Effect.Effect<void, UnknownDevice | InternalServerError, HttpClient.HttpClient> => {
       let attributableOrganizationId: string | null = null;
 
       let boundaryRecorded = false;
@@ -3392,7 +3409,7 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
      * SyncML body). Tenant attribution is best effort: an unattributable
      * request is dropped rather than guessed.
      */
-    windowsRecordFailure: (report: WindowsFailureReport): Effect.Effect<void> =>
+    windowsRecordFailure: (report: WindowsFailureReport): Effect.Effect<void, never, HttpClient.HttpClient> =>
       Effect.gen(function* () {
         const organizationId = yield* resolveOrganization({
           tenantToken: report.tenantToken,

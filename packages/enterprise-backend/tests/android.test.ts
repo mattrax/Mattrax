@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import type { Schema } from "effect";
 import { Effect, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
+import type { HttpClient } from "effect/http";
 import {
   AndroidManagement,
   base64UrlEncode,
@@ -33,6 +34,10 @@ import {
 } from "../src/Device/android.ts";
 import type { AndroidDeliveryConfig } from "../src/Device/android.ts";
 import { makeDb, runEffect } from "./helpers.js";
+import { HttpClientTest } from "./httpClient.js";
+
+const runTest = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.runPromise(effect.pipe(Effect.provide(HttpClientTest)) as Effect.Effect<A, E, never>);
 
 const organizationId = "org-1";
 
@@ -328,13 +333,14 @@ const androidRestrictedRule = (overrides: Partial<typeof androidRestrictedRuleBa
 });
 
 const provideAndroid = <A, E>(
-  effect: Effect.Effect<A, E, AndroidManagement | PubSubOidcVerifier>,
+  effect: Effect.Effect<A, E, AndroidManagement | PubSubOidcVerifier | HttpClient.HttpClient>,
   service: AndroidManagementService,
 ) =>
-  Effect.runPromise(
+  runTest(
     effect.pipe(
       Effect.provideService(AndroidManagement, service),
       Effect.provide(makeVerifierLayer()),
+      Effect.provide(HttpClientTest),
     ),
   );
 
@@ -575,7 +581,7 @@ describe("Android Enterprise delivery", () => {
     const callback = new URL(calls.signupUrls[0].callbackUrl);
     const state = callback.searchParams.get("state")!;
 
-    const error = await Effect.runPromise(
+    const error = await runTest(
       Effect.flip(
         completeAndroidSignup({
           db,
@@ -691,7 +697,7 @@ describe("Android Enterprise delivery", () => {
       Effect.provide(makeVerifierLayer(fetch)),
     );
 
-    await Effect.runPromise(program);
+    await runTest(program);
     expect(jwksRequests).toBe(1);
   });
 
@@ -766,7 +772,7 @@ describe("Android Enterprise delivery", () => {
     const { service } = makeAndroid();
     const body = pushBody({ name: deviceName }, "ENROLLMENT");
 
-    const missing = await Effect.runPromise(
+    const missing = await runTest(
       Effect.flip(
         handleAndroidPubSub({
           db,
@@ -784,7 +790,7 @@ describe("Android Enterprise delivery", () => {
 
     const wrongAudienceToken = await sign({ aud: "https://other.test/pubsub" });
 
-    const wrongAudience = await Effect.runPromise(
+    const wrongAudience = await runTest(
       Effect.flip(
         handleAndroidPubSub({
           db,
@@ -803,7 +809,7 @@ describe("Android Enterprise delivery", () => {
 
     const wrongIssuerToken = await sign({ iss: "https://evil.test" });
 
-    const wrongIssuer = await Effect.runPromise(
+    const wrongIssuer = await runTest(
       Effect.flip(
         handleAndroidPubSub({
           db,
@@ -824,7 +830,7 @@ describe("Android Enterprise delivery", () => {
     const [header, payload, signature] = validToken.split(".");
     const tampered = `${header}.${payload}.${signature.slice(0, -2)}AA`;
 
-    const badSignature = await Effect.runPromise(
+    const badSignature = await runTest(
       Effect.flip(
         handleAndroidPubSub({
           db,
@@ -1361,7 +1367,7 @@ describe("Android Enterprise delivery", () => {
       android_enterprise: [{ ...activeEnterpriseRow(), status: "disabled" }],
     });
 
-    const error = await Effect.runPromise(
+    const error = await runTest(
       Effect.flip(
         createAndroidEnrollmentToken({ db: disabled, config, organizationId }).pipe(
           Effect.provideService(AndroidManagement, service),
@@ -1466,7 +1472,7 @@ describe("Android Enterprise delivery", () => {
         ),
     });
 
-    const error = await Effect.runPromise(
+    const error = await runTest(
       Effect.flip(
         createAndroidSignup({
           db,
@@ -1734,7 +1740,7 @@ describe("Android remote actions", () => {
 
     const { service, calls } = makeAndroid();
 
-    const error = await Effect.runPromise(
+    const error = await runTest(
       Effect.flip(
         issueAndroidCommand({
           db,
@@ -1878,7 +1884,7 @@ describe("Android remote actions", () => {
 
     const { service, calls } = makeAndroid();
 
-    const error = await Effect.runPromise(
+    const error = await runTest(
       Effect.flip(
         unenrollAndroidDevice({
           db,

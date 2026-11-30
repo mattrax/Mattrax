@@ -6,6 +6,8 @@ import { NullableString } from "./Errors.js";
 
 export const GroupRelation = Schema.Struct({ id: GroupId.schema, name: Schema.String });
 
+export type GroupRelation = typeof GroupRelation.Type;
+
 /** A directory (Entra/SCIM) group a device group can be linked to. */
 export const DirectoryGroupRef = Schema.Struct({ id: GroupId.schema, name: Schema.String });
 

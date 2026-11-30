@@ -11,9 +11,18 @@ import { WindowsFailurePhase } from "@mattrax/management-backend";
 
 export { WindowsFailurePhase };
 
-export const DeviceProtocol = Schema.Literals(["apple", "win", "android"]);
+/**
+ * Runtime value lists shared with the dashboard's URL decoding and option
+ * lists. The schema and every derived type come from these arrays, so a new
+ * protocol or status cannot be added to only one side of the API boundary.
+ */
+export const DEVICE_PROTOCOLS = ["apple", "win", "android"] as const;
 
-export const DeviceStatus = Schema.Literals(["enrolling", "enrolled", "unenrolling", "unenrolled"]);
+export const DeviceProtocol = Schema.Literals(DEVICE_PROTOCOLS);
+
+export const DEVICE_STATUSES = ["enrolling", "enrolled", "unenrolling", "unenrolled"] as const;
+
+export const DeviceStatus = Schema.Literals(DEVICE_STATUSES);
 
 export const DeviceFileVaultStatus = Schema.Literals(["enabled", "disabled", "unknown"]);
 
@@ -300,6 +309,20 @@ export const DeviceAppleState = Schema.Struct({
 
 export type DeviceAppleState = typeof DeviceAppleState.Type;
 
+/** One group a device belongs to, as shown on device list/detail rows. */
+export const DeviceGroupRelation = Schema.Struct({
+  id: GroupId.schema,
+  name: Schema.String,
+  /** `nested` means the device is inherited from a child group. */
+  source: Schema.optional(GroupMembershipKind),
+  /** Child groups that bring an inherited device in, when known. */
+  inheritedFrom: Schema.optional(
+    Schema.Array(Schema.Struct({ id: GroupId.schema, name: Schema.String })),
+  ),
+});
+
+export type DeviceGroupRelation = typeof DeviceGroupRelation.Type;
+
 export const DeviceRow = Schema.Struct({
   id: DeviceId.schema,
   proto: DeviceProtocol,
@@ -478,20 +501,7 @@ export const DeviceRow = Schema.Struct({
    */
   attributes: Schema.optional(DeviceAttributeValues),
   /** Group memberships, populated on device detail (not the list payload). */
-  groups: Schema.optional(
-    Schema.Array(
-      Schema.Struct({
-        id: GroupId.schema,
-        name: Schema.String,
-        /** `nested` means the device is inherited from a child group. */
-        source: Schema.optional(GroupMembershipKind),
-        /** Child groups that bring an inherited device in, when known. */
-        inheritedFrom: Schema.optional(
-          Schema.Array(Schema.Struct({ id: GroupId.schema, name: Schema.String })),
-        ),
-      }),
-    ),
-  ),
+  groups: Schema.optional(Schema.Array(DeviceGroupRelation)),
   /**
    * Derived health rollup. Present on search pages (one computation per page);
    * the `listDevices` payload omits it to avoid reading every declaration on a
@@ -819,13 +829,15 @@ export const DeviceDeclarationsResponse = Schema.Struct({
  * enrolled but has not checked in for the MIA threshold (14 days), which sits
  * between `attention` (stale at 7 days) and the 30-day auto-unenrol.
  */
-export const DeviceHealthLevel = Schema.Literals([
+export const DEVICE_HEALTH_LEVELS = [
   "healthy",
   "attention",
   "missing",
   "critical",
   "unknown",
-]);
+] as const;
+
+export const DeviceHealthLevel = Schema.Literals(DEVICE_HEALTH_LEVELS);
 
 export type DeviceHealthLevel = typeof DeviceHealthLevel.Type;
 

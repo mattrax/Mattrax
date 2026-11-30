@@ -1,4 +1,6 @@
 import { ScopeTagId } from "@mattrax/crypto";
+import { SCOPE_TAG_RESOURCE_LABELS } from "@mattrax/enterprise-domain/client";
+import type { ScopeTagResourceType } from "@mattrax/enterprise-domain/client";
 import { useQuery, useQueryClient } from "@tanstack/solid-query";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { Badge } from "@mattrax/ui";
@@ -9,22 +11,8 @@ import { useCan } from "~/lib/permissions";
 import { cn } from "~/lib/utils";
 import { Input } from "@mattrax/ui";
 
-export type ScopeTagResourceType =
-  | "device"
-  | "group"
-  | "policy"
-  | "application"
-  | "script"
-  | "dashboard";
-
-const resourceNoun: Record<ScopeTagResourceType, string> = {
-  device: "device",
-  group: "group",
-  policy: "policy",
-  application: "application",
-  script: "script",
-  dashboard: "dashboard",
-};
+/** Re-exported so existing importers keep one browser-facing name. */
+export type { ScopeTagResourceType };
 
 /**
  * Checkbox list of the tenant's scope tags.
@@ -223,7 +211,7 @@ export function ScopeTagAssignmentEditor(props: {
     return [...common];
   });
 
-  const noun = () => resourceNoun[props.resourceType];
+  const noun = () => SCOPE_TAG_RESOURCE_LABELS[props.resourceType];
   const currentFailure = () => errorPresentation(raisedFailure(current.error));
   const saveFailure = () => errorPresentation(raisedFailure(saveError()));
 

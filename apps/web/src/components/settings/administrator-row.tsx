@@ -5,15 +5,11 @@ import { ScopeTagBadges } from "~/components/scope-tags/scope-tag-select";
 import Chip from "~/components/settings/status-chip";
 import { isBuiltInOwnerUser } from "~/lib/administrator-permissions";
 import type { TenantAccount } from "~/lib/enterprise";
+import type { AdministratorRoleChoice } from "~/lib/role-choice";
 import { initials } from "~/lib/names";
 import { cn } from "~/lib/utils";
 
-export type AdministratorRoleChoice = {
-  readonly value: string;
-  readonly label: string;
-  readonly assignable: boolean;
-  readonly blockedReason: string | null;
-};
+export type { AdministratorRoleChoice };
 
 /**
  * One administrator row. The page owns mutations and role choices; this keeps

@@ -1,31 +1,36 @@
-import type { ScriptTrigger } from "@mattrax/enterprise-domain/client";
+import type {
+  ScriptLanguage as ScriptLanguageDomain,
+  ScriptRunAs as ScriptRunAsDomain,
+  ScriptTrigger,
+} from "@mattrax/enterprise-domain/client";
 
 /**
  * Options for the script editor's design-system selects.
  *
- * Keeping the values and labels here means the pickers, hints and tests agree
- * on the supported shells, run-as modes and schedules.
+ * The values are the domain's `SCRIPT_LANGUAGES` / `SCRIPT_RUN_AS` unions; only
+ * the operator-facing labels and their order live here. A test checks that the
+ * options still cover every domain value.
  */
-export type ScriptLanguage = "bash" | "zsh" | "sh" | "pwsh";
+export type ScriptLanguage = ScriptLanguageDomain;
 
-export type ScriptRunAs = "root" | "user";
+export type ScriptRunAs = ScriptRunAsDomain;
 
 export type ScriptSelectOption<Value extends string> = {
   readonly value: Value;
   readonly label: string;
 };
 
-export const SCRIPT_LANGUAGE_OPTIONS: ReadonlyArray<ScriptSelectOption<ScriptLanguage>> = [
+export const SCRIPT_LANGUAGE_OPTIONS = [
   { value: "bash", label: "bash" },
   { value: "zsh", label: "zsh" },
   { value: "sh", label: "sh" },
   { value: "pwsh", label: "PowerShell" },
-];
+] as const satisfies ReadonlyArray<ScriptSelectOption<ScriptLanguage>>;
 
-export const SCRIPT_RUN_AS_OPTIONS: ReadonlyArray<ScriptSelectOption<ScriptRunAs>> = [
+export const SCRIPT_RUN_AS_OPTIONS = [
   { value: "user", label: "Logged-in user" },
   { value: "root", label: "root" },
-];
+] as const satisfies ReadonlyArray<ScriptSelectOption<ScriptRunAs>>;
 
 export const SCRIPT_TRIGGER_OPTIONS: ReadonlyArray<ScriptSelectOption<ScriptTrigger["type"]>> = [
   { value: "manual", label: "Manual only" },
