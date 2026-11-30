@@ -1374,7 +1374,7 @@ export const readAdeProfileToken = (input: {
   readonly token: string;
 }): Effect.Effect<AdeProfileToken, AppleBusinessManagerError> =>
   Effect.gen(function* () {
-    const payload = yield* verifyToken(input.authSecret, input.token).pipe(
+    const payload = yield* verifyToken(input.authSecret, input.token, "ade-profile").pipe(
       Effect.catchTag("TokenError", (cause) =>
         Effect.fail(
           cause.reason === "crypto"
@@ -1389,23 +1389,14 @@ export const readAdeProfileToken = (input: {
       ),
     );
 
-    const organizationId = payload.tenantId ?? payload.sub;
-    const serial = payload.serial;
-    const profileUuid = payload.profileUuid;
-
-    if (payload.purpose !== ADE_PROFILE_PURPOSE || !organizationId || !serial || !profileUuid)
-      return yield* Effect.fail(
-        fail("invalid_token", "The ADE profile link is invalid or has expired."),
-      );
-
     if (payload.exp <= Date.now())
       return yield* Effect.fail(fail("expired", "The ADE profile link has expired."));
 
     return {
       token: input.token,
-      organizationId,
-      serial,
-      profileUuid,
+      organizationId: payload.tenantId,
+      serial: payload.serial,
+      profileUuid: payload.profileUuid,
       expiresAt: new Date(payload.exp),
     };
   });

@@ -20,4 +20,6 @@ export * from "./realtimeRoutes.js";
 
 export * from "./scim.js";
 
+export * from "./scimOperations.js";
+
 export * from "./service.js";

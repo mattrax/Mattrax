@@ -92,7 +92,7 @@ import type { CredentialExpiryNotification } from "@mattrax/enterprise-backend";
 import { appleMdmHandlers, appleMdmRoutes } from "@mattrax/dm-apple";
 import { windowsMdmRoutes, WindowsMdmServiceLive } from "@mattrax/dm-windows";
 import { scepRoutes } from "@mattrax/scep";
-import { AppleMdmConfig, AppleMdmService, AppleMdmTopic } from "@mattrax/dm-apple";
+import { AppleMdmConfig, AppleMdmServicesLive, AppleMdmTopic } from "@mattrax/dm-apple";
 import { ScepService } from "@mattrax/scep";
 import { ManagementBackendEnterpriseLive } from "@mattrax/mdm-apple";
 import { BackgroundDeliveryKeepAlive, ScepRepositoryLive } from "@mattrax/mdm-core";
@@ -1083,19 +1083,16 @@ const makeAppLayer = (
       Layer.provide(Db.layer),
       Layer.provide(azureGraphLayer),
     ),
-    AppleMdmService.layer.pipe(
+    AppleMdmServicesLive.pipe(
       Layer.provide(AppleMdmTopic.layer),
       Layer.provide(managementBackendLayer),
       Layer.provide(appleMdmConfigLayer),
       Layer.provide(appleTrustLayer),
     ),
     WindowsMdmServiceLive({ origin: env.ORIGIN }).pipe(Layer.provide(managementBackendLayer)),
-    ScepService.pipe(
-      Layer.provide(
-        ScepRepositoryLive.layerWithOptions({ authSecret: env.AUTH_SECRET }).pipe(
-          Layer.provide(Db.layer),
-        ),
-      ),
+    ScepService,
+    ScepRepositoryLive.portsWithOptions({ authSecret: env.AUTH_SECRET }).pipe(
+      Layer.provide(Db.layer),
     ),
     AzureOidcLive(),
     androidManagementLayer(androidConfig, hostedAndroidManagementOptions),

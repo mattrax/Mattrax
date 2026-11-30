@@ -5,7 +5,7 @@ import { and, eq, gt, isNull } from "drizzle-orm";
 import { Db, schema } from "@mattrax/enterprise-core";
 import type { EnterpriseDb } from "@mattrax/enterprise-core";
 import { signToken } from "@mattrax/enterprise-tokens";
-import type { TokenPayload } from "@mattrax/enterprise-tokens";
+import type { TokenPayloadFor } from "@mattrax/enterprise-tokens";
 import { loginAttemptClient, recordLoginAttempt } from "@mattrax/enterprise-backend";
 import { ensureCredential, exchangeSsoCode, resolveSsoAccount } from "./ssoIdentity.js";
 import type { SsoOidc } from "./ssoIdentity.js";
@@ -309,7 +309,7 @@ export const appleByodAuthorize = (
 export const handleAppleByodSsoCallback = (input: {
   readonly request: HttpServerRequest.HttpServerRequest;
   readonly code: string;
-  readonly payload: TokenPayload;
+  readonly payload: TokenPayloadFor<"apple-byod-sso-state">;
   readonly db: EnterpriseDb;
   readonly oidc: SsoOidc;
   readonly options: ByodOptions;
@@ -319,7 +319,7 @@ export const handleAppleByodSsoCallback = (input: {
     const challengeId = input.payload.challengeId;
     const parsed = parseUserIdentifier(input.payload.email);
 
-    if (!organizationId || !challengeId || !parsed) return failure("invalid_request");
+    if (!parsed) return failure("invalid_request");
 
     const db = input.db;
     const enrollment = yield* db.query.appleByodEnrollment.findFirst({
@@ -354,7 +354,7 @@ export const handleAppleByodSsoCallback = (input: {
       clientId: input.options.clientId!,
       clientSecret: input.options.clientSecret!,
       redirectUri: input.options.origin + "/api/v1/sso/azure/callback",
-      nonce: input.payload.nonce ?? "",
+      nonce: input.payload.nonce,
       oidc: input.oidc,
     });
 

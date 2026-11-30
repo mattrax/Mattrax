@@ -6,6 +6,7 @@ import * as asn1js from "asn1js";
 import { privateDecrypt, constants } from "node:crypto";
 import { scepRoutes } from "../routes.js";
 import { ScepService } from "../service.js";
+import { ScepRepositoryPorts } from "../repository.js";
 import type { ScepRepository } from "../repository.js";
 import type { ScepIssuedCertificate } from "../repository.js";
 import { pemEncode } from "../crypto.js";
@@ -28,8 +29,10 @@ if (typeof crypto !== "undefined" && crypto.subtle !== undefined) {
 }
 
 async function makeScepHandler(repoLayer: Layer.Layer<ScepRepository>) {
-  const serviceLayer = ScepService.pipe(Layer.provideMerge(repoLayer));
-  const appLayer = scepRoutes.pipe(Layer.provideMerge(serviceLayer));
+  const appLayer = scepRoutes.pipe(
+    Layer.provideMerge(ScepService),
+    Layer.provideMerge(ScepRepositoryPorts.pipe(Layer.provide(repoLayer))),
+  );
   const { handler } = HttpRouter.toWebHandler(appLayer);
 
   return handler;

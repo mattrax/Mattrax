@@ -4,8 +4,12 @@ import { and, desc, eq, gt, isNull } from "drizzle-orm";
 import { Db, schema } from "@mattrax/enterprise-core";
 import {
   ScepCaKeyError,
+  ScepCaStore,
+  ScepChallengeAuthenticator,
   ScepError,
+  ScepIssuedCertificateStore,
   ScepRepository,
+  ScepRepositoryPorts,
   createScepChallenge,
   describeScepCa,
   openCaPrivateKey,
@@ -794,4 +798,17 @@ export class ScepRepositoryLive extends ScepRepository {
         return ScepRepositoryLive.make(db, options);
       }),
     );
+
+  /**
+   * The narrow ports protocol code depends on, backed by this database
+   * repository. Hosts provide these instead of the full tag so a route can
+   * only reach the persistence it actually uses.
+   */
+  static readonly portsWithOptions = (
+    options: ScepRepositoryOptions,
+  ): Layer.Layer<
+    ScepCaStore | ScepChallengeAuthenticator | ScepIssuedCertificateStore,
+    never,
+    Db
+  > => ScepRepositoryPorts.pipe(Layer.provide(ScepRepositoryLive.layerWithOptions(options)));
 }
