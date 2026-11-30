@@ -590,6 +590,11 @@ export const appleByodRoutes = Layer.mergeAll(
         if (!enrollment || problem)
           return text("The enrollment token is invalid or has expired.", 401);
 
+        // `appleByodTokenProblem` returns "account_missing" for a null account,
+        // so this path already failed above; the guard only narrows the type.
+        if (!enrollment.managedAppleAccount)
+          return text("The enrollment token is invalid or has expired.", 401);
+
         // Single use: only one concurrent redemption can observe one row.
         const claimed = yield* db
           .update(schema.appleByodEnrollment)

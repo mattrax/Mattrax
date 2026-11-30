@@ -8,8 +8,10 @@ import {
   ApplicationStoreService,
   ApplicationStorefrontService,
 } from "@mattrax/enterprise-domain";
+import type { EnterpriseServiceContract } from "@mattrax/enterprise-domain";
 import { ApnsService } from "@mattrax/apns";
 import { createEnterpriseService } from "./enterpriseHandlers.js";
+import type { AssembledEnterpriseService } from "./enterpriseHandlers.js";
 import { makeApplicationStoreService } from "./appStore.js";
 import type {
   EnterpriseAnalyticsConfig,
@@ -66,7 +68,7 @@ type Equal<A, B> =
 
 type Expect<T extends true> = T;
 
-type AssembledService = ReturnType<typeof createEnterpriseService>;
+type AssembledService = AssembledEnterpriseService;
 
 /**
  * Every method must be callable without asking the route for another service.
@@ -77,6 +79,26 @@ type AssembledService = ReturnType<typeof createEnterpriseService>;
 export type EveryServiceMethodNeedsNoService = Expect<
   Equal<ServiceMethodRequirements<AssembledService>, never>
 >;
+
+type MethodArity<F> = F extends (...args: infer P) => infer _R
+  ? ({ [K in keyof P]-?: P[K] } & ReadonlyArray<unknown>)["length"]
+  : never;
+
+type ServiceArityMismatches = {
+  [K in keyof EnterpriseServiceContract<never>]: Equal<
+    MethodArity<AssembledService[K]>,
+    MethodArity<EnterpriseServiceContract<never>[K]>
+  > extends true
+    ? never
+    : K;
+}[keyof EnterpriseServiceContract<never>];
+
+/**
+ * Every implementation keeps exactly the argument tuple the contract declares.
+ * Assignability alone would let a method drop a trailing parameter, which the
+ * handler would then pass and the implementation would silently ignore.
+ */
+export type EveryServiceMethodHasExactArity = Expect<Equal<ServiceArityMismatches, never>>;
 
 export const EnterpriseService = (options: EnterpriseServiceOptions = {}) =>
   Layer.unwrap(

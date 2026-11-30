@@ -1,4 +1,8 @@
-import type { EnterpriseApiMethod, Permission } from "@mattrax/enterprise-domain";
+import type {
+  EnterpriseApiMethod,
+  Permission,
+  RAW_ROUTE_SERVICE_METHODS,
+} from "@mattrax/enterprise-domain";
 
 /**
  * Where a service method's tenant id sits in its argument list.
@@ -46,9 +50,17 @@ export type DispatchDescriptor = TenantDispatchDescriptor | UnprivilegedDispatch
 export const RAW_ROUTE_METHODS = [
   "appleByodDiscovery",
   "getAppleByodEnrollmentProfile",
-  "mcpContext",
   "uploadWindowsDiagnostics",
 ] as const;
+
+type Equal<A, B> =
+  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
+
+/** The local runtime list and the contract's list must stay identical. */
+export type RawRouteMethodsMatchDomain =
+  Equal<(typeof RAW_ROUTE_METHODS)[number], (typeof RAW_ROUTE_SERVICE_METHODS)[number]> extends true
+    ? true
+    : never;
 
 type RawRouteMethod = (typeof RAW_ROUTE_METHODS)[number];
 
@@ -560,6 +572,9 @@ export const DISPATCH_DESCRIPTORS = {
   // rather than tenant-permission-gated ones.
   extractMobileconfig: account,
   getAccountDeletion: account,
+  // The MCP gateway's identity + allowed-method lookup. It is authenticated by
+  // the same bearer credential as the MCP call; tenant authorisation still
+  // happens on every method that resolves a tenant.
   getMcpContext: account,
   getSession: account,
   listAccountSessions: account,
@@ -569,10 +584,6 @@ export const DISPATCH_DESCRIPTORS = {
   listMcpConnections: account,
   listPasskeys: account,
   listTenants: account,
-  // The MCP gateway's identity + allowed-method lookup. It is authenticated by
-  // the same bearer credential as the MCP call; tenant authorisation still
-  // happens on every method that resolves a tenant.
-  mcpContext: account,
   // Account settings, sessions, credentials and step-up ceremonies. These
   // resolve the caller's account, not a tenant membership, so a tenant role
   // cannot grant or widen them. Superadmin checks remain in the handlers.

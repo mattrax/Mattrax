@@ -711,6 +711,8 @@ describe("scope tags", () => {
       runEffect(
         context.service.createDashboardReport(request(headers), tenantId, "dashboard-europe", {
           name: "Weekly",
+          frequency: "weekly",
+          format: "csv",
           recipients: { memberAccountIds: ["user-1"], emails: [] },
         }),
       ),

@@ -11,11 +11,7 @@ import type {
   RefreshApplicationStorefrontsRequest,
 } from "./Application.js";
 import type { ApplicationId, TenantId } from "@mattrax/crypto";
-
-/* oxlint-disable-next-line typescript/no-explicit-any -- The monolithic service
- * remains incremental migration debt. New vertical slices use typed services;
- * this index signature only keeps the legacy handler composition available. */
-type Dynamic = any;
+import type { EnterpriseServiceContract } from "./serviceContract.js";
 
 export type EnterpriseAuthUser = {
   readonly id: string;
@@ -129,8 +125,8 @@ export class EnterpriseService extends Context.Service<
   /**
    * The API layer wraps every method with the deployment dependencies and a
    * request-scoped R2 injection, so calling a method never adds a context
-   * requirement. Keeping `never` here stops the legacy dynamic result type
-   * from turning the router's request-service channel into `any`.
+   * requirement. The contract is shared with the API handlers and the tests,
+   * so a missing, renamed or mistyped method fails at compile time.
    */
-  Record<string, (...args: Array<Dynamic>) => Effect.Effect<Dynamic, Dynamic, never>>
+  EnterpriseServiceContract<never>
 >()("@mattrax/enterprise-domain/EnterpriseService") {}

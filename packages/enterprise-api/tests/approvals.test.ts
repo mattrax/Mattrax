@@ -236,7 +236,7 @@ const runScriptPayload = {
   runAs: "user",
   timeoutSeconds: 300,
   trigger: { type: "manual" },
-};
+} as const;
 
 describe("approval policies", () => {
   it("creates, lists, edits and deletes a policy with effective RBAC", async () => {
