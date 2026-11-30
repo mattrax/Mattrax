@@ -412,19 +412,7 @@ export type {
   EnrollmentAttemptPlatform,
 } from "./Device/enrollmentAttempts.ts";
 
-export {
-  runMaintenance,
-  loadCredentialAlertRecipients,
-  loadTenantAdminRecipients,
-} from "./Tenant/maintenance.ts";
-
-export type {
-  CredentialAlertRecipient,
-  CredentialExpiryNotification,
-  CredentialExpiryNotifier,
-  MaintenanceOptions,
-  MaintenanceResult,
-} from "./Tenant/maintenance.ts";
+export * from "./Tenant/maintenance.ts";
 
 export {
   BACKUP_CONCURRENCY,
