@@ -94,6 +94,7 @@ import {
 } from "@mattrax/enterprise-backend";
 import {
   BillingServiceLive,
+  makeApnsIdentityClient,
   makeRemoteBillingService,
   makeServicesBillingService,
 } from "@mattrax/enterprise-billing";
@@ -1094,6 +1095,17 @@ const makeAppLayer = (
       ? makeRemoteBillingService({ ...remoteBilling, origin: env.ORIGIN })
       : undefined);
 
+  // Self-hosted deployments ask the services deployment to vendor-sign a
+  // public CSR. Hosted Cloud keeps its own vendor flow, so it never enables
+  // this client even if a shared services token is present.
+  const apnsIdentity =
+    !hostedDeployment && apiEnv.MATTRAX_LICENSE_KEY
+      ? makeApnsIdentityClient({
+          url: services.origin,
+          licenseKey: apiEnv.MATTRAX_LICENSE_KEY,
+        })
+      : undefined;
+
   const enterpriseServiceLayer = EnterpriseService({
     deployment: { hosted: Boolean(env.CF_VERSION_METADATA) },
     apns,
@@ -1102,6 +1114,7 @@ const makeAppLayer = (
       android: androidConfig,
       backgroundDelivery,
       enrollmentProfileTtlSeconds,
+      apnsIdentity,
     },
     windows: {
       federated: windowsFederatedAudience ? { audience: windowsFederatedAudience } : undefined,

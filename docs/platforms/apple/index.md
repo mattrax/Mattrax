@@ -448,6 +448,40 @@ step. Health also compares the stored private key with the certificate and the c
 topic with the tenant's stored topic, and escalates a mismatch to `critical`: a certificate
 whose key does not match cannot sign a push even if its expiry date is fine.
 
+### Vendor-signed CSR (self-hosted)
+
+Apple's MDM push certificate portal expects an MDM vendor to sign the certificate signing
+request (CSR). A self-hosted deployment can ask the Mattrax services deployment to sign the
+public CSR. The deployment still generates the RSA key pair and keeps the private key
+encrypted with `AUTH_SECRET`; the vendor never sees it.
+
+The flow is:
+
+1. An operator enables the deployment licence (`MATTRAX_LICENSE_KEY`). The request is also
+   gated on an active Mattrax subscription and a manual approval record for that licence.
+2. **Settings → Management → Apple push** shows one of: subscription required, awaiting
+   approval, approved, revoked, expired, or the service is unavailable. Only **approved**
+   enables **Download CSR**.
+3. Download the CSR plist. The CSR contains the deployment's public key, the tenant name and
+   id; the plist contains that CSR, the vendor certificate chain and the vendor signature.
+4. Sign in at <https://identity.apple.com/pushcert/> with **your own Apple Account**, upload
+   the plist, and download the signed `.pem` certificate.
+5. Upload the `.pem` and the Apple Account email under **Settings → Management → Apple
+   push**, exactly as for a self-signed CSR. The existing upload path validates the
+   certificate, its topic and (when a pending key exists) that it matches the private key.
+
+What leaves the deployment for this flow: the licence key (in the `Authorization` header),
+the deployment origin, the CSR (public key and subject), and the certificate that is later
+uploaded to this deployment only if the operator chooses. The vendor signing private key
+never leaves the services deployment and is never returned by the API. The tenant's APNs
+private key never leaves the self-hosted deployment. Apple's portal remains the customer's
+step: Mattrax does not take over the Apple Account and does not issue push certificates.
+
+Revoking approval stops new vendor signatures but does not invalidate a certificate already
+issued by Apple. Existing push delivery and the BYO-certificate path keep working. If the
+services API returns an error, or the deployment has no vendor client, use the manual CSR
+path: generate the plist locally and upload the certificate you signed yourself.
+
 ## Scripts
 
 Apple devices receive assigned scripts as a `com.mattrax.script` profile that `mattraxd`

@@ -2,6 +2,7 @@ import type { RouteParam } from "./transport";
 import { enterpriseKeys } from "./keys";
 import { enterpriseQueryOptions } from "./query-options";
 import { isServer } from "@solidjs/web";
+import { isCloudDeployment } from "~/lib/deployment-config-store";
 import type { WebhookDeliveryQuery } from "@mattrax/enterprise-domain/client";
 
 import type { Enterprise } from "./clients";
@@ -30,6 +31,16 @@ export const createIntegrationsQueries = (api: Enterprise) => {
       queryKey: enterpriseKeys.apns(tenantId),
       queryFn: () => api.getApns(tenantId),
       enabled: Boolean(tenantId),
+    }),
+  apnsIdentity: (tenantId: RouteParam) =>
+    enterpriseQueryOptions({
+      queryKey: enterpriseKeys.apnsIdentity(tenantId),
+      queryFn: () => api.getApnsIdentity(tenantId),
+      // Hosted Cloud uses its own vendor flow; the self-hosted identity panel
+      // is the only consumer of this endpoint.
+      enabled: Boolean(tenantId) && !isCloudDeployment(),
+      throwOnError: false,
+      suspense: false,
     }),
   android: (tenantId: RouteParam) =>
     enterpriseQueryOptions({

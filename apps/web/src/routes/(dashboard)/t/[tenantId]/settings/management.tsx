@@ -37,6 +37,7 @@ import { arrayBufferToBase64, selectFile } from "~/lib/upload-file";
 import { cn } from "~/lib/utils";
 import Chip from "~/components/settings/status-chip";
 import { downloadBlob } from "~/lib/download";
+import { apnsIdentityPresentation } from "~/lib/apns-identity-presentation";
 
 const selectClass =
   "h-8 w-full rounded-lg border border-input bg-surface px-2.5 text-base text-foreground outline-none transition-colors focus-visible:border-ring sm:text-xs focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-60";
@@ -90,6 +91,21 @@ export default function ManagementSettingsPage() {
   const writable = () => can("management.write");
 
   const apns = useQuery(() => enterpriseQueries.apns(params.tenantId));
+
+  const apnsIdentity = useQuery(() => enterpriseQueries.apnsIdentity(params.tenantId));
+
+  /** A configured identity gate must close Download CSR until it is approved. */
+  const identityBlocksCsr = () => {
+    const identity = apnsIdentity.data;
+
+    return Boolean(identity?.available && identity.state !== "approved");
+  };
+
+  const identityNotice = () => {
+    const identity = apnsIdentity.data;
+
+    return identity?.available && identity.state !== "approved" ? identity : undefined;
+  };
 
   const android = useQuery(() => enterpriseQueries.android(params.tenantId));
 
@@ -487,6 +503,7 @@ export default function ManagementSettingsPage() {
       const bytes = Uint8Array.from(atob(data.plist), (char) => char.charCodeAt(0));
       downloadBlob(new Blob([bytes], { type: "application/x-plist" }), "mattrax-push-csr.plist");
       setStep(2);
+      void qc.invalidateQueries({ queryKey: enterpriseKeys.apnsIdentity(params.tenantId) });
     } catch (error) {
       setCsrError(errorMessage(raisedFailure(error), "Could not download the CSR"));
     }
@@ -517,9 +534,10 @@ export default function ManagementSettingsPage() {
     <div class="grid gap-5 xl:grid-cols-2">
       <QueryError
         class="xl:col-span-2"
-        error={apns.error ?? android.error}
+        error={apns.error ?? apnsIdentity.error ?? android.error}
         onRetry={() => {
           void apns.refetch();
+          void apnsIdentity.refetch();
           void android.refetch();
         }}
       />
@@ -558,6 +576,23 @@ export default function ManagementSettingsPage() {
             </span>
           </Show>
         </div>
+
+        <Show when={identityNotice()}>
+          {(identity) => {
+            const presentation = () => apnsIdentityPresentation(identity().state);
+
+            return (
+              <div class="mt-4 flex items-start gap-3 rounded-lg border border-border bg-muted/40 p-4 text-xs">
+                <Chip capitalize tone={presentation().tone}>
+                  {presentation().label}
+                </Chip>
+                <p class="min-w-0 flex-1 leading-relaxed text-muted-foreground">
+                  {identity().message || presentation().description}
+                </p>
+              </div>
+            );
+          }}
+        </Show>
 
         <Show
           when={apns.data && !apns.data.configured}
@@ -617,7 +652,7 @@ export default function ManagementSettingsPage() {
           }
         >
           <div class="mt-4 flex flex-wrap gap-2">
-            <Button variant="outline" onClick={downloadCsr}>
+            <Button variant="outline" onClick={downloadCsr} disabled={identityBlocksCsr()}>
               <Download class="size-4" />
               Download CSR
             </Button>
@@ -628,6 +663,16 @@ export default function ManagementSettingsPage() {
         </Show>
         <Show when={csrError()}>
           <p class="mt-3 text-xs text-destructive">{csrError()}</p>
+        </Show>
+        <Show when={apnsIdentity.data?.available && apnsIdentity.data.state === "approved"}>
+          <p class="mt-3 text-xs text-muted-foreground">
+            Vendor signing approved
+            <Show when={apnsIdentity.data?.approval?.approvedBy}>
+              {" "}
+              by {apnsIdentity.data?.approval?.approvedBy}
+            </Show>
+            . The CSR is signed by Mattrax; the Apple account and push certificate stay yours.
+          </p>
         </Show>
 
         <Show when={step() >= 3 || apns.data?.configured}>

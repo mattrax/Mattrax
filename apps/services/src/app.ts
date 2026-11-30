@@ -15,6 +15,8 @@ import {
 import type { ServicesDb } from "@mattrax/enterprise-billing";
 import { postHogProxyRoutes } from "./ingest.ts";
 import type { PostHogProxyConfig } from "./ingest.ts";
+import { apnsIdentityRoutes } from "./apnsIdentity.ts";
+import type { ApnsIdentityConfig } from "./apnsIdentity.ts";
 
 const json = (body: Schema.Json, status = 200) => HttpServerResponse.jsonUnsafe(body, { status });
 
@@ -31,6 +33,8 @@ export type ServicesAppConfig = {
   /** Test seam for entitlement pushes; production uses the platform fetch. */
   readonly fetch?: typeof globalThis.fetch;
   readonly postHogProxy: PostHogProxyConfig;
+  /** Vendor-signed APNs identity signing for self-hosted deployments. */
+  readonly apnsIdentity?: ApnsIdentityConfig;
 };
 
 /**
@@ -79,6 +83,9 @@ export const makeServicesLayer = (config: ServicesAppConfig) => {
       billing: Boolean(config.stripeKey),
       licenseBilling: Boolean(config.stripeKey && config.licensePriceId),
       apns: false,
+      apnsIdentity: Boolean(
+        config.apnsIdentity?.vendorCertificatePem && config.apnsIdentity.vendorPrivateKeyPem,
+      ),
       ingest:
         config.postHogProxy.enabled &&
         Boolean(config.postHogProxy.apiKey) &&
@@ -113,6 +120,7 @@ export const makeServicesLayer = (config: ServicesAppConfig) => {
       onApplied,
     }),
     postHogProxyRoutes(config.postHogProxy),
+    apnsIdentityRoutes(config.apnsIdentity ?? {}),
   );
 
   return routes.pipe(

@@ -14,7 +14,7 @@ import type {
 import type { ApnsService } from "@mattrax/apns";
 import type { AzureGraphService } from "@mattrax/azure-graph";
 import type { AppleApiConfig } from "@mattrax/apple-business-manager";
-import type { BillingOperations } from "@mattrax/enterprise-billing";
+import type { ApnsIdentityClient, BillingOperations } from "@mattrax/enterprise-billing";
 import type { EmailTransport } from "@mattrax/email";
 import type { GoogleWorkspaceCredentials } from "@mattrax/google-workspace";
 import type { AppleProfileSigningConfig } from "@mattrax/dm-apple";
@@ -73,6 +73,7 @@ export type FlatEnterpriseTestConfig = {
   readonly enrollmentProfileTtlSeconds?: number;
   readonly cloudAppleVendorCert?: string;
   readonly cloudAppleVendorKey?: string;
+  readonly apnsIdentity?: ApnsIdentityClient;
   readonly windowsFederated?: {
     readonly audience?: string;
     readonly authServiceUrl?: (tenantId: string) => string;
@@ -119,6 +120,7 @@ export const makeTestEnterpriseConfig = (
     enrollmentProfileTtlSeconds: input.enrollmentProfileTtlSeconds,
     cloudAppleVendorCert: input.cloudAppleVendorCert,
     cloudAppleVendorKey: input.cloudAppleVendorKey,
+    apnsIdentity: input.apnsIdentity,
   },
   windows: {
     federated: input.windowsFederated,

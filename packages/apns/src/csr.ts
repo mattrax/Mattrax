@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Effect, Option, Schema } from "effect";
 import { serializePlist } from "@mattrax/plist";
 import {
   arrayBufferToBase64,
@@ -15,6 +15,7 @@ import {
   APPLE_ROOT_CA,
   APPLE_WORLDWIDE_DEVELOPER_RELATIONS_CERTIFICATION_AUTHORITY,
 } from "./appleCerts.js";
+import { parseCertificateMetadata } from "./certificate.js";
 
 const RSA_ALGORITHM = {
   name: "RSASSA-PKCS1-v1_5",
@@ -96,7 +97,8 @@ export type ApnsCsrVendor = {
   readonly privateKeyPem: string;
 };
 
-export type ApnsCsrResult = {
+/** The public Apple plist fields. It carries no tenant private key. */
+export type ApnsCsrPlist = {
   /** Base64 encoded XML plist ready to hand to Apple's push certificate portal. */
   readonly plist: string;
   /** Base64 encoded DER CSR (`PushCertRequestCSR`). */
@@ -105,34 +107,33 @@ export type ApnsCsrResult = {
   readonly signature: string;
   /** PEM certificate chain, empty when no vendor certificate is configured. */
   readonly certificateChain: string;
+};
+
+export type ApnsCsrResult = ApnsCsrPlist & {
   readonly csrDer: ArrayBuffer;
   readonly privateKeyJwk: JsonWebKey;
 };
 
 /**
- * Build the APNs CSR plist. When an Apple vendor certificate/key is configured
- * the certificate chain and PKCS#1 signature are included so Apple can sign the
- * request immediately. Otherwise the CSR is returned with empty chain/signature;
- * this still works when a certificate is signed manually via the Apple portal.
+ * Build the Apple plist around an already-generated CSR.
+ *
+ * Splitting this from key generation lets a deployment generate and retain its
+ * own private key while a separate vendor service signs only the public CSR.
  */
-export async function buildApnsCsr(options: {
-  readonly keyPair: CryptoKeyPair;
-  readonly subject: ApnsCsrSubject;
-  readonly vendor?: ApnsCsrVendor;
-}): Promise<ApnsCsrResult> {
-  const csrDer = await createApnsCsrDer(options.keyPair, options.subject);
-  const privateKeyJwk = await exportPrivateKeyJwk(options.keyPair.privateKey);
-
+export async function buildApnsCsrPlist(
+  csrDer: ArrayBuffer,
+  vendor?: ApnsCsrVendor,
+): Promise<ApnsCsrPlist> {
   let certificateChain = "";
   let signature = "";
 
-  if (options.vendor) {
+  if (vendor) {
     certificateChain = [
-      options.vendor.certificatePem.trim(),
+      vendor.certificatePem.trim(),
       APPLE_WORLDWIDE_DEVELOPER_RELATIONS_CERTIFICATION_AUTHORITY.trim(),
       APPLE_ROOT_CA.trim(),
     ].join("\n");
-    signature = arrayBufferToBase64(await signApnsCsr(csrDer, options.vendor.privateKeyPem));
+    signature = arrayBufferToBase64(await signApnsCsr(csrDer, vendor.privateKeyPem));
   }
 
   const certificateSigningRequest = arrayBufferToBase64(csrDer);
@@ -150,7 +151,80 @@ export async function buildApnsCsr(options: {
     certificateSigningRequest,
     signature,
     certificateChain,
-    csrDer,
-    privateKeyJwk,
+  };
+}
+
+/**
+ * Build the APNs CSR plist. When an Apple vendor certificate/key is configured
+ * the certificate chain and PKCS#1 signature are included so Apple can sign the
+ * request immediately. Otherwise the CSR is returned with empty chain/signature;
+ * this still works when a certificate is signed manually via the Apple portal.
+ */
+export async function buildApnsCsr(options: {
+  readonly keyPair: CryptoKeyPair;
+  readonly subject: ApnsCsrSubject;
+  readonly vendor?: ApnsCsrVendor;
+}): Promise<ApnsCsrResult> {
+  const csrDer = await createApnsCsrDer(options.keyPair, options.subject);
+  const privateKeyJwk = await exportPrivateKeyJwk(options.keyPair.privateKey);
+  const plist = await buildApnsCsrPlist(csrDer, options.vendor);
+
+  return { ...plist, csrDer, privateKeyJwk };
+}
+
+const CsrAttributeValue = Schema.Struct({
+  valueBlock: Schema.optional(
+    Schema.Struct({
+      value: Schema.optional(Schema.String),
+    }),
+  ),
+});
+
+const csrAttribute = (attribute: { readonly value: unknown }): string => {
+  const value = Option.getOrUndefined(
+    Schema.decodeUnknownOption(CsrAttributeValue)(attribute.value),
+  );
+
+  return value?.valueBlock?.value ?? "";
+};
+
+/** Public validity window of the vendor signing certificate. */
+export const apnsVendorCertificateValidity = async (
+  certificatePem: string,
+): Promise<{ readonly notBefore: Date; readonly notAfter: Date }> => {
+  const metadata = await parseCertificateMetadata(certificatePem);
+
+  return { notBefore: metadata.notBefore, notAfter: metadata.notAfter };
+};
+
+export type ApnsCsrSubjectInspection = {
+  readonly organization: string | null;
+  readonly organizationalUnit: string | null;
+};
+
+/**
+ * Parse and verify a PKCS#10 CSR before a vendor signs it.
+ *
+ * The check is deliberately about well-formedness and self-consistency: the
+ * request must carry the subject Apple expects and its signature must verify
+ * against the public key it contains. It never needs, sees, or returns the
+ * tenant's private key.
+ */
+export async function inspectApnsCsr(csrDer: ArrayBuffer): Promise<ApnsCsrSubjectInspection> {
+  const pkijs = await loadPkijs();
+  const csr = pkijs.CertificationRequest.fromBER(csrDer);
+
+  if (!(await csr.verify())) throw new Error("The APNs CSR signature is invalid");
+
+  const attributes = csr.subject?.typesAndValues ?? [];
+  const find = (oid: string) => {
+    const attribute = attributes.find((item) => item.type === oid);
+
+    return attribute ? csrAttribute(attribute) : null;
+  };
+
+  return {
+    organization: find(ORGANIZATION_OID),
+    organizationalUnit: find(ORGANIZATIONAL_UNIT_OID),
   };
 }

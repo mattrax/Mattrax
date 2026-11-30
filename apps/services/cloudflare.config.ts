@@ -1,10 +1,11 @@
 import { bindings, defineConfig, triggers } from "cf/config";
 
 /**
- * The services Worker owns billing and the PostHog ingestion proxy.
+ * The services Worker owns billing, the PostHog ingestion proxy and
+ * vendor-signed APNs identities.
  *
  * APNs delivery still runs on the legacy Railway service. Until that cutover,
- * this Worker takes only the billing and ingest routes on the services
+ * this Worker takes billing, identity-signing and ingest routes on the services
  * hostname so the same origin can keep serving `/v1/apns/push`. Once the push
  * queue moves into the application binary, promote it to a Custom Domain.
  */
@@ -29,6 +30,7 @@ const servicesRoutes =
     ? [
         "/api/platform/billing/*",
         "/v1/billing/hosted/*",
+        "/v1/apns/identity/*",
         "/api/v1/billing/webhook",
         "/ingest/*",
       ].map((path) =>
@@ -76,6 +78,9 @@ const servicesWorker = {
     POSTHOG_UPSTREAM_HOST: bindings.text(
       process.env.POSTHOG_UPSTREAM_HOST ?? "https://us.i.posthog.com",
     ),
+    /** Apple MDM vendor identity used to sign self-hosted APNs CSRs. */
+    CLOUD_APPLE_VENDOR_CERT: bindings.secret(),
+    CLOUD_APPLE_VENDOR_KEY: bindings.secret(),
   },
 };
 

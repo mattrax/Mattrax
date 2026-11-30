@@ -12,7 +12,8 @@
     { "path": "../../packages/cloud-services" },
     { "path": "../../packages/effect-stripe" },
     { "path": "../../packages/enterprise-billing" },
-    { "path": "../../packages/enterprise-core" }
+    { "path": "../../packages/enterprise-core" },
+    { "path": "../../packages/enterprise-domain" }
   ],
   "include": ["src", ".cloudflare/types"]
 }

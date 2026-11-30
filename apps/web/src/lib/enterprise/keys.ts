@@ -77,6 +77,8 @@ export const enterpriseKeys = {
   ownershipTransfer: (tenantId: RouteParam) =>
     ["enterprise", "tenant-ownership-transfer", keyTenant(tenantId)] as const,
   apns: (tenantId: RouteParam) => ["enterprise", "apns", keyTenant(tenantId)] as const,
+  apnsIdentity: (tenantId: RouteParam) =>
+    ["enterprise", "apns-identity", keyTenant(tenantId)] as const,
   android: (tenantId: RouteParam) => ["enterprise", "android", keyTenant(tenantId)] as const,
   abm: (tenantId: RouteParam) => ["enterprise", "abm", keyTenant(tenantId)] as const,
   abmDevices: (tenantId: RouteParam) => ["enterprise", "abm-devices", keyTenant(tenantId)] as const,

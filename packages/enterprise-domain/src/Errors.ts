@@ -309,7 +309,18 @@ export const EnterpriseTenantImportErrors = [
   EnterpriseConflict.pipe(HttpApiSchema.status(409)),
 ] as const;
 
-export const EnterpriseApnsErrors = [...EnterpriseTenantWriteErrors] as const;
+export const EnterpriseApnsErrors = [
+  ...EnterpriseTenantWriteErrors,
+  EnterpriseNotConfigured.pipe(HttpApiSchema.status(503)),
+  EnterpriseUpstreamError.pipe(HttpApiSchema.status(502)),
+] as const;
+
+/** Reading the vendor-signing state is a tenant read, not a mutation. */
+export const EnterpriseApnsIdentityErrors = [
+  ...EnterpriseTenantReadErrors,
+  EnterpriseNotConfigured.pipe(HttpApiSchema.status(503)),
+  EnterpriseUpstreamError.pipe(HttpApiSchema.status(502)),
+] as const;
 
 export const EnterpriseApplicationErrors = [...EnterpriseTenantWriteErrors] as const;
 

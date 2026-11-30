@@ -143,10 +143,68 @@ export const stripeEvent = sqliteTable(
   (table) => [index("services_stripe_event_received_at_idx").on(table.receivedAt)],
 );
 
+/**
+ * Manual approval for vendor-signed APNs CSRs on a self-hosted deployment.
+ *
+ * One row per deployment licence. Issuance is denied until an operator sets
+ * `approved_at`; `revoked_at` turns it off again without discarding the audit
+ * trail. The vendor never records the deployment's private key.
+ */
+export const apnsIdentityApproval = sqliteTable("services_apns_identity_approval", {
+  licenseId: id("license_id").primaryKey(),
+  approvedAt: timestamp("approved_at"),
+  approvedBy: shortText("approved_by").notNull(),
+  note: text("note"),
+  revokedAt: timestamp("revoked_at"),
+  createdAt: timestamp("created_at").notNull(),
+  updatedAt: timestamp("updated_at").notNull(),
+});
+
+/**
+ * One vendor signature per CSR. `id` is derived from the CSR hash, so a retry
+ * returns the original plist instead of creating another signing record.
+ * The stored CSR and plist are public material: the deployment keeps the only
+ * private key.
+ */
+export const apnsIdentityRequest = sqliteTable(
+  "services_apns_identity_request",
+  {
+    id: id().primaryKey(),
+    licenseId: shortText("license_id").notNull(),
+    csrSha256: shortText("csr_sha256").notNull(),
+    organization: shortText("organization").notNull(),
+    organizationalUnit: shortText("organizational_unit").notNull(),
+    plist: text("plist").notNull(),
+    certificateSigningRequest: text("certificate_signing_request").notNull(),
+    signature: text("signature").notNull(),
+    certificateChain: text("certificate_chain").notNull(),
+    createdAt: timestamp("created_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("services_apns_identity_request_csr_unique").on(table.licenseId, table.csrSha256),
+    index("services_apns_identity_request_license_idx").on(table.licenseId, table.createdAt),
+  ],
+);
+
+/**
+ * Fixed-window counters for the signing route. D1 is the only shared store the
+ * Worker has, so the counter lives next to the licence rather than in isolate
+ * memory (which would let a caller multiply its quota by the isolate count).
+ */
+export const apnsIdentityRateLimit = sqliteTable("services_apns_identity_rate_limit", {
+  key: id("key").primaryKey(),
+  windowStart: timestamp("window_start").notNull(),
+  count: integer("count").notNull(),
+  updatedAt: timestamp("updated_at").notNull(),
+});
+
 export const servicesSchema = {
   deploymentLicense,
   tenant,
   subscription,
   tenantUsage,
   stripeEvent,
+  apnsIdentityApproval,
+  apnsIdentityRequest,
+  apnsIdentityRateLimit,
 } as const;

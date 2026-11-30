@@ -33,6 +33,7 @@ import { AbmProfileUrlResponse } from "../Apple.js";
 import { AcceptInvitationRequest } from "../Account.js";
 import { AcceptInvitationResponse } from "../Account.js";
 import { ApnsCsrResponse } from "../Credential.js";
+import { ApnsIdentityStatus } from "../Credential.js";
 import { ApnsInfo } from "../Credential.js";
 import { AppleBusinessManagerInfo } from "../Apple.js";
 import { AppleBusinessManagerSyncResponse } from "../Apple.js";
@@ -117,6 +118,7 @@ import { AndroidSyncResponse } from "../Android.js";
 import { EnterpriseAndroidErrors } from "../Errors.js";
 import { EnterpriseAndroidReadErrors } from "../Errors.js";
 import { EnterpriseApnsErrors } from "../Errors.js";
+import { EnterpriseApnsIdentityErrors } from "../Errors.js";
 import { EnterpriseStepUpRequired } from "../Errors.js";
 import { PatchTenantAndroidRequest } from "../Android.js";
 import { EnterpriseAppleReadErrors } from "../Errors.js";
@@ -950,6 +952,13 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
       error: EnterpriseTenantReadErrors,
       params: TenantParam,
       success: ApnsInfo,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.get("getApnsIdentity", "/v1/tenants/:tenantId/apns/identity", {
+      error: EnterpriseApnsIdentityErrors,
+      params: TenantParam,
+      success: ApnsIdentityStatus,
     }),
   )
   .add(

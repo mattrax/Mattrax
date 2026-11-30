@@ -464,9 +464,10 @@ The hosted services origin at `https://services.mattrax.app` is now used for
 licence billing only (and is built into the release; there is no endpoint to
 configure).
 
-| Feature         | Configuration         | Data sent                                                                                                                       |
-| --------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| Licence billing | `MATTRAX_LICENSE_KEY` | A daily count of enrolled devices and tenants, plus the licence summary, portal, checkout and invoice requests an owner starts. |
+| Feature         | Configuration         | Data sent                                                                                                                         |
+| --------------- | --------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| Licence billing | `MATTRAX_LICENSE_KEY` | A daily count of enrolled devices and tenants, plus the licence summary, portal, checkout and invoice requests an owner starts.   |
+| Vendor APNs CSR | `MATTRAX_LICENSE_KEY` | The deployment origin and the public APNs CSR (public key, tenant name and id). The vendor signs it; the private key stays local. |
 
 The licence key is issued against the cloud billing account (see
 [Operations](/admin/operations#deployment-licences)) and authenticates billing

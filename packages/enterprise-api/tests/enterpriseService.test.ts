@@ -32,7 +32,7 @@ import {
   enterpriseErrorStatus,
   scriptAgentToken,
 } from "@mattrax/enterprise-domain";
-import type { DeviceSearchQuery } from "@mattrax/enterprise-domain";
+import type { ApnsIdentityStatus, DeviceSearchQuery } from "@mattrax/enterprise-domain";
 import { ScepRepositoryLive } from "@mattrax/mdm-core";
 import { makeWindowsBackend } from "@mattrax/mdm-windows";
 import { permissionForMethod } from "@mattrax/enterprise-identity";
@@ -43,6 +43,8 @@ import {
   mcpActivityResponseStatus,
 } from "@mattrax/enterprise-api";
 import { makeEmailTransport } from "@mattrax/enterprise-backend";
+import { ApnsIdentityError } from "@mattrax/enterprise-billing";
+import type { ApnsIdentityClient } from "@mattrax/enterprise-billing";
 import type { EmailTransport, OutboundEmailMessage } from "@mattrax/email";
 import {
   makeDb,
@@ -177,6 +179,7 @@ const makeContext = async (
     auth?: { requireStepUp?: (request: any, action: any) => Effect.Effect<any, any> };
     android?: Parameters<typeof makeTestEnterpriseConfig>[0]["android"];
     enrollmentProfileTtlSeconds?: number;
+    apnsIdentity?: ApnsIdentityClient;
   } = {},
 ) => {
   const db = overrides.db ?? makeDb();
@@ -225,6 +228,7 @@ const makeContext = async (
       email: overrides.email,
       analytics: overrides.analytics,
       enrollmentProfileTtlSeconds: overrides.enrollmentProfileTtlSeconds,
+      apnsIdentity: overrides.apnsIdentity,
     }),
   );
 
@@ -3658,6 +3662,136 @@ describe("enterprise service APNs", () => {
     expect(db.store.apple_push_key).toHaveLength(1);
     expect(db.store.apple_push_key[0].organizationId).toBe(tenant.id);
     expect(db.store.apple_push_key[0].encryptedPrivateKeyJwk).not.toContain('"d"');
+  });
+
+  it("forwards only the public CSR to the vendor identity service", async () => {
+    const requests: Array<Parameters<ApnsIdentityClient["requestCsr"]>[0]> = [];
+    const status: ApnsIdentityStatus = {
+      available: true,
+      state: "approved",
+      message: "Approved",
+      approval: {
+        approvedAt: new Date(NOW).toISOString(),
+        approvedBy: "ops@mattrax.test",
+        note: null,
+        revokedAt: null,
+      },
+    };
+    const apnsIdentity: ApnsIdentityClient = {
+      status: () => Effect.succeed(status),
+      requestCsr: (input) => {
+        requests.push(input);
+
+        return Effect.succeed({
+          requestId: "apns_0123456789abcdef0123456789abcdef",
+          plist: "cGxpc3Q=",
+          certificateSigningRequest: input.csrDer,
+          signature: "c2lnbmF0dXJl",
+          certificateChain: "Y2hhaW4=",
+          issuedAt: new Date(NOW).toISOString(),
+        });
+      },
+    };
+    const { db: store, service, headers } = await makeContext({ apnsIdentity });
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    const result = await runEffect(service.getApnsCsr(request(headers), tenant.id));
+
+    expect(result).toEqual({
+      plist: "cGxpc3Q=",
+      requestId: "apns_0123456789abcdef0123456789abcdef",
+    });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({
+      origin,
+      organization: "Acme",
+      organizationalUnit: tenant.id,
+    });
+    expect(requests[0]?.csrDer).toMatch(/^[A-Za-z0-9+/]+=*$/);
+
+    // The request body is the public CSR only; the private key stays local.
+    expect(JSON.stringify(requests[0])).not.toContain('"d"');
+    expect(store.store.apple_push_key[0].encryptedPrivateKeyJwk).not.toContain('"d"');
+    expect(store.store.apple_push_key).toHaveLength(1);
+  });
+
+  it("maps a pending approval to a conflict and reports the identity state", async () => {
+    const pending: ApnsIdentityStatus = {
+      available: true,
+      state: "pending_approval",
+      message: "APNs identity signing is awaiting manual approval by Mattrax.",
+      approval: null,
+    };
+    const apnsIdentity: ApnsIdentityClient = {
+      status: () => Effect.succeed(pending),
+      requestCsr: () =>
+        Effect.fail(
+          new ApnsIdentityError({
+            message: pending.message,
+            status: 409,
+            state: "pending_approval",
+          }),
+        ),
+    };
+    const { service, headers } = await makeContext({ apnsIdentity });
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    await expect(runEffect(service.getApnsCsr(request(headers), tenant.id))).rejects.toBeInstanceOf(
+      EnterpriseConflict,
+    );
+
+    await expect(runEffect(service.getApnsIdentity(request(headers), tenant.id))).resolves.toEqual(
+      pending,
+    );
+  });
+
+  it("falls back to a local CSR when the vendor identity is unconfigured", async () => {
+    const apnsIdentity: ApnsIdentityClient = {
+      status: () =>
+        Effect.succeed({
+          available: false,
+          state: "not_configured",
+          message: "Not configured",
+          approval: null,
+        }),
+      requestCsr: () =>
+        Effect.fail(
+          new ApnsIdentityError({
+            message: "Not configured",
+            status: 503,
+            state: "not_configured",
+          }),
+        ),
+    };
+    const { service, headers } = await makeContext({ apnsIdentity });
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    const result = await runEffect(service.getApnsCsr(request(headers), tenant.id));
+
+    expect(result.requestId).toBeUndefined();
+    expect(atob(result.plist)).toContain("PushCertRequestCSR");
+  });
+
+  it("reports vendor identity signing as unconfigured without a services client", async () => {
+    const { service, headers } = await makeContext();
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    await expect(
+      runEffect(service.getApnsIdentity(request(headers), tenant.id)),
+    ).resolves.toMatchObject({
+      available: false,
+      state: "not_configured",
+    });
   });
 
   it("validates an uploaded certificate against the pending key", async () => {

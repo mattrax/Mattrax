@@ -35,6 +35,9 @@ declare const _default: ({ isPreview }: import("cf/config").ConfigContext) => {
        */
       POSTHOG_PROXY_ENABLED: import("cf/config").TextBinding<string>;
       POSTHOG_UPSTREAM_HOST: import("cf/config").TextBinding<string>;
+      /** Apple MDM vendor identity used to sign self-hosted APNs CSRs. */
+      CLOUD_APPLE_VENDOR_CERT: import("cf/config").SecretBinding;
+      CLOUD_APPLE_VENDOR_KEY: import("cf/config").SecretBinding;
     };
     previewUrls: boolean;
     triggers: import("cf/config").FetchTrigger[];

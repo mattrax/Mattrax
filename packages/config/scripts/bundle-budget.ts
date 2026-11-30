@@ -29,7 +29,9 @@ if (selected.length === 0) selected.push(...workers.keys());
 const FORBIDDEN_SERVICES_BUNDLE = [
   /(?:from|require\()\s*["']mysql2(?:\/promise)?["']/,
   /(?:from|require\()\s*["']node:http2["']/,
-  /@mattrax\/apns/,
+  // The services Worker signs self-hosted APNs CSRs, so it may bundle the
+  // Worker-safe CSR helpers. It must never pull the Node push transport.
+  /@mattrax\/apns\/node/,
 ];
 
 const assertServiceBundle = async (directory: string): Promise<boolean> => {
