@@ -1,10 +1,11 @@
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import {
   EnterpriseBadRequest,
   EnterpriseConflict,
   EnterpriseForbidden,
   EnterpriseNotFound,
+  InvitationOptionsResponse,
 } from "@mattrax/enterprise-domain";
 import type { Permission } from "@mattrax/enterprise-domain";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
@@ -852,7 +853,10 @@ describe("tenant invitations", () => {
     expect(asOwner.roles.find((option: any) => option.role === "owner")).toMatchObject({
       label: "Owner",
       assignable: true,
+      roleId: null,
     });
+    // Built-in roles carry a null roleId; the response schema must accept it.
+    expect(Schema.encodeSync(InvitationOptionsResponse)(asOwner).roles[0]?.roleId).toBeNull();
     expect(asOwner.roles.find((option: any) => option.roleId === privileged.id)).toMatchObject({
       label: "Lifecycle",
       assignable: true,

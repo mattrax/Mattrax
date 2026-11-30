@@ -343,7 +343,7 @@ export const InvitationRoleOption = Schema.Struct({
   /** Present for a built-in role. */
   role: Schema.optional(Schema.String),
   /** Present for a custom role. */
-  roleId: Schema.optional(RoleId.schema),
+  roleId: Schema.optional(Schema.NullOr(RoleId.schema)),
   label: Schema.String,
   assignable: Schema.Boolean,
   blockedReason: Schema.optional(NullableString),
