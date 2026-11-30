@@ -5,6 +5,7 @@ import {
   AppleMdmConfig,
   AppleMdmServicesLive,
   AppleMdmTopic,
+  AppleMdmTrustDisabled,
   appleMdmRoutesWith,
 } from "@mattrax/dm-apple";
 import {
@@ -104,6 +105,7 @@ const makeHandler = (observedFingerprints: Array<string | undefined>) => {
   );
   const serviceLayer = AppleMdmServicesLive.pipe(
     Layer.provideMerge(backend),
+    Layer.provideMerge(AppleMdmTrustDisabled),
     Layer.provideMerge(AppleMdmConfig.layer({ origin })),
     Layer.provideMerge(
       Layer.succeed(

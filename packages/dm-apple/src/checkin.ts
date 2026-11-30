@@ -14,6 +14,7 @@ import {
   MdmError,
   resolveCheckinChannel,
 } from "./schema.js";
+import { toMdmError } from "./errors.js";
 import type {
   AuthenticatePlist,
   CheckOutPlist,
@@ -79,11 +80,6 @@ export class AppleCheckin extends Context.Service<AppleCheckin, AppleCheckin.Ser
   "@mattrax/dm-apple/AppleCheckin",
 ) {
   static readonly make = (backend: ManagementBackend.Service): AppleCheckin.Service => {
-    const toMdmError =
-      (message: string) =>
-      (cause: unknown): MdmError =>
-        cause instanceof MdmError ? cause : new MdmError({ message, cause });
-
     const channelScope = (
       channel: ReturnType<typeof resolveCheckinChannel>,
     ): Effect.Effect<CheckinScope | null, never, RequestScope> =>

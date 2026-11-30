@@ -7,6 +7,7 @@ import {
   AppleMdmServicesLive,
   AppleMdmTopic,
   AppleMdmTrust,
+  AppleMdmTrustDisabled,
   appleMdmRoutes,
 } from "@mattrax/dm-apple";
 import type { AppleMdmTrustService } from "@mattrax/dm-apple";
@@ -167,7 +168,7 @@ export const createAppleHarness = (
 
   const trustLayer = options.trust
     ? Layer.succeed(AppleMdmTrust, AppleMdmTrust.of(options.trust))
-    : Layer.empty;
+    : AppleMdmTrustDisabled;
 
   const serviceLayer = AppleMdmServicesLive.pipe(
     Layer.provideMerge(trustLayer),

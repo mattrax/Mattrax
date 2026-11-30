@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { ByteSize, Effect, Layer, Predicate } from "effect";
 import { HttpRouter } from "effect/http";
 import { AppleMdmServicesLive } from "../service.js";
+import { AppleMdmTrustDisabled } from "../trust.js";
 import { AppleEnrollmentProfiles } from "../profiles.js";
 import { AppleMdmTopic } from "../topic.js";
 import { AppleMdmConfig } from "../config.js";
@@ -27,6 +28,7 @@ async function makeMdmHandler(
   maxBodySize?: ByteSize.ByteSize,
 ) {
   const serviceLayer = AppleMdmServicesLive.pipe(
+    Layer.provideMerge(AppleMdmTrustDisabled),
     Layer.provideMerge(backendLayer),
     Layer.provideMerge(AppleMdmConfig.layer({ origin: TEST_CONFIG.origin })),
     Layer.provideMerge(
@@ -85,6 +87,7 @@ describe("Apple MDM handlers", () => {
         }).pipe(
           Effect.provide(
             AppleMdmServicesLive.pipe(
+              Layer.provideMerge(AppleMdmTrustDisabled),
               Layer.provideMerge(backend),
               Layer.provideMerge(AppleMdmConfig.layer({ origin: TEST_CONFIG.origin })),
               Layer.provideMerge(

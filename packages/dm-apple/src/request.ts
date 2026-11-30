@@ -6,16 +6,6 @@ import { AppleMdmConfig } from "./config.js";
 const [DeviceCheckinScope, UserCheckinScope] = CheckinScope.members;
 
 /**
- * Request metadata the protocol layer hands to the backend for the audit log.
- * It is deliberately separate from the device payload: the MDM protocol never
- * sees an address, and a device cannot assert one.
- */
-export type RequestAuditContext = {
-  readonly clientIp?: string;
-  readonly userAgent?: string;
-};
-
-/**
  * The identity the deployment boundary verified for one Apple MDM request.
  *
  * The raw headers are untrusted until the CMS signature (when trust is wired)
@@ -50,9 +40,11 @@ export declare namespace AppleRequestIdentity {
 }
 
 /**
- * The public origin used to build scope URLs. Kept separate from
- * `AppleMdmConfig` so a route that only builds a scope does not receive the
- * rest of the protocol configuration (vendor key and auth secret).
+ * The public origin used to build scope URLs.
+ *
+ * The layer derives it from `AppleMdmConfig` once, but exposes a narrow service
+ * so scope consumers depend on the origin value rather than the full protocol
+ * configuration shape.
  */
 export class AppleMdmOrigin extends Context.Service<AppleMdmOrigin, MdmOrigin>()(
   "@mattrax/dm-apple/AppleMdmOrigin",

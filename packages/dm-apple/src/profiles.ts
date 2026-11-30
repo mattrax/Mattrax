@@ -3,6 +3,7 @@ import { ManagementBackend } from "@mattrax/management-backend";
 import { PlistValue, serializePlist } from "@mattrax/plist";
 import { AppleMdmConfig } from "./config.js";
 import { buildAppleEnrollmentProfile } from "./enrollment.js";
+import { toMdmError } from "./errors.js";
 import { MdmError } from "./schema.js";
 import { AppleMdmTopic } from "./topic.js";
 import { verifyAppleProfileTokenEffect } from "./tokens.js";
@@ -20,11 +21,6 @@ export class AppleProfiles extends Context.Service<AppleProfiles, AppleProfiles.
     backend: ManagementBackend.Service,
     config: AppleMdmConfig.Service,
   ): AppleProfiles.Service => {
-    const toMdmError =
-      (message: string) =>
-      (cause: unknown): MdmError =>
-        cause instanceof MdmError ? cause : new MdmError({ message, cause });
-
     const profileSecret = (): string | undefined => config.authSecret;
 
     const handleProfile = (

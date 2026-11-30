@@ -3,6 +3,7 @@ import { Effect, Layer } from "effect";
 import { HttpRouter } from "effect/http";
 import { AppleMdmConfig } from "../config.js";
 import { AppleMdmServicesLive } from "../service.js";
+import { AppleMdmTrustDisabled } from "../trust.js";
 import { AppleMdmTopic } from "../topic.js";
 import { appleMdmRoutes } from "../handlers.js";
 import { signAppleProfileToken } from "../tokens.js";
@@ -18,6 +19,7 @@ async function makeHandler(getAppleProfile: () => Effect.Effect<any, any>) {
   const backend = mockManagementBackend({ getAppleProfile });
 
   const serviceLayer = AppleMdmServicesLive.pipe(
+    Layer.provideMerge(AppleMdmTrustDisabled),
     Layer.provideMerge(backend),
     Layer.provideMerge(
       AppleMdmConfig.layer({ origin: TEST_CONFIG.origin, authSecret: TEST_CONFIG.authSecret }),

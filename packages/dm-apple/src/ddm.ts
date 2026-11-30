@@ -1,5 +1,6 @@
 import { Context, Effect, Layer, Schema } from "effect";
 import { CheckinScope, ManagementBackend } from "@mattrax/management-backend";
+import { toMdmError } from "./errors.js";
 import { MdmError, ddmDeclarationItemsResponse, ddmTokensResponse } from "./schema.js";
 import type { DdmDeclarationItemsResponse, DdmTokensResponse } from "./schema.js";
 
@@ -14,11 +15,6 @@ export class AppleDdm extends Context.Service<AppleDdm, AppleDdm.Service>()(
   "@mattrax/dm-apple/AppleDdm",
 ) {
   static readonly make = (backend: ManagementBackend.Service): AppleDdm.Service => {
-    const toMdmError =
-      (message: string) =>
-      (cause: unknown): MdmError =>
-        cause instanceof MdmError ? cause : new MdmError({ message, cause });
-
     const handleDeclarativeTokens = (
       scope: CheckinScope,
     ): Effect.Effect<DdmTokensResponse, MdmError> =>

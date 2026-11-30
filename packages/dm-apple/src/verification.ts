@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Option } from "effect";
+import { Context, Effect, Layer } from "effect";
 import { MdmError } from "./schema.js";
 import { verifyMdmSignatureEffect } from "./signature.js";
 import type { VerifiedMdmSignature } from "./signature.js";
@@ -15,16 +15,14 @@ import type { AppleMdmTrustService } from "./trust.js";
 export class AppleSignature extends Context.Service<AppleSignature, AppleSignature.Service>()(
   "@mattrax/dm-apple/AppleSignature",
 ) {
-  static readonly make = (options: { readonly trust?: AppleMdmTrustService }): AppleSignature.Service => {
+  static readonly make = (options: {
+    readonly trust: AppleMdmTrustService;
+  }): AppleSignature.Service => {
     const trust = options.trust;
 
     return AppleSignature.of({
       verifyDeviceSignature: (input) =>
         Effect.gen(function* () {
-          // Hosts that do not wire trust keep the historical behaviour. Once a
-          // host opts in (Cloud), a missing signature or CA is fatal.
-          if (!trust) return null;
-
           if (!input.signature) {
             if (trust.requireSignature)
               return yield* Effect.fail(new MdmError({ message: "Missing Mdm-Signature" }));
@@ -70,11 +68,7 @@ export class AppleSignature extends Context.Service<AppleSignature, AppleSignatu
 
   static readonly layer = Layer.effect(
     AppleSignature,
-    Effect.gen(function* () {
-      const trust = yield* Effect.serviceOption(AppleMdmTrust);
-
-      return AppleSignature.make({ trust: Option.getOrUndefined(trust) });
-    }),
+    Effect.map(AppleMdmTrust, (trust) => AppleSignature.make({ trust })),
   );
 }
 

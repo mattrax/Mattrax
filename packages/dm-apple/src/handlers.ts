@@ -170,287 +170,287 @@ function handleMdm(request: HttpServerRequest.HttpServerRequest, maxBodySize: By
       // failure. Provide the verified identity once as a request service rather
       // than threading it through every service method.
       return yield* Effect.gen(function* () {
-      fail("checkin", "invalid_plist");
-      const text = new TextDecoder().decode(buf);
-      const plist = yield* parsePlist(text);
+        fail("checkin", "invalid_plist");
+        const text = new TextDecoder().decode(buf);
+        const plist = yield* parsePlist(text);
 
-      const messageType = plistString(plist, "MessageType");
-      const status = plistField(plist, "Status");
+        const messageType = plistString(plist, "MessageType");
+        const status = plistField(plist, "Status");
 
-      // Device enrollments report UDID; Apple User Enrollment reports the
-      // per-enrollment identifier instead, and the user channel adds UserID (or
-      // EnrollmentUserID for a user enrollment).
-      const channel = resolveCheckinChannel({
-        UDID: plistString(plist, "UDID"),
-        EnrollmentID: plistString(plist, "EnrollmentID"),
-        UserID: plistString(plist, "UserID"),
-        EnrollmentUserID: plistString(plist, "EnrollmentUserID"),
-        UserShortName: plistString(plist, "UserShortName"),
-        UserLongName: plistString(plist, "UserLongName"),
-      });
+        // Device enrollments report UDID; Apple User Enrollment reports the
+        // per-enrollment identifier instead, and the user channel adds UserID (or
+        // EnrollmentUserID for a user enrollment).
+        const channel = resolveCheckinChannel({
+          UDID: plistString(plist, "UDID"),
+          EnrollmentID: plistString(plist, "EnrollmentID"),
+          UserID: plistString(plist, "UserID"),
+          EnrollmentUserID: plistString(plist, "EnrollmentUserID"),
+          UserShortName: plistString(plist, "UserShortName"),
+          UserLongName: plistString(plist, "UserLongName"),
+        });
 
-      // Attribution for a later failure: the identity certificate proves the
-      // tenant, and the channel (when the payload parsed) names the device.
-      failure.udid = channel?.deviceIdentifier;
-      failure.userId = channel?.kind === "user" ? channel.userId : undefined;
+        // Attribution for a later failure: the identity certificate proves the
+        // tenant, and the channel (when the payload parsed) names the device.
+        failure.udid = channel?.deviceIdentifier;
+        failure.userId = channel?.kind === "user" ? channel.userId : undefined;
 
-      // The verified identity and audit fields are provided as a request
-      // service below; the scope reads them once instead of taking them
-      // positionally at every service call.
-      let checkinScope: CheckinScope | null = null;
-      if (channel) checkinScope = yield* appleCheckinScope(channel);
+        // The verified identity and audit fields are provided as a request
+        // service below; the scope reads them once instead of taking them
+        // positionally at every service call.
+        let checkinScope: CheckinScope | null = null;
+        if (channel) checkinScope = yield* appleCheckinScope(channel);
 
-      if (messageType) {
-        switch (messageType) {
-          case "Authenticate": {
-            fail("authenticate", "invalid_authenticate");
+        if (messageType) {
+          switch (messageType) {
+            case "Authenticate": {
+              fail("authenticate", "invalid_authenticate");
 
-            const auth = yield* Schema.decodeUnknownEffect(AuthenticatePlist)(plist).pipe(
-              Effect.mapError((err) => new Error(String(err))),
-            );
-
-            // An ADE device can receive its tenant's signed enrollment profile
-            // directly from the check-in response, which removes the manual
-            // profile install from the Setup Assistant flow. The signed URL
-            // remains the canonical fallback, so no payload is valid here.
-            const result = yield* checkin.handleAuthenticate(auth);
-
-            if (!result?.enrollmentProfile) return HttpServerResponse.empty({ status: 200 });
-
-            return HttpServerResponse.text(
-              yield* serializePlist({
-                EnrollmentProfile: decodeBase64(result.enrollmentProfile),
-              } satisfies PlistValue),
-              { contentType: "application/xml" },
-            );
-          }
-
-          case "TokenUpdate": {
-            fail("token_update", "invalid_token_update");
-
-            const update = yield* Schema.decodeUnknownEffect(TokenUpdatePlist)(plist).pipe(
-              Effect.mapError((err) => new Error(String(err))),
-            );
-
-            yield* checkin.handleTokenUpdate(update);
-
-            return HttpServerResponse.empty({ status: 200 });
-          }
-
-          case "CheckOut": {
-            fail("checkout", "invalid_checkout");
-
-            const checkout = yield* Schema.decodeUnknownEffect(CheckOutPlist)(plist).pipe(
-              Effect.mapError((err) => new Error(String(err))),
-            );
-
-            yield* checkin.handleCheckOut(checkout);
-
-            return HttpServerResponse.empty({ status: 200 });
-          }
-
-          case "DeclarativeManagement": {
-            fail("declaration", "invalid_declaration");
-
-            const endpoint = plistString(plist, "Endpoint");
-
-            if (!checkinScope) return HttpServerResponse.empty({ status: 400 });
-
-            if (endpoint === "tokens") {
-              const tokens = yield* ddm.handleDeclarativeTokens(checkinScope);
-
-              return json(tokens);
-            }
-
-            if (endpoint === "declaration-items") {
-              const items = yield* ddm.handleDeclarationItems(checkinScope);
-
-              return json(items);
-            }
-
-            if (endpoint === "status") {
-              fail("declaration_status", "invalid_ddm_status");
-
-              const data = plistString(plist, "Data");
-
-              if (data === undefined) return HttpServerResponse.empty({ status: 400 });
-
-              const parsed = yield* Effect.try({
-                try: () =>
-                  Schema.decodeUnknownSync(Schema.Json)(
-                    JSON.parse(new TextDecoder().decode(decodeBase64(data))),
-                  ),
-                catch: (cause) => new Error(`Invalid DDM status report: ${String(cause)}`),
-              });
-
-              const decoded = yield* Schema.decodeUnknownEffect(DDMStatusReport)(parsed).pipe(
+              const auth = yield* Schema.decodeUnknownEffect(AuthenticatePlist)(plist).pipe(
                 Effect.mapError((err) => new Error(String(err))),
               );
 
-              yield* checkin.handleStatusReport(checkinScope, decoded);
+              // An ADE device can receive its tenant's signed enrollment profile
+              // directly from the check-in response, which removes the manual
+              // profile install from the Setup Assistant flow. The signed URL
+              // remains the canonical fallback, so no payload is valid here.
+              const result = yield* checkin.handleAuthenticate(auth);
+
+              if (!result?.enrollmentProfile) return HttpServerResponse.empty({ status: 200 });
+
+              return HttpServerResponse.text(
+                yield* serializePlist({
+                  EnrollmentProfile: decodeBase64(result.enrollmentProfile),
+                } satisfies PlistValue),
+                { contentType: "application/xml" },
+              );
+            }
+
+            case "TokenUpdate": {
+              fail("token_update", "invalid_token_update");
+
+              const update = yield* Schema.decodeUnknownEffect(TokenUpdatePlist)(plist).pipe(
+                Effect.mapError((err) => new Error(String(err))),
+              );
+
+              yield* checkin.handleTokenUpdate(update);
 
               return HttpServerResponse.empty({ status: 200 });
             }
 
-            if (endpoint !== undefined && endpoint.startsWith("declaration/")) {
-              const parts = endpoint.split("/");
+            case "CheckOut": {
+              fail("checkout", "invalid_checkout");
 
-              if (parts.length !== 3) return HttpServerResponse.empty({ status: 400 });
-              const [, type, identifier] = parts;
+              const checkout = yield* Schema.decodeUnknownEffect(CheckOutPlist)(plist).pipe(
+                Effect.mapError((err) => new Error(String(err))),
+              );
 
-              if (type === undefined || identifier === undefined)
-                return HttpServerResponse.empty({ status: 400 });
+              yield* checkin.handleCheckOut(checkout);
 
-              if (!["activation", "configuration", "asset", "management"].includes(type))
-                return HttpServerResponse.empty({ status: 404 });
-              const decl = yield* ddm.handleDeclaration(checkinScope, type, identifier);
-
-              return json(decl);
+              return HttpServerResponse.empty({ status: 200 });
             }
 
-            return HttpServerResponse.empty({ status: 404 });
+            case "DeclarativeManagement": {
+              fail("declaration", "invalid_declaration");
+
+              const endpoint = plistString(plist, "Endpoint");
+
+              if (!checkinScope) return HttpServerResponse.empty({ status: 400 });
+
+              if (endpoint === "tokens") {
+                const tokens = yield* ddm.handleDeclarativeTokens(checkinScope);
+
+                return json(tokens);
+              }
+
+              if (endpoint === "declaration-items") {
+                const items = yield* ddm.handleDeclarationItems(checkinScope);
+
+                return json(items);
+              }
+
+              if (endpoint === "status") {
+                fail("declaration_status", "invalid_ddm_status");
+
+                const data = plistString(plist, "Data");
+
+                if (data === undefined) return HttpServerResponse.empty({ status: 400 });
+
+                const parsed = yield* Effect.try({
+                  try: () =>
+                    Schema.decodeUnknownSync(Schema.Json)(
+                      JSON.parse(new TextDecoder().decode(decodeBase64(data))),
+                    ),
+                  catch: (cause) => new Error(`Invalid DDM status report: ${String(cause)}`),
+                });
+
+                const decoded = yield* Schema.decodeUnknownEffect(DDMStatusReport)(parsed).pipe(
+                  Effect.mapError((err) => new Error(String(err))),
+                );
+
+                yield* checkin.handleStatusReport(checkinScope, decoded);
+
+                return HttpServerResponse.empty({ status: 200 });
+              }
+
+              if (endpoint !== undefined && endpoint.startsWith("declaration/")) {
+                const parts = endpoint.split("/");
+
+                if (parts.length !== 3) return HttpServerResponse.empty({ status: 400 });
+                const [, type, identifier] = parts;
+
+                if (type === undefined || identifier === undefined)
+                  return HttpServerResponse.empty({ status: 400 });
+
+                if (!["activation", "configuration", "asset", "management"].includes(type))
+                  return HttpServerResponse.empty({ status: 404 });
+                const decl = yield* ddm.handleDeclaration(checkinScope, type, identifier);
+
+                return json(decl);
+              }
+
+              return HttpServerResponse.empty({ status: 404 });
+            }
+
+            case "SetBootstrapToken": {
+              fail("bootstrap_token", "invalid_bootstrap_token");
+
+              const token = yield* Schema.decodeUnknownEffect(SetBootstrapTokenPlist)(plist).pipe(
+                Effect.mapError((err) => new Error(String(err))),
+              );
+
+              // Bootstrap token escrow is a device-level secret; Apple never sends
+              // it on a user channel and a user connection must not write one.
+              if (channel?.kind === "user") return HttpServerResponse.empty({ status: 400 });
+
+              yield* checkin.handleSetBootstrapToken(
+                token.BootstrapToken ?? "",
+                token.UDID ?? token.EnrollmentID,
+              );
+
+              return HttpServerResponse.empty({ status: 200 });
+            }
+
+            case "GetBootstrapToken": {
+              fail("bootstrap_token", "invalid_bootstrap_token");
+
+              const bootstrap = yield* Schema.decodeUnknownEffect(GetBootstrapTokenPlist)(plist).pipe(
+                Effect.mapError((err) => new Error(String(err))),
+              );
+
+              if (channel?.kind === "user") return HttpServerResponse.empty({ status: 400 });
+
+              const value = yield* checkin.handleGetBootstrapToken(
+                bootstrap.UDID ?? bootstrap.EnrollmentID,
+              );
+
+              if (!value) return HttpServerResponse.empty({ status: 200 });
+              const binary = Uint8Array.from(atob(value), (char) => char.charCodeAt(0));
+
+              return HttpServerResponse.text(yield* serializePlist({ BootstrapToken: binary }), {
+                contentType: "application/xml",
+              });
+            }
+
+            case "GetToken": {
+              // `GetToken` is Apple's token-service check-in (Managed Apple Account
+              // access management via `com.apple.maid`, and Apple Watch pairing) —
+              // not the user channel's `AuthToken`, which `UserAuthenticate`
+              // negotiates. Mattrax issues neither token: the MAID token must be
+              // signed with the ABM-assigned server UUID, and watches are not
+              // managed. Apple requires a 400 for a service type the server does
+              // not support, and the enrollment profile no longer advertises the
+              // `com.apple.mdm.token` capability, so a conforming device will not
+              // ask.
+              yield* Schema.decodeUnknownEffect(GetTokenPlist)(plist).pipe(
+                Effect.mapError((err) => new Error(String(err))),
+              );
+
+              return HttpServerResponse.empty({ status: 400 });
+            }
+
+            case "ReturnToService": {
+              fail("return_to_service", "invalid_return_to_service");
+
+              yield* Schema.decodeUnknownEffect(ReturnToServicePlist)(plist).pipe(
+                Effect.mapError((err) => new Error(String(err))),
+              );
+
+              // Setup Assistant runs on the device channel only.
+              if (channel?.kind === "user") return HttpServerResponse.empty({ status: 400 });
+
+              if (!checkinScope) return HttpServerResponse.empty({ status: 400 });
+
+              const configuration = yield* checkin.handleReturnToService(checkinScope);
+              const response = appleReturnToServiceResponse(configuration);
+
+              return HttpServerResponse.text(yield* serializePlist({ ReturnToService: response }), {
+                contentType: "application/xml",
+              });
+            }
+
+            case "UserAuthenticate": {
+              fail("user_authenticate", "invalid_user_authenticate");
+
+              const auth = yield* Schema.decodeUnknownEffect(UserAuthenticatePlist)(plist).pipe(
+                Effect.mapError((err) => new Error(String(err))),
+              );
+
+              const result = yield* checkin.handleUserAuthenticate(auth);
+
+              // 410 tells the client not to manage this user for the rest of the
+              // login session.
+              if (!result) return HttpServerResponse.empty({ status: 410 });
+
+              // Both branches build a string-keyed dictionary, which is a plist
+              // value without narrowing.
+              const body: PlistValue =
+                result.digestChallenge !== undefined
+                  ? { DigestChallenge: result.digestChallenge }
+                  : { AuthToken: result.authToken ?? "" };
+
+              return HttpServerResponse.text(yield* serializePlist(body), {
+                contentType: "application/xml",
+              });
+            }
+
+            default:
+              return HttpServerResponse.empty({ status: 400 });
           }
-
-          case "SetBootstrapToken": {
-            fail("bootstrap_token", "invalid_bootstrap_token");
-
-            const token = yield* Schema.decodeUnknownEffect(SetBootstrapTokenPlist)(plist).pipe(
-              Effect.mapError((err) => new Error(String(err))),
-            );
-
-            // Bootstrap token escrow is a device-level secret; Apple never sends
-            // it on a user channel and a user connection must not write one.
-            if (channel?.kind === "user") return HttpServerResponse.empty({ status: 400 });
-
-            yield* checkin.handleSetBootstrapToken(
-              token.BootstrapToken ?? "",
-              token.UDID ?? token.EnrollmentID,
-            );
-
-            return HttpServerResponse.empty({ status: 200 });
-          }
-
-          case "GetBootstrapToken": {
-            fail("bootstrap_token", "invalid_bootstrap_token");
-
-            const bootstrap = yield* Schema.decodeUnknownEffect(GetBootstrapTokenPlist)(plist).pipe(
-              Effect.mapError((err) => new Error(String(err))),
-            );
-
-            if (channel?.kind === "user") return HttpServerResponse.empty({ status: 400 });
-
-            const value = yield* checkin.handleGetBootstrapToken(
-              bootstrap.UDID ?? bootstrap.EnrollmentID,
-            );
-
-            if (!value) return HttpServerResponse.empty({ status: 200 });
-            const binary = Uint8Array.from(atob(value), (char) => char.charCodeAt(0));
-
-            return HttpServerResponse.text(yield* serializePlist({ BootstrapToken: binary }), {
-              contentType: "application/xml",
-            });
-          }
-
-          case "GetToken": {
-            // `GetToken` is Apple's token-service check-in (Managed Apple Account
-            // access management via `com.apple.maid`, and Apple Watch pairing) —
-            // not the user channel's `AuthToken`, which `UserAuthenticate`
-            // negotiates. Mattrax issues neither token: the MAID token must be
-            // signed with the ABM-assigned server UUID, and watches are not
-            // managed. Apple requires a 400 for a service type the server does
-            // not support, and the enrollment profile no longer advertises the
-            // `com.apple.mdm.token` capability, so a conforming device will not
-            // ask.
-            yield* Schema.decodeUnknownEffect(GetTokenPlist)(plist).pipe(
-              Effect.mapError((err) => new Error(String(err))),
-            );
-
-            return HttpServerResponse.empty({ status: 400 });
-          }
-
-          case "ReturnToService": {
-            fail("return_to_service", "invalid_return_to_service");
-
-            yield* Schema.decodeUnknownEffect(ReturnToServicePlist)(plist).pipe(
-              Effect.mapError((err) => new Error(String(err))),
-            );
-
-            // Setup Assistant runs on the device channel only.
-            if (channel?.kind === "user") return HttpServerResponse.empty({ status: 400 });
-
-            if (!checkinScope) return HttpServerResponse.empty({ status: 400 });
-
-            const configuration = yield* checkin.handleReturnToService(checkinScope);
-            const response = appleReturnToServiceResponse(configuration);
-
-            return HttpServerResponse.text(yield* serializePlist({ ReturnToService: response }), {
-              contentType: "application/xml",
-            });
-          }
-
-          case "UserAuthenticate": {
-            fail("user_authenticate", "invalid_user_authenticate");
-
-            const auth = yield* Schema.decodeUnknownEffect(UserAuthenticatePlist)(plist).pipe(
-              Effect.mapError((err) => new Error(String(err))),
-            );
-
-            const result = yield* checkin.handleUserAuthenticate(auth);
-
-            // 410 tells the client not to manage this user for the rest of the
-            // login session.
-            if (!result) return HttpServerResponse.empty({ status: 410 });
-
-            // Both branches build a string-keyed dictionary, which is a plist
-            // value without narrowing.
-            const body: PlistValue =
-              result.digestChallenge !== undefined
-                ? { DigestChallenge: result.digestChallenge }
-                : { AuthToken: result.authToken ?? "" };
-
-            return HttpServerResponse.text(yield* serializePlist(body), {
-              contentType: "application/xml",
-            });
-          }
-
-          default:
-            return HttpServerResponse.empty({ status: 400 });
         }
-      }
 
-      if (status !== undefined) {
-        fail("command_result", "invalid_command_result");
+        if (status !== undefined) {
+          fail("command_result", "invalid_command_result");
 
-        const result = yield* Schema.decodeUnknownEffect(CommandResultPlist)(plist).pipe(
-          Effect.mapError((err) => new Error(String(err))),
-        );
+          const result = yield* Schema.decodeUnknownEffect(CommandResultPlist)(plist).pipe(
+            Effect.mapError((err) => new Error(String(err))),
+          );
 
-        if (result.CommandUUID) {
-          yield* checkin.handleCommandResult(result);
+          if (result.CommandUUID) {
+            yield* checkin.handleCommandResult(result);
+          }
+
+          if (!checkinScope) return HttpServerResponse.empty({ status: 200 });
+          const command = yield* checkin.handleCheckin(checkinScope);
+
+          if (!command) return HttpServerResponse.empty({ status: 200 });
+
+          return HttpServerResponse.text(yield* commandBytes(command), {
+            contentType: "application/xml",
+          });
         }
 
-        if (!checkinScope) return HttpServerResponse.empty({ status: 200 });
+        if (!checkinScope) return HttpServerResponse.empty({ status: 400 });
         const command = yield* checkin.handleCheckin(checkinScope);
 
-        if (!command) return HttpServerResponse.empty({ status: 200 });
+        if (!command) {
+          const empty = yield* serializePlist({});
+
+          return HttpServerResponse.text(empty, { contentType: "application/xml" });
+        }
 
         return HttpServerResponse.text(yield* commandBytes(command), {
           contentType: "application/xml",
         });
-      }
-
-      if (!checkinScope) return HttpServerResponse.empty({ status: 400 });
-      const command = yield* checkin.handleCheckin(checkinScope);
-
-      if (!command) {
-        const empty = yield* serializePlist({});
-
-        return HttpServerResponse.text(empty, { contentType: "application/xml" });
-      }
-
-      return HttpServerResponse.text(yield* commandBytes(command), {
-        contentType: "application/xml",
-      });
       }).pipe(
         Effect.provideService(
           AppleRequestIdentity,

@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { Effect, Fiber, Layer, Predicate, Schema } from "effect";
 import { AppleMdmServicesLive } from "../service.js";
+import { AppleMdmTrustDisabled } from "../trust.js";
 import { AppleMdmTopic } from "../topic.js";
 import { AppleCheckin } from "../checkin.js";
 import { AppleDdm } from "../ddm.js";
@@ -50,6 +51,7 @@ function runWithService<A, E>(
 ) {
   const layer = Layer.mergeAll(
     AppleMdmServicesLive.pipe(
+      Layer.provideMerge(AppleMdmTrustDisabled),
       Layer.provideMerge(backendLayer),
       Layer.provideMerge(AppleMdmConfig.layer({ origin: TEST_CONFIG.origin })),
       Layer.provideMerge(

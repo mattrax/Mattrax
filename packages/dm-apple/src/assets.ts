@@ -1,5 +1,6 @@
 import { Context, Effect, Layer } from "effect";
 import { ManagementBackend } from "@mattrax/management-backend";
+import { toMdmError } from "./errors.js";
 import { MdmError } from "./schema.js";
 
 /**
@@ -13,11 +14,6 @@ export class AppleAssets extends Context.Service<AppleAssets, AppleAssets.Servic
   "@mattrax/dm-apple/AppleAssets",
 ) {
   static readonly make = (backend: ManagementBackend.Service): AppleAssets.Service => {
-    const toMdmError =
-      (message: string) =>
-      (cause: unknown): MdmError =>
-        cause instanceof MdmError ? cause : new MdmError({ message, cause });
-
     const handleAsset = (
       identityCertificate: string | undefined,
       identifier: string,
