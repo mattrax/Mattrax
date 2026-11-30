@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Effect } from "effect";
+import { FetchHttpClient } from "effect/http";
 import {
   AzureGraph,
   AzureGraphConsentRequired,
@@ -38,8 +39,13 @@ const revokingGraph = (result: RevocationEffect) => {
   return { calls, graph };
 };
 
-const withGraph = <A, E>(effect: Effect.Effect<A, E>, graph?: AzureGraph["Service"]) =>
-  Effect.runPromise(graph ? Effect.provideService(effect, AzureGraph, graph) : effect);
+const withGraph = <A, E>(effect: Effect.Effect<A, E, any>, graph?: AzureGraph["Service"]) =>
+  Effect.runPromise(
+    Effect.provide(
+      graph ? Effect.provideService(effect, AzureGraph, graph) : effect,
+      FetchHttpClient.layer,
+    ) as Effect.Effect<A, E, never>,
+  );
 
 const makeContext = (
   options: {

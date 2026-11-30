@@ -392,6 +392,7 @@ import {
   COMMAND_EXPIRED_DETAIL,
   RECONCILED_RESULT_STATUS,
   CATALOGUE_APPLICATION_ASSET_KIND,
+  WebhookDeliveryConfig,
   WebhookPayload,
   applePasswordHash,
   assignedDeviceIdsForApplication,
@@ -428,6 +429,7 @@ import {
   syncDynamicGroupsForDevice,
   syncGroupInheritance,
   toWebhookEndpointInfo,
+  webhookDeliveryConfig,
   webhookEventForAuditAction,
   webhookSecretPrefix,
   writeSystemAudit,
@@ -1212,7 +1214,9 @@ type McpActivityDispatch = {
   readonly status: number;
 };
 
-type McpActivityObserver = (dispatch: McpActivityDispatch) => Effect.Effect<void>;
+type McpActivityObserver = (
+  dispatch: McpActivityDispatch,
+) => Effect.Effect<void, never, HttpClient.HttpClient>;
 
 const MCP_ACTIVITY_TOOL_MAX = 128;
 const MCP_ACTIVITY_METHOD_MAX = 16;
@@ -2507,11 +2511,14 @@ export const createEnterpriseService = ({
   });
 
   // Webhook delivery resolves the shared HttpClient from the Effect context;
-  // there is no per-service fetch seam to configure.
+  // there is no per-service fetch seam to configure. Deadlines are deployment
+  // policy, so the configured deadline is provided once for this service.
   const webhookOptions = {
     authSecret: authSecret ? authSecret : undefined,
-    timeoutMs: webhookTimeoutMs !== undefined ? webhookTimeoutMs : undefined,
   };
+  const webhookConfig = webhookDeliveryConfig({ timeoutMs: webhookTimeoutMs });
+  const withWebhookConfig = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    Effect.provideService(effect, WebhookDeliveryConfig, webhookConfig);
 
   /**
    * Read-only summary for deployments without a billing service. It uses the
@@ -3545,7 +3552,7 @@ export const createEnterpriseService = ({
           data: { ...context, targetType, targetId },
         },
         webhookOptions,
-      );
+      ).pipe(withWebhookConfig);
     });
 
   /**
@@ -4165,7 +4172,7 @@ export const createEnterpriseService = ({
             },
           },
           webhookOptions,
-        )
+        ).pipe(withWebhookConfig)
       : Effect.void;
 
   /**
@@ -7749,7 +7756,7 @@ export const createEnterpriseService = ({
             },
           },
           webhookOptions,
-        );
+        ).pipe(withWebhookConfig);
     }).pipe(catchCausePreservingInterrupts(() => Effect.void));
 
   const requireApnsSecret = () =>
@@ -14950,7 +14957,9 @@ export const createEnterpriseService = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
         const existing = yield* loadWebhookEndpoint(ctx.organization.id, webhookId);
-        const outcome = yield* sendTestWebhook(db, existing, webhookOptions);
+        const outcome = yield* sendTestWebhook(db, existing, webhookOptions).pipe(
+          withWebhookConfig,
+        );
         yield* audit(ctx, "webhook.tested", "webhook_endpoint", existing.id, {
           status: outcome.status,
           responseStatus: outcome.responseStatus,
@@ -15027,7 +15036,9 @@ export const createEnterpriseService = ({
 
         // The stored payload keeps its event id, so the receiver sees the same
         // `X-Mattrax-Delivery` header as the original delivery.
-        const replay = yield* redeliverWebhook(db, { endpoint, payload }, webhookOptions);
+        const replay = yield* redeliverWebhook(db, { endpoint, payload }, webhookOptions).pipe(
+          withWebhookConfig,
+        );
 
         if (!replay.deliveryId)
           return yield* Effect.fail(
@@ -18427,7 +18438,10 @@ export const createEnterpriseService = ({
 
         const platform = detectEnrollmentPlatform(options?.userAgent, options?.platform);
 
-        const record = (outcome: EnrollmentAttemptOutcome, detail: string): Effect.Effect<void> =>
+        const record = (
+          outcome: EnrollmentAttemptOutcome,
+          detail: string,
+        ): Effect.Effect<void, never, HttpClient.HttpClient> =>
           recordEnrollmentAttempt({
             organizationId: organization.id,
             enrollmentId: enrollment.id,

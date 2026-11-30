@@ -1,5 +1,6 @@
 import { CommandId, Crypto, DeviceId, TokenId, pemEncode } from "@mattrax/crypto";
 import { Cause, Effect, Layer, Match, Option, Predicate, Result, Schema } from "effect";
+import { HttpClient } from "effect/http";
 import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lte } from "drizzle-orm";
 import {
   Db,
@@ -2779,8 +2780,6 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
     readonly backgroundDelivery?: BackgroundDeliveryService;
     /** Application secret used to unseal the tenant APNs private key and sign Windows WSTEP tokens. */
     readonly authSecret?: string;
-    /** Injectable webhook transport for tests and self-hosted adapters. */
-    readonly webhookFetch?: typeof globalThis.fetch;
     /**
      * Tenant that owns Windows devices. When omitted, Windows enrollment fails
      * closed: Windows discovery/enrollment carries no tenant identity, so
@@ -2823,12 +2822,12 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
 
     const auditOptions: SystemAuditOptions = {
       authSecret,
-      webhookFetch: options.webhookFetch,
       coalesceWindowMs: options.auditCheckinCoalesceWindowMs,
       webhookDispatch: options.backgroundDelivery
         ? (event) =>
             Effect.gen(function* () {
-              const deliveryOptions = { authSecret, fetch: options.webhookFetch };
+              const httpClient = yield* HttpClient.HttpClient;
+              const deliveryOptions = { authSecret };
               // Persist every delivery before acknowledging the audit event.
               // If the process dies or the queue is full, attempt-0 rows are
               // recovered by the existing webhook maintenance retry pass.
@@ -2838,7 +2837,11 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
                 yield* options
                   .backgroundDelivery!.enqueue(
                     `webhook:${event.type}`,
-                    deliverQueuedWebhook(db, id, deliveryOptions),
+                    // The queue does not resolve services from the enqueueing
+                    // request, so the transport is captured with the job.
+                    deliverQueuedWebhook(db, id, deliveryOptions).pipe(
+                      Effect.provideService(HttpClient.HttpClient, httpClient),
+                    ),
                     { organizationId: event.organizationId },
                   )
                   .pipe(Effect.asVoid);
@@ -7820,7 +7823,6 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
     origin: string,
     options?: {
       readonly apns?: ApnsService.Service;
-      readonly webhookFetch?: typeof globalThis.fetch;
       readonly deliveryQueue?: BackgroundDeliveryOptions;
       /**
        * Share one delivery queue across rebuilt request layers. Enable this in

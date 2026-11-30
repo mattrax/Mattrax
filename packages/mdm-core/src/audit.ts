@@ -1,4 +1,5 @@
 import { Cause, Effect, Option, Schema } from "effect";
+import type { HttpClient } from "effect/http";
 import { and, desc, eq, sql } from "drizzle-orm";
 import type { AnyColumn, SQL } from "drizzle-orm";
 import type { Db } from "@mattrax/enterprise-core";
@@ -128,9 +129,10 @@ export type SystemAuditEvent = {
  */
 export type SystemAuditOptions = {
   readonly authSecret?: string;
-  readonly webhookFetch?: typeof globalThis.fetch;
   /** Enqueue instead of awaiting delivery (used by the scoped MDM worker). */
-  readonly webhookDispatch?: (event: WebhookEventInput) => Effect.Effect<void, unknown>;
+  readonly webhookDispatch?: (
+    event: WebhookEventInput,
+  ) => Effect.Effect<void, unknown, HttpClient.HttpClient>;
   /** Disable delivery for a specific call site (tests). */
   readonly webhooks?: boolean;
   /**
@@ -426,7 +428,6 @@ export const writeSystemAudit = (
       ? options.webhookDispatch(webhookEventInput)
       : dispatchWebhookEvent(db, webhookEventInput, {
           authSecret: options.authSecret,
-          fetch: options.webhookFetch,
         });
   }).pipe(
     Effect.catchCauseIf(

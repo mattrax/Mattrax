@@ -7,10 +7,10 @@ import {
 } from "@mattrax/crypto";
 import {
   Cause,
+  Context,
   Data,
   Duration,
   Effect,
-  identity,
   Layer,
   Option,
   Result,
@@ -67,30 +67,7 @@ export type WebhookPayload = typeof WebhookPayload.Type;
 export type WebhookDeliveryOptions = {
   /** Application secret used to unseal endpoint signing secrets. */
   readonly authSecret?: string;
-  /** Injected fetch seam for tests; production uses the shared client. */
-  readonly fetch?: typeof globalThis.fetch;
-  /** Shared Effect transport supplied by the composition root. */
-  readonly httpClient?: HttpClient.HttpClient;
-  /** Per-attempt deadline. Defaults to 5s. */
-  readonly timeoutMs?: number;
   readonly now?: Date;
-  /** Endpoint fan-out; defaults to 4. */
-  readonly concurrency?: number;
-  /**
-   * Delivery attempts made in-request, including the first. Defaults to 1;
-   * later attempts wait on an exponential, jittered backoff.
-   */
-  readonly attempts?: number;
-  /**
-   * Base delay for the retry backoff. The first retry waits between 0.8x and
-   * 1.2x this value, then each further retry doubles. Defaults to 250ms.
-   */
-  readonly retryBaseDelayMs?: number;
-  /**
-   * Skip the URL guard. Only tests use this to point at a local mock server;
-   * production callers must leave it unset.
-   */
-  readonly allowUnsafeUrl?: boolean;
 };
 
 export type WebhookDeliveryOutcome = {
@@ -112,6 +89,85 @@ const MAX_ATTEMPTS = 3;
 
 /** First retry delay; each later attempt doubles it, with jitter. */
 const DEFAULT_RETRY_BASE_DELAY_MS = 250;
+
+/**
+ * Delivery tuning resolved from the composition root. The defaults preserve
+ * the historical single-attempt, five-second, four-endpoint behaviour; hosts
+ * and tests override only the fields they care about.
+ */
+export type WebhookDeliveryConfigService = {
+  /** Per-attempt deadline covering response headers and body. */
+  readonly timeoutMs: number;
+  /** Endpoint fan-out for one event or retry pass. */
+  readonly concurrency: number;
+  /**
+   * Delivery attempts made in-request, including the first. Later attempts
+   * wait on an exponential, jittered backoff.
+   */
+  readonly attempts: number;
+  /**
+   * Base delay for the retry backoff. The first retry waits between 0.8x and
+   * 1.2x this value, then each further retry doubles.
+   */
+  readonly retryBaseDelayMs: number;
+};
+
+/**
+ * Deadlines and fan-out are deployment policy, not per-delivery input. A
+ * reference keeps the defaults available to every caller while letting a host
+ * replace the whole value once at its composition root.
+ */
+export const WebhookDeliveryConfig = Context.Reference<WebhookDeliveryConfigService>(
+  "@mattrax/mdm-core/WebhookDeliveryConfig",
+  {
+    defaultValue: () => ({
+      timeoutMs: DEFAULT_TIMEOUT_MS,
+      concurrency: DEFAULT_CONCURRENCY,
+      attempts: 1,
+      retryBaseDelayMs: DEFAULT_RETRY_BASE_DELAY_MS,
+    }),
+  },
+);
+
+/** Resolve a complete config, overriding only the fields a caller sets. */
+export const webhookDeliveryConfig = (
+  overrides: Partial<WebhookDeliveryConfigService> = {},
+): WebhookDeliveryConfigService => {
+  const defaults = WebhookDeliveryConfig.defaultValue();
+
+  return {
+    timeoutMs: overrides.timeoutMs ?? defaults.timeoutMs,
+    concurrency: overrides.concurrency ?? defaults.concurrency,
+    attempts: overrides.attempts ?? defaults.attempts,
+    retryBaseDelayMs: overrides.retryBaseDelayMs ?? defaults.retryBaseDelayMs,
+  };
+};
+
+/** The SSRF guard applied to every outbound delivery. */
+export type WebhookUrlPolicyService = {
+  /** Return a human-readable reason, or null when the URL is deliverable. */
+  readonly problem: (url: string) => string | null;
+};
+
+/**
+ * Connection policy for outbound delivery. The default is the production SSRF
+ * guard; tests that need a local mock server override it with
+ * {@link WebhookUrlPolicyTest} instead of a production-visible flag.
+ */
+export const WebhookUrlPolicy = Context.Reference<WebhookUrlPolicyService>(
+  "@mattrax/mdm-core/WebhookUrlPolicy",
+  { defaultValue: () => ({ problem: webhookUrlProblem }) },
+);
+
+/** The production policy: reject loopback, private and malformed URLs. */
+export const WebhookUrlPolicyLive = Layer.succeed(WebhookUrlPolicy, {
+  problem: webhookUrlProblem,
+});
+
+/** Test-only policy that permits a loopback mock server. Never use in a host. */
+export const WebhookUrlPolicyTest = Layer.succeed(WebhookUrlPolicy, {
+  problem: () => null,
+});
 
 const newEventId = () => WebhookEventId.make();
 
@@ -136,10 +192,10 @@ const errorText = (cause: unknown): string => {
 /** Recover expected failures and defects, but never consume interruption. */
 const recoverBestEffort =
   <A>(onFailure: (cause: unknown) => Effect.Effect<A>) =>
-  <E>(effect: Effect.Effect<A, E>): Effect.Effect<A> =>
+  <E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, never, R> =>
     effect.pipe(
       Effect.catchCauseIf((cause) => !Cause.hasInterrupts(cause), onFailure),
-    ) as Effect.Effect<A>;
+    ) as Effect.Effect<A, never, R>;
 
 /**
  * The transport cause is what an operator can act on ("connection refused"), so
@@ -236,12 +292,9 @@ const endpointSummary = (endpoint: WebhookEndpointRow) => ({
 
 export const toWebhookEndpointInfo = endpointSummary;
 
-/** A URL is only deliverable when it passes the guard and we have a secret. */
-const deliveryUrlProblem = (endpoint: WebhookEndpointRow, allowUnsafeUrl?: boolean) => {
-  if (allowUnsafeUrl) return null;
-
-  return webhookUrlProblem(endpoint.url);
-};
+/** A URL is only deliverable when the configured connection policy accepts it. */
+const deliveryUrlProblem = (endpoint: WebhookEndpointRow, policy: WebhookUrlPolicyService) =>
+  policy.problem(endpoint.url);
 
 /**
  * A delivery attempt did not succeed. The dispatcher records the outcome; the
@@ -272,21 +325,19 @@ export const webhookRetrySchedule = (
 const retryableResponseStatus = (status: number): boolean =>
   status === 408 || status === 425 || status === 429 || status >= 500;
 
-const fetchClientLayer = (fetchImpl: typeof globalThis.fetch) =>
-  FetchHttpClient.layer.pipe(Layer.provide(Layer.succeed(FetchHttpClient.Fetch, fetchImpl)));
-
 export const postWebhook = (input: {
   readonly url: string;
   readonly secret: string;
   readonly payload: WebhookPayload;
-  readonly fetch?: typeof globalThis.fetch;
-  readonly httpClient?: HttpClient.HttpClient;
-  readonly timeoutMs?: number;
-}): Effect.Effect<{ responseStatus: number; body: string }, WebhookDeliveryError> =>
+}): Effect.Effect<
+  { responseStatus: number; body: string },
+  WebhookDeliveryError,
+  HttpClient.HttpClient
+> =>
   Effect.gen(function* () {
     const body = JSON.stringify(input.payload);
     const timestamp = Math.floor(Date.now() / 1000);
-    const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    const { timeoutMs } = yield* WebhookDeliveryConfig;
 
     const signature = yield* Crypto.hmacSha256Hex(
       input.secret,
@@ -302,17 +353,7 @@ export const postWebhook = (input: {
       ),
     );
 
-    const client =
-      input.httpClient ?? Option.getOrUndefined(yield* Effect.serviceOption(HttpClient.HttpClient));
-
-    if (!client)
-      return yield* Effect.fail(
-        new WebhookDeliveryError({
-          message: "The webhook HTTP client is not configured",
-          responseStatus: null,
-          retryable: false,
-        }),
-      );
+    const client = yield* HttpClient.HttpClient;
 
     // The deadline covers the response body as well as the headers, so a
     // customer endpoint that stalls mid-response still fails as a delivery
@@ -362,7 +403,6 @@ export const postWebhook = (input: {
 
     return yield* exchange;
   }).pipe(
-    input.fetch ? Effect.provide(fetchClientLayer(input.fetch)) : identity,
     // Never follow a redirect: a public URL could redirect to an internal
     // address that the static guard cannot see. A 3xx is then recorded as a
     // failed delivery.
@@ -373,10 +413,6 @@ type DeliveryAttemptInput = {
   readonly endpoint: WebhookEndpointRow;
   readonly payload: WebhookPayload;
   readonly authSecret: string;
-  readonly fetch?: typeof globalThis.fetch;
-  readonly httpClient?: HttpClient.HttpClient;
-  readonly timeoutMs?: number;
-  readonly allowUnsafeUrl?: boolean;
 };
 
 /** A 2xx response, with the time the exchange took. */
@@ -392,10 +428,11 @@ type DeliveryAttempt = {
  */
 const attemptDelivery = (
   input: DeliveryAttemptInput,
-): Effect.Effect<DeliveryAttempt, WebhookDeliveryError> =>
+): Effect.Effect<DeliveryAttempt, WebhookDeliveryError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const startedAt = Date.now();
-    const urlProblem = deliveryUrlProblem(input.endpoint, input.allowUnsafeUrl);
+    const policy = yield* WebhookUrlPolicy;
+    const urlProblem = deliveryUrlProblem(input.endpoint, policy);
 
     if (urlProblem)
       return yield* Effect.fail(
@@ -417,9 +454,6 @@ const attemptDelivery = (
       url: input.endpoint.url,
       secret,
       payload: input.payload,
-      fetch: input.fetch,
-      httpClient: input.httpClient,
-      timeoutMs: input.timeoutMs,
     });
 
     // Redirects are never followed, so any non-2xx status is a failed delivery.
@@ -454,7 +488,9 @@ const outcomeFromResult = (
       };
 
 /** Deliver once and record the outcome as a value; used outside the dispatcher. */
-const attemptOutcome = (input: DeliveryAttemptInput): Effect.Effect<WebhookDeliveryOutcome> => {
+const attemptOutcome = (
+  input: DeliveryAttemptInput,
+): Effect.Effect<WebhookDeliveryOutcome, never, HttpClient.HttpClient> => {
   const startedAt = Date.now();
 
   return attemptDelivery(input).pipe(
@@ -540,6 +576,7 @@ export const enqueueWebhookEvent = (
 ): Effect.Effect<ReadonlyArray<string>, unknown> =>
   Effect.gen(function* () {
     if (!options.authSecret) return [];
+    const { concurrency } = yield* WebhookDeliveryConfig;
     const payload = buildWebhookPayload(event, options.now);
     const endpoints = yield* db
       .select()
@@ -573,7 +610,7 @@ export const enqueueWebhookEvent = (
 
           return id;
         }),
-      { concurrency: Math.max(1, Math.floor(options.concurrency ?? DEFAULT_CONCURRENCY)) },
+      { concurrency: Math.max(1, Math.floor(concurrency)) },
     );
 
     return ids;
@@ -584,7 +621,7 @@ export const deliverQueuedWebhook = (
   db: Db["Service"],
   deliveryId: string,
   options: WebhookDeliveryOptions = {},
-): Effect.Effect<void, unknown> =>
+): Effect.Effect<void, unknown, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const [row] = yield* db
       .select()
@@ -612,10 +649,6 @@ export const deliverQueuedWebhook = (
           endpoint,
           payload: payload.value,
           authSecret: options.authSecret,
-          fetch: options.fetch,
-          httpClient: options.httpClient,
-          timeoutMs: options.timeoutMs,
-          allowUnsafeUrl: options.allowUnsafeUrl,
         })
       : {
           status: "failed",
@@ -648,7 +681,8 @@ const deliverToEndpoint = (
   Effect.gen(function* () {
     if (!options.authSecret) return;
     const now = options.now ?? new Date();
-    const attempts = Math.max(1, Math.floor(options.attempts ?? 1));
+    const { attempts, retryBaseDelayMs } = yield* WebhookDeliveryConfig;
+    const attemptCount = Math.max(1, Math.floor(attempts));
     const startedAt = Date.now();
     let usedAttempt = 0;
 
@@ -659,17 +693,13 @@ const deliverToEndpoint = (
         endpoint,
         payload,
         authSecret: options.authSecret!,
-        fetch: options.fetch,
-        httpClient: options.httpClient,
-        timeoutMs: options.timeoutMs,
-        allowUnsafeUrl: options.allowUnsafeUrl,
       });
     }).pipe(
       // Only transient failures are retried, and the wait between attempts
       // grows exponentially with jitter so a flapping endpoint is not hammered.
       Effect.retry({
         while: (error) => error.retryable,
-        schedule: webhookRetrySchedule(attempts, options.retryBaseDelayMs),
+        schedule: webhookRetrySchedule(attemptCount, retryBaseDelayMs),
       }),
       Effect.result,
     );
@@ -691,9 +721,10 @@ export const dispatchWebhookEvent = (
   db: Db["Service"],
   event: WebhookEventInput,
   options: WebhookDeliveryOptions = {},
-): Effect.Effect<void> =>
+): Effect.Effect<void, never, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     if (!options.authSecret) return;
+    const { concurrency } = yield* WebhookDeliveryConfig;
     const payload = buildWebhookPayload(event, options.now);
 
     const endpoints = yield* db
@@ -713,7 +744,7 @@ export const dispatchWebhookEvent = (
       matching,
       (endpoint) => deliverToEndpoint(db, endpoint, payload, options),
       {
-        concurrency: Math.max(1, Math.floor(options.concurrency ?? DEFAULT_CONCURRENCY)),
+        concurrency: Math.max(1, Math.floor(concurrency)),
         discard: true,
       },
     );
@@ -731,7 +762,7 @@ export const sendTestWebhook = (
   db: Db["Service"],
   endpoint: WebhookEndpointRow,
   options: WebhookDeliveryOptions = {},
-): Effect.Effect<WebhookDeliveryOutcome> =>
+): Effect.Effect<WebhookDeliveryOutcome, never, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const now = options.now ?? new Date();
 
@@ -766,10 +797,6 @@ export const sendTestWebhook = (
       endpoint,
       payload,
       authSecret: options.authSecret!,
-      fetch: options.fetch,
-      httpClient: options.httpClient,
-      timeoutMs: options.timeoutMs,
-      allowUnsafeUrl: options.allowUnsafeUrl,
     });
 
     yield* recordDelivery(db, { endpoint, payload, outcome, attempt: 1, now });
@@ -795,7 +822,7 @@ export const replayWebhookDelivery = (
   db: Db["Service"],
   input: { readonly endpoint: WebhookEndpointRow; readonly payload: WebhookPayload },
   options: WebhookDeliveryOptions = {},
-): Effect.Effect<WebhookReplayResult> =>
+): Effect.Effect<WebhookReplayResult, never, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const now = options.now ?? new Date();
 
@@ -804,10 +831,6 @@ export const replayWebhookDelivery = (
           endpoint: input.endpoint,
           payload: input.payload,
           authSecret: options.authSecret!,
-          fetch: options.fetch,
-          httpClient: options.httpClient,
-          timeoutMs: options.timeoutMs,
-          allowUnsafeUrl: options.allowUnsafeUrl,
         })
       : {
           status: "failed",
@@ -849,11 +872,12 @@ export type WebhookRetryResult = {
 export const retryFailedWebhookDeliveries = (
   db: Db["Service"],
   options: WebhookRetryOptions = {},
-): Effect.Effect<WebhookRetryResult> =>
+): Effect.Effect<WebhookRetryResult, never, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const result = { retried: 0, succeeded: 0, failed: 0 };
 
     if (!options.authSecret) return result;
+    const { concurrency } = yield* WebhookDeliveryConfig;
     const now = options.now ?? new Date();
     const maxAttempts = Math.max(1, Math.floor(options.maxAttempts ?? MAX_ATTEMPTS));
     const limit = Math.max(1, Math.floor(options.limit ?? 100));
@@ -897,10 +921,6 @@ export const retryFailedWebhookDeliveries = (
             endpoint,
             payload: payload.value,
             authSecret: options.authSecret!,
-            fetch: options.fetch,
-            httpClient: options.httpClient,
-            timeoutMs: options.timeoutMs,
-            allowUnsafeUrl: options.allowUnsafeUrl,
           });
 
           const attempt = row.attempt + 1;
@@ -934,7 +954,7 @@ export const retryFailedWebhookDeliveries = (
           ),
         ),
       {
-        concurrency: Math.max(1, Math.floor(options.concurrency ?? DEFAULT_CONCURRENCY)),
+        concurrency: Math.max(1, Math.floor(concurrency)),
         discard: true,
       },
     );

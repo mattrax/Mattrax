@@ -16,8 +16,12 @@ import {
   sendTestWebhook,
   signWebhookDelivery,
   verifyWebhookSignature,
+  WebhookDeliveryConfig,
+  WebhookUrlPolicyLive,
+  WebhookUrlPolicyTest,
+  webhookDeliveryConfig,
 } from "@mattrax/mdm-core";
-import type { WebhookEndpointRow } from "@mattrax/mdm-core";
+import type { WebhookDeliveryConfigService, WebhookEndpointRow } from "@mattrax/mdm-core";
 import { dbRows, makeDb, tableName } from "./fake-db.js";
 
 const authSecret = "webhook-test-secret";
@@ -34,6 +38,14 @@ const runWithFetch = <A, E>(effect: Effect.Effect<A, E, any>, fetchImpl: typeof 
   Effect.runPromise(
     effect.pipe(Effect.provide(transportLayer(fetchImpl))) as Effect.Effect<A, E, never>,
   );
+
+/** Override the deployment-owned delivery tuning for one test. */
+const withDeliveryConfig =
+  (overrides: Partial<WebhookDeliveryConfigService> = {}) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(
+      Effect.provideService(WebhookDeliveryConfig, webhookDeliveryConfig(overrides)),
+    );
 
 /** Fetch fake that records each call's init and returns a fixed response. */
 const countingFetch = (response: () => Response = () => new Response("ok", { status: 200 })) => {
@@ -74,6 +86,20 @@ const setup = async (overrides: Partial<WebhookEndpointRow> = {}) => {
   });
 
   return { db, secret };
+};
+
+const setupMany = async (count: number) => {
+  const sealed = await sealSecret(authSecret, "whsec_test_secret");
+
+  return makeDb({
+    [tableName(schema.webhookEndpoint)]: Array.from({ length: count }, (_, index) =>
+      endpoint({
+        id: `wh_${index}`,
+        url: `https://hooks.example.com/${index}`,
+        secret: sealed,
+      }),
+    ),
+  });
 };
 
 const deliveries = (db: ReturnType<typeof makeDb>) => dbRows(db, tableName(schema.webhookDelivery));
@@ -258,6 +284,52 @@ describe("webhook URL guard", () => {
   });
 });
 
+describe("webhook delivery URL policy", () => {
+  it.each([
+    "https://127.0.0.1/hooks",
+    "https://10.0.0.5/hooks",
+    "https://192.168.1.10/hooks",
+    "https://localhost/hooks",
+    "https://[::1]/hooks",
+  ])("the live policy rejects %s before any request", async (url) => {
+    const { db } = await setup({ url });
+    const { calls, fetch } = countingFetch();
+
+    await runWithFetch(
+      dispatchWebhookEvent(
+        webhookDb(db),
+        { organizationId: "org-1", type: "device.enrolled" },
+        { authSecret, now },
+      ).pipe(Effect.provide(WebhookUrlPolicyLive)),
+      fetch,
+    );
+
+    expect(calls).toEqual([]);
+    expect(deliveries(db)[0]).toMatchObject({
+      status: "failed",
+      responseStatus: null,
+      error: expect.stringMatching(/^Webhook URLs must not target/),
+    });
+  });
+
+  it("the test policy allows a loopback endpoint", async () => {
+    const { db } = await setup({ url: "https://127.0.0.1:8443/hooks" });
+    const { calls, fetch } = countingFetch();
+
+    await runWithFetch(
+      dispatchWebhookEvent(
+        webhookDb(db),
+        { organizationId: "org-1", type: "device.enrolled" },
+        { authSecret, now },
+      ).pipe(Effect.provide(WebhookUrlPolicyTest)),
+      fetch,
+    );
+
+    expect(calls).toHaveLength(1);
+    expect(deliveries(db)[0]).toMatchObject({ status: "succeeded", responseStatus: 200 });
+  });
+});
+
 describe("webhook delivery", () => {
   it("durably enqueues before any network I/O and recovers queued rows", async () => {
     const { db } = await setup();
@@ -423,7 +495,7 @@ describe("webhook delivery", () => {
         HttpClientResponse.fromWeb(request, new Response(null, { status: 204 })),
       );
     });
-    const provideClient = <A>(effect: Effect.Effect<A, unknown, never>) =>
+    const provideClient = <A>(effect: Effect.Effect<A, unknown, HttpClient.HttpClient>) =>
       effect.pipe(Effect.provideService(HttpClient.HttpClient, client));
     const [id] = await Effect.runPromise(
       provideClient(
@@ -573,6 +645,67 @@ describe("webhook delivery", () => {
     expect(outcome.status).toBe("succeeded");
     expect(deliveries(db)[0]).toMatchObject({ event: "webhook.test", status: "succeeded" });
   });
+
+  it("fails a stalled exchange at the configured deadline", async () => {
+    const { db } = await setup();
+    const fetch = (() => new Promise<Response>(() => {})) as typeof globalThis.fetch;
+
+    await runWithFetch(
+      dispatchWebhookEvent(
+        webhookDb(db),
+        { organizationId: "org-1", type: "device.enrolled", id: "evt_deadline" },
+        { authSecret, now },
+      ).pipe(withDeliveryConfig({ timeoutMs: 25 })),
+      fetch,
+    );
+
+    expect(deliveries(db)[0]).toMatchObject({
+      status: "failed",
+      responseStatus: null,
+      attempt: 1,
+      error: "Webhook delivery timed out after 25ms",
+    });
+  });
+
+  it("bounds endpoint fan-out to the configured concurrency", async () => {
+    const db = await setupMany(4);
+    let active = 0;
+    let peak = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const fetch = (async () => {
+      active += 1;
+      peak = Math.max(peak, active);
+      await gate;
+      active -= 1;
+
+      return new Response("ok", { status: 200 });
+    }) as typeof globalThis.fetch;
+
+    const delivery = runWithFetch(
+      dispatchWebhookEvent(
+        webhookDb(db),
+        { organizationId: "org-1", type: "device.enrolled", id: "evt_fanout" },
+        { authSecret, now },
+      ).pipe(withDeliveryConfig({ concurrency: 2 })),
+      fetch,
+    );
+
+    // Wait until the fan-out is saturated, then let the in-flight requests
+    // finish so the next two can start.
+    await new Promise<void>((resolve) => {
+      const check = () => (active >= 2 ? resolve() : setTimeout(check, 1));
+      check();
+    });
+    expect(active).toBe(2);
+    release();
+    await delivery;
+
+    expect(peak).toBe(2);
+    expect(deliveries(db)).toHaveLength(4);
+  });
 });
 
 describe("webhook backoff", () => {
@@ -596,8 +729,11 @@ describe("webhook backoff", () => {
           dispatchWebhookEvent(
             webhookDb(db),
             { organizationId: "org-1", type: "device.enrolled", id: "evt_backoff" },
-            { authSecret, now, attempts: 3, retryBaseDelayMs: 250 },
-          ).pipe(Effect.provide(transportLayer(fetch))),
+            { authSecret, now },
+          ).pipe(
+            withDeliveryConfig({ attempts: 3, retryBaseDelayMs: 250 }),
+            Effect.provide(transportLayer(fetch)),
+          ),
           { startImmediately: true },
         );
 
@@ -630,8 +766,8 @@ describe("webhook backoff", () => {
       dispatchWebhookEvent(
         webhookDb(db),
         { organizationId: "org-1", type: "device.enrolled", id: "evt_permanent" },
-        { authSecret, now, attempts: 3, retryBaseDelayMs: 1 },
-      ),
+        { authSecret, now },
+      ).pipe(withDeliveryConfig({ attempts: 3, retryBaseDelayMs: 1 })),
       fetch,
     );
 
@@ -651,8 +787,8 @@ describe("webhook backoff", () => {
       dispatchWebhookEvent(
         webhookDb(db),
         { organizationId: "org-1", type: "device.enrolled", id: `evt_retry_${status}` },
-        { authSecret, now, attempts: 2, retryBaseDelayMs: 0 },
-      ),
+        { authSecret, now },
+      ).pipe(withDeliveryConfig({ attempts: 2, retryBaseDelayMs: 0 })),
       fetch,
     );
 
@@ -679,8 +815,8 @@ describe("webhook backoff", () => {
       dispatchWebhookEvent(
         webhookDb(db),
         { organizationId: "org-1", type: "device.enrolled", id: "evt_retry_transport" },
-        { authSecret, now, attempts: 2, retryBaseDelayMs: 0 },
-      ),
+        { authSecret, now },
+      ).pipe(withDeliveryConfig({ attempts: 2, retryBaseDelayMs: 0 })),
       fetch,
     );
 
@@ -696,8 +832,8 @@ describe("webhook backoff", () => {
       dispatchWebhookEvent(
         webhookDb(db),
         { organizationId: "org-1", type: "device.enrolled", id: "evt_redirect" },
-        { authSecret, now, attempts: 3, retryBaseDelayMs: 0 },
-      ),
+        { authSecret, now },
+      ).pipe(withDeliveryConfig({ attempts: 3, retryBaseDelayMs: 0 })),
       fetch,
     );
 
@@ -724,8 +860,8 @@ describe("webhook backoff", () => {
       dispatchWebhookEvent(
         webhookDb(db),
         { organizationId: "org-1", type: "device.enrolled", id: "evt_recovered" },
-        { authSecret, now, attempts: 3, retryBaseDelayMs: 0 },
-      ),
+        { authSecret, now },
+      ).pipe(withDeliveryConfig({ attempts: 3, retryBaseDelayMs: 0 })),
       fetch,
     );
 

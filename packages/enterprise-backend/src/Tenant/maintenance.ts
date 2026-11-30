@@ -1,5 +1,6 @@
 import { AuditId } from "@mattrax/crypto";
 import { Cause, Effect, Exit, Option, Schema } from "effect";
+import type { HttpClient } from "effect/http";
 import { and, asc, count, eq, gt, gte, inArray, isNotNull, lt, or } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import type { AnyMySqlTable } from "drizzle-orm/mysql-core";
@@ -562,7 +563,7 @@ export const loadCredentialAlertRecipients = loadTenantAdminRecipients;
  */
 export const runMaintenance = (
   options: MaintenanceOptions = {},
-): Effect.Effect<MaintenanceResult, unknown, Db> =>
+): Effect.Effect<MaintenanceResult, unknown, Db | HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const db = yield* Db;
     const now = options.now ?? new Date();
