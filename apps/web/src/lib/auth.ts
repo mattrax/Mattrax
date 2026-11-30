@@ -18,6 +18,8 @@ import { createSignal, isHydrating, onHydrationEnd, onSettled } from "solid-js";
 import { getRequestEvent, isServer } from "@solidjs/web";
 import { apiFetch } from "~/lib/auth-api.server";
 import { errorMessage, errorTag, raisedFailure } from "~/lib/errors";
+import { approvalHeaders } from "~/lib/approval-retry";
+import type { ApprovalRetryInput } from "~/lib/approval-retry";
 import { requireStepUpGrant, withStepUp } from "~/lib/step-up";
 import { getPreloadedSession } from "~/lib/session-store";
 import type { PreloadedSession as Session } from "~/lib/session-store";
@@ -125,8 +127,17 @@ const body = (value: Schema.Json) => JSON.stringify(value);
 
 const authBody = (value: Schema.Json) => body({ payload: value });
 
-const withStepUpHeaders = (init: RequestInit, grant: string | undefined) => {
-  if (grant) init.headers = { "x-mattrax-step-up": grant };
+const withStepUpHeaders = (
+  init: RequestInit,
+  grant: string | undefined,
+  approval?: ApprovalRetryInput,
+) => {
+  const headers = new Headers(init.headers);
+
+  for (const [name, value] of Object.entries(approvalHeaders(approval))) headers.set(name, value);
+  if (grant) headers.set("x-mattrax-step-up", grant);
+
+  init.headers = headers;
 
   return init;
 };
@@ -167,6 +178,8 @@ const FailureFields = Schema.Struct({
   reason: Schema.optional(Schema.String),
   action: Schema.optional(Schema.String),
   methods: Schema.optional(Schema.Array(Schema.String)),
+  requestId: Schema.optional(Schema.String),
+  status: Schema.optional(Schema.String),
 });
 
 const FailureEnvelope = Schema.Struct({
@@ -175,6 +188,8 @@ const FailureEnvelope = Schema.Struct({
   reason: Schema.optional(Schema.String),
   action: Schema.optional(Schema.String),
   methods: Schema.optional(Schema.Array(Schema.String)),
+  requestId: Schema.optional(Schema.String),
+  status: Schema.optional(Schema.String),
   error: Schema.optional(FailureFields),
 });
 
@@ -184,6 +199,8 @@ const DirectFailure = Schema.Struct({
   reason: Schema.optional(Schema.String),
   action: Schema.optional(Schema.String),
   methods: Schema.optional(Schema.Array(Schema.String)),
+  requestId: Schema.optional(Schema.String),
+  status: Schema.optional(Schema.String),
 });
 
 const decodeFailureEnvelope = Schema.decodeUnknownOption(FailureEnvelope);
@@ -304,6 +321,8 @@ export const decodeAuthEnvelope = <S extends Schema.ConstraintDecoder<unknown, n
         reason: failureEnvelope.error?.reason ?? failureEnvelope.reason,
         action: failureEnvelope.error?.action ?? failureEnvelope.action,
         methods: failureEnvelope.error?.methods ?? failureEnvelope.methods,
+        requestId: failureEnvelope.error?.requestId ?? failureEnvelope.requestId,
+        status: failureEnvelope.error?.status ?? failureEnvelope.status,
       }
     : failure;
   const tag = fields?._tag;
@@ -319,6 +338,8 @@ export const decodeAuthEnvelope = <S extends Schema.ConstraintDecoder<unknown, n
     if (reason) error.reason = reason;
     if (fields?.action) error.action = fields.action;
     if (fields?.methods) error.methods = [...fields.methods];
+    if (fields?.requestId) error.requestId = fields.requestId;
+    if (fields?.status) error.status = fields.status;
     throw error;
   }
 
@@ -345,6 +366,8 @@ class AuthRequestError extends Error {
   reason?: string;
   action?: string;
   methods?: string[];
+  requestId?: string;
+  status?: string;
 }
 
 async function request<S extends Schema.ConstraintDecoder<unknown, never>>(
@@ -1098,11 +1121,11 @@ export const authClient = {
     ),
   removePasskey: (credentialId: string) =>
     result(() =>
-      withStepUp("passkey-remove", (grant) =>
+      withStepUp("passkey-remove", (grant, approval) =>
         request(
           `/v1/account/passkeys/${encodeURIComponent(credentialId)}`,
           StatusOk,
-          withStepUpHeaders({ method: "DELETE" }, grant),
+          withStepUpHeaders({ method: "DELETE" }, grant, approval),
         ),
       ),
     ),
@@ -1223,11 +1246,15 @@ export const authClient = {
    */
   changeEmail: (payload: { newEmail: string; callbackURL?: string }) =>
     result(() =>
-      withStepUp("email-change", (grant) =>
+      withStepUp("email-change", (grant, approval) =>
         request(
           "/v1/account/email-change",
           StatusOk,
-          withStepUpHeaders({ method: "POST", body: body({ newEmail: payload.newEmail }) }, grant),
+          withStepUpHeaders(
+            { method: "POST", body: body({ newEmail: payload.newEmail }) },
+            grant,
+            approval,
+          ),
         ),
       ),
     ),
@@ -1260,19 +1287,19 @@ export const authClient = {
     permissions?: Permission[];
     tenantId?: string | null;
   }) =>
-    withStepUp("api-token-create", (grant) =>
+    withStepUp("api-token-create", (grant, approval) =>
       request(
         "/v1/account/api-tokens",
         ApiTokenCreated,
-        withStepUpHeaders({ method: "POST", body: body(payload) }, grant),
+        withStepUpHeaders({ method: "POST", body: body(payload) }, grant, approval),
       ),
     ),
   revokeApiToken: (tokenId: string) =>
-    withStepUp("api-token-revoke", (grant) =>
+    withStepUp("api-token-revoke", (grant, approval) =>
       request(
         `/v1/account/api-tokens/${tokenId}`,
         StatusOk,
-        withStepUpHeaders({ method: "DELETE" }, grant),
+        withStepUpHeaders({ method: "DELETE" }, grant, approval),
       ),
     ),
 };

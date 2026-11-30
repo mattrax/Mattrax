@@ -73,7 +73,10 @@ describe("auth flow step-up retry", () => {
       completeStepUp("grant-auth");
 
       await expect(promise).resolves.toBe("grant-auth");
-      expect(run.calls).toEqual([[undefined], ["grant-auth"]]);
+      expect(run.calls).toEqual([
+        [undefined, undefined],
+        ["grant-auth", undefined],
+      ]);
     } finally {
       cancelStepUp();
       forgetStepUpGrants();

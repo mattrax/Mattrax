@@ -1,6 +1,33 @@
-import { AccountId, ApprovalId, AttributeId, ConnectionId, DashboardId, FleetMigrationId, GroupId, InvitationId, MigrationEntryId, PolicyId, ReportId, RoleId, SessionId, TagId, TenantId, UserId, ViewId, WebhookDeliveryId, WebhookId, WidgetId } from "@mattrax/crypto";
+import {
+  AccountId,
+  ApprovalId,
+  AttributeId,
+  ConnectionId,
+  DashboardId,
+  FleetMigrationId,
+  GroupId,
+  InvitationId,
+  MigrationEntryId,
+  PolicyId,
+  ReportId,
+  RoleId,
+  SessionId,
+  TagId,
+  TenantId,
+  UserId,
+  ViewId,
+  WebhookDeliveryId,
+  WebhookId,
+  WidgetId,
+} from "@mattrax/crypto";
 import { Effect, Option, Schema } from "effect";
-import { HttpBody, HttpClient, HttpClientRequest, HttpClientResponse, HttpMethod } from "effect/http";
+import {
+  HttpBody,
+  HttpClient,
+  HttpClientRequest,
+  HttpClientResponse,
+  HttpMethod,
+} from "effect/http";
 import { HttpApiClient } from "effect/http-api";
 import { approvalHeaders } from "~/lib/approval-retry";
 import type { ApprovalRetryInput } from "~/lib/approval-retry";
@@ -11,7 +38,15 @@ import type { TenantRoutingDirectory } from "~/lib/tenant";
 import type { StepUpAction } from "~/lib/step-up-bus";
 import { getRequestEvent, isServer } from "@solidjs/web";
 import { runGuarded } from "~/lib/guarded-call";
-import { ApprovalRequired, EnterpriseBadRequest, StepUpRequired, fleetMigrationHttpApi, makeEnterpriseClient, restrictedSoftwareHttpApi, scriptHttpApi } from "@mattrax/enterprise-domain/client";
+import {
+  ApprovalRequired,
+  EnterpriseBadRequest,
+  StepUpRequired,
+  fleetMigrationHttpApi,
+  makeEnterpriseClient,
+  restrictedSoftwareHttpApi,
+  scriptHttpApi,
+} from "@mattrax/enterprise-domain/client";
 import type { DeviceSearchQuery } from "@mattrax/enterprise-domain/client";
 
 type RouteParam = string | undefined;
@@ -228,11 +263,6 @@ const restrictedSoftwareClientEffect = (
       )(client),
   });
 };
-
-/**
- * Per-call request seams. Production callers omit both; tests provide a fake
- * transport and, for SSR header assertions, a request event. Unlike a module
- * mock this stays local to one call, so the shared module graph is unaffected.
 
 /**
  * Per-call request seams. Production callers omit both; tests provide a fake

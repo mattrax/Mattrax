@@ -1,10 +1,5 @@
 import { createContext, useContext } from "solid-js";
-import type { JSX } from "@solidjs/web";
-import type {
-  Enterprise,
-  EnterpriseClientOverrides,
-  EnterpriseClients,
-} from "./clients";
+import type { Enterprise, EnterpriseClientOverrides, EnterpriseClients } from "./clients";
 import { composeEnterprise, createEnterpriseClients } from "./clients";
 import type { EnterpriseQueries } from "./queries";
 import { createEnterpriseQueries } from "./queries";
@@ -40,9 +35,3 @@ export const useEnterprise = (): EnterpriseServices => useContext(EnterpriseProv
 export const useEnterpriseClient = <K extends keyof EnterpriseClients>(
   domain: K,
 ): EnterpriseClients[K] => useEnterprise().clients[domain];
-
-export type EnterpriseProviderProps = {
-  readonly value?: EnterpriseServices;
-  readonly overrides?: EnterpriseClientOverrides;
-  readonly children?: JSX.Element;
-};

@@ -6,6 +6,7 @@ import {
   StepUpRequired,
 } from "@mattrax/enterprise-domain/client";
 import { Effect, Layer, Option, Schema } from "effect";
+import type { ApprovalRetryInput } from "~/lib/approval-retry";
 import { HttpBody, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { webHttpClientLayer } from "~/lib/web-http";
 import { errorPresentation, errorTag, raisedFailure, stepUpFailure } from "~/lib/errors";
@@ -208,8 +209,9 @@ export const makeStepUpClient = (httpClient: Layer.Layer<HttpClient.HttpClient>)
    */
   const withStepUp = <T>(
     action: StepUpAction,
-    run: (grant: string | undefined) => Promise<T>,
-  ): Promise<T> => runGuarded({ options: { stepUp: action }, attempt: (grant) => run(grant) });
+    run: (grant: string | undefined, approval?: ApprovalRetryInput) => Promise<T>,
+  ): Promise<T> =>
+    runGuarded({ options: { stepUp: action }, attempt: (grant, approval) => run(grant, approval) });
 
   return { stepUpMethods, performStepUp, requireStepUpGrant, withStepUp };
 };

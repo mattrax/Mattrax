@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Option, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 import type { ApprovalRetryInput } from "~/lib/approval-retry";
 import { ApprovalRequiredError, registerApprovalRetry } from "~/lib/approval-retry";
 import { approvalFailure, errorTag, raisedFailure, stepUpFailure } from "~/lib/errors";
@@ -51,15 +51,6 @@ export type GuardedCallShape = {
   readonly run: <A>(input: GuardedCallInput<A>) => Effect.Effect<A, unknown>;
 };
 
-/**
- * The guarded-call service. Both facades run through this shape; tests provide
- * a fake implementation through the Effect context instead of replacing the
- * real transport or the step-up bus.
- */
-export class GuardedCall extends Context.Service<GuardedCall, GuardedCallShape>()(
-  "mattrax/web/GuardedCall",
-) {}
-
 export const makeGuardedCall = (
   dependencies: Partial<GuardedDependencies> = {},
 ): GuardedCallShape => {
@@ -67,7 +58,11 @@ export const makeGuardedCall = (
   const grantFor = dependencies.stepUpGrant ?? stepUpGrant;
   const rememberRetry = dependencies.registerApprovalRetry ?? registerApprovalRetry;
 
-  const attemptOnce = <A>(attempt: GuardedAttempt<A>, grant: string | undefined, approval?: ApprovalRetryInput) =>
+  const attemptOnce = <A>(
+    attempt: GuardedAttempt<A>,
+    grant: string | undefined,
+    approval?: ApprovalRetryInput,
+  ) =>
     Effect.tryPromise({
       try: () => attempt(grant, approval),
       catch: (error) => error,
@@ -149,9 +144,6 @@ export const makeGuardedCall = (
 
 const defaultGuardedCall = makeGuardedCall();
 
-/** The application's shared implementation, bound to the browser step-up bus. */
-export const guardedCallLayer = Layer.succeed(GuardedCall, defaultGuardedCall);
-
-/** Run one guarded call with the application's shared policy. */
+/** Run one guarded call with the application's shared browser policy. */
 export const runGuarded = <A>(input: GuardedCallInput<A>): Promise<A> =>
   Effect.runPromise(defaultGuardedCall.run(input));

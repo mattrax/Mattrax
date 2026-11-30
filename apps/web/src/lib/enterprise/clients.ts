@@ -44,15 +44,37 @@ export type EnterpriseClientOverrides = {
   readonly [K in keyof EnterpriseClients]?: Partial<EnterpriseClients[K]>;
 };
 
+/**
+ * Merge a partial override without letting an explicit undefined erase a live
+ * method: callers often spread optional fields into an override.
+ */
+const merge = <T extends object>(base: T, override?: Partial<T>): T => {
+  const merged = { ...base };
+
+  for (const [key, value] of Object.entries(override ?? {}))
+    if (value !== undefined) Object.assign(merged, { [key]: value });
+
+  return merged;
+};
+
 export const createEnterpriseClients = (
   overrides: EnterpriseClientOverrides = {},
-): EnterpriseClients =>
-  Object.fromEntries(
-    Object.entries(clientFactories).map(([domain, factory]) => [
-      domain,
-      { ...factory(), ...overrides[domain as keyof EnterpriseClients] },
-    ]),
-  ) as EnterpriseClients;
+): EnterpriseClients => ({
+  account: merge(createAccountClient(), overrides.account),
+  tenants: merge(createTenantsClient(), overrides.tenants),
+  search: merge(createSearchClient(), overrides.search),
+  dashboards: merge(createDashboardsClient(), overrides.dashboards),
+  devices: merge(createDevicesClient(), overrides.devices),
+  groups: merge(createGroupsClient(), overrides.groups),
+  policies: merge(createPoliciesClient(), overrides.policies),
+  software: merge(createSoftwareClient(), overrides.software),
+  directory: merge(createDirectoryClient(), overrides.directory),
+  applications: merge(createApplicationsClient(), overrides.applications),
+  enrollment: merge(createEnrollmentClient(), overrides.enrollment),
+  access: merge(createAccessClient(), overrides.access),
+  webhooks: merge(createWebhooksClient(), overrides.webhooks),
+  billing: merge(createBillingClient(), overrides.billing),
+});
 
 /**
  * Flatten the domains into the historical flat client. Existing callers import

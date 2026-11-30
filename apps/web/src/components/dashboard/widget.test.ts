@@ -3,6 +3,7 @@ import { createComponent, flush } from "solid-js";
 import { render } from "@solidjs/web";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import { createEnterpriseServices, EnterpriseProvider } from "~/lib/enterprise/context";
+import type { createDashboardsClient } from "~/lib/enterprise/dashboards";
 import type { JSX } from "@solidjs/web";
 import { Option } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -488,15 +489,16 @@ describe("dashboard pie widget", () => {
 
 describe("dashboard widget enterprise injection", () => {
   it("uses a substituted dashboards client without a widget services provider", async () => {
-    const queryDashboard = recorder(
-      async (_tenantId: string, _request: DashboardQueryRequest) => ({
-        total: 0,
-        rows: [],
-        buckets: [],
-      }),
-    );
+    const queryDashboard = recorder(async (_tenantId: string, _request: DashboardQueryRequest) => ({
+      total: 0,
+      rows: [],
+      buckets: [],
+    }));
     const services = createEnterpriseServices({
-      dashboards: { queryDashboard: queryDashboard as never },
+      dashboards: {
+        queryDashboard:
+          asFake<ReturnType<typeof createDashboardsClient>["queryDashboard"]>(queryDashboard),
+      },
     });
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const container = document.createElement("div");

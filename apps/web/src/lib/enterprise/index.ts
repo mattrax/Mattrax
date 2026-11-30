@@ -1,7 +1,8 @@
 export type * from "@mattrax/enterprise-domain/client";
 export { formatDeviceQueryText, parseDeviceQueryText } from "@mattrax/enterprise-domain/client";
 
-export * from "./transport";
+export type * from "./transport";
+export { deviceExportPath } from "./transport";
 export * from "./keys";
 export * from "./entity-cache";
 export * from "./query-options";
@@ -9,6 +10,7 @@ export * from "./clients";
 export * from "./queries";
 export * from "./tenant-access";
 export type { ApplicationInstallerPayload } from "./applications";
+export type { DownloadPolicyApplicationResponse as PolicyApplicationDownload } from "@mattrax/enterprise-domain/client";
 
 export { createAccountClient } from "./account";
 export { createTenantsClient } from "./tenants";
