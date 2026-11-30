@@ -46,8 +46,6 @@ const KNOWN_ACTIONS = [
   "account.mcp_oauth_revoked",
   "account.session_revoked",
   "account.sessions_revoked",
-  "account.superadmin_granted",
-  "account.superadmin_revoked",
   "account.recovery_requested",
   "account.recovery_approved",
   "account.recovery_completed",

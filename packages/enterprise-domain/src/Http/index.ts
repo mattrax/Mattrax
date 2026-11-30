@@ -8,7 +8,6 @@ import { AuthContract } from "@yielded/auth";
 import { AuthApi } from "../auth.js";
 
 import { enterpriseAccountApi } from "./AccountApi.js";
-import { enterpriseAdminApi } from "./AdminApi.js";
 import { enterpriseAdeApi } from "./AdeApi.js";
 import { enterpriseAttributeApi } from "./AttributeApi.js";
 import { enterpriseApi } from "./EnterpriseApi.js";
@@ -33,8 +32,6 @@ import { restrictedSoftwareAgentApi, restrictedSoftwareApi } from "./RestrictedS
 import { scriptAgentApi, scriptApi } from "./ScriptApi.js";
 
 export * from "./AccountApi.js";
-
-export * from "./AdminApi.js";
 
 export * from "./AdeApi.js";
 
@@ -83,7 +80,6 @@ export * from "./ApprovalApi.js";
 export const enterpriseHttpApi: HttpApi.HttpApi<
   "MattraxEnterprise",
   | typeof enterpriseAccountApi
-  | typeof enterpriseAdminApi
   | typeof enterpriseApi
   | typeof enterpriseApplicationApi
   | typeof enterpriseCutoverApi
@@ -104,7 +100,6 @@ export const enterpriseHttpApi: HttpApi.HttpApi<
   | typeof enterpriseApprovalApi
 > = HttpApi.make("MattraxEnterprise")
   .add(enterpriseAccountApi)
-  .add(enterpriseAdminApi)
   .add(enterpriseApi)
   .add(enterpriseApplicationApi)
   .add(enterpriseCutoverApi)
@@ -227,7 +222,6 @@ export type EnterpriseApiMethod =
 
 /** The flattened client groups the dashboard can call. */
 export type EnterpriseClient = HttpApiClient.Client<typeof enterpriseAccountApi> &
-  HttpApiClient.Client<typeof enterpriseAdminApi> &
   HttpApiClient.Client<typeof enterpriseApi> &
   HttpApiClient.Client<typeof enterpriseApplicationApi> &
   HttpApiClient.Client<typeof enterpriseCutoverApi> &

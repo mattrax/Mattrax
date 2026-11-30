@@ -564,7 +564,6 @@ export const DISPATCH_DESCRIPTORS = {
   getMcpContext: account,
   getSession: account,
   listAccountSessions: account,
-  listAdminAccounts: account,
   listApiTokens: account,
   listLoginAttempts: account,
   listMcpConnections: account,
@@ -572,9 +571,8 @@ export const DISPATCH_DESCRIPTORS = {
   listTenants: account,
   // Account settings, sessions, credentials and step-up ceremonies. These
   // resolve the caller's account, not a tenant membership, so a tenant role
-  // cannot grant or widen them. Superadmin checks remain in the handlers.
+  // cannot grant or widen them. No account carries platform-wide authority.
   me: account,
-  patchAdminAccountSuperadmin: account,
   previewMobileconfig: account,
   recoverTotpPending: account,
   recoverySignIn: account,

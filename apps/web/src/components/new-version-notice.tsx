@@ -20,7 +20,6 @@ const APP_SHELL_PREFIXES = [
   "/t/",
   "/tenants",
   "/settings",
-  "/admin",
 ] as const;
 
 const matchesPrefix = (pathname: string, prefix: string) =>

@@ -73,12 +73,6 @@ const ApiEnvSchema = Schema.Struct({
    * Missing or `null` limits are unlimited. Parsed defensively at startup.
    */
   MATTRAX_PLAN_LIMITS: Schema.optional(Schema.String),
-  /**
-   * Comma-separated verified email addresses that always hold platform
-   * superadmin. This is the bootstrap path and a hard ceiling: a listed
-   * account cannot be demoted through the API or dashboard.
-   */
-  MATTRAX_SUPERADMINS: Schema.optional(Schema.String),
   CLOUD_APPLE_VENDOR_CERT: Schema.optional(Schema.String),
   CLOUD_APPLE_VENDOR_KEY: Schema.optional(Schema.String),
   /**
@@ -293,7 +287,6 @@ const RawApiEnvSchema = Schema.Struct({
   SERVICES_TOKEN: optionalString,
   MATTRAX_LICENSE_KEY: optionalString,
   MATTRAX_PLAN_LIMITS: optionalString,
-  MATTRAX_SUPERADMINS: optionalString,
   CLOUD_APPLE_VENDOR_CERT: optionalString,
   CLOUD_APPLE_VENDOR_KEY: optionalString,
   APPLE_PROFILE_SIGNING_CERT: optionalString,
@@ -387,7 +380,6 @@ export const resolveApiEnv = (source: unknown) => {
     SERVICES_TOKEN: trimmedStringAsUndefined(rawEnv.SERVICES_TOKEN),
     MATTRAX_LICENSE_KEY: trimmedStringAsUndefined(rawEnv.MATTRAX_LICENSE_KEY),
     MATTRAX_PLAN_LIMITS: emptyStringAsUndefined(rawEnv.MATTRAX_PLAN_LIMITS),
-    MATTRAX_SUPERADMINS: emptyStringAsUndefined(rawEnv.MATTRAX_SUPERADMINS),
     CLOUD_APPLE_VENDOR_CERT: emptyStringAsUndefined(rawEnv.CLOUD_APPLE_VENDOR_CERT),
     CLOUD_APPLE_VENDOR_KEY: emptyStringAsUndefined(rawEnv.CLOUD_APPLE_VENDOR_KEY),
     APPLE_PROFILE_SIGNING_CERT: emptyStringAsUndefined(rawEnv.APPLE_PROFILE_SIGNING_CERT),

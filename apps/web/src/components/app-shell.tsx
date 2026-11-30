@@ -377,7 +377,6 @@ type ShellUser = {
 function UserMenu(props: {
   user: ShellUser | undefined;
   onSignOut: () => void | Promise<void>;
-  superadmin?: boolean;
   variant?: "sidebar" | "bar";
   collapsed?: boolean;
 }) {
@@ -447,12 +446,6 @@ function UserMenu(props: {
           <User class="size-3.5" />
           Account
         </DropdownMenuItem>
-        <Show when={props.superadmin}>
-          <DropdownMenuItem as="a" role="menuitem" href={routes.adminAccounts()}>
-            <ShieldCheck class="size-3.5" />
-            Platform accounts
-          </DropdownMenuItem>
-        </Show>
         <DropdownMenuItem as="a" role="menuitem" href="/docs/" target="_self">
           <BookOpen class="size-3.5" />
           Documentation
@@ -707,7 +700,6 @@ function SidebarUpdate(props: { collapsed?: boolean }) {
 function SidebarPanel(props: {
   user: ShellUser | undefined;
   onSignOut: () => void | Promise<void>;
-  superadmin?: boolean;
   activeId: string | undefined;
   items: NavItem[];
   settings?: NavItem;
@@ -770,7 +762,6 @@ function SidebarPanel(props: {
         <UserMenu
           user={props.user}
           onSignOut={props.onSignOut}
-          superadmin={props.superadmin}
           collapsed={props.collapsed}
         />
       </div>
@@ -835,7 +826,6 @@ export function AppShell(props: {
   const isRouting = useIsRouting();
   const routeTenantId = createMemo(() => location.pathname.match(/^\/t\/([^/]+)/)?.[1]);
   const me = useQuery(() => meQueryOptions(props.user?.id));
-  const superadmin = () => settledQueryData(me)?.account.superadmin === true;
   const [lastTenant, setLastTenant] = createSignal<string | undefined>();
   const [mobileNavOpen, setMobileNavOpen] = createSignal(false);
 
@@ -1049,8 +1039,6 @@ export function AppShell(props: {
 
     if (path === "/account") return "Account";
 
-    if (path === "/admin/accounts") return "Platform accounts";
-
     if (path === "/tenants/new") return "Create tenant";
 
     if (path === "/dashboard") return "Tenant";
@@ -1197,7 +1185,6 @@ export function AppShell(props: {
           <SidebarPanel
             user={props.user}
             onSignOut={props.onSignOut}
-            superadmin={superadmin()}
             activeId={activeId()}
             items={navItems()}
             settings={settings()}
@@ -1265,7 +1252,6 @@ export function AppShell(props: {
                   <UserMenu
                     user={props.user}
                     onSignOut={props.onSignOut}
-                    superadmin={superadmin()}
                     variant="bar"
                   />
                 </span>
@@ -1321,7 +1307,6 @@ export function AppShell(props: {
           <SidebarPanel
             user={props.user}
             onSignOut={props.onSignOut}
-            superadmin={superadmin()}
             activeId={activeId()}
             items={navItems()}
             settings={settings()}

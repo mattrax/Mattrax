@@ -51,7 +51,6 @@ const makeContext = (options: { solo?: boolean } = {}) => {
       totpEnabled: false,
       authRevision: "rev-" + account.id,
       defaultTenantId: "org-1",
-      superadmin: false,
       source: "manual",
       createdAt: timestamp,
       updatedAt: timestamp,

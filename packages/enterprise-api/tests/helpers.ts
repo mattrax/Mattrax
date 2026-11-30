@@ -63,7 +63,6 @@ export type FlatEnterpriseTestConfig = {
   readonly r2: R2["Service"];
   readonly auth: EnterpriseAuth["Service"];
   readonly authSecret?: string;
-  readonly superadmins?: ReadonlyArray<string>;
   readonly billing?: BillingOperations;
   readonly planLimits?: PlanLimitsConfig;
   readonly apns?: ApnsService.Service;
@@ -109,7 +108,6 @@ export const makeTestEnterpriseConfig = (
     mode: "test",
     service: input.auth,
     secret: input.authSecret,
-    superadmins: input.superadmins,
   },
   storage: { r2: input.r2 },
   billing: { operations: input.billing, planLimits: input.planLimits },

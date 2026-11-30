@@ -51,7 +51,6 @@ const accountRow = () => ({
   email,
   emailVerified: true,
   disabled: false,
-  superadmin: false,
   source: "manual",
   welcomeEmailSentAt: null,
   defaultTenantId: null,

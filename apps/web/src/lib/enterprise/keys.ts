@@ -1,5 +1,4 @@
 import type { RouteParam } from "./transport";
-import type { AdminAccountsQuery } from "@mattrax/enterprise-domain/client";
 import { ME_QUERY_KEY } from "~/lib/me-keys";
 import { resolveTenantId } from "~/lib/tenant";
 import type { ApplicationInventoryQuery, ApplicationSearchQuery, CatalogueSearchQuery, AuditSearchQuery, DeviceSearchQuery, DashboardQueryRequest, Entity, GroupSearchQuery, PolicySearchQuery, ApprovalRequestQuery } from "@mattrax/enterprise-domain/client";
@@ -251,6 +250,4 @@ export const enterpriseKeys = {
     ["enterprise", "autopilot-devices", keyTenant(tenantId)] as const,
   autopilotProfiles: (tenantId: RouteParam) =>
     ["enterprise", "autopilot-profiles", keyTenant(tenantId)] as const,
-  adminAccounts: (query: AdminAccountsQuery = {}) =>
-    ["enterprise", "admin-accounts", query] as const,
 };

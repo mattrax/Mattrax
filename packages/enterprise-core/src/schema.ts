@@ -80,9 +80,11 @@ export const account = mysqlTable(
     }),
     disabled: boolean("disabled").notNull().default(false),
     /**
-     * Platform operator. This is not a tenant role: it grants the cross-tenant
-     * account catalogue independently of any membership. `MATTRAX_SUPERADMINS`
-     * can also grant the effective flag and is authoritative over this column.
+     * DORMANT COMPATIBILITY COLUMN. Platform superadmins were removed in #1056:
+     * no code reads or writes this column, and no account holds authority
+     * beyond its tenant memberships. It remains for one release because deploy
+     * migrations run before the new Worker serves traffic, so the previous
+     * Worker may still reference it. A follow-up migration drops it.
      */
     superadmin: boolean("superadmin").notNull().default(false),
     /**

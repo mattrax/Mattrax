@@ -64,8 +64,6 @@ type EnterpriseApiClient = Effect.Success<ReturnType<typeof clientEffect>>["Ente
 
 type EnterpriseAccountClient = Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseAccount"];
 
-type EnterpriseAdminClient = Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseAdmin"];
-
 type EnterpriseAttributeClient = Effect.Success<
   ReturnType<typeof clientEffect>
 >["EnterpriseAttribute"];
@@ -429,16 +427,6 @@ function accountEndpoint<A, E>(
   );
 }
 
-function adminEndpoint<A, E>(
-  call: (api: EnterpriseAdminClient) => Effect.Effect<A, E, never>,
-): EndpointPromise<A, E | EnterpriseBadRequest> {
-  return endpointWith(
-    (headers, context) =>
-      Effect.map(clientEffect(headers, context), (client) => client.EnterpriseAdmin),
-    call,
-  );
-}
-
 function attributeEndpoint<A, E>(
   call: (api: EnterpriseAttributeClient) => Effect.Effect<A, E, never>,
   options: EndpointStepUp = { stepUp: false },
@@ -590,7 +578,6 @@ export type {
   EnterpriseDownloadOptions,
   EnterpriseApiClient,
   EnterpriseAccountClient,
-  EnterpriseAdminClient,
   EnterpriseAttributeClient,
   EnterpriseDashboardClient,
   EnterpriseIdentityClient,
@@ -608,7 +595,6 @@ export {
   deviceExportPath,
   endpoint,
   accountEndpoint,
-  adminEndpoint,
   attributeEndpoint,
   dashboardEndpoint,
   userEndpoint,
