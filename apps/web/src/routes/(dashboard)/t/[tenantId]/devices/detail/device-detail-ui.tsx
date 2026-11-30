@@ -1,16 +1,20 @@
 import type { JSX } from "@solidjs/web";
+import type {
+  DeviceHealthLevel,
+  DeviceRelation,
+  DeviceRow,
+} from "@mattrax/enterprise-domain/client";
 import { Show } from "solid-js";
 import { Badge } from "@mattrax/ui";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@mattrax/ui";
 
 export type ChipTone = "success" | "warning" | "danger" | "brand" | "muted";
 
-export type GroupMembership = {
-  id: string;
-  name: string;
-  source?: "manual" | "dynamic" | "directory" | "nested";
-  inheritedFrom?: ReadonlyArray<{ id: string; name: string }>;
-};
+/**
+ * A device's group membership row. This is the device relation the API already
+ * returns; the detail page only reads it, so it stays the domain shape.
+ */
+export type GroupMembership = DeviceRelation;
 
 export type GroupMembershipState = {
   resolved: boolean;
@@ -39,7 +43,7 @@ const statusMeta = {
   enrolling: { variant: "brand", dot: "info" },
   unenrolling: { variant: "warning", dot: "warning" },
   unenrolled: { variant: "outline", dot: "neutral" },
-} as const;
+} as const satisfies Record<DeviceRow["status"], { variant: string; dot: string }>;
 
 const healthMeta = {
   healthy: { variant: "success", dot: "success", label: "Healthy" },
@@ -47,7 +51,7 @@ const healthMeta = {
   missing: { variant: "info", dot: "info", label: "MIA" },
   critical: { variant: "destructive", dot: "destructive", label: "Critical" },
   unknown: { variant: "outline", dot: "neutral", label: "Unknown" },
-} as const;
+} as const satisfies Record<DeviceHealthLevel, { variant: string; dot: string; label: string }>;
 
 const isStatus = (value: string): value is keyof typeof statusMeta => value in statusMeta;
 
@@ -64,7 +68,7 @@ export function DeviceStatusTag(props: { status: string }) {
   );
 }
 
-export function DeviceHealthTag(props: { level: string }) {
+export function DeviceHealthTag(props: { level: DeviceHealthLevel }) {
   const meta = () => (isHealthLevel(props.level) ? healthMeta[props.level] : healthMeta.unknown);
 
   return (

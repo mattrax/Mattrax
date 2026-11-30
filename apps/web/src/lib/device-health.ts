@@ -1,3 +1,6 @@
+import type { DeviceHealthLevel } from "@mattrax/enterprise-domain/client";
+import { DEVICE_HEALTH_LEVELS } from "@mattrax/enterprise-domain/client";
+
 /**
  * Ordering for the derived device-health rollup.
  *
@@ -7,9 +10,7 @@
  * worst devices first, which is the same order the "needs attention" filter and
  * the fleet summary use.
  */
-export const HEALTH_LEVELS = ["critical", "missing", "attention", "unknown", "healthy"] as const;
-
-export type HealthLevel = (typeof HEALTH_LEVELS)[number];
+export type HealthLevel = DeviceHealthLevel;
 
 const RANK: Record<HealthLevel, number> = {
   critical: 0,
@@ -18,6 +19,11 @@ const RANK: Record<HealthLevel, number> = {
   unknown: 3,
   healthy: 4,
 };
+
+/** Legal levels, worst first. Derived so a new domain level cannot be skipped. */
+export const HEALTH_LEVELS: ReadonlyArray<HealthLevel> = [...DEVICE_HEALTH_LEVELS].sort(
+  (left, right) => RANK[left] - RANK[right],
+);
 
 /** Unknown levels sort with `unknown` rather than above `healthy`. */
 export const healthRank = (level: string | undefined | null): number =>

@@ -2,7 +2,12 @@ import { useParams, useSearchParams } from "@solidjs/router";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useNavigate } from "~/lib/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
-import { DashboardWidgetConfig, DeviceQuery } from "@mattrax/enterprise-domain/client";
+import {
+  DashboardDataset,
+  DashboardWidgetConfig,
+  DashboardWidgetType,
+  DeviceQuery,
+} from "@mattrax/enterprise-domain/client";
 import { Match, Option, Schema } from "effect";
 import { createEffect, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import { ErrorText, Page, QueryError } from "~/components/mdm/common";
@@ -30,7 +35,7 @@ import {
 import { BookOpen, GripVertical, Plus, Star, X } from "~/components/ui/app-icons";
 import { Input } from "@mattrax/ui";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
-import type { DashboardWidget, DashboardWidgetType } from "~/lib/enterprise";
+import type { DashboardWidget } from "~/lib/enterprise";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import { optimisticUpdate } from "~/lib/optimistic";
 import { preloadPageWithPermissions } from "~/lib/route-preload";
@@ -97,11 +102,9 @@ const decodeWidgetConfig = Schema.decodeUnknownOption(Schema.JsonObject);
 
 const decodeDeviceQuery = Schema.decodeUnknownOption(DeviceQuery);
 
-const decodeWidgetType = Schema.decodeUnknownOption(
-  Schema.Literals(["table", "pie", "stat", "markdown"]),
-);
+const decodeWidgetType = Schema.decodeUnknownOption(DashboardWidgetType);
 
-const decodeDataset = Schema.decodeUnknownOption(Schema.Literals(["devices", "software", "users"]));
+const decodeDataset = Schema.decodeUnknownOption(DashboardDataset);
 
 const decodeWireWidgetConfig = Schema.decodeUnknownOption(DashboardWidgetConfig);
 
@@ -111,7 +114,7 @@ const widgetConfig = (widget: DashboardWidget): MutableJsonObject => {
   return decoded === undefined ? {} : { ...decoded };
 };
 
-const isDataset = Schema.is(Schema.Literals(["devices", "software", "users"]));
+const isDataset = Schema.is(DashboardDataset);
 
 const configString = (config: MutableJsonObject, key: string) => {
   const value = config[key];
@@ -220,14 +223,14 @@ const userColumns = [
   ["source", "Source"],
 ] as const;
 
-const tableColumnsFor = (dataset: "devices" | "software" | "users") =>
+const tableColumnsFor = (dataset: DashboardDataset) =>
   Match.value(dataset).pipe(
     Match.when("software", () => ["name", "version", "managed", "deviceCount"]),
     Match.when("users", () => ["name", "email", "status", "source"]),
     Match.orElse(() => ["name", "platform", "osVersion", "status", "health", "lastSeenAt"]),
   );
 
-const pieDimensionFor = (dataset: "devices" | "software" | "users") =>
+const pieDimensionFor = (dataset: DashboardDataset) =>
   Match.value(dataset).pipe(
     Match.when("software", () => "managed"),
     Match.when("users", () => "status"),
@@ -722,7 +725,7 @@ export default function DashboardPage() {
     window.addEventListener("pointercancel", up);
   };
 
-  const dataset = (): "devices" | "software" | "users" => {
+  const dataset = (): DashboardDataset => {
     const value = draft().config.dataset;
 
     return isDataset(value) ? value : "devices";

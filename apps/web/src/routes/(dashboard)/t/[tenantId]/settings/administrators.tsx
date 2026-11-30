@@ -37,6 +37,7 @@ import {
   isBuiltInOwnerUser,
 } from "~/lib/administrator-permissions";
 import { copyToClipboard } from "~/lib/clipboard";
+import type { RoleChoice } from "~/lib/role-choice";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
 import type {
   RequestTenantOwnershipTransferResponse,
@@ -56,15 +57,6 @@ import { cn } from "~/lib/utils";
 import Chip from "~/components/settings/status-chip";
 import { preloadSettingsPage } from "~/components/settings/preload";
 import { queryClient } from "~/lib/query-client";
-
-type RoleChoice = {
-  value: string;
-  label: string;
-  role?: string;
-  roleId?: string;
-  assignable: boolean;
-  blockedReason: string | null;
-};
 
 const roleValue = (account: { role: string; roleId?: string | null }) =>
   account.roleId ? `role:${account.roleId}` : `builtin:${account.role}`;
