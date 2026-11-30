@@ -13,7 +13,7 @@ type WorkerContext = {
  *
  * Billing and the PostHog proxy live here. APNs delivery remains on the
  * Railway relay until the push queue is folded into the application binary, so
- * this bundle never imports `node:http2` or the Node APNs transport.
+ * this bundle never imports Node HTTP/2 or the Node APNs transport.
  */
 export default {
   async fetch(request: Request, env: ServicesWorkerEnv, ctx: WorkerContext) {
@@ -44,6 +44,7 @@ export default {
       planLimits: config.planLimits,
       postHogProxy: {
         enabled: config.postHogProxyEnabled,
+        apiKey: config.postHogKey,
         upstream: config.postHogUpstream,
       },
     });

@@ -9,11 +9,18 @@ import { Context, Layer, ManagedRuntime } from "effect";
  * another process on loopback. Application code only ever asks this service for
  * what it needs, so `cloudflare:workers` is not imported anywhere.
  */
+type WebEnv = Env & {
+  /** Optional services Worker PostHog ingestion proxy (…/ingest). */
+  readonly POSTHOG_PROXY_URL?: string;
+};
+
 export interface DeploymentBindings {
   /** Shared with the API so SSR bootstrap tokens verify on the edge. */
   readonly AUTH_SECRET: string | undefined;
   readonly POSTHOG_KEY: string | undefined;
   readonly POSTHOG_HOST: string | undefined;
+  /** Optional services Worker ingestion proxy (…/ingest). */
+  readonly POSTHOG_PROXY_URL: string | undefined;
   /** Optional support or calendar URL used by the app menu and checklist. */
   readonly SUPPORT_URL: string | undefined;
   /** Preview/self-host API origin. Takes precedence over the service binding. */
@@ -40,13 +47,14 @@ const text = (value: string | undefined): string | undefined => {
  * that Worker's production deployment — so the preview deploy passes the
  * preview API's URL as `API_URL` and requests go there over HTTP instead.
  */
-const workerBindings = (env: Env): DeploymentBindings => {
+const workerBindings = (env: WebEnv): DeploymentBindings => {
   const apiUrl = text(env.API_URL);
 
   return {
     AUTH_SECRET: env.AUTH_SECRET,
     POSTHOG_KEY: env.POSTHOG_KEY,
     POSTHOG_HOST: env.POSTHOG_HOST,
+    POSTHOG_PROXY_URL: env.POSTHOG_PROXY_URL,
     SUPPORT_URL: env.SUPPORT_URL,
     API_URL: apiUrl,
     API: env.API,
@@ -65,6 +73,7 @@ const nodeBindings = (): DeploymentBindings => {
     AUTH_SECRET: process.env.AUTH_SECRET,
     POSTHOG_KEY: process.env.POSTHOG_KEY,
     POSTHOG_HOST: process.env.POSTHOG_HOST,
+    POSTHOG_PROXY_URL: process.env.POSTHOG_PROXY_URL,
     SUPPORT_URL: process.env.SUPPORT_URL,
     API_URL: apiUrl,
     API: undefined,
@@ -77,7 +86,7 @@ const nodeBindings = (): DeploymentBindings => {
  * Bindings are fixed for the lifetime of an isolate, so the first request wins;
  * Node never calls this and resolves `process.env` instead.
  */
-let workerEnv: Env | undefined;
+let workerEnv: WebEnv | undefined;
 
 export const useWorkerBindings = (env: Env): void => {
   workerEnv ??= env;

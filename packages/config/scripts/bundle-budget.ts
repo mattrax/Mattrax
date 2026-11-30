@@ -26,6 +26,33 @@ const selected = process.argv.slice(2);
 
 if (selected.length === 0) selected.push(...workers.keys());
 
+const FORBIDDEN_SERVICES_BUNDLE = [
+  /(?:from|require\()\s*["']mysql2(?:\/promise)?["']/,
+  /(?:from|require\()\s*["']node:http2["']/,
+  /@mattrax\/apns/,
+];
+
+const assertServiceBundle = async (directory: string): Promise<boolean> => {
+  const entries = await readdir(directory, { withFileTypes: true, recursive: true });
+  let ok = true;
+
+  for (const entry of entries) {
+    if (!entry.isFile() || entry.name.endsWith(".map")) continue;
+
+    const content = await readFile(path.join(entry.parentPath, entry.name), "utf8");
+
+    for (const pattern of FORBIDDEN_SERVICES_BUNDLE)
+      if (pattern.test(content)) {
+        console.error(
+          `bundle-budget: services unexpectedly bundles ${pattern.source} in ${entry.name}`,
+        );
+        ok = false;
+      }
+  }
+
+  return ok;
+};
+
 const compressedSize = async (directory: string): Promise<number> => {
   const entries = await readdir(directory, { withFileTypes: true, recursive: true });
   let total = 0;
@@ -58,6 +85,8 @@ for (const name of selected) {
   );
 
   if (size > BUDGET) failed = true;
+
+  if (name === "services" && !(await assertServiceBundle(directory))) failed = true;
 }
 
 if (failed) process.exitCode = 1;

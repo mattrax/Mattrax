@@ -43,9 +43,11 @@ pnpm --filter @mattrax/services db:generate
 MATTRAX_SERVICES_D1_ID=<database-uuid> pnpm --filter @mattrax/services db:migrate
 ```
 
-Migrations are **not** applied at Worker startup. The pre-D1 MySQL migrations
-are kept under `apps/services/migrations-mysql` for the legacy relay and the
-historical cutover only.
+The command uses `cf d1 migrations apply <id> --dir ./migrations --pattern
+'./migrations/*/migration.sql'`; Drizzle's nested layout does not match the
+default `<dir>/*.sql` glob. Migrations are **not** applied at Worker startup.
+The pre-D1 MySQL migrations are kept under `apps/services/migrations-mysql` for
+the legacy relay and the historical cutover only.
 
 ## Configuration
 
@@ -59,7 +61,8 @@ Worker secrets (never in source):
   for hosted billing and as the APNs relay HMAC key on the legacy service.
 - `MATTRAX_CLOUD_URL` — application origin that receives entitlement updates.
 - `MATTRAX_PLAN_LIMITS` — the same plan catalogue the application enforces.
-- `POSTHOG_KEY` — optional PostHog project key for Worker-side analytics.
+- `POSTHOG_KEY` — optional PostHog project key for Worker-side analytics and
+  the ingestion proxy. The proxy rejects any other project key.
 - `POSTHOG_ENVIRONMENT` — optional environment tag.
 
 Text bindings:
@@ -82,23 +85,35 @@ events, and strips every caller header (including `CF-Connecting-IP`, cookies
 and referer). Each event's caller-supplied `$ip` is removed and
 `$geoip_disable: true` is set, so PostHog never receives the installation's IP
 or derives a location from it. Malformed bodies and wrong paths are rejected
-without contacting PostHog. Without `POSTHOG_PROXY_ENABLED=true` the route
-answers 404 and browsers/APIs continue to post directly to PostHog.
+without contacting PostHog. `POST /ingest/batch/` accepts CORS preflight so a
+browser can use it; set `POSTHOG_PROXY_URL=https://services.mattrax.app/ingest`
+on the dashboard Worker to opt in. Without `POSTHOG_PROXY_ENABLED=true` the
+route answers 404 and browsers/APIs continue to post directly to PostHog.
 
 ## Delivery order (APNs / Railway cutover)
 
 1. Deploy the Worker and apply the D1 migration. The Worker takes billing and
    ingest routes on `services.mattrax.app`; the Railway relay keeps
    `/v1/apns/push`, `/apns` and `/health`.
-2. Existing billing rows must be copied from the legacy MySQL
-   `services_*` tables into D1 before traffic moves. The old
-   `scripts/import-legacy-mysql.ts` remains a MySQL-to-MySQL utility for the
-   historical cutover; a D1 import is a manual `cf d1 execute` step until the
-   APNs workstream removes the Railway database. Keep
+2. Copy the legacy MySQL rows into D1 before traffic moves:
+
+   ```bash
+   SOURCE_DATABASE_URL=mysql://… CLOUDFLARE_ACCOUNT_ID=… \
+   CLOUDFLARE_API_TOKEN=… MATTRAX_SERVICES_D1_ID=… \
+     pnpm --filter @mattrax/services db:import-legacy
+   ```
+
+   The import converts datetimes to UTC milliseconds, booleans to `0`/`1`,
+   upserts every table and is safe to re-run. Keep
    `services_deployment_license` in the legacy MySQL database while the relay
-   still validates self-hosted push licences.
+   still validates self-hosted push licences; `pnpm license:issue` dual-writes
+   to D1 and MySQL when both are configured.
+
 3. Point Cloud's `MATTRAX_SERVICES_URL` at the Worker and rotate the Stripe
-   webhook endpoint to the Worker URL.
+   webhook endpoint to the Worker URL. Run
+   `pnpm --filter @mattrax/services entitlements:reconcile` after old
+   services instances drain so revision-0 rows are promoted and every tenant is
+   repushed.
 4. Once the main binary owns push delivery, remove the Railway service and
    promote the Worker to a Custom Domain for the whole origin.
 

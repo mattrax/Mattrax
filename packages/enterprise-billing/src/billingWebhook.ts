@@ -1,9 +1,9 @@
 import { SubscriptionId } from "@mattrax/crypto";
 import { Data, Effect, Exit, Option, Schema } from "effect";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import { verifyStripeWebhookSignature } from "@mattrax/effect-stripe";
-import { Db, isDuplicateServicesEventFailure } from "./db.ts";
+import { Db, isServicesNoRowsChanged } from "./db.ts";
 import type { ServicesDb } from "./db.ts";
 import { servicesSchema as schema } from "./schema.ts";
 
@@ -336,6 +336,8 @@ type ApplySubscriptionInput = {
   readonly now: Date;
   /** Only a validated Checkout completion may replace the tenant's subscription. */
   readonly allowReplacement?: boolean;
+  /** A tenant resolved earlier in the same event, so a queued insert is reused. */
+  readonly tenant?: BillingTenantRow;
 };
 
 const applySubscription = (input: ApplySubscriptionInput) =>
@@ -360,13 +362,15 @@ const applySubscription = (input: ApplySubscriptionInput) =>
     const customerId = idOf(subscription.customer);
     const metadata = tenantMetadata(subscription.metadata);
 
-    const tenant = yield* resolveTenant({
-      db: input.db,
-      metadataTenantId: metadata.id,
-      metadataTenantName: metadata.name,
-      customerId,
-      now: input.now,
-    });
+    const tenant =
+      input.tenant ??
+      (yield* resolveTenant({
+        db: input.db,
+        metadataTenantId: metadata.id,
+        metadataTenantName: metadata.name,
+        customerId,
+        now: input.now,
+      }));
 
     const [byStripeId] = yield* input.db
       .select()
@@ -408,17 +412,17 @@ const applySubscription = (input: ApplySubscriptionInput) =>
       );
 
     const { periodStart, periodEnd } = subscriptionPeriod(subscription);
+    const sameSubscription = existing?.stripeSubscriptionId === stripeSubscriptionId;
 
-    // `canceled` is terminal for one Stripe subscription id. A stale invoice
-    // or checkout event must not resurrect it after `subscription.deleted`.
-    // The row lock makes this terminal-state guard and the revision increment
-    // one serialized decision for the current Stripe subscription id.
+    // `canceled` is terminal for one Stripe subscription id. A stale event must
+    // not resurrect it; a Checkout that introduces a new Stripe subscription
+    // id is a new billing relationship and may replace the row.
+    if (existing?.status === "canceled" && sameSubscription) return { tenantId: tenant.id };
+
     const status =
-      byStripeId?.status === "canceled"
-        ? "canceled"
-        : (input.statusOverride ??
-          Option.getOrUndefined(Schema.decodeUnknownOption(Schema.String)(subscription.status)) ??
-          "incomplete");
+      input.statusOverride ??
+      Option.getOrUndefined(Schema.decodeUnknownOption(Schema.String)(subscription.status)) ??
+      "incomplete";
 
     const values = {
       plan: planFor(subscription, input.deviceMonthlyPriceId),
@@ -436,7 +440,7 @@ const applySubscription = (input: ApplySubscriptionInput) =>
         .update(schema.subscription)
         .set({
           ...values,
-          entitlementRevision: existing.entitlementRevision + 1,
+          entitlementRevision: sql`${schema.subscription.entitlementRevision} + 1`,
           updatedAt: input.now,
         })
         .where(
@@ -447,6 +451,7 @@ const applySubscription = (input: ApplySubscriptionInput) =>
                 ? isNull(schema.subscription.stripeSubscriptionId)
                 : eq(schema.subscription.stripeSubscriptionId, existing.stripeSubscriptionId)
               : eq(schema.subscription.stripeSubscriptionId, stripeSubscriptionId),
+            sameSubscription ? ne(schema.subscription.status, "canceled") : undefined,
           ),
         )
         .returning({ id: schema.subscription.id });
@@ -585,19 +590,21 @@ const applyInvoice = (input: ApplyInvoiceInput) =>
         fail("Stripe invoice subscription already belongs to another Mattrax tenant"),
       );
 
+    // A late invoice must not resurrect a canceled subscription.
+    if (existing.status === "canceled") return { tenantId: tenant.id };
+
     const updated = yield* input.db
       .update(schema.subscription)
       .set({
-        // A late invoice event must not resurrect a canceled subscription.
-        status:
-          existing.status === "canceled" ? "canceled" : input.paymentFailed ? "past_due" : "active",
-        entitlementRevision: existing.entitlementRevision + 1,
+        status: input.paymentFailed ? "past_due" : "active",
+        entitlementRevision: sql`${schema.subscription.entitlementRevision} + 1`,
         updatedAt: input.now,
       })
       .where(
         and(
           eq(schema.subscription.id, existing.id),
           eq(schema.subscription.stripeSubscriptionId, stripeSubscriptionId),
+          ne(schema.subscription.status, "canceled"),
         ),
       )
       .returning({ id: schema.subscription.id });
@@ -714,6 +721,7 @@ const applyCheckoutSession = (input: ApplyCheckoutSessionInput) =>
       },
       now: input.now,
       allowReplacement: true,
+      tenant,
     });
   });
 
@@ -865,10 +873,31 @@ export const processStripeWebhook = (input: ProcessStripeWebhookInput) =>
     );
 
     if (Exit.isFailure(transactionExit)) {
-      if (isDuplicateServicesEventFailure(transactionExit.cause))
-        return { duplicate: true } satisfies StripeWebhookOutcome;
+      // A guarded update may have matched no rows. D1 batches commit before we
+      // can inspect meta.changes, so release the ledger claim and let Stripe
+      // retry against the now-committed state.
+      if (isServicesNoRowsChanged(transactionExit.cause)) {
+        yield* input.db.delete(schema.stripeEvent).where(eq(schema.stripeEvent.id, eventId));
 
-      return yield* Effect.failCause(transactionExit.cause);
+        return yield* Effect.fail(fail("Billing event lost a write race; retry.", 500));
+      }
+
+      // The only other expected failure is a duplicate delivery: the ledger
+      // primary key aborted the batch. Re-read the committed row and replay
+      // the entitlement push so a first delivery that committed but failed to
+      // reach Cloud is repaired on Stripe's retry.
+      const [recorded] = yield* input.db
+        .select({ tenantId: schema.stripeEvent.tenantId, licenseId: schema.stripeEvent.licenseId })
+        .from(schema.stripeEvent)
+        .where(eq(schema.stripeEvent.id, eventId))
+        .limit(1);
+
+      if (!recorded) return yield* Effect.failCause(transactionExit.cause);
+
+      if (recorded.tenantId) yield* syncApplied(input, { tenantId: recorded.tenantId });
+      if (recorded.licenseId) yield* syncApplied(input, { licenseId: recorded.licenseId });
+
+      return { duplicate: true } satisfies StripeWebhookOutcome;
     }
 
     const outcome = transactionExit.value;

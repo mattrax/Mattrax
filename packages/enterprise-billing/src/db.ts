@@ -25,15 +25,36 @@ export type ServicesDb = Pick<ServicesDbRaw, "select" | "insert" | "update" | "d
 };
 
 /**
- * A Stripe event id already claimed by another delivery. D1 rejects
- * `BEGIN`/`COMMIT`; the transaction boundary is a single atomic `batch()`,
- * and the ledger's primary key aborts that batch when two deliveries race.
+ * A conditional write inside a queued D1 transaction matched no rows. The
+ * caller compensates by releasing its ledger claim and asking Stripe to retry.
  */
-export class DuplicateServicesEvent extends Data.TaggedError("DuplicateServicesEvent")<
+export class ServicesNoRowsChanged extends Data.TaggedError("ServicesNoRowsChanged")<
   Record<never, never>
 > {}
 
-type CompiledQuery = { readonly sql: string; readonly params: ReadonlyArray<unknown> };
+export const isServicesNoRowsChanged = (cause: unknown, seen = new Set<unknown>()): boolean => {
+  if (cause === null || typeof cause !== "object" || seen.has(cause)) return false;
+  seen.add(cause);
+
+  if (cause instanceof ServicesNoRowsChanged) return true;
+
+  if (Cause.isCause(cause))
+    return cause.reasons.some((reason) => {
+      if (Cause.isFailReason(reason)) return isServicesNoRowsChanged(reason.error, seen);
+      if (Cause.isDieReason(reason)) return isServicesNoRowsChanged(reason.defect, seen);
+
+      return false;
+    });
+
+  return "cause" in cause && isServicesNoRowsChanged(cause.cause, seen);
+};
+
+type CompiledQuery = {
+  readonly sql: string;
+  readonly params: ReadonlyArray<unknown>;
+  /** An update with RETURNING must change one row; 0 means the guard fired. */
+  readonly expectChanges?: number;
+};
 
 /**
  * Only the builder operations the billing code uses. Keeping this narrow makes
@@ -50,47 +71,13 @@ type WriteBuilder = {
   prepare(): { getQuery(): CompiledQuery };
 };
 
-const errorText = (cause: unknown, seen = new Set<unknown>()): string => {
-  if (typeof cause === "string") return cause;
-  if (cause === null || typeof cause !== "object" || seen.has(cause)) return "";
-  seen.add(cause);
-
-  if (Cause.isCause(cause))
-    return cause.reasons
-      .map((reason) => {
-        if (Cause.isFailReason(reason)) return errorText(reason.error, seen);
-        if (Cause.isDieReason(reason)) return errorText(reason.defect, seen);
-
-        return "";
-      })
-      .join(" ");
-
-  if (cause instanceof DuplicateServicesEvent) return "DuplicateServicesEvent";
-
-  const message = cause instanceof Error ? cause.message : "";
-  const nested = "cause" in cause ? errorText(cause.cause, seen) : "";
-
-  return `${message} ${nested}`;
-};
-
-export const isDuplicateServicesEventFailure = (cause: unknown): boolean => {
-  const message = errorText(cause);
-
-  if (message.includes("DuplicateServicesEvent")) return true;
-
-  return (
-    message.includes("services_stripe_event") &&
-    /unique constraint failed|constraint unique|duplicate entry|already exists/i.test(message)
-  );
-};
-
 /**
  * Queue one write instead of executing it. The callback sees a plausible
  * result so its control flow continues; D1 applies every queued statement in
  * one batch at the end, and any failure (including the ledger primary key)
  * rolls the whole batch back.
  */
-const lazyWrite = (builder: unknown, queue: CompiledQuery[], state: { returnsRows: boolean }) => {
+const lazyWrite = (builder: unknown, queue: CompiledQuery[], state: { expectChange: boolean }) => {
   let current = builder as WriteBuilder;
 
   const chain: WriteBuilder & Iterable<EffectType.Effect<unknown>> = {
@@ -121,7 +108,7 @@ const lazyWrite = (builder: unknown, queue: CompiledQuery[], state: { returnsRow
     },
     returning(fields) {
       current = current.returning(fields);
-      state.returnsRows = true;
+      state.expectChange = true;
 
       return chain;
     },
@@ -130,9 +117,12 @@ const lazyWrite = (builder: unknown, queue: CompiledQuery[], state: { returnsRow
     },
     [Symbol.iterator]() {
       return Effect.sync(() => {
-        queue.push(current.prepare().getQuery());
+        queue.push({
+          ...current.prepare().getQuery(),
+          ...(state.expectChange ? { expectChanges: 1 } : {}),
+        });
 
-        return state.returnsRows ? [{}] : { meta: { changes: 1 } };
+        return state.expectChange ? [{}] : { meta: { changes: 1 } };
       })[Symbol.iterator]();
     },
   };
@@ -154,13 +144,13 @@ const withTransactions = (db: ServicesDbRaw, database: D1Database): ServicesDb =
       const queue: CompiledQuery[] = [];
 
       const insert = (table: Parameters<ServicesDb["insert"]>[0]) =>
-        lazyWrite(db.insert(table), queue, { returnsRows: false });
+        lazyWrite(db.insert(table), queue, { expectChange: false });
 
       const update = (table: Parameters<ServicesDb["update"]>[0]) =>
-        lazyWrite(db.update(table), queue, { returnsRows: false });
+        lazyWrite(db.update(table), queue, { expectChange: false });
 
       const remove = (table: Parameters<ServicesDb["delete"]>[0]) =>
-        lazyWrite(db.delete(table), queue, { returnsRows: false });
+        lazyWrite(db.delete(table), queue, { expectChange: false });
 
       const tx = {
         select: db.select.bind(db),
@@ -177,15 +167,24 @@ const withTransactions = (db: ServicesDbRaw, database: D1Database): ServicesDb =
 
       if (Exit.isFailure(result)) return yield* Effect.failCause(result.cause);
 
-      if (queue.length > 0)
-        yield* Effect.tryPromise({
+      if (queue.length > 0) {
+        const results = yield* Effect.tryPromise({
           try: () =>
             database.batch(
               queue.map((statement) => database.prepare(statement.sql).bind(...statement.params)),
             ),
-          catch: (cause) =>
-            isDuplicateServicesEventFailure(cause) ? new DuplicateServicesEvent() : cause,
+          catch: (cause) => cause,
         });
+
+        for (const [index, statement] of queue.entries()) {
+          if (statement.expectChanges === undefined) continue;
+
+          const changed = results[index]?.meta?.changes ?? 0;
+
+          if (changed < statement.expectChanges)
+            return yield* Effect.fail(new ServicesNoRowsChanged());
+        }
+      }
 
       return result.value;
     });

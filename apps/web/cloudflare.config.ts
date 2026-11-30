@@ -38,6 +38,12 @@ export const webWorker = {
     POSTHOG_KEY: bindings.secret(),
     POSTHOG_HOST: bindings.text("https://us.i.posthog.com"),
     /**
+     * Optional PostHog ingestion proxy, for example
+     * `https://services.mattrax.app/ingest`. Empty posts directly to
+     * POSTHOG_HOST; set it only after the services Worker proxy is enabled.
+     */
+    POSTHOG_PROXY_URL: bindings.text(process.env.POSTHOG_PROXY_URL ?? ""),
+    /**
      * Optional support form or calendar booking URL. Empty means the app uses
      * a mailto fallback, so there is never a dead support link.
      */

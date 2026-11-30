@@ -1,7 +1,7 @@
 import { Effect, Layer } from "effect";
 import type { Schema } from "effect";
 import { FetchHttpClient, HttpRouter, HttpServerResponse } from "effect/http";
-import type { PlanLimitsConfig } from "@mattrax/enterprise-core";
+import type { PlanLimitsConfig } from "@mattrax/enterprise-core/plan-limits-config";
 import { StripeService } from "@mattrax/effect-stripe";
 import {
   billingWebhookRoutes,
@@ -36,7 +36,7 @@ export type ServicesAppConfig = {
  *
  * APNs is deliberately absent: the relay remains on the legacy Node service
  * until the push queue moves into the main application binary. This entrypoint
- * therefore has no `node:http2`, no outbound APNs transport and no Node
+ * therefore has no Node HTTP/2, no outbound APNs transport and no Node
  * teardown.
  */
 export const makeServicesLayer = (config: ServicesAppConfig) => {
@@ -73,7 +73,11 @@ export const makeServicesLayer = (config: ServicesAppConfig) => {
       role: "worker",
       billing: Boolean(config.stripeKey),
       licenseBilling: Boolean(config.stripeKey && config.licensePriceId),
-      ingest: config.postHogProxy.enabled && Boolean(config.postHogProxy.upstream),
+      apns: false,
+      ingest:
+        config.postHogProxy.enabled &&
+        Boolean(config.postHogProxy.apiKey) &&
+        Boolean(config.postHogProxy.upstream),
     }),
   );
 

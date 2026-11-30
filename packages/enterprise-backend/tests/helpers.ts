@@ -646,6 +646,39 @@ class InsertBuilder {
   }
 }
 
+/** Resolve the arithmetic SQL expressions the billing code uses in `set`. */
+const resolveSqlValue = (
+  value: RowValue | undefined,
+  row: Row,
+  fallbackKey: string,
+): RowValue | undefined => {
+  if (value === null || typeof value !== "object" || Array.isArray(value) || value instanceof Date)
+    return value;
+
+  const chunks = (value as { readonly queryChunks?: ReadonlyArray<unknown> }).queryChunks;
+
+  if (!chunks) return value;
+
+  let base: RowValue | undefined;
+  let delta = 0;
+
+  for (const chunk of chunks) {
+    if (isColumnChunk(chunk)) base = row[columnName(chunk)];
+
+    const text = (chunk as { readonly value?: unknown }).value;
+
+    if (typeof text === "string") {
+      const match = /^([+-])\s*(\d+)$/.exec(text.trim());
+
+      if (match) delta += Number(match[1] === "-" ? `-${match[2]}` : match[2]);
+    }
+  }
+
+  const current = base ?? row[fallbackKey];
+
+  return typeof current === "number" ? current + delta : value;
+};
+
 class UpdateBuilder {
   private readonly store: Store;
   private readonly table: string;
@@ -685,7 +718,7 @@ class UpdateBuilder {
       for (const [key, value] of Object.entries(this.patch)) {
         if (value === undefined) continue;
 
-        row[key] = value;
+        row[key] = resolveSqlValue(value, row, key);
       }
 
       updated.push(row);
@@ -929,7 +962,7 @@ export const makeStripeClient = (overrides: StripeClientOverrides = {}): any => 
   };
 };
 
-import { DuplicateServicesEvent, servicesSchema } from "@mattrax/enterprise-billing";
+import { servicesSchema } from "@mattrax/enterprise-billing";
 import type { ServicesDb } from "@mattrax/enterprise-billing";
 
 /** A fake database whose tables are the isolated services billing schema. */
@@ -951,7 +984,7 @@ export const makeServicesDb = (initial: Partial<Store> = {}): TestDb & ServicesD
       const row = Array.isArray(rows) ? rows[0] : rows;
 
       if (db.store.services_stripe_event.some((existing: any) => existing.id === row.id))
-        return Effect.fail(new DuplicateServicesEvent());
+        return Effect.fail(new Error("UNIQUE constraint failed: services_stripe_event.id"));
 
       return values(rows);
     };

@@ -1,7 +1,7 @@
 import { Effect, Layer, Option, Schema } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import type { HttpServerRequest } from "effect/http";
-import type { PlanLimitsConfig } from "@mattrax/enterprise-core";
+import type { PlanLimitsConfig } from "@mattrax/enterprise-core/plan-limits-config";
 import { StripeService } from "@mattrax/effect-stripe";
 import {
   HostedBillingCheckoutRequest,
@@ -95,14 +95,12 @@ export const hostedBillingRoutes = (config: HostedBillingConfig) =>
           planLimits: config.planLimits,
         });
 
-        return yield* billing
-          .summary(body)
-          .pipe(
-            Effect.match({
-              onFailure: failureProblem,
-              onSuccess: (summary) => json(summary),
-            }),
-          );
+        return yield* billing.summary(body).pipe(
+          Effect.match({
+            onFailure: failureProblem,
+            onSuccess: (summary) => json(summary),
+          }),
+        );
       }),
     ),
 

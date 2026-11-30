@@ -376,8 +376,13 @@ Set `STRIPE_LICENSE_PRICE_ID` on the services Worker (a per-device recurring
 price), then issue a licence against the services database:
 
 ```bash
-DATABASE_URL=mysql://... pnpm license:issue --name "Acme" --email ops@acme.test
+CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=... \
+MATTRAX_SERVICES_D1_ID=... \
+  pnpm license:issue --name "Acme" --email ops@acme.test
 ```
+
+Set `DATABASE_URL` too while the legacy Railway relay is still live; the
+command then writes the same licence to both D1 and the relay's MySQL table.
 
 The APNs relay still runs on the legacy Node/Railway service until the push queue
 moves into the main application binary. It reads the legacy MySQL

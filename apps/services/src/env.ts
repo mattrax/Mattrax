@@ -1,5 +1,5 @@
-import type { PlanLimitsConfig } from "@mattrax/enterprise-core";
-import { parsePlanLimits } from "@mattrax/enterprise-core";
+import type { PlanLimitsConfig } from "@mattrax/enterprise-core/plan-limits-config";
+import { parsePlanLimits } from "@mattrax/enterprise-core/plan-limits-config";
 
 /** Bindings and secrets declared by `cloudflare.config.ts` for the services Worker. */
 export type ServicesWorkerEnv = {

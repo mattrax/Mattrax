@@ -1,7 +1,7 @@
 import { Context, Effect, Exit, Layer } from "effect";
 import { and, eq, lt } from "drizzle-orm";
-import type { PlanLimitsConfig } from "@mattrax/enterprise-core";
-import { DEFAULT_PLAN_NAME, planLimitsFor } from "@mattrax/enterprise-core";
+import type { PlanLimitsConfig } from "@mattrax/enterprise-core/plan-limits-config";
+import { DEFAULT_PLAN_NAME, planLimitsFor } from "@mattrax/enterprise-core/plan-limits-config";
 import type {
   EffectStripeClient,
   StripeClientLike,
