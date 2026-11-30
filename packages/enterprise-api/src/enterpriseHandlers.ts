@@ -333,6 +333,7 @@ import {
 import { derivePolicyDelivery, resolvePolicyScopes } from "./policyList.js";
 import { resolvePolicyDeployment } from "./policyDeployment.js";
 import {
+  assertTenantOwnsIds,
   authCredentials,
   authIdentifiers,
   authPending,
@@ -4368,91 +4369,55 @@ export const createEnterpriseService = ({
     });
 
   const assertTenantDevices = (tenantId: string, ids: ReadonlyArray<string>) =>
-    Effect.gen(function* () {
-      if (ids.length === 0) return;
-
-      const rows = yield* db
-        .select({ id: schema.device.id })
-        .from(schema.device)
-        .where(
-          and(eq(schema.device.organizationId, tenantId), inArray(schema.device.id, [...ids])),
-        );
-
-      if (rows.length !== new Set(ids).size)
-        return yield* Effect.fail(new EnterpriseNotFound({ message: "Device not found" }));
-    });
+    assertTenantOwnsIds(
+      db,
+      schema.device,
+      tenantId,
+      ids,
+      () => new EnterpriseNotFound({ message: "Device not found" }),
+    );
 
   const assertTenantPolicies = (tenantId: string, ids: ReadonlyArray<string>) =>
-    Effect.gen(function* () {
-      if (ids.length === 0) return;
-
-      const rows = yield* db
-        .select({ id: schema.policy.id })
-        .from(schema.policy)
-        .where(
-          and(eq(schema.policy.organizationId, tenantId), inArray(schema.policy.id, [...ids])),
-        );
-
-      if (rows.length !== new Set(ids).size)
-        return yield* Effect.fail(new EnterpriseNotFound({ message: "Policy not found" }));
-    });
+    assertTenantOwnsIds(
+      db,
+      schema.policy,
+      tenantId,
+      ids,
+      () => new EnterpriseNotFound({ message: "Policy not found" }),
+    );
 
   const assertTenantUsers = (tenantId: string, ids: ReadonlyArray<string>) =>
-    Effect.gen(function* () {
-      if (ids.length === 0) return;
-
-      const rows = yield* db
-        .select({ id: schema.user.id })
-        .from(schema.user)
-        .where(and(eq(schema.user.organizationId, tenantId), inArray(schema.user.id, [...ids])));
-
-      if (rows.length !== new Set(ids).size)
-        return yield* Effect.fail(
-          new EnterpriseBadRequest({
-            message: "One or more users are not in this tenant's directory.",
-          }),
-        );
-    });
+    assertTenantOwnsIds(
+      db,
+      schema.user,
+      tenantId,
+      ids,
+      () =>
+        new EnterpriseBadRequest({
+          message: "One or more users are not in this tenant's directory.",
+        }),
+    );
 
   const assertTenantUserGroups = (tenantId: string, ids: ReadonlyArray<string>) =>
-    Effect.gen(function* () {
-      if (ids.length === 0) return;
-
-      const rows = yield* db
-        .select({ id: schema.userGroup.id })
-        .from(schema.userGroup)
-        .where(
-          and(
-            eq(schema.userGroup.organizationId, tenantId),
-            inArray(schema.userGroup.id, [...ids]),
-          ),
-        );
-
-      if (rows.length !== new Set(ids).size)
-        return yield* Effect.fail(
-          new EnterpriseBadRequest({
-            message: "One or more directory groups are not part of this tenant.",
-          }),
-        );
-    });
+    assertTenantOwnsIds(
+      db,
+      schema.userGroup,
+      tenantId,
+      ids,
+      () =>
+        new EnterpriseBadRequest({
+          message: "One or more directory groups are not part of this tenant.",
+        }),
+    );
 
   const assertTenantApplications = (tenantId: string, ids: ReadonlyArray<string>) =>
-    Effect.gen(function* () {
-      if (ids.length === 0) return;
-
-      const rows = yield* db
-        .select({ id: schema.application.id })
-        .from(schema.application)
-        .where(
-          and(
-            eq(schema.application.organizationId, tenantId),
-            inArray(schema.application.id, [...ids]),
-          ),
-        );
-
-      if (rows.length !== new Set(ids).size)
-        return yield* Effect.fail(new EnterpriseNotFound({ message: "Application not found" }));
-    });
+    assertTenantOwnsIds(
+      db,
+      schema.application,
+      tenantId,
+      ids,
+      () => new EnterpriseNotFound({ message: "Application not found" }),
+    );
 
   const applicationAssignedDeviceIds = (organizationId: string, applicationId: string) =>
     Effect.gen(function* () {
@@ -5118,28 +5083,16 @@ export const createEnterpriseService = ({
     });
 
   const assertTenantGroups = (tenantId: string, ids: ReadonlyArray<string>) =>
-    Effect.gen(function* () {
-      const uniqueIds = [...new Set(ids)];
-
-      if (uniqueIds.length === 0) return;
-
-      const rows = yield* db
-        .select({ id: schema.enterpriseGroup.id })
-        .from(schema.enterpriseGroup)
-        .where(
-          and(
-            eq(schema.enterpriseGroup.organizationId, tenantId),
-            inArray(schema.enterpriseGroup.id, uniqueIds),
-          ),
-        );
-
-      if (rows.length !== uniqueIds.length)
-        return yield* Effect.fail(
-          new EnterpriseBadRequest({
-            message: "One or more child groups are not part of this tenant.",
-          }),
-        );
-    });
+    assertTenantOwnsIds(
+      db,
+      schema.enterpriseGroup,
+      tenantId,
+      ids,
+      () =>
+        new EnterpriseBadRequest({
+          message: "One or more child groups are not part of this tenant.",
+        }),
+    );
 
   /**
    * Verify every new child edge before writing any of them: the target groups
