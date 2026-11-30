@@ -340,10 +340,6 @@ export const draftToCondition = (
   return condition;
 };
 
-export const queryConditions = (
-  query: DeviceQuery | null | undefined,
-): ReadonlyArray<DeviceCondition> => query?.all ?? [];
-
 const fieldIcons = {
   platform: Laptop,
   status: Activity,

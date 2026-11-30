@@ -14,12 +14,10 @@
     "cf:types": "cf workers types"
   },
   "dependencies": {
-    "@fontsource-variable/geist": "catalog:",
     "@kobalte/core": "catalog:",
     "@mattrax/crypto": "workspace:*",
     "@mattrax/enterprise-domain": "workspace:*",
     "@mattrax/ui": "workspace:*",
-    "@paralleldrive/cuid2": "catalog:",
     "@shikijs/core": "catalog:",
     "@shikijs/engine-javascript": "catalog:",
     "@shikijs/langs": "catalog:",
@@ -31,7 +29,6 @@
     "@tailwindcss/vite": "catalog:",
     "@tanstack/solid-query": "catalog:",
     "@yielded/auth": "catalog:",
-    "class-variance-authority": "catalog:",
     "clsx": "catalog:",
     "d3-geo": "catalog:",
     "effect": "catalog:",

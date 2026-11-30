@@ -1,8 +1,5 @@
-import type { Accessor } from "solid-js";
 import type { TenantInfo } from "@mattrax/enterprise-domain/client";
 import { currentTenantDirectory, resolveTenant } from "~/lib/tenant";
-
-export const enabledTenant = (tenantId: Accessor<string | undefined>) => () => Boolean(tenantId());
 
 /**
  * Pick the tenant the UI should show. Tenant-scoped APIs always take the

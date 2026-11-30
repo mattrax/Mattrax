@@ -156,6 +156,15 @@ export async function hmacSha256Hex(secret: string, message: string): Promise<st
   return bytesToHex(await crypto.subtle.sign("HMAC", key, encoder.encode(message)));
 }
 
+/** Base64url (unpadded) encoding for raw bytes. */
+export function bytesToBase64Url(bytes: Uint8Array): string {
+  let binary = "";
+
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+
+  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+}
+
 /** Constant-time comparison for hex/ASCII signatures. */
 export function constantTimeEqual(left: string, right: string): boolean {
   const a = encoder.encode(left);

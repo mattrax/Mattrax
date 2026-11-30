@@ -1319,7 +1319,6 @@ export const createAbmClient = (
     listApps,
   };
 };
-export const makeAbmClient = createAbmClient;
 
 // ─── Signed ADE profile URLs ─────────────────────────────────────
 

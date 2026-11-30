@@ -350,12 +350,12 @@ export function deserializeSoapEnvelope<T, RD>(
   });
 }
 
-/** @deprecated Use {@link parseSoapEnvelope} for typed failures. */
+/** Extract the serialized body from an envelope; throws on a parse failure. */
 export function extractSoapBody(xml: string): string {
   return serializeXmlElement(Effect.runSync(parseSoapEnvelope(xml)).body);
 }
 
-/** @deprecated Use {@link parseSoapEnvelope} for typed failures. */
+/** Extract the header from an envelope; throws on a parse failure. */
 export function extractSoapHeader(xml: string): SoapHeader {
   return Effect.runSync(parseSoapEnvelope(xml)).header;
 }

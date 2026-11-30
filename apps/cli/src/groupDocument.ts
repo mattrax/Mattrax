@@ -1,6 +1,6 @@
 import { DeviceId, PolicyId } from "@mattrax/crypto";
 import { Effect, FileSystem, Schema } from "effect";
-import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
+import { parse as parseYaml } from "yaml";
 import type {
   CreateGroupRequest as CreateGroupRequestSchema,
   DeviceListResponse as DeviceListResponseSchema,
@@ -14,7 +14,7 @@ import { DynamicGroupKind, DynamicGroupRules } from "@mattrax/enterprise-domain/
 import type { DeviceRow, GroupNode, GroupRow, PolicyRow } from "@mattrax/enterprise-domain/client";
 import { CliFailure } from "./settings.ts";
 import { formatPolicyIssues, stableJson } from "./policyDocument.ts";
-import type { PolicyDocumentFormat, PolicyDocumentIssue } from "./policyDocument.ts";
+import type { PolicyDocumentIssue } from "./policyDocument.ts";
 
 type GroupList = typeof GroupListResponseSchema.Type;
 
@@ -173,14 +173,6 @@ export const validateGroupDocuments = (
 };
 
 export const formatGroupIssues = formatPolicyIssues;
-
-export const serializeGroupDocument = (
-  document: PortableGroupDocument,
-  format: PolicyDocumentFormat,
-): string =>
-  format === "json"
-    ? `${JSON.stringify(document, null, 2)}\n`
-    : stringifyYaml(document, { lineWidth: 0 });
 
 export interface GroupApplyTarget {
   readonly listGroups: () => Effect.Effect<GroupList, CliFailure>;

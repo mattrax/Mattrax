@@ -18,19 +18,13 @@
  *     challenges; the nonce makes every issued value unique)
  */
 
+import { bytesToBase64Url, constantTimeEqual } from "@mattrax/crypto";
+
 const encoder = new TextEncoder();
 
 /** Expiry (Unix epoch seconds) of a challenge created with the given lifetime. */
 export const scepChallengeExpiresAt = (ttlSeconds: number, now = Date.now()): number =>
   Math.floor(now / 1000) + ttlSeconds;
-
-const toBase64Url = (bytes: Uint8Array): string => {
-  let binary = "";
-
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-
-  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
-};
 
 const hmac = async (secret: string, message: string): Promise<string> => {
   const key = await crypto.subtle.importKey(
@@ -43,19 +37,7 @@ const hmac = async (secret: string, message: string): Promise<string> => {
 
   const signature = await crypto.subtle.sign("HMAC", key, encoder.encode(message));
 
-  return toBase64Url(new Uint8Array(signature));
-};
-
-const timingSafeEqual = (left: string, right: string): boolean => {
-  const a = encoder.encode(left);
-  const b = encoder.encode(right);
-
-  if (a.length !== b.length) return false;
-  let difference = 0;
-
-  for (let index = 0; index < a.length; index++) difference |= a[index] ^ b[index];
-
-  return difference === 0;
+  return bytesToBase64Url(new Uint8Array(signature));
 };
 
 export type ScepChallengeVerification = {
@@ -112,7 +94,7 @@ export const verifyScepChallenge = async (
   if (parts.length === 2) {
     const expected = await hmac(authSecret, enrollmentId);
 
-    return timingSafeEqual(expected, middle ?? "") ? { enrollmentId } : null;
+    return constantTimeEqual(expected, middle ?? "") ? { enrollmentId } : null;
   }
 
   if (parts.length === 3) {
@@ -121,7 +103,7 @@ export const verifyScepChallenge = async (
     if (!Number.isFinite(expiresAt)) return null;
     const expected = await hmac(authSecret, `${enrollmentId}.${middle}`);
 
-    if (!timingSafeEqual(expected, third ?? "")) return null;
+    if (!constantTimeEqual(expected, third ?? "")) return null;
     const nowSeconds = Math.floor((options.now ?? Date.now()) / 1000);
 
     if (nowSeconds > expiresAt) return null;
@@ -137,7 +119,7 @@ export const verifyScepChallenge = async (
 
     const expected = await hmac(authSecret, `${enrollmentId}.${middle}.${nonce}`);
 
-    if (!timingSafeEqual(expected, fourth ?? "")) return null;
+    if (!constantTimeEqual(expected, fourth ?? "")) return null;
     const nowSeconds = Math.floor((options.now ?? Date.now()) / 1000);
 
     if (nowSeconds > expiresAt) return null;

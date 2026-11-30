@@ -2,7 +2,7 @@ import { Effect, Predicate } from "effect";
 import {
   AppleBusinessManagerError,
   describeAppleError,
-  makeAbmClient,
+  createAbmClient,
   openAbmCredential,
   parseAbmTokenUpload,
   parseAppleDate,
@@ -182,7 +182,7 @@ export const saveAppleBusinessManagerToken = (input: {
     // reported as an error state (and to the caller) rather than pretending
     // sync will work later.
     if (credential.kind === "abm_api") {
-      const client = makeAbmClient(input.config, credential.scope);
+      const client = createAbmClient(input.config, credential.scope);
 
       const validation = yield* client.exchangeAccessToken(credential).pipe(Effect.result);
 
@@ -256,7 +256,7 @@ export const syncAppleBusinessManagerDevices = (input: {
         fail("expired", "The Apple Business Manager credential has expired."),
       );
 
-    const client = makeAbmClient(input.config, credential.scope);
+    const client = createAbmClient(input.config, credential.scope);
 
     const token = yield* client.exchangeAccessToken(credential);
 
@@ -445,7 +445,7 @@ export const assignAppleBusinessManagerDevice = (input: {
         fail("conflict", "Apple has removed this device from the organization."),
       );
 
-    const client = makeAbmClient(input.config, credential.scope);
+    const client = createAbmClient(input.config, credential.scope);
 
     const result = yield* Effect.gen(function* () {
       const token = yield* client.exchangeAccessToken(credential);

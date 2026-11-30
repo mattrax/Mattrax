@@ -35,34 +35,6 @@ export const DeviceRouteParams = Schema.Struct({
 
 export type DeviceRouteParams = typeof DeviceRouteParams.Type;
 
-export const PolicyRouteParams = Schema.Struct({
-  tenantId: Schema.String,
-  policyId: Schema.String,
-});
-
-export type PolicyRouteParams = typeof PolicyRouteParams.Type;
-
-export const GroupRouteParams = Schema.Struct({
-  tenantId: Schema.String,
-  groupId: Schema.String,
-});
-
-export type GroupRouteParams = typeof GroupRouteParams.Type;
-
-export const UserRouteParams = Schema.Struct({
-  tenantId: Schema.String,
-  userId: Schema.String,
-});
-
-export type UserRouteParams = typeof UserRouteParams.Type;
-
-export const ApplicationRouteParams = Schema.Struct({
-  tenantId: Schema.String,
-  applicationId: Schema.String,
-});
-
-export type ApplicationRouteParams = typeof ApplicationRouteParams.Type;
-
 export const DashboardRouteParams = Schema.Struct({
   tenantId: Schema.String,
   dashboardId: Schema.String,
@@ -75,8 +47,6 @@ export const DEVICE_STATUSES = DEVICE_STATUS_VALUES;
 export const DEVICE_PROTOCOLS = DEVICE_PROTOCOL_VALUES;
 
 export const DEVICE_HEALTH_FILTERS = [...DEVICE_HEALTH_LEVELS, "stale"] as const;
-
-export const DEVICE_STALE_DAYS = ["7", "30", "90"] as const;
 
 export const DEVICE_PUSH_FILTERS = ["failing", "invalid"] as const;
 

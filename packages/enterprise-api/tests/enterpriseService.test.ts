@@ -40,7 +40,7 @@ import {
 } from "@mattrax/enterprise-domain";
 import type { ApnsIdentityStatus, DeviceSearchQuery } from "@mattrax/enterprise-domain";
 import { ScepRepositoryLive } from "@mattrax/mdm-core";
-import { makeWindowsBackend } from "@mattrax/mdm-windows";
+import { createWindowsBackend } from "@mattrax/mdm-windows";
 import { permissionForMethod } from "@mattrax/enterprise-identity";
 import { certToPem, createCaCertificate } from "@mattrax/scep";
 import {
@@ -4784,7 +4784,7 @@ describe("enterprise service APNs", () => {
       createdAt: new Date(NOW),
     });
 
-    const windows = makeWindowsBackend({
+    const windows = createWindowsBackend({
       db,
       origin,
       authSecret,
