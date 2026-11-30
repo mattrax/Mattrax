@@ -1,9 +1,11 @@
 # syntax=docker/dockerfile:1.7
 #
-# Hosted Mattrax services: APNs relay and Stripe billing for Cloud and
-# self-hosted deployments. The process is a plain Node HTTP server; the
-# workspace packages are consumed from source through tsx so a deploy only
-# needs the repository and pnpm.
+# Legacy hosted Mattrax relay: APNs delivery for Cloud and self-hosted
+# deployments. Billing moved to the Cloudflare Worker (worker.ts), but this
+# image stays deployable until the push queue moves into the main application
+# binary. The process is a plain Node HTTP server; the workspace packages are
+# consumed from source through tsx so a deploy only needs the repository and
+# pnpm.
 
 FROM node:26-bookworm-slim
 

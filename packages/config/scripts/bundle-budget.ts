@@ -19,6 +19,7 @@ const root = path.resolve(import.meta.dirname, "../../..");
 const workers = new Map<string, string>([
   ["cloud", path.join(root, "apps/cloud/.cloudflare/output/v1/workers/default/bundle")],
   ["web", path.join(root, "apps/web/.cloudflare/output/v1/workers/default/bundle")],
+  ["services", path.join(root, "apps/services/.cloudflare/output/v1/workers/default/bundle")],
 ]);
 
 const selected = process.argv.slice(2);

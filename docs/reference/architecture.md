@@ -16,9 +16,11 @@ boundary keeps protocol handling independent from product state.
 | Hosted services     | `cloud-services`                                                                                                                                        | Mail, SSO, analytics, rate limits, readiness       |
 | Surfaces            | `apps/web`, `apps/cloud`, `apps/services`                                                                                                               | Dashboard, API, push relay and billing             |
 
-The APNs relay has a single implementation in `apps/services`. Hosted Cloud
-authenticates with `SERVICES_TOKEN`; self-hosted production deployments use the
-same relay with their deployment licence.
+`apps/services` has two runtimes: a Cloudflare Worker for Stripe billing,
+licence billing and the PostHog ingestion proxy (D1-backed), and the legacy Node
+APNs relay used until push delivery moves into the application binary. Hosted
+Cloud authenticates the relay with `SERVICES_TOKEN`; self-hosted production
+deployments use the same relay with their deployment licence.
 
 ## Module conventions
 

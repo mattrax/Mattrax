@@ -1,0 +1,120 @@
+import { Effect, Layer } from "effect";
+import type { Schema } from "effect";
+import { FetchHttpClient, HttpRouter, HttpServerResponse } from "effect/http";
+import type { PlanLimitsConfig } from "@mattrax/enterprise-core";
+import { StripeService } from "@mattrax/effect-stripe";
+import {
+  billingWebhookRoutes,
+  hostedBillingRoutes,
+  licenseBillingRoutes,
+  makeEntitlementSync,
+  ServicesDbService,
+  servicesSchema,
+  tenantEntitlement,
+} from "@mattrax/enterprise-billing";
+import type { ServicesDb } from "@mattrax/enterprise-billing";
+import { postHogProxyRoutes } from "./ingest.ts";
+import type { PostHogProxyConfig } from "./ingest.ts";
+
+const json = (body: Schema.Json, status = 200) => HttpServerResponse.jsonUnsafe(body, { status });
+
+export type ServicesAppConfig = {
+  /** The D1-backed billing database, or a test database providing the same handle. */
+  readonly dbLayer: Layer.Layer<ServicesDbService, unknown, never>;
+  readonly stripeKey?: string;
+  readonly servicesToken?: string;
+  readonly cloudUrl?: string;
+  readonly deviceMonthlyPriceId?: string;
+  readonly licensePriceId?: string;
+  readonly webhookSecret?: string;
+  readonly planLimits?: PlanLimitsConfig;
+  readonly postHogProxy: PostHogProxyConfig;
+};
+
+/**
+ * Billing, licence and PostHog-proxy routes for the services Worker.
+ *
+ * APNs is deliberately absent: the relay remains on the legacy Node service
+ * until the push queue moves into the main application binary. This entrypoint
+ * therefore has no `node:http2`, no outbound APNs transport and no Node
+ * teardown.
+ */
+export const makeServicesLayer = (config: ServicesAppConfig) => {
+  const stripe = config.stripeKey ? StripeService.make(config.stripeKey) : undefined;
+  const stripeLayer = stripe ? Layer.succeed(StripeService, stripe) : Layer.empty;
+  const entitlementSync =
+    config.cloudUrl && config.servicesToken
+      ? makeEntitlementSync({ url: config.cloudUrl, token: config.servicesToken })
+      : undefined;
+
+  const onApplied = (
+    result: { readonly tenantId?: string; readonly licenseId?: string },
+    db: ServicesDb,
+  ) =>
+    Effect.gen(function* () {
+      if (!result.tenantId || !entitlementSync) return;
+
+      const subscription = yield* tenantEntitlement(db, result.tenantId);
+
+      if (!subscription)
+        return yield* Effect.fail(new Error("Billing entitlement is missing its subscription."));
+
+      yield* entitlementSync({
+        organizationId: result.tenantId,
+        plan: subscription.plan,
+        status: subscription.status,
+        revision: subscription.revision,
+      });
+    });
+
+  const health = Effect.succeed(
+    json({
+      status: "ok",
+      role: "worker",
+      billing: Boolean(config.stripeKey),
+      licenseBilling: Boolean(config.stripeKey && config.licensePriceId),
+      ingest: config.postHogProxy.enabled && Boolean(config.postHogProxy.upstream),
+    }),
+  );
+
+  const dbHealth = Effect.gen(function* () {
+    const db = yield* ServicesDbService;
+    const rows = yield* db
+      .select({ id: servicesSchema.deploymentLicense.id })
+      .from(servicesSchema.deploymentLicense)
+      .limit(1);
+
+    return json({ status: "ok", licenses: rows.length });
+  });
+
+  const routes = Layer.mergeAll(
+    // The service origin is machine-facing; people who land here go to the app.
+    HttpRouter.add("GET", "/", HttpServerResponse.redirect("https://mattrax.app", { status: 302 })),
+    HttpRouter.add("GET", "/health", () => health),
+    HttpRouter.add("GET", "/health/db", () => dbHealth),
+    licenseBillingRoutes({ priceId: config.licensePriceId }),
+    hostedBillingRoutes({
+      token: config.servicesToken,
+      priceId: config.deviceMonthlyPriceId,
+      planLimits: config.planLimits,
+    }),
+    billingWebhookRoutes({
+      webhookSecret: config.webhookSecret,
+      deviceMonthlyPriceId: config.deviceMonthlyPriceId,
+      onApplied,
+    }),
+    postHogProxyRoutes(config.postHogProxy),
+  );
+
+  return routes.pipe(
+    Layer.provideMerge(config.dbLayer),
+    Layer.provideMerge(stripeLayer),
+    Layer.provide(FetchHttpClient.layer),
+  );
+};
+
+/** Build one Web handler for a Worker environment. */
+export const createServicesHandler = (config: ServicesAppConfig) =>
+  HttpRouter.toWebHandler(makeServicesLayer(config) as Layer.Layer<unknown, unknown>, {
+    disableLogger: true,
+  });

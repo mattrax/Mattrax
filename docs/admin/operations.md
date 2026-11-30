@@ -345,8 +345,9 @@ false` instead of failing.
 
 ### Configure Stripe
 
-Billing lives in the hosted services deployment (`services.mattrax.app`), in its own
-`services_` schema. Set these on that deployment, not on the application Worker:
+Billing lives in the hosted services Cloudflare Worker (`services.mattrax.app`),
+backed by a dedicated D1 database with its own `services_` schema. Set these as
+Worker secrets on that deployment, not on the application Worker:
 
 ```bash
 STRIPE_SECRET_KEY=sk_live_...
@@ -357,8 +358,11 @@ SERVICES_TOKEN=...          # shared with the application Worker (billing + rela
 MATTRAX_CLOUD_URL=https://mattrax.app
 ```
 
-Point Stripe at `https://services.mattrax.app/api/v1/billing/webhook`. The service
-handles subscription created,
+Apply schema changes with `pnpm --filter @mattrax/services db:migrate` (the deploy
+workflow runs it before uploading the Worker; the Worker never migrates on boot).
+Apply a migration before deploying code that depends on it. Point Stripe at
+`https://services.mattrax.app/api/v1/billing/webhook`. The service handles
+subscription created,
 updated and deleted, invoice paid/succeeded/failed and
 `checkout.session.completed` (which links the customer and records the plan; the
 subscription event then fills in the period). Tenants are resolved by
@@ -368,12 +372,17 @@ event is skipped by the transactional event-id ledger.
 ### Deployment licences
 
 A self-hosted operator pays for the whole deployment rather than each tenant.
-Set `STRIPE_LICENSE_PRICE_ID` on the services deployment (a per-device recurring
+Set `STRIPE_LICENSE_PRICE_ID` on the services Worker (a per-device recurring
 price), then issue a licence against the services database:
 
 ```bash
 DATABASE_URL=mysql://... pnpm license:issue --name "Acme" --email ops@acme.test
 ```
+
+The APNs relay still runs on the legacy Node/Railway service until the push queue
+moves into the main application binary. It reads the legacy MySQL
+`services_deployment_license` table for licence-authenticated push; keep that
+table until the relay is retired.
 
 The command prints the only copy of the key and stores a SHA-256 hash in
 `services_deployment_license`. Give the operator:

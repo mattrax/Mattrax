@@ -1,0 +1,87 @@
+name: Deploy services
+
+# Cloudflare deployment for the billing Worker. Runway:
+#
+# 1. create the D1 database and set MATTRAX_SERVICES_D1_ID;
+# 2. run this workflow once to apply migrations and upload the Worker;
+# 3. point the Cloud API Worker's MATTRAX_SERVICES_URL at the services Worker
+#    (same hostname; the Worker routes below take billing + ingest only);
+# 4. leave the Railway `apps/services` relay running `/v1/apns/push` until the
+#    push queue moves into the application binary.
+#
+# Required repository secrets:
+#   CLOUDFLARE_API_TOKEN       Workers Scripts:Edit + D1:Edit
+#   CLOUDFLARE_ACCOUNT_ID
+#   STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, SERVICES_TOKEN,
+#   STRIPE_DEVICE_MONTHLY_PRICE_ID and the optional licence/POSTHOG secrets are
+#   stored as Worker secrets out of band; this workflow never sees them.
+#
+# Required repository variables:
+#   MATTRAX_SERVICES_D1_ID     D1 database UUID
+#   MATTRAX_SERVICES_D1_NAME   optional, defaults to mattrax-services
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/services/**"
+      - "packages/enterprise-billing/**"
+      - "packages/effect-stripe/**"
+      - "packages/cloud-services/**"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/services.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-services-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CF_SEND_TELEMETRY: "false"
+
+jobs:
+  deploy:
+    if: vars.MATTRAX_SERVICES_D1_ID != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 12.21.0
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile --prefer-offline
+
+      # Schema changes are forward-only and applied before the new Worker is
+      # uploaded. The Worker never migrates on boot.
+      - name: Apply D1 migrations
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          MATTRAX_SERVICES_D1_ID: ${{ vars.MATTRAX_SERVICES_D1_ID }}
+          MATTRAX_SERVICES_D1_NAME: ${{ vars.MATTRAX_SERVICES_D1_NAME || 'mattrax-services' }}
+          MATTRAX_SERVICES_ORIGIN: ${{ vars.PRODUCTION_SERVICES_ORIGIN || 'https://services.mattrax.app' }}
+          MATTRAX_ZONE: ${{ vars.PRODUCTION_ZONE }}
+        run: pnpm --filter @mattrax/services db:migrate
+
+      - name: Deploy services Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          MATTRAX_SERVICES_D1_ID: ${{ vars.MATTRAX_SERVICES_D1_ID }}
+          MATTRAX_SERVICES_D1_NAME: ${{ vars.MATTRAX_SERVICES_D1_NAME || 'mattrax-services' }}
+          MATTRAX_SERVICES_ORIGIN: ${{ vars.PRODUCTION_SERVICES_ORIGIN || 'https://services.mattrax.app' }}
+          MATTRAX_ZONE: ${{ vars.PRODUCTION_ZONE }}
+          MATTRAX_PRODUCTION: "true"
+        run: pnpm --filter @mattrax/services deploy:prod
