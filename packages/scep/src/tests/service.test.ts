@@ -3,6 +3,12 @@ import { Effect, Layer } from "effect";
 import * as pkijs from "pkijs";
 import * as asn1js from "asn1js";
 import { ScepService, ScepServiceTag } from "../service.js";
+import {
+  ScepCaStore,
+  ScepChallengeAuthenticator,
+  ScepIssuedCertificateStore,
+  ScepRepositoryPorts,
+} from "../repository.js";
 import type { ScepRepository } from "../repository.js";
 import type { ScepCaScope, ScepIssuedCertificate, ScepStoredCa } from "../repository.js";
 import { ScepError } from "../schema.js";
@@ -46,11 +52,17 @@ function printableAttributeValue(attributes: Map<string, pkijs.Attribute>, oid: 
   return value.valueBlock.value;
 }
 
+type ScepRequirements =
+  | ScepServiceTag
+  | ScepCaStore
+  | ScepChallengeAuthenticator
+  | ScepIssuedCertificateStore;
+
 function runWithService<A, E>(
   repoLayer: Layer.Layer<ScepRepository>,
-  effect: Effect.Effect<A, E, ScepServiceTag>,
+  effect: Effect.Effect<A, E, ScepRequirements>,
 ) {
-  const layer = ScepService.pipe(Layer.provide(repoLayer));
+  const layer = Layer.mergeAll(ScepService, ScepRepositoryPorts.pipe(Layer.provide(repoLayer)));
 
   return effect.pipe(Effect.provide(layer), Effect.runPromise);
 }

@@ -3,7 +3,7 @@ import type * as pkijs from "pkijs";
 import { ScepError } from "./schema.js";
 import { loadPkijs } from "@mattrax/mdm-pki";
 import type { Asn1jsModule, PkijsModule } from "@mattrax/mdm-pki";
-import type { ScepCaScope, ScepRepository, ScepStoredCa } from "./repository.js";
+import type { ScepCaScope, ScepCaStore, ScepStoredCa } from "./repository.js";
 import {
   generateCaKeyPair,
   exportPrivateKeyJwk,
@@ -290,7 +290,7 @@ export const openScepCa = (
  * same CA and no device identity is issued from a discarded key.
  */
 export const ensureScepCa = (
-  repository: ScepRepository["Service"],
+  repository: ScepCaStore["Service"],
   scope: ScepCaScope,
 ): Effect.Effect<ScepLoadedCa, ScepError> =>
   Effect.gen(function* () {
@@ -312,7 +312,7 @@ export const ensureScepCa = (
  * invalidates. Use {@link rotateScepCa} for a rotation that a fleet survives.
  */
 export const replaceScepCa = (
-  repository: ScepRepository["Service"],
+  repository: ScepCaStore["Service"],
   scope: ScepCaScope,
   ca: ScepStoredCa,
 ): Effect.Effect<ScepLoadedCa, ScepError> =>
@@ -329,7 +329,7 @@ export const replaceScepCa = (
  * to re-enrol.
  */
 export const rotateScepCa = (
-  repository: ScepRepository["Service"],
+  repository: ScepCaStore["Service"],
   scope: ScepCaScope,
   options: { readonly now?: Date; readonly lifetimeDays?: number } = {},
 ): Effect.Effect<ScepLoadedCa, ScepError> =>

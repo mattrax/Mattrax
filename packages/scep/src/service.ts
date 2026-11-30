@@ -1,7 +1,11 @@
 import { Context, Effect, Layer, Schema } from "effect";
 import type * as pkijs from "pkijs";
 import { ScepError } from "./schema.js";
-import { ScepRepository } from "./repository.js";
+import {
+  ScepCaStore,
+  ScepChallengeAuthenticator,
+  ScepIssuedCertificateStore,
+} from "./repository.js";
 import type {
   ScepAuthenticationRequest,
   ScepCaScope,
@@ -48,26 +52,34 @@ export class ScepServiceTag extends Context.Service<
      */
     readonly getCaCert: (
       scope: ScepCaScope,
-    ) => Effect.Effect<{ raw: ArrayBuffer; isPkcs7: boolean }, ScepError>;
+    ) => Effect.Effect<{ raw: ArrayBuffer; isPkcs7: boolean }, ScepError, ScepCaStore>;
     readonly pkiOperation: (
       scope: ScepCaScope,
       message: ArrayBuffer,
-    ) => Effect.Effect<ArrayBuffer, ScepError>;
+    ) => Effect.Effect<
+      ArrayBuffer,
+      ScepError,
+      ScepCaStore | ScepChallengeAuthenticator | ScepIssuedCertificateStore
+    >;
   }
 >()("ScepService") {}
 
+/**
+ * Protocol operations. Building the service requires no storage: each
+ * operation declares the narrow port(s) it uses in its Effect channel, so a
+ * constant-only operation such as GetCACaps runs with no repository at all.
+ */
 export const ScepService = Layer.effect(
   ScepServiceTag,
-  Effect.gen(function* () {
-    const repo = yield* ScepRepository;
-
+  Effect.sync(() => {
     const getCaCaps = (): Effect.Effect<string, ScepError> => Effect.succeed(SCEP_CAPS);
 
     const getCaCert = (
       scope: ScepCaScope,
-    ): Effect.Effect<{ raw: ArrayBuffer; isPkcs7: boolean }, ScepError> =>
+    ): Effect.Effect<{ raw: ArrayBuffer; isPkcs7: boolean }, ScepError, ScepCaStore> =>
       Effect.gen(function* () {
-        const ca = yield* ensureScepCa(repo, scope);
+        const caStore = yield* ScepCaStore;
+        const ca = yield* ensureScepCa(caStore, scope);
         // Return raw DER for a single CA cert (Apple expects this)
         const raw = ca.caCert.toSchema().toBER(false);
 
@@ -77,9 +89,17 @@ export const ScepService = Layer.effect(
     const pkiOperation = (
       scope: ScepCaScope,
       message: ArrayBuffer,
-    ): Effect.Effect<ArrayBuffer, ScepError> =>
+    ): Effect.Effect<
+      ArrayBuffer,
+      ScepError,
+      ScepCaStore | ScepChallengeAuthenticator | ScepIssuedCertificateStore
+    > =>
       Effect.gen(function* () {
-        const ca = yield* ensureScepCa(repo, scope);
+        const caStore = yield* ScepCaStore;
+        const authenticator = yield* ScepChallengeAuthenticator;
+        const issuedCertificates = yield* ScepIssuedCertificateStore;
+
+        const ca = yield* ensureScepCa(caStore, scope);
         const issuedBy = yield* certificateFingerprintSha256(ca.caCert);
 
         const req = yield* parseScepPkcsReq(message, ca.caCert, ca.privateKeyJwk).pipe(
@@ -140,7 +160,7 @@ export const ScepService = Layer.effect(
           // A renewal is authenticated by the certificate being renewed. It may
           // have been issued by the current CA or by a predecessor that is still
           // inside its overlap window, so every live trust anchor is tried.
-          const anchors = yield* repo.trustedCaCertificates(scope, new Date());
+          const anchors = yield* caStore.trustedCaCertificates(scope, new Date());
           const anchorPems = anchors.length > 0 ? anchors : [ca.certPem];
 
           let valid = false;
@@ -176,11 +196,14 @@ export const ScepService = Layer.effect(
 
           if (signerExpiry.getTime() <= Date.now()) return yield* failureCertRep("4");
           const serial = certificateSerialHex(signer);
-          issued = repo.findIssuedCertificate
-            ? yield* repo.findIssuedCertificate(scope, serial)
+          issued = issuedCertificates.findIssuedCertificate
+            ? yield* issuedCertificates.findIssuedCertificate(scope, serial)
             : null;
 
-          if (repo.findIssuedCertificate && (!issued || issued.notAfter <= new Date()))
+          if (
+            issuedCertificates.findIssuedCertificate &&
+            (!issued || issued.notAfter <= new Date())
+          )
             return yield* failureCertRep("4");
           const ou = signer.subject.typesAndValues.find((item) => item.type === "2.5.4.11");
 
@@ -220,13 +243,15 @@ export const ScepService = Layer.effect(
           // Only an expected challenge rejection becomes a SCEP failure
           // CertRep. Database, key and configuration outages remain internal
           // failures so the HTTP layer can report and metric them as 500s.
-          const authenticated = yield* repo.authenticatePkcsReq(scope, authenticationRequest).pipe(
-            Effect.catchIf(
-              (error) => error.reason !== "internal",
-              () => Effect.succeed(null),
-            ),
-            Effect.map((value) => value ?? {}),
-          );
+          const authenticated = yield* authenticator
+            .authenticatePkcsReq(scope, authenticationRequest)
+            .pipe(
+              Effect.catchIf(
+                (error) => error.reason !== "internal",
+                () => Effect.succeed(null),
+              ),
+              Effect.map((value) => value ?? {}),
+            );
 
           if (authenticated === null) return yield* failureCertRep("2");
           authentication = authenticated;
@@ -292,8 +317,8 @@ export const ScepService = Layer.effect(
             }),
         });
 
-        if (repo.recordIssuedCertificate) {
-          yield* repo.recordIssuedCertificate({
+        if (issuedCertificates.recordIssuedCertificate) {
+          yield* issuedCertificates.recordIssuedCertificate({
             serial: certificateSerialHex(deviceCert),
             organizationId: scope.organizationId,
             enrollmentId: authentication?.enrollmentId,

@@ -3,6 +3,7 @@ import { ByteSize, Effect, Layer } from "effect";
 import { HttpRouter } from "effect/http";
 import { scepRoutesWith } from "../routes.js";
 import { ScepService } from "../service.js";
+import { ScepRepositoryPorts } from "../repository.js";
 import type { ScepRepository } from "../repository.js";
 import { ScepError } from "../schema.js";
 import { certToPem } from "../pkcs7.js";
@@ -23,8 +24,10 @@ async function makeScepHandler(
   repoLayer: Layer.Layer<ScepRepository>,
   maxBodySize?: ByteSize.ByteSize,
 ) {
-  const serviceLayer = ScepService.pipe(Layer.provideMerge(repoLayer));
-  const appLayer = scepRoutesWith(maxBodySize).pipe(Layer.provideMerge(serviceLayer));
+  const appLayer = scepRoutesWith(maxBodySize).pipe(
+    Layer.provideMerge(ScepService),
+    Layer.provideMerge(ScepRepositoryPorts.pipe(Layer.provide(repoLayer))),
+  );
   const { handler } = HttpRouter.toWebHandler(appLayer);
 
   return handler;
