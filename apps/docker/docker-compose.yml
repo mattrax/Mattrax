@@ -43,6 +43,9 @@ services:
       # Optional integrations, all disabled when unset.
       POSTHOG_KEY: ${POSTHOG_KEY:-}
       POSTHOG_HOST: ${POSTHOG_HOST:-}
+      # Read-only GitHub token for the release manifest. Optional: the public
+      # asset works without it, subject to GitHub's rate limit.
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
       # Optional support form or calendar URL shown in the app menu.
       SUPPORT_URL: ${SUPPORT_URL:-}
       TRUSTED_ORIGINS: ${TRUSTED_ORIGINS:-}

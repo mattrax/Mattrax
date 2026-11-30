@@ -9,6 +9,31 @@ const base = {
   AUTH_SECRET: "local-development-auth-secret-0123456789abcdef",
 };
 
+describe("deployment mode and release version", () => {
+  it("keeps MATTRAX_CLOUD and the read-only GitHub token optional", () => {
+    const resolved = resolveApiEnv(base);
+
+    expect(resolved.MATTRAX_CLOUD).toBeUndefined();
+    expect(resolved.GITHUB_TOKEN).toBeUndefined();
+    expect(resolved.MATTRAX_VERSION).toBeUndefined();
+  });
+
+  it("trims the hosted flag, release version and token", () => {
+    expect(
+      resolveApiEnv({
+        ...base,
+        MATTRAX_CLOUD: " true ",
+        MATTRAX_VERSION: " v1.4.0 ",
+        GITHUB_TOKEN: " token-value ",
+      }),
+    ).toMatchObject({
+      MATTRAX_CLOUD: "true",
+      MATTRAX_VERSION: "v1.4.0",
+      GITHUB_TOKEN: "token-value",
+    });
+  });
+});
+
 describe("deployment branding environment resolution", () => {
   it("exposes the deployment brand without inventing values", () => {
     const resolved = resolveApiEnv({

@@ -122,6 +122,7 @@ describe("ApiClient", () => {
       POSTHOG_KEY: undefined,
       POSTHOG_HOST: undefined,
       SUPPORT_URL: undefined,
+      MATTRAX_CLOUD: false,
       API_URL: undefined,
       API: {
         fetch: async (request) => {

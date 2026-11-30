@@ -11,6 +11,12 @@
 
 FROM node:26-bookworm-slim AS build
 
+# The release workflow passes the git tag (1.4.0). Both the API bundle and the
+# dashboard read this, and the runtime stage keeps it so `GET /api/version`
+# reports what the image actually is. A local build keeps the package version.
+ARG MATTRAX_VERSION=0.0.0
+ENV MATTRAX_VERSION=${MATTRAX_VERSION}
+
 # Node validates the system trust store when it starts, even for a build.
 # binutils strips debug symbols from the Node binary that reaches the runtime;
 # it stays in this stage.
@@ -74,6 +80,11 @@ RUN mkdir -p /out/etc /out/data /out/home/node \
 # the image and leaves nothing to run arbitrary installs with if the process is
 # compromised. Node comes from the build stage so it can be stripped.
 FROM gcr.io/distroless/cc-debian12:nonroot AS runtime
+
+# Carry the release version into the running container. It is a label-value
+# display only; nothing in the update check trusts it over the git tag.
+ARG MATTRAX_VERSION=0.0.0
+ENV MATTRAX_VERSION=${MATTRAX_VERSION}
 
 # Static OCI metadata so `docker inspect` and registry UIs describe the image
 # without relying on the build command. The release workflow adds the version,

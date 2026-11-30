@@ -1,11 +1,18 @@
-import { queryOptions, useQuery } from "@tanstack/solid-query";
+import { useParams } from "@solidjs/router";
+import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { isServer } from "@solidjs/web";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { Option, Schema } from "effect";
 import { ErrorText, Field, Panel } from "~/components/mdm/common";
 import { Button, Input, LoadingState } from "@mattrax/ui";
 import { ChevronDown } from "~/components/ui/app-icons";
-import { DEPLOYMENT_ID } from "~/lib/deployment";
+import { DEPLOYMENT_ID, SERVER_VERSION } from "~/lib/deployment";
+import { isCloudDeployment } from "~/lib/deployment-config-store";
+import {
+  deploymentUpdateToneClass,
+  describeDeploymentUpdate,
+  loadDeploymentUpdate,
+} from "~/lib/deployment-update";
 
 /**
  * Settings → About: what this deployment is running and what it ships.
@@ -39,10 +46,22 @@ const serverVersionQueryOptions = () =>
   queryOptions({
     queryKey: ["server-version"] as const,
     queryFn: loadServerVersion,
-    // The server version cannot change while this tab lives.
+    // The build stamp is in the first frame; the API is a confirmation, not a
+    // reason to show "Checking…" or to fetch before hydration.
+    initialData: SERVER_VERSION,
     staleTime: Number.POSITIVE_INFINITY,
-    // A relative URL has no origin during SSR; the client fetches after hydration.
     enabled: !isServer,
+    retry: false,
+  });
+
+const deploymentUpdateQueryOptions = (tenantId: string) =>
+  queryOptions({
+    queryKey: ["deployment-update", tenantId] as const,
+    queryFn: () => loadDeploymentUpdate(tenantId, false),
+    // Hosted deployments do not own the image, so the block is not rendered and
+    // the request is never made there. The server already decided this.
+    enabled: !isServer && !isCloudDeployment() && tenantId.length > 0,
+    staleTime: 5 * 60 * 1_000,
     retry: false,
   });
 
@@ -103,8 +122,19 @@ type LicenceInventoryState =
   | { status: "error"; error: unknown };
 
 export default function AboutSettingsPage() {
+  const params = useParams();
+  const queryClient = useQueryClient();
   const [noticesOpen, setNoticesOpen] = createSignal(false);
   const serverVersion = useQuery(serverVersionQueryOptions);
+  const tenantId = () => params.tenantId ?? "";
+  const deploymentUpdate = useQuery(() => deploymentUpdateQueryOptions(tenantId()));
+  const checkForUpdates = useMutation(() => ({
+    mutationFn: () => loadDeploymentUpdate(tenantId(), true),
+    onSuccess: (result) => {
+      queryClient.setQueryData(["deployment-update", tenantId()], result);
+    },
+    meta: { inlineError: true },
+  }));
   const [licences, setLicences] = createSignal<LicenceInventoryState>({ status: "idle" });
 
   const [query, setQuery] = createSignal("");
@@ -158,6 +188,14 @@ export default function AboutSettingsPage() {
     return entry.text && texts ? texts[entry.text] : undefined;
   };
 
+  const update = () => deploymentUpdate.data;
+
+  const updateView = () =>
+    describeDeploymentUpdate(update(), {
+      pending: checkForUpdates.isPending,
+      failed: deploymentUpdate.isError || checkForUpdates.isError,
+    });
+
   return (
     <div class="space-y-5">
       <Panel
@@ -184,7 +222,62 @@ export default function AboutSettingsPage() {
               </Show>
             </dd>
           </div>
+          <Show when={!isCloudDeployment()}>
+            <div class="flex flex-wrap items-center justify-between gap-2 py-2">
+              <dt class="text-xs text-muted-foreground">Latest version</dt>
+              <dd class="font-mono text-xs text-foreground">
+                <Show
+                  when={update()?.latest}
+                  fallback={
+                    <span class="text-muted-foreground">
+                      {deploymentUpdate.isLoading ? "Checking…" : "Unknown"}
+                    </span>
+                  }
+                >
+                  {(latest) => latest()}
+                </Show>
+              </dd>
+            </div>
+          </Show>
         </dl>
+
+        <Show when={!isCloudDeployment()}>
+          <div class="mt-4 border-t border-border pt-4">
+            <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div class="min-w-0">
+                <p class="text-xs font-medium text-foreground">Server updates</p>
+                <p
+                  class={`mt-0.5 text-xs ${deploymentUpdateToneClass(updateView().tone)}`}
+                  role="status"
+                  aria-live="polite"
+                >
+                  {updateView().label}
+                </p>
+                <Show when={update()?.updateAvailable === true && update()?.latest}>
+                  <a
+                    class="mt-1 inline-block text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
+                    href="https://github.com/mattrax/Mattrax/releases"
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Release notes
+                  </a>
+                </Show>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={checkForUpdates.isPending || tenantId().length === 0}
+                aria-busy={checkForUpdates.isPending ? "true" : undefined}
+                onClick={() => checkForUpdates.mutate()}
+              >
+                {checkForUpdates.isPending ? "Checking…" : "Check for updates"}
+              </Button>
+            </div>
+            <ErrorText error={checkForUpdates.error ?? deploymentUpdate.error} />
+          </div>
+        </Show>
 
         <div class="mt-3">
           <Button

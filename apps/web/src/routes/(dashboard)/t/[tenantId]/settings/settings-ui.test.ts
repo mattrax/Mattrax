@@ -205,6 +205,29 @@ describe("settings UI contracts", () => {
     expect(about).toContain("/api/version");
   });
 
+  it("shows the self-hosted update block only outside the hosted product", () => {
+    const about = source("about.tsx");
+
+    // Both the latest-version row and the whole check block are gated; the
+    // version row itself stays visible on every deployment.
+    expect(about).toContain("Show when={!isCloudDeployment()}");
+    expect(about).toContain("Latest version");
+    expect(about).toContain("Mattrax Server version");
+    expect(about).toContain('initialData: SERVER_VERSION');
+    expect(about).toContain("loadDeploymentUpdate");
+  });
+
+  it("gives the update check an accessible, inline state", () => {
+    const about = source("about.tsx");
+
+    expect(about).toContain('role="status"');
+    expect(about).toContain('aria-live="polite"');
+    expect(about).toContain("Check for updates");
+    expect(about).toContain("checkForUpdates.isPending");
+    expect(about).toContain("checkForUpdates.mutate()");
+    expect(about).toContain("ErrorText error={checkForUpdates.error ?? deploymentUpdate.error}");
+  });
+
   it("keeps management provider mutations on inline error surfaces", () => {
     const management = source("management.tsx");
     const names = [

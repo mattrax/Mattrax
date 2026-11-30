@@ -69,6 +69,21 @@ const ApiEnvSchema = Schema.Struct({
   /** Self-hosted deployment licence used by billing and the APNs relay. */
   MATTRAX_LICENSE_KEY: Schema.optional(nonEmptyString),
   /**
+   * The release version. Release images set it from the git tag; a source
+   * build falls back to the package version. Read-only display only.
+   */
+  MATTRAX_VERSION: Schema.optional(nonEmptyString),
+  /**
+   * `true` marks the hosted product. It hides the self-hosted update check and
+   * disables its endpoints. Never inferred from platform bindings.
+   */
+  MATTRAX_CLOUD: Schema.optional(nonEmptyString),
+  /**
+   * Optional read-only token for the public release manifest. Without it the
+   * unauthenticated GitHub asset URL still works, subject to rate limits.
+   */
+  GITHUB_TOKEN: Schema.optional(nonEmptyString),
+  /**
    * Optional JSON plan catalogue mapping plan names to device/tenant limits.
    * Missing or `null` limits are unlimited. Parsed defensively at startup.
    */
@@ -286,6 +301,9 @@ const RawApiEnvSchema = Schema.Struct({
   MATTRAX_SERVICES_URL: optionalString,
   SERVICES_TOKEN: optionalString,
   MATTRAX_LICENSE_KEY: optionalString,
+  MATTRAX_VERSION: optionalString,
+  MATTRAX_CLOUD: optionalString,
+  GITHUB_TOKEN: optionalString,
   MATTRAX_PLAN_LIMITS: optionalString,
   CLOUD_APPLE_VENDOR_CERT: optionalString,
   CLOUD_APPLE_VENDOR_KEY: optionalString,
@@ -379,6 +397,9 @@ export const resolveApiEnv = (source: unknown) => {
     MATTRAX_SERVICES_URL: trimmedStringAsUndefined(rawEnv.MATTRAX_SERVICES_URL),
     SERVICES_TOKEN: trimmedStringAsUndefined(rawEnv.SERVICES_TOKEN),
     MATTRAX_LICENSE_KEY: trimmedStringAsUndefined(rawEnv.MATTRAX_LICENSE_KEY),
+    MATTRAX_VERSION: trimmedStringAsUndefined(rawEnv.MATTRAX_VERSION),
+    MATTRAX_CLOUD: trimmedStringAsUndefined(rawEnv.MATTRAX_CLOUD),
+    GITHUB_TOKEN: trimmedStringAsUndefined(rawEnv.GITHUB_TOKEN),
     MATTRAX_PLAN_LIMITS: emptyStringAsUndefined(rawEnv.MATTRAX_PLAN_LIMITS),
     CLOUD_APPLE_VENDOR_CERT: emptyStringAsUndefined(rawEnv.CLOUD_APPLE_VENDOR_CERT),
     CLOUD_APPLE_VENDOR_KEY: emptyStringAsUndefined(rawEnv.CLOUD_APPLE_VENDOR_KEY),

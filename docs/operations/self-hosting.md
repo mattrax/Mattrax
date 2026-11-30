@@ -308,6 +308,14 @@ Migrations are forward-only, so take a database dump and a `mattrax-data`
 backup before a version jump: rolling back to an older image may need that
 backup rather than only re-pinning `MATTRAX_VERSION`.
 
+Settings → About shows the release the container reports and, unless the
+deployment is hosted, a `Check for updates` button. The check reads
+`server-channels/latest.json` from the project's GitHub releases. It only
+compares versions: pulling the image and restarting stays a deliberate
+operator action. An installation without outbound access simply reports
+"Could not check for updates"; it is not an error. Set `GITHUB_TOKEN` to a
+read-only token if anonymous GitHub requests are rate limited.
+
 ### Breaking change: hosted services endpoints
 
 `APNS_RELAY_URL` and `MATTRAX_BILLING_URL` are no longer read. Remove them,
@@ -362,6 +370,7 @@ would ship the files twice. Licences are kept.
 | `MAIL_TRANSPORT`                | no         | `smtp`; unset disables outbound email.                                                          |
 | `MAIL_FROM`                     | with mail  | Verified sender, e.g. `Mattrax <notifications@example.com>`.                                    |
 | `MATTRAX_VERSION`               | no         | Compose image tag. Defaults to `latest`; set a release version to pin.                          |
+| `GITHUB_TOKEN`                  | no         | Read-only token for the release manifest. Optional; raises GitHub's anonymous rate limit.        |
 
 Optional integrations use the same names as the hosted deployment. See
 [Configuration](/operations/configuration) for the full list. Anything unset is
