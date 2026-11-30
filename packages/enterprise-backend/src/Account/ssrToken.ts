@@ -12,6 +12,7 @@ import {
 } from "@mattrax/enterprise-domain";
 import type { SsrTokenTenant, SsrTokenAccount } from "@mattrax/enterprise-domain";
 import { signToken, verifyToken } from "@mattrax/enterprise-tokens";
+import type { TokenError } from "@mattrax/enterprise-tokens";
 
 export {
   SSR_REVISION_COOKIE,
@@ -124,6 +125,22 @@ export const signSsrToken = (secret: string, input: SignSsrTokenInput) =>
 
 const decodePayload = Schema.decodeUnknownOption(SsrTokenPayload);
 
+/**
+ * A well-signed token that does not match this contract is an invalid SSR
+ * token, not a generic codec failure. Keep the codec's own crypto, malformed
+ * and signature reasons untouched.
+ */
+const asSsrPayloadError = <A, R>(effect: Effect.Effect<A, TokenError, R>) =>
+  effect.pipe(
+    Effect.catchTag(
+      "TokenError",
+      (cause): Effect.Effect<never, TokenError | SsrTokenInvalid> =>
+        cause.reason === "invalid_payload"
+          ? Effect.fail(new SsrTokenInvalid({ message: "Invalid SSR token" }))
+          : Effect.fail(cause),
+    ),
+  );
+
 export type SignSsrRevisionInput = {
   readonly sessionId: string;
   readonly authRevision: string;
@@ -165,7 +182,7 @@ export const signSsrRevision = (secret: string, input: SignSsrRevisionInput) =>
  */
 export const verifySsrToken = (secret: string, token: string, now?: number) =>
   Effect.gen(function* () {
-    const raw = yield* verifyToken(secret, token);
+    const raw = yield* asSsrPayloadError(verifyToken(secret, token, "ssr"));
     const currentTime = now ?? DateTime.toEpochMillis(yield* DateTime.now);
 
     if (raw.exp <= currentTime)
@@ -183,7 +200,15 @@ const decodeRevision = Schema.decodeUnknownOption(SsrRevisionPayload);
 
 export const verifySsrRevision = (secret: string, token: string, now?: number) =>
   Effect.gen(function* () {
-    const raw = yield* verifyToken(secret, token);
+    const raw = yield* verifyToken(secret, token, "ssr-rev").pipe(
+      Effect.catchTag(
+        "TokenError",
+        (cause): Effect.Effect<never, TokenError | SsrRevisionInvalid> =>
+          cause.reason === "invalid_payload"
+            ? Effect.fail(new SsrRevisionInvalid({ message: "Invalid SSR revision" }))
+            : Effect.fail(cause),
+      ),
+    );
     const currentTime = now ?? DateTime.toEpochMillis(yield* DateTime.now);
 
     if (raw.exp <= currentTime)

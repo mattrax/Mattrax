@@ -929,7 +929,9 @@ describe("Entra SSO callback success and replay", () => {
 
     // The assertion is short-lived and carries the tenant; the callback must
     // not put the account id or IdP details in the redirect.
-    const payload = await Effect.runPromise(verifyToken(secret, url.searchParams.get("token")!));
+    const payload = await Effect.runPromise(
+      verifyToken(secret, url.searchParams.get("token")!, "sso-assertion"),
+    );
 
     expect(payload.sub).toBe("account-1");
     expect(payload.tenantId).toBe(tenantId);
