@@ -22,12 +22,11 @@ import {
   McpContextResponse as McpContextResponseSchema,
 } from "@mattrax/enterprise-domain/client";
 import type { MeResponse } from "@mattrax/enterprise-domain/client";
+import { SERVER_VERSION } from "~/lib/deployment";
 
 const API_BASE = "https://api.mattrax.internal";
 
 const SERVER_NAME = "mattrax";
-
-const SERVER_VERSION = "1.0.0";
 
 const isOk = (status: number) => status >= 200 && status < 300;
 

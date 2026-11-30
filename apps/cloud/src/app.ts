@@ -14,7 +14,6 @@ import {
 } from "effect";
 import { HttpApiBuilder, OpenApi } from "effect/http-api";
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
-import { version } from "../package.json" with { type: "json" };
 import { servedApiRoot } from "./api-root.ts";
 import { Http } from "@yielded/auth";
 import type { AuthLiveOptions, AuthLiveServices } from "@mattrax/enterprise-backend";
@@ -135,6 +134,9 @@ import { metricsResponse, telemetry } from "./telemetry.js";
 import { scheduledTriggerFor } from "./scheduledTriggers.js";
 import { logBestEffortFailure } from "./bestEffort.js";
 import { runScheduledJobs, scheduledRuntimeLayer } from "./scheduledRuntime.js";
+import { serverVersion } from "./version.js";
+import { createDeploymentUpdateService } from "./deploymentUpdate.js";
+import { deploymentUpdateRoutes } from "./deploymentRoutes.js";
 import { softwareUpdateRequestService } from "./softwareUpdateRuntime.js";
 import { checkDatabaseReady, createReadinessProbes } from "./readinessProbes.js";
 import type { ReadinessProbes } from "./readinessProbes.js";
@@ -217,6 +219,25 @@ import { FetchHttpClient, HttpClient } from "effect/http";
 
 /** One trusted-proxy decision for the limiter, the audit log and MDM scopes. */
 const TRUST_PROXY_HEADERS = apiEnv.TRUST_PROXY_HEADERS === "1";
+
+/**
+ * The release version this process is running. A release image receives the
+ * git tag through the build and the environment; a source build reports the
+ * workspace package version.
+ */
+const version = serverVersion(apiEnv.MATTRAX_VERSION);
+
+/**
+ * The hosted deployment is identified explicitly rather than inferred from a
+ * platform binding, so the self-hosted container can never accidentally claim
+ * to be hosted (or the reverse). Hosted deployments hide the update check.
+ */
+const hostedDeployment = /^(1|true|yes|on)$/i.test(apiEnv.MATTRAX_CLOUD ?? "");
+
+const deploymentUpdateService = createDeploymentUpdateService({
+  current: () => version,
+  token: apiEnv.GITHUB_TOKEN,
+});
 
 /**
  * Plan limits are deployment configuration, not product pricing. A malformed
@@ -417,6 +438,10 @@ const handlersLayer = Layer.mergeAll(
     "/api/version",
     HttpServerResponse.json({ version } satisfies { version: string }),
   ),
+  ...deploymentUpdateRoutes({
+    disabled: hostedDeployment,
+    service: deploymentUpdateService,
+  }),
   HttpRouter.add("GET", "/api/openapi.json", Effect.sync(openApiResponse)),
   HttpRouter.add(
     "GET",

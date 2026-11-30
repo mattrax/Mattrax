@@ -1,7 +1,7 @@
 import { HttpApi, OpenApi } from "effect/http-api";
 import { appleMdmApi } from "@mattrax/dm-apple";
 import { enterpriseApiRoot } from "@mattrax/enterprise-domain";
-import { version } from "../package.json" with { type: "json" };
+import { serverVersion } from "./version.js";
 
 type EnterpriseApiRootGroups =
   typeof enterpriseApiRoot extends HttpApi.HttpApi<string, infer Groups> ? Groups : never;
@@ -23,7 +23,7 @@ export const servedApiRoot: HttpApi.HttpApi<
 > = enterpriseApiRoot.add(appleMdmApi).annotateMerge(
   OpenApi.annotations({
     title: "Mattrax Cloud API",
-    version,
+    version: serverVersion(),
     description: "The Mattrax Cloud API",
     servers: [{ url: "/" }],
   }),

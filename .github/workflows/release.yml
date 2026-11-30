@@ -171,6 +171,7 @@ jobs:
           set -eu
           docker buildx build \
             --file apps/docker/Dockerfile \
+            --build-arg MATTRAX_VERSION="$VERSION" \
             --platform linux/amd64 \
             --provenance=mode=max \
             --sbom=true \
@@ -229,6 +230,7 @@ jobs:
       MYSQL_PASSWORD: ci-smoke-mysql
       IMAGE: ${{ needs.prepare.outputs.image }}
       DIGEST: ${{ needs.build.outputs.digest }}
+      VERSION: ${{ needs.prepare.outputs.version }}
       MATTRAX_VERSION: ${{ needs.prepare.outputs.staging }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -265,6 +267,11 @@ jobs:
 
           health="$(curl -fsS http://127.0.0.1:8080/api/health)"
           ready="$(curl -fsS http://127.0.0.1:8080/api/ready)"
+
+          # The image must report the tag it was built from, not the package
+          # placeholder. This is the value the About page shows.
+          served_version="$(curl -fsS http://127.0.0.1:8080/api/version | jq -r .version)"
+          test "$served_version" = "$VERSION"
 
           # Liveness is unconditional (the route answers the literal "ok");
           # readiness must reach MySQL and write to the /data volume. No SMTP is
@@ -466,3 +473,83 @@ jobs:
           fi
 
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" "${args[@]}"
+
+  # The canonical "latest server release" pointer the self-hosted About page
+  # reads. It lives on its own rolling `server-channels` release, mirroring
+  # `agent-channels` for mattraxd. The job runs for tag pushes and for a
+  # workflow_dispatch whose prepared version is stable and newest, and the
+  # download/replace step is serialised so concurrent runs cannot interleave.
+  channel:
+    name: Server update channel
+    needs: [prepare, publish]
+    if: needs.publish.result == 'success' && needs.prepare.outputs.prerelease != 'true' && needs.publish.outputs.latest_moved == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: release-server-channel
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      IMAGE: ${{ needs.prepare.outputs.image }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      EVENT_NAME: ${{ github.event_name }}
+    steps:
+      - name: Publish the server update channel
+        run: |
+          set -euo pipefail
+
+          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::notice::$VERSION is not a stable X.Y.Z version; server-channels is unchanged."
+            exit 0
+          fi
+
+          work="$(mktemp -d)"
+          existing=""
+
+          if gh release view server-channels --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            if gh release download server-channels --repo "$GITHUB_REPOSITORY" \
+              --pattern latest.json --dir "$work" --clobber >/dev/null 2>&1; then
+              existing="$(jq -r '.version // empty' "$work/latest.json" 2>/dev/null || true)"
+            fi
+          fi
+
+          # The concurrency group serialises writers, and this check protects
+          # against an older run that was already inside the job when a newer
+          # release landed. Equal versions may refresh the manifest.
+          if printf '%s' "$existing" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            newest="$(printf '%s\n%s\n' "$existing" "$VERSION" | sort -V | tail -n 1)"
+            if [ "$newest" != "$VERSION" ]; then
+              echo "::notice::server-channels already points at $existing, which is newer than $VERSION; leaving it unchanged."
+              exit 0
+            fi
+          fi
+
+          released_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          base_url="${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY/releases"
+          notes_url="$base_url"
+          if [ "$EVENT_NAME" = "push" ] && printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            notes_url="$base_url/tag/$TAG"
+          fi
+
+          mkdir -p server-channels
+          jq -n \
+            --arg version "$VERSION" \
+            --arg releasedAt "$released_at" \
+            --arg notesUrl "$notes_url" \
+            --arg image "$IMAGE:$VERSION" \
+            '{version: $version, releasedAt: $releasedAt, notesUrl: $notesUrl, image: $image}' \
+            > server-channels/latest.json
+
+          if ! gh release view server-channels --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create server-channels --repo "$GITHUB_REPOSITORY" \
+              --prerelease --target "$GITHUB_SHA" \
+              --title "Mattrax server release channels" \
+              --notes "Rolling pointer for the self-hosted server update check: latest.json. Do not delete; deployments read this URL."
+          fi
+
+          gh release upload server-channels server-channels/latest.json \
+            --repo "$GITHUB_REPOSITORY" --clobber
+          cat server-channels/latest.json

@@ -37,6 +37,14 @@ export declare const apiWorker: {
         MATTRAX_SERVICES_URL: import("cf/config").TextBinding<string>;
         /** Shared services token: hosted billing bearer and APNs relay HMAC key. */
         SERVICES_TOKEN: import("cf/config").SecretBinding;
+        /** Release version stamped into the image; empty on a source build. */
+        MATTRAX_VERSION: import("cf/config").TextBinding<string>;
+        /**
+         * `true` on the hosted Workers. It disables the self-hosted update-check
+         * endpoints; the deploy workflow sets it for production and previews.
+         */
+        MATTRAX_CLOUD: import("cf/config").TextBinding<string>;
+        GITHUB_TOKEN?: import("cf/config").SecretBinding | undefined;
         /** Optional JSON plan catalogue; absent means unlimited plans. */
         MATTRAX_PLAN_LIMITS: import("cf/config").SecretBinding;
         /**
@@ -172,6 +180,14 @@ declare const _default: ({ isPreview }: import("cf/config").ConfigContext) => {
             MATTRAX_SERVICES_URL: import("cf/config").TextBinding<string>;
             /** Shared services token: hosted billing bearer and APNs relay HMAC key. */
             SERVICES_TOKEN: import("cf/config").SecretBinding;
+            /** Release version stamped into the image; empty on a source build. */
+            MATTRAX_VERSION: import("cf/config").TextBinding<string>;
+            /**
+             * `true` on the hosted Workers. It disables the self-hosted update-check
+             * endpoints; the deploy workflow sets it for production and previews.
+             */
+            MATTRAX_CLOUD: import("cf/config").TextBinding<string>;
+            GITHUB_TOKEN?: import("cf/config").SecretBinding | undefined;
             /** Optional JSON plan catalogue; absent means unlimited plans. */
             MATTRAX_PLAN_LIMITS: import("cf/config").SecretBinding;
             /**
@@ -305,6 +321,14 @@ declare const _default: ({ isPreview }: import("cf/config").ConfigContext) => {
             MATTRAX_SERVICES_URL: import("cf/config").TextBinding<string>;
             /** Shared services token: hosted billing bearer and APNs relay HMAC key. */
             SERVICES_TOKEN: import("cf/config").SecretBinding;
+            /** Release version stamped into the image; empty on a source build. */
+            MATTRAX_VERSION: import("cf/config").TextBinding<string>;
+            /**
+             * `true` on the hosted Workers. It disables the self-hosted update-check
+             * endpoints; the deploy workflow sets it for production and previews.
+             */
+            MATTRAX_CLOUD: import("cf/config").TextBinding<string>;
+            GITHUB_TOKEN?: import("cf/config").SecretBinding | undefined;
             /** Optional JSON plan catalogue; absent means unlimited plans. */
             MATTRAX_PLAN_LIMITS: import("cf/config").SecretBinding;
             /**
