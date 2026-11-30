@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { TenantId } from "@mattrax/crypto";
 import { QueryClient, QueryClientProvider, queryOptions } from "@tanstack/solid-query";
 import type { TenantOnboardingState, TenantInfo } from "@mattrax/enterprise-domain/client";
 import { render } from "@solidjs/web";
@@ -34,7 +35,7 @@ const permissions = (): TenantPermissionsApi => ({
   canAny: () => access.canWrite,
   canAll: () => access.canWrite,
   known: () => access.known,
-  tenant: () => ({ id: "tenant-1" }) as TenantInfo,
+  tenant: () => ({ id: TenantId.fromParam("tenant-1") }) as TenantInfo,
   permissions: () => new Set(),
   role: () => "owner",
   roleName: () => "Owner",

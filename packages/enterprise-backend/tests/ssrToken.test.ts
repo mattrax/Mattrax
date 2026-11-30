@@ -1,3 +1,4 @@
+import { AccountId, RoleId, TenantId } from "@mattrax/crypto";
 import { Effect } from "effect";
 import {
   BUILT_IN_ROLE_PERMISSIONS,
@@ -31,7 +32,7 @@ const input = (overrides: Partial<SignSsrTokenInput> = {}): SignSsrTokenInput =>
   emailVerified: true,
   authRevision: "revision-1",
   account: {
-    id: "user-1",
+    id: AccountId.fromParam("user-1"),
     name: "Owner",
     email: "owner@example.com",
     emailVerified: true,
@@ -43,7 +44,7 @@ const input = (overrides: Partial<SignSsrTokenInput> = {}): SignSsrTokenInput =>
   },
   tenants: [
     {
-      id: "tenant-1",
+      id: TenantId.fromParam("tn_tenant-1"),
       name: "Acme",
       slug: "acme",
       role: "owner",
@@ -82,7 +83,7 @@ describe("SSR bootstrap token", () => {
       exp: now + SSR_TOKEN_TTL_MILLIS,
       ch: await ssrSessionFingerprint(secret, "opaque-session-cookie"),
     });
-    expect(payload.tenants?.map((tenant) => tenant.id)).toEqual(["tenant-1"]);
+    expect(payload.tenants?.map((tenant) => tenant.id)).toEqual(["tn_tenant-1"]);
     expect(payload.tenants?.[0]?.permissions).toBeUndefined();
     expect([...ssrTenantPermissions(payload.tenants![0])]).toEqual([
       ...BUILT_IN_ROLE_PERMISSIONS.owner,
@@ -91,12 +92,14 @@ describe("SSR bootstrap token", () => {
 
   it("round-trips the account default tenant", async () => {
     const signed = await run(
-      signSsrToken(secret, input({ account: { ...input().account, defaultTenantId: "tenant-1" } })),
+      signSsrToken(secret, input({
+        account: { ...input().account, defaultTenantId: TenantId.fromParam("tn_tenant-1") },
+      })),
     );
 
     const payload = await run(verifySsrToken(secret, signed!.token));
 
-    expect(payload.account.defaultTenantId).toBe("tenant-1");
+    expect(payload.account.defaultTenantId).toBe(TenantId.fromParam("tn_tenant-1"));
   });
 
   it("accepts tokens minted before the default tenant existed", async () => {
@@ -188,7 +191,7 @@ describe("SSR bootstrap token", () => {
   it("signs no token when the tenant list exceeds the cookie budget", async () => {
     const tenants = Array.from({ length: 20 }, (_, index) => ({
       ...input().tenants[0],
-      id: `tenant-${index}`,
+      id: TenantId.fromParam(`tn_tenant-${index}`),
       name: `Tenant ${index}`,
       permissions: PERMISSIONS,
     }));
@@ -203,7 +206,7 @@ describe("SSR bootstrap token", () => {
   it("keeps three owner tenants warm by omitting built-in permissions", async () => {
     const tenants = Array.from({ length: 3 }, (_, index) => ({
       ...input().tenants[0],
-      id: `tenant-${index}`,
+      id: TenantId.fromParam(`tn_tenant-${index}`),
       name: `Tenant ${index}`,
       slug: `tenant-${index}`,
       permissions: PERMISSIONS,
@@ -230,7 +233,7 @@ describe("SSR bootstrap token", () => {
     const custom = {
       ...input().tenants[0],
       role: "custom",
-      roleId: "role-1",
+      roleId: RoleId.fromParam("rol_role-1"),
       roleName: "Auditor plus devices",
       roleKind: "custom" as const,
       permissions: ["tenant.read", "devices.read"] as const,

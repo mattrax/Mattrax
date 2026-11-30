@@ -1,4 +1,4 @@
-import { TenantId } from "@mattrax/crypto";
+import { AccountId, TenantId } from "@mattrax/crypto";
 import { Schema } from "effect";
 
 /**
@@ -77,7 +77,7 @@ export const AdminAccountMembership = Schema.Struct({
 export type AdminAccountMembership = typeof AdminAccountMembership.Type;
 
 export const AdminAccountInfo = Schema.Struct({
-  id: Schema.String,
+  id: AccountId.schema,
   name: Schema.String,
   email: Schema.String,
   emailVerified: Schema.Boolean,

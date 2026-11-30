@@ -1,4 +1,13 @@
-import { AccountId, MemberId, TenantId } from "@mattrax/crypto";
+import {
+  AccountId,
+  InvitationId,
+  MemberId,
+  RoleId,
+  ScopeTagId,
+  SubscriptionId,
+  TenantId,
+  TransferId,
+} from "@mattrax/crypto";
 import { Permission } from "./rbac.js";
 import { Schema } from "effect";
 import { JsonRecord } from "./Errors.js";
@@ -7,7 +16,7 @@ import { BULK_MEMBER_LIMIT } from "./Common.js";
 import { TENANT_LOGO_MAX_LENGTH } from "./branding.js";
 
 export const AccountInfo = Schema.Struct({
-  id: Schema.String,
+  id: AccountId.schema,
   name: Schema.String,
   email: Schema.String,
   emailVerified: Schema.Boolean,
@@ -28,7 +37,7 @@ export const AccountInfo = Schema.Struct({
    * Account-level tenant to land on when no tenant is in the URL. Null when
    * the account has not chosen one or is no longer a member of it.
    */
-  defaultTenantId: Schema.optional(NullableString),
+  defaultTenantId: Schema.optional(Schema.NullOr(TenantId.schema)),
   /**
    * Effective platform-operator flag. Optional for rolling deploys: an older
    * API omits it and every consumer fails closed.
@@ -46,12 +55,12 @@ export const OrganizationInfo = Schema.Struct({
 });
 
 export const TenantInfo = Schema.Struct({
-  id: Schema.String,
+  id: TenantId.schema,
   name: Schema.String,
   slug: Schema.String,
   /** Built-in role key retained for backwards compatibility. */
   role: Schema.String,
-  roleId: Schema.optional(NullableString),
+  roleId: Schema.optional(Schema.NullOr(RoleId.schema)),
   roleName: Schema.String,
   roleKind: Schema.Literals(["built-in", "custom"]),
   /** Effective permissions from the member's built-in or custom role. */
@@ -65,12 +74,12 @@ export const TenantInfo = Schema.Struct({
 export type TenantInfo = typeof TenantInfo.Type;
 
 export const TenantDetail = Schema.Struct({
-  id: Schema.String,
+  id: TenantId.schema,
   name: Schema.String,
   slug: Schema.String,
   /** Built-in role key retained for backwards compatibility. */
   role: Schema.String,
-  roleId: Schema.optional(NullableString),
+  roleId: Schema.optional(Schema.NullOr(RoleId.schema)),
   roleName: Schema.String,
   roleKind: Schema.Literals(["built-in", "custom"]),
   /** Effective permissions from the member's built-in or custom role. */
@@ -123,7 +132,7 @@ export const BillingSummary = Schema.Struct({
   overTenantLimit: Schema.Boolean,
   /** False when the deployment has no `MATTRAX_PLAN_LIMITS` catalogue. */
   limitsConfigured: Schema.Boolean,
-  subscriptionId: Schema.optional(NullableString),
+  subscriptionId: Schema.optional(Schema.NullOr(SubscriptionId.schema)),
   periodEnd: Schema.optional(NullableString),
   cancelAtPeriodEnd: Schema.Boolean,
   configured: Schema.Boolean,
@@ -223,11 +232,11 @@ export const TenantAccount = Schema.Struct({
   email: Schema.String,
   /** Built-in role key; retained even when a custom role is assigned. */
   role: Schema.String,
-  roleId: Schema.optional(NullableString),
+  roleId: Schema.optional(Schema.NullOr(RoleId.schema)),
   roleName: Schema.optional(Schema.String),
   roleKind: Schema.optional(Schema.Literals(["built-in", "custom"])),
   /** Allowed scope tags. Empty means unscoped (tenant-wide). */
-  scopeTagIds: Schema.optional(Schema.Array(Schema.String)),
+  scopeTagIds: Schema.optional(Schema.Array(ScopeTagId.schema)),
   createdAt: Schema.String,
 });
 
@@ -242,9 +251,9 @@ export const InvitationEmail = Schema.Trim.pipe(
 export const InviteTenantAccountRequest = Schema.Struct({
   email: InvitationEmail,
   role: Schema.optional(Schema.String),
-  roleId: Schema.optional(NullableString),
+  roleId: Schema.optional(Schema.NullOr(RoleId.schema)),
   /** Scope tags to apply on acceptance; omit for an unscoped membership. */
-  scopeTagIds: Schema.optional(Schema.Array(Schema.String)),
+  scopeTagIds: Schema.optional(Schema.Array(ScopeTagId.schema)),
 });
 
 export const InvitationStatus = Schema.Literals([
@@ -258,7 +267,7 @@ export const InvitationStatus = Schema.Literals([
 export type InvitationStatus = typeof InvitationStatus.Type;
 
 export const InvitationActor = Schema.Struct({
-  id: Schema.String,
+  id: AccountId.schema,
   name: Schema.String,
   email: Schema.String,
 });
@@ -266,14 +275,14 @@ export const InvitationActor = Schema.Struct({
 export type InvitationActor = typeof InvitationActor.Type;
 
 export const TenantInvitation = Schema.Struct({
-  id: Schema.String,
+  id: InvitationId.schema,
   email: Schema.String,
   /** Built-in role key; retained even when a custom role is assigned. */
   role: Schema.optional(NullableString),
-  roleId: Schema.optional(NullableString),
-  customRoleId: Schema.optional(NullableString),
+  roleId: Schema.optional(Schema.NullOr(RoleId.schema)),
+  customRoleId: Schema.optional(Schema.NullOr(RoleId.schema)),
   roleName: Schema.String,
-  scopeTagIds: Schema.optional(Schema.Array(Schema.String)),
+  scopeTagIds: Schema.optional(Schema.Array(ScopeTagId.schema)),
   status: InvitationStatus,
   /** True when a pending invitation is past its expiry. */
   isExpired: Schema.Boolean,
@@ -334,7 +343,7 @@ export const InvitationRoleOption = Schema.Struct({
   /** Present for a built-in role. */
   role: Schema.optional(Schema.String),
   /** Present for a custom role. */
-  roleId: Schema.optional(NullableString),
+  roleId: Schema.optional(RoleId.schema),
   label: Schema.String,
   assignable: Schema.Boolean,
   blockedReason: Schema.optional(NullableString),
@@ -349,7 +358,7 @@ export const InvitationOptionsResponse = Schema.Struct({
 export type InvitationOptionsResponse = typeof InvitationOptionsResponse.Type;
 
 export const ResendTenantInvitationResponse = Schema.Struct({
-  id: Schema.String,
+  id: InvitationId.schema,
   inviteUrl: Schema.String,
   expiresAt: Schema.String,
   emailSent: Schema.Boolean,
@@ -359,17 +368,17 @@ export type ResendTenantInvitationResponse = typeof ResendTenantInvitationRespon
 
 export const PatchTenantAccountRequest = Schema.Struct({
   role: Schema.optional(Schema.String),
-  roleId: Schema.optional(NullableString),
+  roleId: Schema.optional(Schema.NullOr(RoleId.schema)),
 });
 
 /** Change several members to the same built-in or custom role in one request. */
 export const PatchTenantAccountRolesRequest = Schema.Struct({
-  accountIds: Schema.Array(Schema.String).check(
+  accountIds: Schema.Array(AccountId.schema).check(
     Schema.isMinLength(1),
     Schema.isMaxLength(BULK_MEMBER_LIMIT),
   ),
   role: Schema.optional(Schema.String),
-  roleId: Schema.optional(NullableString),
+  roleId: Schema.optional(Schema.NullOr(RoleId.schema)),
 });
 
 export const OwnershipTransferStatus = Schema.Literals([
@@ -382,7 +391,7 @@ export const OwnershipTransferStatus = Schema.Literals([
 export type OwnershipTransferStatus = typeof OwnershipTransferStatus.Type;
 
 export const OwnershipTransferUser = Schema.Struct({
-  id: Schema.String,
+  id: AccountId.schema,
   name: Schema.String,
   email: Schema.String,
 });
@@ -395,7 +404,7 @@ export type OwnershipTransferUser = typeof OwnershipTransferUser.Type;
  * must accept it and when the link stops working.
  */
 export const TenantOwnershipTransfer = Schema.Struct({
-  id: Schema.String,
+  id: TransferId.schema,
   status: OwnershipTransferStatus,
   /** True when a pending transfer is past its expiry. */
   isExpired: Schema.Boolean,
@@ -416,15 +425,15 @@ export const TenantOwnershipTransferResponse = Schema.Struct({
 export type TenantOwnershipTransferResponse = typeof TenantOwnershipTransferResponse.Type;
 
 export const RequestTenantOwnershipTransferRequest = Schema.Struct({
-  targetAccountId: Schema.String,
+  targetAccountId: AccountId.schema,
 });
 
 export type RequestTenantOwnershipTransferRequest =
   typeof RequestTenantOwnershipTransferRequest.Type;
 
 export const RequestTenantOwnershipTransferResponse = Schema.Struct({
-  id: Schema.String,
-  targetAccountId: Schema.String,
+  id: TransferId.schema,
+  targetAccountId: AccountId.schema,
   /** The emailed link; returned so the owner can forward it if mail fails. */
   acceptUrl: Schema.String,
   expiresAt: Schema.String,

@@ -1,3 +1,4 @@
+import type { RoleId } from "@mattrax/crypto";
 import type { InvitationRoleOption } from "@mattrax/enterprise-domain/client";
 
 /**
@@ -15,7 +16,7 @@ import type { InvitationRoleOption } from "@mattrax/enterprise-domain/client";
 export type RoleChoice = Pick<InvitationRoleOption, "label" | "assignable"> & {
   readonly value: string;
   readonly role?: InvitationRoleOption["role"];
-  readonly roleId?: string;
+  readonly roleId?: RoleId;
   readonly blockedReason: string | null;
 };
 

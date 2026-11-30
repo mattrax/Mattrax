@@ -1,3 +1,4 @@
+import { WidgetId } from "@mattrax/crypto";
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import {
@@ -11,7 +12,7 @@ import {
 } from "./dashboard.ts";
 
 const widget = (config: unknown, type: "table" | "pie" | "stat" | "markdown" = "table") => ({
-  id: "widget-1",
+  id: WidgetId.fromParam("wg_widget-1"),
   type,
   title: "Managed devices",
   config,

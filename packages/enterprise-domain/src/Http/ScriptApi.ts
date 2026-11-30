@@ -26,7 +26,7 @@ import { EnterpriseNotFound } from "../Errors.js";
 import { EnterpriseApprovalRequired, EnterpriseStepUpRequired } from "../Errors.js";
 import { EnterpriseTenantReadErrors } from "../Errors.js";
 import { EnterpriseTenantWriteErrors } from "../Errors.js";
-import { TenantIdParam } from "./Params.js";
+import { TenantScriptParam } from "./Params.js";
 import { TenantParam } from "./Params.js";
 
 export const scriptApi = HttpApiGroup.make("ScriptApi")
@@ -55,7 +55,7 @@ export const scriptApi = HttpApiGroup.make("ScriptApi")
   .add(
     HttpApiEndpoint.get("getScript", "/v1/tenants/:tenantId/scripts/:id", {
       error: EnterpriseTenantReadErrors,
-      params: TenantIdParam,
+      params: TenantScriptParam,
       success: ScriptDetail,
     }),
   )
@@ -75,7 +75,7 @@ export const scriptApi = HttpApiGroup.make("ScriptApi")
         ...EnterpriseStepUpRequired,
         ...EnterpriseApprovalRequired,
       ],
-      params: TenantIdParam,
+      params: TenantScriptParam,
       payload: PatchScriptRequest,
       success: Schema.Struct({ status: Schema.Literal("ok") }),
     }),
@@ -87,14 +87,14 @@ export const scriptApi = HttpApiGroup.make("ScriptApi")
         ...EnterpriseStepUpRequired,
         ...EnterpriseApprovalRequired,
       ],
-      params: TenantIdParam,
+      params: TenantScriptParam,
       success: Schema.Struct({ status: Schema.Literal("ok") }),
     }),
   )
   .add(
     HttpApiEndpoint.get("getScriptAssignments", "/v1/tenants/:tenantId/scripts/:id/assignments", {
       error: EnterpriseTenantReadErrors,
-      params: TenantIdParam,
+      params: TenantScriptParam,
       success: ScriptAssignmentsResponse,
     }),
   )
@@ -108,7 +108,7 @@ export const scriptApi = HttpApiGroup.make("ScriptApi")
           ...EnterpriseStepUpRequired,
           ...EnterpriseApprovalRequired,
         ],
-        params: TenantIdParam,
+        params: TenantScriptParam,
         payload: PatchScriptAssignmentsRequest,
         success: Schema.Struct({ status: Schema.Literal("ok") }),
       },
@@ -121,7 +121,7 @@ export const scriptApi = HttpApiGroup.make("ScriptApi")
         ...EnterpriseStepUpRequired,
         ...EnterpriseApprovalRequired,
       ],
-      params: TenantIdParam,
+      params: TenantScriptParam,
       payload: RunScriptRequest,
       success: RunScriptResponse,
     }),
@@ -129,7 +129,7 @@ export const scriptApi = HttpApiGroup.make("ScriptApi")
   .add(
     HttpApiEndpoint.get("listScriptExecutions", "/v1/tenants/:tenantId/scripts/:id/executions", {
       error: EnterpriseTenantReadErrors,
-      params: TenantIdParam,
+      params: TenantScriptParam,
       query: Schema.Struct({
         deviceId: Schema.optional(Schema.String),
         limit: Schema.optional(Schema.Number),

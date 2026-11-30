@@ -1,4 +1,3 @@
-import { Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import { ApplicationInstallResult, ApplicationUninstallResult } from "../Application.js";
 import { EnterpriseTenantWriteErrors } from "../Errors.js";
@@ -9,7 +8,12 @@ import {
   PolicyApplicationObject,
   UploadPolicyApplicationRequest,
 } from "../Policy.js";
-import { TenantIdParam } from "./Params.js";
+import {
+  TenantApplicationDownloadParam,
+  TenantApplicationInstallerDownloadParam,
+  TenantApplicationInstallerParam,
+  TenantApplicationParam,
+} from "./Params.js";
 
 /**
  * Catalogue delivery actions kept out of `EnterpriseApi`.
@@ -22,7 +26,7 @@ export const enterpriseApplicationApi = HttpApiGroup.make("EnterpriseApplication
   .add(
     HttpApiEndpoint.post("installApplication", "/v1/tenants/:tenantId/applications/:id/install", {
       error: EnterpriseTenantWriteErrors,
-      params: TenantIdParam,
+      params: TenantApplicationParam,
       success: ApplicationInstallResult,
     }),
   )
@@ -32,7 +36,7 @@ export const enterpriseApplicationApi = HttpApiGroup.make("EnterpriseApplication
       "/v1/tenants/:tenantId/applications/:id/uninstall",
       {
         error: EnterpriseTenantWriteErrors,
-        params: TenantIdParam,
+        params: TenantApplicationParam,
         success: ApplicationUninstallResult,
       },
     ),
@@ -40,7 +44,7 @@ export const enterpriseApplicationApi = HttpApiGroup.make("EnterpriseApplication
   .add(
     HttpApiEndpoint.post("uploadApplication", "/v1/tenants/:tenantId/applications/:id/upload", {
       error: EnterpriseApplicationUploadErrors,
-      params: TenantIdParam,
+      params: TenantApplicationParam,
       payload: UploadPolicyApplicationRequest,
       success: PolicyApplicationObject,
     }),
@@ -51,11 +55,7 @@ export const enterpriseApplicationApi = HttpApiGroup.make("EnterpriseApplication
       "/v1/tenants/:tenantId/applications/:id/installers/:installerId/upload",
       {
         error: EnterpriseApplicationUploadErrors,
-        params: Schema.Struct({
-          tenantId: Schema.String,
-          id: Schema.String,
-          installerId: Schema.String,
-        }),
+        params: TenantApplicationInstallerParam,
         payload: UploadPolicyApplicationRequest,
         success: PolicyApplicationObject,
       },
@@ -67,12 +67,7 @@ export const enterpriseApplicationApi = HttpApiGroup.make("EnterpriseApplication
       "/v1/tenants/:tenantId/applications/:id/installers/:installerId/download/:sha256",
       {
         error: EnterpriseApplicationDownloadErrors,
-        params: Schema.Struct({
-          tenantId: Schema.String,
-          id: Schema.String,
-          installerId: Schema.String,
-          sha256: Schema.String,
-        }),
+        params: TenantApplicationInstallerDownloadParam,
         success: DownloadPolicyApplicationResponse,
       },
     ),
@@ -83,11 +78,7 @@ export const enterpriseApplicationApi = HttpApiGroup.make("EnterpriseApplication
       "/v1/tenants/:tenantId/applications/:id/download/:sha256",
       {
         error: EnterpriseApplicationDownloadErrors,
-        params: Schema.Struct({
-          tenantId: Schema.String,
-          id: Schema.String,
-          sha256: Schema.String,
-        }),
+        params: TenantApplicationDownloadParam,
         success: DownloadPolicyApplicationResponse,
       },
     ),

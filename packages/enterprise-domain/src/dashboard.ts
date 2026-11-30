@@ -1,4 +1,4 @@
-import { DashboardId, ReportId } from "@mattrax/crypto";
+import { AccountId, DashboardId, ReportId, WidgetId } from "@mattrax/crypto";
 import { Option, Schema } from "effect";
 import { DeviceQuery } from "./deviceQuery.js";
 
@@ -128,7 +128,7 @@ export const DashboardWidgetConfig: Schema.Codec<DashboardWidgetConfig> = Schema
 });
 
 export type DashboardWidget = {
-  readonly id: string;
+  readonly id: WidgetId;
   readonly type: DashboardWidgetType;
   readonly title: string;
   readonly config: DashboardWidgetConfig;
@@ -140,8 +140,10 @@ export type DashboardWidget = {
   readonly updatedAt: string;
 };
 
-export const DashboardWidget: Schema.Codec<DashboardWidget> = Schema.Struct({
-  id: Schema.String,
+type DashboardWidgetEncoded = Omit<DashboardWidget, "id"> & { readonly id: string };
+
+export const DashboardWidget: Schema.Codec<DashboardWidget, DashboardWidgetEncoded> = Schema.Struct({
+  id: WidgetId.schema,
   type: DashboardWidgetType,
   title: Schema.String,
   config: DashboardWidgetConfig,
@@ -151,7 +153,7 @@ export const DashboardWidget: Schema.Codec<DashboardWidget> = Schema.Struct({
 });
 
 export const DashboardSummary = Schema.Struct({
-  id: Schema.String,
+  id: DashboardId.schema,
   name: Schema.String,
   description: Schema.optional(Schema.NullOr(Schema.String)),
   isDefault: Schema.Boolean,
@@ -230,7 +232,7 @@ export type PatchDashboardWidgetRequest = typeof PatchDashboardWidgetRequest.Typ
 export const DashboardLayoutRequest = Schema.Struct({
   widgets: Schema.Array(
     Schema.Struct({
-      id: Schema.String,
+      id: WidgetId.schema,
       x: Schema.optional(Schema.Number),
       y: Schema.optional(Schema.Number),
       w: Schema.optional(Schema.Number),
@@ -451,7 +453,7 @@ export const DASHBOARD_REPORTS_PER_DASHBOARD = 20;
  * address is stored verbatim and only owners/admins may add one.
  */
 export const DashboardReportRecipients = Schema.Struct({
-  memberAccountIds: Schema.Array(Schema.String).check(
+  memberAccountIds: Schema.Array(AccountId.schema).check(
     Schema.isMaxLength(DASHBOARD_REPORT_MAX_RECIPIENTS),
   ),
   emails: Schema.Array(Schema.String).check(Schema.isMaxLength(DASHBOARD_REPORT_MAX_RECIPIENTS)),
@@ -485,7 +487,7 @@ export const PatchDashboardReportRequest = Schema.Struct({
 export type PatchDashboardReportRequest = typeof PatchDashboardReportRequest.Type;
 
 export const DashboardReport = Schema.Struct({
-  id: Schema.String,
+  id: ReportId.schema,
   dashboardId: DashboardId.schema,
   name: Schema.String,
   frequency: DashboardReportFrequency,
@@ -509,7 +511,7 @@ export const DashboardReportListResponse = Schema.Struct({
 export type DashboardReportListResponse = typeof DashboardReportListResponse.Type;
 
 export const DashboardReportRun = Schema.Struct({
-  id: Schema.String,
+  id: ReportId.schema,
   reportId: ReportId.schema,
   reportName: Schema.String,
   format: DashboardReportFormat,

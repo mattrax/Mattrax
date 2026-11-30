@@ -1,3 +1,4 @@
+import { AccountId, TenantId } from "@mattrax/crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { installGlobal } from "../../../../packages/config/testing/globals.ts";
 import type { MeResponse } from "@mattrax/enterprise-domain/client";
@@ -5,7 +6,7 @@ import { clearMeCache, readMeCache, writeMeCache } from "./me-cache";
 
 const data: MeResponse = {
   account: {
-    id: "user-1",
+    id: AccountId.fromParam("user-1"),
     name: "Owner",
     email: "owner@example.com",
     emailVerified: true,
@@ -16,7 +17,7 @@ const data: MeResponse = {
   },
   tenants: [
     {
-      id: "tenant-1",
+      id: TenantId.fromParam("tn_tenant-1"),
       name: "Acme",
       slug: "acme",
       role: "owner",

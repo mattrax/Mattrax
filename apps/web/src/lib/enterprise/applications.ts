@@ -10,6 +10,7 @@ import type {
 import { InstallerId } from "@mattrax/crypto";
 import type { RouteParam } from "./transport";
 import { required, endpoint } from "./transport";
+import { ApplicationId, DeviceId, GroupId } from "@mattrax/crypto";
 
 /** Applications, their installers, assignments and storefronts. */
 export type ApplicationInstallerPayload = ApplicationInstallerInput;
@@ -22,21 +23,33 @@ export const createApplicationsClient = () => ({
   getApplication: (tenantId: RouteParam, id: RouteParam) =>
     endpoint((api) =>
       api.getApplication({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+        params: { tenantId: required(tenantId, "tenantId"), id: ApplicationId.fromParam(required(id, "id")) },
       }),
     ),
   createApplication: (tenantId: RouteParam, payload: CreateApplicationRequest) =>
     endpoint((api) =>
       api.createApplication({
         params: { tenantId: required(tenantId, "tenantId") },
-        payload,
+        payload: {
+          ...payload,
+          installers: payload.installers?.map((installer) => ({
+            ...installer,
+            id: installer.id ? InstallerId.fromParam(installer.id) : undefined,
+          })),
+        },
       }),
     ),
   patchApplication: (tenantId: RouteParam, id: RouteParam, payload: PatchApplicationRequest) =>
     endpoint((api) =>
       api.patchApplication({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
-        payload,
+        params: { tenantId: required(tenantId, "tenantId"), id: ApplicationId.fromParam(required(id, "id")) },
+        payload: {
+          ...payload,
+          installers: payload.installers?.map((installer) => ({
+            ...installer,
+            id: installer.id ? InstallerId.fromParam(installer.id) : undefined,
+          })),
+        },
       }),
     ),
   deleteApplications: (tenantId: RouteParam, ids: string[]) =>
@@ -53,8 +66,19 @@ export const createApplicationsClient = () => ({
   ) =>
     endpoint((api) =>
       api.patchApplicationAssignments({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
-        payload,
+        params: { tenantId: required(tenantId, "tenantId"), id: ApplicationId.fromParam(required(id, "id")) },
+        payload: {
+          assign: payload.assign && {
+            groups: payload.assign.groups?.map((value) => GroupId.fromParam(value)),
+            userGroups: payload.assign.userGroups?.map((value) => GroupId.fromParam(value)),
+            devices: payload.assign.devices?.map((value) => DeviceId.fromParam(value)),
+          },
+          unassign: payload.unassign && {
+            groups: payload.unassign.groups?.map((value) => GroupId.fromParam(value)),
+            userGroups: payload.unassign.userGroups?.map((value) => GroupId.fromParam(value)),
+            devices: payload.unassign.devices?.map((value) => DeviceId.fromParam(value)),
+          },
+        },
       }),
     ),
   /** Replace the per-storefront App Store mapping for an application. */
@@ -65,7 +89,7 @@ export const createApplicationsClient = () => ({
   ) =>
     endpoint((api) =>
       api.patchApplicationStorefronts({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+        params: { tenantId: required(tenantId, "tenantId"), id: ApplicationId.fromParam(required(id, "id")) },
         payload,
       }),
     ),
@@ -77,7 +101,7 @@ export const createApplicationsClient = () => ({
   ) =>
     endpoint((api) =>
       api.refreshApplicationStorefronts({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+        params: { tenantId: required(tenantId, "tenantId"), id: ApplicationId.fromParam(required(id, "id")) },
         payload,
       }),
     ),
@@ -89,21 +113,21 @@ export const createApplicationsClient = () => ({
   ) =>
     endpoint((api) =>
       api.unlinkApplicationAssignments({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+        params: { tenantId: required(tenantId, "tenantId"), id: ApplicationId.fromParam(required(id, "id")) },
         payload,
       }),
     ),
   installApplication: (tenantId: RouteParam, id: RouteParam) =>
     endpoint((api) =>
       api.installApplication({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+        params: { tenantId: required(tenantId, "tenantId"), id: ApplicationId.fromParam(required(id, "id")) },
       }),
     ),
   /** Queue removal on devices Mattrax installed the app on. */
   uninstallApplication: (tenantId: RouteParam, id: RouteParam) =>
     endpoint((api) =>
       api.uninstallApplication({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+        params: { tenantId: required(tenantId, "tenantId"), id: ApplicationId.fromParam(required(id, "id")) },
       }),
     ),
   uploadApplication: (
@@ -113,7 +137,7 @@ export const createApplicationsClient = () => ({
   ) =>
     endpoint((api) =>
       api.uploadApplication({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+        params: { tenantId: required(tenantId, "tenantId"), id: ApplicationId.fromParam(required(id, "id")) },
         payload,
       }),
     ),
@@ -127,7 +151,7 @@ export const createApplicationsClient = () => ({
       api.uploadApplicationInstaller({
         params: {
           tenantId: required(tenantId, "tenantId"),
-          id: required(id, "id"),
+          id: ApplicationId.fromParam(required(id, "id")),
           installerId: InstallerId.fromParam(installerId),
         },
         payload,
@@ -143,7 +167,7 @@ export const createApplicationsClient = () => ({
       api.downloadApplicationInstaller({
         params: {
           tenantId: required(tenantId, "tenantId"),
-          id: required(id, "id"),
+          id: ApplicationId.fromParam(required(id, "id")),
           installerId: InstallerId.fromParam(installerId),
           sha256: required(sha256, "sha256"),
         },
@@ -154,7 +178,7 @@ export const createApplicationsClient = () => ({
       api.downloadApplication({
         params: {
           tenantId: required(tenantId, "tenantId"),
-          id: required(id, "id"),
+          id: ApplicationId.fromParam(required(id, "id")),
           sha256: required(sha256, "sha256"),
         },
       }),

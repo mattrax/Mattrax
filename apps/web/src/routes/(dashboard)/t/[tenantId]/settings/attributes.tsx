@@ -1,3 +1,4 @@
+import { ScriptId } from "@mattrax/crypto";
 import { useParams } from "@solidjs/router";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
@@ -101,7 +102,7 @@ const bindingOf = (draft: Draft) =>
   draft.source === "script"
     ? {
         source: draft.source,
-        scriptId: draft.scriptId || null,
+        scriptId: draft.scriptId ? ScriptId.fromParam(draft.scriptId) : null,
         scriptOutputKey: draft.scriptOutputKey.trim() || null,
       }
     : { source: draft.source, scriptId: null, scriptOutputKey: null };

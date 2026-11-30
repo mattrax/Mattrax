@@ -1,3 +1,4 @@
+import { ScopeTagId } from "@mattrax/crypto";
 import { SCOPE_TAG_RESOURCE_LABELS } from "@mattrax/enterprise-domain/client";
 import type { ScopeTagResourceType } from "@mattrax/enterprise-domain/client";
 import { useQuery, useQueryClient } from "@tanstack/solid-query";
@@ -135,7 +136,9 @@ export function ScopeTagBadges(props: {
   const names = createMemo(() => {
     const byId = new Map((tags.data?.tags ?? []).map((tag) => [tag.id, tag.name]));
 
-    return props.tagIds.map((id) => byId.get(id)).filter((name): name is string => Boolean(name));
+    return props.tagIds
+      .map((id) => byId.get(ScopeTagId.fromParam(id)))
+      .filter((name): name is string => Boolean(name));
   });
 
   return (
@@ -198,10 +201,12 @@ export function ScopeTagAssignmentEditor(props: {
     if (chosen) return chosen;
 
     const assignments = current.data?.assignments ?? [];
-    const common = assignments.length > 0 ? new Set(assignments[0].tagIds) : new Set<string>();
+    const common: Set<string> =
+      assignments.length > 0 ? new Set<string>(assignments[0].tagIds) : new Set<string>();
 
     for (const assignment of assignments)
-      for (const tagId of common) if (!assignment.tagIds.includes(tagId)) common.delete(tagId);
+      for (const tagId of common)
+        if (!assignment.tagIds.includes(ScopeTagId.fromParam(tagId))) common.delete(tagId);
 
     return [...common];
   });

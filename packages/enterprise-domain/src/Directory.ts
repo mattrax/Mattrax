@@ -1,3 +1,4 @@
+import { AccountId, GroupId, UserId } from "@mattrax/crypto";
 import { Schema } from "effect";
 import { NullableString } from "./Errors.js";
 import { BULK_MEMBER_LIMIT } from "./Common.js";
@@ -8,7 +9,7 @@ import { PolicyRow } from "./Policy.js";
 
 /** A person from the tenant's directory; never a dashboard account. */
 export const DirectoryUser = Schema.Struct({
-  id: Schema.String,
+  id: UserId.schema,
   name: Schema.String,
   email: Schema.String,
   externalId: Schema.optional(NullableString),
@@ -21,7 +22,7 @@ export const DirectoryUser = Schema.Struct({
 export type DirectoryUser = typeof DirectoryUser.Type;
 
 export const DirectoryGroup = Schema.Struct({
-  id: Schema.String,
+  id: GroupId.schema,
   name: Schema.String,
   source: Schema.Literals(["graph", "google", "scim", "manual"]),
   memberCount: Schema.Number,
@@ -37,7 +38,7 @@ export const DirectoryResponse = Schema.Struct({
 export type DirectoryResponse = typeof DirectoryResponse.Type;
 
 export const DeviceUser = Schema.Struct({
-  id: Schema.String,
+  id: UserId.schema,
   name: Schema.String,
   email: Schema.String,
 });
@@ -51,12 +52,12 @@ export const DeviceUsersResponse = Schema.Struct({
 export type DeviceUsersResponse = typeof DeviceUsersResponse.Type;
 
 export const SetDeviceUsersRequest = Schema.Struct({
-  userIds: Schema.Array(Schema.String),
+  userIds: Schema.Array(UserId.schema),
 });
 
 /** Add directory users to one directory (user) group. */
 export const AddUserGroupMembersRequest = Schema.Struct({
-  userIds: Schema.Array(Schema.String).check(
+  userIds: Schema.Array(UserId.schema).check(
     Schema.isMinLength(1),
     Schema.isMaxLength(BULK_MEMBER_LIMIT),
   ),
@@ -65,14 +66,14 @@ export const AddUserGroupMembersRequest = Schema.Struct({
 /** Scope of an assignment that contributed to the effective policy. */
 
 export const UserSearchRow = Schema.Struct({
-  id: Schema.String,
+  id: UserId.schema,
   name: Schema.String,
   email: Schema.String,
 });
 
 /** An administrator account, searchable next to directory people. */
 export const AccountSearchRow = Schema.Struct({
-  id: Schema.String,
+  id: AccountId.schema,
   name: Schema.String,
   email: Schema.String,
   role: Schema.String,

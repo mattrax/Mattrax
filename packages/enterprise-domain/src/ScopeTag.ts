@@ -1,3 +1,4 @@
+import { ScopeTagId } from "@mattrax/crypto";
 import { Schema } from "effect";
 
 /**
@@ -42,7 +43,7 @@ export const SCOPE_TAG_DESCRIPTION_MAX = 500;
 export const SCOPE_TAG_ASSIGNMENT_LIMIT = 200;
 
 export const ScopeTag = Schema.Struct({
-  id: Schema.String,
+  id: ScopeTagId.schema,
   name: Schema.String,
   description: Schema.optional(Schema.NullOr(Schema.String)),
   /** How many resources currently carry this tag. */
@@ -79,7 +80,7 @@ export type PatchScopeTagRequest = typeof PatchScopeTagRequest.Type;
 export const ScopeTagAssignment = Schema.Struct({
   resourceType: ScopeTagResourceType,
   resourceId: Schema.String,
-  tagIds: Schema.Array(Schema.String),
+  tagIds: Schema.Array(ScopeTagId.schema),
 });
 
 export type ScopeTagAssignment = typeof ScopeTagAssignment.Type;
@@ -113,14 +114,14 @@ export const SetScopeTagAssignmentsRequest = Schema.Struct({
     Schema.isMinLength(1),
     Schema.isMaxLength(SCOPE_TAG_ASSIGNMENT_LIMIT),
   ),
-  tagIds: Schema.Array(Schema.String),
+  tagIds: Schema.Array(ScopeTagId.schema),
 });
 
 export type SetScopeTagAssignmentsRequest = typeof SetScopeTagAssignmentsRequest.Type;
 
 /** Set the tags a member may reach. An empty list makes the membership unscoped. */
 export const SetMemberScopeTagsRequest = Schema.Struct({
-  tagIds: Schema.Array(Schema.String),
+  tagIds: Schema.Array(ScopeTagId.schema),
 });
 
 export type SetMemberScopeTagsRequest = typeof SetMemberScopeTagsRequest.Type;

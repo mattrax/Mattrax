@@ -9,6 +9,7 @@ import type {
   StripeInvoice,
 } from "@mattrax/effect-stripe";
 import { EnterpriseNotConfigured, EnterpriseStripeError } from "@mattrax/enterprise-domain";
+import { SubscriptionId } from "@mattrax/crypto";
 import type {
   BillingCheckoutRequest,
   BillingInvoice,
@@ -450,7 +451,9 @@ export const makeStripeBillingService = ({
             overDeviceLimit: deviceLimit !== null && devicesUsed > deviceLimit,
             overTenantLimit: tenantLimit !== null && tenantsUsed > tenantLimit,
             limitsConfigured: Boolean(planLimits?.configured),
-            subscriptionId: subscription?.stripeSubscriptionId ?? null,
+            subscriptionId: subscription?.stripeSubscriptionId
+              ? SubscriptionId.fromParam(subscription.stripeSubscriptionId)
+              : null,
             periodEnd: subscription?.periodEnd ? iso(subscription.periodEnd) : null,
             cancelAtPeriodEnd: Boolean(subscription?.cancelAtPeriodEnd),
             configured: Boolean(stripe),

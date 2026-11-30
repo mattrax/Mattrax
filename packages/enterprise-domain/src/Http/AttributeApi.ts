@@ -31,8 +31,12 @@ import { GroupScopeSummary, PolicyScopeSummary } from "../PolicyScope.js";
 import { PolicyDeploymentProgressResponse } from "../PolicyDeployment.js";
 import { IdParam } from "./Params.js";
 import { TenantAttributeParam } from "./Params.js";
+import { TenantGroupIdParam } from "./Params.js";
+import { TenantGroupParam } from "./Params.js";
+import { TenantPolicyParam } from "./Params.js";
+import { TenantPolicyVersionParam } from "./Params.js";
 import { TenantDeviceAttributeParam } from "./Params.js";
-import { TenantIdParam } from "./Params.js";
+import { TenantDeviceParam } from "./Params.js";
 import { TenantParam } from "./Params.js";
 import { BulkUpdateResult } from "../Common.js";
 import { AddUserGroupMembersRequest } from "../Directory.js";
@@ -127,7 +131,7 @@ export const enterpriseAttributeApi = HttpApiGroup.make("EnterpriseAttribute")
     // the compiler's size limit; this group already serves traffic.
     HttpApiEndpoint.get("getPolicyScope", "/v1/tenants/:tenantId/policies/:id/scope", {
       error: EnterpriseTenantReadErrors,
-      params: TenantIdParam,
+      params: TenantPolicyParam,
       success: PolicyScopeSummary,
     }),
   )
@@ -141,7 +145,7 @@ export const enterpriseAttributeApi = HttpApiGroup.make("EnterpriseAttribute")
       "/v1/tenants/:tenantId/policies/:id/deployments/:version/devices",
       {
         error: EnterpriseTenantReadErrors,
-        params: { tenantId: Schema.String, id: Schema.String, version: Schema.String },
+        params: TenantPolicyVersionParam,
         query: Schema.Struct({
           limit: Schema.optional(Schema.Number),
           offset: Schema.optional(Schema.Number),
@@ -153,7 +157,7 @@ export const enterpriseAttributeApi = HttpApiGroup.make("EnterpriseAttribute")
   .add(
     HttpApiEndpoint.get("getGroupScope", "/v1/tenants/:tenantId/groups/:id/scope", {
       error: EnterpriseTenantReadErrors,
-      params: TenantIdParam,
+      params: TenantGroupParam,
       success: GroupScopeSummary,
     }),
   )
@@ -197,7 +201,7 @@ export const enterpriseAttributeApi = HttpApiGroup.make("EnterpriseAttribute")
   .add(
     HttpApiEndpoint.put("setDeviceAttributes", "/v1/tenants/:tenantId/devices/:id/attributes", {
       error: EnterpriseTenantWriteErrors,
-      params: TenantIdParam,
+      params: TenantDeviceParam,
       payload: SetDeviceAttributesRequest,
       success: Schema.Struct({ status: Schema.Literal("ok") }),
     }),
@@ -211,7 +215,7 @@ export const enterpriseAttributeApi = HttpApiGroup.make("EnterpriseAttribute")
       "/v1/tenants/:tenantId/devices/:id/attributes/collection",
       {
         error: EnterpriseTenantReadErrors,
-        params: TenantIdParam,
+        params: TenantDeviceParam,
         success: DeviceAttributeCollectionResponse,
       },
     ),
@@ -250,7 +254,7 @@ export const enterpriseAttributeApi = HttpApiGroup.make("EnterpriseAttribute")
       "/v1/tenants/:tenantId/directory/groups/:groupId/members",
       {
         error: EnterpriseTenantWriteErrors,
-        params: { tenantId: Schema.String, groupId: Schema.String },
+        params: TenantGroupIdParam,
         payload: AddUserGroupMembersRequest,
         success: BulkUpdateResult,
       },

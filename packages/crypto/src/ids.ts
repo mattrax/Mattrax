@@ -3,12 +3,15 @@ import { Schema } from "effect";
 import { newId } from "./crypto.js";
 
 /**
- * Nominal identifiers. Each kind owns a prefix and an Effect Schema that
- * validates it, so one entity's id cannot be passed as another's.
+ * Nominal identifiers. Each kind owns a prefix used by its factory, and an
+ * Effect Schema that brands the *type* without validating the prefix. Wire
+ * values may be legacy/unprefixed ids from older rows or test fixtures, so a
+ * runtime prefix check here would turn compatibility into a 500. The nominal
+ * type still makes passing one entity's id as another's a compile error.
  * Path segments stay unprefixed: the route segment already declares the kind,
- * so handlers use `fromParam` to brand it at the boundary.
+ * so handlers can use `fromParam` to brand it at the boundary.
  */
-export const TenantIdSchema = Schema.TemplateLiteral(["tn_", Schema.String]).pipe(Schema.brand("TenantId"));
+export const TenantIdSchema = Schema.String.pipe(Schema.brand("TenantId"));
 export type TenantId = typeof TenantIdSchema.Type;
 export const TenantId = {
   prefix: "tn_" as const,
@@ -38,7 +41,7 @@ export const MemberId = {
   is: (value: unknown): value is MemberId => Schema.is(MemberIdSchema)(value),
 };
 
-export const DeviceIdSchema = Schema.TemplateLiteral(["dv_", Schema.String]).pipe(Schema.brand("DeviceId"));
+export const DeviceIdSchema = Schema.String.pipe(Schema.brand("DeviceId"));
 export type DeviceId = typeof DeviceIdSchema.Type;
 export const DeviceId = {
   prefix: "dv_" as const,
@@ -48,7 +51,7 @@ export const DeviceId = {
   is: (value: unknown): value is DeviceId => Schema.is(DeviceIdSchema)(value),
 };
 
-export const PolicyIdSchema = Schema.TemplateLiteral(["pl_", Schema.String]).pipe(Schema.brand("PolicyId"));
+export const PolicyIdSchema = Schema.String.pipe(Schema.brand("PolicyId"));
 export type PolicyId = typeof PolicyIdSchema.Type;
 export const PolicyId = {
   prefix: "pl_" as const,
@@ -58,7 +61,12 @@ export const PolicyId = {
   is: (value: unknown): value is PolicyId => Schema.is(PolicyIdSchema)(value),
 };
 
-export const GroupIdSchema = Schema.TemplateLiteral(["gr_", Schema.String]).pipe(Schema.brand("GroupId"));
+/**
+ * Shared by device groups (`enterprise_group`) and directory/user groups
+ * (`user_group`); a row id is unique within its table, and the API field or
+ * route segment declares which table is being addressed.
+ */
+export const GroupIdSchema = Schema.String.pipe(Schema.brand("GroupId"));
 export type GroupId = typeof GroupIdSchema.Type;
 export const GroupId = {
   prefix: "gr_" as const,
@@ -68,7 +76,7 @@ export const GroupId = {
   is: (value: unknown): value is GroupId => Schema.is(GroupIdSchema)(value),
 };
 
-export const ScriptIdSchema = Schema.TemplateLiteral(["sc_", Schema.String]).pipe(Schema.brand("ScriptId"));
+export const ScriptIdSchema = Schema.String.pipe(Schema.brand("ScriptId"));
 export type ScriptId = typeof ScriptIdSchema.Type;
 export const ScriptId = {
   prefix: "sc_" as const,
@@ -78,7 +86,7 @@ export const ScriptId = {
   is: (value: unknown): value is ScriptId => Schema.is(ScriptIdSchema)(value),
 };
 
-export const RestrictedSoftwareIdSchema = Schema.TemplateLiteral(["rs_", Schema.String]).pipe(Schema.brand("RestrictedSoftwareId"));
+export const RestrictedSoftwareIdSchema = Schema.String.pipe(Schema.brand("RestrictedSoftwareId"));
 export type RestrictedSoftwareId = typeof RestrictedSoftwareIdSchema.Type;
 export const RestrictedSoftwareId = {
   prefix: "rs_" as const,
@@ -88,7 +96,7 @@ export const RestrictedSoftwareId = {
   is: (value: unknown): value is RestrictedSoftwareId => Schema.is(RestrictedSoftwareIdSchema)(value),
 };
 
-export const EnrollmentIdSchema = Schema.TemplateLiteral(["en_", Schema.String]).pipe(Schema.brand("EnrollmentId"));
+export const EnrollmentIdSchema = Schema.String.pipe(Schema.brand("EnrollmentId"));
 export type EnrollmentId = typeof EnrollmentIdSchema.Type;
 export const EnrollmentId = {
   prefix: "en_" as const,
@@ -98,7 +106,7 @@ export const EnrollmentId = {
   is: (value: unknown): value is EnrollmentId => Schema.is(EnrollmentIdSchema)(value),
 };
 
-export const AuditIdSchema = Schema.TemplateLiteral(["au_", Schema.String]).pipe(Schema.brand("AuditId"));
+export const AuditIdSchema = Schema.String.pipe(Schema.brand("AuditId"));
 export type AuditId = typeof AuditIdSchema.Type;
 export const AuditId = {
   prefix: "au_" as const,
@@ -108,17 +116,7 @@ export const AuditId = {
   is: (value: unknown): value is AuditId => Schema.is(AuditIdSchema)(value),
 };
 
-export const SystemAuditIdSchema = Schema.TemplateLiteral(["sys_", Schema.String]).pipe(Schema.brand("SystemAuditId"));
-export type SystemAuditId = typeof SystemAuditIdSchema.Type;
-export const SystemAuditId = {
-  prefix: "sys_" as const,
-  schema: SystemAuditIdSchema,
-  make: (): SystemAuditId => `sys_${newId()}` as SystemAuditId,
-  fromParam: (value: string): SystemAuditId => value as SystemAuditId,
-  is: (value: unknown): value is SystemAuditId => Schema.is(SystemAuditIdSchema)(value),
-};
-
-export const WebhookEventIdSchema = Schema.TemplateLiteral(["evt_", Schema.String]).pipe(Schema.brand("WebhookEventId"));
+export const WebhookEventIdSchema = Schema.String.pipe(Schema.brand("WebhookEventId"));
 export type WebhookEventId = typeof WebhookEventIdSchema.Type;
 export const WebhookEventId = {
   prefix: "evt_" as const,
@@ -128,7 +126,7 @@ export const WebhookEventId = {
   is: (value: unknown): value is WebhookEventId => Schema.is(WebhookEventIdSchema)(value),
 };
 
-export const WebhookDeliveryIdSchema = Schema.TemplateLiteral(["whd_", Schema.String]).pipe(Schema.brand("WebhookDeliveryId"));
+export const WebhookDeliveryIdSchema = Schema.String.pipe(Schema.brand("WebhookDeliveryId"));
 export type WebhookDeliveryId = typeof WebhookDeliveryIdSchema.Type;
 export const WebhookDeliveryId = {
   prefix: "whd_" as const,
@@ -138,17 +136,7 @@ export const WebhookDeliveryId = {
   is: (value: unknown): value is WebhookDeliveryId => Schema.is(WebhookDeliveryIdSchema)(value),
 };
 
-export const MigrationIdSchema = Schema.TemplateLiteral(["mg_", Schema.String]).pipe(Schema.brand("MigrationId"));
-export type MigrationId = typeof MigrationIdSchema.Type;
-export const MigrationId = {
-  prefix: "mg_" as const,
-  schema: MigrationIdSchema,
-  make: (): MigrationId => `mg_${newId()}` as MigrationId,
-  fromParam: (value: string): MigrationId => value as MigrationId,
-  is: (value: unknown): value is MigrationId => Schema.is(MigrationIdSchema)(value),
-};
-
-export const MigrationEntryIdSchema = Schema.TemplateLiteral(["mge_", Schema.String]).pipe(Schema.brand("MigrationEntryId"));
+export const MigrationEntryIdSchema = Schema.String.pipe(Schema.brand("MigrationEntryId"));
 export type MigrationEntryId = typeof MigrationEntryIdSchema.Type;
 export const MigrationEntryId = {
   prefix: "mge_" as const,
@@ -158,7 +146,7 @@ export const MigrationEntryId = {
   is: (value: unknown): value is MigrationEntryId => Schema.is(MigrationEntryIdSchema)(value),
 };
 
-export const BackupIdSchema = Schema.TemplateLiteral(["bk_", Schema.String]).pipe(Schema.brand("BackupId"));
+export const BackupIdSchema = Schema.String.pipe(Schema.brand("BackupId"));
 export type BackupId = typeof BackupIdSchema.Type;
 export const BackupId = {
   prefix: "bk_" as const,
@@ -168,7 +156,7 @@ export const BackupId = {
   is: (value: unknown): value is BackupId => Schema.is(BackupIdSchema)(value),
 };
 
-export const ReportIdSchema = Schema.TemplateLiteral(["rp_", Schema.String]).pipe(Schema.brand("ReportId"));
+export const ReportIdSchema = Schema.String.pipe(Schema.brand("ReportId"));
 export type ReportId = typeof ReportIdSchema.Type;
 export const ReportId = {
   prefix: "rp_" as const,
@@ -178,7 +166,7 @@ export const ReportId = {
   is: (value: unknown): value is ReportId => Schema.is(ReportIdSchema)(value),
 };
 
-export const InvitationIdSchema = Schema.TemplateLiteral(["iv_", Schema.String]).pipe(Schema.brand("InvitationId"));
+export const InvitationIdSchema = Schema.String.pipe(Schema.brand("InvitationId"));
 export type InvitationId = typeof InvitationIdSchema.Type;
 export const InvitationId = {
   prefix: "iv_" as const,
@@ -188,7 +176,7 @@ export const InvitationId = {
   is: (value: unknown): value is InvitationId => Schema.is(InvitationIdSchema)(value),
 };
 
-export const TokenIdSchema = Schema.TemplateLiteral(["tk_", Schema.String]).pipe(Schema.brand("TokenId"));
+export const TokenIdSchema = Schema.String.pipe(Schema.brand("TokenId"));
 export type TokenId = typeof TokenIdSchema.Type;
 export const TokenId = {
   prefix: "tk_" as const,
@@ -198,7 +186,7 @@ export const TokenId = {
   is: (value: unknown): value is TokenId => Schema.is(TokenIdSchema)(value),
 };
 
-export const DashboardIdSchema = Schema.TemplateLiteral(["db_", Schema.String]).pipe(Schema.brand("DashboardId"));
+export const DashboardIdSchema = Schema.String.pipe(Schema.brand("DashboardId"));
 export type DashboardId = typeof DashboardIdSchema.Type;
 export const DashboardId = {
   prefix: "db_" as const,
@@ -208,7 +196,7 @@ export const DashboardId = {
   is: (value: unknown): value is DashboardId => Schema.is(DashboardIdSchema)(value),
 };
 
-export const ViewIdSchema = Schema.TemplateLiteral(["vw_", Schema.String]).pipe(Schema.brand("ViewId"));
+export const ViewIdSchema = Schema.String.pipe(Schema.brand("ViewId"));
 export type ViewId = typeof ViewIdSchema.Type;
 export const ViewId = {
   prefix: "vw_" as const,
@@ -218,7 +206,7 @@ export const ViewId = {
   is: (value: unknown): value is ViewId => Schema.is(ViewIdSchema)(value),
 };
 
-export const WidgetIdSchema = Schema.TemplateLiteral(["wg_", Schema.String]).pipe(Schema.brand("WidgetId"));
+export const WidgetIdSchema = Schema.String.pipe(Schema.brand("WidgetId"));
 export type WidgetId = typeof WidgetIdSchema.Type;
 export const WidgetId = {
   prefix: "wg_" as const,
@@ -228,7 +216,7 @@ export const WidgetId = {
   is: (value: unknown): value is WidgetId => Schema.is(WidgetIdSchema)(value),
 };
 
-export const ApplicationIdSchema = Schema.TemplateLiteral(["ap_", Schema.String]).pipe(Schema.brand("ApplicationId"));
+export const ApplicationIdSchema = Schema.String.pipe(Schema.brand("ApplicationId"));
 export type ApplicationId = typeof ApplicationIdSchema.Type;
 export const ApplicationId = {
   prefix: "ap_" as const,
@@ -238,7 +226,7 @@ export const ApplicationId = {
   is: (value: unknown): value is ApplicationId => Schema.is(ApplicationIdSchema)(value),
 };
 
-export const InstallerIdSchema = Schema.TemplateLiteral(["in_", Schema.String]).pipe(Schema.brand("InstallerId"));
+export const InstallerIdSchema = Schema.String.pipe(Schema.brand("InstallerId"));
 export type InstallerId = typeof InstallerIdSchema.Type;
 export const InstallerId = {
   prefix: "in_" as const,
@@ -248,27 +236,7 @@ export const InstallerId = {
   is: (value: unknown): value is InstallerId => Schema.is(InstallerIdSchema)(value),
 };
 
-export const DirectoryUserIdSchema = Schema.TemplateLiteral(["du_", Schema.String]).pipe(Schema.brand("DirectoryUserId"));
-export type DirectoryUserId = typeof DirectoryUserIdSchema.Type;
-export const DirectoryUserId = {
-  prefix: "du_" as const,
-  schema: DirectoryUserIdSchema,
-  make: (): DirectoryUserId => `du_${newId()}` as DirectoryUserId,
-  fromParam: (value: string): DirectoryUserId => value as DirectoryUserId,
-  is: (value: unknown): value is DirectoryUserId => Schema.is(DirectoryUserIdSchema)(value),
-};
-
-export const DirectoryGroupIdSchema = Schema.TemplateLiteral(["dg_", Schema.String]).pipe(Schema.brand("DirectoryGroupId"));
-export type DirectoryGroupId = typeof DirectoryGroupIdSchema.Type;
-export const DirectoryGroupId = {
-  prefix: "dg_" as const,
-  schema: DirectoryGroupIdSchema,
-  make: (): DirectoryGroupId => `dg_${newId()}` as DirectoryGroupId,
-  fromParam: (value: string): DirectoryGroupId => value as DirectoryGroupId,
-  is: (value: unknown): value is DirectoryGroupId => Schema.is(DirectoryGroupIdSchema)(value),
-};
-
-export const ScopeTagIdSchema = Schema.TemplateLiteral(["st_", Schema.String]).pipe(Schema.brand("ScopeTagId"));
+export const ScopeTagIdSchema = Schema.String.pipe(Schema.brand("ScopeTagId"));
 export type ScopeTagId = typeof ScopeTagIdSchema.Type;
 export const ScopeTagId = {
   prefix: "st_" as const,
@@ -278,7 +246,7 @@ export const ScopeTagId = {
   is: (value: unknown): value is ScopeTagId => Schema.is(ScopeTagIdSchema)(value),
 };
 
-export const CredentialIdSchema = Schema.TemplateLiteral(["cr_", Schema.String]).pipe(Schema.brand("CredentialId"));
+export const CredentialIdSchema = Schema.String.pipe(Schema.brand("CredentialId"));
 export type CredentialId = typeof CredentialIdSchema.Type;
 export const CredentialId = {
   prefix: "cr_" as const,
@@ -298,7 +266,7 @@ export const SessionId = {
   is: (value: unknown): value is SessionId => Schema.is(SessionIdSchema)(value),
 };
 
-export const ScepCaIdSchema = Schema.TemplateLiteral(["ca_", Schema.String]).pipe(Schema.brand("ScepCaId"));
+export const ScepCaIdSchema = Schema.String.pipe(Schema.brand("ScepCaId"));
 export type ScepCaId = typeof ScepCaIdSchema.Type;
 export const ScepCaId = {
   prefix: "ca_" as const,
@@ -308,7 +276,7 @@ export const ScepCaId = {
   is: (value: unknown): value is ScepCaId => Schema.is(ScepCaIdSchema)(value),
 };
 
-export const FleetMigrationIdSchema = Schema.TemplateLiteral(["fm_", Schema.String]).pipe(Schema.brand("FleetMigrationId"));
+export const FleetMigrationIdSchema = Schema.String.pipe(Schema.brand("FleetMigrationId"));
 export type FleetMigrationId = typeof FleetMigrationIdSchema.Type;
 export const FleetMigrationId = {
   prefix: "fm_" as const,
@@ -318,7 +286,7 @@ export const FleetMigrationId = {
   is: (value: unknown): value is FleetMigrationId => Schema.is(FleetMigrationIdSchema)(value),
 };
 
-export const AdeEnrollmentIdSchema = Schema.TemplateLiteral(["ade_", Schema.String]).pipe(Schema.brand("AdeEnrollmentId"));
+export const AdeEnrollmentIdSchema = Schema.String.pipe(Schema.brand("AdeEnrollmentId"));
 export type AdeEnrollmentId = typeof AdeEnrollmentIdSchema.Type;
 export const AdeEnrollmentId = {
   prefix: "ade_" as const,
@@ -328,7 +296,7 @@ export const AdeEnrollmentId = {
   is: (value: unknown): value is AdeEnrollmentId => Schema.is(AdeEnrollmentIdSchema)(value),
 };
 
-export const ByodEnrollmentIdSchema = Schema.TemplateLiteral(["byod_", Schema.String]).pipe(Schema.brand("ByodEnrollmentId"));
+export const ByodEnrollmentIdSchema = Schema.String.pipe(Schema.brand("ByodEnrollmentId"));
 export type ByodEnrollmentId = typeof ByodEnrollmentIdSchema.Type;
 export const ByodEnrollmentId = {
   prefix: "byod_" as const,
@@ -338,17 +306,7 @@ export const ByodEnrollmentId = {
   is: (value: unknown): value is ByodEnrollmentId => Schema.is(ByodEnrollmentIdSchema)(value),
 };
 
-export const RunIdSchema = Schema.TemplateLiteral(["rn_", Schema.String]).pipe(Schema.brand("RunId"));
-export type RunId = typeof RunIdSchema.Type;
-export const RunId = {
-  prefix: "rn_" as const,
-  schema: RunIdSchema,
-  make: (): RunId => `rn_${newId()}` as RunId,
-  fromParam: (value: string): RunId => value as RunId,
-  is: (value: unknown): value is RunId => Schema.is(RunIdSchema)(value),
-};
-
-export const OutboxMessageIdSchema = Schema.TemplateLiteral(["em_", Schema.String]).pipe(Schema.brand("OutboxMessageId"));
+export const OutboxMessageIdSchema = Schema.String.pipe(Schema.brand("OutboxMessageId"));
 export type OutboxMessageId = typeof OutboxMessageIdSchema.Type;
 export const OutboxMessageId = {
   prefix: "em_" as const,
@@ -358,7 +316,7 @@ export const OutboxMessageId = {
   is: (value: unknown): value is OutboxMessageId => Schema.is(OutboxMessageIdSchema)(value),
 };
 
-export const LoginAttemptIdSchema = Schema.TemplateLiteral(["la_", Schema.String]).pipe(Schema.brand("LoginAttemptId"));
+export const LoginAttemptIdSchema = Schema.String.pipe(Schema.brand("LoginAttemptId"));
 export type LoginAttemptId = typeof LoginAttemptIdSchema.Type;
 export const LoginAttemptId = {
   prefix: "la_" as const,
@@ -368,7 +326,7 @@ export const LoginAttemptId = {
   is: (value: unknown): value is LoginAttemptId => Schema.is(LoginAttemptIdSchema)(value),
 };
 
-export const RevisionIdSchema = Schema.TemplateLiteral(["rv_", Schema.String]).pipe(Schema.brand("RevisionId"));
+export const RevisionIdSchema = Schema.String.pipe(Schema.brand("RevisionId"));
 export type RevisionId = typeof RevisionIdSchema.Type;
 export const RevisionId = {
   prefix: "rv_" as const,
@@ -378,7 +336,7 @@ export const RevisionId = {
   is: (value: unknown): value is RevisionId => Schema.is(RevisionIdSchema)(value),
 };
 
-export const PreRegistrationIdSchema = Schema.TemplateLiteral(["pr_", Schema.String]).pipe(Schema.brand("PreRegistrationId"));
+export const PreRegistrationIdSchema = Schema.String.pipe(Schema.brand("PreRegistrationId"));
 export type PreRegistrationId = typeof PreRegistrationIdSchema.Type;
 export const PreRegistrationId = {
   prefix: "pr_" as const,
@@ -388,17 +346,7 @@ export const PreRegistrationId = {
   is: (value: unknown): value is PreRegistrationId => Schema.is(PreRegistrationIdSchema)(value),
 };
 
-export const ScopeIdSchema = Schema.TemplateLiteral(["scp_", Schema.String]).pipe(Schema.brand("ScopeId"));
-export type ScopeId = typeof ScopeIdSchema.Type;
-export const ScopeId = {
-  prefix: "scp_" as const,
-  schema: ScopeIdSchema,
-  make: (): ScopeId => `scp_${newId()}` as ScopeId,
-  fromParam: (value: string): ScopeId => value as ScopeId,
-  is: (value: unknown): value is ScopeId => Schema.is(ScopeIdSchema)(value),
-};
-
-export const AttributeIdSchema = Schema.TemplateLiteral(["atr_", Schema.String]).pipe(Schema.brand("AttributeId"));
+export const AttributeIdSchema = Schema.String.pipe(Schema.brand("AttributeId"));
 export type AttributeId = typeof AttributeIdSchema.Type;
 export const AttributeId = {
   prefix: "atr_" as const,
@@ -408,17 +356,7 @@ export const AttributeId = {
   is: (value: unknown): value is AttributeId => Schema.is(AttributeIdSchema)(value),
 };
 
-export const EndpointIdSchema = Schema.TemplateLiteral(["ep_", Schema.String]).pipe(Schema.brand("EndpointId"));
-export type EndpointId = typeof EndpointIdSchema.Type;
-export const EndpointId = {
-  prefix: "ep_" as const,
-  schema: EndpointIdSchema,
-  make: (): EndpointId => `ep_${newId()}` as EndpointId,
-  fromParam: (value: string): EndpointId => value as EndpointId,
-  is: (value: unknown): value is EndpointId => Schema.is(EndpointIdSchema)(value),
-};
-
-export const ConnectionIdSchema = Schema.TemplateLiteral(["cn_", Schema.String]).pipe(Schema.brand("ConnectionId"));
+export const ConnectionIdSchema = Schema.String.pipe(Schema.brand("ConnectionId"));
 export type ConnectionId = typeof ConnectionIdSchema.Type;
 export const ConnectionId = {
   prefix: "cn_" as const,
@@ -428,7 +366,7 @@ export const ConnectionId = {
   is: (value: unknown): value is ConnectionId => Schema.is(ConnectionIdSchema)(value),
 };
 
-export const CommandIdSchema = Schema.TemplateLiteral(["cmd_", Schema.String]).pipe(Schema.brand("CommandId"));
+export const CommandIdSchema = Schema.String.pipe(Schema.brand("CommandId"));
 export type CommandId = typeof CommandIdSchema.Type;
 export const CommandId = {
   prefix: "cmd_" as const,
@@ -438,7 +376,7 @@ export const CommandId = {
   is: (value: unknown): value is CommandId => Schema.is(CommandIdSchema)(value),
 };
 
-export const ExecutionIdSchema = Schema.TemplateLiteral(["exe_", Schema.String]).pipe(Schema.brand("ExecutionId"));
+export const ExecutionIdSchema = Schema.String.pipe(Schema.brand("ExecutionId"));
 export type ExecutionId = typeof ExecutionIdSchema.Type;
 export const ExecutionId = {
   prefix: "exe_" as const,
@@ -448,27 +386,7 @@ export const ExecutionId = {
   is: (value: unknown): value is ExecutionId => Schema.is(ExecutionIdSchema)(value),
 };
 
-export const TagIdSchema = Schema.TemplateLiteral(["tag_", Schema.String]).pipe(Schema.brand("TagId"));
-export type TagId = typeof TagIdSchema.Type;
-export const TagId = {
-  prefix: "tag_" as const,
-  schema: TagIdSchema,
-  make: (): TagId => `tag_${newId()}` as TagId,
-  fromParam: (value: string): TagId => value as TagId,
-  is: (value: unknown): value is TagId => Schema.is(TagIdSchema)(value),
-};
-
-export const RuleIdSchema = Schema.TemplateLiteral(["rul_", Schema.String]).pipe(Schema.brand("RuleId"));
-export type RuleId = typeof RuleIdSchema.Type;
-export const RuleId = {
-  prefix: "rul_" as const,
-  schema: RuleIdSchema,
-  make: (): RuleId => `rul_${newId()}` as RuleId,
-  fromParam: (value: string): RuleId => value as RuleId,
-  is: (value: unknown): value is RuleId => Schema.is(RuleIdSchema)(value),
-};
-
-export const RequestIdSchema = Schema.TemplateLiteral(["req_", Schema.String]).pipe(Schema.brand("RequestId"));
+export const RequestIdSchema = Schema.String.pipe(Schema.brand("RequestId"));
 export type RequestId = typeof RequestIdSchema.Type;
 export const RequestId = {
   prefix: "req_" as const,
@@ -478,7 +396,7 @@ export const RequestId = {
   is: (value: unknown): value is RequestId => Schema.is(RequestIdSchema)(value),
 };
 
-export const ArchiveIdSchema = Schema.TemplateLiteral(["arc_", Schema.String]).pipe(Schema.brand("ArchiveId"));
+export const ArchiveIdSchema = Schema.String.pipe(Schema.brand("ArchiveId"));
 export type ArchiveId = typeof ArchiveIdSchema.Type;
 export const ArchiveId = {
   prefix: "arc_" as const,
@@ -488,7 +406,7 @@ export const ArchiveId = {
   is: (value: unknown): value is ArchiveId => Schema.is(ArchiveIdSchema)(value),
 };
 
-export const ProfileIdSchema = Schema.TemplateLiteral(["prof_", Schema.String]).pipe(Schema.brand("ProfileId"));
+export const ProfileIdSchema = Schema.String.pipe(Schema.brand("ProfileId"));
 export type ProfileId = typeof ProfileIdSchema.Type;
 export const ProfileId = {
   prefix: "prof_" as const,
@@ -498,17 +416,7 @@ export const ProfileId = {
   is: (value: unknown): value is ProfileId => Schema.is(ProfileIdSchema)(value),
 };
 
-export const CertificateIdSchema = Schema.TemplateLiteral(["cert_", Schema.String]).pipe(Schema.brand("CertificateId"));
-export type CertificateId = typeof CertificateIdSchema.Type;
-export const CertificateId = {
-  prefix: "cert_" as const,
-  schema: CertificateIdSchema,
-  make: (): CertificateId => `cert_${newId()}` as CertificateId,
-  fromParam: (value: string): CertificateId => value as CertificateId,
-  is: (value: unknown): value is CertificateId => Schema.is(CertificateIdSchema)(value),
-};
-
-export const UserIdSchema = Schema.TemplateLiteral(["usr_", Schema.String]).pipe(Schema.brand("UserId"));
+export const UserIdSchema = Schema.String.pipe(Schema.brand("UserId"));
 export type UserId = typeof UserIdSchema.Type;
 export const UserId = {
   prefix: "usr_" as const,
@@ -518,7 +426,7 @@ export const UserId = {
   is: (value: unknown): value is UserId => Schema.is(UserIdSchema)(value),
 };
 
-export const InventoryRequestIdSchema = Schema.TemplateLiteral(["ivr_", Schema.String]).pipe(Schema.brand("InventoryRequestId"));
+export const InventoryRequestIdSchema = Schema.String.pipe(Schema.brand("InventoryRequestId"));
 export type InventoryRequestId = typeof InventoryRequestIdSchema.Type;
 export const InventoryRequestId = {
   prefix: "ivr_" as const,
@@ -528,7 +436,7 @@ export const InventoryRequestId = {
   is: (value: unknown): value is InventoryRequestId => Schema.is(InventoryRequestIdSchema)(value),
 };
 
-export const EmailChangeIdSchema = Schema.TemplateLiteral(["emch_", Schema.String]).pipe(Schema.brand("EmailChangeId"));
+export const EmailChangeIdSchema = Schema.String.pipe(Schema.brand("EmailChangeId"));
 export type EmailChangeId = typeof EmailChangeIdSchema.Type;
 export const EmailChangeId = {
   prefix: "emch_" as const,
@@ -538,7 +446,7 @@ export const EmailChangeId = {
   is: (value: unknown): value is EmailChangeId => Schema.is(EmailChangeIdSchema)(value),
 };
 
-export const DeploymentIdSchema = Schema.TemplateLiteral(["dep_", Schema.String]).pipe(Schema.brand("DeploymentId"));
+export const DeploymentIdSchema = Schema.String.pipe(Schema.brand("DeploymentId"));
 export type DeploymentId = typeof DeploymentIdSchema.Type;
 export const DeploymentId = {
   prefix: "dep_" as const,
@@ -548,7 +456,7 @@ export const DeploymentId = {
   is: (value: unknown): value is DeploymentId => Schema.is(DeploymentIdSchema)(value),
 };
 
-export const JobIdSchema = Schema.TemplateLiteral(["job_", Schema.String]).pipe(Schema.brand("JobId"));
+export const JobIdSchema = Schema.String.pipe(Schema.brand("JobId"));
 export type JobId = typeof JobIdSchema.Type;
 export const JobId = {
   prefix: "job_" as const,
@@ -558,7 +466,7 @@ export const JobId = {
   is: (value: unknown): value is JobId => Schema.is(JobIdSchema)(value),
 };
 
-export const SubscriptionIdSchema = Schema.TemplateLiteral(["sub_", Schema.String]).pipe(Schema.brand("SubscriptionId"));
+export const SubscriptionIdSchema = Schema.String.pipe(Schema.brand("SubscriptionId"));
 export type SubscriptionId = typeof SubscriptionIdSchema.Type;
 export const SubscriptionId = {
   prefix: "sub_" as const,
@@ -568,7 +476,7 @@ export const SubscriptionId = {
   is: (value: unknown): value is SubscriptionId => Schema.is(SubscriptionIdSchema)(value),
 };
 
-export const WebhookIdSchema = Schema.TemplateLiteral(["wh_", Schema.String]).pipe(Schema.brand("WebhookId"));
+export const WebhookIdSchema = Schema.String.pipe(Schema.brand("WebhookId"));
 export type WebhookId = typeof WebhookIdSchema.Type;
 export const WebhookId = {
   prefix: "wh_" as const,
@@ -578,7 +486,7 @@ export const WebhookId = {
   is: (value: unknown): value is WebhookId => Schema.is(WebhookIdSchema)(value),
 };
 
-export const ApplicationUninstallIdSchema = Schema.TemplateLiteral(["un_", Schema.String]).pipe(Schema.brand("ApplicationUninstallId"));
+export const ApplicationUninstallIdSchema = Schema.String.pipe(Schema.brand("ApplicationUninstallId"));
 export type ApplicationUninstallId = typeof ApplicationUninstallIdSchema.Type;
 export const ApplicationUninstallId = {
   prefix: "un_" as const,
@@ -588,7 +496,7 @@ export const ApplicationUninstallId = {
   is: (value: unknown): value is ApplicationUninstallId => Schema.is(ApplicationUninstallIdSchema)(value),
 };
 
-export const ApprovalIdSchema = Schema.TemplateLiteral(["appr_", Schema.String]).pipe(Schema.brand("ApprovalId"));
+export const ApprovalIdSchema = Schema.String.pipe(Schema.brand("ApprovalId"));
 export type ApprovalId = typeof ApprovalIdSchema.Type;
 export const ApprovalId = {
   prefix: "appr_" as const,
@@ -598,7 +506,7 @@ export const ApprovalId = {
   is: (value: unknown): value is ApprovalId => Schema.is(ApprovalIdSchema)(value),
 };
 
-export const RoleIdSchema = Schema.TemplateLiteral(["rol_", Schema.String]).pipe(Schema.brand("RoleId"));
+export const RoleIdSchema = Schema.String.pipe(Schema.brand("RoleId"));
 export type RoleId = typeof RoleIdSchema.Type;
 export const RoleId = {
   prefix: "rol_" as const,
@@ -608,7 +516,7 @@ export const RoleId = {
   is: (value: unknown): value is RoleId => Schema.is(RoleIdSchema)(value),
 };
 
-export const TransferIdSchema = Schema.TemplateLiteral(["tr_", Schema.String]).pipe(Schema.brand("TransferId"));
+export const TransferIdSchema = Schema.String.pipe(Schema.brand("TransferId"));
 export type TransferId = typeof TransferIdSchema.Type;
 export const TransferId = {
   prefix: "tr_" as const,
@@ -618,27 +526,7 @@ export const TransferId = {
   is: (value: unknown): value is TransferId => Schema.is(TransferIdSchema)(value),
 };
 
-export const RegistrationIdSchema = Schema.TemplateLiteral(["reg_", Schema.String]).pipe(Schema.brand("RegistrationId"));
-export type RegistrationId = typeof RegistrationIdSchema.Type;
-export const RegistrationId = {
-  prefix: "reg_" as const,
-  schema: RegistrationIdSchema,
-  make: (): RegistrationId => `reg_${newId()}` as RegistrationId,
-  fromParam: (value: string): RegistrationId => value as RegistrationId,
-  is: (value: unknown): value is RegistrationId => Schema.is(RegistrationIdSchema)(value),
-};
-
-export const AuditEventIdSchema = Schema.TemplateLiteral(["ae_", Schema.String]).pipe(Schema.brand("AuditEventId"));
-export type AuditEventId = typeof AuditEventIdSchema.Type;
-export const AuditEventId = {
-  prefix: "ae_" as const,
-  schema: AuditEventIdSchema,
-  make: (): AuditEventId => `ae_${newId()}` as AuditEventId,
-  fromParam: (value: string): AuditEventId => value as AuditEventId,
-  is: (value: unknown): value is AuditEventId => Schema.is(AuditEventIdSchema)(value),
-};
-
-export const RecoveryIdSchema = Schema.TemplateLiteral(["rec_", Schema.String]).pipe(Schema.brand("RecoveryId"));
+export const RecoveryIdSchema = Schema.String.pipe(Schema.brand("RecoveryId"));
 export type RecoveryId = typeof RecoveryIdSchema.Type;
 export const RecoveryId = {
   prefix: "rec_" as const,
@@ -648,7 +536,7 @@ export const RecoveryId = {
   is: (value: unknown): value is RecoveryId => Schema.is(RecoveryIdSchema)(value),
 };
 
-export const ViolationIdSchema = Schema.TemplateLiteral(["vio_", Schema.String]).pipe(Schema.brand("ViolationId"));
+export const ViolationIdSchema = Schema.String.pipe(Schema.brand("ViolationId"));
 export type ViolationId = typeof ViolationIdSchema.Type;
 export const ViolationId = {
   prefix: "vio_" as const,

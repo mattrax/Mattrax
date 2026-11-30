@@ -1,3 +1,4 @@
+import { EnrollmentId } from "@mattrax/crypto";
 import { EnrollmentQuestion } from "./attributes.js";
 import { HttpApiSchema } from "effect/http-api";
 import { Schema } from "effect";
@@ -102,9 +103,7 @@ export type EnrollmentAttemptOutcome = typeof EnrollmentAttemptOutcome.Type;
 
 export const EnrollmentAttempt = Schema.Struct({
   id: Schema.String,
-  // The enrollment row uses its tenant id as its primary key, so this is a
-  // stable reference to that record rather than a prefixed EnrollmentId.
-  enrollmentId: Schema.String,
+  enrollmentId: EnrollmentId.schema,
   platform: EnrollmentAttemptPlatform,
   outcome: EnrollmentAttemptOutcome,
   detail: Schema.optional(NullableString),
@@ -120,7 +119,7 @@ export const EnrollmentAttemptsResponse = Schema.Struct({
 export type EnrollmentAttemptsResponse = typeof EnrollmentAttemptsResponse.Type;
 
 export const TenantEnrollmentInfo = Schema.Struct({
-  id: Schema.String,
+  id: EnrollmentId.schema,
   code: Schema.optional(NullableString),
   enabledApple: Schema.Boolean,
   enabledWindows: Schema.Boolean,

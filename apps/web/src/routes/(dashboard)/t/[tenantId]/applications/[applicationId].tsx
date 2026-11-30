@@ -1,8 +1,10 @@
+import { DeviceId, GroupId, InstallerId } from "@mattrax/crypto";
 import { useParams } from "@solidjs/router";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useNavigate } from "~/lib/navigation";
 import { Match, Option, Schema } from "effect";
 import { ApplicationNode } from "@mattrax/enterprise-domain/client";
+import type { PatchApplicationAssignmentsRequest } from "@mattrax/enterprise-domain/client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { Checkbox } from "@mattrax/ui";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
@@ -113,10 +115,7 @@ type InstallerDraft = {
   priority: string;
 };
 
-type ApplicationAssignmentPatch = {
-  assign: { groups: string[]; userGroups: string[]; devices: string[] };
-  unassign: { groups: string[]; userGroups: string[]; devices: string[] };
-};
+type ApplicationAssignmentPatch = PatchApplicationAssignmentsRequest;
 
 /** Diff against the loaded row before an optimistic write can hide the change. */
 const applicationAssignmentDiff = (
@@ -156,14 +155,14 @@ const applicationAssignmentDiff = (
 
   return {
     assign: {
-      groups: assignGroups,
-      userGroups: assignUserGroups,
-      devices: assignDevices,
+      groups: assignGroups.map((id) => GroupId.fromParam(id)),
+      userGroups: assignUserGroups.map((id) => GroupId.fromParam(id)),
+      devices: assignDevices.map((id) => DeviceId.fromParam(id)),
     },
     unassign: {
-      groups: unassignGroups,
-      userGroups: unassignUserGroups,
-      devices: unassignDevices,
+      groups: unassignGroups.map((id) => GroupId.fromParam(id)),
+      userGroups: unassignUserGroups.map((id) => GroupId.fromParam(id)),
+      devices: unassignDevices.map((id) => DeviceId.fromParam(id)),
     },
   };
 };
@@ -203,13 +202,12 @@ const sourceLabel = (source: ApplicationNode["source"]) =>
 /** The installer row an unsaved draft should show once it is written to cache. */
 const installerFromDraft = (
   draft: InstallerDraft,
-  index: number,
   previous: ApplicationNode["installers"][number] | undefined,
 ): ApplicationNode["installers"][number] => ({
   ...previous,
-  // The server owns installer ids; a draft without one gets a placeholder that
-  // the settled invalidation replaces.
-  id: draft.id ?? previous?.id ?? `pending-installer:${index}`,
+  // The server owns installer ids; a draft without one gets a real placeholder
+  // that the settled invalidation replaces.
+  id: draft.id ? InstallerId.fromParam(draft.id) : (previous?.id ?? InstallerId.make()),
   platform: draft.platform,
   source: draft.source,
   bundleId: draft.bundleId || null,
@@ -385,7 +383,10 @@ export default function ApplicationDetailPage() {
     for (const group of row()?.groups ?? [])
       if (!names.has(group.id)) names.set(group.id, group.name);
 
-    return [...groupIds()].map((id) => ({ id, name: names.get(id) ?? id }));
+    return [...groupIds()].map((id) => ({
+      id: GroupId.fromParam(id),
+      name: names.get(GroupId.fromParam(id)) ?? id,
+    }));
   };
 
   /** Directory group relations for the checkboxes, named from the directory. */
@@ -397,7 +398,10 @@ export default function ApplicationDetailPage() {
     for (const group of row()?.userGroups ?? [])
       if (!names.has(group.id)) names.set(group.id, group.name);
 
-    return [...userGroupIds()].map((id) => ({ id, name: names.get(id) ?? id }));
+    return [...userGroupIds()].map((id) => ({
+      id: GroupId.fromParam(id),
+      name: names.get(GroupId.fromParam(id)) ?? id,
+    }));
   };
 
   /** Device relations for the checkboxes, named from the cached device list. */
@@ -411,7 +415,10 @@ export default function ApplicationDetailPage() {
     for (const device of row()?.devices ?? [])
       if (!names.has(device.id)) names.set(device.id, device.name);
 
-    return [...deviceIds()].map((id) => ({ id, name: names.get(id) ?? id }));
+    return [...deviceIds()].map((id) => ({
+      id: DeviceId.fromParam(id),
+      name: names.get(DeviceId.fromParam(id)) ?? id,
+    }));
   };
 
   let savedThisRun = false;
@@ -425,7 +432,7 @@ export default function ApplicationDetailPage() {
         removeOnUnassign: draft.removeOnUnassign,
         expectedUpdatedAt: draft.expectedUpdatedAt,
         installers: draft.installers.map((installer) => ({
-          id: installer.id,
+          id: installer.id ? InstallerId.fromParam(installer.id) : undefined,
           platform: installer.platform,
           source: installer.source,
           bundleId: installer.bundleId || null,
@@ -455,10 +462,9 @@ export default function ApplicationDetailPage() {
             name: draft.name,
             notes: draft.notes,
             removeOnUnassign: draft.removeOnUnassign,
-            installers: draft.installers.map((installer, index) =>
+            installers: draft.installers.map((installer) =>
               installerFromDraft(
                 installer,
-                index,
                 current.installers.find((existing) => existing.id === installer.id),
               ),
             ),

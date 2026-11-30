@@ -1,3 +1,4 @@
+import { DeviceId, GroupId } from "@mattrax/crypto";
 import { useParams } from "@solidjs/router";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useNavigate } from "~/lib/navigation";
@@ -269,8 +270,14 @@ export default function ScriptDetailPage() {
 
       return enterprise.patchScriptAssignments(params.tenantId, params.scriptId, {
         assign: {
-          groups: [...nextGroups].filter((id) => !currentGroups.has(id)),
-          devices: [...nextDevices].filter((id) => !currentDevices.has(id)),
+          groups: [...nextGroups].flatMap((id) => {
+            const groupId = GroupId.fromParam(id);
+            return currentGroups.has(groupId) ? [] : [groupId];
+          }),
+          devices: [...nextDevices].flatMap((id) => {
+            const deviceId = DeviceId.fromParam(id);
+            return currentDevices.has(deviceId) ? [] : [deviceId];
+          }),
         },
         unassign: {
           groups: [...currentGroups].filter((id) => !nextGroups.has(id)),
@@ -288,15 +295,24 @@ export default function ScriptDetailPage() {
         ...(devices.data?.rows ?? []).map((device) => [device.id, device.name] as const),
       ]);
 
-      const relation = (ids: Set<string>) =>
-        [...ids].map((id) => ({ id, name: names.get(id) ?? id }));
+      const groupRelation = (ids: Set<string>) =>
+        [...ids].map((id) => ({
+          id: GroupId.fromParam(id),
+          name: names.get(id) ?? id,
+        }));
+
+      const deviceRelation = (ids: Set<string>) =>
+        [...ids].map((id) => ({
+          id: DeviceId.fromParam(id),
+          name: names.get(id) ?? id,
+        }));
 
       return optimisticUpdate<ScriptAssignmentsResponse>(
         qc,
         enterpriseKeys.scriptAssignments(params.tenantId, params.scriptId),
         () => ({
-          groups: relation(groupIds()),
-          devices: relation(selectedDeviceIds()),
+          groups: groupRelation(groupIds()),
+          devices: deviceRelation(selectedDeviceIds()),
         }),
       );
     },

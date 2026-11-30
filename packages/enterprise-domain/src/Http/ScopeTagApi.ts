@@ -1,3 +1,4 @@
+import { ScopeTagId } from "@mattrax/crypto";
 import { Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import {
@@ -11,7 +12,7 @@ import {
   SetScopeTagAssignmentsResponse,
 } from "../ScopeTag.js";
 import { EnterpriseTenantReadErrors, EnterpriseTenantWriteErrors } from "../Errors.js";
-import { TenantParam } from "./Params.js";
+import { TenantAccountParam, TenantParam, TenantScopeTagParam } from "./Params.js";
 
 /**
  * Scope tags for delegated administration.
@@ -34,13 +35,13 @@ export const enterpriseScopeTagApi = HttpApiGroup.make("EnterpriseScopeTag")
       error: EnterpriseTenantWriteErrors,
       params: TenantParam,
       payload: CreateScopeTagRequest,
-      success: Schema.Struct({ id: Schema.String }),
+      success: Schema.Struct({ id: ScopeTagId.schema }),
     }),
   )
   .add(
     HttpApiEndpoint.patch("patchScopeTag", "/v1/tenants/:tenantId/scope-tags/:tagId", {
       error: EnterpriseTenantWriteErrors,
-      params: { tenantId: Schema.String, tagId: Schema.String },
+      params: TenantScopeTagParam,
       payload: PatchScopeTagRequest,
       success: Schema.Struct({ status: Schema.Literal("ok") }),
     }),
@@ -48,7 +49,7 @@ export const enterpriseScopeTagApi = HttpApiGroup.make("EnterpriseScopeTag")
   .add(
     HttpApiEndpoint.delete("deleteScopeTag", "/v1/tenants/:tenantId/scope-tags/:tagId", {
       error: EnterpriseTenantWriteErrors,
-      params: { tenantId: Schema.String, tagId: Schema.String },
+      params: TenantScopeTagParam,
       success: Schema.Struct({ status: Schema.Literal("ok") }),
     }),
   )
@@ -58,7 +59,7 @@ export const enterpriseScopeTagApi = HttpApiGroup.make("EnterpriseScopeTag")
       "/v1/tenants/:tenantId/scope-tags/members/:accountId",
       {
         error: EnterpriseTenantWriteErrors,
-        params: { tenantId: Schema.String, accountId: Schema.String },
+        params: TenantAccountParam,
         payload: SetMemberScopeTagsRequest,
         success: Schema.Struct({ status: Schema.Literal("ok") }),
       },

@@ -1,3 +1,4 @@
+import { MigrationEntryId } from "@mattrax/crypto";
 import { useParams } from "@solidjs/router";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
@@ -112,7 +113,7 @@ export default function MigrationDetailPage(props: { embedded?: boolean } = {}) 
     meta: { inlineError: true },
     mutationFn: (entryIds?: string[]) =>
       enterprise.issueFleetMigrationUnenrol(params.tenantId, migrationId(), {
-        entryIds,
+        entryIds: entryIds?.map((id) => MigrationEntryId.fromParam(id)),
         limit: entryIds ? entryIds.length : batchLimit(),
         confirmSoleCopy: confirmSoleCopy(),
       }),

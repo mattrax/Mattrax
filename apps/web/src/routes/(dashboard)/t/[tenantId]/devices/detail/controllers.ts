@@ -1,3 +1,4 @@
+import { GroupId } from "@mattrax/crypto";
 import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/solid-query";
 import { Match, Option, Schema } from "effect";
 import { optimisticallyPatchItem, optimisticallyRemoveDevices } from "~/lib/optimistic";
@@ -1174,7 +1175,7 @@ export function useDeviceScope(
         ...current,
         groups: current.groups.some((group) => group.id === groupId)
           ? current.groups
-          : [...current.groups, { id: groupId, name }],
+          : [...current.groups, { id: GroupId.fromParam(groupId), name }],
       });
 
       scope.queryClient.setQueriesData(

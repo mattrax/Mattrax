@@ -1,4 +1,4 @@
-import { AttributeId, ExecutionId } from "@mattrax/crypto";
+import { AttributeId, DeviceId, ExecutionId, ScriptId } from "@mattrax/crypto";
 import { Schema } from "effect";
 
 /**
@@ -348,7 +348,7 @@ export const attributeValueLabel = (value: string | null | undefined): string =>
 };
 
 export const AttributeDefinitionRow = Schema.Struct({
-  id: Schema.String,
+  id: AttributeId.schema,
   /** Stable identifier used by the API, CSV import and policy variables. */
   key: Schema.String,
   label: Schema.String,
@@ -359,7 +359,7 @@ export const AttributeDefinitionRow = Schema.Struct({
   /** Who owns the values; `script` attributes reject manual writes. */
   source: AttributeSource,
   /** Script that collects a `script`-sourced value. */
-  scriptId: Schema.optional(Schema.NullOr(Schema.String)),
+  scriptId: Schema.optional(Schema.NullOr(ScriptId.schema)),
   /** JSON key on the script's stdout; null means the attribute key. */
   scriptOutputKey: Schema.optional(Schema.NullOr(Schema.String)),
   /** Resolved binding label, so the dashboard does not need a second request. */
@@ -385,7 +385,7 @@ const AttributeBindingFields = {
   /** Defaults to `manual`. `script` requires `scriptId`. */
   source: Schema.optional(AttributeSource),
   /** Script bound to a `script` attribute; ignored for other sources. */
-  scriptId: Schema.optional(Schema.NullOr(Schema.String)),
+  scriptId: Schema.optional(Schema.NullOr(ScriptId.schema)),
   /** JSON key on stdout; omit to use the attribute key. */
   scriptOutputKey: Schema.optional(Schema.NullOr(Schema.String)),
 };
@@ -475,7 +475,7 @@ export const DeviceAttributeImportResult = Schema.Struct({
   row: Schema.Number,
   serial: Schema.optional(Schema.NullOr(Schema.String)),
   status: Schema.Literals(["updated", "unchanged", "skipped", "error"]),
-  deviceId: Schema.optional(Schema.NullOr(Schema.String)),
+  deviceId: Schema.optional(Schema.NullOr(DeviceId.schema)),
   error: Schema.optional(Schema.NullOr(Schema.String)),
 });
 

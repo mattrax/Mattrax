@@ -10,6 +10,7 @@ import type {
   ApplicationStorefrontRefreshResult,
   RefreshApplicationStorefrontsRequest,
 } from "./Application.js";
+import type { ApplicationId, TenantId } from "@mattrax/crypto";
 
 /* oxlint-disable-next-line typescript/no-explicit-any -- The monolithic service
  * remains incremental migration debt. New vertical slices use typed services;
@@ -77,8 +78,8 @@ export class ApplicationStorefrontService extends Context.Service<
   {
     refresh(
       request: HttpServerRequest,
-      tenantId: string,
-      applicationId: string,
+      tenantId: TenantId,
+      applicationId: ApplicationId,
       payload: RefreshApplicationStorefrontsRequest,
     ): Effect.Effect<
       ApplicationStorefrontRefreshResult,

@@ -13,7 +13,7 @@ import {
   PatchGroupRequest,
 } from "../Group.js";
 import { GroupListResponse, GroupPreviewResponse } from "../Search.js";
-import { TenantIdParam, TenantParam } from "./Params.js";
+import { TenantGroupParam, TenantParam } from "./Params.js";
 
 /**
  * Device group endpoints.
@@ -36,14 +36,14 @@ export const enterpriseGroupApi = HttpApiGroup.make("EnterpriseGroup")
   .add(
     HttpApiEndpoint.get("getGroup", "/v1/tenants/:tenantId/groups/:id", {
       error: EnterpriseTenantReadErrors,
-      params: TenantIdParam,
+      params: TenantGroupParam,
       success: GroupNode,
     }),
   )
   .add(
     HttpApiEndpoint.get("previewGroup", "/v1/tenants/:tenantId/groups/:id/preview", {
       error: EnterpriseTenantReadErrors,
-      params: TenantIdParam,
+      params: TenantGroupParam,
       success: GroupPreviewResponse,
     }),
   )
@@ -66,7 +66,7 @@ export const enterpriseGroupApi = HttpApiGroup.make("EnterpriseGroup")
   .add(
     HttpApiEndpoint.patch("patchGroup", "/v1/tenants/:tenantId/groups/:id", {
       error: EnterpriseConditionalWriteErrors,
-      params: TenantIdParam,
+      params: TenantGroupParam,
       payload: PatchGroupRequest,
       success: GroupOkResponse,
     }),
@@ -74,7 +74,7 @@ export const enterpriseGroupApi = HttpApiGroup.make("EnterpriseGroup")
   .add(
     HttpApiEndpoint.patch("patchGroupMembers", "/v1/tenants/:tenantId/groups/:id/members", {
       error: EnterpriseTenantWriteErrors,
-      params: TenantIdParam,
+      params: TenantGroupParam,
       payload: PatchGroupMembersRequest,
       success: GroupOkResponse,
     }),
@@ -90,7 +90,7 @@ export const enterpriseGroupApi = HttpApiGroup.make("EnterpriseGroup")
   .add(
     HttpApiEndpoint.post("duplicateGroup", "/v1/tenants/:tenantId/groups/:id/duplicate", {
       error: EnterpriseTenantWriteErrors,
-      params: TenantIdParam,
+      params: TenantGroupParam,
       payload: DuplicateRequest,
       success: IdResponse,
     }),

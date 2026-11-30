@@ -100,7 +100,7 @@ export const AddCatalogueTitleRequest = Schema.Struct({
 export type AddCatalogueTitleRequest = typeof AddCatalogueTitleRequest.Type;
 
 export const AddedCatalogueApplication = Schema.Struct({
-  id: Schema.String,
+  id: ApplicationId.schema,
   name: Schema.String,
   platform: ApplicationPlatform,
   methodId: Schema.String,

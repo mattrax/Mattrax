@@ -1,6 +1,6 @@
 import type { RouteParam } from "./transport";
 import { required, endpoint, attributeEndpoint, userEndpoint, identityEndpoint } from "./transport";
-import { GroupId, ProfileId, TokenId, UserId } from "@mattrax/crypto";
+import { DeviceId, GroupId, ProfileId, TokenId, UserId } from "@mattrax/crypto";
 import type { AppleUserActionName } from "@mattrax/enterprise-domain/client";
 import type { AutopilotImportRequest, CreateAutopilotProfileRequest, UpdateAutopilotProfileRequest } from "@mattrax/enterprise-domain/client";
 
@@ -43,7 +43,7 @@ export const createDirectoryClient = () => ({
           tenantId: required(tenantId, "tenantId"),
           userId: required(userId, "userId"),
         },
-        payload: { sourceIds: [...sourceIds] },
+        payload: { sourceIds: sourceIds.map((id) => UserId.fromParam(id)) },
       }),
     ),
   /** Fold duplicate directory people into this one. Directory people only. */
@@ -58,7 +58,10 @@ export const createDirectoryClient = () => ({
           tenantId: required(tenantId, "tenantId"),
           userId: required(userId, "userId"),
         },
-        payload: { ...payload, sourceIds: [...payload.sourceIds] },
+        payload: {
+          ...payload,
+          sourceIds: payload.sourceIds.map((id) => UserId.fromParam(id)),
+        },
       }),
     ),
   /** Add selected directory users to one directory (user) group. */
@@ -69,26 +72,26 @@ export const createDirectoryClient = () => ({
           tenantId: required(tenantId, "tenantId"),
           groupId: required(groupId, "groupId"),
         },
-        payload: { userIds },
+        payload: { userIds: userIds.map((id) => UserId.fromParam(id)) },
       }),
     ),
   getDeviceUsers: (tenantId: RouteParam, id: RouteParam) =>
     endpoint((api) =>
       api.getDeviceUsers({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+        params: { tenantId: required(tenantId, "tenantId"), id: DeviceId.fromParam(required(id, "id")) },
       }),
     ),
   setDeviceUsers: (tenantId: RouteParam, id: RouteParam, userIds: ReadonlyArray<string>) =>
     endpoint((api) =>
       api.setDeviceUsers({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
-        payload: { userIds: [...userIds] },
+        params: { tenantId: required(tenantId, "tenantId"), id: DeviceId.fromParam(required(id, "id")) },
+        payload: { userIds: userIds.map((id) => UserId.fromParam(id)) },
       }),
     ),
   listDeviceAppleUsers: (tenantId: RouteParam, id: RouteParam) =>
     endpoint((api) =>
       api.listDeviceAppleUsers({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+        params: { tenantId: required(tenantId, "tenantId"), id: DeviceId.fromParam(required(id, "id")) },
       }),
     ),
   deviceAppleUserAction: (
@@ -99,7 +102,7 @@ export const createDirectoryClient = () => ({
   ) =>
     endpoint((api) =>
       api.deviceAppleUserAction({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id"), userId: UserId.fromParam(userId) },
+        params: { tenantId: required(tenantId, "tenantId"), id: DeviceId.fromParam(required(id, "id")), userId },
         payload: { action },
       }),
     ),
@@ -113,8 +116,8 @@ export const createDirectoryClient = () => ({
       api.bindAppleUserIdentity({
         params: {
           tenantId: required(tenantId, "tenantId"),
-          id: required(id, "id"),
-          userId: UserId.fromParam(platformUserId),
+          id: DeviceId.fromParam(required(id, "id")),
+          userId: platformUserId,
         },
         payload: { userId: UserId.fromParam(userId) },
       }),
@@ -124,8 +127,8 @@ export const createDirectoryClient = () => ({
       api.unbindAppleUserIdentity({
         params: {
           tenantId: required(tenantId, "tenantId"),
-          id: required(id, "id"),
-          userId: UserId.fromParam(platformUserId),
+          id: DeviceId.fromParam(required(id, "id")),
+          userId: platformUserId,
         },
       }),
     ),
@@ -265,7 +268,7 @@ export const createDirectoryClient = () => ({
         api.linkDirectoryUserSso({
           params: {
             tenantId: required(tenantId, "tenantId"),
-            id: required(directoryUserId, "id"),
+            id: UserId.fromParam(required(directoryUserId, "id")),
           },
         }),
       { stepUp: "sso-policy" },

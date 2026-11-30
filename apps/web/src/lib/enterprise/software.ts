@@ -1,3 +1,4 @@
+import { DeviceId, RestrictedSoftwareId, ScriptId } from "@mattrax/crypto";
 import type { RouteParam } from "./transport";
 import { required, migrationEndpoint, restrictedSoftwareEndpoint, scriptEndpoint } from "./transport";
 import type { CreateFleetMigrationRequest, IssueFleetMigrationUnenrolRequest, CreateScriptRequest, PatchScriptRequest, PatchScriptAssignmentsRequest, RunScriptRequest, ScriptSettings, CreateRestrictedSoftwareRequest, PatchRestrictedSoftwareRequest, PatchRestrictedSoftwareAssignmentsRequest } from "@mattrax/enterprise-domain/client";
@@ -11,7 +12,7 @@ export const createSoftwareClient = () => ({
   getRestrictedSoftware: (tenantId: RouteParam, id: RouteParam) =>
     restrictedSoftwareEndpoint((api) =>
       api.getRestrictedSoftware({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+        params: { tenantId: required(tenantId, "tenantId"), id: RestrictedSoftwareId.fromParam(required(id, "id")) },
       }),
     ),
   createRestrictedSoftware: (tenantId: RouteParam, payload: CreateRestrictedSoftwareRequest) =>
@@ -31,7 +32,7 @@ export const createSoftwareClient = () => ({
     restrictedSoftwareEndpoint(
       (api) =>
         api.patchRestrictedSoftware({
-          params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+          params: { tenantId: required(tenantId, "tenantId"), id: RestrictedSoftwareId.fromParam(required(id, "id")) },
           payload,
         }),
       { stepUp: "restricted-software-change" },
@@ -40,7 +41,7 @@ export const createSoftwareClient = () => ({
     restrictedSoftwareEndpoint(
       (api) =>
         api.deleteRestrictedSoftware({
-          params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+          params: { tenantId: required(tenantId, "tenantId"), id: RestrictedSoftwareId.fromParam(required(id, "id")) },
         }),
       { stepUp: "restricted-software-change" },
     ),
@@ -52,7 +53,7 @@ export const createSoftwareClient = () => ({
     restrictedSoftwareEndpoint(
       (api) =>
         api.patchRestrictedSoftwareAssignments({
-          params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+          params: { tenantId: required(tenantId, "tenantId"), id: RestrictedSoftwareId.fromParam(required(id, "id")) },
           payload,
         }),
       { stepUp: "restricted-software-change" },
@@ -75,7 +76,10 @@ export const createSoftwareClient = () => ({
   getDeviceRestrictedSoftware: (tenantId: RouteParam, id: RouteParam) =>
     restrictedSoftwareEndpoint((api) =>
       api.getDeviceRestrictedSoftware({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+        params: {
+          tenantId: required(tenantId, "tenantId"),
+          id: DeviceId.fromParam(required(id, "id")),
+        },
       }),
     ),
   listScripts: (tenantId: RouteParam) =>
@@ -85,7 +89,7 @@ export const createSoftwareClient = () => ({
   getScript: (tenantId: RouteParam, id: RouteParam) =>
     scriptEndpoint((api) =>
       api.getScript({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+        params: { tenantId: required(tenantId, "tenantId"), id: ScriptId.fromParam(required(id, "id")) },
       }),
     ),
   /**
@@ -103,7 +107,7 @@ export const createSoftwareClient = () => ({
     scriptEndpoint(
       (api) =>
         api.patchScript({
-          params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+          params: { tenantId: required(tenantId, "tenantId"), id: ScriptId.fromParam(required(id, "id")) },
           payload,
         }),
       { stepUp: "script-change" },
@@ -112,14 +116,14 @@ export const createSoftwareClient = () => ({
     scriptEndpoint(
       (api) =>
         api.deleteScript({
-          params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+          params: { tenantId: required(tenantId, "tenantId"), id: ScriptId.fromParam(required(id, "id")) },
         }),
       { stepUp: "script-change" },
     ),
   getScriptAssignments: (tenantId: RouteParam, id: RouteParam) =>
     scriptEndpoint((api) =>
       api.getScriptAssignments({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+        params: { tenantId: required(tenantId, "tenantId"), id: ScriptId.fromParam(required(id, "id")) },
       }),
     ),
   patchScriptAssignments: (
@@ -130,7 +134,7 @@ export const createSoftwareClient = () => ({
     scriptEndpoint(
       (api) =>
         api.patchScriptAssignments({
-          params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+          params: { tenantId: required(tenantId, "tenantId"), id: ScriptId.fromParam(required(id, "id")) },
           payload,
         }),
       { stepUp: "script-change" },
@@ -139,7 +143,7 @@ export const createSoftwareClient = () => ({
     scriptEndpoint(
       (api) =>
         api.runScript({
-          params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+          params: { tenantId: required(tenantId, "tenantId"), id: ScriptId.fromParam(required(id, "id")) },
           payload,
         }),
       { stepUp: "script-run" },
@@ -147,7 +151,7 @@ export const createSoftwareClient = () => ({
   listScriptExecutions: (tenantId: RouteParam, id: RouteParam, deviceId?: string) =>
     scriptEndpoint((api) =>
       api.listScriptExecutions({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+        params: { tenantId: required(tenantId, "tenantId"), id: ScriptId.fromParam(required(id, "id")) },
         query: { deviceId, limit: 100 },
       }),
     ),

@@ -10,8 +10,8 @@ import {
 import type {
   ApplicationInstallerInput,
   BulkUpdateResult,
+  DeviceGroupRelation,
   DeviceHealthLevel,
-  DeviceRelation,
   InvitationRoleOption,
   RegistrationPayload as DomainRegistrationPayload,
   ScriptLanguage as DomainScriptLanguage,
@@ -43,7 +43,7 @@ import type { ScriptLanguage, ScriptRunAs } from "./script-editor-options";
  */
 describe("web aliases match the domain contract", () => {
   it("keeps the aliases assignable in both directions", () => {
-    expectTypeOf<GroupMembership>().toEqualTypeOf<DeviceRelation>();
+    expectTypeOf<GroupMembership>().toEqualTypeOf<DeviceGroupRelation>();
     expectTypeOf<BulkResult>().toEqualTypeOf<BulkUpdateResult>();
     expectTypeOf<ApplicationInstallerPayload>().toEqualTypeOf<ApplicationInstallerInput>();
     expectTypeOf<HealthLevel>().toEqualTypeOf<DeviceHealthLevel>();

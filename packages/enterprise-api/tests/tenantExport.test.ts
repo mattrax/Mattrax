@@ -457,11 +457,12 @@ describe("tenant import", () => {
     )!;
 
     expect(importedEnrollment).toMatchObject({
-      id: result.tenantId,
+      id: expect.stringMatching(/^en_/),
       code: "enroll-acme",
       enabledAssetTag: true,
       maxDevices: 42,
     });
+    expect(importedEnrollment.id).not.toBe(result.tenantId);
 
     const importedPreRegistration = context.db.store.device_pre_registration.find(
       (row: any) => row.organizationId === result.tenantId,

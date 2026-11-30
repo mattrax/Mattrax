@@ -1,3 +1,4 @@
+import { WidgetId } from "@mattrax/crypto";
 import type { RouteParam } from "./transport";
 import { required, endpoint, dashboardEndpoint } from "./transport";
 import type { DashboardQueryRequest, DashboardReportFormat, CreateDashboardReportRequest, PatchDashboardReportRequest, DashboardSummary, CreateDashboardWidgetRequest, PatchDashboardWidgetRequest } from "@mattrax/enterprise-domain/client";
@@ -96,7 +97,9 @@ export const createDashboardsClient = () => ({
           tenantId: required(tenantId, "tenantId"),
           dashboardId: required(dashboardId, "dashboardId"),
         },
-        payload: { widgets },
+        payload: {
+          widgets: widgets.map((widget) => ({ ...widget, id: WidgetId.fromParam(widget.id) })),
+        },
       }),
     ),
   queryDashboard: (tenantId: RouteParam, payload: DashboardQueryRequest) =>

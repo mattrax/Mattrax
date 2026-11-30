@@ -1,7 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import type {
+  DeviceGroupRelation,
   DeviceHealthLevel,
-  DeviceRelation,
   DeviceRow,
 } from "@mattrax/enterprise-domain/client";
 import { Show } from "solid-js";
@@ -11,10 +11,10 @@ import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle }
 export type ChipTone = "success" | "warning" | "danger" | "brand" | "muted";
 
 /**
- * A device's group membership row. This is the device relation the API already
+ * A device's group membership row. This is the group relation the API already
  * returns; the detail page only reads it, so it stays the domain shape.
  */
-export type GroupMembership = DeviceRelation;
+export type GroupMembership = DeviceGroupRelation;
 
 export type GroupMembershipState = {
   resolved: boolean;

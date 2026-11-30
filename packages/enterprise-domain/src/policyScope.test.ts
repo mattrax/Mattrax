@@ -1,3 +1,4 @@
+import { PolicyId } from "@mattrax/crypto";
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import { enterpriseAttributeApi } from "./Http/AttributeApi.ts";
@@ -48,7 +49,7 @@ describe("policy scope contract", () => {
             {
               kind: "mttx.apple.device",
               reason: "higher-priority",
-              winnerPolicyId: "policy-2",
+              winnerPolicyId: PolicyId.fromParam("pl_policy-2"),
               winnerPolicyName: "Security",
               winnerPriority: 10,
             },
