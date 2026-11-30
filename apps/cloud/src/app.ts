@@ -6,16 +6,18 @@ import {
   Effect,
   Exit,
   Layer,
+  Option,
   Predicate,
   Schema,
+  Scope,
   Tracer,
 } from "effect";
 import { HttpApiBuilder, OpenApi } from "effect/http-api";
-import { HttpRouter, HttpServer, HttpServerResponse } from "effect/http";
+import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { version } from "../package.json" with { type: "json" };
 import { servedApiRoot } from "./api-root.ts";
 import { Http } from "@yielded/auth";
-import type { AuthLiveOptions } from "@mattrax/enterprise-backend";
+import type { AuthLiveOptions, AuthLiveServices } from "@mattrax/enterprise-backend";
 import {
   EnterpriseErrorDiagnostics,
   WINDOWS_DIAGNOSTICS_MAX_BYTES,
@@ -339,6 +341,27 @@ const authHttps = Http.make(appAuth, {
     .filter(Boolean),
 });
 
+/**
+ * The upstream auth HTTP combinators do not preserve the requirement channel
+ * through this composition. Name the one requirement the app must satisfy —
+ * the auth services from `authLive` — without erasing the layer's output or
+ * error channel.
+ */
+const authHandlerLayer = authHttps.handlers(apiRoot);
+
+const authHandlers = authHandlerLayer as Layer.Layer<
+  Layer.Success<typeof authHandlerLayer>,
+  Layer.Error<typeof authHandlerLayer>,
+  HttpRouter.HttpRouter | HttpRouter.Request<"Requires", AuthLiveServices>
+>;
+
+const authMiddleware = <A, E, R>(layer: Layer.Layer<A, E, R>) =>
+  authHttps.middleware(layer) as Layer.Layer<
+    A,
+    E | Layer.Error<typeof authHandlerLayer>,
+    R | HttpRouter.HttpRouter | HttpRouter.Request<"Requires", AuthLiveServices>
+  >;
+
 // Proof delivery is not part of authentication: passkeys never leave the
 // browser and verification codes are delivered by EnterpriseAuth.
 
@@ -392,11 +415,11 @@ const applicationHandlers = Layer.mergeAll(
   HttpApiBuilder.group(apiRoot, "RestrictedSoftwareApi", restrictedSoftwareHandlers),
   HttpApiBuilder.group(apiRoot, "RestrictedSoftwareAgentApi", restrictedSoftwareAgentHandlers),
   HttpApiBuilder.group(apiRoot, "AppleDM", appleMdmHandlers),
-).pipe(authHttps.middleware);
+).pipe(authMiddleware);
 
 const handlersLayer = Layer.mergeAll(
   applicationHandlers,
-  authHttps.handlers(apiRoot),
+  authHandlers,
   // The services deployment owns Stripe and pushes entitlements here.
   billingEntitlementRoutes({ token: apiEnv.SERVICES_TOKEN }),
   HttpRouter.add("GET", "/api/health", HttpServerResponse.text("ok")),
@@ -1291,6 +1314,70 @@ const makeAppLayer = (
 };
 
 /**
+ * Services the fetch entrypoint supplies to the router. The list is explicit:
+ * `makeRequestContext` adds each key with `Context.add`, so a renamed or
+ * removed service fails to compile instead of disappearing into an untyped
+ * string-keyed map.
+ */
+export type AppRequestServices =
+  | EnterpriseAnalyticsService
+  | SoftwareUpdateBackground
+  | BackgroundDeliveryKeepAlive
+  | LoginAttemptBackground;
+
+type RequestServiceValues = {
+  readonly analytics: EnterpriseAnalyticsService["Service"];
+  readonly softwareUpdate: SoftwareUpdateBackground["Service"];
+  readonly backgroundDelivery: BackgroundDeliveryKeepAlive["Service"];
+  readonly loginAttempts: LoginAttemptBackground["Service"];
+  readonly parentSpan: Option.Option<Tracer.AnySpan>;
+};
+
+const makeRequestContext = (services: RequestServiceValues): Context.Context<AppRequestServices> =>
+  Context.empty().pipe(
+    Context.add(EnterpriseAnalyticsService, services.analytics),
+    Context.add(SoftwareUpdateBackground, services.softwareUpdate),
+    Context.add(BackgroundDeliveryKeepAlive, services.backgroundDelivery),
+    Context.add(LoginAttemptBackground, services.loginAttempts),
+    Context.addOrOmit(Tracer.ParentSpan, services.parentSpan),
+  );
+
+type AppLayer = ReturnType<typeof makeAppLayer>;
+
+type RouterRequestServices = Exclude<
+  | HttpRouter.Request.Only<"Requires", Layer.Services<AppLayer>>
+  | HttpRouter.Request.Only<"GlobalRequires", Layer.Services<AppLayer>>,
+  Layer.Success<AppLayer> | Scope.Scope | HttpServerRequest.HttpServerRequest
+>;
+
+type Equal<A, B> =
+  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
+
+type Expect<T extends true> = T;
+
+/**
+ * Compile-time guard: the request context must contain exactly the services
+ * this entrypoint knows how to build. Adding a service to the context without
+ * updating the declaration fails here.
+ */
+export type RequestServicesAreExplicit = Expect<
+  Equal<
+    AppRequestServices,
+    | EnterpriseAnalyticsService
+    | SoftwareUpdateBackground
+    | BackgroundDeliveryKeepAlive
+    | LoginAttemptBackground
+  >
+>;
+
+/**
+ * Compile-time guard: no route may leave an unnamed request requirement after
+ * the app layer provides its services. A future `any` or `unknown` in this
+ * position would break the typed `Context` passed to `toWebHandler`.
+ */
+export type RouterRequestServicesAreEmpty = Expect<Equal<RouterRequestServices, never>>;
+
+/**
  * Build a Web handler for an environment. `toWebHandler` owns the layer's scope
  * and serves every request through it; the Cloudflare entry rebuilds per
  * request (one isolate, short-lived), while the Node entry caches it so the
@@ -1302,16 +1389,8 @@ const getAppHandler = (
   httpClientLayer: Layer.Layer<HttpClient.HttpClient>,
   backgroundDelivery: BackgroundDeliveryService | undefined,
 ) => {
-  // SAFETY: makeAppLayer returns the combined router/service layer; the web
-  // handler only reads the router and server services from its output. The
-  // layer's inferred requirement channel includes framework request services
-  // that `toWebHandler` cannot name, so the assertion stays at this boundary.
   return HttpRouter.toWebHandler(
-    makeAppLayer(env, cryptoLayer, httpClientLayer, backgroundDelivery) as Layer.Layer<
-      unknown,
-      unknown,
-      HttpRouter.HttpRouter
-    >,
+    makeAppLayer(env, cryptoLayer, httpClientLayer, backgroundDelivery),
   );
 };
 
@@ -1598,18 +1677,19 @@ export const createApiRuntime = (
 
           // The root span becomes the parent of every span the handler creates
           // (including `@effect/sql` query spans), which is what makes the
-          // trace ids on the log line join up.
-          const requestServices = new Map<string, unknown>([
-            [EnterpriseAnalyticsService.key, analytics],
-            [SoftwareUpdateBackground.key, softwareUpdateRequestService(ctx)],
-            [BackgroundDeliveryKeepAlive.key, backgroundDeliveryKeepAlive(ctx)],
-            [LoginAttemptBackground.key, loginAttemptBackground(ctx)],
-          ]);
-
-          if (trace) requestServices.set(Tracer.ParentSpan.key, trace.span);
+          // trace ids on the log line join up. The context is built from typed
+          // keys, so a request service added to the router without being
+          // supplied here fails to compile.
+          const requestContext = makeRequestContext({
+            analytics,
+            softwareUpdate: softwareUpdateRequestService(ctx),
+            backgroundDelivery: backgroundDeliveryKeepAlive(ctx),
+            loginAttempts: loginAttemptBackground(ctx),
+            parentSpan: Option.fromUndefinedOr(trace?.span),
+          });
 
           const handler = await appHandler(env);
-          response = await handler.handler(deviceRequest, Context.makeUnsafe(requestServices));
+          response = await handler.handler(deviceRequest, requestContext);
         }
       } catch (error) {
         uncaught = error;

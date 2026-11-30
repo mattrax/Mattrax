@@ -399,7 +399,7 @@ export { makeAuthLive, sessionCookie } from "./Account/auth.ts";
 export { makeAppAuth } from "./Account/auth.ts";
 export type { AppAuthService } from "./Account/auth.ts";
 
-export type { AuthLiveOptions } from "./Account/auth.ts";
+export type { AuthLiveOptions, AuthLiveServices } from "./Account/auth.ts";
 
 export { makeEnterpriseAuthLive } from "./Identity/enterpriseAuth.ts";
 
