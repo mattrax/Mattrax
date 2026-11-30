@@ -8,6 +8,11 @@ import type { ServicesDb } from "./db.ts";
 import { StripeService } from "@mattrax/effect-stripe";
 import type { StripeClientLike, StripeCustomer } from "@mattrax/effect-stripe";
 import { servicesSchema as schema } from "./schema.ts";
+import {
+  DeploymentIdentityInput,
+  registerDeploymentIdentity,
+  verifyDeploymentRequestSignature,
+} from "./deploymentIdentity.ts";
 
 /**
  * Cloud billing for self-hosted deployments.
@@ -88,10 +93,15 @@ const CheckoutBody = Schema.Struct({
   trialDays: Schema.optional(Schema.NullOr(Schema.Number)),
 });
 
+/** Usage and identity registration are tiny JSON documents. */
+const MAX_USAGE_BODY_BYTES = 16 * 1_024;
+
 const UsageBody = Schema.Struct({
   origin: Schema.String,
   deviceCount: Schema.Number,
   tenantCount: Schema.Number,
+  /** Present so the first usage call can register the deployment key. */
+  identity: Schema.optional(DeploymentIdentityInput),
 });
 
 const bodyOf = <A>(
@@ -102,6 +112,36 @@ const bodyOf = <A>(
     Effect.map((body) => Option.getOrUndefined(Schema.decodeUnknownOption(codec)(body))),
     Effect.catch(() => Effect.succeed(undefined)),
   );
+
+/**
+ * Read the exact text once, then decode it. Signed usage calls need the raw
+ * bytes that were signed, not a parsed object re-serialised later.
+ */
+const rawBodyOf = <A>(
+  request: HttpServerRequest.HttpServerRequest,
+  codec: Schema.Decoder<A>,
+): Effect.Effect<{ readonly body: A; readonly text: string } | undefined> =>
+  request.text.pipe(
+    Effect.flatMap((text) =>
+      new TextEncoder().encode(text).byteLength > MAX_USAGE_BODY_BYTES
+        ? Effect.fail(new Error("The request body is too large."))
+        : Effect.succeed(text),
+    ),
+    Effect.map((text) => {
+      const parsed = Option.getOrUndefined(Schema.decodeUnknownOption(codec)(safeJsonBody(text)));
+
+      return parsed ? { body: parsed, text } : undefined;
+    }),
+    Effect.catch(() => Effect.succeed(undefined)),
+  );
+
+const safeJsonBody = (text: string): Schema.Json | undefined => {
+  try {
+    return Option.getOrUndefined(Schema.decodeUnknownOption(Schema.Json)(JSON.parse(text)));
+  } catch {
+    return undefined;
+  }
+};
 
 /** Resolve a deployment licence by the SHA-256 hash of its key. */
 export const deploymentLicenseIdForKeyHash = (db: ServicesDb, hash: string) =>
@@ -453,15 +493,42 @@ const routes = ({ priceId }: LicenseBillingConfig) =>
 
         if (!license) return problem("Unauthorized.", 401);
 
-        const body = yield* bodyOf(request, UsageBody);
+        const parsed = yield* rawBodyOf(request, UsageBody);
 
-        if (!body) return problem("Invalid request body.", 400);
+        if (!parsed) return problem("Invalid request body.", 400);
 
+        const { body, text } = parsed;
         const bound = yield* bindDeploymentLicenseOrigin(license, body.origin);
 
         if (!bound) return problem("Licence origin does not match.", 403);
 
         const db = yield* Db;
+
+        // The first call from a new installation registers its public key.
+        // This is authenticated by the licence bearer and is idempotent.
+        if (body.identity) {
+          const registered = yield* Effect.option(
+            registerDeploymentIdentity(db, {
+              licenseId: bound.id,
+              identity: body.identity,
+            }),
+          );
+
+          if (Option.isNone(registered))
+            return problem("The deployment identity could not be registered.", 409);
+        }
+
+        const signature = yield* verifyDeploymentRequestSignature(db, {
+          licenseId: bound.id,
+          method: "POST",
+          path: "/api/platform/billing/usage",
+          body: text,
+          headers: request.headers,
+        });
+
+        // A caller that attempted a signature must not fall back silently.
+        if (signature.kind === "invalid") return problem("Invalid deployment signature.", 401);
+
         const now = new Date();
 
         yield* db

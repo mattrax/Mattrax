@@ -6,6 +6,8 @@ export * from "./billingService.ts";
 
 export * from "./billingWebhook.ts";
 
+export * from "./deploymentIdentity.ts";
+
 export * from "./entitlementSync.ts";
 
 export * from "./hostedBillingRoutes.ts";

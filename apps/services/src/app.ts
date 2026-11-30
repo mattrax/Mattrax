@@ -17,6 +17,7 @@ import { postHogProxyRoutes } from "./ingest.ts";
 import type { PostHogProxyConfig } from "./ingest.ts";
 import { apnsIdentityRoutes } from "./apnsIdentity.ts";
 import type { ApnsIdentityConfig } from "./apnsIdentity.ts";
+import { deploymentIdentityRoutes } from "./deploymentIdentity.ts";
 
 const json = (body: Schema.Json, status = 200) => HttpServerResponse.jsonUnsafe(body, { status });
 
@@ -121,6 +122,7 @@ export const makeServicesLayer = (config: ServicesAppConfig) => {
     }),
     postHogProxyRoutes(config.postHogProxy),
     apnsIdentityRoutes(config.apnsIdentity ?? {}),
+    deploymentIdentityRoutes(),
   );
 
   return routes.pipe(

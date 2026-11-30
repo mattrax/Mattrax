@@ -149,6 +149,13 @@ filtering. Query strings, fragments and autocaptured element text are sanitised 
 an event leaves the browser, so device names, serials, emails and tokens are not sent by
 autocapture.
 
+On a self-hosted deployment, API-side `deployment_id` is derived from the deployment's
+public Ed25519 fingerprint rather than the shared `selfhost` label, so server events from
+one installation remain grouped across restarts and image updates. The dashboard's
+browser events still carry the build hash until that Worker is wired to the same identity.
+See [Deployment identity](/operations/deployment-identity) for what is sent and how the
+key is rotated.
+
 The API captures product events server-side so usage is not lost to ad blockers or client
 failures:
 

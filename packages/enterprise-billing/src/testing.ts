@@ -67,6 +67,7 @@ export const makeServicesTestDatabase = async (): Promise<ServicesTestDatabase> 
     },
     clear: async () => {
       for (const table of [
+        "services_deployment_identity",
         "services_apns_identity_rate_limit",
         "services_apns_identity_request",
         "services_apns_identity_approval",

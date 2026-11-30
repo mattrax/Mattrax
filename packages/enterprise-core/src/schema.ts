@@ -814,10 +814,11 @@ export const passkeyRegistrationMapping: AppPasskeyRegistrationMapping = {
           email: registration.email,
           // The grant is mandatory and is rechecked at eligibility, in this
           // insert, and by finalEligibility before the credential commits.
-          // SAFETY: Drizzle executes this predicate inside the insert; the
-          // generated insert type only knows the decoded boolean.
-          // oxlint-disable-next-line quality/no-chained-type-assertions -- Drizzle executes the predicate; the insert type only knows the decoded boolean.
-          emailVerified: sql`exists(select 1 from ${registrationVerification} where ${registrationVerification.email} = ${registration.email} and ${registrationVerification.grant} = ${registration.grant} and ${registrationVerification.verifiedAt} is not null and ${registrationVerification.verifiedAt} <= current_timestamp(3) and ${registrationVerification.expiresAt} > current_timestamp(3))` as unknown as boolean,
+          // Drizzle executes this predicate inside the insert; the generated
+          // insert type only knows the decoded boolean.
+          emailVerified:
+            // oxlint-disable-next-line quality/no-chained-type-assertions -- Drizzle executes the predicate; the insert type only knows the decoded boolean.
+            sql`exists(select 1 from ${registrationVerification} where ${registrationVerification.email} = ${registration.email} and ${registrationVerification.grant} = ${registration.grant} and ${registrationVerification.verifiedAt} is not null and ${registrationVerification.verifiedAt} <= current_timestamp(3) and ${registrationVerification.expiresAt} > current_timestamp(3))` as unknown as boolean,
           image: null,
           disabled: false,
           source: "manual",
@@ -1869,9 +1870,7 @@ export const appleByodConfig = mysqlTable(
     domain: shortText("domain"),
     /** Last successful public-origin verification of the discovery document. */
     validatedAt: timestamp("validated_at"),
-    hardwareValidationRequired: boolean("hardware_validation_required")
-      .notNull()
-      .default(true),
+    hardwareValidationRequired: boolean("hardware_validation_required").notNull().default(true),
     /** Set by an operator after a real-device account-driven enrollment. */
     hardwareValidatedAt: timestamp("hardware_validated_at"),
     createdAt: timestamp("created_at").notNull(),
@@ -5163,10 +5162,9 @@ export const scepIssuedCertificate = mysqlTable(
      * directory person who signed in, so the EnrollmentUserID channel binds
      * without guessing from a user-supplied account string.
      */
-    byodEnrollmentId: shortText("byod_enrollment_id").references(
-      () => appleByodEnrollment.id,
-      { onDelete: "set null" },
-    ),
+    byodEnrollmentId: shortText("byod_enrollment_id").references(() => appleByodEnrollment.id, {
+      onDelete: "set null",
+    }),
     /**
      * SHA-256 of the issuing CA certificate. Rows issued before rotation keep
      * naming the CA that signed them so the overlap can be audited and a
@@ -5201,10 +5199,9 @@ export const scepChallenge = mysqlTable(
       .references(() => organization.id, { onDelete: "cascade" }),
     enrollmentId: shortText("enrollment_id").notNull(),
     /** Set for a BYOD profile challenge; copied to the issued identity row. */
-    byodEnrollmentId: shortText("byod_enrollment_id").references(
-      () => appleByodEnrollment.id,
-      { onDelete: "set null" },
-    ),
+    byodEnrollmentId: shortText("byod_enrollment_id").references(() => appleByodEnrollment.id, {
+      onDelete: "set null",
+    }),
     expiresAt: timestamp("expires_at").notNull(),
     consumedAt: timestamp("consumed_at"),
     createdAt: timestamp("created_at").notNull(),
@@ -5569,8 +5566,36 @@ export const fleetMigrationDevice = mysqlTable(
   ],
 );
 
+/**
+ * The server key pair that identifies this self-hosted deployment.
+ *
+ * One row per deployment. The private key is sealed with `AUTH_SECRET`; only
+ * the public key and its fingerprint are published or sent to services. The
+ * row lives in MySQL so losing the storage volume does not lose the identity.
+ */
+export const deploymentIdentity = mysqlTable(
+  "deployment_identity",
+  {
+    /** Singleton key. The deployment has exactly one active identity. */
+    id: id().primaryKey(),
+    /** base64url raw Ed25519 public key. */
+    publicKey: varchar("public_key", { length: 64 }).notNull(),
+    /** `sha256:<64 hex>` over the raw public key. */
+    fingerprint: shortText("fingerprint").notNull(),
+    algorithm: varchar("algorithm", { length: 16 }).notNull().default("Ed25519"),
+    /** base64url PKCS#8 private key sealed with AUTH_SECRET (AES-256-GCM). */
+    sealedPrivateKey: text("sealed_private_key").notNull(),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+    /** Set when an operator rotates the local identity to a new key. */
+    rotatedAt: timestamp("rotated_at"),
+  },
+  (table) => [uniqueIndex("deployment_identity_fingerprint_unique").on(table.fingerprint)],
+);
+
 export const relations = defineRelations(
   {
+    deploymentIdentity,
     fleetMigration,
     fleetMigrationDevice,
     account,

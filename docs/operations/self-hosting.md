@@ -466,10 +466,11 @@ The hosted services origin at `https://services.mattrax.app` is built into the
 release (there is no endpoint to configure) and handles licence billing plus
 optional vendor signing of APNs CSRs.
 
-| Feature         | Configuration         | Data sent                                                                                                                         |
-| --------------- | --------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| Licence billing | `MATTRAX_LICENSE_KEY` | A daily count of enrolled devices and tenants, plus the licence summary, portal, checkout and invoice requests an owner starts.   |
-| Vendor APNs CSR | `MATTRAX_LICENSE_KEY` | The deployment origin and the public APNs CSR (public key, tenant name and id). The vendor signs it; the private key stays local. |
+| Feature             | Configuration         | Data sent                                                                                                                                            |
+| ------------------- | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Licence billing     | `MATTRAX_LICENSE_KEY` | A daily count of enrolled devices and tenants, plus the licence summary, portal, checkout and invoice requests an owner starts.                      |
+| Vendor APNs CSR     | `MATTRAX_LICENSE_KEY` | The deployment origin and the public APNs CSR (public key, tenant name and id). The vendor signs it; the private key stays local.                    |
+| Deployment identity | `MATTRAX_LICENSE_KEY` | The public Ed25519 key and fingerprint, plus a signature over usage and heartbeat calls. See [Deployment identity](/operations/deployment-identity). |
 
 The licence key is issued against the cloud billing account (see
 [Operations](/admin/operations#deployment-licences)) and authenticates billing

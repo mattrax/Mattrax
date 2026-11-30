@@ -1,9 +1,8 @@
 import { Effect, Option, Schema } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
-import {
-  EnterpriseNotConfigured,
-  EnterpriseStripeError,
-} from "@mattrax/enterprise-domain";
+import { deploymentRequestHeaders } from "@mattrax/crypto";
+import type { DeploymentRequestSigner } from "./deploymentIdentity.ts";
+import { EnterpriseNotConfigured, EnterpriseStripeError } from "@mattrax/enterprise-domain";
 
 /**
  * Shared HTTP plumbing for the two billing clients.
@@ -74,7 +73,16 @@ export type BillingTransport = {
   /** Whether a 503 means this deployment has no billing configuration. */
   readonly notConfiguredOn503?: boolean;
   /** Per-deployment request body wrapper (the licence client adds its origin). */
-  readonly wrap?: (body: Readonly<Record<string, Schema.Json>>) => Readonly<Record<string, Schema.Json>>;
+  readonly wrap?: (
+    body: Readonly<Record<string, Schema.Json>>,
+  ) => Readonly<Record<string, Schema.Json>>;
+  /**
+   * Optional Ed25519 deployment signer. Older services ignore the headers; a
+   * deployment that has not registered a key simply omits them.
+   */
+  readonly sign?: DeploymentRequestSigner;
+  /** Paths services actually verifies. Omit to sign every request. */
+  readonly signPaths?: ReadonlyArray<string>;
 };
 
 /**
@@ -94,22 +102,48 @@ export const postBillingJson = (
         billingFailure(cause instanceof Error ? cause.message : "Invalid billing URL"),
     });
 
-    const client =
-      Option.getOrUndefined(yield* Effect.serviceOption(HttpClient.HttpClient));
+    const client = Option.getOrUndefined(yield* Effect.serviceOption(HttpClient.HttpClient));
 
     if (!client)
       return yield* Effect.fail(billingFailure("The billing HTTP client is not configured."));
 
     const payload = transport.wrap ? transport.wrap(body) : body;
+    const payloadText = JSON.stringify(payload);
+    const signer = transport.sign;
+    const shouldSign =
+      signer !== undefined &&
+      (transport.signPaths === undefined || transport.signPaths.includes(path));
+    const signature =
+      shouldSign && signer
+        ? Option.getOrUndefined(
+            yield* Effect.option(
+              signer.signRequest({
+                method: "POST",
+                path: new URL(target).pathname,
+                body: payloadText,
+              }),
+            ),
+          )
+        : undefined;
 
     const exchange = Effect.gen(function* () {
-      const response = yield* client.execute(
-        HttpClientRequest.post(target).pipe(
-          HttpClientRequest.bearerToken(transport.token),
-          HttpClientRequest.acceptJson,
-          HttpClientRequest.bodyText(JSON.stringify(payload), "application/json"),
-        ),
+      let request = HttpClientRequest.post(target).pipe(
+        HttpClientRequest.bearerToken(transport.token),
+        HttpClientRequest.acceptJson,
+        HttpClientRequest.bodyText(payloadText, "application/json"),
       );
+
+      if (signature && transport.sign)
+        request = HttpClientRequest.setHeaders(
+          request,
+          deploymentRequestHeaders(
+            transport.sign.fingerprint,
+            signature.timestamp,
+            signature.signature,
+          ),
+        );
+
+      const response = yield* client.execute(request);
 
       return { status: response.status, text: yield* response.text };
     }).pipe(
