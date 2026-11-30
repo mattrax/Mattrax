@@ -6,7 +6,6 @@
   },
   "references": [
     { "path": "../crypto" },
-    { "path": "../enterprise-core" },
     { "path": "../enterprise-tokens" },
     { "path": "../plist" }
   ],

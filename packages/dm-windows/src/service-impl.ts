@@ -1,4 +1,4 @@
-import { Cause, Effect, Predicate, Schema } from "effect";
+import { Cause, Effect, Predicate } from "effect";
 import {
   deserializeSoapElementNode,
   parseSoapEnvelope,
@@ -7,12 +7,6 @@ import {
 } from "@mattrax/soap";
 import type { ParsedSoapEnvelope } from "@mattrax/soap";
 import { WssSecurityExtNs } from "@mattrax/soap";
-import { MdmOrigin } from "@mattrax/management-backend";
-import type {
-  ManagementBackend,
-  WindowsFailurePhase,
-  WindowsManagementScope,
-} from "@mattrax/management-backend";
 import {
   DiscoverRequest,
   DiscoverResponse,
@@ -38,10 +32,12 @@ import {
 } from "./syncml.js";
 import { WindowsMdmError, WindowsMdmService } from "./service.js";
 import type { WindowsMdmRequestContext, WindowsMdmServiceContract } from "./service.js";
-
-const ManagementCheckinEvent = Schema.TaggedStruct("ManagementCheckin", {
-  deviceId: Schema.String,
-});
+import type {
+  WindowsCheckinPortContract,
+  WindowsFailurePhase,
+  WindowsManagementScope,
+} from "./port.js";
+import { WindowsCheckinError } from "./port.js";
 
 const action = {
   discovery:
@@ -140,42 +136,45 @@ function policyResponse(policy: {
  * the Worker's startup closure for Apple-only and browser-only traffic.
  */
 export const makeWindowsMdmService = (
-  backend: ManagementBackend["Service"],
+  port: WindowsCheckinPortContract,
   config: { origin: string; providerId?: string },
 ): WindowsMdmServiceContract => {
-  const mdmOrigin = new MdmOrigin({ url: config.origin });
+  const mdmOrigin = { url: config.origin };
   const providerId = config.providerId ?? "Mattrax";
   const url = (path: string) => `${config.origin}/mdm/windows/${path}`;
 
   /**
-   * `UnknownDevice` covers an invalid/expired tenant token as well as an
-   * unknown device. Give the operator a concrete recovery step instead of
-   * leaking the generic backend error into the SOAP fault.
+   * The port only exposes the decisions this layer makes. An unknown device
+   * covers an invalid/expired tenant token as well as an unknown device, so
+   * give the operator a concrete recovery step instead of leaking the generic
+   * failure into the SOAP fault.
    *
-   * A backend failure carries whether it was written to the durable
-   * history, so an unattributable failure is still recorded here.
+   * A port failure carries whether the backend already wrote it to the
+   * durable history, so an unattributable failure is still recorded here.
    */
-  const backendRecorded = (cause: unknown): boolean =>
-    Schema.is(Schema.Struct({ recorded: Schema.optional(Schema.Boolean) }))(cause)
-      ? cause.recorded === true
-      : false;
+  const protocolFailure = (cause: unknown): WindowsCheckinError | undefined =>
+    Predicate.isTagged(cause, "WindowsCheckinError")
+      ? (cause as WindowsCheckinError)
+      : undefined;
 
-  const backendError = (message: string, cause: unknown) => {
-    const recorded = backendRecorded(cause);
+  const checkinError = (message: string, cause: unknown) => {
+    const failure = protocolFailure(cause);
+    const recorded = failure?.recorded === true;
+    const backendCause = failure?.cause ?? cause;
 
-    if (Predicate.isTagged(cause, "UnknownDevice"))
+    if (failure?.kind === "unknown_device")
       return new WindowsMdmError({
         message:
           "This Windows enrollment link is invalid or has expired. Open a fresh enrollment link from the tenant's enrollment page.",
-        cause,
+        cause: backendCause,
         code: "unknown_device",
         recorded,
       });
 
     return new WindowsMdmError({
       message,
-      cause,
-      code: Predicate.isTagged(cause, "InternalServerError") ? "internal_error" : undefined,
+      cause: backendCause,
+      code: failure?.kind === "internal_error" ? "internal_error" : undefined,
       recorded,
     });
   };
@@ -192,7 +191,7 @@ export const makeWindowsMdmService = (
     deviceId?: string,
   ) =>
     Effect.suspend(() => {
-      const record = backend.windowsRecordFailure;
+      const record = port.recordFailure;
 
       // A shutdown or client abort is not a Windows failure.
       if (!record || Cause.hasInterrupts(cause)) return Effect.void;
@@ -209,11 +208,12 @@ export const makeWindowsMdmService = (
 
       if (mdmError?.recorded) return Effect.void;
 
+      const portError = protocolFailure(error);
       const code =
         mdmError?.code ??
-        (Predicate.isTagged(error, "UnknownDevice")
+        (portError?.kind === "unknown_device"
           ? "unknown_device"
-          : Predicate.isTagged(error, "InternalServerError")
+          : portError?.kind === "internal_error"
             ? "internal_error"
             : "soap_fault");
 
@@ -289,8 +289,8 @@ export const makeWindowsMdmService = (
           ),
         );
 
-        const result = yield* backend
-          .windowsDiscovery({
+        const result = yield* port
+          .discovery({
             ...req.request,
             mdmOrigin,
             emailAddress: req.request.emailAddress,
@@ -298,7 +298,7 @@ export const makeWindowsMdmService = (
             clientIp: context.clientIp,
             userAgent: context.userAgent,
           })
-          .pipe(Effect.mapError((cause) => backendError("Discovery backend failed", cause)));
+          .pipe(Effect.mapError((cause) => checkinError("Discovery backend failed", cause)));
 
         const response: DiscoverResponse = {
           discoverResult: {
@@ -355,13 +355,14 @@ export const makeWindowsMdmService = (
           ),
         );
 
-        const policy = yield* backend
-          .getWindowsEnrollmentPolicy(token, {
+        const policy = yield* port
+          .policy({
+            authToken: token,
             tenantToken: context.tenantToken,
             clientIp: context.clientIp,
             userAgent: context.userAgent,
           })
-          .pipe(Effect.mapError((cause) => backendError("Policy backend failed", cause)));
+          .pipe(Effect.mapError((cause) => checkinError("Policy backend failed", cause)));
 
         const responseBody = yield* serializeSoapElement(
           GetPoliciesResponse,
@@ -433,9 +434,9 @@ export const makeWindowsMdmService = (
           identityCertificateDerBase64: context.identityCertificateDerBase64,
         };
 
-        const result = yield* backend
-          .windowsEnroll(enrollment)
-          .pipe(Effect.mapError((cause) => backendError("Enrollment backend failed", cause)));
+        const result = yield* port
+          .enroll(enrollment)
+          .pipe(Effect.mapError((cause) => checkinError("Enrollment backend failed", cause)));
 
         // Keep the tenant token on the management URL too. The certificate
         // OU remains the authoritative identity, but preserving the token
@@ -525,30 +526,15 @@ export const makeWindowsMdmService = (
           mdmOrigin,
         };
 
-        const backendResponse = yield* backend
-          .windowsManagementCheckin(scope, toManagementRequest(sync))
+        // The port owns persistence, including recording the check-in event.
+        // The protocol only turns the returned commands into SyncML.
+        const backendResponse = yield* port
+          .checkin({ scope, request: toManagementRequest(sync) })
           .pipe(
             Effect.withSpan("mdm.windows.backend.checkin", { kind: "client" }),
-            Effect.mapError((cause) => backendError("Management backend failed", cause)),
+            Effect.mapError((cause) => checkinError("Management backend failed", cause)),
           );
 
-        // The event is an acknowledgement (a command result or the tail of
-        // enrollment). The backend records its own failure, but it must be
-        // logged instead of disappearing: the device already has its
-        // response, so this never changes the SyncML status.
-        yield* backend
-          .windowsDeviceEvent(scope, ManagementCheckinEvent.make({ deviceId: scope.deviceId }))
-          .pipe(
-            Effect.catchCause((cause) =>
-              Cause.hasInterrupts(cause)
-                ? Effect.failCause(
-                    Cause.fromReasons<never>(cause.reasons.filter(Cause.isInterruptReason)),
-                  )
-                : Effect.logWarning(
-                    `Windows device event failed for ${scope.deviceId}: ${String(cause)}`,
-                  ),
-            ),
-          );
         const response: SyncMLType = fromManagementResponse(sync, backendResponse);
 
         return yield* serializeSyncML(response).pipe(

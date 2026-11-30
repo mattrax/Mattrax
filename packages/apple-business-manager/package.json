@@ -11,11 +11,9 @@
   },
   "dependencies": {
     "@mattrax/crypto": "workspace:*",
-    "@mattrax/enterprise-core": "workspace:*",
     "@mattrax/enterprise-tokens": "workspace:*",
     "@mattrax/plist": "workspace:*",
     "asn1js": "catalog:",
-    "drizzle-orm": "catalog:",
     "effect": "catalog:",
     "pkijs": "catalog:"
   },

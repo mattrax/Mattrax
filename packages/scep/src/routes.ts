@@ -63,43 +63,15 @@ const scepErrorStatus = (error: ScepError): number => {
   return 500;
 };
 
-const getHandler = (request: HttpServerRequest.HttpServerRequest) =>
-  Effect.gen(function* () {
-    const url = new URL(request.url, "http://localhost");
+type GetResponder<R> = (
+  scep: ScepServiceTag["Service"],
+  scope: ScepCaScope,
+) => Effect.Effect<HttpServerResponse.HttpServerResponse, ScepError, R>;
 
-    if (isLegacyPath(url.pathname)) return legacyResponse();
-
-    const scope = parseScope(url.pathname);
-
-    if (!scope) return HttpServerResponse.text("Invalid SCEP path", { status: 400 });
-
-    const scep = yield* ScepServiceTag;
-    const operation = url.searchParams.get("operation") ?? "";
-
-    switch (operation) {
-      case "GetCACaps": {
-        const caps = yield* scep.getCaCaps();
-
-        return HttpServerResponse.text(caps, {
-          contentType: "text/plain",
-        });
-      }
-
-      case "GetCACert": {
-        const cert = yield* scep.getCaCert(scope);
-
-        return HttpServerResponse.uint8Array(new Uint8Array(cert.raw), {
-          contentType: cert.isPkcs7
-            ? "application/x-x509-ca-ra-cert"
-            : "application/x-x509-ca-cert",
-        });
-      }
-
-      default: {
-        return HttpServerResponse.text("Invalid SCEP operation", { status: 400 });
-      }
-    }
-  }).pipe(
+const settleGet = <R>(
+  effect: Effect.Effect<HttpServerResponse.HttpServerResponse, ScepError, R>,
+): Effect.Effect<HttpServerResponse.HttpServerResponse, never, R> =>
+  effect.pipe(
     Effect.tapError((err) =>
       err.reason === "internal" || err.reason === "body_read_failed"
         ? Effect.logError("SCEP infrastructure failure", {
@@ -110,8 +82,77 @@ const getHandler = (request: HttpServerRequest.HttpServerRequest) =>
     ),
     Effect.match({
       onSuccess: (val) => val,
-      onFailure: (err) =>
-        HttpServerResponse.text("Error", { status: scepErrorStatus(err) }),
+      onFailure: (err) => HttpServerResponse.text("Error", { status: scepErrorStatus(err) }),
+    }),
+  );
+
+const respondWithCaps = (scep: ScepServiceTag["Service"]) =>
+  Effect.map(scep.getCaCaps(), (caps) =>
+    HttpServerResponse.text(caps, { contentType: "text/plain" }),
+  );
+
+const respondWithCaCert = (scep: ScepServiceTag["Service"], scope: ScepCaScope) =>
+  Effect.map(scep.getCaCert(scope), (cert) =>
+    HttpServerResponse.uint8Array(new Uint8Array(cert.raw), {
+      contentType: cert.isPkcs7 ? "application/x-x509-ca-ra-cert" : "application/x-x509-ca-cert",
+    }),
+  );
+
+/**
+ * A GET handler pinned to one operation. The returned effect requires only the
+ * persistence port that operation's responder names, so a GetCACaps-only route
+ * can be mounted without any CA store.
+ */
+const getHandlerFor =
+  <R>(operation: string, respond: GetResponder<R>) =>
+  (request: HttpServerRequest.HttpServerRequest) =>
+    settleGet(
+      Effect.gen(function* () {
+        const url = new URL(request.url, "http://localhost");
+
+        if (isLegacyPath(url.pathname)) return legacyResponse();
+
+        const scope = parseScope(url.pathname);
+
+        if (!scope) return HttpServerResponse.text("Invalid SCEP path", { status: 400 });
+
+        if ((url.searchParams.get("operation") ?? "") !== operation)
+          return HttpServerResponse.text("Invalid SCEP operation", { status: 400 });
+
+        const scep = yield* ScepServiceTag;
+
+        return yield* respond(scep, scope);
+      }),
+    );
+
+const getCapsHandler = getHandlerFor("GetCACaps", respondWithCaps);
+
+const getCaCertHandler = getHandlerFor("GetCACert", respondWithCaCert);
+
+/** The full GET handler: GetCACaps plus GetCACert. */
+const getHandler = (request: HttpServerRequest.HttpServerRequest) =>
+  settleGet(
+    Effect.gen(function* () {
+      const url = new URL(request.url, "http://localhost");
+
+      if (isLegacyPath(url.pathname)) return legacyResponse();
+
+      const scope = parseScope(url.pathname);
+
+      if (!scope) return HttpServerResponse.text("Invalid SCEP path", { status: 400 });
+
+      const scep = yield* ScepServiceTag;
+
+      switch (url.searchParams.get("operation") ?? "") {
+        case "GetCACaps":
+          return yield* respondWithCaps(scep);
+
+        case "GetCACert":
+          return yield* respondWithCaCert(scep, scope);
+
+        default:
+          return HttpServerResponse.text("Invalid SCEP operation", { status: 400 });
+      }
     }),
   );
 
@@ -169,6 +210,24 @@ const postHandler = (
         HttpServerResponse.text("Invalid SCEP request", { status: scepErrorStatus(err) }),
     }),
   );
+
+/**
+ * GetCACaps only. This layer has no persistence requirement at all, so it can
+ * be mounted by a deployment that owns no CA store or issuance ledger.
+ */
+export const scepGetCACapsRoutes = Layer.mergeAll(
+  HttpRouter.add("GET", SCEP_PREFIX, getCapsHandler),
+  HttpRouter.add("GET", `${SCEP_PREFIX}/:organizationId`, getCapsHandler),
+);
+
+/**
+ * GetCACert only. Bootstrapping a tenant CA is the operation's sole storage
+ * dependency, so this layer requires ScepCaStore and no other port.
+ */
+export const scepGetCACertRoutes = Layer.mergeAll(
+  HttpRouter.add("GET", SCEP_PREFIX, getCaCertHandler),
+  HttpRouter.add("GET", `${SCEP_PREFIX}/:organizationId`, getCaCertHandler),
+);
 
 export const scepRoutesWith = (maxBodySize = SCEP_MAX_BODY_SIZE) =>
   Layer.mergeAll(
