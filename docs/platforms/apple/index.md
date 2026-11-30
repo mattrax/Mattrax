@@ -460,8 +460,9 @@ The flow is:
 1. An operator enables the deployment licence (`MATTRAX_LICENSE_KEY`). The request is also
    gated on an active Mattrax subscription and a manual approval record for that licence.
 2. **Settings → Management → Apple push** shows one of: subscription required, awaiting
-   approval, approved, revoked, expired, or the service is unavailable. Only **approved**
-   enables **Download CSR**.
+   approval, approved, revoked, expired, or the service is unavailable. The status is
+   advisory: **Download CSR** always remains available and uses the manual BYO path when
+   vendor signing is not approved.
 3. Download the CSR plist. The CSR contains the deployment's public key, the tenant name and
    id; the plist contains that CSR, the vendor certificate chain and the vendor signature.
 4. Sign in at <https://identity.apple.com/pushcert/> with **your own Apple Account**, upload
@@ -479,8 +480,10 @@ step: Mattrax does not take over the Apple Account and does not issue push certi
 
 Revoking approval stops new vendor signatures but does not invalidate a certificate already
 issued by Apple. Existing push delivery and the BYO-certificate path keep working. If the
-services API returns an error, or the deployment has no vendor client, use the manual CSR
-path: generate the plist locally and upload the certificate you signed yourself.
+services API returns any error, or the deployment has no vendor client, **Download CSR**
+falls back to the manual path automatically: generate the plist locally and upload the
+certificate you signed yourself. Approval status never blocks that fallback, so upgrading an
+existing licensed deployment does not strand its certificate workflow.
 
 ## Scripts
 

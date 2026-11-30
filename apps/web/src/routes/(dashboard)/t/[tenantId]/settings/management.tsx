@@ -94,13 +94,6 @@ export default function ManagementSettingsPage() {
 
   const apnsIdentity = useQuery(() => enterpriseQueries.apnsIdentity(params.tenantId));
 
-  /** A configured identity gate must close Download CSR until it is approved. */
-  const identityBlocksCsr = () => {
-    const identity = apnsIdentity.data;
-
-    return Boolean(identity?.available && identity.state !== "approved");
-  };
-
   const identityNotice = () => {
     const identity = apnsIdentity.data;
 
@@ -586,9 +579,14 @@ export default function ManagementSettingsPage() {
                 <Chip capitalize tone={presentation().tone}>
                   {presentation().label}
                 </Chip>
-                <p class="min-w-0 flex-1 leading-relaxed text-muted-foreground">
-                  {identity().message || presentation().description}
-                </p>
+                <div class="min-w-0 flex-1">
+                  <p class="leading-relaxed text-muted-foreground">
+                    {identity().message || presentation().description}
+                  </p>
+                  <p class="mt-1 text-muted-foreground">
+                    Download CSR still generates the manual CSR you can sign at Apple yourself.
+                  </p>
+                </div>
               </div>
             );
           }}
@@ -652,7 +650,7 @@ export default function ManagementSettingsPage() {
           }
         >
           <div class="mt-4 flex flex-wrap gap-2">
-            <Button variant="outline" onClick={downloadCsr} disabled={identityBlocksCsr()}>
+            <Button variant="outline" onClick={downloadCsr}>
               <Download class="size-4" />
               Download CSR
             </Button>
@@ -666,12 +664,8 @@ export default function ManagementSettingsPage() {
         </Show>
         <Show when={apnsIdentity.data?.available && apnsIdentity.data.state === "approved"}>
           <p class="mt-3 text-xs text-muted-foreground">
-            Vendor signing approved
-            <Show when={apnsIdentity.data?.approval?.approvedBy}>
-              {" "}
-              by {apnsIdentity.data?.approval?.approvedBy}
-            </Show>
-            . The CSR is signed by Mattrax; the Apple account and push certificate stay yours.
+            Vendor signing approved. The CSR is signed by Mattrax; the Apple account and push
+            certificate stay yours.
           </p>
         </Show>
 

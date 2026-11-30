@@ -48,14 +48,15 @@ const parse = (argv: ReadonlyArray<string>): Parsed => {
   return { command, flags };
 };
 
-const usage = [
+export const apnsIdentityUsage = [
   "Usage: pnpm --filter @mattrax/services apns:identity <command> [options]",
   "",
   "Commands:",
   "  approve --license <id> --by <operator> [--note <text>]",
-  "  revoke  --license <id> [--by <operator>] [--note <text>]",
+  "  revoke  --license <id> --by <operator> [--note <text>]",
   "  list    [--json]",
   "  status  --license <id> [--json]",
+  "  prune   [--days <n>]",
 ].join("\n");
 
 type LicenseRow = {
@@ -99,12 +100,13 @@ const findLicense = async (query: ApnsIdentityQuery, id: string) => {
 };
 
 const approvalRows = async (query: ApnsIdentityQuery, licenseId?: string) => {
-  const sql = `SELECT a.license_id, a.approved_at, a.approved_by, a.note, a.revoked_at,
-       a.created_at, a.updated_at, l.name, l.status, l.plan
-     FROM services_apns_identity_approval a
-     LEFT JOIN services_deployment_license l ON l.id = a.license_id
-     ${licenseId ? "WHERE a.license_id = ?" : ""}
-     ORDER BY a.updated_at DESC`;
+  const sql = `SELECT l.id AS license_id, l.name, l.status, l.plan,
+       a.approved_at, a.approved_by, a.note, a.revoked_at, a.revoked_by,
+       a.revoked_note, a.updated_at AS approval_updated_at
+     FROM services_deployment_license l
+     LEFT JOIN services_apns_identity_approval a ON a.license_id = l.id
+     ${licenseId ? "WHERE l.id = ?" : ""}
+     ORDER BY COALESCE(a.updated_at, l.updated_at) DESC`;
 
   return query(sql, licenseId ? [licenseId] : []);
 };
@@ -116,8 +118,9 @@ const describe = (row: D1Row) =>
     `plan:    ${text(row.plan) ?? "-"}`,
     `status:  ${text(row.status) ?? "-"}`,
     `approved: ${iso(row.approved_at) ?? "pending"} by ${text(row.approved_by) ?? "-"}`,
-    `revoked: ${iso(row.revoked_at) ?? "no"}`,
+    `revoked: ${iso(row.revoked_at) ?? "no"}${text(row.revoked_by) ? ` by ${text(row.revoked_by)}` : ""}`,
     `note:    ${text(row.note) ?? "-"}`,
+    `revoke note: ${text(row.revoked_note) ?? "-"}`,
   ].join("\n");
 
 export const runApnsIdentityCommand = async (
@@ -128,7 +131,32 @@ export const runApnsIdentityCommand = async (
   const json = flags.has("json");
 
   if (!command || command === "help" || flags.has("help"))
-    return { code: command ? 0 : 1, lines: [usage] };
+    return { code: command ? 0 : 1, lines: [apnsIdentityUsage] };
+
+  if (command === "prune") {
+    const rawDays = flags.get("days");
+    const days = rawDays === undefined ? 365 : Number(rawDays);
+
+    if (!Number.isSafeInteger(days) || days < 1)
+      return { code: 1, lines: ["--days must be a positive integer."] };
+
+    const cutoff = Date.now() - days * 86_400_000;
+    const requests = await query(
+      "DELETE FROM services_apns_identity_request WHERE created_at < ?",
+      [cutoff],
+    );
+    const limiters = await query(
+      "DELETE FROM services_apns_identity_rate_limit WHERE updated_at < ?",
+      [cutoff],
+    );
+
+    return {
+      code: 0,
+      lines: [
+        `Pruned ${requests.changes} identity request(s) and ${limiters.changes} rate-limit row(s) older than ${days} day(s).`,
+      ],
+    };
+  }
 
   const licenseId = flags.get("license")?.trim();
 
@@ -146,9 +174,10 @@ export const runApnsIdentityCommand = async (
   }
 
   if (command !== "approve" && command !== "revoke" && command !== "status")
-    return { code: 1, lines: [`Unknown command: ${command}`, "", usage] };
+    return { code: 1, lines: [`Unknown command: ${command}`, "", apnsIdentityUsage] };
 
-  if (!licenseId) return { code: 1, lines: [`--license is required.\n\n${usage}`] };
+  if (!licenseId)
+    return { code: 1, lines: [`--license is required.\n\n${apnsIdentityUsage}`] };
 
   const license = await findLicense(query, licenseId);
 
@@ -172,10 +201,16 @@ export const runApnsIdentityCommand = async (
   }
 
   const now = Date.now();
-  const by = flags.get("by")?.trim() || "operator";
+  const by = flags.get("by")?.trim();
   const note = flags.get("note")?.trim() || null;
 
   if (command === "approve") {
+    if (!by)
+      return {
+        code: 1,
+        lines: ["--by is required so the approval has an accountable operator."],
+      };
+
     await query(
       `INSERT INTO services_apns_identity_approval
          (license_id, approved_at, approved_by, note, revoked_at, created_at, updated_at)
@@ -196,21 +231,28 @@ export const runApnsIdentityCommand = async (
   }
 
   const existing = await approvalRows(query, license.id);
+  const approval = existing.rows[0];
 
-  if (existing.rows.length === 0)
+  if (!approval || !iso(approval.approved_at))
     return {
       code: 1,
       lines: [`Licence ${license.id} has no approval to revoke.`],
     };
 
+  if (!by)
+    return {
+      code: 1,
+      lines: ["--by is required so the revocation has an accountable operator."],
+    };
+
   await query(
     `UPDATE services_apns_identity_approval
         SET revoked_at = ?,
-            approved_by = COALESCE(?, approved_by),
-            note = COALESCE(?, note),
+            revoked_by = ?,
+            revoked_note = ?,
             updated_at = ?
       WHERE license_id = ?`,
-    [now, flags.get("by")?.trim() || null, note, now, license.id],
+    [now, by, note, now, license.id],
   );
 
   return {

@@ -156,6 +156,8 @@ export const apnsIdentityApproval = sqliteTable("services_apns_identity_approval
   approvedBy: shortText("approved_by").notNull(),
   note: text("note"),
   revokedAt: timestamp("revoked_at"),
+  revokedBy: shortText("revoked_by"),
+  revokedNote: text("revoked_note"),
   createdAt: timestamp("created_at").notNull(),
   updatedAt: timestamp("updated_at").notNull(),
 });
@@ -178,7 +180,11 @@ export const apnsIdentityRequest = sqliteTable(
     certificateSigningRequest: text("certificate_signing_request").notNull(),
     signature: text("signature").notNull(),
     certificateChain: text("certificate_chain").notNull(),
+    /** Thumbprint of the vendor certificate that produced this signature. */
+    vendorCertificateSha256: shortText("vendor_certificate_sha256"),
+    vendorCertificateNotAfter: timestamp("vendor_certificate_not_after"),
     createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at"),
   },
   (table) => [
     uniqueIndex("services_apns_identity_request_csr_unique").on(table.licenseId, table.csrSha256),

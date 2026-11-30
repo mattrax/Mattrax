@@ -4,6 +4,7 @@ import { Effect, Layer } from "effect";
 import { sql } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { pemEncode } from "../../../packages/crypto/src/crypto.ts";
+import { createApnsCsrDer } from "@mattrax/apns";
 import {
   createTestApnsCertificate,
   createTestApnsKeys,
@@ -24,18 +25,25 @@ const fixtureCsr = readFileSync(
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 
-const createVendor = async () => {
-  const keyPair = await createTestApnsKeys();
+const createVendor = async (
+  options: {
+    readonly keyPair?: CryptoKeyPair;
+    readonly notBefore?: Date;
+    readonly notAfter?: Date;
+  } = {},
+) => {
+  const keyPair = options.keyPair ?? (await createTestApnsKeys());
   const certificate = await createTestApnsCertificate({
     keyPair,
     topic: "com.apple.mgmt.External.vendor",
     commonName: "APNs Vendor",
     organization: "Mattrax",
-    notBefore: new Date(now.getTime() - 60_000),
-    notAfter: new Date(now.getTime() + 365 * 86_400_000),
+    notBefore: options.notBefore ?? new Date(now.getTime() - 60_000),
+    notAfter: options.notAfter ?? new Date(now.getTime() + 365 * 86_400_000),
   });
 
   return {
+    keyPair,
     certificatePem: certificate.pem,
     privateKeyPem: pemEncode(
       "PRIVATE KEY",
@@ -43,6 +51,8 @@ const createVendor = async () => {
     ),
   };
 };
+
+
 
 describe("services APNs identity routes", () => {
   let fixture: ServicesTestDatabase;
@@ -59,6 +69,7 @@ describe("services APNs identity routes", () => {
         rateLimit: 5,
         rateLimitWindowSeconds: 60,
         now: () => now,
+        allowSelfSignedVendor: true,
       },
       ...overrides,
     }).handler;
@@ -126,6 +137,16 @@ describe("services APNs identity routes", () => {
     organizationalUnit: "tenant-fixture",
   };
 
+  const anotherCsr = async () => {
+    const keyPair = await createTestApnsKeys();
+    const der = await createApnsCsrDer(keyPair, {
+      organization: "Acme",
+      organizationalUnit: "tenant-fixture",
+    });
+
+    return { ...csrBody, csr: Buffer.from(new Uint8Array(der)).toString("base64") };
+  };
+
   beforeEach(async () => {
     fixture = await makeServicesTestDatabase();
     vendor = await createVendor();
@@ -142,6 +163,18 @@ describe("services APNs identity routes", () => {
     const response = await post(handlerFor(), "/v1/apns/identity/csr", csrBody, "Bearer wrong");
 
     expect(response.status).toBe(401);
+  });
+
+  it("rejects an oversized request body before parsing JSON", async () => {
+    await activeLicense();
+    await approve();
+
+    const response = await post(handlerFor(), "/v1/apns/identity/csr", {
+      ...csrBody,
+      csr: "A".repeat(40 * 1_024),
+    });
+
+    expect(response.status).toBe(400);
   });
 
   it("requires an active subscription before issuing", async () => {
@@ -189,6 +222,7 @@ describe("services APNs identity routes", () => {
 
     expect(issued.requestId).toMatch(/^apns_[0-9a-f]{32}$/);
     expect(atob(issued.plist)).toContain("PushCertSignature");
+    expect(first.headers.get("cache-control")).toBe("no-store");
 
     const second = await post(handler, "/v1/apns/identity/csr", csrBody);
 
@@ -210,16 +244,19 @@ describe("services APNs identity routes", () => {
       apnsIdentity: {
         vendorCertificatePem: vendor.certificatePem,
         vendorPrivateKeyPem: vendor.privateKeyPem,
-        rateLimit: 2,
+        rateLimit: 1,
         rateLimitWindowSeconds: 60,
         now: () => now,
+        allowSelfSignedVendor: true,
       },
     });
 
-    expect((await post(handler, "/v1/apns/identity/csr", csrBody)).status).toBe(200);
+    const first = await post(handler, "/v1/apns/identity/csr", csrBody);
+    expect(first.status).toBe(200);
+    // The same CSR is an idempotent retry and does not charge the window.
     expect((await post(handler, "/v1/apns/identity/csr", csrBody)).status).toBe(200);
 
-    const limited = await post(handler, "/v1/apns/identity/csr", csrBody);
+    const limited = await post(handler, "/v1/apns/identity/csr", await anotherCsr());
 
     expect(limited.status).toBe(429);
     await expect(limited.json()).resolves.toMatchObject({ state: "error" });
@@ -255,13 +292,215 @@ describe("services APNs identity routes", () => {
           rateLimit: 5,
           rateLimitWindowSeconds: 60,
           now: () => now,
+          allowSelfSignedVendor: true,
         },
       }),
       "/v1/apns/identity/csr",
       csrBody,
     );
 
-    expect(response.status).toBe(502);
-    await expect(response.text()).resolves.not.toContain("invalid");
+    expect(response.status).toBe(503);
+    const text = await response.text();
+
+    expect(JSON.parse(text)).toMatchObject({ state: "error" });
+    expect(text).not.toContain("invalid");
+  });
+
+  it("requires a future non-null period end", async () => {
+    await seedLicense({ status: "active" });
+    await approve();
+
+    const response = await post(handlerFor(), "/v1/apns/identity/status", { origin });
+    const status = (await response.json()) as { state: string; subscription: { active: boolean } };
+
+    expect(status.state).toBe("not_subscribed");
+    expect(status.subscription.active).toBe(false);
+  });
+
+  it("reports a revoked approval", async () => {
+    await activeLicense();
+    await approve();
+    await Effect.runPromise(
+      fixture.db
+        .update(servicesSchema.apnsIdentityApproval)
+        .set({ revokedAt: now, revokedBy: "ops@mattrax.test", revokedNote: "offboarded" })
+        .where(sql`license_id = 'lic_1'`),
+    );
+
+    const response = await post(handlerFor(), "/v1/apns/identity/status", { origin });
+
+    await expect(response.json()).resolves.toMatchObject({
+      state: "revoked",
+      approval: { approvedAt: now.toISOString(), revokedAt: now.toISOString() },
+    });
+  });
+
+  it("reports an expired vendor certificate", async () => {
+    await activeLicense();
+    await approve();
+    const expired = await createVendor({
+      notBefore: new Date(now.getTime() - 10 * 86_400_000),
+      notAfter: new Date(now.getTime() - 86_400_000),
+    });
+
+    const response = await post(
+      handlerFor({
+        apnsIdentity: {
+          vendorCertificatePem: expired.certificatePem,
+          vendorPrivateKeyPem: expired.privateKeyPem,
+          now: () => now,
+          allowSelfSignedVendor: true,
+        },
+      }),
+      "/v1/apns/identity/status",
+      { origin },
+    );
+
+    await expect(response.json()).resolves.toMatchObject({ state: "expired" });
+  });
+
+  it("rejects a licence used from a different origin", async () => {
+    await seedLicense({
+      status: "active",
+      periodEnd: new Date(now.getTime() + 86_400_000),
+      origin: "https://other.example",
+    });
+    await approve();
+
+    const response = await post(handlerFor(), "/v1/apns/identity/status", { origin });
+
+    expect(response.status).toBe(403);
+  });
+
+  it("rejects a combined certificate and private key PEM", async () => {
+    await activeLicense();
+    await approve();
+    const combined = `${vendor.certificatePem}\n${vendor.privateKeyPem}`;
+
+    const response = await post(
+      handlerFor({
+        apnsIdentity: {
+          vendorCertificatePem: combined,
+          vendorPrivateKeyPem: vendor.privateKeyPem,
+          now: () => now,
+          allowSelfSignedVendor: true,
+        },
+      }),
+      "/v1/apns/identity/status",
+      { origin },
+    );
+    const text = await response.text();
+
+    expect(text).not.toContain("PRIVATE KEY");
+    expect(JSON.parse(text)).toMatchObject({ state: "error" });
+  });
+
+  it("rejects a vendor certificate whose key does not match", async () => {
+    await activeLicense();
+    await approve();
+    const other = await createVendor();
+
+    const response = await post(
+      handlerFor({
+        apnsIdentity: {
+          vendorCertificatePem: vendor.certificatePem,
+          vendorPrivateKeyPem: other.privateKeyPem,
+          now: () => now,
+          allowSelfSignedVendor: true,
+        },
+      }),
+      "/v1/apns/identity/status",
+      { origin },
+    );
+
+    await expect(response.json()).resolves.toMatchObject({ state: "error" });
+  });
+
+  it("re-signs a stored request after vendor certificate rotation", async () => {
+    await activeLicense();
+    await approve();
+
+    const first = await post(handlerFor(), "/v1/apns/identity/csr", csrBody);
+    const firstBody = (await first.json()) as {
+      plist: string;
+      signature: string;
+      certificateChain: string;
+    };
+
+    const rotated = await createVendor();
+    const second = await post(
+      handlerFor({
+        apnsIdentity: {
+          vendorCertificatePem: rotated.certificatePem,
+          vendorPrivateKeyPem: rotated.privateKeyPem,
+          now: () => now,
+          allowSelfSignedVendor: true,
+        },
+      }),
+      "/v1/apns/identity/csr",
+      csrBody,
+    );
+    const secondBody = (await second.json()) as {
+      plist: string;
+      signature: string;
+      certificateChain: string;
+    };
+
+    expect(second.status).toBe(200);
+    expect(secondBody.signature).not.toBe(firstBody.signature);
+    expect(secondBody.certificateChain).toContain(rotated.certificatePem.trim().split("\n")[0]);
+
+    const rows = await fixture.all<{ count: number; vendor_certificate_sha256: string }>(
+      sql`SELECT COUNT(*) AS count, MIN(vendor_certificate_sha256) AS vendor_certificate_sha256 FROM services_apns_identity_request`,
+    );
+    expect(rows[0]?.count).toBe(1);
+    expect(rows[0]?.vendor_certificate_sha256).not.toBe("");
+  });
+
+  it("rolls the rate-limit window over", async () => {
+    await activeLicense();
+    await approve();
+    let current = now;
+    const handler = handlerFor({
+      apnsIdentity: {
+        vendorCertificatePem: vendor.certificatePem,
+        vendorPrivateKeyPem: vendor.privateKeyPem,
+        rateLimit: 1,
+        rateLimitWindowSeconds: 60,
+        now: () => current,
+        allowSelfSignedVendor: true,
+      },
+    });
+
+    expect((await post(handler, "/v1/apns/identity/csr", await anotherCsr())).status).toBe(200);
+    expect((await post(handler, "/v1/apns/identity/csr", await anotherCsr())).status).toBe(429);
+
+    current = new Date(now.getTime() + 61_000);
+    expect((await post(handler, "/v1/apns/identity/csr", await anotherCsr())).status).toBe(200);
+  });
+
+  it("is idempotent under concurrent requests", async () => {
+    await activeLicense();
+    await approve();
+    const handler = handlerFor();
+
+    const [left, right] = await Promise.all([
+      post(handler, "/v1/apns/identity/csr", csrBody),
+      post(handler, "/v1/apns/identity/csr", csrBody),
+    ]);
+    const [leftBody, rightBody] = (await Promise.all([
+      left.json(),
+      right.json(),
+    ])) as Array<{ requestId: string; plist: string }>;
+
+    expect(left.status).toBe(200);
+    expect(right.status).toBe(200);
+    expect(leftBody.requestId).toBe(rightBody.requestId);
+    expect(leftBody.plist).toBe(rightBody.plist);
+
+    const rows = await fixture.all<{ count: number }>(
+      sql`SELECT COUNT(*) AS count FROM services_apns_identity_request`,
+    );
+    expect(rows[0]?.count).toBe(1);
   });
 });

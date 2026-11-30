@@ -11,8 +11,14 @@ import {
   generateCaKeyPair,
   pemEncode,
   sealSecret,
+  toArrayBuffer,
 } from "@mattrax/crypto";
-import { ApnsError, generateApnsKeyPair, makeApnsService } from "@mattrax/apns";
+import {
+  ApnsError,
+  buildApnsCsrPlist,
+  generateApnsKeyPair,
+  makeApnsService,
+} from "@mattrax/apns";
 import { AndroidManagement, GoogleApiError } from "@mattrax/dm-android";
 import {
   EnterpriseBadRequest,
@@ -3670,25 +3676,33 @@ describe("enterprise service APNs", () => {
       available: true,
       state: "approved",
       message: "Approved",
-      approval: {
-        approvedAt: new Date(NOW).toISOString(),
-        approvedBy: "ops@mattrax.test",
-        note: null,
-        revokedAt: null,
-      },
+      approval: { approvedAt: new Date(NOW).toISOString(), revokedAt: null },
     };
+    const vendorKeys = await generateApnsKeyPair();
+    const vendorPem = await testCertificate({ keyPair: vendorKeys, topic: "vendor" });
+    const vendorKeyPem = pemEncode(
+      "PRIVATE KEY",
+      await crypto.subtle.exportKey("pkcs8", vendorKeys.privateKey),
+    );
     const apnsIdentity: ApnsIdentityClient = {
       status: () => Effect.succeed(status),
       requestCsr: (input) => {
         requests.push(input);
 
-        return Effect.succeed({
-          requestId: "apns_0123456789abcdef0123456789abcdef",
-          plist: "cGxpc3Q=",
-          certificateSigningRequest: input.csrDer,
-          signature: "c2lnbmF0dXJl",
-          certificateChain: "Y2hhaW4=",
-          issuedAt: new Date(NOW).toISOString(),
+        return Effect.promise(async () => {
+          const csrDer = toArrayBuffer(
+            Uint8Array.from(atob(input.csrDer), (char) => char.charCodeAt(0)),
+          );
+          const signed = await buildApnsCsrPlist(csrDer, {
+            certificatePem: vendorPem,
+            privateKeyPem: vendorKeyPem,
+          });
+
+          return {
+            requestId: "apns_0123456789abcdef0123456789abcdef",
+            ...signed,
+            issuedAt: new Date(NOW).toISOString(),
+          };
         });
       },
     };
@@ -3700,10 +3714,8 @@ describe("enterprise service APNs", () => {
 
     const result = await runEffect(service.getApnsCsr(request(headers), tenant.id));
 
-    expect(result).toEqual({
-      plist: "cGxpc3Q=",
-      requestId: "apns_0123456789abcdef0123456789abcdef",
-    });
+    expect(result.requestId).toBe("apns_0123456789abcdef0123456789abcdef");
+    expect(atob(result.plist)).toContain("PushCertSignature");
     expect(requests).toHaveLength(1);
     expect(requests[0]).toMatchObject({
       origin,
@@ -3718,7 +3730,7 @@ describe("enterprise service APNs", () => {
     expect(store.store.apple_push_key).toHaveLength(1);
   });
 
-  it("maps a pending approval to a conflict and reports the identity state", async () => {
+  it("keeps the manual CSR path open while vendor approval is pending", async () => {
     const pending: ApnsIdentityStatus = {
       available: true,
       state: "pending_approval",
@@ -3742,9 +3754,10 @@ describe("enterprise service APNs", () => {
       service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
     );
 
-    await expect(runEffect(service.getApnsCsr(request(headers), tenant.id))).rejects.toBeInstanceOf(
-      EnterpriseConflict,
-    );
+    const manual = await runEffect(service.getApnsCsr(request(headers), tenant.id));
+
+    expect(manual.requestId).toBeUndefined();
+    expect(atob(manual.plist)).toContain("PushCertRequestCSR");
 
     await expect(runEffect(service.getApnsIdentity(request(headers), tenant.id))).resolves.toEqual(
       pending,
@@ -3778,6 +3791,69 @@ describe("enterprise service APNs", () => {
 
     expect(result.requestId).toBeUndefined();
     expect(atob(result.plist)).toContain("PushCertRequestCSR");
+  });
+
+  it("falls back to a local CSR when the services route is missing", async () => {
+    const apnsIdentity: ApnsIdentityClient = {
+      status: () => Effect.succeed({ available: false, state: "error", message: "missing", approval: null }),
+      requestCsr: () =>
+        Effect.fail(
+          new ApnsIdentityError({ message: "Not found", status: 404, state: "error" }),
+        ),
+    };
+    const { service, headers } = await makeContext({ apnsIdentity });
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    const result = await runEffect(service.getApnsCsr(request(headers), tenant.id));
+
+    expect(result.requestId).toBeUndefined();
+    expect(atob(result.plist)).toContain("PushCertRequestCSR");
+  });
+
+  it("falls back to a local CSR when the vendor credential is rejected", async () => {
+    const apnsIdentity: ApnsIdentityClient = {
+      status: () =>
+        Effect.succeed({ available: true, state: "error", message: "unauthorized", approval: null }),
+      requestCsr: () =>
+        Effect.fail(
+          new ApnsIdentityError({ message: "Unauthorized", status: 401, state: "error" }),
+        ),
+    };
+    const { service, headers } = await makeContext({ apnsIdentity });
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    const result = await runEffect(service.getApnsCsr(request(headers), tenant.id));
+
+    expect(result.requestId).toBeUndefined();
+    expect(atob(result.plist)).toContain("PushCertRequestCSR");
+  });
+
+  it("rejects a vendor response whose signature does not verify", async () => {
+    const apnsIdentity: ApnsIdentityClient = {
+      status: () =>
+        Effect.succeed({ available: true, state: "approved", message: "Approved", approval: null }),
+      requestCsr: (input) =>
+        Effect.succeed({
+          requestId: "apns_bad",
+          plist: "cGxpc3Q=",
+          certificateSigningRequest: input.csrDer,
+          signature: "c2lnbmF0dXJl",
+          certificateChain: "-----BEGIN CERTIFICATE-----\ninvalid\n-----END CERTIFICATE-----",
+          issuedAt: new Date(NOW).toISOString(),
+        }),
+    };
+    const { service, headers } = await makeContext({ apnsIdentity });
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    await expect(
+      runEffect(service.getApnsCsr(request(headers), tenant.id)),
+    ).rejects.toBeInstanceOf(EnterpriseUpstreamError);
   });
 
   it("reports vendor identity signing as unconfigured without a services client", async () => {

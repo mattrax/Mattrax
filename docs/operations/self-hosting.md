@@ -460,9 +460,9 @@ set `DEV_MAILBOX=true`, `DEV_MAILBOX_ALLOW_REMOTE=true` and a non-empty
 ### Mattrax services and licensing
 
 A self-hosted install owns its database, storage, email, TLS and Apple push.
-The hosted services origin at `https://services.mattrax.app` is now used for
-licence billing only (and is built into the release; there is no endpoint to
-configure).
+The hosted services origin at `https://services.mattrax.app` is built into the
+release (there is no endpoint to configure) and handles licence billing plus
+optional vendor signing of APNs CSRs.
 
 | Feature         | Configuration         | Data sent                                                                                                                         |
 | --------------- | --------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
@@ -471,9 +471,11 @@ configure).
 
 The licence key is issued against the cloud billing account (see
 [Operations](/admin/operations#deployment-licences)) and authenticates billing
-calls. It is not used for push. Apple delivery uses the tenant certificate and
-the container's own outbound connection, so push works without a licence; a
-licence is only required for billing and the paid deployment record.
+and identity-signing calls. It is not used for push. Apple delivery uses the
+tenant certificate and the container's own outbound connection, so push works
+without a licence; a licence is required for billing, the paid deployment
+record, and optional vendor-signed CSR issuance. Manual CSRs remain available
+when the vendor gate is closed or services is unreachable.
 
 Self-hosted deployments are billed to the operator for the whole deployment,
 based on enrolled devices. The install does not need its own Stripe account:

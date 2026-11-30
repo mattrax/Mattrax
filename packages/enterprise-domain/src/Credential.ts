@@ -43,10 +43,9 @@ export const ApnsIdentityState = Schema.Literals([
 
 export type ApnsIdentityState = typeof ApnsIdentityState.Type;
 
+/** Tenant-visible approval state only; operator identity/notes stay internal. */
 export const ApnsIdentityApproval = Schema.Struct({
   approvedAt: NullableString,
-  approvedBy: NullableString,
-  note: NullableString,
   revokedAt: NullableString,
 });
 

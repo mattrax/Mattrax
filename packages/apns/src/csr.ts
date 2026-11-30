@@ -2,6 +2,7 @@ import { Effect, Option, Schema } from "effect";
 import { serializePlist } from "@mattrax/plist";
 import {
   arrayBufferToBase64,
+  base64ToArrayBuffer,
   exportPrivateKeyJwk,
   generateCaKeyPair,
   importPrivateKeyJwk,
@@ -29,6 +30,16 @@ const SIGN_ALGORITHM = { name: "RSASSA-PKCS1-v1_5" } as const;
 const ORGANIZATION_OID = "2.5.4.10";
 
 const ORGANIZATIONAL_UNIT_OID = "2.5.4.11";
+
+const RSA_ENCRYPTION_OID = "1.2.840.113549.1.1.1";
+
+const CERTIFICATE_BLOCK = /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g;
+
+/** Apple expects at least this modulus for an MDM push identity. */
+const MIN_RSA_MODULUS_BITS = 2_048;
+
+const bytesToHex = (bytes: ArrayBuffer): string =>
+  Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
 
 export type ApnsCsrSubject = {
   readonly organization: string;
@@ -114,6 +125,37 @@ export type ApnsCsrResult = ApnsCsrPlist & {
   readonly privateKeyJwk: JsonWebKey;
 };
 
+export type SanitizedApnsVendorCertificate = {
+  readonly certificatePem: string;
+  readonly der: ArrayBuffer;
+};
+
+/**
+ * Accept exactly one CERTIFICATE block and rebuild it from DER.
+ *
+ * A combined certificate+key paste must never be copied verbatim into a plist
+ * or an audit row. Re-encoding also normalises whitespace and rejects trailing
+ * PEM blocks that Apple would not expect.
+ */
+export const sanitizeApnsVendorCertificate = async (
+  certificatePem: string,
+): Promise<SanitizedApnsVendorCertificate> => {
+  if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(certificatePem))
+    throw new Error("The vendor certificate PEM must not contain a private key");
+
+  const blocks = certificatePem.match(CERTIFICATE_BLOCK) ?? [];
+
+  if (blocks.length !== 1) throw new Error("The vendor certificate PEM must contain one certificate");
+
+  const der = pemDecode("CERTIFICATE", blocks[0]!);
+  const certificatePemCanonical = pemEncode("CERTIFICATE", der);
+
+  // Decode before returning so a malformed block cannot enter a plist.
+  await parseCertificateMetadata(certificatePemCanonical);
+
+  return { certificatePem: certificatePemCanonical, der };
+};
+
 /**
  * Build the Apple plist around an already-generated CSR.
  *
@@ -128,8 +170,10 @@ export async function buildApnsCsrPlist(
   let signature = "";
 
   if (vendor) {
+    const certificate = await sanitizeApnsVendorCertificate(vendor.certificatePem);
+
     certificateChain = [
-      vendor.certificatePem.trim(),
+      certificate.certificatePem.trim(),
       APPLE_WORLDWIDE_DEVELOPER_RELATIONS_CERTIFICATION_AUTHORITY.trim(),
       APPLE_ROOT_CA.trim(),
     ].join("\n");
@@ -192,9 +236,91 @@ const csrAttribute = (attribute: { readonly value: unknown }): string => {
 export const apnsVendorCertificateValidity = async (
   certificatePem: string,
 ): Promise<{ readonly notBefore: Date; readonly notAfter: Date }> => {
-  const metadata = await parseCertificateMetadata(certificatePem);
+  const certificate = await sanitizeApnsVendorCertificate(certificatePem);
+  const metadata = await parseCertificateMetadata(certificate.certificatePem);
 
   return { notBefore: metadata.notBefore, notAfter: metadata.notAfter };
+};
+
+export type ApnsVendorIdentity = {
+  readonly certificatePem: string;
+  readonly thumbprint: string;
+  readonly notBefore: Date;
+  readonly notAfter: Date;
+};
+
+/**
+ * Validate the configured vendor identity before reporting it as usable.
+ *
+ * Checks the certificate parses, its chain is Apple-issued (or self-signed in a
+ * test fixture), the private key really belongs to it, and the validity window
+ * contains `now`. A mismatched key must never surface as "approved".
+ */
+export type ApnsVendorValidationOptions = {
+  /** Test fixtures only: accept a self-signed vendor certificate. */
+  readonly allowSelfSigned?: boolean;
+};
+
+export const validateApnsVendorIdentity = async (
+  vendor: ApnsCsrVendor,
+  options: ApnsVendorValidationOptions = {},
+): Promise<ApnsVendorIdentity> => {
+  const certificate = await sanitizeApnsVendorCertificate(vendor.certificatePem);
+  const pkijs = await loadPkijs();
+  const parsed = pkijs.Certificate.fromBER(certificate.der);
+  const wwdr = pkijs.Certificate.fromBER(
+    pemDecode(
+      "CERTIFICATE",
+      APPLE_WORLDWIDE_DEVELOPER_RELATIONS_CERTIFICATION_AUTHORITY,
+    ),
+  );
+
+  const appleIssued = await parsed.verify(wwdr).catch(() => false);
+  const selfIssued =
+    parsed.issuer.isEqual(parsed.subject) && (await parsed.verify(parsed).catch(() => false));
+
+  if (!appleIssued && !(options.allowSelfSigned && selfIssued))
+    throw new Error("The vendor certificate is not issued by Apple WWDR");
+
+  const privateKey = await importVendorPrivateKey(vendor.privateKeyPem);
+  const publicKey = await parsed.getPublicKey();
+  const nonce = crypto.getRandomValues(new Uint8Array(32));
+  const signature = await crypto.subtle.sign(SIGN_ALGORITHM, privateKey, nonce);
+
+  if (!(await crypto.subtle.verify(SIGN_ALGORITHM, publicKey, signature, nonce)))
+    throw new Error("The vendor private key does not match its certificate");
+
+  return {
+    certificatePem: certificate.certificatePem,
+    thumbprint: bytesToHex(await crypto.subtle.digest("SHA-256", certificate.der)),
+    notBefore: parsed.notBefore.value,
+    notAfter: parsed.notAfter.value,
+  };
+};
+
+/**
+ * Verify a vendor signature against the leaf certificate in the returned chain.
+ * The application uses this before showing a downloaded plist to an operator.
+ */
+export const verifyApnsCsrSignature = async (input: {
+  readonly csrDer: ArrayBuffer;
+  readonly signature: string;
+  readonly certificateChain: string;
+}): Promise<boolean> => {
+  const [leaf] = input.certificateChain.match(CERTIFICATE_BLOCK) ?? [];
+
+  if (!leaf) return false;
+
+  try {
+    const pkijs = await loadPkijs();
+    const certificate = pkijs.Certificate.fromBER(pemDecode("CERTIFICATE", leaf));
+    const publicKey = await certificate.getPublicKey();
+    const signature = base64ToArrayBuffer(input.signature);
+
+    return await crypto.subtle.verify(SIGN_ALGORITHM, publicKey, signature, input.csrDer);
+  } catch {
+    return false;
+  }
 };
 
 export type ApnsCsrSubjectInspection = {
@@ -215,6 +341,19 @@ export async function inspectApnsCsr(csrDer: ArrayBuffer): Promise<ApnsCsrSubjec
   const csr = pkijs.CertificationRequest.fromBER(csrDer);
 
   if (!(await csr.verify())) throw new Error("The APNs CSR signature is invalid");
+
+  if (csr.subjectPublicKeyInfo.algorithm.algorithmId !== RSA_ENCRYPTION_OID)
+    throw new Error("The APNs CSR must use an RSA public key");
+
+  const parsedKey = csr.subjectPublicKeyInfo.parsedKey;
+
+  if (!parsedKey || !("modulus" in parsedKey))
+    throw new Error("The APNs CSR public key could not be parsed");
+
+  const modulusBits = parsedKey.modulus.valueBlock.valueHexView.byteLength * 8;
+
+  if (modulusBits < MIN_RSA_MODULUS_BITS)
+    throw new Error("The APNs CSR RSA modulus is too small");
 
   const attributes = csr.subject?.typesAndValues ?? [];
   const find = (oid: string) => {

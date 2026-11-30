@@ -480,6 +480,7 @@ import {
   importApnsKeyJwk,
   makeApnsService,
   validateApnsCertificate,
+  verifyApnsCsrSignature,
 } from "@mattrax/apns";
 import {
   Crypto,
@@ -647,7 +648,7 @@ import {
   selectInstaller,
 } from "@mattrax/enterprise-domain";
 import type { BillingOperations } from "@mattrax/enterprise-billing";
-import type { ApnsIdentityClient, ApnsIdentityError } from "@mattrax/enterprise-billing";
+import type { ApnsIdentityClient } from "@mattrax/enterprise-billing";
 import {
   listWebhookDeliveries as listStoredWebhookDeliveries,
   loadWebhookDelivery as loadStoredWebhookDelivery,
@@ -8520,30 +8521,6 @@ const createEnterpriseServiceImpl = ({
     cloudAppleVendorCert && cloudAppleVendorKey
       ? { certificatePem: cloudAppleVendorCert, privateKeyPem: cloudAppleVendorKey }
       : undefined;
-
-  /**
-   * Turn a services identity failure into the tenant-facing error. The services
-   * message already explains which gate is closed (subscription, approval, or
-   * signing), so it is safe to surface; it never contains key material.
-   */
-  const identityFailure = (failure: ApnsIdentityError) => {
-    if (failure.state === "not_subscribed")
-      return new EnterpriseForbidden({ message: failure.message });
-
-    if (
-      failure.state === "pending_approval" ||
-      failure.state === "revoked" ||
-      failure.state === "expired" ||
-      failure.status === 429
-    )
-      return new EnterpriseConflict({ message: failure.message });
-
-    if (failure.status === 503) return new EnterpriseNotConfigured({ message: failure.message });
-
-    if (failure.status >= 500) return new EnterpriseUpstreamError({ message: failure.message });
-
-    return new EnterpriseBadRequest({ message: failure.message });
-  };
 
   const appleProfileSigner = appleProfileSigning
     ? createAppleProfileSigner(appleProfileSigning)
@@ -20162,14 +20139,35 @@ const createEnterpriseServiceImpl = ({
               Effect.catch((error) => Effect.succeed({ type: "failed" as const, error })),
             );
 
-          if (attempt.type === "issued")
-            return { plist: attempt.issued.plist, requestId: attempt.issued.requestId };
+          if (attempt.type === "issued") {
+            const expectedCsr = arrayBufferToBase64(csrDer);
+            const echoesCsr = attempt.issued.certificateSigningRequest === expectedCsr;
+            const signatureValid =
+              echoesCsr &&
+              (yield* Effect.tryPromise({
+                try: () =>
+                  verifyApnsCsrSignature({
+                    csrDer,
+                    signature: attempt.issued.signature,
+                    certificateChain: attempt.issued.certificateChain,
+                  }),
+                catch: () => false,
+              }));
 
-          // A services deployment without vendor material is a configuration
-          // state, not a gate: keep the manual CSR path available. A closed
-          // subscription or approval gate still fails below.
-          if (attempt.error.state !== "not_configured")
-            return yield* Effect.fail(identityFailure(attempt.error));
+            if (!signatureValid)
+              return yield* Effect.fail(
+                new EnterpriseUpstreamError({
+                  message:
+                    "The APNs identity service returned a CSR signature that could not be verified. Use the manual CSR path.",
+                }),
+              );
+
+            return { plist: attempt.issued.plist, requestId: attempt.issued.requestId };
+          }
+
+          // The vendor gate never blocks the existing BYO path: an unapproved,
+          // lapsed, unreachable or misconfigured vendor falls back to the local
+          // manual CSR. The UI still shows the vendor state separately.
         }
 
         const result = yield* Effect.tryPromise({

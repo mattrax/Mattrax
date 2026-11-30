@@ -71,8 +71,10 @@ relay requests, so the two releases must move together:
 3. Remove the legacy standalone relay secret once Cloud is signing with
    `SERVICES_TOKEN`. The unsupported `apps/apns-relay` host has been retired.
 
-A self-hosted deployment is unaffected: it sends APNs directly and uses
-`MATTRAX_LICENSE_KEY` for billing only, so it needs no coordinated rollout.
+A self-hosted deployment sends APNs directly and uses `MATTRAX_LICENSE_KEY`
+for billing and optional vendor-signed APNs CSRs. Deploy the services Worker
+and apply its D1 migration before the application image; an app that starts
+first keeps the manual CSR path until the identity route is reachable.
 
 ### Hosted API migration (Cloudflare → Railway)
 

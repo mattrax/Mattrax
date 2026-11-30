@@ -420,13 +420,23 @@ CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=... MATTRAX_SERVICES_D1_ID=... \
     --license <deployment-licence-id> --by "ops@example.com" --note "ticket 1003"
 ```
 
-List, inspect, and revoke with the same command:
+List, inspect, and revoke with the same command. `list` includes pending
+licences (no approval row yet), and every reason is printed with the licence id:
 
 ```bash
 pnpm --filter @mattrax/services apns:identity list
 pnpm --filter @mattrax/services apns:identity status --license <id>
-pnpm --filter @mattrax/services apns:identity revoke --license <id> --by "ops@example.com"
+pnpm --filter @mattrax/services apns:identity revoke \
+  --license <id> --by "ops@example.com" --note "offboarded"
+pnpm --filter @mattrax/services apns:identity prune --days 365
 ```
+
+`--by` is mandatory for both approve and revoke. Revocation stores
+`revoked_by`/`revoked_note` without overwriting the original approval. The
+customer API returns only generic approval timestamps, never operator identity
+or internal notes. Deploy the services Worker and its D1 migration before the
+application: an older services deployment makes the app fall back to manual
+CSRs, but the vendor action only appears once the route exists.
 
 Approval only unlocks signing. The customer still signs in to Apple's Push Certificates
 Portal with their own Apple Account and uploads the returned certificate to their own

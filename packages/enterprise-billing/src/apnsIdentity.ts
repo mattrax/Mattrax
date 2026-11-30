@@ -217,8 +217,30 @@ export const loadApnsIdentityRequest = (db: ServicesDb, licenseId: string, csrSh
     return request;
   });
 
+/**
+ * Insert or refresh a signature row. A retry for an unchanged CSR is handled
+ * before this call; a rotated vendor certificate replaces the stored plist so
+ * the next download is not stale.
+ */
 export const saveApnsIdentityRequest = (db: ServicesDb, request: ApnsIdentityRequestRow) =>
-  db.insert(schema.apnsIdentityRequest).values(request).onConflictDoNothing().pipe(Effect.asVoid);
+  db
+    .insert(schema.apnsIdentityRequest)
+    .values(request)
+    .onConflictDoUpdate({
+      target: [schema.apnsIdentityRequest.licenseId, schema.apnsIdentityRequest.csrSha256],
+      set: {
+        organization: request.organization,
+        organizationalUnit: request.organizationalUnit,
+        plist: request.plist,
+        certificateSigningRequest: request.certificateSigningRequest,
+        signature: request.signature,
+        certificateChain: request.certificateChain,
+        vendorCertificateSha256: request.vendorCertificateSha256,
+        vendorCertificateNotAfter: request.vendorCertificateNotAfter,
+        updatedAt: request.updatedAt,
+      },
+    })
+    .pipe(Effect.asVoid);
 
 /**
  * Charge one signing request against a fixed window kept in D1, so the quota is
@@ -236,23 +258,7 @@ export const consumeApnsIdentityRateLimit = (
     const windowStart = new Date(Math.floor(now.getTime() / windowMs) * windowMs);
     const key = `apns-csr:${licenseId}`;
 
-    const [current] = yield* db
-      .select({
-        windowStart: schema.apnsIdentityRateLimit.windowStart,
-        count: schema.apnsIdentityRateLimit.count,
-      })
-      .from(schema.apnsIdentityRateLimit)
-      .where(eq(schema.apnsIdentityRateLimit.key, key))
-      .limit(1);
-
-    if (
-      current &&
-      current.windowStart.getTime() === windowStart.getTime() &&
-      current.count >= limit
-    )
-      return false;
-
-    yield* db
+    const [charged] = yield* db
       .insert(schema.apnsIdentityRateLimit)
       .values({ key, windowStart, count: 1, updatedAt: now })
       .onConflictDoUpdate({
@@ -262,7 +268,8 @@ export const consumeApnsIdentityRateLimit = (
           windowStart,
           updatedAt: now,
         },
-      });
+      })
+      .returning({ count: schema.apnsIdentityRateLimit.count });
 
-    return true;
+    return (charged?.count ?? limit + 1) <= limit;
   });

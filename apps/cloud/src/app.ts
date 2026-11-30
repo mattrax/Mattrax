@@ -139,6 +139,7 @@ import { logBestEffortFailure } from "./bestEffort.js";
 import { runScheduledJobs, scheduledRuntimeLayer } from "./scheduledRuntime.js";
 import { serverVersion } from "./version.js";
 import { createDeploymentUpdateService } from "./deploymentUpdate.js";
+import { isHostedDeployment } from "./deploymentMode.js";
 import { deploymentUpdateRoutes } from "./deploymentRoutes.js";
 import { softwareUpdateRequestService } from "./softwareUpdateRuntime.js";
 import { checkDatabaseReady, createReadinessProbes } from "./readinessProbes.js";
@@ -235,7 +236,7 @@ const version = serverVersion(apiEnv.MATTRAX_VERSION);
  * platform binding, so the self-hosted container can never accidentally claim
  * to be hosted (or the reverse). Hosted deployments hide the update check.
  */
-const hostedDeployment = /^(1|true|yes|on)$/i.test(apiEnv.MATTRAX_CLOUD ?? "");
+const hostedDeployment = isHostedDeployment(apiEnv);
 
 const deploymentUpdateService = createDeploymentUpdateService({
   current: () => version,
@@ -1107,7 +1108,9 @@ const makeAppLayer = (
       : undefined;
 
   const enterpriseServiceLayer = EnterpriseService({
-    deployment: { hosted: Boolean(env.CF_VERSION_METADATA) },
+    // The Docker image also carries CF_VERSION_METADATA, so the explicit
+    // MATTRAX_CLOUD switch is the only safe hosted/self-hosted signal here.
+    deployment: { hosted: hostedDeployment },
     apns,
     billing: { planLimits },
     apple: {

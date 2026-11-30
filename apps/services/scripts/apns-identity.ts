@@ -1,5 +1,5 @@
 import { d1HttpConfigFromEnv, d1Query } from "@mattrax/cloud-services/d1-http";
-import { runApnsIdentityCommand } from "../src/apnsIdentityCli.ts";
+import { apnsIdentityUsage, runApnsIdentityCommand } from "../src/apnsIdentityCli.ts";
 
 /**
  * Approve or revoke vendor-signed APNs identities for a self-hosted licence.
@@ -12,19 +12,27 @@ import { runApnsIdentityCommand } from "../src/apnsIdentityCli.ts";
  * active subscription and the deployment's own CSR request.
  */
 
-const config = d1HttpConfigFromEnv();
+const argv = process.argv.slice(2);
 
-if (!config) {
-  console.error(
-    "CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN and MATTRAX_SERVICES_D1_ID are required.",
+// Help is a pure usage request: do not require Cloudflare credentials to print it.
+if (argv.length === 0 || argv.includes("--help") || argv.includes("-h") || argv[0] === "help") {
+  console.log(apnsIdentityUsage);
+  process.exitCode = argv.length === 0 ? 1 : 0;
+} else {
+  const config = d1HttpConfigFromEnv();
+
+  if (!config) {
+    console.error(
+      "CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN and MATTRAX_SERVICES_D1_ID are required.",
+    );
+    process.exit(1);
+  }
+
+  const result = await runApnsIdentityCommand(argv, (sql, params) =>
+    d1Query(config, sql, params),
   );
-  process.exit(1);
+
+  for (const line of result.lines) console.log(line);
+
+  process.exitCode = result.code;
 }
-
-const result = await runApnsIdentityCommand(process.argv.slice(2), (sql, params) =>
-  d1Query(config, sql, params),
-);
-
-for (const line of result.lines) console.log(line);
-
-process.exitCode = result.code;

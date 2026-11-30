@@ -3,9 +3,9 @@ import { HttpRouter, HttpServerResponse } from "effect/http";
 import type { HttpServerRequest } from "effect/http";
 import { ApnsIdentityStatus } from "@mattrax/enterprise-domain";
 import {
-  apnsVendorCertificateValidity,
   buildApnsCsrPlist,
   inspectApnsCsr,
+  validateApnsVendorIdentity,
 } from "@mattrax/apns/csr";
 import {
   bindDeploymentLicenseOrigin,
@@ -42,12 +42,29 @@ export type ApnsIdentityConfig = {
   readonly rateLimitWindowSeconds?: number;
   /** Test seam. */
   readonly now?: () => Date;
+  /** Test seam: accept a self-signed vendor fixture instead of Apple WWDR. */
+  readonly allowSelfSignedVendor?: boolean;
 };
 
-const json = (body: Schema.Json, status = 200) => HttpServerResponse.jsonUnsafe(body, { status });
+const json = (body: Schema.Json, status = 200) =>
+  HttpServerResponse.jsonUnsafe(body, {
+    status,
+    headers: { "cache-control": "no-store" },
+  });
 
 const problem = (message: string, status: number, state?: string) =>
   json(state ? { message, state } : { message }, status);
+
+/** A CSR plist can be large, but nothing near a general API body. */
+const MAX_IDENTITY_BODY_BYTES = 32 * 1_024;
+
+const parseJson = (text: string): Schema.Json | undefined => {
+  try {
+    return Option.getOrUndefined(Schema.decodeUnknownOption(Schema.Json)(JSON.parse(text)));
+  } catch {
+    return undefined;
+  }
+};
 
 const OriginBody = Schema.Struct({ origin: Schema.String });
 
@@ -62,8 +79,13 @@ const bodyOf = <A>(
   request: HttpServerRequest.HttpServerRequest,
   codec: Schema.Decoder<A>,
 ): Effect.Effect<A | undefined> =>
-  request.json.pipe(
-    Effect.map((body) => Option.getOrUndefined(Schema.decodeUnknownOption(codec)(body))),
+  request.text.pipe(
+    Effect.flatMap((text) =>
+      text.length > MAX_IDENTITY_BODY_BYTES
+        ? Effect.fail(new Error("The request body is too large."))
+        : Effect.succeed(text),
+    ),
+    Effect.map((text) => Option.getOrUndefined(Schema.decodeUnknownOption(codec)(parseJson(text)))),
     Effect.catch(() => Effect.succeed(undefined)),
   );
 
@@ -75,7 +97,8 @@ const subscriptionActive = (
 ) =>
   license.status !== null &&
   ACTIVE_SUBSCRIPTION_STATUSES.has(license.status) &&
-  (license.periodEnd === null || license.periodEnd.getTime() > now.getTime());
+  license.periodEnd !== null &&
+  license.periodEnd.getTime() > now.getTime();
 
 type DeploymentLicense = {
   readonly id: string;
@@ -84,12 +107,14 @@ type DeploymentLicense = {
   readonly periodEnd: Date | null;
 };
 
+/**
+ * The tenant-visible approval projection. Operator identity, internal notes
+ * and revocation notes stay in the services database and are never returned.
+ */
 const approvalProjection = (row: ApnsIdentityApprovalRow | undefined) =>
   row
     ? {
         approvedAt: row.approvedAt?.toISOString() ?? null,
-        approvedBy: row.approvedBy,
-        note: row.note,
         revokedAt: row.revokedAt?.toISOString() ?? null,
       }
     : null;
@@ -130,8 +155,9 @@ const identityStatus = (
     };
 
     const vendorCertificatePem = config.vendorCertificatePem;
+    const vendorPrivateKeyPem = config.vendorPrivateKeyPem;
 
-    if (!vendorCertificatePem || !config.vendorPrivateKeyPem)
+    if (!vendorCertificatePem || !vendorPrivateKeyPem)
       return {
         available: false,
         state: "not_configured",
@@ -140,28 +166,32 @@ const identityStatus = (
         ...base,
       };
 
-    const validity = yield* Effect.option(
+    const validated = yield* Effect.option(
       Effect.tryPromise({
-        try: () => apnsVendorCertificateValidity(vendorCertificatePem),
-        catch: () => new Error("The vendor signing certificate could not be read."),
+        try: () =>
+          validateApnsVendorIdentity(
+            {
+              certificatePem: vendorCertificatePem,
+              privateKeyPem: vendorPrivateKeyPem,
+            },
+            { allowSelfSigned: config.allowSelfSignedVendor },
+          ),
+        catch: () => new Error("The vendor signing identity is invalid."),
       }),
     );
 
-    if (Option.isNone(validity))
+    if (Option.isNone(validated))
       return {
-        available: false,
-        state: "not_configured",
+        available: true,
+        state: "error",
         message:
-          "The Mattrax vendor signing certificate could not be read. Contact Mattrax support.",
+          "The Mattrax vendor signing identity is misconfigured. Contact Mattrax support.",
         ...base,
       };
 
-    const vendorCertificateNotAfter = validity.value.notAfter.toISOString();
+    const vendorCertificateNotAfter = validated.value.notAfter.toISOString();
 
-    if (
-      validity.value.notBefore.getTime() > now.getTime() ||
-      validity.value.notAfter.getTime() <= now.getTime()
-    )
+    if (now.getTime() < validated.value.notBefore.getTime() || now.getTime() >= validated.value.notAfter.getTime())
       return {
         available: true,
         state: "expired",
@@ -284,37 +314,18 @@ const handleCsr = (config: ApnsIdentityConfig, request: HttpServerRequest.HttpSe
     const now = config.now?.() ?? new Date();
     const db = yield* ServicesDbService;
 
-    if (
-      !(yield* consumeApnsIdentityRateLimit(
-        db,
-        bound.id,
-        config.rateLimit ?? 20,
-        config.rateLimitWindowSeconds ?? 60,
-        now,
-      ))
-    )
-      return json(
-        {
-          message: "Too many APNs CSR requests. Try again in a minute.",
-          state: "error",
-        },
-        429,
-      );
-
     const status = yield* identityStatus(db, bound, config, now);
 
     if (status.state !== "approved")
       return problem(
         status.message,
-        status.state === "not_subscribed" ? 403 : status.state === "not_configured" ? 503 : 409,
+        status.state === "not_subscribed"
+          ? 403
+          : status.state === "not_configured" || status.state === "error"
+            ? 503
+            : 409,
         status.state,
       );
-
-    const vendorCertificatePem = config.vendorCertificatePem;
-    const vendorPrivateKeyPem = config.vendorPrivateKeyPem;
-
-    if (!vendorCertificatePem || !vendorPrivateKeyPem)
-      return problem("Vendor APNs identity signing is not configured.", 503, "not_configured");
 
     const bytes = base64ToBytes(body.csr);
 
@@ -344,18 +355,62 @@ const handleCsr = (config: ApnsIdentityConfig, request: HttpServerRequest.HttpSe
     )
       return problem("The CSR subject does not match the request.", 400);
 
+    const vendorCertificatePem = config.vendorCertificatePem;
+    const vendorPrivateKeyPem = config.vendorPrivateKeyPem;
+
+    if (!vendorCertificatePem || !vendorPrivateKeyPem)
+      return problem("The vendor signing identity is not configured.", 503, "not_configured");
+
+    const vendor = yield* Effect.option(
+      Effect.tryPromise({
+        try: () =>
+          validateApnsVendorIdentity(
+            {
+              certificatePem: vendorCertificatePem,
+              privateKeyPem: vendorPrivateKeyPem,
+            },
+            { allowSelfSigned: config.allowSelfSignedVendor },
+          ),
+        catch: () => new Error("The vendor signing identity is invalid."),
+      }),
+    );
+    const vendorIdentity = Option.getOrUndefined(vendor);
+
+    if (!vendorIdentity)
+      return problem("The vendor signing identity is invalid.", 503, "error");
+
     const csrSha256 = yield* Effect.promise(() => sha256Hex(csrDer));
     const requestId = `apns_${csrSha256.slice(0, 32)}`;
 
     const existing = yield* loadApnsIdentityRequest(db, bound.id, csrSha256);
 
-    if (existing) return json(requestProjection(existing));
+    // A retry for the same CSR and the same vendor certificate is free: return
+    // the stored signature without charging the rate limit or re-signing.
+    if (existing?.vendorCertificateSha256 === vendorIdentity.thumbprint)
+      return json(requestProjection(existing));
+
+    if (
+      !(yield* consumeApnsIdentityRateLimit(
+        db,
+        bound.id,
+        config.rateLimit ?? 20,
+        config.rateLimitWindowSeconds ?? 60,
+        now,
+      ))
+    )
+      return json(
+        {
+          message: "Too many APNs CSR requests. Try again in a minute.",
+          state: "error",
+        },
+        429,
+      );
 
     const signed = yield* Effect.option(
       Effect.tryPromise({
         try: () =>
           buildApnsCsrPlist(csrDer, {
-            certificatePem: vendorCertificatePem,
+            certificatePem: vendorIdentity.certificatePem,
             privateKeyPem: vendorPrivateKeyPem,
           }),
         catch: () => new Error("The vendor could not sign the CSR."),
@@ -377,7 +432,10 @@ const handleCsr = (config: ApnsIdentityConfig, request: HttpServerRequest.HttpSe
       certificateSigningRequest: plist.certificateSigningRequest,
       signature: plist.signature,
       certificateChain: plist.certificateChain,
-      createdAt: now,
+      vendorCertificateSha256: vendorIdentity.thumbprint,
+      vendorCertificateNotAfter: vendorIdentity.notAfter,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
     });
 
     const stored = yield* loadApnsIdentityRequest(db, bound.id, csrSha256);
