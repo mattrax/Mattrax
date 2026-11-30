@@ -7,7 +7,13 @@ import {
   HttpServerResponse,
   HttpRouter,
 } from "effect/http";
-import { AppleMdmService, appleCheckinScope } from "./service.js";
+import { AppleAssets } from "./assets.js";
+import { AppleCheckin } from "./checkin.js";
+import { AppleDdm } from "./ddm.js";
+import { AppleFailureLog } from "./failure-log.js";
+import { AppleProfiles } from "./profiles.js";
+import { AppleRequestIdentity, appleCheckinScope } from "./request.js";
+import { AppleSignature } from "./verification.js";
 import { MDM_ASSET_CACHE_CONTROL, MDM_PROFILE_CACHE_CONTROL } from "./cache.js";
 import { parsePlist, serializePlist, PlistValue } from "@mattrax/plist";
 import {
@@ -135,7 +141,10 @@ function handleMdm(request: HttpServerRequest.HttpServerRequest, maxBodySize: By
   };
 
   return Effect.gen(function* () {
-    const service = yield* AppleMdmService;
+    const signature = yield* AppleSignature;
+    const checkin = yield* AppleCheckin;
+    const ddm = yield* AppleDdm;
+    const failureLog = yield* AppleFailureLog;
 
     const handle = Effect.gen(function* () {
       fail("body", "body_read_failed");
@@ -143,7 +152,7 @@ function handleMdm(request: HttpServerRequest.HttpServerRequest, maxBodySize: By
         Effect.provideService(HttpServerRequestModule.MaxBodySize, maxBodySize),
       );
 
-      const verifiedSignature = yield* service.verifyDeviceSignature({
+      const verifiedSignature = yield* signature.verifyDeviceSignature({
         signature: request.headers["mdm-signature"],
         body: buf,
         identityCertificateSubject: identityCertificate,
@@ -156,6 +165,11 @@ function handleMdm(request: HttpServerRequest.HttpServerRequest, maxBodySize: By
       // Prefer the serial from the verified CMS signer (canonical lowercase hex)
       // over the forwarded header, which is only checked when trust is wired.
       identitySerial = verifiedSignature?.serial ?? identityCertificateSerial;
+
+      // Everything below this point can build a check-in scope or attribute a
+      // failure. Provide the verified identity once as a request service rather
+      // than threading it through every service method.
+      return yield* Effect.gen(function* () {
       fail("checkin", "invalid_plist");
       const text = new TextDecoder().decode(buf);
       const plist = yield* parsePlist(text);
@@ -180,19 +194,11 @@ function handleMdm(request: HttpServerRequest.HttpServerRequest, maxBodySize: By
       failure.udid = channel?.deviceIdentifier;
       failure.userId = channel?.kind === "user" ? channel.userId : undefined;
 
-      const scope = (): CheckinScope | null =>
-        channel
-          ? appleCheckinScope(
-              service.mdmOrigin,
-              channel,
-              identityCertificate,
-              identityFingerprint,
-              identitySerial,
-              { clientIp, userAgent },
-            )
-          : null;
-
-      const context = { clientIp, userAgent };
+      // The verified identity and audit fields are provided as a request
+      // service below; the scope reads them once instead of taking them
+      // positionally at every service call.
+      let checkinScope: CheckinScope | null = null;
+      if (channel) checkinScope = yield* appleCheckinScope(channel);
 
       if (messageType) {
         switch (messageType) {
@@ -207,13 +213,7 @@ function handleMdm(request: HttpServerRequest.HttpServerRequest, maxBodySize: By
             // directly from the check-in response, which removes the manual
             // profile install from the Setup Assistant flow. The signed URL
             // remains the canonical fallback, so no payload is valid here.
-            const result = yield* service.handleAuthenticate(
-              auth,
-              identityCertificate,
-              identityFingerprint,
-              identitySerial,
-              context,
-            );
+            const result = yield* checkin.handleAuthenticate(auth);
 
             if (!result?.enrollmentProfile) return HttpServerResponse.empty({ status: 200 });
 
@@ -232,13 +232,7 @@ function handleMdm(request: HttpServerRequest.HttpServerRequest, maxBodySize: By
               Effect.mapError((err) => new Error(String(err))),
             );
 
-            yield* service.handleTokenUpdate(
-              update,
-              identityCertificate,
-              identityFingerprint,
-              identitySerial,
-              context,
-            );
+            yield* checkin.handleTokenUpdate(update);
 
             return HttpServerResponse.empty({ status: 200 });
           }
@@ -250,13 +244,7 @@ function handleMdm(request: HttpServerRequest.HttpServerRequest, maxBodySize: By
               Effect.mapError((err) => new Error(String(err))),
             );
 
-            yield* service.handleCheckOut(
-              checkout,
-              identityCertificate,
-              identityFingerprint,
-              identitySerial,
-              context,
-            );
+            yield* checkin.handleCheckOut(checkout);
 
             return HttpServerResponse.empty({ status: 200 });
           }
@@ -265,18 +253,17 @@ function handleMdm(request: HttpServerRequest.HttpServerRequest, maxBodySize: By
             fail("declaration", "invalid_declaration");
 
             const endpoint = plistString(plist, "Endpoint");
-            const checkinScope = scope();
 
             if (!checkinScope) return HttpServerResponse.empty({ status: 400 });
 
             if (endpoint === "tokens") {
-              const tokens = yield* service.handleDeclarativeTokens(checkinScope);
+              const tokens = yield* ddm.handleDeclarativeTokens(checkinScope);
 
               return json(tokens);
             }
 
             if (endpoint === "declaration-items") {
-              const items = yield* service.handleDeclarationItems(checkinScope);
+              const items = yield* ddm.handleDeclarationItems(checkinScope);
 
               return json(items);
             }
@@ -300,7 +287,7 @@ function handleMdm(request: HttpServerRequest.HttpServerRequest, maxBodySize: By
                 Effect.mapError((err) => new Error(String(err))),
               );
 
-              yield* service.handleStatusReport(checkinScope, decoded);
+              yield* checkin.handleStatusReport(checkinScope, decoded);
 
               return HttpServerResponse.empty({ status: 200 });
             }
@@ -316,7 +303,7 @@ function handleMdm(request: HttpServerRequest.HttpServerRequest, maxBodySize: By
 
               if (!["activation", "configuration", "asset", "management"].includes(type))
                 return HttpServerResponse.empty({ status: 404 });
-              const decl = yield* service.handleDeclaration(checkinScope, type, identifier);
+              const decl = yield* ddm.handleDeclaration(checkinScope, type, identifier);
 
               return json(decl);
             }
@@ -335,12 +322,9 @@ function handleMdm(request: HttpServerRequest.HttpServerRequest, maxBodySize: By
             // it on a user channel and a user connection must not write one.
             if (channel?.kind === "user") return HttpServerResponse.empty({ status: 400 });
 
-            yield* service.handleSetBootstrapToken(
+            yield* checkin.handleSetBootstrapToken(
               token.BootstrapToken ?? "",
-              identityCertificate,
               token.UDID ?? token.EnrollmentID,
-              identitySerial,
-              identityFingerprint,
             );
 
             return HttpServerResponse.empty({ status: 200 });
@@ -355,11 +339,8 @@ function handleMdm(request: HttpServerRequest.HttpServerRequest, maxBodySize: By
 
             if (channel?.kind === "user") return HttpServerResponse.empty({ status: 400 });
 
-            const value = yield* service.handleGetBootstrapToken(
-              identityCertificate,
+            const value = yield* checkin.handleGetBootstrapToken(
               bootstrap.UDID ?? bootstrap.EnrollmentID,
-              identitySerial,
-              identityFingerprint,
             );
 
             if (!value) return HttpServerResponse.empty({ status: 200 });
@@ -397,11 +378,9 @@ function handleMdm(request: HttpServerRequest.HttpServerRequest, maxBodySize: By
             // Setup Assistant runs on the device channel only.
             if (channel?.kind === "user") return HttpServerResponse.empty({ status: 400 });
 
-            const checkinScope = scope();
-
             if (!checkinScope) return HttpServerResponse.empty({ status: 400 });
 
-            const configuration = yield* service.handleReturnToService(checkinScope);
+            const configuration = yield* checkin.handleReturnToService(checkinScope);
             const response = appleReturnToServiceResponse(configuration);
 
             return HttpServerResponse.text(yield* serializePlist({ ReturnToService: response }), {
@@ -416,13 +395,7 @@ function handleMdm(request: HttpServerRequest.HttpServerRequest, maxBodySize: By
               Effect.mapError((err) => new Error(String(err))),
             );
 
-            const result = yield* service.handleUserAuthenticate(
-              auth,
-              identityCertificate,
-              identityFingerprint,
-              identitySerial,
-              context,
-            );
+            const result = yield* checkin.handleUserAuthenticate(auth);
 
             // 410 tells the client not to manage this user for the rest of the
             // login session.
@@ -453,19 +426,11 @@ function handleMdm(request: HttpServerRequest.HttpServerRequest, maxBodySize: By
         );
 
         if (result.CommandUUID) {
-          yield* service.handleCommandResult(
-            result,
-            identityCertificate,
-            identityFingerprint,
-            identitySerial,
-            context,
-          );
+          yield* checkin.handleCommandResult(result);
         }
 
-        const checkinScope = scope();
-
         if (!checkinScope) return HttpServerResponse.empty({ status: 200 });
-        const command = yield* service.handleCheckin(checkinScope);
+        const command = yield* checkin.handleCheckin(checkinScope);
 
         if (!command) return HttpServerResponse.empty({ status: 200 });
 
@@ -474,10 +439,8 @@ function handleMdm(request: HttpServerRequest.HttpServerRequest, maxBodySize: By
         });
       }
 
-      const checkinScope = scope();
-
       if (!checkinScope) return HttpServerResponse.empty({ status: 400 });
-      const command = yield* service.handleCheckin(checkinScope);
+      const command = yield* checkin.handleCheckin(checkinScope);
 
       if (!command) {
         const empty = yield* serializePlist({});
@@ -488,6 +451,18 @@ function handleMdm(request: HttpServerRequest.HttpServerRequest, maxBodySize: By
       return HttpServerResponse.text(yield* commandBytes(command), {
         contentType: "application/xml",
       });
+      }).pipe(
+        Effect.provideService(
+          AppleRequestIdentity,
+          AppleRequestIdentity.make({
+            identityCertificate,
+            identityCertificateFingerprintSha256: identityFingerprint,
+            identityCertificateSerial: identitySerial,
+            clientIp,
+            userAgent,
+          }),
+        ),
+      );
     });
 
     return yield* handle.pipe(
@@ -507,7 +482,7 @@ function handleMdm(request: HttpServerRequest.HttpServerRequest, maxBodySize: By
             // A rejected check-in is a security event: record which device,
             // which protocol step and why. The write is best effort and never
             // changes the empty 400 Apple expects.
-            yield* service
+            yield* failureLog
               .recordFailure({
                 code: failure.code,
                 phase: failure.phase,
@@ -542,7 +517,7 @@ function handleMdm(request: HttpServerRequest.HttpServerRequest, maxBodySize: By
 
 function handleAsset(request: HttpServerRequest.HttpServerRequest) {
   return Effect.gen(function* () {
-    const service = yield* AppleMdmService;
+    const assets = yield* AppleAssets;
 
     const identityCertificate = request.headers["x-device-identity-certificate"];
 
@@ -552,7 +527,7 @@ function handleAsset(request: HttpServerRequest.HttpServerRequest) {
     if (!identifier) return HttpServerResponse.empty({ status: 404 });
 
     const token = url.searchParams.get("token") ?? undefined;
-    const asset = yield* service.handleAsset(identityCertificate, identifier, token);
+    const asset = yield* assets.handleAsset(identityCertificate, identifier, token);
 
     if (!asset) return HttpServerResponse.empty({ status: 404 });
 
@@ -580,7 +555,7 @@ function handleAsset(request: HttpServerRequest.HttpServerRequest) {
  */
 function handleManifest(request: HttpServerRequest.HttpServerRequest) {
   return Effect.gen(function* () {
-    const service = yield* AppleMdmService;
+    const assets = yield* AppleAssets;
     const url = new URL(request.url, "http://localhost");
     const prefix = "/mdm/apple/manifests/";
 
@@ -600,7 +575,7 @@ function handleManifest(request: HttpServerRequest.HttpServerRequest) {
 
     if (!identifier) return HttpServerResponse.empty({ status: 404 });
 
-    const manifest = yield* service.handleManifest(
+    const manifest = yield* assets.handleManifest(
       request.headers["x-device-identity-certificate"],
       identifier,
       url.searchParams.get("token") ?? undefined,
@@ -627,7 +602,7 @@ function handleManifest(request: HttpServerRequest.HttpServerRequest) {
 // identity certificate, because Declarative Management fetches them directly.
 function handleProfile(request: HttpServerRequest.HttpServerRequest) {
   return Effect.gen(function* () {
-    const service = yield* AppleMdmService;
+    const profiles = yield* AppleProfiles;
     const url = new URL(request.url, "http://localhost");
     const prefix = "/mdm/apple/profiles/";
 
@@ -643,7 +618,7 @@ function handleProfile(request: HttpServerRequest.HttpServerRequest) {
     const expiresAtRaw = url.searchParams.get("expiresAt");
     const expiresAt = expiresAtRaw && /^\d+$/.test(expiresAtRaw) ? Number(expiresAtRaw) : undefined;
 
-    const profile = yield* service.handleProfile(
+    const profile = yield* profiles.handleProfile(
       deviceToken,
       policyId,
       kind,
@@ -672,12 +647,38 @@ function handleProfile(request: HttpServerRequest.HttpServerRequest) {
   );
 }
 
+/** The raw check-in/command route, composed from the check-in and DDM slices. */
+export const appleMdmMdmRoutesWith = (maxBodySize = APPLE_MDM_MAX_BODY_SIZE) =>
+  HttpRouter.add("PUT", "/mdm/apple/mdm", (request) => handleMdm(request, maxBodySize));
+
+/**
+ * DDM asset delivery on its own. It requires only `AppleAssets`, so it can be
+ * composed and tested without the check-in, DDM or profile graph.
+ */
+export const appleMdmAssetRoutes = HttpRouter.add(
+  "GET",
+  "/mdm/apple/assets/:identifier",
+  handleAsset,
+);
+
+export const appleMdmManifestRoutes = HttpRouter.add(
+  "GET",
+  "/mdm/apple/manifests/:identifier",
+  handleManifest,
+);
+
+export const appleMdmProfileRoutes = HttpRouter.add(
+  "GET",
+  "/mdm/apple/profiles/:deviceToken/:policyId/:kind",
+  handleProfile,
+);
+
 export const appleMdmRoutesWith = (maxBodySize = APPLE_MDM_MAX_BODY_SIZE) =>
   Layer.mergeAll(
-    HttpRouter.add("PUT", "/mdm/apple/mdm", (request) => handleMdm(request, maxBodySize)),
-    HttpRouter.add("GET", "/mdm/apple/assets/:identifier", handleAsset),
-    HttpRouter.add("GET", "/mdm/apple/manifests/:identifier", handleManifest),
-    HttpRouter.add("GET", "/mdm/apple/profiles/:deviceToken/:policyId/:kind", handleProfile),
+    appleMdmMdmRoutesWith(maxBodySize),
+    appleMdmAssetRoutes,
+    appleMdmManifestRoutes,
+    appleMdmProfileRoutes,
   );
 
 export const appleMdmRoutes = appleMdmRoutesWith();

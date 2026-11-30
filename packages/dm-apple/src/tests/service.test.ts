@@ -1,6 +1,12 @@
 import { describe, it, expect } from "vitest";
 import { Effect, Fiber, Layer, Predicate, Schema } from "effect";
-import { AppleMdmService, AppleMdmServiceLive, AppleMdmTopic } from "../service.js";
+import { AppleMdmServicesLive } from "../service.js";
+import { AppleMdmTopic } from "../topic.js";
+import { AppleCheckin } from "../checkin.js";
+import { AppleDdm } from "../ddm.js";
+import { AppleEnrollmentProfiles } from "../profiles.js";
+import { AppleSignature } from "../verification.js";
+import { AppleMdmOrigin, AppleRequestIdentity } from "../request.js";
 import { AppleTopicError } from "../cert.js";
 import { AppleMdmConfig } from "../config.js";
 import type { AppleDeviceEvent } from "@mattrax/management-backend";
@@ -30,22 +36,34 @@ function expectScope(scope: CheckinScope | undefined): CheckinScope {
   return scope;
 }
 
+type TestServices =
+  | AppleCheckin
+  | AppleDdm
+  | AppleEnrollmentProfiles
+  | AppleSignature
+  | AppleMdmOrigin
+  | AppleRequestIdentity;
+
 function runWithService<A, E>(
   backendLayer: Layer.Layer<ManagementBackend>,
-  effect: Effect.Effect<A, E, AppleMdmService>,
+  effect: Effect.Effect<A, E, TestServices>,
 ) {
-  const layer = AppleMdmServiceLive.pipe(
-    Layer.provideMerge(backendLayer),
-    Layer.provideMerge(AppleMdmConfig.layer({ origin: TEST_CONFIG.origin })),
-    Layer.provideMerge(
-      Layer.succeed(AppleMdmTopic, AppleMdmTopic.of({ get: Effect.succeed(TEST_CONFIG.topic) })),
+  const layer = Layer.mergeAll(
+    AppleMdmServicesLive.pipe(
+      Layer.provideMerge(backendLayer),
+      Layer.provideMerge(AppleMdmConfig.layer({ origin: TEST_CONFIG.origin })),
+      Layer.provideMerge(
+        Layer.succeed(AppleMdmTopic, AppleMdmTopic.of({ get: Effect.succeed(TEST_CONFIG.topic) })),
+      ),
     ),
+    // The route normally provides this after signature verification.
+    AppleRequestIdentity.layer({}),
   );
 
   return effect.pipe(Effect.provide(layer), Effect.runPromise);
 }
 
-describe("AppleMdmService", () => {
+describe("Apple MDM services", () => {
   describe("handleAuthenticate", () => {
     it("sends an Authenticate event to the backend", async () => {
       let receivedEvent: AppleDeviceEvent | undefined;
@@ -60,7 +78,7 @@ describe("AppleMdmService", () => {
       await runWithService(
         backend,
         Effect.gen(function* () {
-          const service = yield* AppleMdmService;
+          const service = yield* AppleCheckin;
 
           return yield* service.handleAuthenticate({
             MessageType: "Authenticate",
@@ -96,19 +114,25 @@ describe("AppleMdmService", () => {
       await runWithService(
         backend,
         Effect.gen(function* () {
-          const service = yield* AppleMdmService;
+          const service = yield* AppleCheckin;
 
-          return yield* service.handleAuthenticate(
-            {
+          return yield* service
+            .handleAuthenticate({
               MessageType: "Authenticate",
               Topic: TEST_CONFIG.topic,
               UDID: "udid-123",
               SerialNumber: "SN123",
-            },
-            "CN=Device,OU=org-1",
-            "fingerprint-1",
-            "a1b2c3",
-          );
+            })
+            .pipe(
+              Effect.provideService(
+                AppleRequestIdentity,
+                AppleRequestIdentity.make({
+                  identityCertificate: "CN=Device,OU=org-1",
+                  identityCertificateFingerprintSha256: "fingerprint-1",
+                  identityCertificateSerial: "a1b2c3",
+                }),
+              ),
+            );
         }),
       );
 
@@ -133,7 +157,7 @@ describe("AppleMdmService", () => {
         runWithService(
           backend,
           Effect.gen(function* () {
-            const service = yield* AppleMdmService;
+            const service = yield* AppleCheckin;
 
             return yield* service.handleAuthenticate({
               MessageType: "Authenticate",
@@ -153,7 +177,7 @@ describe("AppleMdmService", () => {
       await runWithService(
         backend,
         Effect.gen(function* () {
-          const service = yield* AppleMdmService;
+          const service = yield* AppleCheckin;
 
           return yield* service.handleAuthenticate({
             MessageType: "Authenticate",
@@ -177,7 +201,7 @@ describe("AppleMdmService", () => {
       await runWithService(
         backend,
         Effect.gen(function* () {
-          const service = yield* AppleMdmService;
+          const service = yield* AppleCheckin;
 
           return yield* service.handleAuthenticate({
             MessageType: "Authenticate",
@@ -210,7 +234,7 @@ describe("AppleMdmService", () => {
       await runWithService(
         backend,
         Effect.gen(function* () {
-          const service = yield* AppleMdmService;
+          const service = yield* AppleCheckin;
 
           return yield* service.handleTokenUpdate({
             MessageType: "TokenUpdate",
@@ -244,7 +268,7 @@ describe("AppleMdmService", () => {
       await runWithService(
         backend,
         Effect.gen(function* () {
-          const service = yield* AppleMdmService;
+          const service = yield* AppleCheckin;
 
           return yield* service.handleTokenUpdate({
             MessageType: "TokenUpdate",
@@ -279,7 +303,7 @@ describe("AppleMdmService", () => {
       await runWithService(
         backend,
         Effect.gen(function* () {
-          const service = yield* AppleMdmService;
+          const service = yield* AppleCheckin;
 
           return yield* service.handleTokenUpdate({
             MessageType: "TokenUpdate",
@@ -318,7 +342,7 @@ describe("AppleMdmService", () => {
       const exit = await runWithService(
         backend,
         Effect.gen(function* () {
-          const service = yield* AppleMdmService;
+          const service = yield* AppleCheckin;
 
           return yield* service.handleTokenUpdate({
             MessageType: "TokenUpdate",
@@ -348,7 +372,7 @@ describe("AppleMdmService", () => {
         runWithService(
           backend,
           Effect.gen(function* () {
-            const service = yield* AppleMdmService;
+            const service = yield* AppleCheckin;
 
             return yield* service.handleTokenUpdate({
               MessageType: "TokenUpdate",
@@ -377,7 +401,7 @@ describe("AppleMdmService", () => {
       const result = await runWithService(
         backend,
         Effect.gen(function* () {
-          const service = yield* AppleMdmService;
+          const service = yield* AppleCheckin;
 
           return yield* service.handleUserAuthenticate({
             MessageType: "UserAuthenticate",
@@ -406,7 +430,7 @@ describe("AppleMdmService", () => {
       const result = await runWithService(
         backend,
         Effect.gen(function* () {
-          const service = yield* AppleMdmService;
+          const service = yield* AppleCheckin;
 
           return yield* service.handleUserAuthenticate({
             MessageType: "UserAuthenticate",
@@ -432,7 +456,7 @@ describe("AppleMdmService", () => {
       const result = await runWithService(
         backend,
         Effect.gen(function* () {
-          const service = yield* AppleMdmService;
+          const service = yield* AppleCheckin;
 
           return yield* service.handleUserAuthenticate({
             MessageType: "UserAuthenticate",
@@ -464,7 +488,7 @@ describe("AppleMdmService", () => {
       await runWithService(
         backend,
         Effect.gen(function* () {
-          const service = yield* AppleMdmService;
+          const service = yield* AppleCheckin;
 
           return yield* service.handleCheckOut({
             MessageType: "CheckOut",
@@ -493,7 +517,7 @@ describe("AppleMdmService", () => {
       await runWithService(
         backend,
         Effect.gen(function* () {
-          const service = yield* AppleMdmService;
+          const service = yield* AppleCheckin;
 
           return yield* service.handleCommandResult({
             UDID: "udid-123",
@@ -526,7 +550,7 @@ describe("AppleMdmService", () => {
       await runWithService(
         backend,
         Effect.gen(function* () {
-          const service = yield* AppleMdmService;
+          const service = yield* AppleCheckin;
 
           return yield* service.handleCommandResult({
             UDID: "udid-123",
@@ -557,7 +581,7 @@ describe("AppleMdmService", () => {
       await runWithService(
         backend,
         Effect.gen(function* () {
-          const service = yield* AppleMdmService;
+          const service = yield* AppleCheckin;
 
           return yield* service.handleCommandResult({
             UDID: "udid-123",
@@ -592,7 +616,7 @@ describe("AppleMdmService", () => {
       await runWithService(
         backend,
         Effect.gen(function* () {
-          const service = yield* AppleMdmService;
+          const service = yield* AppleCheckin;
 
           return yield* service.handleCommandResult({
             UDID: "udid-123",
@@ -627,7 +651,7 @@ describe("AppleMdmService", () => {
       const result = await runWithService(
         backend,
         Effect.gen(function* () {
-          const service = yield* AppleMdmService;
+          const service = yield* AppleCheckin;
 
           return yield* service.handleCheckin(
             DeviceCheckinScope.make({ udid: "udid-123", mdmOrigin: TEST_MDM_ORIGIN }),
@@ -648,7 +672,7 @@ describe("AppleMdmService", () => {
       const result = await runWithService(
         backend,
         Effect.gen(function* () {
-          const service = yield* AppleMdmService;
+          const service = yield* AppleCheckin;
 
           return yield* service.handleCheckin(
             DeviceCheckinScope.make({ udid: "udid-123", mdmOrigin: TEST_MDM_ORIGIN }),
@@ -672,7 +696,7 @@ describe("AppleMdmService", () => {
       const result = await runWithService(
         backend,
         Effect.gen(function* () {
-          const service = yield* AppleMdmService;
+          const service = yield* AppleCheckin;
 
           return yield* service.handleCheckin(
             DeviceCheckinScope.make({ udid: "udid-123", mdmOrigin: TEST_MDM_ORIGIN }),
@@ -693,7 +717,7 @@ describe("AppleMdmService", () => {
       const result = await runWithService(
         backend,
         Effect.gen(function* () {
-          const service = yield* AppleMdmService;
+          const service = yield* AppleCheckin;
 
           return yield* Effect.flip(
             service.handleCheckin(
@@ -723,7 +747,7 @@ describe("AppleMdmService", () => {
       const result = await runWithService(
         backend,
         Effect.gen(function* () {
-          const service = yield* AppleMdmService;
+          const service = yield* AppleDdm;
 
           return yield* service.handleDeclarativeTokens(
             DeviceCheckinScope.make({ udid: "udid-123", mdmOrigin: TEST_MDM_ORIGIN }),
@@ -743,7 +767,7 @@ describe("AppleMdmService", () => {
       const result = await runWithService(
         backend,
         Effect.gen(function* () {
-          const service = yield* AppleMdmService;
+          const service = yield* AppleDdm;
 
           return yield* service.handleDeclarativeTokens(
             DeviceCheckinScope.make({ udid: "unknown", mdmOrigin: TEST_MDM_ORIGIN }),
@@ -772,7 +796,7 @@ describe("AppleMdmService", () => {
       const result = await runWithService(
         backend,
         Effect.gen(function* () {
-          const service = yield* AppleMdmService;
+          const service = yield* AppleDdm;
 
           return yield* service.handleDeclarationItems(
             DeviceCheckinScope.make({ udid: "udid-123", mdmOrigin: TEST_MDM_ORIGIN }),
@@ -796,7 +820,7 @@ describe("AppleMdmService", () => {
       const result = await runWithService(
         backend,
         Effect.gen(function* () {
-          const service = yield* AppleMdmService;
+          const service = yield* AppleDdm;
 
           return yield* service.handleDeclaration(
             DeviceCheckinScope.make({ udid: "udid-123", mdmOrigin: TEST_MDM_ORIGIN }),
@@ -817,7 +841,7 @@ describe("AppleMdmService", () => {
       const result = await runWithService(
         backend,
         Effect.gen(function* () {
-          const service = yield* AppleMdmService;
+          const service = yield* AppleDdm;
 
           return yield* service.handleDeclaration(
             DeviceCheckinScope.make({ udid: "udid-123", mdmOrigin: TEST_MDM_ORIGIN }),
@@ -847,7 +871,7 @@ describe("AppleMdmService", () => {
       await runWithService(
         backend,
         Effect.gen(function* () {
-          const service = yield* AppleMdmService;
+          const service = yield* AppleCheckin;
 
           return yield* service.handleStatusReport(
             DeviceCheckinScope.make({ udid: "udid-123", mdmOrigin: TEST_MDM_ORIGIN }),
@@ -882,7 +906,7 @@ describe("AppleMdmService", () => {
       const profile = await runWithService(
         backend,
         Effect.gen(function* () {
-          const service = yield* AppleMdmService;
+          const service = yield* AppleEnrollmentProfiles;
 
           return yield* service.generateEnrollmentProfile({
             challenge: "enrollment-123.signature",
@@ -945,23 +969,10 @@ describe("AppleMdmService", () => {
 
   describe("verifyDeviceSignature", () => {
     const trustedService = (requireSignature: boolean) =>
-      Effect.gen(function* () {
-        const backend = yield* ManagementBackend;
-        const config = yield* AppleMdmConfig;
-
-        return AppleMdmService.make({
-          backend,
-          config,
-          topic: TEST_CONFIG.topic,
+      Effect.succeed(
+        AppleSignature.make({
           trust: { requireSignature, caCertPems: () => Effect.succeed([]) },
-        });
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            mockManagementBackend(),
-            AppleMdmConfig.layer({ origin: TEST_CONFIG.origin }),
-          ),
-        ),
+        }),
       );
 
     it("fails closed when a signature is required but missing", async () => {

@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { Effect, Layer } from "effect";
 import { HttpRouter } from "effect/http";
 import { AppleMdmConfig } from "../config.js";
-import { AppleMdmServiceLive, AppleMdmTopic } from "../service.js";
+import { AppleMdmServicesLive } from "../service.js";
+import { AppleMdmTopic } from "../topic.js";
 import { appleMdmRoutes } from "../handlers.js";
 import { signAppleProfileToken } from "../tokens.js";
 import { mockManagementBackend } from "./helpers.js";
@@ -16,7 +17,7 @@ const TEST_CONFIG = {
 async function makeHandler(getAppleProfile: () => Effect.Effect<any, any>) {
   const backend = mockManagementBackend({ getAppleProfile });
 
-  const serviceLayer = AppleMdmServiceLive.pipe(
+  const serviceLayer = AppleMdmServicesLive.pipe(
     Layer.provideMerge(backend),
     Layer.provideMerge(
       AppleMdmConfig.layer({ origin: TEST_CONFIG.origin, authSecret: TEST_CONFIG.authSecret }),

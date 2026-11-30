@@ -1,7 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { Effect, Layer, Predicate, Schema } from "effect";
 import { HttpRouter } from "effect/http";
-import { AppleMdmServiceLive, AppleMdmTopic } from "../service.js";
+import { AppleMdmServicesLive } from "../service.js";
+import { AppleMdmTopic } from "../topic.js";
 import { AppleMdmConfig } from "../config.js";
 import type {
   AppleDeviceEvent,
@@ -40,7 +41,7 @@ const DeclarationItems = Schema.Struct({
 });
 
 async function makeMdmHandler(backendLayer: Layer.Layer<ManagementBackend>) {
-  const serviceLayer = AppleMdmServiceLive.pipe(
+  const serviceLayer = AppleMdmServicesLive.pipe(
     Layer.provideMerge(backendLayer),
     Layer.provideMerge(AppleMdmConfig.layer({ origin: TEST_CONFIG.origin })),
     Layer.provideMerge(
