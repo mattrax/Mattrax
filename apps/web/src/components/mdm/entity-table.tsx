@@ -84,7 +84,7 @@ export type MdmBulkSelection = {
  * different selection, query or column-state model compose one of the
  * wrappers below instead of widening this type.
  */
-export type MdmBaseTableProps<T> = {
+export type MdmBaseTableProps<T> = MdmColumnStateProps & {
   rows: readonly T[] | undefined;
   columns: MdmColumn<T>[];
   empty: JSX.Element;
@@ -124,11 +124,17 @@ export type MdmBaseTableProps<T> = {
   rowNumberStart?: number;
 };
 
+/** Total row count shared by selection ("all matching") and server paging. */
+export type MdmTotalProps = {
+  /** Total number of rows on the server; enables the "showing x of y" label. */
+  total?: number;
+};
+
 /**
  * Selection seam. Checkboxes and the bulk bar only exist for a table that opts
  * into this group; the base table stays read-only.
  */
-export type MdmSelectionProps<T> = {
+export type MdmSelectionProps<T> = MdmTotalProps & {
   /**
    * Bulk action bar contents. `select` replaces the current selection with the
    * given row ids, which lets an action keep the rows that failed selected.
@@ -157,8 +163,6 @@ export type MdmSelectionProps<T> = {
    * the same ids. Controlled membership tables ignore it.
    */
   selectionKey?: string;
-  /** Total number of rows on the server; enables the "showing x of y" label. */
-  total?: number;
 };
 
 /**
@@ -192,52 +196,48 @@ export type MdmSearchControlProps = {
  * Server-query seam. `server` disables the built-in client-side
  * filtering/sorting so the parent can drive both through the API.
  */
-export type MdmServerQueryProps = MdmSearchControlProps & {
-  sortValue?: MdmSortState;
-  onSortChange?: (value: MdmSortState) => void;
-  /**
-   * Loads the next page when the reader nears the end of the table. The
-   * sentinel row over-fetches by a few hundred pixels, so a fast scroll never
-   * waits on the network at the exact bottom of the list.
-   */
-  onLoadMore?: () => void;
-  /** Whether another page exists; hides the sentinel at the end of the list. */
-  hasMore?: boolean;
-  /** A next-page request is in flight; disables the sentinel. */
-  isLoadingMore?: boolean;
-  /** The last next-page request failed; the sentinel offers a retry. */
-  loadMoreError?: boolean;
-  /**
-   * The number of pages loaded by an infinite parent. A larger value than the
-   * previous render is an append: loaded ids keep their scroll position and
-   * selection, instead of looking like a filter change.
-   */
-  pageToken?: number;
-  /** Total number of rows on the server; enables the "showing x of y" label. */
-  total?: number;
-};
+export type MdmServerQueryProps = MdmSearchControlProps &
+  MdmTotalProps & {
+    sortValue?: MdmSortState;
+    onSortChange?: (value: MdmSortState) => void;
+    /**
+     * Loads the next page when the reader nears the end of the table. The
+     * sentinel row over-fetches by a few hundred pixels, so a fast scroll never
+     * waits on the network at the exact bottom of the list.
+     */
+    onLoadMore?: () => void;
+    /** Whether another page exists; hides the sentinel at the end of the list. */
+    hasMore?: boolean;
+    /** A next-page request is in flight; disables the sentinel. */
+    isLoadingMore?: boolean;
+    /** The last next-page request failed; the sentinel offers a retry. */
+    loadMoreError?: boolean;
+    /**
+     * The number of pages loaded by an infinite parent. A larger value than the
+     * previous render is an append: loaded ids keep their scroll position and
+     * selection, instead of looking like a filter change.
+     */
+    pageToken?: number;
+  };
 
 /** Compatibility bag accepted by {@link MdmTable}. New callers compose a wrapper. */
 export type MdmTableProps<T> = MdmBaseTableProps<T> & {
   mode?: "client" | "server";
 } & Partial<MdmSelectionProps<T>> &
-  MdmColumnStateProps &
   MdmServerQueryProps;
 
 /** Selection plus column persistence. */
 export type MdmSelectionTableProps<T> = MdmBaseTableProps<T> &
   MdmSelectionProps<T> &
-  MdmSearchControlProps &
-  MdmColumnStateProps;
+  MdmSearchControlProps;
 
 /** Server query plus optional selection and column persistence. */
 export type MdmServerTableProps<T> = MdmBaseTableProps<T> &
   MdmServerQueryProps &
-  Partial<MdmSelectionProps<T>> &
-  MdmColumnStateProps;
+  Partial<MdmSelectionProps<T>>;
 
 /** Base table whose column visibility is persisted or externally controlled. */
-export type MdmPersistentColumnsTableProps<T> = MdmBaseTableProps<T> & MdmColumnStateProps;
+export type MdmPersistentColumnsTableProps<T> = MdmBaseTableProps<T>;
 
 export function MdmTable<T extends { id: string; name?: string }>(props: MdmTableProps<T>) {
   const [selected, setSelected] = createSignal<Record<string, true>>({});
@@ -592,8 +592,7 @@ export function MdmTable<T extends { id: string; name?: string }>(props: MdmTabl
     (state, previous) => {
       if (
         previous &&
-        (state.order === previous.order ||
-          appendedPage(previous.pageToken, state.pageToken))
+        (state.order === previous.order || appendedPage(previous.pageToken, state.pageToken))
       )
         return;
 
@@ -633,7 +632,10 @@ export function MdmTable<T extends { id: string; name?: string }>(props: MdmTabl
     (state, previous) => {
       // Loading another page appends rows; re-sorting keeps every id. Neither
       // invalidates a tick the reader already made.
-      if (previous && (state.set === previous.set || appendedPage(previous.pageToken, state.pageToken)))
+      if (
+        previous &&
+        (state.set === previous.set || appendedPage(previous.pageToken, state.pageToken))
+      )
         return;
 
       setAllMatching(false);
@@ -1908,9 +1910,7 @@ export function MdmTable<T extends { id: string; name?: string }>(props: MdmTabl
  * Read-only table. It keeps the local search and sort, but deliberately has no
  * checkbox column, bulk bar or server-query controls.
  */
-export function MdmBaseTable<T extends { id: string; name?: string }>(
-  props: MdmBaseTableProps<T>,
-) {
+export function MdmBaseTable<T extends { id: string; name?: string }>(props: MdmBaseTableProps<T>) {
   return <MdmTable<T> {...props} selectable={false} />;
 }
 
@@ -1918,7 +1918,7 @@ export function MdmBaseTable<T extends { id: string; name?: string }>(
 export function MdmPersistentColumnsTable<T extends { id: string; name?: string }>(
   props: MdmPersistentColumnsTableProps<T>,
 ) {
-  return <MdmTable<T> {...props} selectable={false} />;
+  return <MdmBaseTable<T> {...props} />;
 }
 
 /**

@@ -16,7 +16,8 @@ const between = (contents: string, start: string, end: string) => {
 
 const devicesHeader = (contents: string) => between(contents, "<PageHeader", "<QueryError");
 
-const usersHeader = (contents: string) => between(contents, "<PageHeader", "<MdmTable");
+const usersHeader = (contents: string) =>
+  between(contents, "<PageHeader", "<MdmPersistentColumnsTable");
 
 describe("table view header buttons", () => {
   it("keeps bulk import and export out of the Devices masthead", () => {

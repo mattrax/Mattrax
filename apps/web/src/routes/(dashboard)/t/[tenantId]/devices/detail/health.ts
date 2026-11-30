@@ -2,13 +2,12 @@ import type {
   DeviceCertificateInfo,
   DeviceHealthResponse,
 } from "@mattrax/enterprise-domain/client";
-
-type DeviceDeclarationInfo = DeviceHealthResponse["declarations"][number];
-import { Option, Schema } from "effect";
+import { Schema } from "effect";
 import type { ChipTone } from "./device-detail-ui";
 
+type DeviceDeclarationInfo = DeviceHealthResponse["declarations"][number];
+
 const isString = Schema.is(Schema.String);
-const decodeJson = Schema.decodeUnknownOption(Schema.Json);
 
 /** Declarations that are not valid, or inactive where that matters. */
 export function declarationIssues(
@@ -44,11 +43,6 @@ export function declarationReasons(reasons: unknown): string[] {
       return "";
     })
     .filter(Boolean);
-}
-
-/** Decode the schema's Json reasons before formatting them. */
-export function decodedDeclarationReasons(reasons: unknown): string[] {
-  return declarationReasons(Option.getOrUndefined(decodeJson(reasons)));
 }
 
 export function healthCertificates(

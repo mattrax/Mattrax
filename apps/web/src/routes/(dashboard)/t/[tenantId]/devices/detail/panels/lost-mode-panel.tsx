@@ -1,54 +1,30 @@
-import { Show, createEffect, createSignal, untrack } from "solid-js";
+import { Show } from "solid-js";
 import type { DeviceActionName } from "@mattrax/enterprise-domain/client";
 import { Button, Input, Textarea } from "@mattrax/ui";
 import TimeHoverCard from "~/components/time-hover-card";
 import { useDevicePageDeps } from "../../device-page-deps";
 import { DetailCard } from "../device-detail-ui";
 import type { DeviceCommandPayload } from "../command-payload";
-
-export type LostModeState = {
-  enabled?: boolean;
-  acknowledgedAt?: string | null;
-  location?: {
-    latitude: number;
-    longitude: number;
-    horizontalAccuracy?: string | null;
-    reportedAt?: string | null;
-  } | null;
-  message?: string | null;
-  phone?: string | null;
-  footnote?: string | null;
-} | null;
+import type { LostModeState } from "../lost-mode";
 
 /**
- * Lost Mode draft and commands. Form state is local to the card and seeded once
- * per device, so a background refetch does not overwrite an edit.
+ * Lost Mode draft and commands. Draft state lives in `useDeviceLostMode` so a
+ * tab switch does not discard edits and a placeholder row never seeds it.
  */
 export default function LostModePanel(props: {
-  deviceId: string;
   lostMode: LostModeState;
+  message: string;
+  phone: string;
+  footnote: string;
+  onMessageChange: (value: string) => void;
+  onPhoneChange: (value: string) => void;
+  onFootnoteChange: (value: string) => void;
   supports: (action: DeviceActionName) => boolean;
   pending: boolean;
   error: unknown;
   onCommand: (payload: DeviceCommandPayload) => void;
 }) {
   const { ErrorText, Field } = useDevicePageDeps().common;
-  const [message, setMessage] = createSignal("");
-  const [phone, setPhone] = createSignal("");
-  const [footnote, setFootnote] = createSignal("");
-  let seededDeviceId: string | undefined;
-
-  createEffect(
-    () => props.deviceId,
-    (deviceId) => {
-      if (seededDeviceId === deviceId) return;
-      seededDeviceId = deviceId;
-      const mode = untrack(() => props.lostMode);
-      setMessage(mode?.message ?? "");
-      setPhone(mode?.phone ?? "");
-      setFootnote(mode?.footnote ?? "");
-    },
-  );
 
   return (
     <DetailCard
@@ -112,24 +88,24 @@ export default function LostModePanel(props: {
         </Show>
         <Field label="Message">
           <Textarea
-            value={message()}
+            value={props.message}
             placeholder="This device is lost. Please call the IT desk."
-            onInput={(event) => setMessage(event.currentTarget.value)}
+            onInput={(event) => props.onMessageChange(event.currentTarget.value)}
           />
         </Field>
         <div class="grid grid-cols-2 gap-2">
           <Field label="Phone number">
             <Input
-              value={phone()}
+              value={props.phone}
               placeholder="+61 400 000 000"
-              onInput={(event) => setPhone(event.currentTarget.value)}
+              onInput={(event) => props.onPhoneChange(event.currentTarget.value)}
             />
           </Field>
           <Field label="Footnote">
             <Input
-              value={footnote()}
+              value={props.footnote}
               placeholder="Asset AST-1042"
-              onInput={(event) => setFootnote(event.currentTarget.value)}
+              onInput={(event) => props.onFootnoteChange(event.currentTarget.value)}
             />
           </Field>
         </div>
@@ -142,9 +118,9 @@ export default function LostModePanel(props: {
               onClick={() =>
                 props.onCommand({
                   action: "start-lost-mode",
-                  lostModeMessage: message().trim() || undefined,
-                  lostModePhone: phone().trim() || undefined,
-                  lostModeFootnote: footnote().trim() || undefined,
+                  lostModeMessage: props.message.trim() || undefined,
+                  lostModePhone: props.phone.trim() || undefined,
+                  lostModeFootnote: props.footnote.trim() || undefined,
                 })
               }
             >

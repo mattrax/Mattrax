@@ -17,14 +17,6 @@ export type GroupMembershipState = {
   groups: readonly GroupMembership[];
 };
 
-/** Read secondary query data only after success so first loads keep local fallbacks. */
-export function settledQueryData<T>(query: {
-  readonly isSuccess: boolean;
-  readonly data: T | undefined;
-}): T | undefined {
-  return query.isSuccess ? query.data : undefined;
-}
-
 const chipVariants: Record<ChipTone, "success" | "warning" | "destructive" | "brand" | "outline"> =
   {
     success: "success",

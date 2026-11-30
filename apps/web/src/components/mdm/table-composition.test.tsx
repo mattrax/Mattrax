@@ -146,7 +146,12 @@ describe("MdmPersistentColumnsTable", () => {
         rows={rows}
         columns={[
           { id: "name", header: "Name", cell: (row) => <span>{row.name}</span> },
-          { id: "team", header: "Team", cell: (row) => <span>{row.team}</span>, defaultHidden: true },
+          {
+            id: "team",
+            header: "Team",
+            cell: (row) => <span>{row.team}</span>,
+            defaultHidden: true,
+          },
         ]}
         empty={<div>No rows here</div>}
         storageKey="composition"

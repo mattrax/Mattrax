@@ -1,4 +1,4 @@
-import { Show, createSignal } from "solid-js";
+import { Show } from "solid-js";
 import type { DeviceActionName } from "@mattrax/enterprise-domain/client";
 import { Button, Input, NativeSelect } from "@mattrax/ui";
 import { useDevicePageDeps } from "../../device-page-deps";
@@ -6,26 +6,25 @@ import { DetailCard } from "../device-detail-ui";
 import type { DeviceCommandPayload } from "../command-payload";
 
 /**
- * Remote command surface. The page controller owns the mutation; the panel
- * owns the two draft fields (manifest URL and OS-update choice) because they
- * are local to this card.
+ * Remote command surface. The page controller owns the mutation and the draft
+ * fields, so switching tabs does not discard a manifest URL or OS-update
+ * choice.
  */
 export default function RemoteActionsPanel(props: {
   proto: string | undefined;
-  status: string | undefined;
-  canCommand: boolean;
   supports: (action: DeviceActionName) => boolean;
   pending: boolean;
   error: unknown;
   lockPin: string | null;
+  manifestUrl: string;
+  osUpdateAction: "InstallASAP" | "InstallLater" | "NotifyOnly";
+  osUpdateDeadline: string;
+  onManifestUrlChange: (value: string) => void;
+  onOsUpdateActionChange: (value: "InstallASAP" | "InstallLater" | "NotifyOnly") => void;
+  onOsUpdateDeadlineChange: (value: string) => void;
   onCommand: (payload: DeviceCommandPayload) => void;
 }) {
   const { ErrorText, Field } = useDevicePageDeps().common;
-  const [manifestUrl, setManifestUrl] = createSignal("");
-  const [osUpdateAction, setOsUpdateAction] = createSignal<
-    "InstallASAP" | "InstallLater" | "NotifyOnly"
-  >("InstallASAP");
-  const [osUpdateDeadline, setOsUpdateDeadline] = createSignal("");
 
   return (
     <DetailCard
@@ -233,16 +232,16 @@ export default function RemoteActionsPanel(props: {
             <div class="flex gap-2">
               <Input
                 class="h-7"
-                value={manifestUrl()}
+                value={props.manifestUrl}
                 placeholder="https://example.com/manifest.plist"
-                onInput={(event) => setManifestUrl(event.currentTarget.value)}
+                onInput={(event) => props.onManifestUrlChange(event.currentTarget.value)}
               />
               <Button
                 variant="outline"
                 size="sm"
-                disabled={props.pending || !manifestUrl()}
+                disabled={props.pending || !props.manifestUrl}
                 onClick={() =>
-                  props.onCommand({ action: "install-app", manifestUrl: manifestUrl() })
+                  props.onCommand({ action: "install-app", manifestUrl: props.manifestUrl })
                 }
               >
                 Install
@@ -263,7 +262,7 @@ export default function RemoteActionsPanel(props: {
             <div class="mt-2 grid gap-2 sm:grid-cols-2">
               <Field label="Install action">
                 <NativeSelect
-                  value={osUpdateAction()}
+                  value={props.osUpdateAction}
                   onChange={(event) => {
                     const value = event.currentTarget.value;
 
@@ -272,7 +271,7 @@ export default function RemoteActionsPanel(props: {
                       value === "InstallLater" ||
                       value === "NotifyOnly"
                     )
-                      setOsUpdateAction(value);
+                      props.onOsUpdateActionChange(value);
                   }}
                 >
                   <option value="InstallASAP">Install immediately</option>
@@ -280,12 +279,12 @@ export default function RemoteActionsPanel(props: {
                   <option value="NotifyOnly">Notify only</option>
                 </NativeSelect>
               </Field>
-              <Show when={osUpdateAction() === "InstallLater"}>
+              <Show when={props.osUpdateAction === "InstallLater"}>
                 <Field label="Deadline" hint="Converted into a bounded deferral count.">
                   <Input
                     type="date"
-                    value={osUpdateDeadline()}
-                    onInput={(event) => setOsUpdateDeadline(event.currentTarget.value)}
+                    value={props.osUpdateDeadline}
+                    onInput={(event) => props.onOsUpdateDeadlineChange(event.currentTarget.value)}
                   />
                 </Field>
               </Show>
@@ -296,7 +295,7 @@ export default function RemoteActionsPanel(props: {
               class="mt-2"
               disabled={props.pending}
               onClick={() => {
-                const deadline = osUpdateDeadline();
+                const deadline = props.osUpdateDeadline;
 
                 if (
                   window.confirm(
@@ -305,8 +304,8 @@ export default function RemoteActionsPanel(props: {
                 )
                   props.onCommand({
                     action: "schedule-os-update",
-                    osUpdateInstallAction: osUpdateAction(),
-                    ...(osUpdateAction() === "InstallLater" && deadline
+                    osUpdateInstallAction: props.osUpdateAction,
+                    ...(props.osUpdateAction === "InstallLater" && deadline
                       ? {
                           osUpdateDeadline: new Date(`${deadline}T23:59:59.000Z`).toISOString(),
                         }

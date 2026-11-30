@@ -245,7 +245,7 @@ export default function DevicesPage() {
     QueryError,
     usePresenceNow,
   } = deps.common;
-  const { MdmTable } = deps.table;
+  const { MdmServerTable } = deps.table;
   const DeviceQueryBuilder = deps.queryBuilder.DeviceQueryBuilder;
   const EntityHoverCard = deps.hoverCard;
   const EntityActions = deps.entityActions;
@@ -1357,8 +1357,7 @@ export default function DevicesPage() {
       <QueryError error={groups.error} onRetry={() => void groups.refetch()} />
 
       <Loading fallback={<DevicesTableSkeleton />}>
-        <MdmTable<DeviceRow>
-          mode="server"
+        <MdmServerTable<DeviceRow>
           rows={deviceRows()}
           rowNumberStart={page() * pageSize()}
           selectable={canAny(["devices.command", "devices.write", "groups.write"])}

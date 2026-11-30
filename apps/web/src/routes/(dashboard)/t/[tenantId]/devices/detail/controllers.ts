@@ -18,18 +18,13 @@ import { enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import { mergeActivityPages } from "~/lib/device-activity";
 import { policyDeliveryLabel, policyDeliveryState } from "~/lib/device-scope";
-import {
-  declarationIssues as declarationIssuesOf,
-  deliveryTone as deliveryToneOf,
-  hasActiveCertificate as hasActiveCertificateOf,
-  healthCertificates,
-  pushBadge as pushBadgeOf,
-} from "./health";
+import { deliveryTone as deliveryToneOf } from "./health";
 import { deviceRestrictedSoftwareQueryEnabled } from "~/lib/restricted-software-query";
 import { copyToClipboard, toast } from "~/components/toast";
 import { EffectivePolicyResponse } from "@mattrax/enterprise-domain/client";
 import type { DeviceCommandPayload } from "./command-payload";
-import { settledQueryData } from "./device-detail-ui";
+import type { LostModeState } from "./lost-mode";
+import { settledQueryData } from "~/lib/settled-query-data";
 
 const decodeEffectivePolicy = Schema.decodeUnknownOption(EffectivePolicyResponse);
 import type { GroupMembership, GroupMembershipState } from "./device-detail-ui";
@@ -223,7 +218,6 @@ export function useDeviceActivity(scope: DeviceControllerScope) {
     commands,
     activity,
     activityEvents,
-    commandLimit,
     setCommandLimit,
     commandRows,
     visibleCommands,
@@ -238,10 +232,6 @@ export function useDeviceHealth(scope: DeviceControllerScope, proto: () => strin
   const health = useQuery(() =>
     scope.enterpriseQueries.deviceHealth(scope.tenantId, scope.deviceId),
   );
-
-  const declarationIssues = () => declarationIssuesOf(settledQueryData(health)?.declarations);
-
-  const certificates = () => healthCertificates(settledQueryData(health));
 
   const deliveryBadge = (policy: { policyId: string; kinds: ReadonlyArray<string> }) => {
     if (proto() === "apple" && health.isPending)
@@ -259,21 +249,14 @@ export function useDeviceHealth(scope: DeviceControllerScope, proto: () => strin
     return { label: policyDeliveryLabel(state), tone: deliveryToneOf(state) };
   };
 
-  return {
-    health,
-    declarationIssues,
-    certificates,
-    hasActiveCertificate: () => hasActiveCertificateOf(certificates()),
-    pushBadge: () => pushBadgeOf(settledQueryData(health)),
-    deliveryBadge,
-  };
+  return { health, deliveryBadge };
 }
 
 /** Device applications and the restricted-software view. */
 export function useDeviceApplications(
   scope: DeviceControllerScope,
   options: {
-    readonly canReadRestricted: boolean;
+    readonly canReadRestricted: () => boolean;
     readonly overview: () => boolean;
   },
 ) {
@@ -292,7 +275,7 @@ export function useDeviceApplications(
       enabled:
         optionsForQuery.enabled &&
         deviceRestrictedSoftwareQueryEnabled({
-          canRead: options.canReadRestricted,
+          canRead: options.canReadRestricted(),
           overview: options.overview(),
           hasDevice: Boolean(scope.tenantId && scope.deviceId),
         }),
@@ -310,6 +293,11 @@ export function useDeviceRemoteActions(
   invalidate: () => Promise<void>,
 ) {
   const [lockPin, setLockPin] = createSignal<string | null>(null);
+  const [manifestUrl, setManifestUrl] = createSignal("");
+  const [osUpdateAction, setOsUpdateAction] = createSignal<
+    "InstallASAP" | "InstallLater" | "NotifyOnly"
+  >("InstallASAP");
+  const [osUpdateDeadline, setOsUpdateDeadline] = createSignal("");
 
   const command = useMutation(() => ({
     meta: { inlineError: true },
@@ -355,7 +343,22 @@ export function useDeviceRemoteActions(
     },
   }));
 
-  return { command, lockPin, reset: () => setLockPin(null) };
+  return {
+    command,
+    lockPin,
+    manifestUrl,
+    setManifestUrl,
+    osUpdateAction,
+    setOsUpdateAction,
+    osUpdateDeadline,
+    setOsUpdateDeadline,
+    reset: () => {
+      setLockPin(null);
+      setManifestUrl("");
+      setOsUpdateAction("InstallASAP");
+      setOsUpdateDeadline("");
+    },
+  };
 }
 
 /** Audited recovery-secret reveals and their dialog state. */
@@ -926,7 +929,31 @@ export function useDeviceSync(scope: DeviceControllerScope, invalidate: () => Pr
 }
 
 /** Apple Business Manager assignment and ADE profile link for one serial. */
-export function useDeviceAbm(scope: DeviceControllerScope, serial: () => string | undefined) {
+export function useDeviceAbm(
+  scope: DeviceControllerScope,
+  serial: () => string | undefined,
+  enabled: () => boolean,
+) {
+  const abmConfig = useQuery(() => ({
+    ...scope.enterpriseQueries.abm(scope.tenantId),
+    enabled: enabled(),
+  }));
+  const [configured, setConfigured] = createSignal(false);
+
+  createEffect(
+    () => settledQueryData(abmConfig)?.configured === true,
+    (value) => {
+      setConfigured(value);
+    },
+  );
+
+  // A tenant without an ABM credential has no inventory to look a serial up
+  // in; skipping the request keeps the console free of expected 404s.
+  const abmDevice = useQuery(() => ({
+    ...scope.enterpriseQueries.abmDevice(scope.tenantId, serial()),
+    enabled: enabled() && Boolean(serial()) && configured(),
+  }));
+
   const [adeUrl, setAdeUrl] = createSignal<string | null>(null);
 
   const assignAbm = useMutation(() => ({
@@ -962,7 +989,7 @@ export function useDeviceAbm(scope: DeviceControllerScope, serial: () => string 
 
   const reset = () => setAdeUrl(null);
 
-  return { adeUrl, assignAbm, adeProfile, reset };
+  return { abmConfig, configured, abmDevice, adeUrl, assignAbm, adeProfile, reset };
 }
 
 /** Windows enrollment/policy faults for the overview card. */
@@ -989,7 +1016,50 @@ export function useDeviceEffectivePolicy(scope: DeviceControllerScope) {
   const resolved = () =>
     Option.getOrUndefined(decodeEffectivePolicy(settledQueryData(effectivePolicy)));
 
-  return { effectivePolicy, resolved };
+  const loaded = () => settledQueryData(effectivePolicy) !== undefined;
+
+  return { effectivePolicy, resolved, loaded };
+}
+
+/**
+ * Lost Mode drafts. Seeded from the first authoritative row, not the cached
+ * list placeholder: the summary payload has no `apple.lostMode`, so seeding
+ * there would leave an existing message blank.
+ */
+export function useDeviceLostMode(options: {
+  readonly deviceId: () => string | undefined;
+  readonly isPlaceholderData: () => boolean;
+  readonly lostMode: () => LostModeState;
+}) {
+  const [lostModeMessage, setLostModeMessage] = createSignal("");
+  const [lostModePhone, setLostModePhone] = createSignal("");
+  const [lostModeFootnote, setLostModeFootnote] = createSignal("");
+  let seededDeviceId: string | undefined;
+
+  createEffect(
+    () => ({
+      id: options.deviceId(),
+      placeholder: options.isPlaceholderData(),
+      mode: options.lostMode(),
+    }),
+    (value) => {
+      if (!value.id || value.placeholder || seededDeviceId === value.id) return;
+
+      seededDeviceId = value.id;
+      setLostModeMessage(value.mode?.message ?? "");
+      setLostModePhone(value.mode?.phone ?? "");
+      setLostModeFootnote(value.mode?.footnote ?? "");
+    },
+  );
+
+  return {
+    lostModeMessage,
+    setLostModeMessage,
+    lostModePhone,
+    setLostModePhone,
+    lostModeFootnote,
+    setLostModeFootnote,
+  };
 }
 
 /** Manual/dynamic group membership, resolved through the tenant device search. */
@@ -1210,7 +1280,6 @@ export function useDeviceScope(
     membershipBusy,
     startAddToGroup,
     startRemoveFromGroup,
-    invalidateGroups,
     reset,
   };
 }

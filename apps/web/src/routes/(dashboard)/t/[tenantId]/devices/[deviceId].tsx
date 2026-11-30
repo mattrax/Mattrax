@@ -52,6 +52,7 @@ import {
 } from "~/lib/software-updates";
 import { decodeOsCompliance } from "~/lib/os-compliance";
 import { useDevicePageDeps } from "./device-page-deps";
+import AbmPanel from "./detail/panels/abm-panel";
 import { ActivityPanel } from "./detail/panels/activity-panel";
 import CommandHistoryPanel from "./detail/panels/command-history-panel";
 import EffectivePolicyPanel from "./detail/panels/effective-policy-panel";
@@ -70,6 +71,7 @@ import {
   useDeviceEffectivePolicy,
   useDeviceHealth,
   useDeviceLockScreen,
+  useDeviceLostMode,
   useDeviceRecovery,
   useDeviceRemoteActions,
   useDeviceScope,
@@ -84,9 +86,9 @@ import {
   DeviceStatusTag,
   MetaRow,
   formatArchiveBytes,
-  settledQueryData,
   windowsFailureTone,
 } from "./detail/device-detail-ui";
+import { settledQueryData } from "~/lib/settled-query-data";
 import type { ChipTone } from "./detail/device-detail-ui";
 
 const ACTIVITY_PAGE_SIZE = 50;
@@ -671,145 +673,6 @@ function DeviceArtwork(props: { proto: string; modelIdentifier?: string | null; 
   );
 }
 
-/** The mutation surface the ABM panel drives; both are device-scoped actions. */
-type DeviceActionMutation = {
-  readonly isPending: boolean;
-  readonly error: Error | null;
-  readonly mutate: () => void;
-};
-
-function AbmPanel(props: {
-  tenantId: string | undefined;
-  serial: string | undefined;
-  writable: boolean;
-  assignAbm: DeviceActionMutation;
-  adeProfile: DeviceActionMutation;
-  adeUrl: () => string | null;
-}) {
-  // Test seam: lookups and presentational helpers come from the page context.
-  const deps = useDevicePageDeps();
-  const { enterpriseQueries } = deps;
-  const { ErrorText, QueryError } = deps.common;
-  const abmConfig = useQuery(() => enterpriseQueries.abm(props.tenantId));
-  const [configured, setConfigured] = createSignal(false);
-
-  createEffect(
-    () => settledQueryData(abmConfig)?.configured === true,
-    (value) => {
-      setConfigured(value);
-    },
-  );
-
-  // A tenant without an ABM credential has no inventory to look a serial up in;
-  // skipping the request keeps the console free of expected 404s.
-  const abmDevice = useQuery(() => ({
-    ...enterpriseQueries.abmDevice(props.tenantId, props.serial),
-    enabled: Boolean(props.serial) && configured(),
-  }));
-
-  return (
-    <DetailCard
-      title="Apple Business Manager"
-      description="Automated Device Enrollment state for this serial."
-    >
-      <div class="space-y-3 text-xs">
-        <Show
-          when={configured() && settledQueryData(abmDevice)}
-          fallback={
-            <Show
-              when={abmDevice.isError}
-              fallback={
-                <p class="text-muted-foreground">
-                  {!configured()
-                    ? "Apple Business Manager is not connected for this tenant."
-                    : "This serial is not in the tenant's Apple Business Manager inventory."}{" "}
-                  <a
-                    class="font-medium text-foreground underline underline-offset-2"
-                    href={`/t/${props.tenantId}/settings/management`}
-                  >
-                    Open Apple Business Manager settings
-                  </a>
-                  .
-                </p>
-              }
-            >
-              <QueryError error={abmDevice.error} onRetry={() => void abmDevice.refetch()} />
-            </Show>
-          }
-        >
-          {(abm) => (
-            <>
-              <div class="flex flex-wrap items-center gap-2">
-                <Chip tone="muted">
-                  <span class="capitalize">{abm().enrollmentState.toLowerCase()}</span>
-                </Chip>
-                <Chip tone="muted">
-                  <span class="capitalize">profile {abm().profileStatus}</span>
-                </Chip>
-                <Show when={abm().deviceFamily}>
-                  <span class="text-xs text-muted-foreground">{abm().deviceFamily}</span>
-                </Show>
-                <Show when={abm().os}>
-                  <span class="text-xs text-muted-foreground">{abm().os}</span>
-                </Show>
-              </div>
-              <Show when={abm().assignedProfileUuid}>
-                <p class="break-all font-mono text-xs text-muted-foreground">
-                  ADE profile {abm().assignedProfileUuid}
-                </p>
-              </Show>
-              <Show when={abm().assignedServerId}>
-                <p class="break-all font-mono text-xs text-muted-foreground">
-                  MDM server {abm().assignedServerId}
-                </p>
-              </Show>
-              <p class="text-xs text-muted-foreground">
-                Last ABM update{" "}
-                <TimeHoverCard
-                  label="Last ABM update"
-                  value={abm().lastSeenAt}
-                  display="local"
-                  class="inline w-auto"
-                />
-              </p>
-              <div class="flex flex-wrap gap-2">
-                <Show when={abm().enrollmentState !== "ASSIGNED" && props.writable}>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={props.assignAbm.isPending}
-                    onClick={() => props.assignAbm.mutate()}
-                  >
-                    {props.assignAbm.isPending ? "Assigning…" : "Assign to Mattrax"}
-                  </Button>
-                </Show>
-                <Show when={abm().enrollmentState === "ASSIGNED" && props.writable}>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={props.adeProfile.isPending}
-                    onClick={() => props.adeProfile.mutate()}
-                  >
-                    {props.adeProfile.isPending ? "Creating link…" : "Get ADE profile link"}
-                  </Button>
-                </Show>
-              </div>
-              <Show when={props.adeUrl()}>
-                {(url) => (
-                  <p class="break-all rounded-md bg-surface p-2 font-mono text-xs text-muted-foreground">
-                    {url()}
-                  </p>
-                )}
-              </Show>
-              <ErrorText error={props.assignAbm.error ?? props.adeProfile.error} />
-            </>
-          )}
-        </Show>
-      </div>
-    </DetailCard>
-  );
-}
-
 export const route = {
   preload: (args: RoutePreloadFuncArgs) => {
     const { tenantId, deviceId } = args.params;
@@ -1039,6 +902,12 @@ function DeviceDetailContent() {
 
   const lostMode = () => appleState()?.lostMode ?? null;
 
+  const lostModeDraft = useDeviceLostMode({
+    deviceId: () => row()?.id,
+    isPlaceholderData: () => device.isPlaceholderData,
+    lostMode,
+  });
+
   const localAccounts = () =>
     Option.getOrUndefined(
       Schema.decodeUnknownOption(Schema.Array(DeviceLocalAccount))(appleState()?.localAccounts),
@@ -1187,7 +1056,6 @@ function DeviceDetailContent() {
       resetDestructive();
       setTab("overview");
       setEditOpen(false);
-      setEditOpen(false);
       resetScope();
       // The route component is reused across device ids; user selection is
       // device-scoped state and must not leak into the next device.
@@ -1202,7 +1070,7 @@ function DeviceDetailContent() {
   const { effectivePolicy, resolved } = useDeviceEffectivePolicy(detailScope);
 
   const { applications, restrictedSoftware, appNames } = useDeviceApplications(detailScope, {
-    canReadRestricted: can("restricted_software.read"),
+    canReadRestricted: () => can("restricted_software.read"),
     overview: () => tab() === "overview",
   });
 
@@ -1235,28 +1103,44 @@ function DeviceDetailContent() {
   });
 
   const {
+    configured: abmConfigured,
+    abmDevice,
     adeUrl,
     assignAbm,
     adeProfile,
     reset: resetAbm,
-  } = useDeviceAbm(detailScope, deviceSerial);
+  } = useDeviceAbm(
+    detailScope,
+    deviceSerial,
+    () => platform() === "apple" && Boolean(deviceSerial()),
+  );
 
-  const { command, lockPin, reset: resetCommand } = useDeviceRemoteActions(detailScope, invalidate);
+  const {
+    command,
+    lockPin,
+    manifestUrl,
+    setManifestUrl,
+    osUpdateAction,
+    setOsUpdateAction,
+    osUpdateDeadline,
+    setOsUpdateDeadline,
+    reset: resetCommand,
+  } = useDeviceRemoteActions(detailScope, invalidate);
 
   const {
     recoveryDialogOpen,
     setRecoveryDialogOpen,
     recoveryKey,
-    setRecoveryKey,
     recoveryCopied,
-    setRecoveryCopied,
     localAdminOpen,
     setLocalAdminOpen,
     localAdminPassword,
-    setLocalAdminPassword,
     revealRecoveryKey,
     revealLocalAdmin,
     openRecoveryDialog,
+    closeRecoveryDialog,
+    openLocalAdminDialog,
+    closeLocalAdminDialog,
     copyRecoveryKey,
   } = useDeviceRecovery(detailScope);
 
@@ -1980,8 +1864,7 @@ function DeviceDetailContent() {
                                 variant="outline"
                                 size="xs"
                                 onClick={() => {
-                                  setLocalAdminPassword(null);
-                                  setLocalAdminOpen(true);
+                                  openLocalAdminDialog();
                                 }}
                               >
                                 Reveal
@@ -2392,7 +2275,7 @@ function DeviceDetailContent() {
                     )}
                   </Show>
                   <Show when={row()!.proto === "apple" && row()!.serial}>
-                    {(serial) => (
+                    {(_serial) => (
                       <Errored
                         fallback={(error, reset) => {
                           // The panel threw while rendering. That says nothing
@@ -2427,11 +2310,19 @@ function DeviceDetailContent() {
                       >
                         <AbmPanel
                           tenantId={params.tenantId}
-                          serial={serial()}
                           writable={can("management.write")}
-                          assignAbm={assignAbm}
-                          adeProfile={adeProfile}
-                          adeUrl={adeUrl}
+                          configured={abmConfigured()}
+                          device={settledQueryData(abmDevice)}
+                          deviceIsError={abmDevice.isError}
+                          deviceError={abmDevice.error}
+                          onRetryDevice={() => void abmDevice.refetch()}
+                          assignPending={assignAbm.isPending}
+                          assignError={assignAbm.error}
+                          onAssign={() => assignAbm.mutate()}
+                          profilePending={adeProfile.isPending}
+                          profileError={adeProfile.error}
+                          onCreateProfile={() => adeProfile.mutate()}
+                          adeUrl={adeUrl()}
                         />
                       </Errored>
                     )}
@@ -2500,7 +2391,6 @@ function DeviceDetailContent() {
                 <div class="min-w-0 space-y-4">
                   <HealthPanel
                     data={settledQueryData(health)}
-                    isPending={health.isPending}
                     isError={health.isError}
                     error={health.error}
                     onRetry={() => void health.refetch()}
@@ -2776,8 +2666,13 @@ function DeviceDetailContent() {
                     }
                   >
                     <LostModePanel
-                      deviceId={row()!.id}
                       lostMode={lostMode()}
+                      message={lostModeDraft.lostModeMessage()}
+                      phone={lostModeDraft.lostModePhone()}
+                      footnote={lostModeDraft.lostModeFootnote()}
+                      onMessageChange={lostModeDraft.setLostModeMessage}
+                      onPhoneChange={lostModeDraft.setLostModePhone}
+                      onFootnoteChange={lostModeDraft.setLostModeFootnote}
                       supports={supports}
                       pending={command.isPending}
                       error={command.error}
@@ -2908,12 +2803,16 @@ function DeviceDetailContent() {
                   >
                     <RemoteActionsPanel
                       proto={row()!.proto}
-                      status={row()!.status}
-                      canCommand={canCommand()}
                       supports={supports}
                       pending={command.isPending}
                       error={command.error}
                       lockPin={lockPin()}
+                      manifestUrl={manifestUrl()}
+                      osUpdateAction={osUpdateAction()}
+                      osUpdateDeadline={osUpdateDeadline()}
+                      onManifestUrlChange={setManifestUrl}
+                      onOsUpdateActionChange={setOsUpdateAction}
+                      onOsUpdateDeadlineChange={setOsUpdateDeadline}
                       onCommand={(payload) => command.mutate(payload)}
                     />
                   </Show>
@@ -2950,6 +2849,7 @@ function DeviceDetailContent() {
                 <EffectivePolicyPanel
                   tenantId={params.tenantId}
                   data={resolved()}
+                  loaded={settledQueryData(effectivePolicy) !== undefined}
                   isError={effectivePolicy.isError}
                   error={effectivePolicy.error}
                   onRetry={() => void effectivePolicy.refetch()}
@@ -3053,12 +2953,8 @@ function DeviceDetailContent() {
       <Dialog
         open={recoveryDialogOpen()}
         onOpenChange={(open) => {
-          setRecoveryDialogOpen(open);
-
-          if (!open) {
-            setRecoveryKey(null);
-            setRecoveryCopied(false);
-          }
+          if (!open) closeRecoveryDialog();
+          else setRecoveryDialogOpen(true);
         }}
       >
         <DialogContent class="max-w-lg">
@@ -3078,7 +2974,7 @@ function DeviceDetailContent() {
                 </p>
                 <ErrorText error={revealRecoveryKey.error} />
                 <DialogFooter>
-                  <Button variant="outline" onClick={() => setRecoveryDialogOpen(false)}>
+                  <Button variant="outline" onClick={closeRecoveryDialog}>
                     Cancel
                   </Button>
                   <Button
@@ -3121,7 +3017,7 @@ function DeviceDetailContent() {
                   </Show>
                 </p>
                 <DialogFooter>
-                  <Button variant="outline" onClick={() => setRecoveryDialogOpen(false)}>
+                  <Button variant="outline" onClick={closeRecoveryDialog}>
                     Close
                   </Button>
                 </DialogFooter>
@@ -3134,9 +3030,8 @@ function DeviceDetailContent() {
       <Dialog
         open={localAdminOpen()}
         onOpenChange={(open) => {
-          setLocalAdminOpen(open);
-
-          if (!open) setLocalAdminPassword(null);
+          if (!open) closeLocalAdminDialog();
+          else setLocalAdminOpen(true);
         }}
       >
         <DialogContent class="max-w-lg">
@@ -3153,7 +3048,7 @@ function DeviceDetailContent() {
               <>
                 <ErrorText error={revealLocalAdmin.error} />
                 <DialogFooter>
-                  <Button variant="outline" onClick={() => setLocalAdminOpen(false)}>
+                  <Button variant="outline" onClick={closeLocalAdminDialog}>
                     Cancel
                   </Button>
                   <Button
@@ -3192,7 +3087,7 @@ function DeviceDetailContent() {
                   />
                 </p>
                 <DialogFooter>
-                  <Button variant="outline" onClick={() => setLocalAdminOpen(false)}>
+                  <Button variant="outline" onClick={closeLocalAdminDialog}>
                     Close
                   </Button>
                 </DialogFooter>

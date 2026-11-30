@@ -7,7 +7,7 @@ import TimeHoverCard from "~/components/time-hover-card";
 import EntityActions from "~/components/mdm/entity-actions";
 import { EntityQueryBar, formatEntityQuery, parseEntityQuery } from "~/components/mdm/entity-query";
 import type { EntityCondition, EntityField } from "~/components/mdm/entity-query";
-import { MdmTable } from "~/components/mdm/entity-table";
+import { MdmServerTable } from "~/components/mdm/entity-table";
 import type { MdmSortState } from "~/components/mdm/entity-table";
 import { Badge } from "@mattrax/ui";
 import { ShieldCheck } from "~/components/ui/app-icons";
@@ -233,8 +233,7 @@ export default function PoliciesPage() {
           </Show>
         }
       />
-      <MdmTable<PolicyRow>
-        mode="server"
+      <MdmServerTable<PolicyRow>
         rows={rows()}
         total={total()}
         selectable={can("policies.write")}

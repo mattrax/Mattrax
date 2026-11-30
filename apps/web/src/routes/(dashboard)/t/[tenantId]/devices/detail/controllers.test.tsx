@@ -7,14 +7,24 @@ import {
   infiniteQueryOptions,
   queryOptions,
 } from "@tanstack/solid-query";
-import { createSignal, flush } from "solid-js";
+import { Show, createSignal, flush } from "solid-js";
+import { Button } from "@mattrax/ui";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DeviceRow } from "@mattrax/enterprise-domain/client";
+import { enterpriseKeys } from "~/lib/enterprise";
 import type { enterprise, enterpriseQueries } from "~/lib/enterprise";
 import { asFake, recorder } from "../../../../../../../../../packages/config/testing/recorder.ts";
-import { useDeviceActivity, useDeviceLockScreen, useDeviceUsers } from "./controllers";
+import {
+  useDeviceActivity,
+  useDeviceLockScreen,
+  useDeviceLostMode,
+  useDeviceRemoteActions,
+  useDeviceUsers,
+} from "./controllers";
 import { COMMAND_PAGE_SIZE } from "./controllers";
 import type { DeviceControllerScope } from "./controllers";
+import LostModePanel from "./panels/lost-mode-panel";
+import RemoteActionsPanel from "./panels/remote-actions-panel";
 
 const at = "2026-11-30T00:00:00.000Z";
 
@@ -58,6 +68,8 @@ const toastFake = () => ({ success: recorder(), error: recorder(), warning: reco
 describe("useDeviceUsers", () => {
   it("seeds the selection, tracks edits and saves through the injected API", async () => {
     const client = makeClient();
+    const invalidateQueries = recorder();
+    const scopeClient = asFake<QueryClient>({ invalidateQueries });
     const setDeviceUsers = recorder<[string, string, string[]], Promise<void>>(
       async () => undefined,
     );
@@ -68,7 +80,7 @@ describe("useDeviceUsers", () => {
     const scope = {
       tenantId: "tenant-1",
       deviceId: "device-1",
-      queryClient: client,
+      queryClient: scopeClient,
       enterprise: asFake<typeof enterprise>({ setDeviceUsers }),
       enterpriseQueries: asFake<typeof enterpriseQueries>({
         deviceUsers: () => settled(["device-users"], { users }),
@@ -96,6 +108,12 @@ describe("useDeviceUsers", () => {
     await vi.waitFor(() => expect(controller.usersMessage()).toBe("Device users saved."));
     expect(setDeviceUsers.calls).toEqual([["tenant-1", "device-1", ["user-1"]]]);
     expect(controller.usersDirty()).toBe(false);
+    expect(invalidateQueries).toHaveBeenCalledWith({
+      queryKey: enterpriseKeys.deviceUsers("tenant-1", "device-1"),
+    });
+    expect(invalidateQueries).toHaveBeenCalledWith({
+      queryKey: enterpriseKeys.deviceEffectivePolicy("tenant-1", "device-1"),
+    });
   });
 });
 
@@ -165,7 +183,7 @@ describe("useDeviceLockScreen", () => {
     const deviceAction = recorder<[string, string, unknown], Promise<unknown>>(async () => ({
       pin: null,
     }));
-    const [row, setRow] = createSignal<DeviceRow | undefined>({
+    const [row] = createSignal<DeviceRow | undefined>({
       id: "device-1",
       proto: "apple",
       name: "iPad",
@@ -216,8 +234,141 @@ describe("useDeviceLockScreen", () => {
       lockScreenMessage: "If found, call IT",
       lockScreenIncludeAssetTag: false,
     });
+  });
+});
 
-    setRow({ ...row()!, name: "iPad 2" });
+describe("panel drafts", () => {
+  it("seeds Lost Mode from the authoritative row and keeps drafts across remounts", async () => {
+    const client = makeClient();
+    const commands = recorder<[unknown], void>();
+    const [authoritative, setAuthoritative] = createSignal(false);
+    const [visible, setVisible] = createSignal(true);
+    const row = () =>
+      ({
+        id: "device-1",
+        proto: "apple",
+        name: "iPad",
+        status: "enrolled",
+      }) as DeviceRow;
+    const lostMode = () =>
+      authoritative()
+        ? {
+            enabled: true,
+            message: "Return to IT",
+            phone: "+61 400 111 222",
+            footnote: "AST-1042",
+          }
+        : null;
+
+    const scope = {
+      tenantId: "tenant-1",
+      deviceId: "device-1",
+      queryClient: client,
+      enterprise: asFake<typeof enterprise>({}),
+      enterpriseQueries: asFake<typeof enterpriseQueries>({}),
+      toast: asFake<DeviceControllerScope["toast"]>(toastFake()),
+    };
+
+    const host = mount(client, () => {
+      const lostDraft = useDeviceLostMode({
+        deviceId: () => row().id,
+        isPlaceholderData: () => !authoritative(),
+        lostMode,
+      });
+      const remote = useDeviceRemoteActions(scope, async () => undefined);
+
+      return (
+        <div>
+          <Button id="toggle" onClick={() => setVisible((value) => !value)}>
+            toggle
+          </Button>
+          <Button id="arrive" onClick={() => setAuthoritative(true)}>
+            arrive
+          </Button>
+          <Show when={visible()}>
+            <LostModePanel
+              lostMode={lostMode()}
+              message={lostDraft.lostModeMessage()}
+              phone={lostDraft.lostModePhone()}
+              footnote={lostDraft.lostModeFootnote()}
+              onMessageChange={lostDraft.setLostModeMessage}
+              onPhoneChange={lostDraft.setLostModePhone}
+              onFootnoteChange={lostDraft.setLostModeFootnote}
+              supports={(action) => action === "start-lost-mode"}
+              pending={false}
+              error={undefined}
+              onCommand={(payload) => commands(payload)}
+            />
+            <RemoteActionsPanel
+              proto="apple"
+              supports={() => true}
+              pending={false}
+              error={undefined}
+              lockPin={null}
+              manifestUrl={remote.manifestUrl()}
+              osUpdateAction={remote.osUpdateAction()}
+              osUpdateDeadline={remote.osUpdateDeadline()}
+              onManifestUrlChange={remote.setManifestUrl}
+              onOsUpdateActionChange={remote.setOsUpdateAction}
+              onOsUpdateDeadlineChange={remote.setOsUpdateDeadline}
+              onCommand={() => undefined}
+            />
+          </Show>
+        </div>
+      );
+    });
+
+    const message = () =>
+      host.querySelector<HTMLTextAreaElement>(
+        'textarea[placeholder="This device is lost. Please call the IT desk."]',
+      )!;
+    const phone = () =>
+      host.querySelector<HTMLInputElement>('input[placeholder="+61 400 000 000"]')!;
+    const footnote = () =>
+      host.querySelector<HTMLInputElement>('input[placeholder="Asset AST-1042"]')!;
+    const manifest = () =>
+      host.querySelector<HTMLInputElement>(
+        'input[placeholder="https://example.com/manifest.plist"]',
+      )!;
+    const button = (label: string) =>
+      [...host.querySelectorAll("button")].find(
+        (element) => element.textContent?.trim() === label,
+      )!;
+
+    // The list summary has no apple.lostMode, so a placeholder must not seed.
+    expect(message().value).toBe("");
+    expect(phone().value).toBe("");
+    expect(footnote().value).toBe("");
+
+    host.querySelector<HTMLButtonElement>("#arrive")!.click();
     flush();
+
+    await vi.waitFor(() => expect(message().value).toBe("Return to IT"));
+    expect(phone().value).toBe("+61 400 111 222");
+    expect(footnote().value).toBe("AST-1042");
+
+    const manifestInput = manifest();
+    manifestInput.value = "https://example.com/manifest.plist";
+    manifestInput.dispatchEvent(new Event("input", { bubbles: true }));
+    flush();
+
+    // Both panels unmount and remount; drafts live in the controllers.
+    host.querySelector<HTMLButtonElement>("#toggle")!.click();
+    flush();
+    host.querySelector<HTMLButtonElement>("#toggle")!.click();
+    flush();
+
+    expect(message().value).toBe("Return to IT");
+    expect(phone().value).toBe("+61 400 111 222");
+    expect(footnote().value).toBe("AST-1042");
+    expect(manifest().value).toBe("https://example.com/manifest.plist");
+
+    button("Update message").click();
+    expect(commands.calls[0]?.[0]).toMatchObject({
+      action: "start-lost-mode",
+      lostModeMessage: "Return to IT",
+      lostModePhone: "+61 400 111 222",
+      lostModeFootnote: "AST-1042",
+    });
   });
 });

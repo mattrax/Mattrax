@@ -22,7 +22,6 @@ import {
  */
 export default function HealthPanel(props: {
   data: DeviceHealthResponse | undefined;
-  isPending: boolean;
   isError: boolean;
   error: unknown;
   onRetry: () => void;
