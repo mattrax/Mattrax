@@ -242,7 +242,7 @@ snapshots:
 					"specifier": "^4.3.5",
 					"version": "4.3.5",
 				},
-				"@tanstack/solid-query": "6.0.0-rc.5",
+				"@tanstack/solid-query": "6.0.0-rc.6",
 				"@types/d3-geo": {
 					"specifier": "^3.1.1",
 					"version": "3.1.1",
@@ -389,7 +389,6 @@ snapshots:
 			"vite": "npm:@voidzero-dev/vite-plus-core@^8.3.8000",
 		},
 		"patchedDependencies": {
-			"@tanstack/solid-query@6.0.0-rc.5": "19df8b3c8d5de48347d4fbe7632795c7bb18c7d3a3c816c65a53cb9dfc936e82",
 			"@yielded/auth-persistence-drizzle@0.1.0-beta.47": "a1799976a7c271cc71a923d663f77816fbbdfb3d8de775589c3cdb264a78cc94",
 			"@yielded/auth-persistence@0.1.0-beta.47": "ce2858c59fda56d8f8bb8227a6be1d8cea280ccbf209fdc2e4af48045a9d462f",
 		},
@@ -5547,24 +5546,24 @@ snapshots:
 			},
 		},
 
-		"@tanstack/query-core@5.101.4": {
-			"integrity": "sha512-gNwcvOJcRbLWPOLG/2OBm+zM+Yv+MKsXKEOWC57USuZDEsI71hEErQsiEGx5wX9rzWWkfwM0fVSPoiIFSsxfiw==",
+		"@tanstack/query-core@5.107.1": {
+			"integrity": "sha512-PSyAik11oQBEVOiVy5hjZWHmoUqOXqK1WYy4v55mcxozEfKaQgpUMsgnXhWjuESzSht8JfzqMS1m6M/9CpNgvg==",
 		},
 
-		"@tanstack/solid-query@6.0.0-rc.5": {
-			"integrity": "sha512-O9lD2JRgaN2ZS4ROBPL6HLPbPJ4FvnUsVe7j6FSxhE3GI8a5ntZbAj5zrTtmny6rSzhdcBuMB38R53tHIuXJkw==",
+		"@tanstack/solid-query@6.0.0-rc.6": {
+			"integrity": "sha512-fz0LCD4douutprI6ASNR6BftNw1+yrrISSC4teDUpS7ZmsPi3BJ9sDJSNrikljPrikH0fvAUcxUWEKGM5925bA==",
 			"peerDependencies": {
 				"@solidjs/web": {
-					"specifier": ">=2.0.0-rc.13 <3.0.0",
+					"specifier": "^2.0.0",
 					"version": "2.0.0",
 				},
 				"solid-js": {
-					"specifier": ">=2.0.0-rc.13 <3.0.0",
+					"specifier": "^2.0.0",
 					"version": "2.0.0",
 				},
 			},
 			"dependencies": {
-				"@tanstack/query-core": "5.101.4",
+				"@tanstack/query-core": "5.107.1",
 			},
 		},
 

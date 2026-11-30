@@ -56,7 +56,7 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-const settled = <T,>(key: readonly unknown[], data: T) =>
+const settled = <T,>(key: readonly unknown[], data: NonNullable<T>) =>
   queryOptions({
     queryKey: key,
     queryFn: async () => data,
