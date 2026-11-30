@@ -5,6 +5,7 @@ import { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import * as asn1js from "asn1js";
 import * as pkijs from "pkijs";
 import {
+  PolicyId,
   arrayBufferToBase64,
   exportPrivateKeyJwk,
   generateCaKeyPair,
@@ -2094,6 +2095,28 @@ describe("enterprise service policy flow", () => {
 
     return attempts;
   };
+
+  it("returns the group id, not the policy id, in policy assignments", async () => {
+    const { service, headers, tenant, policy } = await makePolicyContext();
+
+    const group = await runEffect(
+      service.createGroup(request(headers), tenant.id, { name: "Staff", kind: "manual" }),
+    );
+
+    await runEffect(
+      service.patchGroupMembers(request(headers), tenant.id, group.id, {
+        assign: { policies: [PolicyId.fromParam(policy.id)] },
+      }),
+    );
+
+    const assignments = await runEffect(
+      service.getPolicyAssignments(request(headers), tenant.id, policy.id),
+    );
+
+    expect(assignments.groups).toHaveLength(1);
+    expect(assignments.groups[0]).toMatchObject({ id: group.id, name: "Staff", mode: "include" });
+    expect(assignments.groups[0]?.id).not.toBe(policy.id);
+  });
 
   it("stores the delivery scope of a configuration", async () => {
     const { db, service, headers } = await makeContext();

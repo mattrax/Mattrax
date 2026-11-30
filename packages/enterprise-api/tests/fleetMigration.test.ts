@@ -346,6 +346,53 @@ describe("unenrol handoff", () => {
   });
 });
 
+describe("enrolment handoff", () => {
+  it("uses the enrollment row id when it differs from the tenant id", async () => {
+    const enrollmentId = "en_imported-tenant";
+    const db = makeDb({
+      organization: [organization],
+      enterprise_enrollment: [
+        {
+          id: enrollmentId,
+          organizationId: orgId,
+          code: null,
+          enabledApple: true,
+          enabledWindows: true,
+          enabledAndroid: false,
+          enabledAssetTag: false,
+          maxDevices: 100,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+      device: [device("device-1", { serial: "C02ENROLLED", status: "enrolled" })],
+    });
+
+    const created = await cohort(db, { serials: ["C02NEW"] });
+
+    if ("problem" in created) throw new Error(created.problem);
+
+    const detail = await runEffect(getFleetMigration(db, orgId, created.id, origin, now));
+    const apple = detail!.enrollment.guides.find((guide) => guide.platform === "apple")!;
+
+    expect(detail!.enrollment.url).toBe(`${origin}/enroll/${enrollmentId}`);
+    expect(apple.enrollmentUrl).toBe(`${origin}/enroll/${enrollmentId}`);
+    expect(apple.profileUrl).toBe(`${origin}/api/v1/enrollment/${enrollmentId}/apple.mobileconfig`);
+
+    const exported = await runEffect(
+      exportFleetMigration(db, orgId, created.id, "json", origin, now),
+    );
+    expect(exported!.body).toContain(`${origin}/enroll/${enrollmentId}`);
+
+    // The id in the guide resolves to this tenant's enrollment row, not the tenant id.
+    expect(
+      db.store.enterprise_enrollment.find(
+        (row: any) => row.id === enrollmentId && row.organizationId === orgId,
+      ),
+    ).toBeDefined();
+  });
+});
+
 describe("return detection", () => {
   it("matches the returning device by serial and lets an operator confirm it", async () => {
     const db = seed();

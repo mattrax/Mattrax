@@ -2,6 +2,7 @@
 import { createComponent, flush } from "solid-js";
 import { render } from "@solidjs/web";
 import type { JSX } from "@solidjs/web";
+import { WidgetId } from "@mattrax/crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { DashboardWidget } from "@mattrax/enterprise-domain/client";
 import { recorder } from "../../../../../packages/config/testing/recorder.ts";
@@ -11,7 +12,7 @@ import DashboardPreview from "./preview";
 const useBatch = recorder<[options?: { readonly preview?: boolean }], undefined>(() => undefined);
 
 const widget = (index: number): DashboardWidget => ({
-  id: `widget-${index}`,
+  id: WidgetId.fromParam(`widget-${index}`),
   type: "table",
   title: `Widget ${index}`,
   config: { dataset: "devices", limit: 200 },

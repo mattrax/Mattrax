@@ -541,8 +541,8 @@ export const migrationUnenrolDeploymentHint = (source: FleetMigrationSource): st
 
 // --- Enrolment handoff -----------------------------------------------------
 
-export const migrationEnrollmentUrl = (origin: string, organizationId: string): string =>
-  `${origin.replace(/\/+$/, "")}/enroll/${encodeURIComponent(organizationId)}`;
+export const migrationEnrollmentUrl = (origin: string, enrollmentId: string): string =>
+  `${origin.replace(/\/+$/, "")}/enroll/${encodeURIComponent(enrollmentId)}`;
 
 /** The per-platform enrolment instructions included in the export. */
 export type MigrationEnrolmentGuide = {
@@ -558,9 +558,10 @@ export type MigrationEnrolmentGuide = {
 export const migrationEnrolmentGuide = (input: {
   readonly platform: FleetMigrationPlatform;
   readonly origin: string;
-  readonly organizationId: string;
+  /** The `enterprise_enrollment` row id, never the tenant id. */
+  readonly enrollmentId: string;
 }): MigrationEnrolmentGuide => {
-  const enrollmentUrl = migrationEnrollmentUrl(input.origin, input.organizationId);
+  const enrollmentUrl = migrationEnrollmentUrl(input.origin, input.enrollmentId);
 
   switch (input.platform) {
     case "apple":
@@ -568,7 +569,7 @@ export const migrationEnrolmentGuide = (input: {
         platform: "apple",
         enrollmentUrl,
         label: "Apple enrolment URL",
-        profileUrl: `${input.origin.replace(/\/+$/, "")}/api/v1/enrollment/${encodeURIComponent(input.organizationId)}/apple.mobileconfig`,
+        profileUrl: `${input.origin.replace(/\/+$/, "")}/api/v1/enrollment/${encodeURIComponent(input.enrollmentId)}/apple.mobileconfig`,
         steps: [
           `Open ${enrollmentUrl} in Safari on the Mac, iPhone or iPad.`,
           "Download the enrolment profile and install it in System Settings → General → Device Management.",

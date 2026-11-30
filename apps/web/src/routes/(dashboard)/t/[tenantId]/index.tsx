@@ -1,3 +1,4 @@
+import { WidgetId } from "@mattrax/crypto";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useTenantParam } from "~/lib/route-params";
 import { useNavigate } from "~/lib/navigation";
@@ -51,9 +52,11 @@ function previewHeight(type: string): number | undefined {
   return undefined;
 }
 
+const previewWidgetIds = defaultOverviewWidgets().map(() => WidgetId.make());
+
 const previewWidgets = (): DashboardWidget[] => {
   const widgets = defaultOverviewWidgets().map((widget, index) => ({
-    id: `preview-${index}`,
+    id: previewWidgetIds[index]!,
     type: widget.type,
     title: widget.title,
     config: widget.config,

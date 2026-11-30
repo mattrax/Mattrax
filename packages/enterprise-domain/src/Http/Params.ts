@@ -178,7 +178,8 @@ export const TenantPreRegistrationParam = {
 /** A user channel is addressed by the device plus Apple's opaque user id. */
 export const TenantDeviceUserParam = {
   tenantId: TenantId.schema,
-  id: Schema.String,
+  id: DeviceId.schema,
+  /** Apple's opaque platform user id, not a Mattrax UserId. */
   userId: Schema.String,
 };
 
@@ -269,6 +270,7 @@ export const TenantTokenParam = {
   tokenId: TokenId.schema,
 };
 
+/** OAuth/MCP connection ids are auth-issued opaque UUIDs, not `cn_` values. */
 export const McpConnectionParam = { connectionId: Schema.String };
 
 export const ApiTokenParam = { tokenId: Schema.String };

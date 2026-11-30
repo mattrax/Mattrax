@@ -350,6 +350,13 @@ export const sweepFleetMigrations = (db: EnterpriseDb, input: { readonly now: Da
     return { migrations: migrations.length, enrolled, stuck };
   });
 
+/** The enrollment link resolves the row id, which is not the tenant id after a reset/import. */
+const enrollmentIdForOrganization = (db: EnterpriseDb, organizationId: string) =>
+  Effect.map(
+    db.query.enterpriseEnrollment.findFirst({ where: { organizationId } }),
+    (row) => row?.id ?? organizationId,
+  );
+
 const groupNames = (db: EnterpriseDb, organizationId: string) =>
   Effect.gen(function* () {
     const groups = yield* db
@@ -413,15 +420,16 @@ export const getFleetMigration = (
     );
 
     const names = yield* groupNames(db, organizationId);
+    const enrollmentId = yield* enrollmentIdForOrganization(db, organizationId);
 
     const enrollment = {
       url: migrationEnrolmentGuide({
         platform: migration.platforms[0] ?? "apple",
         origin,
-        organizationId,
+        enrollmentId,
       }).enrollmentUrl,
       guides: migration.platforms.flatMap((platform) => {
-        const guide = migrationEnrolmentGuide({ platform, origin, organizationId });
+        const guide = migrationEnrolmentGuide({ platform, origin, enrollmentId });
 
         return [
           {
@@ -1091,6 +1099,7 @@ export const fleetMigrationExportRows = (input: {
   readonly entries: ReadonlyArray<EntryRow>;
   readonly devices: ReadonlyMap<string, DeviceRow>;
   readonly origin: string;
+  readonly enrollmentId: string;
 }): ReadonlyArray<FleetMigrationExportRow> => {
   const migration = input.migration;
 
@@ -1100,7 +1109,7 @@ export const fleetMigrationExportRows = (input: {
     const guide = migrationEnrolmentGuide({
       platform,
       origin: input.origin,
-      organizationId: migration.organizationId,
+      enrollmentId: input.enrollmentId,
     });
 
     const device = input.devices.get(normalizeMigrationSerial(entry.serial));
@@ -1199,7 +1208,8 @@ export const exportFleetMigration = (
       entries.map((entry) => entry.serial),
     );
 
-    const rows = fleetMigrationExportRows({ migration, entries, devices, origin });
+    const enrollmentId = yield* enrollmentIdForOrganization(db, organizationId);
+    const rows = fleetMigrationExportRows({ migration, entries, devices, origin, enrollmentId });
 
     return {
       format,

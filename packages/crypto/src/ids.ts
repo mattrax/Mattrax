@@ -61,6 +61,11 @@ export const PolicyId = {
   is: (value: unknown): value is PolicyId => Schema.is(PolicyIdSchema)(value),
 };
 
+/**
+ * Shared by device groups (`enterprise_group`) and directory/user groups
+ * (`user_group`); a row id is unique within its table, and the API field or
+ * route segment declares which table is being addressed.
+ */
 export const GroupIdSchema = Schema.String.pipe(Schema.brand("GroupId"));
 export type GroupId = typeof GroupIdSchema.Type;
 export const GroupId = {
@@ -111,16 +116,6 @@ export const AuditId = {
   is: (value: unknown): value is AuditId => Schema.is(AuditIdSchema)(value),
 };
 
-export const SystemAuditIdSchema = Schema.String.pipe(Schema.brand("SystemAuditId"));
-export type SystemAuditId = typeof SystemAuditIdSchema.Type;
-export const SystemAuditId = {
-  prefix: "sys_" as const,
-  schema: SystemAuditIdSchema,
-  make: (): SystemAuditId => `sys_${newId()}` as SystemAuditId,
-  fromParam: (value: string): SystemAuditId => value as SystemAuditId,
-  is: (value: unknown): value is SystemAuditId => Schema.is(SystemAuditIdSchema)(value),
-};
-
 export const WebhookEventIdSchema = Schema.String.pipe(Schema.brand("WebhookEventId"));
 export type WebhookEventId = typeof WebhookEventIdSchema.Type;
 export const WebhookEventId = {
@@ -139,16 +134,6 @@ export const WebhookDeliveryId = {
   make: (): WebhookDeliveryId => `whd_${newId()}` as WebhookDeliveryId,
   fromParam: (value: string): WebhookDeliveryId => value as WebhookDeliveryId,
   is: (value: unknown): value is WebhookDeliveryId => Schema.is(WebhookDeliveryIdSchema)(value),
-};
-
-export const MigrationIdSchema = Schema.String.pipe(Schema.brand("MigrationId"));
-export type MigrationId = typeof MigrationIdSchema.Type;
-export const MigrationId = {
-  prefix: "mg_" as const,
-  schema: MigrationIdSchema,
-  make: (): MigrationId => `mg_${newId()}` as MigrationId,
-  fromParam: (value: string): MigrationId => value as MigrationId,
-  is: (value: unknown): value is MigrationId => Schema.is(MigrationIdSchema)(value),
 };
 
 export const MigrationEntryIdSchema = Schema.String.pipe(Schema.brand("MigrationEntryId"));
@@ -249,16 +234,6 @@ export const InstallerId = {
   make: (): InstallerId => `in_${newId()}` as InstallerId,
   fromParam: (value: string): InstallerId => value as InstallerId,
   is: (value: unknown): value is InstallerId => Schema.is(InstallerIdSchema)(value),
-};
-
-export const DirectoryGroupIdSchema = Schema.String.pipe(Schema.brand("DirectoryGroupId"));
-export type DirectoryGroupId = typeof DirectoryGroupIdSchema.Type;
-export const DirectoryGroupId = {
-  prefix: "dg_" as const,
-  schema: DirectoryGroupIdSchema,
-  make: (): DirectoryGroupId => `dg_${newId()}` as DirectoryGroupId,
-  fromParam: (value: string): DirectoryGroupId => value as DirectoryGroupId,
-  is: (value: unknown): value is DirectoryGroupId => Schema.is(DirectoryGroupIdSchema)(value),
 };
 
 export const ScopeTagIdSchema = Schema.String.pipe(Schema.brand("ScopeTagId"));
@@ -371,16 +346,6 @@ export const PreRegistrationId = {
   is: (value: unknown): value is PreRegistrationId => Schema.is(PreRegistrationIdSchema)(value),
 };
 
-export const ScopeIdSchema = Schema.String.pipe(Schema.brand("ScopeId"));
-export type ScopeId = typeof ScopeIdSchema.Type;
-export const ScopeId = {
-  prefix: "scp_" as const,
-  schema: ScopeIdSchema,
-  make: (): ScopeId => `scp_${newId()}` as ScopeId,
-  fromParam: (value: string): ScopeId => value as ScopeId,
-  is: (value: unknown): value is ScopeId => Schema.is(ScopeIdSchema)(value),
-};
-
 export const AttributeIdSchema = Schema.String.pipe(Schema.brand("AttributeId"));
 export type AttributeId = typeof AttributeIdSchema.Type;
 export const AttributeId = {
@@ -389,16 +354,6 @@ export const AttributeId = {
   make: (): AttributeId => `atr_${newId()}` as AttributeId,
   fromParam: (value: string): AttributeId => value as AttributeId,
   is: (value: unknown): value is AttributeId => Schema.is(AttributeIdSchema)(value),
-};
-
-export const EndpointIdSchema = Schema.String.pipe(Schema.brand("EndpointId"));
-export type EndpointId = typeof EndpointIdSchema.Type;
-export const EndpointId = {
-  prefix: "ep_" as const,
-  schema: EndpointIdSchema,
-  make: (): EndpointId => `ep_${newId()}` as EndpointId,
-  fromParam: (value: string): EndpointId => value as EndpointId,
-  is: (value: unknown): value is EndpointId => Schema.is(EndpointIdSchema)(value),
 };
 
 export const ConnectionIdSchema = Schema.String.pipe(Schema.brand("ConnectionId"));
@@ -431,16 +386,6 @@ export const ExecutionId = {
   is: (value: unknown): value is ExecutionId => Schema.is(ExecutionIdSchema)(value),
 };
 
-export const RuleIdSchema = Schema.String.pipe(Schema.brand("RuleId"));
-export type RuleId = typeof RuleIdSchema.Type;
-export const RuleId = {
-  prefix: "rul_" as const,
-  schema: RuleIdSchema,
-  make: (): RuleId => `rul_${newId()}` as RuleId,
-  fromParam: (value: string): RuleId => value as RuleId,
-  is: (value: unknown): value is RuleId => Schema.is(RuleIdSchema)(value),
-};
-
 export const RequestIdSchema = Schema.String.pipe(Schema.brand("RequestId"));
 export type RequestId = typeof RequestIdSchema.Type;
 export const RequestId = {
@@ -469,16 +414,6 @@ export const ProfileId = {
   make: (): ProfileId => `prof_${newId()}` as ProfileId,
   fromParam: (value: string): ProfileId => value as ProfileId,
   is: (value: unknown): value is ProfileId => Schema.is(ProfileIdSchema)(value),
-};
-
-export const CertificateIdSchema = Schema.String.pipe(Schema.brand("CertificateId"));
-export type CertificateId = typeof CertificateIdSchema.Type;
-export const CertificateId = {
-  prefix: "cert_" as const,
-  schema: CertificateIdSchema,
-  make: (): CertificateId => `cert_${newId()}` as CertificateId,
-  fromParam: (value: string): CertificateId => value as CertificateId,
-  is: (value: unknown): value is CertificateId => Schema.is(CertificateIdSchema)(value),
 };
 
 export const UserIdSchema = Schema.String.pipe(Schema.brand("UserId"));
@@ -589,16 +524,6 @@ export const TransferId = {
   make: (): TransferId => `tr_${newId()}` as TransferId,
   fromParam: (value: string): TransferId => value as TransferId,
   is: (value: unknown): value is TransferId => Schema.is(TransferIdSchema)(value),
-};
-
-export const AuditEventIdSchema = Schema.String.pipe(Schema.brand("AuditEventId"));
-export type AuditEventId = typeof AuditEventIdSchema.Type;
-export const AuditEventId = {
-  prefix: "ae_" as const,
-  schema: AuditEventIdSchema,
-  make: (): AuditEventId => `ae_${newId()}` as AuditEventId,
-  fromParam: (value: string): AuditEventId => value as AuditEventId,
-  is: (value: unknown): value is AuditEventId => Schema.is(AuditEventIdSchema)(value),
 };
 
 export const RecoveryIdSchema = Schema.String.pipe(Schema.brand("RecoveryId"));

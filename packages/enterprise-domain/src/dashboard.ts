@@ -128,7 +128,7 @@ export const DashboardWidgetConfig: Schema.Codec<DashboardWidgetConfig> = Schema
 });
 
 export type DashboardWidget = {
-  readonly id: string;
+  readonly id: WidgetId;
   readonly type: DashboardWidgetType;
   readonly title: string;
   readonly config: DashboardWidgetConfig;
@@ -140,7 +140,9 @@ export type DashboardWidget = {
   readonly updatedAt: string;
 };
 
-export const DashboardWidget: Schema.Codec<DashboardWidget> = Schema.Struct({
+type DashboardWidgetEncoded = Omit<DashboardWidget, "id"> & { readonly id: string };
+
+export const DashboardWidget: Schema.Codec<DashboardWidget, DashboardWidgetEncoded> = Schema.Struct({
   id: WidgetId.schema,
   type: DashboardWidgetType,
   title: Schema.String,

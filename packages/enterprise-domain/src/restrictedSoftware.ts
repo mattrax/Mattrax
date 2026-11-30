@@ -583,7 +583,7 @@ export const DeviceRestrictedSoftwareResponse = Schema.Struct({
   violations: Schema.Array(RestrictedSoftwareViolationInfo),
   rules: Schema.Array(
     Schema.Struct({
-      id: Schema.String,
+      id: RestrictedSoftwareId.schema,
       name: Schema.String,
       action: RestrictedSoftwareAction,
       matchType: RestrictedSoftwareMatchType,
