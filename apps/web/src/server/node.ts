@@ -159,7 +159,6 @@ const MIME = new Map([
  */
 const DYNAMIC_PAGE_PREFIXES = [
   "/account",
-  "/admin",
   "/api",
   "/accept-invitation",
   "/accept-ownership",

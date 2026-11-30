@@ -32,7 +32,6 @@ const me = (): MeResponse => ({
     passkeyEnabled: true,
     mfaRequired: false,
     defaultTenantId: TenantId.fromParam(TENANT),
-    superadmin: false,
   },
   tenants: [
     {

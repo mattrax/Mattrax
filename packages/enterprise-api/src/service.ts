@@ -39,7 +39,6 @@ import { SoftwareUpdateCache } from "@mattrax/enterprise-backend";
 export type EnterpriseServiceOptions = {
   /** `hosted` selects the Cloud deployment mode; everything else is self-hosted. */
   readonly deployment?: { readonly hosted?: boolean };
-  readonly auth?: { readonly superadmins?: ReadonlyArray<string> };
   readonly billing?: EnterpriseBillingConfig;
   readonly apple?: Omit<
     EnterpriseAppleConfig,
@@ -145,7 +144,6 @@ export const EnterpriseService = (options: EnterpriseServiceOptions = {}) =>
           mode,
           service: auth,
           secret: authSecret,
-          superadmins: options.auth?.superadmins,
         },
         storage: { r2 },
         billing: {

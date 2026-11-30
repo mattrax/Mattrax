@@ -30,7 +30,6 @@ const me = {
     passkeyEnabled: false,
     mfaRequired: false,
     defaultTenantId: TenantId.fromParam("tn_tenant-1"),
-    superadmin: false,
   },
   tenants: [
     {

@@ -37,9 +37,6 @@ export const ACCOUNT_AUDIT = {
   mcpOAuthRevoked: "account.mcp_oauth_revoked",
   sessionRevoked: "account.session_revoked",
   sessionsRevoked: "account.sessions_revoked",
-  /** A platform operator granted or revoked the target's superadmin flag. */
-  superadminGranted: "account.superadmin_granted",
-  superadminRevoked: "account.superadmin_revoked",
   deleted: "account.deleted",
   recoveryRequested: "account.recovery_requested",
   recoveryApproved: "account.recovery_approved",

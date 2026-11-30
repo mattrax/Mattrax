@@ -40,12 +40,6 @@ export declare const apiWorker: {
         /** Optional JSON plan catalogue; absent means unlimited plans. */
         MATTRAX_PLAN_LIMITS: import("cf/config").SecretBinding;
         /**
-         * Comma-separated verified emails that always hold platform superadmin.
-         * Not a secret: this is an operator allowlist, and an unset value simply
-         * means no environment-granted superadmin exists yet.
-         */
-        MATTRAX_SUPERADMINS: import("cf/config").TextBinding<string>;
-        /**
          * Lifetime of the bearer SCEP challenge in an Apple enrollment profile.
          * One hour by default; deployments can raise it up to one day.
          */
@@ -181,12 +175,6 @@ declare const _default: ({ isPreview }: import("cf/config").ConfigContext) => {
             /** Optional JSON plan catalogue; absent means unlimited plans. */
             MATTRAX_PLAN_LIMITS: import("cf/config").SecretBinding;
             /**
-             * Comma-separated verified emails that always hold platform superadmin.
-             * Not a secret: this is an operator allowlist, and an unset value simply
-             * means no environment-granted superadmin exists yet.
-             */
-            MATTRAX_SUPERADMINS: import("cf/config").TextBinding<string>;
-            /**
              * Lifetime of the bearer SCEP challenge in an Apple enrollment profile.
              * One hour by default; deployments can raise it up to one day.
              */
@@ -319,12 +307,6 @@ declare const _default: ({ isPreview }: import("cf/config").ConfigContext) => {
             SERVICES_TOKEN: import("cf/config").SecretBinding;
             /** Optional JSON plan catalogue; absent means unlimited plans. */
             MATTRAX_PLAN_LIMITS: import("cf/config").SecretBinding;
-            /**
-             * Comma-separated verified emails that always hold platform superadmin.
-             * Not a secret: this is an operator allowlist, and an unset value simply
-             * means no environment-granted superadmin exists yet.
-             */
-            MATTRAX_SUPERADMINS: import("cf/config").TextBinding<string>;
             /**
              * Lifetime of the bearer SCEP challenge in an Apple enrollment profile.
              * One hour by default; deployments can raise it up to one day.

@@ -1,6 +1,6 @@
 import type { RouteParam, EnterpriseRequestContext, EnterpriseDownloadOptions } from "./transport";
-import { required, endpoint, accountEndpoint, adminEndpoint, download } from "./transport";
-import type { AdminAccountsQuery, UpdateMeRequest } from "@mattrax/enterprise-domain/client";
+import { required, endpoint, accountEndpoint, download } from "./transport";
+import type { UpdateMeRequest } from "@mattrax/enterprise-domain/client";
 import type { StepUpAction } from "~/lib/step-up-bus";
 import type { AuditSearchQuery } from "@mattrax/enterprise-domain/client";
 
@@ -23,16 +23,6 @@ export const createAccountClient = () => ({
   /** Account-level profile fields, including the default landing tenant. */
   updateMe: (payload: UpdateMeRequest, context: EnterpriseRequestContext = {}) =>
     accountEndpoint((api) => api.updateMe({ payload }), { ...context }),
-  /** Platform operator catalogue; the API rejects non-superadmins. */
-  listAdminAccounts: (query: AdminAccountsQuery = {}) =>
-    adminEndpoint((api) => api.listAdminAccounts({ query })),
-  patchAdminAccountSuperadmin: (accountId: RouteParam, superadmin: boolean) =>
-    adminEndpoint((api) =>
-      api.patchAdminAccountSuperadmin({
-        params: { accountId: required(accountId, "accountId") },
-        payload: { superadmin },
-      }),
-    ),
   listMcpConnections: () => accountEndpoint((api) => api.listMcpConnections({})),
   revokeMcpConnection: (connectionId: RouteParam) =>
     accountEndpoint((api) =>

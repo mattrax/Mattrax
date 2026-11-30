@@ -30,7 +30,6 @@ const account = (id: string, email: string) => ({
   totpEnabled: false,
   authRevision: "rev-" + id,
   defaultTenantId: null,
-  superadmin: false,
   source: "manual",
   createdAt: timestamp,
   updatedAt: timestamp,

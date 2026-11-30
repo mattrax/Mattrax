@@ -5,7 +5,6 @@ import type { HttpServerRequest } from "effect/http/HttpServerRequest";
 
 import type {
   enterpriseAccountApi,
-  enterpriseAdminApi,
   enterpriseAdeApi,
   enterpriseApplicationApi,
   enterpriseApprovalApi,
@@ -36,7 +35,6 @@ import type { CutoverCounts } from "./Cutover.js";
 /** Every group whose endpoint identifiers are literals. The auth contract is excluded. */
 type EnterpriseEndpointGroup =
   | typeof enterpriseAccountApi
-  | typeof enterpriseAdminApi
   | typeof enterpriseAdeApi
   | typeof enterpriseApplicationApi
   | typeof enterpriseApprovalApi
@@ -1022,10 +1020,6 @@ export type EnterpriseServiceContract<R> = {
     tenantId: ParamOf<"listAbmDevices", "tenantId">,
   ) => ServiceEffect<"listAbmDevices", R>;
   listAccountSessions: (request: HttpServerRequest) => ServiceEffect<"listAccountSessions", R>;
-  listAdminAccounts: (
-    request: HttpServerRequest,
-    query: QueryOf<"listAdminAccounts">,
-  ) => ServiceEffect<"listAdminAccounts", R>;
   listApiTokens: (request: HttpServerRequest) => ServiceEffect<"listApiTokens", R>;
   listApplications: (
     request: HttpServerRequest,
@@ -1235,11 +1229,6 @@ export type EnterpriseServiceContract<R> = {
     userId: ParamOf<"mergeDirectoryUsers", "userId">,
     payload: PayloadOf<"mergeDirectoryUsers">,
   ) => ServiceEffect<"mergeDirectoryUsers", R>;
-  patchAdminAccountSuperadmin: (
-    request: HttpServerRequest,
-    accountId: ParamOf<"patchAdminAccountSuperadmin", "accountId">,
-    payload: PayloadOf<"patchAdminAccountSuperadmin">,
-  ) => ServiceEffect<"patchAdminAccountSuperadmin", R>;
   patchAppleByodConfig: (
     request: HttpServerRequest,
     tenantId: ParamOf<"patchAppleByodConfig", "tenantId">,

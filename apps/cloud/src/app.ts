@@ -21,7 +21,6 @@ import type { AuthLiveOptions, AuthLiveServices } from "@mattrax/enterprise-back
 import {
   EnterpriseErrorDiagnostics,
   WINDOWS_DIAGNOSTICS_MAX_BYTES,
-  parseSuperadminEmails,
   EnterpriseService as EnterpriseServiceTag,
 } from "@mattrax/enterprise-domain";
 import {
@@ -30,7 +29,6 @@ import {
   applicationStoreServiceLayer,
   androidRoutes,
   enterpriseAccountHandlers,
-  enterpriseAdminHandlers,
   enterpriseApprovalHandlers,
   enterpriseAdeHandlers,
   enterpriseAttributeHandlers,
@@ -230,13 +228,6 @@ const planLimits = parsePlanLimits(apiEnv.MATTRAX_PLAN_LIMITS);
 for (const warning of planLimits.warnings) console.warn(warning);
 
 /**
- * Platform operators named by the deployment. The allowlist is authoritative
- * over the stored flag, so it is the bootstrap path for a fresh deployment and
- * a hard ceiling against a mistaken demotion.
- */
-const superadmins = parseSuperadminEmails(apiEnv.MATTRAX_SUPERADMINS);
-
-/**
  * Apple enrollment profiles carry a one-time bearer challenge. The default
  * lifetime is one hour; a deployment can choose any whole number of seconds
  * between one minute and one day.
@@ -388,7 +379,6 @@ const apiDocsResponse = () => HttpServerResponse.html(apiDocsHtml);
 
 const applicationHandlers = Layer.mergeAll(
   HttpApiBuilder.group(apiRoot, "EnterpriseAccount", enterpriseAccountHandlers),
-  HttpApiBuilder.group(apiRoot, "EnterpriseAdmin", enterpriseAdminHandlers),
   HttpApiBuilder.group(apiRoot, "EnterpriseApi", enterpriseHandlers),
   HttpApiBuilder.group(apiRoot, "EnterpriseApplication", enterpriseApplicationHandlers),
   HttpApiBuilder.group(apiRoot, "EnterpriseCutover", enterpriseCutoverHandlers),
@@ -1082,7 +1072,6 @@ const makeAppLayer = (
 
   const enterpriseServiceLayer = EnterpriseService({
     deployment: { hosted: Boolean(env.CF_VERSION_METADATA) },
-    auth: { superadmins },
     billing: { planLimits },
     apple: {
       android: androidConfig,

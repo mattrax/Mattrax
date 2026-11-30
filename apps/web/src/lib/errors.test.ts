@@ -58,14 +58,14 @@ describe("errorPresentation", () => {
   it("keeps backend-authored recovery text for a tagged conflict", () => {
     const presentation = errorPresentation(
       new EnterpriseConflict({
-        message: "The last platform administrator cannot be demoted.",
+        message: "This tenant cannot be deleted while it owns devices.",
       }),
     );
 
     expect(presentation).toMatchObject({
       tag: "EnterpriseConflict",
       variant: "validation",
-      message: "The last platform administrator cannot be demoted.",
+      message: "This tenant cannot be deleted while it owns devices.",
     });
   });
 

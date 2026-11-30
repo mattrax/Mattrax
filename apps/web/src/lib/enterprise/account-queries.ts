@@ -2,7 +2,6 @@ import { enterpriseKeys } from "./keys";
 import { enterpriseQueryOptions } from "./query-options";
 import { infiniteQueryOptions } from "@tanstack/solid-query";
 import type { InfiniteData } from "@tanstack/solid-query";
-import type { AdminAccountsQuery } from "@mattrax/enterprise-domain/client";
 import { isServer } from "@solidjs/web";
 import type { AccountAuditSearchResponse, AuditSearchQuery } from "@mattrax/enterprise-domain/client";
 
@@ -19,11 +18,6 @@ export const createAccountQueries = (api: Enterprise) => {
     enterpriseQueryOptions({
       queryKey: enterpriseKeys.accountDeletion(),
       queryFn: () => api.getAccountDeletion(),
-    }),
-  adminAccounts: (query: AdminAccountsQuery = {}) =>
-    enterpriseQueryOptions({
-      queryKey: enterpriseKeys.adminAccounts(query),
-      queryFn: () => api.listAdminAccounts(query),
     }),
   mcpConnections: () =>
     enterpriseQueryOptions({
