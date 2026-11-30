@@ -16,11 +16,9 @@ import type {
   RegistrationPayload as DomainRegistrationPayload,
   ScriptLanguage as DomainScriptLanguage,
   ScriptRunAs as DomainScriptRunAs,
-  ScopeTagResourceType as DomainScopeTagResourceType,
   WindowsActivationStatus,
 } from "@mattrax/enterprise-domain/client";
 import type { GroupMembership } from "~/routes/(dashboard)/t/[tenantId]/devices/detail/device-detail-ui";
-import type { ScopeTagResourceType } from "~/components/scope-tags/scope-tag-select";
 import type { RegistrationPayload } from "./auth";
 import type { BulkResult } from "./bulk-members";
 import { HEALTH_LEVELS } from "./device-health";
@@ -49,7 +47,6 @@ describe("web aliases match the domain contract", () => {
     expectTypeOf<HealthLevel>().toEqualTypeOf<DeviceHealthLevel>();
     expectTypeOf<ScriptLanguage>().toEqualTypeOf<DomainScriptLanguage>();
     expectTypeOf<ScriptRunAs>().toEqualTypeOf<DomainScriptRunAs>();
-    expectTypeOf<ScopeTagResourceType>().toEqualTypeOf<DomainScopeTagResourceType>();
     expectTypeOf<RegistrationPayload>().toEqualTypeOf<DomainRegistrationPayload>();
   });
 

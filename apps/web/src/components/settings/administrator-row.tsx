@@ -1,7 +1,6 @@
 import { Button, Checkbox } from "@mattrax/ui";
 import { For, Show } from "solid-js";
 import EntityHoverCard from "~/components/entity-hover-card";
-import { ScopeTagBadges } from "~/components/scope-tags/scope-tag-select";
 import Chip from "~/components/settings/status-chip";
 import { isBuiltInOwnerUser } from "~/lib/administrator-permissions";
 import type { TenantAccount } from "~/lib/enterprise";
@@ -17,13 +16,11 @@ export type { AdministratorRoleChoice };
  */
 export default function AdministratorRow(props: {
   account: TenantAccount;
-  tenantId: string;
   selfAccountId: string | undefined;
   selected: boolean;
   canWrite: boolean;
   isOwner: boolean;
   canChangeRole: boolean;
-  canManageScopeTags: boolean;
   canTransferOwnership: boolean;
   roleChoices: ReadonlyArray<AdministratorRoleChoice>;
   roleValue: string;
@@ -32,7 +29,6 @@ export default function AdministratorRow(props: {
   onSelectedChange: (selected: boolean) => void;
   onRoleChange: (role: string) => void;
   onRemove: () => void;
-  onScopeTags: () => void;
   onTransferOwnership: () => void;
 }) {
   const isSelf = () => props.account.accountId === props.selfAccountId;
@@ -87,20 +83,6 @@ export default function AdministratorRow(props: {
         </EntityHoverCard>
       </div>
       <div class="flex shrink-0 flex-wrap items-center gap-2">
-        <div class="flex flex-col items-end gap-1">
-          <ScopeTagBadges tenantId={props.tenantId} tagIds={props.account.scopeTagIds ?? []} />
-          <Show when={props.canManageScopeTags}>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              class="min-h-8"
-              onClick={props.onScopeTags}
-            >
-              Scope tags
-            </Button>
-          </Show>
-        </div>
         <Show when={props.canTransferOwnership}>
           <Button
             size="sm"

@@ -20,7 +20,6 @@ const account = (overrides: Partial<TenantAccount> = {}): TenantAccount =>
     roleId: null,
     roleName: "Member",
     roleKind: "built-in",
-    scopeTagIds: [],
     createdAt: "2026-01-01T00:00:00.000Z",
     ...overrides,
   }) as TenantAccount;
@@ -64,13 +63,11 @@ const row = (props: Partial<Parameters<typeof AdministratorRow>[0]> = {}) => {
   const container = mount(() => (
     <AdministratorRow
       account={account()}
-      tenantId="tenant-1"
       selfAccountId="account-1"
       selected={false}
       canWrite
       isOwner
       canChangeRole
-      canManageScopeTags={false}
       canTransferOwnership
       roleChoices={roleChoices}
       roleValue="builtin:member"
@@ -79,7 +76,6 @@ const row = (props: Partial<Parameters<typeof AdministratorRow>[0]> = {}) => {
       onSelectedChange={() => undefined}
       onRoleChange={() => undefined}
       onRemove={() => undefined}
-      onScopeTags={() => undefined}
       onTransferOwnership={onTransferOwnership}
       {...props}
     />
@@ -120,13 +116,11 @@ describe("AdministratorRow", () => {
     const container = mount(() => (
       <AdministratorRow
         account={account({ accountId: selfAccountId, name: "Owner Account", role: "owner" })}
-        tenantId="tenant-1"
         selfAccountId={selfAccountId}
         selected={false}
         canWrite
         isOwner
         canChangeRole={false}
-        canManageScopeTags={false}
         canTransferOwnership={false}
         roleChoices={roleChoices}
         roleValue="builtin:owner"
@@ -135,7 +129,6 @@ describe("AdministratorRow", () => {
         onSelectedChange={() => undefined}
         onRoleChange={() => undefined}
         onRemove={() => undefined}
-        onScopeTags={() => undefined}
         onTransferOwnership={() => undefined}
       />
     ));

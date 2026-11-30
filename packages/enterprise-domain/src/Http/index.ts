@@ -28,7 +28,6 @@ import { enterpriseListApi } from "./ListApi.js";
 import { enterpriseSoftwareCatalogueApi } from "./SoftwareCatalogueApi.js";
 import { enterpriseApprovalApi } from "./ApprovalApi.js";
 import { enterpriseWindowsApi } from "./WindowsApi.js";
-import { enterpriseScopeTagApi } from "./ScopeTagApi.js";
 import { fleetMigrationApi } from "./MigrationApi.js";
 import { restrictedSoftwareAgentApi, restrictedSoftwareApi } from "./RestrictedSoftwareApi.js";
 import { scriptAgentApi, scriptApi } from "./ScriptApi.js";
@@ -81,8 +80,6 @@ export * from "./MigrationApi.js";
 
 export * from "./ApprovalApi.js";
 
-export * from "./ScopeTagApi.js";
-
 export const enterpriseHttpApi: HttpApi.HttpApi<
   "MattraxEnterprise",
   | typeof enterpriseAccountApi
@@ -105,7 +102,6 @@ export const enterpriseHttpApi: HttpApi.HttpApi<
   | typeof enterpriseSoftwareCatalogueApi
   | typeof enterpriseWindowsApi
   | typeof enterpriseApprovalApi
-  | typeof enterpriseScopeTagApi
 > = HttpApi.make("MattraxEnterprise")
   .add(enterpriseAccountApi)
   .add(enterpriseAdminApi)
@@ -126,8 +122,7 @@ export const enterpriseHttpApi: HttpApi.HttpApi<
   .add(enterpriseListApi)
   .add(enterpriseSoftwareCatalogueApi)
   .add(enterpriseWindowsApi)
-  .add(enterpriseApprovalApi)
-  .add(enterpriseScopeTagApi);
+  .add(enterpriseApprovalApi);
 
 const authHttpGroup = AuthContract.httpGroup(AuthApi);
 
@@ -250,8 +245,7 @@ export type EnterpriseClient = HttpApiClient.Client<typeof enterpriseAccountApi>
   HttpApiClient.Client<typeof enterpriseListApi> &
   HttpApiClient.Client<typeof enterpriseSoftwareCatalogueApi> &
   HttpApiClient.Client<typeof enterpriseWindowsApi> &
-  HttpApiClient.Client<typeof enterpriseApprovalApi> &
-  HttpApiClient.Client<typeof enterpriseScopeTagApi>;
+  HttpApiClient.Client<typeof enterpriseApprovalApi>;
 
 export type EnterpriseClientOptions = NonNullable<Parameters<typeof HttpApiClient.make>[1]>;
 

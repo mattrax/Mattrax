@@ -47,7 +47,6 @@ import type {
   TenantRole,
 } from "~/lib/enterprise";
 import { ReadOnlyNotice, useTenantPermissions } from "~/lib/permissions";
-import { ScopeTagSelect } from "~/components/scope-tags/scope-tag-select";
 import {
   optimisticallyRemoveCollectionItems,
   optimisticallyUpdateCollection,
@@ -180,11 +179,6 @@ export const route = {
         permission: "members.read",
         load: () => queryClient.ensureQueryData(enterpriseQueries.ownershipTransfer(tenantId)),
       },
-      {
-        // Administrators render their scope-tag badges on every row.
-        permission: "scope_tags.read",
-        load: () => queryClient.ensureQueryData(enterpriseQueries.scopeTags(tenantId)),
-      },
     ]);
   },
 };
@@ -206,27 +200,6 @@ export default function AdministratorsSettingsPage() {
   const accounts = useQuery(() => ({
     queryKey: enterpriseKeys.accounts(params.tenantId),
     queryFn: () => enterprise.listAccounts(params.tenantId),
-  }));
-
-  const [tagTarget, setTagTarget] = createSignal<TenantAccount | null>(null);
-  const [tagSelection, setTagSelection] = createSignal<Array<string>>([]);
-
-  const saveScopeTags = useMutation(() => ({
-    meta: { inlineError: true },
-    mutationFn: () => {
-      const target = tagTarget();
-
-      if (!target) throw new Error("No administrator selected");
-
-      return enterprise.setMemberScopeTags(params.tenantId, target.accountId, tagSelection());
-    },
-    onSuccess: async () => {
-      setTagTarget(null);
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: enterpriseKeys.accounts(params.tenantId) }),
-        qc.invalidateQueries({ queryKey: enterpriseKeys.scopeTags(params.tenantId) }),
-      ]);
-    },
   }));
 
   const invitations = useQuery(() => ({
@@ -302,7 +275,6 @@ export default function AdministratorsSettingsPage() {
 
   const [inviteOpen, setInviteOpen] = createSignal(false);
   const [email, setEmail] = createSignal("");
-  const [inviteTags, setInviteTags] = createSignal<Array<string>>([]);
   const [role, setRole] = createSignal("builtin:member");
   const [inviteResult, setInviteResult] = createSignal<InviteResult | null>(null);
   const [copied, setCopied] = createSignal<string | null>(null);
@@ -449,7 +421,6 @@ export default function AdministratorsSettingsPage() {
       return enterprise.inviteAccount(params.tenantId, {
         email: email().trim(),
         ...invitation,
-        ...(inviteTags().length > 0 ? { scopeTagIds: inviteTags() } : {}),
       });
     },
     onMutate: async () => {
@@ -477,7 +448,6 @@ export default function AdministratorsSettingsPage() {
       setMintedLinks((current) => ({ ...current, [result.id]: result.inviteUrl }));
       setCopied(null);
       setEmail("");
-      setInviteTags([]);
     },
     onError: (_error, _variables, restore) => restore?.(),
     onSettled: () =>
@@ -1012,17 +982,6 @@ export default function AdministratorsSettingsPage() {
                 </select>
               </label>
             </form>
-            <Show when={can("scope_tags.write")}>
-              <div class="mt-4 border-t border-border pt-4">
-                <ScopeTagSelect
-                  tenantId={params.tenantId!}
-                  value={inviteTags()}
-                  onChange={setInviteTags}
-                  legend="Starting scope tags (optional)"
-                  hint="An unscoped administrator sees the whole tenant. Add at least one tag to start this invitee with a regional or team scope."
-                />
-              </div>
-            </Show>
             <ErrorText error={invite.error} />
 
             <Show
@@ -1271,15 +1230,11 @@ export default function AdministratorsSettingsPage() {
               {(account) => (
                 <AdministratorRow
                   account={account}
-                  tenantId={params.tenantId!}
                   selfAccountId={session().data?.user?.id}
                   selected={selectedAccountIds().has(account.accountId)}
                   canWrite={can("members.write")}
                   isOwner={isOwner()}
                   canChangeRole={canChangeAccountRole(account)}
-                  canManageScopeTags={
-                    can("members.write") && can("scope_tags.write") && !isBuiltInOwnerUser(account)
-                  }
                   canTransferOwnership={canTransferOwnership(account)}
                   roleChoices={accountRoleChoices()}
                   roleValue={roleValue(account)}
@@ -1288,10 +1243,6 @@ export default function AdministratorsSettingsPage() {
                   onSelectedChange={(checked) => toggleAccount(account.accountId, checked)}
                   onRoleChange={(role) => changeRole.mutate({ accountId: account.accountId, role })}
                   onRemove={() => removeAccount.mutate(account.accountId)}
-                  onScopeTags={() => {
-                    setTagSelection([...(account.scopeTagIds ?? [])]);
-                    setTagTarget(account);
-                  }}
                   onTransferOwnership={() => {
                     setTransferTarget(account.accountId);
                     setTransferConfirm(true);
@@ -1838,51 +1789,6 @@ export default function AdministratorsSettingsPage() {
         pending={cancelOwnershipTransfer.isPending}
         onConfirm={() => cancelOwnershipTransfer.mutate()}
       />
-
-      <Dialog
-        open={tagTarget() !== null}
-        onOpenChange={(open) => {
-          if (!open) setTagTarget(null);
-        }}
-      >
-        <DialogContent class="max-w-lg">
-          <DialogHeader>
-            <DialogTitle>Scope tags</DialogTitle>
-            <DialogDescription>
-              Choose the tagged resources{" "}
-              <span class="font-medium text-foreground">
-                {tagTarget()?.name ?? "this administrator"}
-              </span>{" "}
-              can reach. With no tags they see the whole tenant; with tags they see only resources
-              carrying one of them.
-            </DialogDescription>
-          </DialogHeader>
-          <div class="mt-4">
-            <ScopeTagSelect
-              tenantId={params.tenantId!}
-              value={tagSelection()}
-              onChange={setTagSelection}
-            />
-          </div>
-          <ErrorText error={saveScopeTags.error} />
-          <DialogFooter class="mt-4">
-            <Button
-              variant="outline"
-              class="min-h-11 sm:min-h-0"
-              onClick={() => setTagTarget(null)}
-            >
-              Cancel
-            </Button>
-            <Button
-              class="min-h-11 sm:min-h-0"
-              disabled={saveScopeTags.isPending}
-              onClick={() => saveScopeTags.mutate()}
-            >
-              {saveScopeTags.isPending ? "Saving…" : "Save scope tags"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
 
       <ConfirmDialog
         open={roleToDelete() !== null}

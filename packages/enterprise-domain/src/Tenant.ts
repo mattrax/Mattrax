@@ -3,7 +3,6 @@ import {
   InvitationId,
   MemberId,
   RoleId,
-  ScopeTagId,
   SubscriptionId,
   TenantId,
   TransferId,
@@ -235,8 +234,6 @@ export const TenantAccount = Schema.Struct({
   roleId: Schema.optional(Schema.NullOr(RoleId.schema)),
   roleName: Schema.optional(Schema.String),
   roleKind: Schema.optional(Schema.Literals(["built-in", "custom"])),
-  /** Allowed scope tags. Empty means unscoped (tenant-wide). */
-  scopeTagIds: Schema.optional(Schema.Array(ScopeTagId.schema)),
   createdAt: Schema.String,
 });
 
@@ -252,8 +249,6 @@ export const InviteTenantAccountRequest = Schema.Struct({
   email: InvitationEmail,
   role: Schema.optional(Schema.String),
   roleId: Schema.optional(Schema.NullOr(RoleId.schema)),
-  /** Scope tags to apply on acceptance; omit for an unscoped membership. */
-  scopeTagIds: Schema.optional(Schema.Array(ScopeTagId.schema)),
 });
 
 export const InvitationStatus = Schema.Literals([
@@ -282,7 +277,6 @@ export const TenantInvitation = Schema.Struct({
   roleId: Schema.optional(Schema.NullOr(RoleId.schema)),
   customRoleId: Schema.optional(Schema.NullOr(RoleId.schema)),
   roleName: Schema.String,
-  scopeTagIds: Schema.optional(Schema.Array(ScopeTagId.schema)),
   status: InvitationStatus,
   /** True when a pending invitation is past its expiry. */
   isExpired: Schema.Boolean,

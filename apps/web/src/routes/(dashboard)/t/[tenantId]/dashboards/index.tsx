@@ -27,8 +27,6 @@ import {
   DropdownMenuTrigger,
 } from "@mattrax/ui";
 import { Input } from "@mattrax/ui";
-import { toast } from "~/components/toast";
-import { ScopeTagSelect } from "~/components/scope-tags/scope-tag-select";
 import {
   ChevronDown,
   Ellipsis,
@@ -40,7 +38,7 @@ import {
 } from "~/components/ui/app-icons";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
 import type { DashboardSummary } from "~/lib/enterprise";
-import { errorMessage, raisedFailure } from "~/lib/errors";
+import { errorMessage } from "~/lib/errors";
 import { preloadPage } from "~/lib/page-data";
 import { useCan } from "~/lib/permissions";
 import { queryClient as appQueryClient } from "~/lib/query-client";
@@ -91,7 +89,6 @@ export default function DashboardsPage() {
   );
 
   const [name, setName] = createSignal("");
-  const [scopeTags, setScopeTags] = createSignal<Array<string>>([]);
   const [error, setError] = createSignal<string | null>(null);
   const [createOpen, setCreateOpen] = createSignal(false);
   const [filter, setFilter] = createSignal<Filter>("all");
@@ -149,31 +146,8 @@ export default function DashboardsPage() {
       return enterprise.createDashboard(params.tenantId, { name: title });
     },
     onSuccess: async (result) => {
-      // Tagging is a second request. If it fails, keep the created resource
-      // and let the detail page's tag editor retry rather than leaving the
-      // form ready to create a duplicate on the next click.
-      if (scopeTags().length > 0) {
-        try {
-          await enterprise.setScopeTagAssignments(params.tenantId, {
-            resourceType: "dashboard",
-            resourceIds: [result.id],
-            tagIds: scopeTags(),
-          });
-        } catch (error) {
-          // The resource exists, so keep it. Say that tagging failed instead
-          // of silently creating a tenant-wide dashboard.
-          toast.warning("Dashboard created without scope tags", {
-            description: errorMessage(
-              raisedFailure(error),
-              "Could not apply the selected scope tags. Set them from the dashboard settings.",
-            ),
-          });
-        }
-      }
-
       setCreateOpen(false);
       setName("");
-      setScopeTags([]);
       setError(null);
       navigate(routes.tenant(params.tenantId).dashboard(result.id, { edit: "1" }));
       void invalidate();
@@ -527,7 +501,6 @@ export default function DashboardsPage() {
               autofocus
             />
           </label>
-          <ScopeTagSelect tenantId={params.tenantId!} value={scopeTags()} onChange={setScopeTags} />
           <Show when={error()}>
             <p role="alert" class="text-xs text-destructive">
               {error()}

@@ -9,13 +9,10 @@ import GroupRuleBuilder from "~/components/mdm/group-rules";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
 import { Input } from "@mattrax/ui";
-import { toast } from "~/components/toast";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
-import { errorMessage, raisedFailure } from "~/lib/errors";
 import type { DynamicGroupKind, DynamicGroupRules } from "~/lib/enterprise";
 import { preloadPageWithPermissions } from "~/lib/route-preload";
 import { AccessDenied, useCan } from "~/lib/permissions";
-import { ScopeTagSelect } from "~/components/scope-tags/scope-tag-select";
 import { queryClient } from "~/lib/query-client";
 
 export const route = {
@@ -39,10 +36,6 @@ export const route = {
         permission: "members.read",
         load: () => queryClient.ensureQueryData(enterpriseQueries.directory(tenantId)),
       },
-      {
-        permission: "scope_tags.read",
-        load: () => queryClient.ensureQueryData(enterpriseQueries.scopeTags(tenantId)),
-      },
     ]);
   },
 };
@@ -59,7 +52,6 @@ export default function NewGroupPage() {
   const [rules, setRules] = createSignal<DynamicGroupRules>({ version: 1 });
   const [devices, setDevices] = createSignal<Set<string>>(new Set());
   const [policies, setPolicies] = createSignal<Set<string>>(new Set());
-  const [scopeTags, setScopeTags] = createSignal<Array<string>>([]);
 
   const deviceList = useQuery(() => enterpriseQueries.list(params.tenantId, "device"));
 
@@ -86,32 +78,7 @@ export default function NewGroupPage() {
         policies: [...policies()],
       }),
     onSuccess: async ({ id }) => {
-      // Tagging is a second request. If it fails, keep the created resource
-      // and let the detail page's tag editor retry rather than leaving the
-      // form ready to create a duplicate on the next click.
-      if (scopeTags().length > 0) {
-        try {
-          await enterprise.setScopeTagAssignments(params.tenantId, {
-            resourceType: "group",
-            resourceIds: [id],
-            tagIds: scopeTags(),
-          });
-        } catch (error) {
-          // The resource exists, so keep it. Say that tagging failed instead
-          // of silently creating a tenant-wide group.
-          toast.warning("Group created without scope tags", {
-            description: errorMessage(
-              raisedFailure(error),
-              "Could not apply the selected scope tags. Set them from the group page.",
-            ),
-          });
-        }
-      }
-
       await qc.invalidateQueries({ queryKey: enterpriseKeys.list(params.tenantId, "group") });
-      await qc.invalidateQueries({
-        queryKey: enterpriseKeys.scopeTagAssignmentsPrefix(params.tenantId),
-      });
       await qc.invalidateQueries({
         queryKey: enterpriseKeys.entitySearchPrefix(params.tenantId, "group"),
       });
@@ -237,11 +204,6 @@ export default function NewGroupPage() {
                   />
                 </div>
               </Show>
-              <ScopeTagSelect
-                tenantId={params.tenantId!}
-                value={scopeTags()}
-                onChange={setScopeTags}
-              />
               <ErrorText error={create.error} />
               <div class="flex flex-wrap items-center gap-2 border-t border-border pt-4">
                 <Button

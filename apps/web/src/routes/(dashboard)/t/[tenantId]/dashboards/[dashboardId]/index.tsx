@@ -22,7 +22,6 @@ import DashboardEmptyState from "~/components/dashboard/empty-state";
 import { Badge, Skeleton } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
 import { toast } from "~/components/toast";
-import { ScopeTagAssignmentEditor } from "~/components/scope-tags/scope-tag-select";
 import { Button } from "@mattrax/ui";
 import {
   Dialog,
@@ -59,17 +58,6 @@ export const route = {
         permission: "dashboards.read",
         load: () =>
           appQueryClient.ensureQueryData(enterpriseQueries.dashboard(tenantId, dashboardId)),
-      },
-      {
-        permission: "scope_tags.read",
-        load: () => appQueryClient.ensureQueryData(enterpriseQueries.scopeTags(tenantId)),
-      },
-      {
-        permission: "scope_tags.read",
-        load: () =>
-          appQueryClient.ensureQueryData(
-            enterpriseQueries.scopeTagAssignments(tenantId, "dashboard", [dashboardId]),
-          ),
       },
     ]);
   },
@@ -1259,19 +1247,6 @@ export default function DashboardPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-
-      <section class="rounded-xl border border-border bg-card p-4">
-        <h2 class="text-xs font-medium text-foreground">Scope tags</h2>
-        <p class="mb-3 mt-1 text-xs leading-relaxed text-muted-foreground">
-          Limit which delegated administrators can see and edit this dashboard. Its widgets are
-          tenant-wide queries, so a scoped administrator cannot run them yet.
-        </p>
-        <ScopeTagAssignmentEditor
-          tenantId={params.tenantId!}
-          resourceType="dashboard"
-          resourceIds={[params.dashboardId!]}
-        />
-      </section>
 
       <p class="text-xs text-muted-foreground">
         Shared with everyone in this tenant.

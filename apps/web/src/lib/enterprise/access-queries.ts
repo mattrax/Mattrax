@@ -8,7 +8,7 @@ import type { AuditSearchQuery, AuditSearchResponse, ApprovalRequestQuery } from
 
 import type { Enterprise } from "./clients";
 
-/** Members, invitations, roles, scope tags, approvals and audit history. */
+/** Members, invitations, roles, approvals and audit history. */
 export const createAccessQueries = (api: Enterprise) => {
   return {
   approvalPolicies: (tenantId: RouteParam) =>
@@ -53,53 +53,6 @@ export const createAccessQueries = (api: Enterprise) => {
     enterpriseQueryOptions({
       queryKey: enterpriseKeys.roles(tenantId),
       queryFn: () => api.listRoles(tenantId),
-      enabled: Boolean(tenantId),
-    }),
-  scopeTags: (tenantId: RouteParam) =>
-    enterpriseQueryOptions({
-      queryKey: enterpriseKeys.scopeTags(tenantId),
-      queryFn: () => api.listScopeTags(tenantId),
-      enabled: Boolean(tenantId),
-    }),
-  scopeTagAssignments: (
-    tenantId: RouteParam,
-    resourceType: "device" | "group" | "policy" | "application" | "script" | "dashboard",
-    resourceIds?: ReadonlyArray<string>,
-  ) =>
-    enterpriseQueryOptions({
-      queryKey: enterpriseKeys.scopeTagAssignments(tenantId, resourceType, resourceIds?.join(",")),
-      queryFn: async () => {
-        if (!resourceIds || resourceIds.length === 0)
-          return api.listScopeTagAssignments(tenantId, resourceType);
-
-        // The endpoint bounds one query at 200 ids. Merge the chunks so a
-        // select-all-matching editor sees every resource, not just the first
-        // page.
-        const byResource = new Map<string, Array<string>>();
-
-        for (let index = 0; index < resourceIds.length; index += 200) {
-          const page = await api.listScopeTagAssignments(
-            tenantId,
-            resourceType,
-            resourceIds.slice(index, index + 200),
-          );
-
-          for (const assignment of page.assignments) {
-            const tags = byResource.get(assignment.resourceId) ?? [];
-
-            for (const tagId of assignment.tagIds) if (!tags.includes(tagId)) tags.push(tagId);
-            byResource.set(assignment.resourceId, tags);
-          }
-        }
-
-        return {
-          assignments: [...byResource.entries()].map(([resourceId, tagIds]) => ({
-            resourceType,
-            resourceId,
-            tagIds,
-          })),
-        };
-      },
       enabled: Boolean(tenantId),
     }),
   accounts: (tenantId: RouteParam) =>

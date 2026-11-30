@@ -236,16 +236,6 @@ export const InstallerId = {
   is: (value: unknown): value is InstallerId => Schema.is(InstallerIdSchema)(value),
 };
 
-export const ScopeTagIdSchema = Schema.String.pipe(Schema.brand("ScopeTagId"));
-export type ScopeTagId = typeof ScopeTagIdSchema.Type;
-export const ScopeTagId = {
-  prefix: "st_" as const,
-  schema: ScopeTagIdSchema,
-  make: (): ScopeTagId => `st_${newId()}` as ScopeTagId,
-  fromParam: (value: string): ScopeTagId => value as ScopeTagId,
-  is: (value: unknown): value is ScopeTagId => Schema.is(ScopeTagIdSchema)(value),
-};
-
 export const CredentialIdSchema = Schema.String.pipe(Schema.brand("CredentialId"));
 export type CredentialId = typeof CredentialIdSchema.Type;
 export const CredentialId = {

@@ -240,8 +240,6 @@ async function mockDeviceDetail(
   await page.route(`${base}/groups`, (route) => fulfillJson(route, { rows: [] }));
   await page.route(`${base}/directory`, (route) => fulfillJson(route, { users: [], groups: [] }));
   await page.route(`${base}/attributes`, (route) => fulfillJson(route, { rows: [] }));
-  await page.route(`${base}/scope-tags`, (route) => fulfillJson(route, { tags: [] }));
-  await page.route(`${base}/scope-tags/**`, (route) => fulfillJson(route, { assignments: [] }));
   await page.route(`${base}/abm`, (route) =>
     fulfillJson(route, {
       configured: false,

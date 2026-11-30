@@ -9,7 +9,7 @@
  * `requireTenant(..., "read")`; keeping the old public classification would
  * hide that tenant check from the dispatch table.
  *
- * Entries for the 344 contract methods the wrapped enterprise service exposes
+ * Entries for the 337 contract methods the wrapped enterprise service exposes
  * come from that call. The remaining 25 endpoints — the 24 auth-group
  * operations (sign-in, passkey, session and TOTP ceremonies) and
  * `getMcpContext` — are served directly by the account handlers and never
@@ -73,7 +73,6 @@ export const PREVIOUS_METHOD_PERMISSIONS = {
   createPolicy: "policies.write",
   createRestrictedSoftware: "restricted_software.write",
   createScimToken: "identity.write",
-  createScopeTag: "scope_tags.write",
   createScript: "scripts.write",
   createTenant: null,
   createTenantRole: "roles.write",
@@ -96,7 +95,6 @@ export const PREVIOUS_METHOD_PERMISSIONS = {
   deleteMe: null,
   deletePolicies: "policies.write",
   deleteRestrictedSoftware: "restricted_software.write",
-  deleteScopeTag: "scope_tags.write",
   deleteScript: "scripts.write",
   deleteTenant: "tenant.delete",
   deleteTenantBackup: "backups.write",
@@ -237,8 +235,6 @@ export const PREVIOUS_METHOD_PERMISSIONS = {
   listRestrictedSoftware: "restricted_software.read",
   listRestrictedSoftwareViolations: "restricted_software.read",
   listScimTokens: "identity.read",
-  listScopeTagAssignments: "scope_tags.read",
-  listScopeTags: "scope_tags.read",
   listScriptExecutions: "scripts.read",
   listScripts: "scripts.read",
   listTenantAccounts: "members.read",
@@ -278,7 +274,6 @@ export const PREVIOUS_METHOD_PERMISSIONS = {
   patchPolicyAssignments: "policies.write",
   patchRestrictedSoftware: "restricted_software.write",
   patchRestrictedSoftwareAssignments: "restricted_software.write",
-  patchScopeTag: "scope_tags.write",
   patchScript: "scripts.write",
   patchScriptAssignments: "scripts.write",
   patchScriptSettings: "scripts.write",
@@ -354,8 +349,6 @@ export const PREVIOUS_METHOD_PERMISSIONS = {
   setDefaultDeviceView: "devices.read",
   setDeviceAttributes: "devices.write",
   setDeviceUsers: "devices.write",
-  setMemberScopeTags: "members.write",
-  setScopeTagAssignments: "scope_tags.write",
   signOut: null,
   ssoSignIn: null,
   stepUpMethods: null,

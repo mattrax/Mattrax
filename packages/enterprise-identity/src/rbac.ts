@@ -166,22 +166,7 @@ export type TenantAccess = {
   readonly member: typeof schema.member.$inferSelect;
   readonly organization: typeof schema.organization.$inferSelect;
   readonly role: ResolvedTenantRole;
-  /**
-   * Scope tags this membership may reach. Empty means unscoped (tenant-wide),
-   * which is the upgrade default and the effective state for every built-in
-   * owner regardless of rows.
-   */
-  readonly scopeTagIds: ReadonlyArray<string>;
 };
-
-/**
- * True when the membership is not narrowed to specific tags. Owners are always
- * unscoped so a tenant cannot lock itself out by tagging its owner.
- */
-export const isUnscopedMember = (
-  member: OwnerCandidate,
-  scopeTagIds: ReadonlyArray<string>,
-): boolean => isBuiltInOwnerMember(member) || scopeTagIds.length === 0;
 
 /**
  * Load a caller's membership, organisation and effective role in one query.
@@ -207,7 +192,6 @@ export const loadTenantAccess = (
           name: schema.tenantRole.name,
           permissions: schema.tenantRole.permissions,
         },
-        scopeTagId: schema.memberScopeTag.tagId,
       })
       .from(schema.member)
       .innerJoin(schema.organization, eq(schema.organization.id, schema.member.organizationId))
@@ -216,13 +200,6 @@ export const loadTenantAccess = (
         and(
           eq(schema.tenantRole.id, schema.member.customRoleId),
           eq(schema.tenantRole.organizationId, schema.member.organizationId),
-        ),
-      )
-      .leftJoin(
-        schema.memberScopeTag,
-        and(
-          eq(schema.memberScopeTag.memberId, schema.member.id),
-          eq(schema.memberScopeTag.organizationId, schema.member.organizationId),
         ),
       )
       .where(
@@ -236,22 +213,10 @@ export const loadTenantAccess = (
 
     if (!row) return undefined;
 
-    // The scope-tag join duplicates the membership once per allowed tag, so
-    // collapse the rows here instead of issuing a second query. Keeping this to
-    // one round trip matters: it runs on every tenant request.
-    const scopeTagIds = [
-      ...new Set(
-        rows
-          .map((entry: { scopeTagId?: string | null }) => entry.scopeTagId)
-          .filter((tagId): tagId is string => typeof tagId === "string" && tagId.length > 0),
-      ),
-    ];
-
     return {
       member: row.member,
       organization: row.organization,
       role: resolveTenantRoleFrom(row.member, row.customRole?.id ? row.customRole : undefined),
-      scopeTagIds,
     };
   });
 

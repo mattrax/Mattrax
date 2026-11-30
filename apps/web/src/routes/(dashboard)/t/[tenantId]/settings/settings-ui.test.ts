@@ -167,17 +167,6 @@ describe("settings UI contracts", () => {
     expect(tabs).not.toContain("xl:-mt-7");
   });
 
-  it("shows a loading state for scope tags instead of a false empty state", () => {
-    const tags = source("tags.tsx");
-    const pending = tags.indexOf("when={!tags.isPending}");
-    const empty = tags.indexOf("No scope tags yet");
-
-    expect(pending).toBeGreaterThanOrEqual(0);
-    expect(empty).toBeGreaterThan(pending);
-    expect(tags).toContain("Loading scope tags…");
-    expect(tags).toContain("<SkeletonRows rows={3} />");
-  });
-
   it("redirects the old Legal address to About", async () => {
     // Document requests get a real 302 from the file router's GET handler
     // before the settings layout renders, keeping the query string.
@@ -349,15 +338,5 @@ describe("settings UI contracts", () => {
     expect(administrators).not.toContain('class="grid gap-5 xl:grid-cols-2"');
     expect(row).toContain("flex min-w-0 flex-1 items-start gap-3 sm:items-center");
     expect(row).toContain("mt-1 shrink-0 sm:mt-0");
-  });
-});
-
-describe("administrators preload", () => {
-  it("warms scope tags behind the read permission", () => {
-    const source = readFileSync(join(import.meta.dirname, "administrators.tsx"), "utf8");
-
-    expect(source).toContain("preloadSettingsPage");
-    expect(source).toContain('permission: "scope_tags.read"');
-    expect(source).toContain("enterpriseQueries.scopeTags(tenantId)");
   });
 });

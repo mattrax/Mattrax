@@ -1,5 +1,4 @@
 import { useParams } from "@solidjs/router";
-import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useNavigate } from "~/lib/navigation";
 import { useMutation, useQueryClient } from "@tanstack/solid-query";
 import { createSignal, Show } from "solid-js";
@@ -9,29 +8,11 @@ import { ErrorText, Field, Page, PageHeader, Panel } from "~/components/mdm/comm
 import { Button } from "@mattrax/ui";
 import { Input } from "@mattrax/ui";
 import { ShieldCheck } from "~/components/ui/app-icons";
-import { toast } from "~/components/toast";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
-import { preloadPageWithPermissions } from "~/lib/route-preload";
-import { queryClient } from "~/lib/query-client";
-import { errorMessage, raisedFailure } from "~/lib/errors";
+import { enterprise, enterpriseKeys } from "~/lib/enterprise";
 import { routes } from "~/lib/routes";
 import { AccessDenied, useCan } from "~/lib/permissions";
-import { ScopeTagSelect } from "~/components/scope-tags/scope-tag-select";
 import { policyToConfigurations } from "~/lib/policy-designer/build";
 import type { PolicyDraft } from "~/lib/policy-designer/build";
-
-export const route = {
-  preload: (args: RoutePreloadFuncArgs) => {
-    const { tenantId } = args.params;
-
-    return preloadPageWithPermissions(args, [
-      {
-        permission: "scope_tags.read",
-        load: () => queryClient.ensureQueryData(enterpriseQueries.scopeTags(tenantId)),
-      },
-    ]);
-  },
-};
 
 const textareaClass =
   "min-h-28 w-full rounded-lg border border-input bg-transparent px-2.5 py-2 text-sm text-foreground outline-none transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30";
@@ -44,7 +25,6 @@ export default function NewPolicyPage() {
   const [name, setName] = createSignal("");
   const [nameInvalid, setNameInvalid] = createSignal(false);
   const [notes, setNotes] = createSignal("");
-  const [scopeTags, setScopeTags] = createSignal<Array<string>>([]);
   const [cisOpen, setCisOpen] = createSignal(false);
   const [cisTemplate, setCisTemplate] = createSignal<CisTemplateOutcome | null>(null);
 
@@ -72,28 +52,6 @@ export default function NewPolicyPage() {
       return { ...policy, fromTemplate: template !== null };
     },
     onSuccess: async ({ id, fromTemplate }) => {
-      // Tagging is a second request. If it fails, keep the created resource
-      // and let the detail page's tag editor retry rather than leaving the
-      // form ready to create a duplicate on the next click.
-      if (scopeTags().length > 0) {
-        try {
-          await enterprise.setScopeTagAssignments(params.tenantId, {
-            resourceType: "policy",
-            resourceIds: [id],
-            tagIds: scopeTags(),
-          });
-        } catch (error) {
-          // The resource exists, so keep it. Say that tagging failed instead
-          // of silently creating a tenant-wide policy.
-          toast.warning("Policy created without scope tags", {
-            description: errorMessage(
-              raisedFailure(error),
-              "Could not apply the selected scope tags. Set them from the policy page.",
-            ),
-          });
-        }
-      }
-
       await qc.invalidateQueries({ queryKey: enterpriseKeys.list(params.tenantId, "policy") });
       await qc.invalidateQueries({
         queryKey: enterpriseKeys.entitySearchPrefix(params.tenantId, "policy"),
@@ -196,11 +154,6 @@ export default function NewPolicyPage() {
                   )}
                 </Show>
               </Field>
-              <ScopeTagSelect
-                tenantId={params.tenantId!}
-                value={scopeTags()}
-                onChange={setScopeTags}
-              />
               <ErrorText error={create.error} />
               <div class="flex flex-wrap items-center gap-2 pt-1">
                 <Button type="submit" disabled={create.isPending}>

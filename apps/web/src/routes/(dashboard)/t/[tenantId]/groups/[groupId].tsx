@@ -43,7 +43,6 @@ import {
   policyScopeStatusTone,
 } from "~/lib/policy-scope";
 import { useCan } from "~/lib/permissions";
-import { ScopeTagAssignmentEditor } from "~/components/scope-tags/scope-tag-select";
 import { useUnsavedChanges } from "~/lib/unsaved-changes";
 import { preloadPageWithPermissions } from "~/lib/route-preload";
 import { queryClient } from "~/lib/query-client";
@@ -96,17 +95,6 @@ export const route = {
               sort: "name",
               groupId,
             }),
-          ),
-      },
-      {
-        permission: "scope_tags.read",
-        load: () => queryClient.ensureQueryData(enterpriseQueries.scopeTags(tenantId)),
-      },
-      {
-        permission: "scope_tags.read",
-        load: () =>
-          queryClient.ensureQueryData(
-            enterpriseQueries.scopeTagAssignments(tenantId, "group", [groupId]),
           ),
       },
     ]);
@@ -907,17 +895,6 @@ export default function GroupDetailPage() {
               </Show>
               <ErrorText error={save.error || dup.error || del.error} />
             </form>
-          </Panel>
-          <Panel
-            class="xl:col-span-4"
-            title="Scope tags"
-            description="Limit which delegated administrators can see and change this group."
-          >
-            <ScopeTagAssignmentEditor
-              tenantId={params.tenantId!}
-              resourceType="group"
-              resourceIds={[params.groupId!]}
-            />
           </Panel>
           <Show
             when={kind() === "dynamic"}

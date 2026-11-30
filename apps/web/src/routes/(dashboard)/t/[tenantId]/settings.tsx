@@ -21,7 +21,6 @@ import {
   Settings,
   ShieldCheck,
   SlidersHorizontal,
-  Tag,
   UsersRound,
 } from "~/components/ui/app-icons";
 import { MIGRATION_MOVE_PERMISSIONS, settingsTabPermissions, useCan } from "~/lib/permissions";
@@ -56,7 +55,6 @@ const icons: Record<SettingsTabId, SectionIcon> = {
   identity: KeyRound,
   enrollment: MonitorSmartphone,
   attributes: SlidersHorizontal,
-  tags: Tag,
   management: Boxes,
   migration: ArrowRightLeft,
   delivery: Activity,

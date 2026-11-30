@@ -67,17 +67,6 @@ export const enterpriseKeys = {
   accounts: (tenantId: RouteParam) =>
     ["enterprise", "tenant-accounts", keyTenant(tenantId)] as const,
   roles: (tenantId: RouteParam) => ["enterprise", "tenant-roles", keyTenant(tenantId)] as const,
-  scopeTags: (tenantId: RouteParam) => ["enterprise", "scope-tags", keyTenant(tenantId)] as const,
-  scopeTagAssignmentsPrefix: (tenantId: RouteParam) =>
-    ["enterprise", "scope-tag-assignments", keyTenant(tenantId)] as const,
-  scopeTagAssignments: (tenantId: RouteParam, resourceType: string, resourceIds?: string) =>
-    [
-      "enterprise",
-      "scope-tag-assignments",
-      keyTenant(tenantId),
-      resourceType,
-      resourceIds ?? "",
-    ] as const,
   approvalPolicies: (tenantId: RouteParam) =>
     ["enterprise", "approval-policies", keyTenant(tenantId)] as const,
   approvalRequests: (tenantId: RouteParam, query: ApprovalRequestQuery = {}) =>

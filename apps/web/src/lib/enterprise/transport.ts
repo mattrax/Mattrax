@@ -11,7 +11,6 @@ import {
   PolicyId,
   ReportId,
   RoleId,
-  ScopeTagId,
   SessionId,
   TenantId,
   UserId,
@@ -61,8 +60,7 @@ type EnterpriseApiClient = Effect.Success<ReturnType<typeof clientEffect>>["Ente
   Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseDeviceHandover"] &
   Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseWindows"] &
   Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseOnboarding"] &
-  Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseApproval"] &
-  Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseScopeTag"];
+  Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseApproval"];
 
 type EnterpriseAccountClient = Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseAccount"];
 
@@ -143,7 +141,6 @@ const routeIdKinds = {
   entryId: MigrationEntryId,
   deliveryId: WebhookDeliveryId,
   invitationId: InvitationId,
-  tagId: ScopeTagId,
   policyId: PolicyId,
   roleId: RoleId,
   connectionId: ConnectionId,
@@ -414,7 +411,6 @@ function endpoint<A, E>(
         ...client.EnterpriseWindows,
         ...client.EnterpriseOnboarding,
         ...client.EnterpriseApproval,
-        ...client.EnterpriseScopeTag,
       })),
     call,
     options,

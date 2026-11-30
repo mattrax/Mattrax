@@ -399,10 +399,6 @@ export const DISPATCH_DESCRIPTORS = {
   removeTenantAccount: tenant("members.write"),
   requestTenantOwnershipTransfer: tenant("members.write"),
   resendTenantInvitation: tenant("members.write"),
-  // Assigning a member's scope tags changes what that member can reach. The
-  // handler also requires members.write; the method permission keeps a custom
-  // role from reaching the handler through the old tenant.write fallback.
-  setMemberScopeTags: tenant("members.write"),
 
   // policies.read -------------------------------------------------
   downloadPolicyApplication: tenant("policies.read"),
@@ -443,16 +439,6 @@ export const DISPATCH_DESCRIPTORS = {
   createTenantRole: tenant("roles.write"),
   deleteTenantRole: tenant("roles.write"),
   patchTenantRole: tenant("roles.write"),
-
-  // scope_tags.read -----------------------------------------------
-  listScopeTagAssignments: tenant("scope_tags.read"),
-  listScopeTags: tenant("scope_tags.read"),
-
-  // scope_tags.write ----------------------------------------------
-  createScopeTag: tenant("scope_tags.write"),
-  deleteScopeTag: tenant("scope_tags.write"),
-  patchScopeTag: tenant("scope_tags.write"),
-  setScopeTagAssignments: tenant("scope_tags.write"),
 
   // scripts.read --------------------------------------------------
   getScript: tenant("scripts.read"),
