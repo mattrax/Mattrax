@@ -1,6 +1,9 @@
 import { Effect, Layer } from "effect";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { describe, expect, it } from "vitest";
+import { StepUpRequired } from "@mattrax/enterprise-domain/client";
+import { recorder } from "../../../../packages/config/testing/recorder.ts";
+import { cancelStepUp, completeStepUp, forgetStepUpGrants, pendingStepUp } from "./step-up-bus";
 import { makeStepUpClient } from "./step-up";
 
 const beginResponse = (options: unknown) =>
@@ -33,5 +36,47 @@ describe("step-up passkey start", () => {
     await expect(
       performStepUp({ challenge: "abc", rpId: "mattrax.app" })("backup-pin", "passkey", {}),
     ).rejects.toThrow(/passkey/i);
+  });
+});
+
+describe("auth flow step-up retry", () => {
+  const idleClient = () =>
+    Layer.succeed(
+      HttpClient.HttpClient,
+      HttpClient.make((request) =>
+        Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({}))),
+      ),
+    );
+
+  it("retries a StepUpRequired failure through the shared guarded-call policy", async () => {
+    forgetStepUpGrants();
+    const run = recorder(async (grant: string | undefined) => {
+      if (!grant)
+        throw new StepUpRequired({
+          message: "Confirm again",
+          action: "backup-pin",
+          methods: ["totp"],
+        });
+
+      return grant;
+    });
+    const client = makeStepUpClient(idleClient());
+    const promise = client.withStepUp("backup-pin", run);
+
+    try {
+      for (let attempt = 0; attempt < 20 && !pendingStepUp(); attempt += 1)
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 0);
+        });
+
+      expect(pendingStepUp()?.action).toBe("backup-pin");
+      completeStepUp("grant-auth");
+
+      await expect(promise).resolves.toBe("grant-auth");
+      expect(run.calls).toEqual([[undefined], ["grant-auth"]]);
+    } finally {
+      cancelStepUp();
+      forgetStepUpGrants();
+    }
   });
 });

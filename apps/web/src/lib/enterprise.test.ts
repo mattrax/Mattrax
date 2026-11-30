@@ -3,6 +3,7 @@ import { HttpClient, HttpClientResponse } from "effect/http";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { installGlobal } from "../../../../packages/config/testing/globals.ts";
 import { deviceExportPath, enterprise } from "./enterprise";
+import { ApprovalRequiredError, approvalRetryFor, clearApprovalRetry } from "./approval-retry";
 import type { EnterpriseRequestContext } from "./enterprise";
 import { createTenantDirectory } from "./tenant";
 
@@ -28,9 +29,11 @@ const recordingTransport = Layer.succeed(
         headers: { ...request.headers },
       });
 
+      const response = transportState.responses.shift() ?? { status: "ok" };
+
       return HttpClientResponse.fromWeb(
         request,
-        Response.json(transportState.responses.shift() ?? { status: "ok" }),
+        response instanceof Response ? response : Response.json(response),
       );
     }),
   ),
@@ -171,5 +174,38 @@ describe("enterprise client request security headers", () => {
     expect(transportState.requests[0]?.method).toBe("GET");
     expect(transportState.requests[0]?.headers["x-effect-auth-csrf"]).toBeUndefined();
     expect(transportState.requests[0]?.headers.authorization).toBe("Bearer oauth-token");
+  });
+});
+
+describe("enterprise guarded calls", () => {
+  it("surfaces an approval refusal with the registered replay handle", async () => {
+    installResponses(
+      Response.json(
+        {
+          _tag: "ApprovalRequired",
+          message: "Needs approval",
+          requestId: "req_test",
+          status: "pending",
+        },
+        { status: 403 },
+      ),
+    );
+
+    try {
+      await expect(
+        enterprise.request("https://dashboard.test/api/v1/custom-export", {
+          ...context,
+          method: "POST",
+          body: { format: "json" },
+        }),
+      ).rejects.toBeInstanceOf(ApprovalRequiredError);
+
+      const retry = approvalRetryFor("req_test");
+
+      expect(retry?.action).toBe("approval");
+      expect(retry?.requestId).toBe("req_test");
+    } finally {
+      clearApprovalRetry("req_test");
+    }
   });
 });

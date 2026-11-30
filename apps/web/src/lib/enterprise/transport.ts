@@ -2,16 +2,15 @@ import { AccountId, ApprovalId, AttributeId, ConnectionId, DashboardId, FleetMig
 import { Effect, Option, Schema } from "effect";
 import { HttpBody, HttpClient, HttpClientRequest, HttpClientResponse, HttpMethod } from "effect/http";
 import { HttpApiClient } from "effect/http-api";
-import { approvalFailure, errorTag, raisedFailure, stepUpFailure } from "~/lib/errors";
-import { ApprovalRequiredError, approvalHeaders, registerApprovalRetry } from "~/lib/approval-retry";
+import { approvalHeaders } from "~/lib/approval-retry";
 import type { ApprovalRetryInput } from "~/lib/approval-retry";
 import { webHttpClientLayer } from "~/lib/web-http";
 import { enterpriseSecurityHeaders } from "~/lib/enterprise-headers";
 import { resolveTenantId } from "~/lib/tenant";
 import type { TenantRoutingDirectory } from "~/lib/tenant";
-import { requestStepUp, stepUpGrant, StepUpActionSchema, StepUpMethodSchema } from "~/lib/step-up-bus";
 import type { StepUpAction } from "~/lib/step-up-bus";
 import { getRequestEvent, isServer } from "@solidjs/web";
+import { runGuarded } from "~/lib/guarded-call";
 import { ApprovalRequired, EnterpriseBadRequest, StepUpRequired, fleetMigrationHttpApi, makeEnterpriseClient, restrictedSoftwareHttpApi, scriptHttpApi } from "@mattrax/enterprise-domain/client";
 import type { DeviceSearchQuery } from "@mattrax/enterprise-domain/client";
 
@@ -269,66 +268,15 @@ const enterpriseRequestHeaders = (
   };
 };
 
-const decodeAction = Schema.decodeUnknownOption(StepUpActionSchema);
-const decodeMethods = Schema.decodeUnknownOption(Schema.Array(StepUpMethodSchema));
-
-
+/**
+ * Every enterprise call (typed JSON endpoints and downloads) runs through the
+ * shared guarded-call service, so approvals and step-up retries cannot drift
+ * between this facade and the auth flows.
+ */
 const runEndpoint = <A>(
   attempt: (grant?: string, approval?: ApprovalRetryInput) => Promise<A>,
   options: EndpointStepUp = { stepUp: false },
-): Promise<A> => {
-  const action = options.stepUp || undefined;
-
-  const run = async (approval?: ApprovalRetryInput): Promise<A> => {
-    try {
-      return await attempt(stepUpGrant(action), approval);
-    } catch (error) {
-      const failure = raisedFailure(error);
-
-      if (errorTag(failure) === "ApprovalRequired") {
-        const fields = approvalFailure(failure);
-        const requestId = fields.requestId;
-
-        if (requestId) {
-          const status = fields.status === "approved" ? "approved" : "pending";
-
-          registerApprovalRetry({
-            requestId,
-            action: options.approvalAction ?? action ?? "approval",
-            retry: async (input) => {
-              await run(input);
-            },
-          });
-
-          throw new ApprovalRequiredError({
-            message:
-              status === "approved"
-                ? "This request is approved. Retry with this approval."
-                : "This action needs approval from another administrator.",
-            requestId,
-            status,
-          });
-        }
-
-        throw error;
-      }
-
-      if (errorTag(failure) !== "StepUpRequired") throw error;
-
-      const fields = stepUpFailure(failure);
-      const required = Option.getOrUndefined(decodeAction(fields.action)) ?? action;
-
-      if (!required) throw error;
-
-      const methods = Option.getOrUndefined(decodeMethods(fields.methods));
-      const grant = await requestStepUp(required, methods);
-
-      return await attempt(grant, approval);
-    }
-  };
-
-  return run();
-};
+): Promise<A> => runGuarded({ options, attempt });
 
 function endpointWith<Client, A, E>(
   makeClient: (

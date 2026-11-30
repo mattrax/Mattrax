@@ -9,6 +9,7 @@ import { Effect, Layer, Option, Schema } from "effect";
 import { HttpBody, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { webHttpClientLayer } from "~/lib/web-http";
 import { errorPresentation, errorTag, raisedFailure, stepUpFailure } from "~/lib/errors";
+import { runGuarded } from "~/lib/guarded-call";
 import {
   requestStepUp,
   stepUpGrant,
@@ -36,6 +37,10 @@ const PasskeyRequestOptions = Schema.declare(
     typeof input.rpId === "string",
 );
 
+const decodeAction = Schema.decodeUnknownOption(StepUpActionSchema);
+
+const decodeMethods = Schema.decodeUnknownOption(Schema.Array(StepUpMethodSchema));
+
 const FailureEnvelope = Schema.Struct({
   _tag: Schema.Literal("Failure"),
   message: Schema.optional(Schema.String),
@@ -43,10 +48,6 @@ const FailureEnvelope = Schema.Struct({
 });
 
 const isFailureEnvelope = Schema.is(FailureEnvelope);
-
-const decodeAction = Schema.decodeUnknownOption(StepUpActionSchema);
-
-const decodeMethods = Schema.decodeUnknownOption(Schema.Array(StepUpMethodSchema));
 
 const errorName = (error: unknown): string | undefined => {
   if (typeof error !== "object" || error === null || !("name" in error)) return undefined;
@@ -202,26 +203,13 @@ export const makeStepUpClient = (httpClient: Layer.Layer<HttpClient.HttpClient>)
 
   /**
    * Retry a request that failed with `StepUpRequired` after the user confirms a
-   * factor. Non-step-up failures pass through unchanged.
+   * factor. Approval-gated auth calls get the same retry semantics as
+   * enterprise endpoints because both delegate to the guarded-call service.
    */
-  const withStepUp = async <T>(
+  const withStepUp = <T>(
     action: StepUpAction,
     run: (grant: string | undefined) => Promise<T>,
-  ): Promise<T> => {
-    try {
-      return await run(stepUpGrant(action));
-    } catch (error) {
-      const failure = raisedFailure(error);
-
-      if (errorTag(failure) !== "StepUpRequired") throw error;
-
-      const fields = stepUpFailure(failure);
-      const required = Option.getOrUndefined(decodeAction(fields.action)) ?? action;
-      const methods = Option.getOrUndefined(decodeMethods(fields.methods));
-
-      return run(await requestStepUp(required, methods));
-    }
-  };
+  ): Promise<T> => runGuarded({ options: { stepUp: action }, attempt: (grant) => run(grant) });
 
   return { stepUpMethods, performStepUp, requireStepUpGrant, withStepUp };
 };
