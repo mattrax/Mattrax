@@ -1,5 +1,6 @@
 import { Effect } from "effect";
 import { Db } from "@mattrax/enterprise-core";
+import { makeVppStore } from "../../Apple/vppStore.ts";
 
 /** Lazy Apps and Books client, injectable so a failed chunk can be exercised. */
 export type VppClientLoader = () => Promise<typeof import("@mattrax/apple-business-manager")>;
@@ -72,7 +73,7 @@ export const runVppSyncSweep = (
 
     if (vppClient) {
       const vpp = yield* vppClient.syncScheduledVppAssets({
-        db,
+        store: makeVppStore(db),
         authSecret: options.authSecret,
         now,
       });
