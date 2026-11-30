@@ -48,6 +48,11 @@ export const webWorker = {
      * a mailto fallback, so there is never a dead support link.
      */
     SUPPORT_URL: bindings.text(process.env.SUPPORT_URL ?? ""),
+    /**
+     * `true` on the hosted Workers. The server-rendered About page hides the
+     * self-hosted update check; it is a runtime binding, not a build flag.
+     */
+    MATTRAX_CLOUD: bindings.text(process.env.MATTRAX_CLOUD ?? ""),
   },
 };
 

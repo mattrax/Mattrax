@@ -9,6 +9,7 @@ import { nodeCryptoLayer } from "./cryptoNode.js";
 import { fileSystemR2 } from "./r2Node.js";
 import { drainBackgroundTasks, idleBackgroundTasks } from "./cloudflareWorkersNode.js";
 import { decodeRuntimeBindings } from "./bindings.js";
+import { nodeApiRuntimeOptions } from "./runtimeOptions.js";
 import type { RuntimeContext, ScheduledController } from "./runtimeBundle.js";
 
 /**
@@ -21,7 +22,7 @@ import type { RuntimeContext, ScheduledController } from "./runtimeBundle.js";
  * routes and scheduled work are identical on both hosts.
  */
 
-const runtime = createApiRuntime(nodeCryptoLayer, { cacheHandler: true });
+const runtime = createApiRuntime(nodeCryptoLayer, nodeApiRuntimeOptions());
 
 const requireEnv = (name: string): string => {
   const value = process.env[name]?.trim();

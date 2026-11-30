@@ -25,7 +25,7 @@
     "doc:build": "pnpm docs:api && rspress build -c docs/.config/rspress.config.ts",
     "license:inventory": "tsx apps/web/scripts/generate-licences.ts",
     "docs:api": "pnpm --filter @mattrax/docs-api build",
-    "deploy:prod:all": "pnpm cloud deploy:prod && pnpm web deploy:prod",
+    "deploy:prod:all": "MATTRAX_CLOUD=true pnpm cloud deploy:prod && MATTRAX_CLOUD=true pnpm web deploy:prod",
     "doc:preview": "rspress preview -c docs/.config/rspress.config.ts --port 9060",
     "prelint": "pnpm -r --if-present run cf:types",
     "lint": "effect-tsgo oxlint --deny-warnings",

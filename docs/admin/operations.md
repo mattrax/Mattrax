@@ -354,7 +354,7 @@ STRIPE_SECRET_KEY=sk_live_...
 STRIPE_WEBHOOK_SECRET=whsec_...
 STRIPE_DEVICE_MONTHLY_PRICE_ID=price_...
 STRIPE_LICENSE_PRICE_ID=price_...
-SERVICES_TOKEN=...          # shared with the application Worker (billing + relay HMAC)
+SERVICES_TOKEN=...          # shared with the application Worker (billing; Worker relay HMAC)
 MATTRAX_CLOUD_URL=https://mattrax.app
 ```
 
@@ -396,15 +396,16 @@ The command prints the only copy of the key and stores a SHA-256 hash in
 MATTRAX_LICENSE_KEY=mtx_lic_...
 ```
 
-The billing and push-relay endpoints are derived from the built-in services
-origin, so the key is the only value the operator sets. The deployment calls
+The billing endpoints are derived from the built-in services origin, so the
+key is the only value the operator sets. The deployment calls
 `POST /api/platform/billing/{summary,portal,checkout,invoices,usage}`
 with that key. The first authenticated call binds the licence to the
 deployment's public origin; later calls from another origin are rejected. The
 daily maintenance job reports enrolled-device and tenant counts, and the cloud
 keeps the Stripe subscription quantity in step. The self-hosted install never
 stores Stripe credentials; the existing tenant billing page renders the
-deployment licence for the operator.
+deployment licence for the operator. APNs push does not use the licence: the
+container sends it directly with each tenant's certificate.
 
 ### Portal and summary
 

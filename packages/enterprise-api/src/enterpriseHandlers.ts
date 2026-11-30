@@ -408,7 +408,7 @@ import {
   webhookSecretPrefix,
   writeSystemAudit,
 } from "@mattrax/mdm-core";
-import type { CommandPayload } from "@mattrax/mdm-core";
+import type { BackgroundDeliveryService, CommandPayload } from "@mattrax/mdm-core";
 import {
   certificateDeviceIdsFor,
   createWindowsTenantToken,
@@ -914,6 +914,12 @@ export type EnterpriseAppleConfig = {
   readonly cloudAppleVendorKey?: string;
   /** Push transport. Defaults to a no-op transport when omitted (tests). */
   readonly apns?: ApnsService.Service;
+  /**
+   * Host-owned delivery queue for APNs fan-outs. Omit it on Workers and in
+   * tests to deliver inline; the Node process supplies its process-lifetime
+   * queue so bulk actions return before every device is contacted.
+   */
+  readonly backgroundDelivery?: BackgroundDeliveryService;
   /** Google Android Enterprise delivery config; omitted when unconfigured. */
   readonly android?: AndroidDeliveryConfig;
   /** ABM/VPP outbound client overrides (tests use an injected fetch). */
@@ -2471,6 +2477,7 @@ const createEnterpriseServiceImpl = ({
     appleApi,
     profileSigning: appleProfileSigning,
     enrollmentProfileTtlSeconds: configuredEnrollmentProfileTtlSeconds,
+    backgroundDelivery,
   } = {},
   windows: {
     federated: windowsFederated,
@@ -2602,6 +2609,7 @@ const createEnterpriseServiceImpl = ({
     schema,
     apns,
     authSecret,
+    backgroundDelivery,
   });
 
   // ABM/VPP persistence is supplied by the host. The vendor client and its
@@ -2727,7 +2735,7 @@ const createEnterpriseServiceImpl = ({
 
       if (ids.length === 0) return;
 
-      yield* applePush.pushAppleDevices(ids);
+      yield* applePush.pushAppleDevices(ids, { organizationId });
       yield* syncAndroidDevices(organizationId, ids);
     });
 
@@ -4174,11 +4182,13 @@ const createEnterpriseServiceImpl = ({
     result: {
       readonly requested: number;
       readonly failed: ReadonlyArray<{ readonly deviceId: string }>;
+      readonly dropped?: number;
     },
   ) =>
     // A deployment with no push transport is not a policy deployment failure;
-    // devices still converge on their next poll.
-    apns.available && result.failed.length > 0
+    // devices still converge on their next poll. A queued batch the queue
+    // refused is a deployment failure even though no per-device push failed.
+    apns.available && (result.failed.length > 0 || (result.dropped ?? 0) > 0)
       ? dispatchWebhookEvent(
           db,
           {
@@ -4188,6 +4198,7 @@ const createEnterpriseServiceImpl = ({
               ...context,
               requested: result.requested,
               failed: result.failed.length,
+              dropped: result.dropped ?? 0,
               devices: result.failed.slice(0, 25).map((failure) => failure.deviceId),
             },
           },
@@ -4238,9 +4249,12 @@ const createEnterpriseServiceImpl = ({
     deviceIds: ReadonlyArray<string>,
   ) =>
     Effect.gen(function* () {
-      const result = yield* applePush.pushAppleDevices(deviceIds);
+      const result = yield* applePush.pushAppleDevices(deviceIds, {
+        organizationId,
+        // A queued batch still reports a partial/total failure once it settles.
+        onComplete: (pushed) => reportPolicyDeliveryFailure(organizationId, context, pushed),
+      });
       yield* pushPolicyUserChannels(deviceIds);
-      yield* reportPolicyDeliveryFailure(organizationId, context, result);
 
       return result;
     });
@@ -7289,7 +7303,12 @@ const createEnterpriseServiceImpl = ({
         );
 
       if (before.length > 0) {
-        yield* applePush.pushAppleDevices(before.map((device) => device.id));
+        yield* applePush.pushAppleDevices(
+          before.map((device) => device.id),
+          {
+            organizationId,
+          },
+        );
         const androidDeviceIds = before.flatMap((device) =>
           device.proto === "android" ? [device.id] : [],
         );
@@ -8908,7 +8927,12 @@ const createEnterpriseServiceImpl = ({
       contacted += alreadyUnenrolling.length;
 
       if (toPush.length > 0) {
-        const pushed = yield* applePush.pushAppleDevices(toPush, { concurrency: 4 });
+        // This path needs the per-device result before marking rows unenrolling,
+        // so it must not hand the fan-out to the background queue.
+        const pushed = yield* applePush.pushAppleDevices(toPush, {
+          concurrency: 4,
+          inline: true,
+        });
 
         contacted += pushed.succeeded.length;
 
@@ -19083,7 +19107,7 @@ const createEnterpriseServiceImpl = ({
         if (target.skippedReason)
           return yield* Effect.fail(new EnterpriseBadRequest({ message: target.skippedReason }));
 
-        yield* applePush.pushAppleDevices([device.id]);
+        yield* applePush.pushAppleDevices([device.id], { organizationId: ctx.organization.id });
 
         yield* audit(ctx, "script.run_requested", "script", script.id, {
           attributeId: definition.id,
@@ -19799,7 +19823,12 @@ const createEnterpriseServiceImpl = ({
               });
           }
 
-          yield* applePush.pushAppleDevices(queuedDevices.map((device) => device.id));
+          yield* applePush.pushAppleDevices(
+            queuedDevices.map((device) => device.id),
+            {
+              organizationId: ctx.organization.id,
+            },
+          );
         }
 
         yield* audit(ctx, "vpp.install_queued", "vpp_asset", adamId, {
@@ -21165,7 +21194,12 @@ const createEnterpriseServiceImpl = ({
               ),
             );
 
-          yield* applePush.pushAppleDevices(rows.map((row) => row.deviceId));
+          yield* applePush.pushAppleDevices(
+            rows.map((row) => row.deviceId),
+            {
+              organizationId: ctx.organization.id,
+            },
+          );
         }
 
         return { enabled: payload.enabled };
@@ -21306,7 +21340,12 @@ const createEnterpriseServiceImpl = ({
         // assigned devices so the new body is delivered.
         const devices = yield* scriptAssignedDeviceIds(db, ctx.organization.id, scriptId);
 
-        yield* applePush.pushAppleDevices(devices.map((device) => device.id));
+        yield* applePush.pushAppleDevices(
+          devices.map((device) => device.id),
+          {
+            organizationId: ctx.organization.id,
+          },
+        );
 
         return ok;
       }),
@@ -21406,7 +21445,12 @@ const createEnterpriseServiceImpl = ({
 
         const devices = yield* scriptAssignedDeviceIds(db, ctx.organization.id, scriptId);
 
-        yield* applePush.pushAppleDevices(devices.map((device) => device.id));
+        yield* applePush.pushAppleDevices(
+          devices.map((device) => device.id),
+          {
+            organizationId: ctx.organization.id,
+          },
+        );
 
         yield* audit(ctx, "script.assignments_changed", "script", scriptId, {
           assignGroups: payload.assign?.groups?.length ?? 0,
@@ -21497,7 +21541,9 @@ const createEnterpriseServiceImpl = ({
           .filter((target) => !target.skippedReason && target.executionId)
           .map((target) => target.deviceId);
 
-        yield* applePush.pushAppleDevices(queuedDeviceIds);
+        yield* applePush.pushAppleDevices(queuedDeviceIds, {
+          organizationId: ctx.organization.id,
+        });
 
         yield* audit(ctx, "script.run_requested", "script", scriptId, {
           queued: result.queued,
@@ -25167,7 +25213,9 @@ const createEnterpriseServiceImpl = ({
 
         const affectedDevices = results.flatMap((row) => (row.deleted ? row.devices : []));
         // Devices in a deleted group lose policies and must re-sync.
-        yield* applePush.pushAppleDevices(affectedDevices);
+        yield* applePush.pushAppleDevices(affectedDevices, {
+          organizationId: ctx.organization.id,
+        });
         yield* syncAndroidDevices(ctx.organization.id, affectedDevices);
 
         yield* audit(ctx, "group.deleted", "group", null, { ids: [...deleted] });
@@ -25371,7 +25419,9 @@ const createEnterpriseServiceImpl = ({
           const afterDevices = yield* applePush.deviceIdsInGroups([...affectedIds]);
           const affected = [...new Set([...beforeDevices, ...afterDevices])];
 
-          yield* applePush.pushAppleDevices(affected);
+          yield* applePush.pushAppleDevices(affected, {
+            organizationId: ctx.organization.id,
+          });
           yield* syncAndroidDevices(ctx.organization.id, affected);
         }
 
@@ -25626,7 +25676,9 @@ const createEnterpriseServiceImpl = ({
           );
         }
 
-        yield* applePush.pushAppleDevices(affectedDevices);
+        yield* applePush.pushAppleDevices(affectedDevices, {
+          organizationId: ctx.organization.id,
+        });
         yield* syncAndroidDevices(ctx.organization.id, affectedDevices);
         yield* audit(ctx, "group.members_changed", "group", groupId, {
           assignDevices: body.assign?.devices?.length ?? 0,
@@ -25672,7 +25724,9 @@ const createEnterpriseServiceImpl = ({
           { concurrency: 10 },
         );
 
-        yield* applePush.pushAppleDevices(affected.flat());
+        yield* applePush.pushAppleDevices(affected.flat(), {
+          organizationId: ctx.organization.id,
+        });
         yield* syncAndroidDevices(ctx.organization.id, affected.flat());
 
         return ok;
@@ -25953,8 +26007,11 @@ const createEnterpriseServiceImpl = ({
           .map((row) => ({ id: row.id, reason: row.reason }));
 
         const affectedDevices = results.flatMap((row) => (row.deleted ? row.devices : []));
-        const pushed = yield* applePush.pushAppleDevices(affectedDevices);
-        yield* reportPolicyDeliveryFailure(ctx.organization.id, { policyIds: deleted }, pushed);
+        yield* applePush.pushAppleDevices(affectedDevices, {
+          organizationId: ctx.organization.id,
+          onComplete: (pushed) =>
+            reportPolicyDeliveryFailure(ctx.organization.id, { policyIds: deleted }, pushed),
+        });
         yield* syncAndroidDevices(ctx.organization.id, affectedDevices);
 
         yield* audit(ctx, "policy.deleted", "policy", null, { ids: [...deleted] });
@@ -28536,6 +28593,7 @@ const createEnterpriseServiceImpl = ({
 
           yield* applePush.pushAppleDevices(
             beforeAssigned.flatMap((device) => (device.proto === "apple" ? [device.id] : [])),
+            { organizationId: ctx.organization.id },
           );
 
           yield* audit(ctx, "application.uninstall_queued", "application", applicationId, {
@@ -28770,7 +28828,12 @@ const createEnterpriseServiceImpl = ({
         }
 
         const affectedDevices = [...allAffected.values()];
-        yield* applePush.pushAppleDevices(affectedDevices.map((device) => device.id));
+        yield* applePush.pushAppleDevices(
+          affectedDevices.map((device) => device.id),
+          {
+            organizationId: ctx.organization.id,
+          },
+        );
         yield* syncAndroidDevices(
           ctx.organization.id,
           affectedDevices.flatMap((device) => (device.proto === "android" ? [device.id] : [])),
@@ -29235,7 +29298,12 @@ const createEnterpriseServiceImpl = ({
               });
             }
 
-            yield* applePush.pushAppleDevices(targets.map((device) => device.id));
+            yield* applePush.pushAppleDevices(
+              targets.map((device) => device.id),
+              {
+                organizationId: ctx.organization.id,
+              },
+            );
             queued += targets.length;
             continue;
           }
@@ -29316,7 +29384,12 @@ const createEnterpriseServiceImpl = ({
               });
             }
 
-            yield* applePush.pushAppleDevices(targets.map((device) => device.id));
+            yield* applePush.pushAppleDevices(
+              targets.map((device) => device.id),
+              {
+                organizationId: ctx.organization.id,
+              },
+            );
             queued += targets.length;
             continue;
           }
@@ -29425,7 +29498,12 @@ const createEnterpriseServiceImpl = ({
                     });
                 }
 
-                yield* applePush.pushAppleDevices(queuedDevices.map((device) => device.id));
+                yield* applePush.pushAppleDevices(
+                  queuedDevices.map((device) => device.id),
+                  {
+                    organizationId: ctx.organization.id,
+                  },
+                );
               }
 
               queued += queuedDevices.length;
@@ -29617,6 +29695,7 @@ const createEnterpriseServiceImpl = ({
         if (outcome.queued > 0)
           yield* applePush.pushAppleDevices(
             devices.flatMap((device) => (device.proto === "apple" ? [device.id] : [])),
+            { organizationId: ctx.organization.id },
           );
 
         yield* audit(ctx, "application.uninstall_requested", "application", applicationId, {
@@ -29910,8 +29989,11 @@ const createEnterpriseServiceImpl = ({
         );
 
         const deviceIds = affected.flat();
-        const pushed = yield* applePush.pushAppleDevices(deviceIds);
-        yield* reportPolicyDeliveryFailure(tenantId, { policyIds: [...ids] }, pushed);
+        yield* applePush.pushAppleDevices(deviceIds, {
+          organizationId: tenantId,
+          onComplete: (pushed) =>
+            reportPolicyDeliveryFailure(tenantId, { policyIds: [...ids] }, pushed),
+        });
         // Android has no push channel: the sync endpoint must recompute its
         // policies explicitly, as every other policy mutation does.
         yield* syncAndroidDevices(tenantId, deviceIds);

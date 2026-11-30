@@ -188,6 +188,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           ORIGIN: ${{ vars.PRODUCTION_ORIGIN || 'https://e.mattrax.app' }}
           MATTRAX_PRODUCTION: "true"
+          MATTRAX_CLOUD: "true"
         run: pnpm cloud deploy:prod
 
       - name: Deploy dashboard Worker
@@ -198,6 +199,7 @@ jobs:
           # Optional GitHub copy of the dashboard's SSR signing secret. When it
           # is absent, fall back to the secret already stored on the Worker.
           AUTH_SECRET: ${{ secrets.AUTH_SECRET }}
+          MATTRAX_CLOUD: "true"
         run: |
           if [ -n "$AUTH_SECRET" ]; then
             pnpm web deploy:prod
@@ -237,6 +239,7 @@ jobs:
           ORIGIN: ${{ steps.web-bootstrap.outputs.url }}
           MATTRAX_HYPERDRIVE_ID: ${{ vars.PREVIEW_HYPERDRIVE_ID }}
           MATTRAX_STORAGE_BUCKET: ${{ vars.PREVIEW_STORAGE_BUCKET }}
+          MATTRAX_CLOUD: "true"
           DEV_MAILBOX: "true"
           DEV_MAILBOX_ALLOW_REMOTE: "true"
         run: |
@@ -259,6 +262,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           API_URL: ${{ steps.api-preview.outputs.url }}
+          MATTRAX_CLOUD: "true"
         run: |
           set -o pipefail
           output="$(pnpm exec cf previews deploy "$PREVIEW_NAME" 2>&1)" || true

@@ -74,25 +74,26 @@ with the write and avoids similar stale reads on policy and membership changes.
 
 ## Billing
 
-| Variable              | Purpose                                                    |
-| --------------------- | ---------------------------------------------------------- |
-| `SERVICES_TOKEN`      | Shared Cloud-to-services bearer and APNs relay HMAC key    |
-| `STRIPE_*`            | Configured on the services deployment, not the application |
-| `MATTRAX_PLAN_LIMITS` | JSON plan/seat catalogue                                   |
+| Variable              | Purpose                                                     |
+| --------------------- | ----------------------------------------------------------- |
+| `SERVICES_TOKEN`      | Shared Cloud-to-services bearer; APNs relay HMAC on Workers |
+| `STRIPE_*`            | Configured on the services deployment, not the application  |
+| `MATTRAX_PLAN_LIMITS` | JSON plan/seat catalogue                                    |
 
 All are optional. Without them billing reports `configured: false`.
 
 The hosted services origin is built into the application at
-`https://services.mattrax.app`; it is not deployment configuration. Cloud and
-self-hosted installs both use it, so the billing endpoints
-(`/v1/billing/hosted/*` and `/api/platform/billing/*`) and the APNs relay
-(`/v1/apns/push`) are derived from the same origin.
+`https://services.mattrax.app`; it is not deployment configuration. Billing
+endpoints (`/v1/billing/hosted/*` and `/api/platform/billing/*`) are derived
+from it for hosted Cloud and self-hosted installs. The APNs relay
+(`/v1/apns/push`) is derived from the same origin but is used only by the
+Cloudflare Worker; the Node host sends APNs directly.
 
-`APNS_RELAY_URL` and `MATTRAX_BILLING_URL` are no longer read, and a custom
-relay is not supported: push and billing always use the built-in origin. Cloud
-authenticates the relay with `SERVICES_TOKEN`; a self-hosted install uses
-`MATTRAX_LICENSE_KEY`. The old separate relay secret is also ignored; remove
-all three from an upgraded deployment.
+`APNS_RELAY_URL` and `MATTRAX_BILLING_URL` are no longer read, and neither a
+custom relay nor a custom billing endpoint is supported. Hosted Cloud
+authenticates to the relay with `SERVICES_TOKEN`. A self-hosted install uses
+`MATTRAX_LICENSE_KEY` for billing; it does not use the relay. The old separate
+relay secret is ignored; remove it from an upgraded deployment.
 
 ```json
 {
@@ -115,11 +116,14 @@ all three from an upgraded deployment.
 | `APPLE_PROFILE_SIGNING_CHAIN`            | Optional intermediate/root PEM bundle                                                           |
 | `MATTRAX_ENROLLMENT_PROFILE_TTL_SECONDS` | Lifetime of the bearer SCEP challenge in an enrollment profile, 60–86400 seconds (default 3600) |
 
-Without the vendor key, tenants upload a manually signed APNs certificate. Pushes
-go through the hosted relay at `https://services.mattrax.app/v1/apns/push`.
-Cloud authenticates with `SERVICES_TOKEN`; a self-hosted install uses its
-`MATTRAX_LICENSE_KEY`. Without either there is no authorised push transport and
-devices poll.
+Without the vendor key, tenants upload a manually signed APNs certificate.
+The Cloudflare Worker sends pushes through the hosted relay at
+`https://services.mattrax.app/v1/apns/push` and authenticates with
+`SERVICES_TOKEN` (or, for a self-hosted Worker-only deployment, the licence
+key). A Node host, including the self-hosted container and the Railway target,
+does not use the relay: it opens HTTP/2 directly to `api.push.apple.com` with
+each tenant's certificate. Without a relay credential the Worker has no push
+transport and devices poll; the Node host needs only outbound HTTPS to Apple.
 
 When the profile signing identity is absent, the owning tenant's SCEP CA signs profile
 downloads. The CA is created on first use, so there is no unsigned window. A configured

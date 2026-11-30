@@ -14,6 +14,17 @@ type WebEnv = Env & {
   readonly POSTHOG_PROXY_URL?: string;
 };
 
+declare global {
+  interface Env {
+    /**
+     * Text binding on the hosted Workers. Also declared by the generated
+     * Worker types; repeating it here keeps the dashboard project building
+     * when only the emitted ambient declarations are visible to `tsc -b`.
+     */
+    readonly MATTRAX_CLOUD: string;
+  }
+}
+
 export interface DeploymentBindings {
   /** Shared with the API so SSR bootstrap tokens verify on the edge. */
   readonly AUTH_SECRET: string | undefined;
@@ -23,6 +34,12 @@ export interface DeploymentBindings {
   readonly POSTHOG_PROXY_URL: string | undefined;
   /** Optional support or calendar URL used by the app menu and checklist. */
   readonly SUPPORT_URL: string | undefined;
+  /**
+   * `true` on the hosted product. The About page hides the self-hosted update
+   * check in its first server-rendered frame; it is never a build constant, so
+   * the same bundle can run hosted or self-hosted.
+   */
+  readonly MATTRAX_CLOUD: boolean;
   /** Preview/self-host API origin. Takes precedence over the service binding. */
   readonly API_URL: string | undefined;
   /** Cloudflare service binding; Node reaches the API over API_URL instead. */
@@ -38,6 +55,8 @@ const text = (value: string | undefined): string | undefined => {
 
   return trimmed ? trimmed : undefined;
 };
+
+const flag = (value: string | undefined): boolean => /^(1|true|yes|on)$/i.test(value?.trim() ?? "");
 
 /**
  * Worker bindings.
@@ -56,6 +75,7 @@ const workerBindings = (env: WebEnv): DeploymentBindings => {
     POSTHOG_HOST: env.POSTHOG_HOST,
     POSTHOG_PROXY_URL: env.POSTHOG_PROXY_URL,
     SUPPORT_URL: env.SUPPORT_URL,
+    MATTRAX_CLOUD: flag(env.MATTRAX_CLOUD),
     API_URL: apiUrl,
     API: env.API,
   };
@@ -75,6 +95,7 @@ const nodeBindings = (): DeploymentBindings => {
     POSTHOG_HOST: process.env.POSTHOG_HOST,
     POSTHOG_PROXY_URL: process.env.POSTHOG_PROXY_URL,
     SUPPORT_URL: process.env.SUPPORT_URL,
+    MATTRAX_CLOUD: flag(process.env.MATTRAX_CLOUD),
     API_URL: apiUrl,
     API: undefined,
   };

@@ -1,11 +1,6 @@
 import type { Effect } from "effect";
 import { Context, Layer } from "effect";
-import {
-  MtlsPushTransport,
-  NoopPushTransport,
-  NodePushTransport,
-  RelayPushTransport,
-} from "./transport.js";
+import { MtlsPushTransport, NoopPushTransport, RelayPushTransport } from "./transport.js";
 import type {
   ApnsError,
   ApnsPushRequest,
@@ -35,16 +30,6 @@ export const makeApnsService = (transport: ApnsPushTransport): ApnsService.Servi
 
 export const ApnsServiceLayer = (transport: ApnsPushTransport) =>
   Layer.succeed(ApnsService, makeApnsService(transport));
-
-/**
- * Backwards-compatible constructor: a Node HTTP/2 transport preconfigured with
- * one certificate/key pair. Used by single-certificate whitelabel deployments.
- */
-export const ApnsServiceLive = (certPem: string, keyPem: string) =>
-  ApnsServiceLayer(NodePushTransport({ certPem, privateKeyPem: keyPem }));
-
-/** Direct delivery for self-hosted deployments using the tenant certificate. */
-export const ApnsServiceNode = ApnsServiceLayer(NodePushTransport());
 
 /** Workers mTLS Fetcher binding for single-tenant whitelabel deployments. */
 export const ApnsServiceMtls = (fetcher: { fetch: (request: Request) => Promise<Response> }) =>

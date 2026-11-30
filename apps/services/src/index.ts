@@ -3,7 +3,7 @@ import { Effect, Layer, Runtime } from "effect";
 import type { Schema } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import { NodeRuntime } from "@effect/platform-node";
-import { NodePushTransport } from "@mattrax/apns";
+import { NodePushTransport } from "@mattrax/apns/node";
 import mysql from "mysql2/promise";
 import type { RowDataPacket } from "mysql2/promise";
 import { databaseConfigFromUrl, mysqlConnectionOptions } from "@mattrax/cloud-services";

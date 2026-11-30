@@ -40,6 +40,12 @@ export type EnterpriseServiceOptions = {
   /** `hosted` selects the Cloud deployment mode; everything else is self-hosted. */
   readonly deployment?: { readonly hosted?: boolean };
   readonly billing?: EnterpriseBillingConfig;
+  /**
+   * Explicit push transport. When omitted the layer reads {@link ApnsService}
+   * from context. A Node host passes a direct HTTP/2 transport here; the
+   * Cloudflare Worker keeps the relay supplied by the app layer.
+   */
+  readonly apns?: ApnsService.Service;
   readonly apple?: Omit<
     EnterpriseAppleConfig,
     "cloudAppleVendorCert" | "cloudAppleVendorKey" | "apns"
@@ -110,7 +116,7 @@ export const EnterpriseService = (options: EnterpriseServiceOptions = {}) =>
       const softwareUpdateCache = yield* SoftwareUpdateCache;
       const errorDiagnostics = yield* EnterpriseErrorDiagnostics;
       const httpClient = yield* HttpClient.HttpClient;
-      const apns = yield* ApnsService;
+      const apns = options.apns ?? (yield* ApnsService);
       const azureGraph = Option.getOrUndefined(yield* Effect.serviceOption(AzureGraph));
       const applicationStore =
         options.applications?.applicationStore ??

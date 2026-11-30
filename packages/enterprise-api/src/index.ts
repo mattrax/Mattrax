@@ -23,3 +23,5 @@ export * from "./scim.js";
 export * from "./scimOperations.js";
 
 export * from "./service.js";
+
+export * from "./tenantAuthorization.js";

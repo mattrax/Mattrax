@@ -156,6 +156,14 @@ export const apiWorker = {
     MATTRAX_SERVICES_URL: bindings.text(process.env.MATTRAX_SERVICES_URL ?? ""),
     /** Shared services token: hosted billing bearer and APNs relay HMAC key. */
     SERVICES_TOKEN: bindings.secret(),
+    /** Release version stamped into the image; empty on a source build. */
+    MATTRAX_VERSION: bindings.text(process.env.MATTRAX_VERSION ?? ""),
+    /**
+     * `true` on the hosted Workers. It disables the self-hosted update-check
+     * endpoints; the deploy workflow sets it for production and previews.
+     */
+    MATTRAX_CLOUD: bindings.text(process.env.MATTRAX_CLOUD ?? ""),
+    ...(process.env.GITHUB_TOKEN ? { GITHUB_TOKEN: bindings.secret() } : {}),
     /** Optional JSON plan catalogue; absent means unlimited plans. */
     MATTRAX_PLAN_LIMITS: bindings.secret(),
     /**

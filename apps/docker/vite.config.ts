@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { builtinModules } from "node:module";
 import path from "node:path";
 import { defineConfig } from "vite";
@@ -10,7 +11,25 @@ import { defineConfig } from "vite";
 
 const builtins = new Set(builtinModules.flatMap((name) => [name, `node:${name}`]));
 
+/** Mirrors the Cloud API bundle: the release tag, or the package version. */
+const packageJson: unknown = JSON.parse(
+  readFileSync(path.resolve(import.meta.dirname, "../cloud/package.json"), "utf8"),
+);
+
+const packageVersion =
+  typeof packageJson === "object" &&
+  packageJson !== null &&
+  "version" in packageJson &&
+  typeof packageJson.version === "string"
+    ? packageJson.version
+    : "0.0.0";
+
+const serverVersion = process.env.MATTRAX_VERSION?.trim().replace(/^v/i, "") || packageVersion;
+
 export default defineConfig({
+  define: {
+    __MATTRAX_VERSION__: JSON.stringify(serverVersion),
+  },
   resolve: {
     alias: {
       // The API runtime is platform-neutral; the few packages that read the

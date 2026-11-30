@@ -1,26 +1,21 @@
 import type { Schema } from "effect";
-import { Cause, Effect, Exit, Option, Stream } from "effect";
+import { Effect, Stream } from "effect";
 import type { HttpServerRequest } from "effect/http";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import { asc, and, desc, eq, gt } from "drizzle-orm";
-import { Db, hasMfaFactor, schema as s } from "@mattrax/enterprise-core";
+import { Db, schema as s } from "@mattrax/enterprise-core";
 import type { EnterpriseDb } from "@mattrax/enterprise-core";
 import {
   EnterpriseAuth,
-  EnterpriseForbidden,
   REALTIME_SSE_CONTENT_TYPE,
   REALTIME_SSE_HEARTBEAT,
-  credentialPermissions,
   encodeRealtimeSseEvent,
-  hasPermission,
-  hasUnrestrictedCredential,
   realtimeCursorFrom,
   realtimeEventFromRow,
 } from "@mattrax/enterprise-domain";
 import type { HeaderRecord, RealtimeEvent } from "@mattrax/enterprise-domain";
-import { loadTenantAccess } from "@mattrax/enterprise-identity";
-import { parseStoredCredentialScopes } from "@mattrax/enterprise-backend";
 import { catchCausePreservingInterrupts } from "./errorBoundary.js";
+import { authorizeTenantPermission } from "./tenantAuthorization.js";
 
 /**
  * Authenticated, tenant-scoped realtime invalidation over Server-Sent Events.
@@ -94,104 +89,17 @@ export const authorizeRealtimeTenant = (input: {
   readonly auth: EnterpriseAuth["Service"];
   readonly tenantId: string;
   readonly headers: HeaderRecord;
-}): Effect.Effect<RealtimeAuthorization, unknown> =>
-  Effect.gen(function* () {
-    const resolved = yield* Effect.exit(
-      // SAFETY: the auth service's resolved shape is dynamic by design; the
-      // fields below are read from the same account row the API uses.
-      input.auth.requireUser({ headers: input.headers }) as Effect.Effect<
-        {
-          readonly user: {
-            readonly id: string;
-            readonly emailVerified: boolean;
-            readonly totpEnabled?: boolean | null;
-            readonly passkeyEnabled?: boolean | null;
-          };
-          readonly apiToken?: {
-            readonly tenantId?: string | null;
-            readonly scopes?: Schema.Json;
-          };
-          readonly oauth?: { readonly scopes?: ReadonlyArray<string> };
-        },
-        unknown
-      >,
-    );
-
-    if (Exit.isFailure(resolved)) {
-      const failure = Cause.findErrorOption(resolved.cause);
-
-      return {
-        allowed: false,
-        status: Option.isSome(failure) && failure.value instanceof EnterpriseForbidden ? 403 : 401,
-        message: "Sign in to receive live updates.",
-      } as const;
-    }
-
-    const { user, apiToken, oauth } = resolved.value;
-
-    if (!user.emailVerified)
-      return {
-        allowed: false,
-        status: 403,
-        message: "Verify your email address before receiving live updates.",
-      } as const;
-
-    // A tenant-bound credential cannot read another tenant. Report it as
-    // missing, matching the API's no-probing behaviour.
-    if (apiToken?.tenantId && apiToken.tenantId !== input.tenantId)
-      return { allowed: false, status: 404, message: "Tenant not found" } as const;
-
-    const tenantAccess = yield* loadTenantAccess(input.db, user.id, input.tenantId);
-
-    if (!tenantAccess) return { allowed: false, status: 404, message: "Tenant not found" } as const;
-
-    // The tenant-wide MFA gate applies to reads, and a stream is a read of
-    // device state that never expires on its own.
-    if (tenantAccess.organization.requireMfa && !hasMfaFactor(user))
-      return {
-        allowed: false,
-        status: 403,
-        message:
-          "This tenant requires multi-factor authentication. Add a passkey or authenticator app to your account first.",
-      } as const;
-
-    const credentialScopes = apiToken
-      ? parseStoredCredentialScopes(apiToken.scopes)
-      : oauth
-        ? Array.from(oauth.scopes ?? [])
-        : null;
-
-    if (
-      credentialScopes !== null &&
-      !hasUnrestrictedCredential(credentialScopes) &&
-      !credentialPermissions(credentialScopes).has("devices.read")
-    )
-      return {
-        allowed: false,
-        status: 403,
-        message: "This credential does not include the devices.read permission.",
-      } as const;
-
-    if (!hasPermission(tenantAccess.role.permissions, "devices.read"))
-      return {
-        allowed: false,
-        status: 403,
-        message: "Your role does not include the devices.read permission.",
-      } as const;
-
-    return { allowed: true, accountId: user.id } as const;
-  }).pipe(
-    // An auth service failure (expired session, revoked token, disabled
-    // account) must not produce a stream. Anything not explicitly swallowed
-    // above is an authentication failure.
-    catchCausePreservingInterrupts(() =>
-      Effect.succeed({
-        allowed: false,
-        status: 401,
-        message: "Sign in to receive live updates.",
-      } as const),
-    ),
-  );
+}): Effect.Effect<RealtimeAuthorization, never> =>
+  // A stream is a safe GET; the shared helper keeps the same verified-account,
+  // membership, credential-ceiling and tenant-MFA rules as every other route.
+  authorizeTenantPermission({
+    db: input.db,
+    auth: input.auth,
+    tenantId: input.tenantId,
+    request: { headers: input.headers },
+    permission: "devices.read",
+    action: "receive live updates",
+  });
 
 export type RealtimeBatch = {
   readonly events: ReadonlyArray<RealtimeEvent>;
