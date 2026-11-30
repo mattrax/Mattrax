@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Effect, Layer, Schema } from "effect";
-import { HttpRouter } from "effect/http";
+import { FetchHttpClient, HttpRouter } from "effect/http";
 import { ManagementBackend, ManagementNotSupported } from "@mattrax/management-backend";
 import type { WindowsEnrollmentRequest, WindowsManagementScope } from "@mattrax/management-backend";
 import { WindowsMdmServiceLive, windowsMdmRoutes } from "@mattrax/dm-windows";
@@ -278,6 +278,7 @@ describe("Windows device identity ingress", () => {
             Layer.provideMerge(Layer.succeed(ManagementBackend, backend)),
           ),
         ),
+        Layer.provideMerge(FetchHttpClient.layer),
       ),
     ).handler;
   };

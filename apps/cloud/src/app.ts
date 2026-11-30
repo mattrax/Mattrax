@@ -533,7 +533,7 @@ const googleSyncEffect = (
   onMembershipsChanged?: (
     organizationId: string,
     userIds: ReadonlyArray<string>,
-  ) => Effect.Effect<void, unknown, never>,
+  ) => Effect.Effect<void, unknown, HttpClient.HttpClient>,
 ) =>
   runScheduledGoogleSync({
     db,
@@ -554,7 +554,7 @@ const entraSyncEffect = (
   onMembershipsChanged?: (
     organizationId: string,
     userIds: ReadonlyArray<string>,
-  ) => Effect.Effect<void, unknown, never>,
+  ) => Effect.Effect<void, unknown, HttpClient.HttpClient>,
 ) => {
   if (!env.AZURE_CLIENT_ID || !env.AZURE_CLIENT_SECRET)
     return runScheduledEntraSync({ db, concurrency, onMembershipsChanged });
@@ -1262,7 +1262,10 @@ const makeAppLayer = (
     Layer.provideMerge(authLive),
     Layer.provideMerge(Db.layer),
     Layer.provide(databaseLayer(env)),
-    Layer.provide(httpClientLayer),
+    // Keep the client in the request fiber context, not only in layer
+    // construction: raw HttpRouter routes (MDM, SCEP, SCIM) resolve it when an
+    // audit/webhook dispatch runs.
+    Layer.provideMerge(httpClientLayer),
     Layer.provideMerge(telemetryLayer),
   );
 };

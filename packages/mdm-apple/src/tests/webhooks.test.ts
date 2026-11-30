@@ -1,6 +1,7 @@
 import { Cause, Effect, Exit, Fiber, Layer, Schema } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
 import { describe, expect, it } from "vitest";
+import { HttpClientTest } from "./httpClient.js";
 import { schema } from "@mattrax/enterprise-core";
 import { sealSecret } from "@mattrax/crypto";
 import {
@@ -18,9 +19,9 @@ import {
   verifyWebhookSignature,
   WebhookDeliveryConfig,
   WebhookUrlPolicyLive,
-  WebhookUrlPolicyTest,
   webhookDeliveryConfig,
 } from "@mattrax/mdm-core";
+import { WebhookUrlPolicyTest } from "@mattrax/mdm-core/testing";
 import type { WebhookDeliveryConfigService, WebhookEndpointRow } from "@mattrax/mdm-core";
 import { dbRows, makeDb, tableName } from "./fake-db.js";
 
@@ -28,7 +29,8 @@ const authSecret = "webhook-test-secret";
 
 const now = new Date("2026-11-11T10:00:00.000Z");
 
-const run = <A, E>(effect: Effect.Effect<A, E, never>) => Effect.runPromise(effect);
+const run = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.runPromise(effect.pipe(Effect.provide(HttpClientTest)) as Effect.Effect<A, E, never>);
 
 /** Fake platform fetch supplied through the shared Effect HTTP layer. */
 const transportLayer = (fetchImpl: typeof globalThis.fetch) =>
@@ -308,6 +310,46 @@ describe("webhook delivery URL policy", () => {
     expect(deliveries(db)[0]).toMatchObject({
       status: "failed",
       responseStatus: null,
+      error: expect.stringMatching(/^Webhook URLs must not target/),
+    });
+  });
+
+  it("the default reference applies the live guard without an explicit layer", async () => {
+    const { db } = await setup({ url: "https://127.0.0.1/hooks" });
+    const { calls, fetch } = countingFetch();
+
+    await runWithFetch(
+      dispatchWebhookEvent(
+        webhookDb(db),
+        { organizationId: "org-1", type: "device.enrolled" },
+        { authSecret, now },
+      ),
+      fetch,
+    );
+
+    expect(calls).toEqual([]);
+    expect(deliveries(db)[0]).toMatchObject({
+      status: "failed",
+      error: expect.stringMatching(/^Webhook URLs must not target/),
+    });
+  });
+
+  it("the test policy allows loopback and still rejects private networks", async () => {
+    const privateEndpoint = await setup({ url: "https://10.0.0.5/hooks" });
+    const { calls: privateCalls, fetch: privateFetch } = countingFetch();
+
+    await runWithFetch(
+      dispatchWebhookEvent(
+        webhookDb(privateEndpoint.db),
+        { organizationId: "org-1", type: "device.enrolled" },
+        { authSecret, now },
+      ).pipe(Effect.provide(WebhookUrlPolicyTest)),
+      privateFetch,
+    );
+
+    expect(privateCalls).toEqual([]);
+    expect(deliveries(privateEndpoint.db)[0]).toMatchObject({
+      status: "failed",
       error: expect.stringMatching(/^Webhook URLs must not target/),
     });
   });

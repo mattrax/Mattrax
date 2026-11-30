@@ -1,6 +1,6 @@
 import type { Schema } from "effect";
 import { Effect, Layer, Match } from "effect";
-import { HttpRouter } from "effect/http";
+import { FetchHttpClient, HttpRouter } from "effect/http";
 import {
   ManagementBackend,
   ManagementManifest,
@@ -188,7 +188,10 @@ export const createWindowsHarness = (): WindowsHarness => {
     Layer.provideMerge(Layer.succeed(ManagementBackend, backend)),
   );
 
-  const appLayer = windowsMdmRoutes.pipe(Layer.provideMerge(serviceLayer));
+  const appLayer = windowsMdmRoutes.pipe(
+    Layer.provideMerge(serviceLayer),
+    Layer.provideMerge(FetchHttpClient.layer),
+  );
   const { handler } = HttpRouter.toWebHandler(appLayer, { disableLogger: true });
 
   const service = Effect.runSync(Effect.provide(Effect.service(WindowsMdmService), serviceLayer));

@@ -1,5 +1,6 @@
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
+import { HttpClientTest } from "./httpClient.js";
 import { schema } from "@mattrax/enterprise-core";
 import { MdmOrigin } from "@mattrax/management-backend";
 import type { DdmDeclarationItems } from "@mattrax/management-backend";
@@ -17,7 +18,8 @@ const authSecret = "os-update-enforcement-secret";
 
 const mdmOrigin = new MdmOrigin({ url: origin });
 
-const run = <A, E>(effect: Effect.Effect<A, E, never>) => Effect.runPromise(effect);
+const run = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.runPromise(effect.pipe(Effect.provide(HttpClientTest)) as Effect.Effect<A, E, never>);
 
 const organization = (id: string) => ({
   id,

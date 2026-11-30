@@ -98,8 +98,14 @@ const DEFAULT_RETRY_BASE_DELAY_MS = 250;
 export type WebhookDeliveryConfigService = {
   /** Per-attempt deadline covering response headers and body. */
   readonly timeoutMs: number;
-  /** Endpoint fan-out for one event or retry pass. */
+  /** Outbound endpoint fan-out for one event or retry pass. */
   readonly concurrency: number;
+  /**
+   * Database fan-out while persisting attempt-0 delivery rows. Kept separate
+   * from outbound concurrency so queue writes are not coupled to network
+   * policy.
+   */
+  readonly enqueueConcurrency: number;
   /**
    * Delivery attempts made in-request, including the first. Later attempts
    * wait on an exponential, jittered backoff.
@@ -123,6 +129,7 @@ export const WebhookDeliveryConfig = Context.Reference<WebhookDeliveryConfigServ
     defaultValue: () => ({
       timeoutMs: DEFAULT_TIMEOUT_MS,
       concurrency: DEFAULT_CONCURRENCY,
+      enqueueConcurrency: DEFAULT_CONCURRENCY,
       attempts: 1,
       retryBaseDelayMs: DEFAULT_RETRY_BASE_DELAY_MS,
     }),
@@ -138,6 +145,7 @@ export const webhookDeliveryConfig = (
   return {
     timeoutMs: overrides.timeoutMs ?? defaults.timeoutMs,
     concurrency: overrides.concurrency ?? defaults.concurrency,
+    enqueueConcurrency: overrides.enqueueConcurrency ?? defaults.enqueueConcurrency,
     attempts: overrides.attempts ?? defaults.attempts,
     retryBaseDelayMs: overrides.retryBaseDelayMs ?? defaults.retryBaseDelayMs,
   };
@@ -151,8 +159,8 @@ export type WebhookUrlPolicyService = {
 
 /**
  * Connection policy for outbound delivery. The default is the production SSRF
- * guard; tests that need a local mock server override it with
- * {@link WebhookUrlPolicyTest} instead of a production-visible flag.
+ * guard; tests that need a local mock server import the test layer from
+ * `@mattrax/mdm-core/testing` instead of a production-visible flag.
  */
 export const WebhookUrlPolicy = Context.Reference<WebhookUrlPolicyService>(
   "@mattrax/mdm-core/WebhookUrlPolicy",
@@ -162,11 +170,6 @@ export const WebhookUrlPolicy = Context.Reference<WebhookUrlPolicyService>(
 /** The production policy: reject loopback, private and malformed URLs. */
 export const WebhookUrlPolicyLive = Layer.succeed(WebhookUrlPolicy, {
   problem: webhookUrlProblem,
-});
-
-/** Test-only policy that permits a loopback mock server. Never use in a host. */
-export const WebhookUrlPolicyTest = Layer.succeed(WebhookUrlPolicy, {
-  problem: () => null,
 });
 
 const newEventId = () => WebhookEventId.make();
@@ -325,7 +328,7 @@ export const webhookRetrySchedule = (
 const retryableResponseStatus = (status: number): boolean =>
   status === 408 || status === 425 || status === 429 || status >= 500;
 
-export const postWebhook = (input: {
+const postWebhook = (input: {
   readonly url: string;
   readonly secret: string;
   readonly payload: WebhookPayload;
@@ -576,7 +579,7 @@ export const enqueueWebhookEvent = (
 ): Effect.Effect<ReadonlyArray<string>, unknown> =>
   Effect.gen(function* () {
     if (!options.authSecret) return [];
-    const { concurrency } = yield* WebhookDeliveryConfig;
+    const { enqueueConcurrency } = yield* WebhookDeliveryConfig;
     const payload = buildWebhookPayload(event, options.now);
     const endpoints = yield* db
       .select()
@@ -610,7 +613,7 @@ export const enqueueWebhookEvent = (
 
           return id;
         }),
-      { concurrency: Math.max(1, Math.floor(concurrency)) },
+      { concurrency: Math.max(1, Math.floor(enqueueConcurrency)) },
     );
 
     return ids;

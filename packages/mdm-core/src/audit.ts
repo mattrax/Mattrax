@@ -292,7 +292,7 @@ export const writeSystemAudit = (
   db: Db["Service"],
   event: SystemAuditEvent,
   options: SystemAuditOptions = {},
-) =>
+): Effect.Effect<void, never, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const now = options.now ?? new Date();
     const window = options.coalesceWindowMs ?? DEFAULT_AUDIT_CHECKIN_COALESCE_WINDOW_MS;
@@ -435,7 +435,10 @@ export const writeSystemAudit = (
       (cause) =>
         Effect.logWarning(`Failed to write system audit event ${event.action}: ${String(cause)}`),
     ),
-  ) as Effect.Effect<void>;
+    // `catchCauseIf` keeps the original error union in its type even when the
+    // predicate recovers every non-interrupt cause. Drop only that phantom
+    // error channel; the HttpClient requirement stays visible to callers.
+  ) as Effect.Effect<void, never, HttpClient.HttpClient>;
 
 const normalizeEnum = (value: string | null | undefined) => (value ?? "").trim().toLowerCase();
 

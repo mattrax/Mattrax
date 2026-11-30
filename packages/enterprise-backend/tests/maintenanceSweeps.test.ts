@@ -28,12 +28,15 @@ import {
   VPP_CLIENT_LOAD_FAILED,
 } from "../src/Tenant/sweeps/index.ts";
 import { makeDb, runEffect } from "./helpers.js";
+import type { HttpClient } from "effect/http";
 
 const DAY = 24 * 60 * 60 * 1000;
 const now = new Date("2026-11-10T12:00:00.000Z");
 
-const run = <A, E>(db: ReturnType<typeof makeDb>, effect: Effect.Effect<A, E, Db>) =>
-  runEffect(effect.pipe(Effect.provideService(Db, db)));
+const run = <A, E>(
+  db: ReturnType<typeof makeDb>,
+  effect: Effect.Effect<A, E, Db | HttpClient.HttpClient>,
+) => runEffect(effect.pipe(Effect.provideService(Db, db)));
 
 const organization = (id = "org-1") => ({
   id,

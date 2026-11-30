@@ -7,6 +7,7 @@ import { AppleMdmTrustDisabled } from "../trust.js";
 import { AppleMdmTopic } from "../topic.js";
 import { appleMdmRoutes } from "../handlers.js";
 import { signAppleProfileToken } from "../tokens.js";
+import { HttpClientTest } from "./httpClient.js";
 import { mockManagementBackend } from "./helpers.js";
 
 const TEST_CONFIG = {
@@ -30,7 +31,7 @@ async function makeHandler(getAppleProfile: () => Effect.Effect<any, any>) {
   );
 
   const { handler } = HttpRouter.toWebHandler(
-    appleMdmRoutes.pipe(Layer.provideMerge(serviceLayer)),
+    appleMdmRoutes.pipe(Layer.provideMerge(serviceLayer), Layer.provideMerge(HttpClientTest)),
   );
 
   return handler;

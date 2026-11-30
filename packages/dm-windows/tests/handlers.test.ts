@@ -12,6 +12,7 @@ import type {
 import { WindowsMdmServiceLive } from "../src/service.js";
 import { windowsMdmRoutes } from "../src/handlers.js";
 import { mockManagementBackend, soapEnvelope } from "./helpers.js";
+import { HttpClientTest } from "./httpClient.js";
 
 const config = { origin: "https://test.mattrax.app", providerId: "Mattrax" };
 
@@ -33,6 +34,7 @@ async function handler(overrides?: Parameters<typeof mockManagementBackend>[0]) 
     Layer.provideMerge(
       WindowsMdmServiceLive(config).pipe(Layer.provideMerge(mockManagementBackend(overrides))),
     ),
+    Layer.provideMerge(HttpClientTest),
   );
 
   return HttpRouter.toWebHandler(layer).handler;

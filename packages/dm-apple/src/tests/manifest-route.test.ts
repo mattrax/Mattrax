@@ -6,6 +6,7 @@ import { AppleMdmServicesLive } from "../service.js";
 import { AppleMdmTrustDisabled } from "../trust.js";
 import { AppleMdmTopic } from "../topic.js";
 import { appleMdmRoutes } from "../handlers.js";
+import { HttpClientTest } from "./httpClient.js";
 import { mockManagementBackend } from "./helpers.js";
 
 const TEST_CONFIG = {
@@ -26,7 +27,9 @@ const handler = (backend: ReturnType<typeof mockManagementBackend>) => {
     ),
   );
 
-  return HttpRouter.toWebHandler(appleMdmRoutes.pipe(Layer.provideMerge(serviceLayer))).handler;
+  return HttpRouter.toWebHandler(
+    appleMdmRoutes.pipe(Layer.provideMerge(serviceLayer), Layer.provideMerge(HttpClientTest)),
+  ).handler;
 };
 
 describe("GET /mdm/apple/manifests", () => {

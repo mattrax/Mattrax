@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest";
 import { Cause, Effect, Exit, Fiber, Layer } from "effect";
 import { WindowsMdmService, WindowsMdmServiceLive, retryingLazyImport } from "../src/service.js";
 import { mockManagementBackend } from "./helpers.js";
+import { HttpClientTest } from "./httpClient.js";
+
+const runTest = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.runPromise(effect.pipe(Effect.provide(HttpClientTest)) as Effect.Effect<A, E, never>);
 
 describe("Windows lazy implementation loading", () => {
   it("shares one in-flight import and retries after a rejected import", async () => {
@@ -14,7 +18,7 @@ describe("Windows lazy implementation loading", () => {
       return "implementation";
     });
 
-    const { failed, first, second } = await Effect.runPromise(
+    const { failed, first, second } = await runTest(
       Effect.gen(function* () {
         const failed = yield* Effect.exit(load);
         const [first, second] = yield* Effect.all([load, load], { concurrency: "unbounded" });
@@ -48,7 +52,7 @@ describe("Windows lazy implementation loading", () => {
       return Promise.resolve("implementation");
     });
 
-    const result = await Effect.runPromise(
+    const result = await runTest(
       Effect.gen(function* () {
         const fiber = yield* Effect.forkChild(load);
         yield* Effect.promise(() => started);
@@ -85,7 +89,7 @@ describe("Windows interrupt boundaries", () => {
         ),
       ),
     );
-    const result = await Effect.runPromise(program);
+    const result = await runTest(program);
 
     expect(result._tag).toBe("Failure");
     if (result._tag === "Failure") expect(Cause.hasInterrupts(result.cause)).toBe(true);

@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { Effect, Fiber, Layer, Predicate, Schema } from "effect";
+import type { HttpClient } from "effect/http";
 import { AppleMdmServicesLive } from "../service.js";
 import { AppleMdmTrustDisabled } from "../trust.js";
 import { AppleMdmTopic } from "../topic.js";
@@ -20,6 +21,7 @@ import {
   MdmOrigin,
 } from "@mattrax/management-backend";
 import { mockManagementBackend } from "./helpers.js";
+import { HttpClientTest } from "./httpClient.js";
 import { parsePlist, PlistValue } from "@mattrax/plist";
 import { DeviceUnenrolled } from "../schema.js";
 
@@ -43,7 +45,8 @@ type TestServices =
   | AppleEnrollmentProfiles
   | AppleSignature
   | AppleMdmOrigin
-  | AppleRequestIdentity;
+  | AppleRequestIdentity
+  | HttpClient.HttpClient;
 
 function runWithService<A, E>(
   backendLayer: Layer.Layer<ManagementBackend>,
@@ -60,6 +63,7 @@ function runWithService<A, E>(
     ),
     // The route normally provides this after signature verification.
     AppleRequestIdentity.layer({}),
+    HttpClientTest,
   );
 
   return effect.pipe(Effect.provide(layer), Effect.runPromise);

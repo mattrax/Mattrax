@@ -1325,7 +1325,7 @@ const updateInventoryFromStatus = (
   organizationId: string,
   statusItems: PlistInput,
   options: SystemAuditOptions = {},
-): Effect.Effect<AppleStatusReportOutcome, unknown, Db> =>
+): Effect.Effect<AppleStatusReportOutcome, unknown, Db | HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const root = record(statusItems);
 
@@ -1379,7 +1379,7 @@ const updateInventoryFromStatus = (
 
     const auditComplianceChange = (
       next: ReturnType<typeof deriveDeviceHealth>,
-    ): Effect.Effect<boolean, unknown, never> =>
+    ): Effect.Effect<boolean, unknown, HttpClient.HttpClient> =>
       previousHealth && previousHealth.level !== next.level
         ? writeSystemAudit(
             db,
@@ -2393,7 +2393,7 @@ export const rotateAppleLocalAdminPasswords = (
     readonly limitPerTenant?: number;
     readonly organizationId?: string;
   },
-): Effect.Effect<LocalAdminRotationResult, unknown, Db> =>
+): Effect.Effect<LocalAdminRotationResult, unknown, Db | HttpClient.HttpClient> =>
   Effect.gen(function* () {
     if (!options.authSecret) return { queued: 0, skipped: 0 };
     const authSecret = options.authSecret;
@@ -2836,7 +2836,10 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
               // Resolve the transport only after the durable rows exist: a
               // missing or misconfigured client must not prevent attempt-0
               // persistence. Jobs capture the client explicitly because the
-              // queue does not resolve services from the enqueueing request.
+              // queue starts workers from a different graph. The client must be
+              // stateless and safe for the queue's lifetime: process-wide on a
+              // cached host, this request on a Worker where the queue is
+              // request-scoped.
               const httpClient = yield* HttpClient.HttpClient;
 
               for (const id of ids)
@@ -2859,8 +2862,9 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
 
     const enrollmentProfileTtlSeconds = options.enrollmentProfileTtlSeconds ?? 60 * 60;
 
-    const provideDb = <A, E>(effect: Effect.Effect<A, E, Db>) =>
-      effect.pipe(Effect.provideService(Db, db));
+    const provideDb = <A, E>(
+      effect: Effect.Effect<A, E, Db | HttpClient.HttpClient>,
+    ): Effect.Effect<A, E, HttpClient.HttpClient> => effect.pipe(Effect.provideService(Db, db));
 
     /**
      * Build the signed Automated Device Enrollment profile for a serial.
@@ -3655,7 +3659,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
       device: DeviceRow,
       enrollmentMode: string | null,
       at: Date,
-    ): Effect.Effect<void, never, Db> =>
+    ): Effect.Effect<void, never, Db | HttpClient.HttpClient> =>
       Effect.gen(function* () {
         const retrySince = new Date(at.getTime() - DEVICE_NAME_PUSH_RETRY_MS);
         const name = device.name.trim();
@@ -3844,7 +3848,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
       enrollmentMode: string | null,
       policy: ScopedConfigurations["lockScreenMessage"],
       at: Date,
-    ): Effect.Effect<void, never, Db> =>
+    ): Effect.Effect<void, never, Db | HttpClient.HttpClient> =>
       Effect.gen(function* () {
         if (
           !isAppleLockScreenMessageDevice({
@@ -4186,7 +4190,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
       device: DeviceRow,
       scope: CheckinScope,
       channel: "device" | "user",
-    ): Effect.Effect<void, never, never> =>
+    ): Effect.Effect<void, never, HttpClient.HttpClient> =>
       writeSystemAudit(
         db,
         {
@@ -4633,7 +4637,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
       device: DeviceRow,
       configurations: ReadonlyArray<PolicyConfigurationRow>,
       at: Date,
-    ): Effect.Effect<void, unknown, Db> =>
+    ): Effect.Effect<void, unknown, Db | HttpClient.HttpClient> =>
       Effect.gen(function* () {
         if (device.status !== "enrolled") return;
 
@@ -6643,7 +6647,8 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
         scope: CheckinScope,
       ): Effect.Effect<
         ManagementManifest,
-        UnknownDevice | ServerInitiatedUnenrollment | InternalServerError
+        UnknownDevice | ServerInitiatedUnenrollment | InternalServerError,
+        HttpClient.HttpClient
       > =>
         provideDb(
           Effect.gen(function* () {
@@ -7029,7 +7034,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
 
       getAppleDeclarationTokens: (
         scope: CheckinScope,
-      ): Effect.Effect<DdmTokens, UnknownDevice | InternalServerError> =>
+      ): Effect.Effect<DdmTokens, UnknownDevice | InternalServerError, HttpClient.HttpClient> =>
         provideDb(
           Effect.gen(function* () {
             const device = yield* requireDevice(scope);
@@ -7088,7 +7093,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
 
       getAppleDeclarationItems: (
         scope: CheckinScope,
-      ): Effect.Effect<DdmDeclarationItems, UnknownDevice | InternalServerError> =>
+      ): Effect.Effect<DdmDeclarationItems, UnknownDevice | InternalServerError, HttpClient.HttpClient> =>
         provideDb(
           Effect.gen(function* () {
             const device = yield* requireDevice(scope);

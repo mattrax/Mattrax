@@ -1,3 +1,7 @@
+import { HttpClientTest } from "./httpClient.js";
+
+const runTest = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.runPromise(effect.pipe(Effect.provide(HttpClientTest)) as Effect.Effect<A, E, never>);
 import { beforeAll, describe, expect, it } from "vitest";
 import type { Schema } from "effect";
 import { Deferred, Effect, Fiber } from "effect";
@@ -240,7 +244,7 @@ describe("makeApplePush outbound backstop", () => {
       5,
     );
 
-    await Effect.runPromise(
+    await runTest(
       Effect.gen(function* () {
         const fiber = yield* Effect.forkChild(apple.pushAppleDevice("device-1"), {
           startImmediately: true,
@@ -266,7 +270,7 @@ describe("makeApplePush outbound backstop", () => {
       5_000,
     );
 
-    await Effect.runPromise(
+    await runTest(
       apple.pushAppleDevice("device-1").pipe(Effect.provide(TestClock.layer())),
     );
 
@@ -294,7 +298,7 @@ describe("makeApplePush outbound backstop", () => {
       5_000,
     );
 
-    await Effect.runPromise(
+    await runTest(
       apple.pushAppleDevice("device-1").pipe(Effect.provide(TestClock.layer())),
     );
 
@@ -311,7 +315,7 @@ describe("makeApplePush outbound backstop", () => {
 
     // On virtual time, completion itself proves the 5s backstop never had to
     // fire, so no wall-clock budget is asserted.
-    await Effect.runPromise(
+    await runTest(
       apple.pushAppleDevice("device-1").pipe(Effect.provide(TestClock.layer())),
     );
 
@@ -327,7 +331,7 @@ describe("makeApplePush outbound backstop", () => {
       5_000,
     );
 
-    await Effect.runPromise(apple.pushAppleDevice("device-1"));
+    await runTest(apple.pushAppleDevice("device-1"));
     expect(captured.patch).toMatchObject({ lastPushErrorCode: "invalid_token" });
     expect(captured.audit).toHaveLength(1);
     expect(captured.audit?.[0]).toMatchObject({
@@ -348,7 +352,7 @@ describe("makeApplePush outbound backstop", () => {
       5_000,
     );
 
-    await Effect.runPromise(repeatedApple.pushAppleDevice("device-1"));
+    await runTest(repeatedApple.pushAppleDevice("device-1"));
     expect(repeated.audit).toHaveLength(0);
 
     const delivery: PushCapture = { audit: [] };
@@ -359,7 +363,7 @@ describe("makeApplePush outbound backstop", () => {
       5_000,
     );
 
-    await Effect.runPromise(deliveryApple.pushAppleDevice("device-1"));
+    await runTest(deliveryApple.pushAppleDevice("device-1"));
     expect(delivery.audit).toHaveLength(0);
   });
 });

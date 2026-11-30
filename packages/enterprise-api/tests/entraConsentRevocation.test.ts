@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Effect } from "effect";
-import { FetchHttpClient } from "effect/http";
+import { HttpClient } from "effect/http";
 import {
   AzureGraph,
   AzureGraphConsentRequired,
@@ -39,11 +39,16 @@ const revokingGraph = (result: RevocationEffect) => {
   return { calls, graph };
 };
 
-const withGraph = <A, E>(effect: Effect.Effect<A, E, any>, graph?: AzureGraph["Service"]) =>
+const httpClient = HttpClient.make(() =>
+  Effect.die(new Error("unexpected HTTP request in consent revocation test")),
+);
+
+const withGraph = <A, E, R>(effect: Effect.Effect<A, E, R>, graph?: AzureGraph["Service"]) =>
   Effect.runPromise(
-    Effect.provide(
+    Effect.provideService(
       graph ? Effect.provideService(effect, AzureGraph, graph) : effect,
-      FetchHttpClient.layer,
+      HttpClient.HttpClient,
+      httpClient,
     ) as Effect.Effect<A, E, never>,
   );
 
