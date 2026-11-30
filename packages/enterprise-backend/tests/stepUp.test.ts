@@ -15,6 +15,7 @@ import {
   verifyAnyStepUpFlow,
   verifyStepUpGrant,
 } from "../src/Account/stepUp.ts";
+import { signToken } from "@mattrax/enterprise-tokens";
 import { makeDb, runEffect } from "./helpers.js";
 
 const origin = "https://enterprise.test";
@@ -167,6 +168,36 @@ describe("step-up clock boundaries", () => {
         ).toBeUndefined();
       }).pipe(Effect.provide(TestClock.layer())),
     );
+  });
+});
+
+describe("step-up purpose binding", () => {
+  it("rejects a validly signed token minted for another purpose", async () => {
+    const other = await Effect.runPromise(
+      signToken(authSecret, {
+        sub: "user-1",
+        email: "owner@example.com",
+        exp: Date.now() + 60_000,
+        purpose: "email-verify",
+      }),
+    );
+    const expected = {
+      subjectId: "user-1",
+      sessionId: "session-1",
+      action: "tenant-delete" as const,
+    };
+
+    await expect(Effect.runPromise(verifyStepUpGrant(authSecret, other, expected))).resolves.toBe(
+      false,
+    );
+    await expect(
+      Effect.runPromise(
+        verifyAnyStepUpFlow(authSecret, other, {
+          subjectId: expected.subjectId,
+          sessionId: expected.sessionId,
+        }),
+      ),
+    ).resolves.toBeUndefined();
   });
 });
 

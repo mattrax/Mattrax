@@ -3,8 +3,9 @@ import { Effect, Layer } from "effect";
 import { HttpRouter } from "effect/http";
 import {
   AppleMdmConfig,
-  AppleMdmServiceLive,
+  AppleMdmServicesLive,
   AppleMdmTopic,
+  AppleMdmTrustDisabled,
   appleMdmRoutesWith,
 } from "@mattrax/dm-apple";
 import {
@@ -102,8 +103,9 @@ const makeHandler = (observedFingerprints: Array<string | undefined>) => {
       windowsDeviceEvent: () => Effect.fail(new ManagementNotSupported()),
     }),
   );
-  const serviceLayer = AppleMdmServiceLive.pipe(
+  const serviceLayer = AppleMdmServicesLive.pipe(
     Layer.provideMerge(backend),
+    Layer.provideMerge(AppleMdmTrustDisabled),
     Layer.provideMerge(AppleMdmConfig.layer({ origin })),
     Layer.provideMerge(
       Layer.succeed(

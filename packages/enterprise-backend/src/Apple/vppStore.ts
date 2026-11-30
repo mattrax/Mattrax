@@ -1,0 +1,203 @@
+import { and, eq } from "drizzle-orm";
+import { Effect } from "effect";
+import { ApplicationId } from "@mattrax/crypto";
+import { schema } from "@mattrax/enterprise-core";
+import type { EnterpriseDb } from "@mattrax/enterprise-core";
+import type { VppStore } from "@mattrax/apple-business-manager";
+
+/**
+ * Drizzle adapter for the Apps and Books persistence port.
+ *
+ * This is the only place the VPP sync and licence accounting know the tenant
+ * table names. The package service supplies the Apple protocol and licence
+ * rules; the host supplies the schema.
+ */
+
+const now = () => new Date();
+
+export const makeVppStore = (db: EnterpriseDb): VppStore => ({
+  loadTenant: (organizationId) =>
+    Effect.gen(function* () {
+      return yield* db.query.vppToken.findFirst({ where: { organizationId } });
+    }),
+
+  listTenants: () =>
+    Effect.gen(function* () {
+      return yield* db.select().from(schema.vppToken);
+    }),
+
+  insertTenant: (organizationId, patch) =>
+    Effect.gen(function* () {
+      const timestamp = now();
+
+      yield* db.insert(schema.vppToken).values({
+        organizationId,
+        encryptedToken: "",
+        status: "unconfigured",
+        ...patch,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      });
+    }),
+
+  updateTenant: (organizationId, patch) =>
+    Effect.gen(function* () {
+      yield* db
+        .update(schema.vppToken)
+        .set({ ...patch, updatedAt: patch.updatedAt ?? now() })
+        .where(eq(schema.vppToken.organizationId, organizationId));
+    }),
+
+  deleteTenant: (organizationId) =>
+    Effect.gen(function* () {
+      yield* db.delete(schema.vppToken).where(eq(schema.vppToken.organizationId, organizationId));
+      yield* db
+        .delete(schema.deviceVppAssignment)
+        .where(eq(schema.deviceVppAssignment.organizationId, organizationId));
+      yield* db.delete(schema.vppAsset).where(eq(schema.vppAsset.organizationId, organizationId));
+    }),
+
+  listCatalogue: (organizationId) =>
+    Effect.gen(function* () {
+      const rows = yield* db
+        .select()
+        .from(schema.application)
+        .where(eq(schema.application.organizationId, organizationId));
+
+      return rows.map((row) => ({
+        id: row.id,
+        name: row.name,
+        bundleId: row.bundleId,
+        storeId: row.storeId,
+      }));
+    }),
+
+  insertCatalogue: (organizationId, entry) =>
+    Effect.gen(function* () {
+      const timestamp = now();
+
+      yield* db.insert(schema.application).values({
+        id: ApplicationId.make(),
+        organizationId,
+        name: entry.name,
+        platform: entry.platform,
+        bundleId: entry.bundleId,
+        version: entry.version,
+        source: entry.source,
+        manifestUrl: entry.manifestUrl,
+        storeId: entry.storeId,
+        fileName: entry.fileName,
+        contentType: entry.contentType,
+        size: entry.size,
+        sha256: entry.sha256,
+        r2Key: entry.r2Key,
+        notes: entry.notes,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      });
+    }),
+
+  updateCatalogue: (organizationId, id, patch) =>
+    Effect.gen(function* () {
+      yield* db
+        .update(schema.application)
+        .set({ ...patch, updatedAt: now() })
+        .where(
+          and(eq(schema.application.organizationId, organizationId), eq(schema.application.id, id)),
+        );
+    }),
+
+  listAssets: (organizationId) =>
+    Effect.gen(function* () {
+      return yield* db
+        .select()
+        .from(schema.vppAsset)
+        .where(eq(schema.vppAsset.organizationId, organizationId));
+    }),
+
+  findAsset: (organizationId, adamId) =>
+    Effect.gen(function* () {
+      return yield* db.query.vppAsset.findFirst({ where: { organizationId, adamId } });
+    }),
+
+  insertAsset: (organizationId, asset) =>
+    Effect.gen(function* () {
+      const values: typeof schema.vppAsset.$inferInsert = {
+        organizationId,
+        adamId: asset.adamId,
+        name: asset.name ?? `App ${asset.adamId}`,
+        bundleId: asset.bundleId ?? null,
+        totalLicenses: asset.totalLicenses ?? 0,
+        availableLicenses: asset.availableLicenses ?? 0,
+        assignedLicenses: asset.assignedLicenses ?? 0,
+        retiredLicenses: asset.retiredLicenses ?? 0,
+        pricingParam: asset.pricingParam ?? null,
+        deviceAssignable: asset.deviceAssignable ?? false,
+        revocable: asset.revocable ?? false,
+        productType: asset.productType ?? null,
+        supportedPlatforms: asset.supportedPlatforms ?? null,
+        lastSyncedAt: asset.lastSyncedAt ?? null,
+        createdAt: asset.createdAt,
+        updatedAt: asset.updatedAt ?? asset.createdAt,
+      };
+
+      yield* db.insert(schema.vppAsset).values(values);
+    }),
+
+  updateAsset: (organizationId, adamId, patch) =>
+    Effect.gen(function* () {
+      yield* db
+        .update(schema.vppAsset)
+        .set(patch)
+        .where(
+          and(
+            eq(schema.vppAsset.organizationId, organizationId),
+            eq(schema.vppAsset.adamId, adamId),
+          ),
+        );
+    }),
+
+  findDevice: (organizationId, deviceId) =>
+    Effect.gen(function* () {
+      return yield* db.query.device.findFirst({ where: { id: deviceId, organizationId } });
+    }),
+
+  findAssignment: (organizationId, deviceId, adamId) =>
+    Effect.gen(function* () {
+      return yield* db.query.deviceVppAssignment.findFirst({
+        where: { organizationId, deviceId, adamId },
+      });
+    }),
+
+  insertAssignment: (organizationId, assignment) =>
+    Effect.gen(function* () {
+      const values: typeof schema.deviceVppAssignment.$inferInsert = {
+        organizationId,
+        deviceId: assignment.deviceId,
+        adamId: assignment.adamId,
+        serial: assignment.serial ?? "",
+        pricingParam: assignment.pricingParam ?? null,
+        state: assignment.state ?? "assigned",
+        eventId: assignment.eventId ?? null,
+        lastError: assignment.lastError ?? null,
+        createdAt: assignment.createdAt,
+        updatedAt: assignment.updatedAt ?? assignment.createdAt,
+      };
+
+      yield* db.insert(schema.deviceVppAssignment).values(values);
+    }),
+
+  updateAssignment: (organizationId, deviceId, adamId, patch) =>
+    Effect.gen(function* () {
+      yield* db
+        .update(schema.deviceVppAssignment)
+        .set(patch)
+        .where(
+          and(
+            eq(schema.deviceVppAssignment.organizationId, organizationId),
+            eq(schema.deviceVppAssignment.deviceId, deviceId),
+            eq(schema.deviceVppAssignment.adamId, adamId),
+          ),
+        );
+    }),
+});

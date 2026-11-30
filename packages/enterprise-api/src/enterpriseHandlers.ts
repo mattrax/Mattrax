@@ -744,6 +744,7 @@ import {
   loadCredentialHealth,
 } from "@mattrax/enterprise-backend";
 import { loadScepCaState } from "@mattrax/enterprise-backend";
+import { makeAbmStore, makeVppStore } from "@mattrax/enterprise-backend";
 import type { ScepCaState } from "@mattrax/enterprise-backend";
 import {
   listTenantBackups as listTenantBackupRuns,
@@ -2509,6 +2510,11 @@ export const createEnterpriseService = ({
     apns,
     authSecret,
   });
+
+  // ABM/VPP persistence is supplied by the host. The vendor client and its
+  // service only see these narrow ports, never the Drizzle handle or schema.
+  const abmStore = makeAbmStore(db);
+  const vppStore = makeVppStore(db);
 
   // Webhook delivery resolves the shared HttpClient from the Effect context;
   // there is no per-service fetch seam to configure. Deadlines are deployment
@@ -18913,7 +18919,7 @@ export const createEnterpriseService = ({
             }),
           );
 
-        const abm = yield* loadAppleBusinessManager(db, device.organizationId);
+        const abm = yield* loadAppleBusinessManager(abmStore, device.organizationId);
 
         if (!abm)
           return yield* Effect.fail(
@@ -18956,7 +18962,7 @@ export const createEnterpriseService = ({
             }),
           );
         const signed = yield* mapAppleFailure(readAdeProfileToken({ authSecret, token }));
-        const abm = yield* loadAppleBusinessManager(db, signed.organizationId);
+        const abm = yield* loadAppleBusinessManager(abmStore, signed.organizationId);
 
         if (!abm)
           return yield* Effect.fail(
@@ -20354,7 +20360,9 @@ export const createEnterpriseService = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
 
-        return yield* mapAppleFailure(appleBusinessManagerInfo(db, ctx.organization.id, origin));
+        return yield* mapAppleFailure(
+          appleBusinessManagerInfo(abmStore, ctx.organization.id, origin),
+        );
       }),
     uploadAppleBusinessManagerToken: (request, tenantId, payload) =>
       Effect.gen(function* () {
@@ -20374,7 +20382,7 @@ export const createEnterpriseService = ({
 
         const info = yield* mapAppleFailure(
           saveAppleBusinessManagerToken({
-            db,
+            store: abmStore,
             organizationId: ctx.organization.id,
             authSecret,
             upload: body,
@@ -20393,7 +20401,7 @@ export const createEnterpriseService = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
         yield* mapAppleFailure(
-          clearAppleBusinessManagerToken({ db, organizationId: ctx.organization.id }),
+          clearAppleBusinessManagerToken({ store: abmStore, organizationId: ctx.organization.id }),
         );
         yield* audit(ctx, "abm.token_deleted", "apple_business_manager", ctx.organization.id);
 
@@ -20405,7 +20413,7 @@ export const createEnterpriseService = ({
 
         const result = yield* mapAppleFailure(
           syncAppleBusinessManagerDevices({
-            db,
+            store: abmStore,
             organizationId: ctx.organization.id,
             authSecret,
             config: appleApi ? appleApi : undefined,
@@ -20476,7 +20484,7 @@ export const createEnterpriseService = ({
 
         const result = yield* mapAppleFailure(
           assignAppleBusinessManagerDevice({
-            db,
+            store: abmStore,
             organizationId: ctx.organization.id,
             serial,
             authSecret,
@@ -20503,7 +20511,7 @@ export const createEnterpriseService = ({
               message: "AUTH_SECRET is required to sign ADE profile links.",
             }),
           );
-        const abm = yield* loadAppleBusinessManager(db, ctx.organization.id);
+        const abm = yield* loadAppleBusinessManager(abmStore, ctx.organization.id);
 
         if (!abm)
           return yield* Effect.fail(
@@ -20565,7 +20573,7 @@ export const createEnterpriseService = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
 
-        return yield* mapVppFailure(vppInfo(db, ctx.organization.id));
+        return yield* mapVppFailure(vppInfo(vppStore, ctx.organization.id));
       }),
     uploadVppToken: (request, tenantId, payload) =>
       Effect.gen(function* () {
@@ -20579,7 +20587,7 @@ export const createEnterpriseService = ({
 
         const info = yield* mapVppFailure(
           saveVppToken({
-            db,
+            store: vppStore,
             organizationId: ctx.organization.id,
             authSecret,
             upload: body,
@@ -20596,7 +20604,9 @@ export const createEnterpriseService = ({
     deleteVppToken: (request, tenantId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
-        yield* mapVppFailure(clearVppToken({ db, organizationId: ctx.organization.id }));
+        yield* mapVppFailure(
+          clearVppToken({ store: vppStore, organizationId: ctx.organization.id }),
+        );
         yield* audit(ctx, "vpp.token_deleted", "vpp_token", ctx.organization.id);
 
         return ok;
@@ -20611,7 +20621,7 @@ export const createEnterpriseService = ({
         // are still valid and the catalogue fallback supplies a display name.
         const appMetadata = yield* Effect.gen(function* () {
           if (!authSecret) return undefined;
-          const abm = yield* loadAppleBusinessManager(db, ctx.organization.id);
+          const abm = yield* loadAppleBusinessManager(abmStore, ctx.organization.id);
 
           if (!abm) return undefined;
 
@@ -20638,7 +20648,7 @@ export const createEnterpriseService = ({
 
         const result = yield* mapVppFailure(
           syncVppAssets({
-            db,
+            store: vppStore,
             organizationId: ctx.organization.id,
             authSecret,
             config: appleApi ? appleApi : undefined,
@@ -20720,7 +20730,7 @@ export const createEnterpriseService = ({
         yield* assertResourcesScope(ctx, db, "device", body.devices ?? [], "A device");
         yield* assertResourcesScope(ctx, db, "group", body.groups ?? [], "A group");
 
-        const asset = yield* findVppAsset(db, ctx.organization.id, adamId);
+        const asset = yield* findVppAsset(vppStore, ctx.organization.id, adamId);
 
         if (!asset)
           return yield* Effect.fail(
@@ -20775,7 +20785,7 @@ export const createEnterpriseService = ({
         for (const device of appleDevices) {
           const outcome = yield* mapVppFailure(
             assignVppLicence({
-              db,
+              store: vppStore,
               organizationId: ctx.organization.id,
               deviceId: device.id,
               adamId,
@@ -20862,7 +20872,7 @@ export const createEnterpriseService = ({
         for (const deviceId of body.devices) {
           const outcome = yield* mapVppFailure(
             releaseVppLicence({
-              db,
+              store: vppStore,
               organizationId: ctx.organization.id,
               deviceId,
               adamId,
@@ -30695,7 +30705,7 @@ export const createEnterpriseService = ({
                   }),
                 );
 
-              const asset = yield* findVppAssetByStoreId(db, ctx.organization.id, storeId);
+              const asset = yield* findVppAssetByStoreId(vppStore, ctx.organization.id, storeId);
 
               if (!asset) {
                 skipped += storeDevices.length;
@@ -30708,7 +30718,7 @@ export const createEnterpriseService = ({
               for (const device of storeDevices) {
                 const outcome = yield* mapVppFailure(
                   assignVppLicence({
-                    db,
+                    store: vppStore,
                     organizationId: ctx.organization.id,
                     deviceId: device.id,
                     adamId: storeId,

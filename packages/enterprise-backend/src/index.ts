@@ -159,6 +159,12 @@ export type {
   VppTokenRow,
 } from "@mattrax/apple-business-manager";
 
+// Persistence adapters for the ABM/VPP ports. They depend on the tenant schema,
+// not on the vendor clients, so exporting them does not pull Apple HTTP into
+// the startup closure.
+export { makeAbmStore } from "./Apple/abmStore.ts";
+export { makeVppStore } from "./Apple/vppStore.ts";
+
 export {
   SCRIPT_EXECUTION_SWEEP_LIMIT,
   createScript,
@@ -413,17 +419,82 @@ export type {
 } from "./Device/enrollmentAttempts.ts";
 
 export {
-  runMaintenance,
+  ALL_MAINTENANCE_SWEEPS,
+  CREDENTIAL_ALERT_ACTION,
+  VPP_CLIENT_LOAD_FAILED,
   loadCredentialAlertRecipients,
   loadTenantAdminRecipients,
+  runAppleInventorySweep,
+  runArchiveRetentionSweep,
+  runAuthSessionSweep,
+  runBillingUsageSweep,
+  runCommandSweep,
+  runCredentialAlertSweep,
+  runCredentialIssuanceSweep,
+  runDashboardReportSweep,
+  runEmailOutboxSweep,
+  runFleetMigrationSweep,
+  runGroupMembershipSweep,
+  runInvitationExpirySweep,
+  runMaintenance,
+  runMaintenanceSweeps,
+  runRetentionSweep,
+  runScepLifecycleSweep,
+  runServerCertificateSweep,
+  runStaleDeviceSweep,
+  runVppSyncSweep,
+  runWebhookSweep,
 } from "./Tenant/maintenance.ts";
 
 export type {
+  AppleInventorySweepOptions,
+  AppleInventorySweepResult,
+  ArchiveRetentionSweepOptions,
+  ArchiveRetentionSweepResult,
+  AuthSessionSweepOptions,
+  AuthSessionSweepResult,
+  BillingUsageSweepOptions,
+  BillingUsageSweepResult,
+  CommandSweepOptions,
+  CommandSweepResult,
   CredentialAlertRecipient,
+  CredentialAlertSweepOptions,
+  CredentialAlertSweepResult,
+  CredentialAlertThreshold,
   CredentialExpiryNotification,
   CredentialExpiryNotifier,
+  CredentialIssuanceDomain,
+  CredentialIssuanceDomainObservation,
+  CredentialIssuanceSweepOptions,
+  CredentialIssuanceSweepResult,
+  DashboardReportSweepOptions,
+  DashboardReportSweepResult,
+  EmailOutboxSweepOptions,
+  EmailOutboxSweepResult,
+  FleetMigrationSweepOptions,
+  FleetMigrationSweepResult,
+  GroupMembershipSweepOptions,
+  GroupMembershipSweepResult,
+  InvitationExpirySweepOptions,
+  InvitationExpirySweepResult,
   MaintenanceOptions,
   MaintenanceResult,
+  MaintenanceRunConfig,
+  MaintenanceSweepContext,
+  MaintenanceSweepDefinition,
+  RetentionSweepOptions,
+  RetentionSweepResult,
+  ScepLifecycleSweepOptions,
+  ScepLifecycleSweepResult,
+  ServerCertificateSweepOptions,
+  ServerCertificateSweepResult,
+  StaleDeviceSweepOptions,
+  StaleDeviceSweepResult,
+  VppClientLoader,
+  VppSyncSweepOptions,
+  VppSyncSweepResult,
+  WebhookSweepOptions,
+  WebhookSweepResult,
 } from "./Tenant/maintenance.ts";
 
 export {
