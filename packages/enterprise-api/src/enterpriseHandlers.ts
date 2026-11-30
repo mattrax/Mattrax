@@ -104,6 +104,7 @@ import {
   BUILT_IN_ROLE_PERMISSIONS,
   BUILT_IN_ROLE_LABELS,
   BUILT_IN_TENANT_ROLES,
+  OWNER_ONLY_PERMISSIONS,
   hasPermission,
   isBuiltInTenantRole,
   EnterpriseLastTenantAccount,
@@ -2284,19 +2285,6 @@ type MemberJoinedAuditMetadata = {
   roleId: string | null;
   roleFallback?: string;
 };
-
-/**
- * Permissions that stay with owners even when delegated. Custom roles may hold
- * them, but only an owner can create, edit or assign such a role. Every other
- * permission is itself a ceiling: an actor can only grant what their own
- * resolved role already holds.
- */
-const OWNER_ONLY_PERMISSIONS: ReadonlySet<string> = new Set([
-  "tenant.delete",
-  "tenant.export",
-  "backups.read",
-  "backups.write",
-]);
 
 /**
  * Role matrix:
