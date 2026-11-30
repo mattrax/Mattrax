@@ -1,5 +1,20 @@
 import type { Effect } from "effect";
 import { Schema, Context } from "effect";
+import {
+  WindowsEnrollmentResult,
+  WindowsFailurePhase,
+  WindowsFailureReport,
+} from "@mattrax/dm-windows/port";
+import {
+  WindowsManagementRequest,
+  WindowsManagementResponse,
+  WindowsSyncMLCommand,
+  WindowsSyncMLEntry,
+  WindowsSyncMLItem,
+  WindowsSyncMLMeta,
+  WindowsSyncMLSource,
+  WindowsSyncMLTarget,
+} from "@mattrax/dm-windows/syncml-schema";
 
 export class ManagementNotSupported extends Schema.TaggedError<ManagementNotSupported>()(
   "ManagementNotSupported",
@@ -381,127 +396,19 @@ export const WindowsEnrollmentRequest = Schema.Struct({
 
 export type WindowsEnrollmentRequest = typeof WindowsEnrollmentRequest.Type;
 
-export const WindowsEnrollmentResult = Schema.Struct({
-  deviceId: Schema.String,
-  signedCertificate: Schema.String,
-  identityCertificate: Schema.String,
-  username: Schema.String,
-  secret: Schema.String,
-  providerId: Schema.String,
-});
-
-export type WindowsEnrollmentResult = typeof WindowsEnrollmentResult.Type;
-
-export const WindowsSyncMLCommand = Schema.Struct({
-  kind: Schema.String,
-  cmdID: Schema.String,
-  locURI: Schema.optional(Schema.String),
-  data: Schema.optional(Schema.String),
-  format: Schema.optional(Schema.String),
-});
-
-export type WindowsSyncMLCommand = typeof WindowsSyncMLCommand.Type;
-
-/**
- * The target of an inbound SyncML `Item`, `Status`, `Alert` or `Results`.
- *
- * The `soapElementName` annotations are inert at this boundary. They are kept
- * on the canonical Schema so `@mattrax/dm-windows` parses and serialises the
- * XML with exactly the shape validated here, and a protocol field cannot be
- * added to one consumer without reaching all of them.
- */
-export const WindowsSyncMLTarget = Schema.Struct({
-  locURI: Schema.String.pipe(Schema.annotateKey({ soapElementName: "LocURI" })),
-}).pipe(Schema.annotate({ identifier: "Target" }));
-
-export type WindowsSyncMLTarget = typeof WindowsSyncMLTarget.Type;
-
-export const WindowsSyncMLSource = Schema.Struct({
-  locURI: Schema.String.pipe(Schema.annotateKey({ soapElementName: "LocURI" })),
-}).pipe(Schema.annotate({ identifier: "Source" }));
-
-export type WindowsSyncMLSource = typeof WindowsSyncMLSource.Type;
-
-export const WindowsSyncMLMeta = Schema.Struct({
-  format: Schema.optional(Schema.String.pipe(Schema.annotateKey({ soapElementName: "Format" }))),
-  type: Schema.optional(Schema.String.pipe(Schema.annotateKey({ soapElementName: "Type" }))),
-}).pipe(Schema.annotate({ identifier: "Meta" }));
-
-export type WindowsSyncMLMeta = typeof WindowsSyncMLMeta.Type;
-
-/** One `Item` inside an inbound SyncML command. */
-export const WindowsSyncMLItem = Schema.Struct({
-  target: Schema.optional(
-    WindowsSyncMLTarget.pipe(Schema.annotateKey({ soapElementName: "Target" })),
-  ),
-  source: Schema.optional(
-    WindowsSyncMLSource.pipe(Schema.annotateKey({ soapElementName: "Source" })),
-  ),
-  meta: Schema.optional(WindowsSyncMLMeta.pipe(Schema.annotateKey({ soapElementName: "Meta" }))),
-  data: Schema.optional(Schema.String.pipe(Schema.annotateKey({ soapElementName: "Data" }))),
-}).pipe(Schema.annotate({ identifier: "Item" }));
-
-export type WindowsSyncMLItem = typeof WindowsSyncMLItem.Type;
-
-/**
- * One inbound SyncML command entry: a `Status`, `Alert` or `Results` block.
- *
- * This is the single canonical shape for device-to-backend command bodies. The
- * management request decodes through it, and the protocol package annotates it
- * per command (its `identifier`) for XML decoding and encoding, so every
- * consumer reads the same fields.
- */
-export const WindowsSyncMLEntry = Schema.Struct({
-  cmdID: Schema.String.pipe(Schema.annotateKey({ soapElementName: "CmdID" })),
-  msgRef: Schema.optional(Schema.String.pipe(Schema.annotateKey({ soapElementName: "MsgRef" }))),
-  cmdRef: Schema.optional(Schema.String.pipe(Schema.annotateKey({ soapElementName: "CmdRef" }))),
-  cmd: Schema.optional(Schema.String.pipe(Schema.annotateKey({ soapElementName: "Cmd" }))),
-  targetRef: Schema.optional(
-    Schema.String.pipe(Schema.annotateKey({ soapElementName: "TargetRef" })),
-  ),
-  sourceRef: Schema.optional(
-    Schema.String.pipe(Schema.annotateKey({ soapElementName: "SourceRef" })),
-  ),
-  data: Schema.optional(Schema.String.pipe(Schema.annotateKey({ soapElementName: "Data" }))),
-  items: Schema.optional(
-    Schema.Array(WindowsSyncMLItem).pipe(Schema.annotateKey({ soapElementName: "Item" })),
-  ),
-});
-
-export type WindowsSyncMLEntry = typeof WindowsSyncMLEntry.Type;
-
-/**
- * One Windows management check-in, as decoded from the SyncML body.
- *
- * This is also the published management webhook payload
- * (`management-backend-http`), so the entry shapes below are stricter than the
- * previous `unknown` arrays: a backend that bypasses the protocol layer must
- * send `WindowsSyncMLEntry` values.
- */
-export const WindowsManagementRequest = Schema.Struct({
-  sessionID: Schema.String,
-  msgID: Schema.String,
-  source: Schema.String,
-  target: Schema.String,
-  /** `<Status>` blocks the device reports for server commands. */
-  statuses: Schema.Array(WindowsSyncMLEntry),
-  /** `<Alert>` blocks the device sends (for example the unenrol alert). */
-  alerts: Schema.Array(WindowsSyncMLEntry),
-  /**
-   * OMA-DM `<Results>` blocks returned by the device for server `Get`
-   * commands. Each block carries `CmdRef` and `Item`/`Source`/`Data` entries;
-   * the inventory parser reads them.
-   */
-  results: Schema.optional(Schema.Array(WindowsSyncMLEntry)),
-});
-
-export type WindowsManagementRequest = typeof WindowsManagementRequest.Type;
-
-export const WindowsManagementResponse = Schema.Struct({
-  commands: Schema.Array(WindowsSyncMLCommand),
-});
-
-export type WindowsManagementResponse = typeof WindowsManagementResponse.Type;
+// The Windows wire shapes belong to the protocol package so the codec can be
+// used with no backend; the backend consumes the same canonical schemas.
+export { WindowsEnrollmentResult };
+export {
+  WindowsManagementRequest,
+  WindowsManagementResponse,
+  WindowsSyncMLCommand,
+  WindowsSyncMLEntry,
+  WindowsSyncMLItem,
+  WindowsSyncMLMeta,
+  WindowsSyncMLSource,
+  WindowsSyncMLTarget,
+};
 
 export const WindowsDeviceEvent = Schema.Union([
   Schema.TaggedStruct("Enrolled", { deviceId: Schema.String }),
@@ -515,44 +422,9 @@ export const WindowsDeviceEvent = Schema.Union([
 
 export type WindowsDeviceEvent = typeof WindowsDeviceEvent.Type;
 
-/** Where in the Windows protocol a failed request stopped. */
-export const WindowsFailurePhase = Schema.Literals([
-  "discovery",
-  "wstep",
-  "enrollment",
-  "policy",
-  "command",
-]);
-
-export type WindowsFailurePhase = typeof WindowsFailurePhase.Type;
-
-/**
- * A protocol-level Windows fault reported by the SOAP/SyncML layer.
- *
- * Those failures (a malformed envelope, a missing security token, an
- * unparseable SyncML body) happen above the management backend, so the HTTP
- * layer hands the request context back for tenant/device attribution. The
- * backend only records it; the SOAP fault returned to the device is unchanged.
- */
-export const WindowsFailureReport = Schema.Struct({
-  phase: WindowsFailurePhase,
-  /** Stable machine-readable cause, e.g. `missing_token`. */
-  code: Schema.String,
-  /** Curated, already-redacted reason; the recorder bounds it again. */
-  message: Schema.String,
-  detail: Schema.optional(Schema.String),
-  tenantToken: Schema.optional(Schema.String),
-  identityCertificate: Schema.optional(Schema.String),
-  identityCertificateSerial: Schema.optional(Schema.String),
-  /** Windows `DeviceID` the request asserted, when it got that far. */
-  deviceId: Schema.optional(Schema.String),
-  /** Verified client address for the audit log. */
-  clientIp: Schema.optional(Schema.String),
-  /** Bounded request `User-Agent` (audit only). */
-  userAgent: Schema.optional(Schema.String),
-});
-
-export type WindowsFailureReport = typeof WindowsFailureReport.Type;
+// The failure contract is defined beside the protocol port so the codec and
+// the backend cannot disagree about a phase or a recorded report.
+export { WindowsFailurePhase, WindowsFailureReport };
 
 /**
  * A failed Apple check-in reported by the protocol layer.

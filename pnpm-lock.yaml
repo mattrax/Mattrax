@@ -753,7 +753,6 @@ snapshots:
 			"name": "@mattrax/dm-windows",
 			"dependencies": {
 				"@mattrax/crypto": "workspace:*",
-				"@mattrax/management-backend": "workspace:*",
 				"@mattrax/soap": "workspace:*",
 				"effect": "catalog:",
 			},
@@ -990,6 +989,7 @@ snapshots:
 		"packages/management-backend": {
 			"name": "@mattrax/management-backend",
 			"dependencies": {
+				"@mattrax/dm-windows": "workspace:*",
 				"effect": "catalog:",
 			},
 			"devDependencies": {

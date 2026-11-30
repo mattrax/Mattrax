@@ -6,7 +6,7 @@ import {
   WindowsSyncMLMeta,
   WindowsSyncMLSource,
   WindowsSyncMLTarget,
-} from "@mattrax/management-backend";
+} from "./syncmlSchema.js";
 
 // ---------------------------------------------------------------------------
 // Discovery Service
@@ -371,8 +371,8 @@ export const WapProvisioningDoc = Schema.Struct({
 
 export type WapProvisioningDoc = typeof WapProvisioningDoc.Type;
 
-// The item and command shapes are the canonical management-backend schemas.
-// This module only adds the per-command XML identifier the serializer uses.
+// The item and command shapes are the canonical protocol schemas. This module
+// only adds the per-command XML identifier the serializer uses.
 export const SyncMLTarget = WindowsSyncMLTarget;
 
 export type SyncMLTarget = typeof SyncMLTarget.Type;

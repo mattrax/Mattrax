@@ -5,7 +5,7 @@ import type { SyncML as SyncMLType } from "./messages.js";
 import type {
   WindowsManagementRequest,
   WindowsManagementResponse,
-} from "@mattrax/management-backend";
+} from "./syncmlSchema.js";
 
 export class SyncMLError extends Data.TaggedError("SyncMLError")<{
   message: string;
