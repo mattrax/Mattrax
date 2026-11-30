@@ -54,7 +54,8 @@ import {
   DEFAULT_EMAIL_FROM,
   DEFAULT_ONBOARDING_REPLY_TO,
   ONBOARDING_SUPPORT_EMAIL,
-  runMaintenance,
+  ALL_MAINTENANCE_SWEEPS,
+  runMaintenanceSweeps,
   runOnboardingEmails,
   runScheduledBackups,
   runScheduledEntraSync,
@@ -1838,8 +1839,11 @@ export const createApiRuntime = (
 
         // Maintenance is allowed to fail without skipping backups: a broken
         // retention query must not leave the fleet without a recent bundle.
+        // Compose the standard sweep set explicitly. A deployment with only
+        // some dependencies can pass an ordered subset here; this job has the
+        // full Enterprise database and Cloud bindings, so it runs every sweep.
         const maintenance = yield* Effect.exit(
-          runMaintenance({
+          runMaintenanceSweeps(ALL_MAINTENANCE_SWEEPS, {
             staleDeviceDays: apiEnv.MAINTENANCE_STALE_DEVICE_DAYS,
             storage,
             auditRetentionDays: apiEnv.MAINTENANCE_AUDIT_RETENTION_DAYS,
