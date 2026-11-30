@@ -14,11 +14,16 @@ boundary keeps protocol handling independent from product state.
 | Product services    | `enterprise-api`, `enterprise-backend`, `enterprise-identity`, `enterprise-tokens`, `enterprise-billing`, `entra-id`, `apple-business-manager`, `email` | API composition, domain services and integrations  |
 | Data                | `enterprise-core`                                                                                                                                       | Drizzle/MySQL schema, R2, secrets, plan limits     |
 | Hosted services     | `cloud-services`                                                                                                                                        | Mail, SSO, analytics, rate limits, readiness       |
-| Surfaces            | `apps/web`, `apps/cloud`, `apps/services`                                                                                                               | Dashboard, API, push relay and billing             |
+| Surfaces            | `apps/web`, `apps/cloud`, `apps/docker`, `apps/services`                                                                                                | Dashboard, API, Node host, push relay and billing  |
 
-The APNs relay has a single implementation in `apps/services`. Hosted Cloud
-authenticates with `SERVICES_TOKEN`; self-hosted production deployments use the
-same relay with their deployment licence.
+The APNs relay has a single implementation in `apps/services`. It exists for
+the Cloudflare API Worker, which cannot attach a different client certificate
+per tenant to a single `fetch`; hosted Cloud authenticates with
+`SERVICES_TOKEN`. The Node host (`apps/docker`, also the Railway target) selects
+`NodePushTransport` instead: each push opens HTTP/2 to Apple with the tenant's
+certificate and decrypted private key, and bulk fan-outs run on the host's
+background queue. Self-hosted deployments use that direct path. The relay stays
+until the hosted Cloudflare API is cut over to Node.
 
 ## Module conventions
 
@@ -59,7 +64,12 @@ Browser ─────────► Mattrax web Worker (Custom Domain: HTML, 
                       ├── R2 (application files, backups)
                       ├── Email: Cloudflare Email Sending, or SMTP directly
                       ├── email_outbox (queued transactional mail, drained by cron)
-                      └── APNs relay / vendor cert
+                      └── APNs relay (Cloudflare Worker only)
+
+Self-hosted / Railway Node host
+                      ├── MySQL (mysql2), local or object storage
+                      ├── background queue (webhooks, APNs fan-out)
+                      └── APNs direct HTTP/2 per tenant certificate
 ```
 
 Both Workers answer on the same public hostname, so cookies, CSP and WebAuthn keep one

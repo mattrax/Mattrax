@@ -121,7 +121,8 @@ import {
   schema,
 } from "@mattrax/enterprise-core";
 import type { EnterpriseDb } from "@mattrax/enterprise-core";
-import { ApnsService, NoopPushTransport, RelayPushTransport, makeApnsService } from "@mattrax/apns";
+import { ApnsService } from "@mattrax/apns";
+import { hostedRelayApns } from "./apnsRuntime.js";
 import { MysqlClient } from "@effect/sql-mysql2";
 import { decodeDeploymentCredentials } from "@mattrax/google-workspace";
 import type { GoogleWorkspaceCredentials } from "@mattrax/google-workspace";
@@ -737,23 +738,17 @@ const dashboardReportsJob = (env: Env) =>
 /** Hosted endpoints derived from the single services origin. */
 const services = servicesUrls(apiEnv.MATTRAX_SERVICES_URL);
 
-const makeHostedApns = () => {
-  const url = services.apnsRelay;
-  // Hosted Cloud signs relay requests with the shared services token. A
-  // self-hosted deployment already holds a licence key; reusing it for the
-  // relay keeps push working without a second shared secret.
-  const licenseKey = apiEnv.MATTRAX_LICENSE_KEY;
-
-  return makeApnsService(
-    apiEnv.SERVICES_TOKEN
-      ? RelayPushTransport({ url, secret: apiEnv.SERVICES_TOKEN })
-      : licenseKey
-        ? RelayPushTransport({ url, token: licenseKey })
-        : NoopPushTransport(
-            "APNs push relay is not configured; devices will poll for changes instead",
-          ),
-  );
-};
+/**
+ * The Cloudflare Worker's push transport. Hosted Cloud signs relay requests
+ * with the shared services token; a self-hosted deployment already holds a
+ * licence key. A Node host overrides this with direct HTTP/2 delivery.
+ */
+const makeHostedApns = () =>
+  hostedRelayApns({
+    relayUrl: services.apnsRelay,
+    servicesToken: apiEnv.SERVICES_TOKEN,
+    licenseKey: apiEnv.MATTRAX_LICENSE_KEY,
+  });
 
 /**
  * Wake the devices affected by a directory membership change.
@@ -763,9 +758,12 @@ const makeHostedApns = () => {
  * change written during that tick is never seen by a later run (there are no
  * changed users to report).
  */
-const makeMembershipRefresher = (db: EnterpriseDb, env: Env) => {
-  const apns = makeHostedApns();
-
+const makeMembershipRefresher = (
+  db: EnterpriseDb,
+  env: Env,
+  apns: ApnsService.Service,
+  backgroundDelivery: BackgroundDeliveryService | undefined,
+) => {
   const androidConfig = androidDeliveryConfig(apiEnv);
 
   const applePush = makeApplePush({
@@ -773,6 +771,7 @@ const makeMembershipRefresher = (db: EnterpriseDb, env: Env) => {
     schema,
     apns,
     authSecret: env.AUTH_SECRET,
+    backgroundDelivery,
   });
 
   return (organizationId: string, userIds: ReadonlyArray<string>) =>
@@ -802,13 +801,17 @@ const makeMembershipRefresher = (db: EnterpriseDb, env: Env) => {
 };
 
 /** Standalone scheduled Entra sweep used by the hourly trigger. */
-const entraSyncJob = (env: Env) =>
+const entraSyncJob = (
+  env: Env,
+  apns: ApnsService.Service,
+  backgroundDelivery: BackgroundDeliveryService | undefined,
+) =>
   Effect.gen(function* () {
     const db = yield* Db;
 
     // Directory membership changes can add or remove user-assigned policies.
     // Wake the linked devices so they converge without waiting for a poll.
-    const refreshMemberships = makeMembershipRefresher(db, env);
+    const refreshMemberships = makeMembershipRefresher(db, env, apns, backgroundDelivery);
 
     return yield* entraSyncEffect(
       db,
@@ -819,10 +822,14 @@ const entraSyncJob = (env: Env) =>
   });
 
 /** Standalone scheduled Google Workspace sweep used by the hourly trigger. */
-const googleSyncJob = (env: Env) =>
+const googleSyncJob = (
+  env: Env,
+  apns: ApnsService.Service,
+  backgroundDelivery: BackgroundDeliveryService | undefined,
+) =>
   Effect.gen(function* () {
     const db = yield* Db;
-    const refreshMemberships = makeMembershipRefresher(db, env);
+    const refreshMemberships = makeMembershipRefresher(db, env, apns, backgroundDelivery);
 
     return yield* googleSyncEffect(
       db,
@@ -878,6 +885,11 @@ const makeAppLayer = (
    * graph; a Worker passes nothing so the graph owns a request-scoped queue.
    */
   backgroundDelivery: BackgroundDeliveryService | undefined,
+  /**
+   * Host-selected push transport. The Worker omits it and keeps the relay; the
+   * Node process supplies direct per-tenant HTTP/2 delivery.
+   */
+  apns: ApnsService.Service,
 ) => {
   const androidConfig = androidDeliveryConfig(apiEnv);
 
@@ -898,11 +910,9 @@ const makeAppLayer = (
     authSecret: env.AUTH_SECRET,
   });
 
-  // Hosted Cloud cannot attach a per-tenant client certificate to `fetch`, so
-  // pushes go through the HMAC-signed relay. Without a relay the service is a
-  // no-op: devices still poll for DDM changes, so policy still converges.
-  const apns = makeHostedApns();
-
+  // The host selects the transport: the Worker keeps the HMAC-signed relay
+  // because it cannot attach a per-tenant client certificate to `fetch`, while
+  // the Node process sends HTTP/2 directly with each tenant's certificate.
   const apnsLayer = Layer.succeed(ApnsService, apns);
 
   // The routes exist whenever the feature is switched on; each request is
@@ -1097,9 +1107,11 @@ const makeAppLayer = (
 
   const enterpriseServiceLayer = EnterpriseService({
     deployment: { hosted: Boolean(env.CF_VERSION_METADATA) },
+    apns,
     billing: { planLimits },
     apple: {
       android: androidConfig,
+      backgroundDelivery,
       enrollmentProfileTtlSeconds,
     },
     windows: {
@@ -1281,6 +1293,7 @@ const makeAppLayer = (
           schema,
           apns,
           authSecret: env.AUTH_SECRET,
+          backgroundDelivery,
         });
 
         yield* applePush
@@ -1400,9 +1413,10 @@ const getAppHandler = (
   cryptoLayer: CryptoLayer,
   httpClientLayer: Layer.Layer<HttpClient.HttpClient>,
   backgroundDelivery: BackgroundDeliveryService | undefined,
+  apns: ApnsService.Service,
 ) => {
   return HttpRouter.toWebHandler(
-    makeAppLayer(env, cryptoLayer, httpClientLayer, backgroundDelivery),
+    makeAppLayer(env, cryptoLayer, httpClientLayer, backgroundDelivery, apns),
   );
 };
 
@@ -1537,9 +1551,18 @@ export const createApiRuntime = (
     readonly cacheHandler?: boolean;
     /** Replace the single outbound Effect transport in tests or custom hosts. */
     readonly httpClientLayer?: Layer.Layer<HttpClient.HttpClient>;
+    /**
+     * Push transport supplied by the host. Omit it on the Cloudflare Worker to
+     * keep the hosted relay; the Node entry passes direct HTTP/2 delivery so
+     * each tenant's certificate is attached to its own push.
+     */
+    readonly apns?: ApnsService.Service;
   } = {},
 ) => {
   const httpClientLayer = options.httpClientLayer ?? FetchHttpClient.layer;
+  // Built once per runtime. The relay transport is stateless and resolves the
+  // request client from context, so it is safe to share across requests.
+  const apns = options.apns ?? makeHostedApns();
 
   // A Node process serves many requests from one runtime, so rebuilding the
   // service graph per request would create a new MySQL pool every time. The
@@ -1591,12 +1614,13 @@ export const createApiRuntime = (
   const appHandler = async (env: Env) => {
     const delivery = await deliveryQueue();
 
-    if (!options.cacheHandler) return getAppHandler(env, cryptoLayer, httpClientLayer, delivery);
+    if (!options.cacheHandler)
+      return getAppHandler(env, cryptoLayer, httpClientLayer, delivery, apns);
 
     let handler = handlers.get(env);
 
     if (!handler) {
-      handler = getAppHandler(env, cryptoLayer, httpClientLayer, delivery);
+      handler = getAppHandler(env, cryptoLayer, httpClientLayer, delivery, apns);
       handlers.set(env, handler);
     }
 
@@ -1831,6 +1855,10 @@ export const createApiRuntime = (
       // successful tick that did no work.
       const trigger = scheduledTriggerFor(controller.cron);
 
+      // A cached host owns one process-lifetime queue. Scheduled pushes use it
+      // too, and the tick's waitUntil context drains their completion.
+      const delivery = await deliveryQueue();
+
       const graphConfigured = Boolean(env.AZURE_CLIENT_ID && env.AZURE_CLIENT_SECRET);
 
       const observeJob = <A>(
@@ -1886,14 +1914,22 @@ export const createApiRuntime = (
           ),
           ...(graphConfigured
             ? [
-                observeJob("Scheduled Entra directory sync failed", entraSyncJob(env), (result) => {
-                  console.log("Scheduled Entra directory sync complete", result);
-                }),
+                observeJob(
+                  "Scheduled Entra directory sync failed",
+                  entraSyncJob(env, apns, delivery),
+                  (result) => {
+                    console.log("Scheduled Entra directory sync complete", result);
+                  },
+                ),
               ]
             : []),
-          observeJob("Scheduled Google directory sync failed", googleSyncJob(env), (result) => {
-            console.log("Scheduled Google directory sync complete", result);
-          }),
+          observeJob(
+            "Scheduled Google directory sync failed",
+            googleSyncJob(env, apns, delivery),
+            (result) => {
+              console.log("Scheduled Google directory sync complete", result);
+            },
+          ),
         ];
         const hourly = runScheduledJobs(
           jobs,
@@ -2071,7 +2107,7 @@ export const createApiRuntime = (
         // tenant. Without Graph credentials the sweep is a no-op. The same
         // callback as the hourly sweep re-derives linked groups and wakes their
         // devices, so memberships written by this tick converge immediately.
-        const refreshMemberships = makeMembershipRefresher(db, env);
+        const refreshMemberships = makeMembershipRefresher(db, env, apns, delivery);
 
         const entra = yield* Effect.exit(
           entraSyncEffect(db, env, apiEnv.MAINTENANCE_ENTRA_SYNC_CONCURRENCY, refreshMemberships),

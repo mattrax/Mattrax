@@ -408,7 +408,7 @@ import {
   webhookSecretPrefix,
   writeSystemAudit,
 } from "@mattrax/mdm-core";
-import type { CommandPayload } from "@mattrax/mdm-core";
+import type { BackgroundDeliveryService, CommandPayload } from "@mattrax/mdm-core";
 import {
   certificateDeviceIdsFor,
   createWindowsTenantToken,
@@ -914,6 +914,12 @@ export type EnterpriseAppleConfig = {
   readonly cloudAppleVendorKey?: string;
   /** Push transport. Defaults to a no-op transport when omitted (tests). */
   readonly apns?: ApnsService.Service;
+  /**
+   * Host-owned delivery queue for APNs fan-outs. Omit it on Workers and in
+   * tests to deliver inline; the Node process supplies its process-lifetime
+   * queue so bulk actions return before every device is contacted.
+   */
+  readonly backgroundDelivery?: BackgroundDeliveryService;
   /** Google Android Enterprise delivery config; omitted when unconfigured. */
   readonly android?: AndroidDeliveryConfig;
   /** ABM/VPP outbound client overrides (tests use an injected fetch). */
@@ -2471,6 +2477,7 @@ const createEnterpriseServiceImpl = ({
     appleApi,
     profileSigning: appleProfileSigning,
     enrollmentProfileTtlSeconds: configuredEnrollmentProfileTtlSeconds,
+    backgroundDelivery,
   } = {},
   windows: {
     federated: windowsFederated,
@@ -2602,6 +2609,7 @@ const createEnterpriseServiceImpl = ({
     schema,
     apns,
     authSecret,
+    backgroundDelivery,
   });
 
   // ABM/VPP persistence is supplied by the host. The vendor client and its
@@ -4238,9 +4246,12 @@ const createEnterpriseServiceImpl = ({
     deviceIds: ReadonlyArray<string>,
   ) =>
     Effect.gen(function* () {
-      const result = yield* applePush.pushAppleDevices(deviceIds);
+      const result = yield* applePush.pushAppleDevices(deviceIds, {
+        organizationId,
+        // A queued batch still reports a partial/total failure once it settles.
+        onComplete: (pushed) => reportPolicyDeliveryFailure(organizationId, context, pushed),
+      });
       yield* pushPolicyUserChannels(deviceIds);
-      yield* reportPolicyDeliveryFailure(organizationId, context, result);
 
       return result;
     });
@@ -8908,7 +8919,12 @@ const createEnterpriseServiceImpl = ({
       contacted += alreadyUnenrolling.length;
 
       if (toPush.length > 0) {
-        const pushed = yield* applePush.pushAppleDevices(toPush, { concurrency: 4 });
+        // This path needs the per-device result before marking rows unenrolling,
+        // so it must not hand the fan-out to the background queue.
+        const pushed = yield* applePush.pushAppleDevices(toPush, {
+          concurrency: 4,
+          inline: true,
+        });
 
         contacted += pushed.succeeded.length;
 
@@ -25953,8 +25969,11 @@ const createEnterpriseServiceImpl = ({
           .map((row) => ({ id: row.id, reason: row.reason }));
 
         const affectedDevices = results.flatMap((row) => (row.deleted ? row.devices : []));
-        const pushed = yield* applePush.pushAppleDevices(affectedDevices);
-        yield* reportPolicyDeliveryFailure(ctx.organization.id, { policyIds: deleted }, pushed);
+        yield* applePush.pushAppleDevices(affectedDevices, {
+          organizationId: ctx.organization.id,
+          onComplete: (pushed) =>
+            reportPolicyDeliveryFailure(ctx.organization.id, { policyIds: deleted }, pushed),
+        });
         yield* syncAndroidDevices(ctx.organization.id, affectedDevices);
 
         yield* audit(ctx, "policy.deleted", "policy", null, { ids: [...deleted] });
@@ -29910,8 +29929,11 @@ const createEnterpriseServiceImpl = ({
         );
 
         const deviceIds = affected.flat();
-        const pushed = yield* applePush.pushAppleDevices(deviceIds);
-        yield* reportPolicyDeliveryFailure(tenantId, { policyIds: [...ids] }, pushed);
+        yield* applePush.pushAppleDevices(deviceIds, {
+          organizationId: tenantId,
+          onComplete: (pushed) =>
+            reportPolicyDeliveryFailure(tenantId, { policyIds: [...ids] }, pushed),
+        });
         // Android has no push channel: the sync endpoint must recompute its
         // policies explicitly, as every other policy mutation does.
         yield* syncAndroidDevices(tenantId, deviceIds);
