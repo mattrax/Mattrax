@@ -14,18 +14,11 @@ import { DISPATCH_DESCRIPTORS } from "@mattrax/enterprise-identity";
 
 /**
  * #1019 removed scope tags as a product concept. This suite locks in the
- * contract-level removal: no production module may read the dormant
- * compatibility tables, and no permission, built-in role or route may expose
- * the feature again.
- *
- * The physical tables stay for one release so a rolling deployment can finish
- * while the previous Worker still joins `member_scope_tag`; the only allowed
- * reference is therefore the schema definition itself.
+ * removal: no production module, schema or migration may reintroduce the
+ * tables, column, permission, built-in role or route.
  */
 
 const repoRoot = join(import.meta.dirname, "../../..");
-
-const compatibilitySchema = join(repoRoot, "packages/enterprise-core/src/schema.ts");
 
 const productionSourceFiles = (): ReadonlyArray<string> => {
   const files: string[] = [];
@@ -57,11 +50,9 @@ const productionSourceFiles = (): ReadonlyArray<string> => {
 const scopeTagReference = /scope[_-]?tag/i;
 
 describe("scope tag product removal", () => {
-  it("is not referenced by any production module except the dormant schema", () => {
+  it("is not referenced by any production module", () => {
     const offenders = productionSourceFiles()
-      .filter(
-        (file) => file !== compatibilitySchema && scopeTagReference.test(readFileSync(file, "utf8")),
-      )
+      .filter((file) => scopeTagReference.test(readFileSync(file, "utf8")))
       .map((file) => relative(repoRoot, file))
       .sort();
 
