@@ -1,5 +1,16 @@
 import "reflect-metadata";
-import { Cause, Context, DateTime, Effect, Exit, Layer, Predicate, Schema, Tracer } from "effect";
+import {
+  Cause,
+  Context,
+  DateTime,
+  Effect,
+  Exit,
+  Layer,
+  ManagedRuntime,
+  Predicate,
+  Schema,
+  Tracer,
+} from "effect";
 import { HttpApiBuilder, OpenApi } from "effect/http-api";
 import { HttpRouter, HttpServer, HttpServerResponse } from "effect/http";
 import { version } from "../package.json" with { type: "json" };
@@ -94,7 +105,13 @@ import { scepRoutes } from "@mattrax/scep";
 import { AppleMdmConfig, AppleMdmService, AppleMdmTopic } from "@mattrax/dm-apple";
 import { ScepService } from "@mattrax/scep";
 import { ManagementBackendEnterpriseLive } from "@mattrax/mdm-apple";
-import { BackgroundDeliveryKeepAlive, ScepRepositoryLive } from "@mattrax/mdm-core";
+import {
+  BackgroundDelivery,
+  BackgroundDeliveryKeepAlive,
+  BackgroundDeliveryLive,
+  ScepRepositoryLive,
+} from "@mattrax/mdm-core";
+import type { BackgroundDeliveryService } from "@mattrax/mdm-core";
 import { managementWebhookOpenApi } from "@mattrax/management-backend-http";
 import {
   Db,
@@ -818,7 +835,7 @@ const makeAppLayer = (
   env: Env,
   cryptoLayer: CryptoLayer,
   httpClientLayer: Layer.Layer<HttpClient.HttpClient>,
-  cacheHandler: boolean,
+  backgroundDelivery: BackgroundDeliveryService,
 ) => {
   const androidConfig = androidDeliveryConfig(apiEnv);
 
@@ -949,10 +966,11 @@ const makeAppLayer = (
   const managementBackendLayer = ManagementBackendEnterpriseLive.layer(env.ORIGIN, {
     apns,
     authSecret: env.AUTH_SECRET,
-    // Only a host that caches this layer may share the delivery queue. Workers
-    // rebuild the graph per request, and a queue built in one request cannot
-    // use its I/O from another request ("AsyncLocalStorage bound function").
-    isolateWideDelivery: cacheHandler,
+    // The queue is owned by the host runtime, not by this per-request graph:
+    // Workers rebuild the graph per request, and a queue built in one request
+    // cannot use its I/O from another request ("AsyncLocalStorage bound
+    // function"). Disposing the runtime drains it.
+    backgroundDelivery,
     // Tenant-scoped enrollment URLs carry a signed tenant token, so Cloud no
     // longer needs a deployment-wide pin. An explicitly configured pin is kept
     // as a fallback for single-tenant deployments that still use the old
@@ -1258,14 +1276,14 @@ const getAppHandler = (
   env: Env,
   cryptoLayer: CryptoLayer,
   httpClientLayer: Layer.Layer<HttpClient.HttpClient>,
-  cacheHandler: boolean,
+  backgroundDelivery: BackgroundDeliveryService,
 ) => {
   // SAFETY: makeAppLayer returns the combined router/service layer; the web
   // handler only reads the router and server services from its output. The
   // layer's inferred requirement channel includes framework request services
   // that `toWebHandler` cannot name, so the assertion stays at this boundary.
   return HttpRouter.toWebHandler(
-    makeAppLayer(env, cryptoLayer, httpClientLayer, cacheHandler) as Layer.Layer<
+    makeAppLayer(env, cryptoLayer, httpClientLayer, backgroundDelivery) as Layer.Layer<
       unknown,
       unknown,
       HttpRouter.HttpRouter
@@ -1444,14 +1462,23 @@ export const createApiRuntime = (
     return probes;
   };
 
-  const appHandler = (env: Env) => {
-    if (!options.cacheHandler)
-      return getAppHandler(env, cryptoLayer, httpClientLayer, false);
+  // The delivery queue is owned by this host runtime, not by a per-request
+  // graph: closing the runtime scope drains accepted jobs. Build it lazily so
+  // health, readiness and metrics requests never allocate a queue.
+  const deliveryRuntime = ManagedRuntime.make(BackgroundDeliveryLive());
+  let backgroundDelivery: Promise<BackgroundDeliveryService> | undefined;
+  const deliveryQueue = (): Promise<BackgroundDeliveryService> =>
+    (backgroundDelivery ??= deliveryRuntime.runPromise(BackgroundDelivery));
+
+  const appHandler = async (env: Env) => {
+    const delivery = await deliveryQueue();
+
+    if (!options.cacheHandler) return getAppHandler(env, cryptoLayer, httpClientLayer, delivery);
 
     let handler = handlers.get(env);
 
     if (!handler) {
-      handler = getAppHandler(env, cryptoLayer, httpClientLayer, true);
+      handler = getAppHandler(env, cryptoLayer, httpClientLayer, delivery);
       handlers.set(env, handler);
     }
 
@@ -1459,6 +1486,9 @@ export const createApiRuntime = (
   };
 
   return {
+    /** Drain the host-owned delivery queue by closing its runtime scope. */
+    dispose: (): Promise<void> => deliveryRuntime.dispose(),
+
     async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
       const requestId = resolveRequestId(request);
       const startedAt = Date.now();
@@ -1554,10 +1584,8 @@ export const createApiRuntime = (
 
           if (trace) requestServices.set(Tracer.ParentSpan.key, trace.span);
 
-          response = await appHandler(env).handler(
-            deviceRequest,
-            Context.makeUnsafe(requestServices),
-          );
+          const handler = await appHandler(env);
+          response = await handler.handler(deviceRequest, Context.makeUnsafe(requestServices));
         }
       } catch (error) {
         uncaught = error;

@@ -153,7 +153,6 @@ import { ScepRepositoryLive } from "@mattrax/mdm-core";
 import {
   BackgroundDelivery,
   BackgroundDeliveryLive,
-  SharedBackgroundDeliveryLive,
   deliverQueuedWebhook,
   enqueueWebhookEvent,
 } from "@mattrax/mdm-core";
@@ -7823,11 +7822,12 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
       readonly webhookFetch?: typeof globalThis.fetch;
       readonly deliveryQueue?: BackgroundDeliveryOptions;
       /**
-       * Share one delivery queue across rebuilt request layers. Enable this in
-       * a hosted runtime; tests and short-lived hosts keep the scoped queue so
-       * disposing the layer still drains its work.
+       * A queue already built in the host's composition-root scope. Rebuilt
+       * request graphs reuse it instead of creating a worker pool per graph;
+       * the owner disposes that scope to drain the queue. Omit it to let this
+       * layer own a scoped queue.
        */
-      readonly isolateWideDelivery?: boolean;
+      readonly backgroundDelivery?: BackgroundDeliveryService;
       readonly authSecret?: string;
       readonly windowsOrganizationId?: string;
       readonly requireWindowsDeviceIdentity?: boolean;
@@ -7856,8 +7856,8 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
       }),
     ).pipe(
       Layer.provideMerge(
-        options?.isolateWideDelivery
-          ? SharedBackgroundDeliveryLive(options.deliveryQueue)
+        options?.backgroundDelivery
+          ? Layer.succeed(BackgroundDelivery, options.backgroundDelivery)
           : BackgroundDeliveryLive(options?.deliveryQueue),
       ),
     );

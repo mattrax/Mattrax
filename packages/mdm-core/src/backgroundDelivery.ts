@@ -3,7 +3,6 @@ import {
   Context,
   Deferred,
   Effect,
-  Exit,
   Fiber,
   FiberSet,
   Layer,
@@ -12,7 +11,6 @@ import {
   Queue,
   Ref,
   Schedule,
-  Scope,
 } from "effect";
 
 export type BackgroundDeliveryOptions = {
@@ -110,6 +108,13 @@ const failed = Metric.counter("mdm_background_delivery_failed_total", { incremen
  * lose the event: maintenance retries recover those rows. APNs wake-up pushes
  * are intentionally non-durable and may be dropped on crash or queue pressure;
  * devices still poll for commands.
+ *
+ * The layer scope owns the queue: closing it ends the queue and drains accepted
+ * work before returning. A host that rebuilds its request graph (for example a
+ * Worker that must not share a database socket) should build this layer once in
+ * a composition-root scope, or a `ManagedRuntime`, and provide the resulting
+ * {@link BackgroundDeliveryService} to each graph. Two hosts that build equal
+ * options in different scopes get independent queues.
  */
 export const BackgroundDeliveryLive = (
   options: BackgroundDeliveryOptions = {},
@@ -241,53 +246,3 @@ export const BackgroundDeliveryLive = (
     }),
   );
 
-const normalizedOptions = (options: BackgroundDeliveryOptions) => ({
-  capacity: positive(options.capacity, 100),
-  concurrency: positive(options.concurrency, 4),
-  maxAttempts: positive(options.maxAttempts, 3),
-  retryDelayMs: positive(options.retryDelayMs, 100),
-  shutdownTimeoutMs: positive(options.shutdownTimeoutMs, 15_000),
-});
-
-let sharedScope = Scope.makeUnsafe();
-const sharedDeliveries = new Map<string, Promise<BackgroundDeliveryService>>();
-
-/**
- * One delivery queue per isolate/process for a given configuration.
- *
- * The hosted Worker rebuilds its request service graph but must not create a
- * fresh four-worker queue for every request. This layer builds the queue once
- * in a module scope and returns the same service for every later graph with
- * the same options. Jobs still start workers lazily, and request keep-alives
- * are resolved when each job settles.
- */
-export const SharedBackgroundDeliveryLive = (
-  options: BackgroundDeliveryOptions = {},
-): Layer.Layer<BackgroundDelivery> =>
-  Layer.effect(
-    BackgroundDelivery,
-    Effect.promise(() => {
-      const key = JSON.stringify(normalizedOptions(options));
-      let pending = sharedDeliveries.get(key);
-
-      if (!pending) {
-        pending = Effect.runPromise(
-          Layer.buildWithScope(BackgroundDeliveryLive(options), sharedScope).pipe(
-            Effect.map((context) => Context.get(context, BackgroundDelivery)),
-          ),
-        );
-        sharedDeliveries.set(key, pending);
-      }
-
-      return pending;
-    }),
-  );
-
-/** Test hook: dispose the module-scoped queue and forget its cached service. */
-export const resetSharedBackgroundDelivery = async (): Promise<void> => {
-  sharedDeliveries.clear();
-  const scope = sharedScope;
-
-  sharedScope = Scope.makeUnsafe();
-  await Effect.runPromise(Scope.close(scope, Exit.void));
-};
