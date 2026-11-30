@@ -1,4 +1,4 @@
-import { DeviceId, ExecutionId, GroupId, RunId, ScriptId } from "@mattrax/crypto";
+import { DeviceId, ExecutionId, GroupId, ScriptId } from "@mattrax/crypto";
 import { Schema } from "effect";
 
 /**
@@ -709,8 +709,8 @@ export type ScriptExecutionsResponse = typeof ScriptExecutionsResponse.Type;
 
 /** Result posted by the on-device agent. Output is capped again server-side. */
 export const ScriptAgentResultRequest = Schema.Struct({
-  /** Agent-side run identity; retries reuse it and collapse to one row. */
-  runId: RunId.schema,
+  /** Execution row the agent is reporting; retries reuse it. */
+  runId: ExecutionId.schema,
   scriptId: ScriptId.schema,
   trigger: ScriptTriggerType,
   exitCode: Schema.optional(Schema.NullOr(Schema.Number)),
@@ -747,7 +747,7 @@ export const ScriptAgentScript = Schema.Struct({
   /** Content digest; changes mean the agent needs to run install triggers. */
   digest: Schema.String,
   /** Set when a manual run is queued; consumed by the agent exactly once. */
-  runId: Schema.optional(Schema.NullOr(RunId.schema)),
+  runId: Schema.optional(Schema.NullOr(ExecutionId.schema)),
   runExpiresAt: Schema.optional(Schema.NullOr(Schema.String)),
 });
 

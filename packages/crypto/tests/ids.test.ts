@@ -12,13 +12,18 @@ describe("typed identifiers", () => {
     expect(newId()).toMatch(/^[0-9a-f]{24}$/);
   });
 
-  it("keeps identifier kinds distinct at runtime", () => {
+  it("keeps prefixes distinct without rejecting legacy wire values", () => {
     const tenant = TenantId.make();
+    const device = DeviceId.make();
 
-    expect(TenantId.is(tenant)).toBe(true);
-    expect(DeviceId.is(tenant)).toBe(false);
+    expect(tenant.startsWith("tn_")).toBe(true);
+    expect(device.startsWith("dv_")).toBe(true);
+
+    // Wire brands are nominal only: legacy and test ids stay decodable.
+    expect(TenantId.is("legacy-segment")).toBe(true);
+    expect(DeviceId.is("legacy-segment")).toBe(true);
     expect(Schema.is(TenantId.schema)(tenant)).toBe(true);
-    expect(Schema.is(DeviceId.schema)(tenant)).toBe(false);
+    expect(Schema.is(DeviceId.schema)(tenant)).toBe(true);
   });
 
   it("brands URL segments without changing their value", () => {

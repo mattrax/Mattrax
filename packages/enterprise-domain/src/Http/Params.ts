@@ -8,7 +8,6 @@ import {
   DashboardId,
   DeploymentId,
   DeviceId,
-  EnrollmentId,
   FleetMigrationId,
   GroupId,
   InstallerId,
@@ -34,255 +33,240 @@ import { Schema } from "effect";
 
 export { AppleUserActionName };
 
-/**
- * Route segments are not validated here.
- *
- * The wire accepts legacy and test ids that do not carry the entity prefix, so
- * every param decodes as a plain string and only its *type* is narrowed to the
- * entity's nominal id. A handler that needs the prefix to be trustworthy calls
- * the factory's `is`/`fromParam` at the boundary. Narrowing here still catches
- * the important mistake: passing `:tenantId` where a device id is expected.
- */
-const param = <S extends Schema.Schema<unknown>>(_schema: S): S =>
-  // oxlint-disable-next-line quality/no-chained-type-assertions -- Route params decode as plain strings; this only restores the nominal type.
-  Schema.String as unknown as S;
+export const IdParam = { id: Schema.String };
 
-export const IdParam = { id: param(EnrollmentId.schema) };
-
-export const TenantParam = { tenantId: param(TenantId.schema) };
-
-export const TenantIdParam = { tenantId: param(TenantId.schema), id: Schema.String };
+export const TenantParam = { tenantId: TenantId.schema };
 
 export const TenantDeviceParam = {
-  tenantId: param(TenantId.schema),
-  id: param(DeviceId.schema),
+  tenantId: TenantId.schema,
+  id: DeviceId.schema,
 };
 
 export const TenantGroupParam = {
-  tenantId: param(TenantId.schema),
-  id: param(GroupId.schema),
+  tenantId: TenantId.schema,
+  id: GroupId.schema,
 };
 
 export const TenantPolicyParam = {
-  tenantId: param(TenantId.schema),
-  id: param(PolicyId.schema),
+  tenantId: TenantId.schema,
+  id: PolicyId.schema,
 };
 
 export const TenantApplicationParam = {
-  tenantId: param(TenantId.schema),
-  id: param(ApplicationId.schema),
+  tenantId: TenantId.schema,
+  id: ApplicationId.schema,
 };
 
 export const TenantScriptParam = {
-  tenantId: param(TenantId.schema),
-  id: param(ScriptId.schema),
+  tenantId: TenantId.schema,
+  id: ScriptId.schema,
 };
 
 export const TenantRestrictedSoftwareParam = {
-  tenantId: param(TenantId.schema),
-  id: param(RestrictedSoftwareId.schema),
+  tenantId: TenantId.schema,
+  id: RestrictedSoftwareId.schema,
 };
 
 export const TenantBackupParam = {
-  tenantId: param(TenantId.schema),
-  id: param(BackupId.schema),
+  tenantId: TenantId.schema,
+  id: BackupId.schema,
 };
 
 export const TenantDirectoryUserParam = {
-  tenantId: param(TenantId.schema),
-  id: param(UserId.schema),
+  tenantId: TenantId.schema,
+  id: UserId.schema,
 };
 
 export const TenantHandoverParam = {
-  tenantId: param(TenantId.schema),
-  archiveId: param(ArchiveId.schema),
+  tenantId: TenantId.schema,
+  archiveId: ArchiveId.schema,
 };
 
 /** One Windows diagnostic archive under a device. */
 export const TenantDiagnosticsParam = {
-  tenantId: param(TenantId.schema),
-  id: param(DeviceId.schema),
+  tenantId: TenantId.schema,
+  id: DeviceId.schema,
   archiveId: Schema.String,
 };
 
 /** One escrowed BitLocker key under a device. */
 export const TenantBitlockerKeyParam = {
-  tenantId: param(TenantId.schema),
-  id: param(DeviceId.schema),
+  tenantId: TenantId.schema,
+  id: DeviceId.schema,
   keyId: Schema.String,
 };
 
 export const TenantInvitationParam = {
-  tenantId: param(TenantId.schema),
-  invitationId: param(InvitationId.schema),
+  tenantId: TenantId.schema,
+  invitationId: InvitationId.schema,
 };
 
 export const TenantAccountParam = {
-  tenantId: param(TenantId.schema),
-  accountId: param(AccountId.schema),
+  tenantId: TenantId.schema,
+  accountId: AccountId.schema,
 };
 
-export const AccountParam = { accountId: param(AccountId.schema) };
+export const AccountParam = { accountId: AccountId.schema };
 
 export const TenantScopeTagParam = {
-  tenantId: param(TenantId.schema),
-  tagId: param(ScopeTagId.schema),
+  tenantId: TenantId.schema,
+  tagId: ScopeTagId.schema,
 };
 
 export const TenantSerialParam = {
-  tenantId: param(TenantId.schema),
+  tenantId: TenantId.schema,
   serial: Schema.String,
 };
 
 export const TenantAdamIdParam = {
-  tenantId: param(TenantId.schema),
+  tenantId: TenantId.schema,
   adamId: Schema.String,
 };
 
 export const TenantApplicationDownloadParam = {
-  tenantId: param(TenantId.schema),
-  id: param(ApplicationId.schema),
+  tenantId: TenantId.schema,
+  id: ApplicationId.schema,
   sha256: Schema.String,
 };
 
 export const TenantApplicationInstallerParam = {
-  tenantId: param(TenantId.schema),
-  id: param(ApplicationId.schema),
-  installerId: param(InstallerId.schema),
+  tenantId: TenantId.schema,
+  id: ApplicationId.schema,
+  installerId: InstallerId.schema,
 };
 
 export const TenantApplicationInstallerDownloadParam = {
-  tenantId: param(TenantId.schema),
-  id: param(ApplicationId.schema),
-  installerId: param(InstallerId.schema),
+  tenantId: TenantId.schema,
+  id: ApplicationId.schema,
+  installerId: InstallerId.schema,
   sha256: Schema.String,
 };
 
 export const TenantPolicyApplicationParam = {
-  tenantId: param(TenantId.schema),
-  id: param(PolicyId.schema),
+  tenantId: TenantId.schema,
+  id: PolicyId.schema,
   sha256: Schema.String,
 };
 
 export const TenantDeploymentParam = {
-  tenantId: param(TenantId.schema),
-  id: param(PolicyId.schema),
-  deploymentId: param(DeploymentId.schema),
+  tenantId: TenantId.schema,
+  id: PolicyId.schema,
+  deploymentId: DeploymentId.schema,
 };
 
 export const TenantGroupIdParam = {
-  tenantId: param(TenantId.schema),
-  groupId: param(GroupId.schema),
+  tenantId: TenantId.schema,
+  groupId: GroupId.schema,
 };
 
 export const TenantPolicyVersionParam = {
-  tenantId: param(TenantId.schema),
-  id: param(PolicyId.schema),
+  tenantId: TenantId.schema,
+  id: PolicyId.schema,
   version: Schema.String,
 };
 
 export const TenantUserParam = {
-  tenantId: param(TenantId.schema),
-  userId: param(UserId.schema),
+  tenantId: TenantId.schema,
+  userId: UserId.schema,
 };
 
 export const TenantPreRegistrationParam = {
-  tenantId: param(TenantId.schema),
-  id: param(PreRegistrationId.schema),
+  tenantId: TenantId.schema,
+  id: PreRegistrationId.schema,
 };
 
 /** A user channel is addressed by the device plus Apple's opaque user id. */
 export const TenantDeviceUserParam = {
-  tenantId: param(TenantId.schema),
+  tenantId: TenantId.schema,
   id: Schema.String,
   userId: Schema.String,
 };
 
 export const TenantAttributeParam = {
-  tenantId: param(TenantId.schema),
-  attributeId: param(AttributeId.schema),
+  tenantId: TenantId.schema,
+  attributeId: AttributeId.schema,
 };
 
 /** One attribute's value on one device (device id is `:id`). */
 export const TenantDeviceAttributeParam = {
-  tenantId: param(TenantId.schema),
-  id: param(DeviceId.schema),
-  attributeId: param(AttributeId.schema),
+  tenantId: TenantId.schema,
+  id: DeviceId.schema,
+  attributeId: AttributeId.schema,
 };
 
 export const TenantWebhookParam = {
-  tenantId: param(TenantId.schema),
-  webhookId: param(WebhookId.schema),
+  tenantId: TenantId.schema,
+  webhookId: WebhookId.schema,
 };
 
 export const TenantWebhookDeliveryParam = {
-  tenantId: param(TenantId.schema),
-  webhookId: param(WebhookId.schema),
-  deliveryId: param(WebhookDeliveryId.schema),
+  tenantId: TenantId.schema,
+  webhookId: WebhookId.schema,
+  deliveryId: WebhookDeliveryId.schema,
 };
 
 export const TenantAutopilotDeviceParam = {
-  tenantId: param(TenantId.schema),
+  tenantId: TenantId.schema,
   serial: Schema.String,
 };
 
 export const TenantAutopilotProfileParam = {
-  tenantId: param(TenantId.schema),
+  tenantId: TenantId.schema,
   profileId: Schema.String,
 };
 
 export const TenantMigrationParam = {
-  tenantId: param(TenantId.schema),
-  migrationId: param(FleetMigrationId.schema),
+  tenantId: TenantId.schema,
+  migrationId: FleetMigrationId.schema,
 };
 
 export const TenantMigrationEntryParam = {
-  tenantId: param(TenantId.schema),
-  migrationId: param(FleetMigrationId.schema),
-  entryId: param(MigrationEntryId.schema),
+  tenantId: TenantId.schema,
+  migrationId: FleetMigrationId.schema,
+  entryId: MigrationEntryId.schema,
 };
 
 export const TenantDeviceViewParam = {
-  tenantId: param(TenantId.schema),
-  viewId: param(ViewId.schema),
+  tenantId: TenantId.schema,
+  viewId: ViewId.schema,
 };
 
 export const TenantDashboardParam = {
-  tenantId: param(TenantId.schema),
-  dashboardId: param(DashboardId.schema),
+  tenantId: TenantId.schema,
+  dashboardId: DashboardId.schema,
 };
 
 export const TenantDashboardWidgetParam = {
-  tenantId: param(TenantId.schema),
-  dashboardId: param(DashboardId.schema),
-  widgetId: param(WidgetId.schema),
+  tenantId: TenantId.schema,
+  dashboardId: DashboardId.schema,
+  widgetId: WidgetId.schema,
 };
 
 export const TenantDashboardReportParam = {
-  tenantId: param(TenantId.schema),
-  dashboardId: param(DashboardId.schema),
-  reportId: param(ReportId.schema),
+  tenantId: TenantId.schema,
+  dashboardId: DashboardId.schema,
+  reportId: ReportId.schema,
 };
 
 export const TenantRoleParam = {
-  tenantId: param(TenantId.schema),
-  roleId: param(RoleId.schema),
+  tenantId: TenantId.schema,
+  roleId: RoleId.schema,
 };
 
 export const TenantApprovalParam = {
-  tenantId: param(TenantId.schema),
-  approvalId: param(RequestId.schema),
+  tenantId: TenantId.schema,
+  approvalId: RequestId.schema,
 };
 
 export const TenantApprovalPolicyParam = {
-  tenantId: param(TenantId.schema),
-  policyId: param(PolicyId.schema),
+  tenantId: TenantId.schema,
+  policyId: PolicyId.schema,
 };
 
 /** The SCIM token is issued by Mattrax and always carries its prefix. */
 export const TenantTokenParam = {
-  tenantId: param(TenantId.schema),
-  tokenId: param(TokenId.schema),
+  tenantId: TenantId.schema,
+  tokenId: TokenId.schema,
 };
 
 export const McpConnectionParam = { connectionId: Schema.String };

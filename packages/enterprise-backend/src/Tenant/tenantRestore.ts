@@ -1,4 +1,4 @@
-import { ApplicationId, AuditId, DeploymentId, GroupId, InstallerId, PolicyId, PreRegistrationId, UserId } from "@mattrax/crypto";
+import { ApplicationId, AuditId, DeploymentId, EnrollmentId, GroupId, InstallerId, PolicyId, PreRegistrationId, UserId } from "@mattrax/crypto";
 import { Data, Effect, Option, Schema } from "effect";
 import { eq, inArray } from "drizzle-orm";
 import {
@@ -1479,7 +1479,7 @@ export const applyTenantBundle = (
             .where(eq(schema.enterpriseEnrollment.organizationId, organization.id));
         else
           yield* tx.insert(schema.enterpriseEnrollment).values({
-            id: organization.id,
+            id: EnrollmentId.make(),
             organizationId: organization.id,
             ...value,
             createdAt: timestamp,

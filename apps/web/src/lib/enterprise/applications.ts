@@ -1,6 +1,7 @@
 import type {
   ApplicationInstallerInput,
   CreateApplicationRequest,
+  PatchApplicationAssignmentsRequest,
   PatchApplicationRequest,
   PatchApplicationStorefrontsRequest,
   RefreshApplicationStorefrontsRequest,
@@ -61,18 +62,7 @@ export const createApplicationsClient = () => ({
   patchApplicationAssignments: (
     tenantId: RouteParam,
     id: RouteParam,
-    payload: {
-      assign?: {
-        groups?: readonly string[];
-        userGroups?: readonly string[];
-        devices?: readonly string[];
-      };
-      unassign?: {
-        groups?: readonly string[];
-        userGroups?: readonly string[];
-        devices?: readonly string[];
-      };
-    },
+    payload: PatchApplicationAssignmentsRequest,
   ) =>
     endpoint((api) =>
       api.patchApplicationAssignments({

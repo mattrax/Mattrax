@@ -7900,8 +7900,16 @@ describe("tenant SCEP CA", () => {
     expect(challenges()).toHaveLength(1);
 
     // Resetting issues a new enrollment id and drops every unused challenge.
-    await runEffect(context.service.resetTenantEnrollment(request(context.headers), tenant.id));
+    const reset = await runEffect(
+      context.service.resetTenantEnrollment(request(context.headers), tenant.id),
+    );
     expect(challenges()).toHaveLength(0);
+
+    const resetSettings = await runEffect(
+      context.service.getTenantEnrollment(request(context.headers), tenant.id),
+    );
+    expect(resetSettings.id).toBe(reset.id);
+    expect(resetSettings.id).toMatch(/^en_/);
   });
 
   it("honours a configured enrollment challenge lifetime", async () => {

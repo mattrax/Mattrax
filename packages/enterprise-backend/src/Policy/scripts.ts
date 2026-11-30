@@ -1,4 +1,4 @@
-import { DeviceId, ExecutionId, RunId, ScriptId } from "@mattrax/crypto";
+import { DeviceId, ExecutionId, ScriptId } from "@mattrax/crypto";
 import { Effect, Option, Schema } from "effect";
 import { and, asc, desc, eq, inArray, lt } from "drizzle-orm";
 import { schema as s } from "@mattrax/enterprise-core";
@@ -1049,7 +1049,7 @@ export const scriptAgentSync = (
         environment: [...environmentOf(script)],
         trigger: triggerOf(script),
         digest: yield* Effect.promise(() => scriptDigest(script)),
-        runId: run?.id ? RunId.fromParam(run.id) : null,
+        runId: run?.id ? ExecutionId.fromParam(run.id) : null,
         runExpiresAt: iso(run?.expiresAt ?? null),
       });
     }

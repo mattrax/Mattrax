@@ -1,4 +1,4 @@
-import { DeviceId, GroupId, RestrictedSoftwareId, RuleId, ViolationId } from "@mattrax/crypto";
+import { DeviceId, GroupId, RestrictedSoftwareId, ViolationId } from "@mattrax/crypto";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { Effect } from "effect";
 import {
@@ -598,7 +598,7 @@ const toViolation = (input: {
   readonly deviceName: string;
 }): RestrictedSoftwareViolationInfo => ({
   id: ViolationId.fromParam(input.violation.id),
-  ruleId: RuleId.fromParam(input.violation.restrictedSoftwareId),
+  ruleId: RestrictedSoftwareId.fromParam(input.violation.restrictedSoftwareId),
   ruleName: input.rule?.name ?? "Deleted rule",
   action: input.violation.action as RestrictedSoftwareViolationInfo["action"],
   platform: input.violation.platform,

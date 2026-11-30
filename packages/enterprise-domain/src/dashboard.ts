@@ -230,7 +230,7 @@ export type PatchDashboardWidgetRequest = typeof PatchDashboardWidgetRequest.Typ
 export const DashboardLayoutRequest = Schema.Struct({
   widgets: Schema.Array(
     Schema.Struct({
-      id: Schema.String,
+      id: WidgetId.schema,
       x: Schema.optional(Schema.Number),
       y: Schema.optional(Schema.Number),
       w: Schema.optional(Schema.Number),

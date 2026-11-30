@@ -1,4 +1,4 @@
-import { AccountId, InvitationId } from "@mattrax/crypto";
+import { AccountId } from "@mattrax/crypto";
 import { useParams } from "@solidjs/router";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
@@ -114,7 +114,11 @@ type InvitationFilter = "active" | "accepted" | "canceled" | "all";
  */
 const OPTIMISTIC_ROW_PREFIX = "optimistic:";
 
-const isOptimisticRow = (id: string) => id.startsWith(OPTIMISTIC_ROW_PREFIX);
+type OptimisticInvitationId = `optimistic:${string}`;
+type OptimisticInvitation = Omit<TenantInvitation, "id"> & { id: OptimisticInvitationId };
+
+const isOptimisticRow = (id: string | OptimisticInvitationId) =>
+  id.startsWith(OPTIMISTIC_ROW_PREFIX);
 
 const matchesFilter = (item: TenantInvitation, filter: InvitationFilter) => {
   const status = effectiveStatus(item);
@@ -392,13 +396,13 @@ export default function AdministratorsSettingsPage() {
   };
 
   /** The invitation row the invite form submitted, before the server answers. */
-  const optimisticInvitation = (): TenantInvitation => {
+  const optimisticInvitation = (): OptimisticInvitation => {
     const choice = selectedChoice();
     const author = session().data?.user;
     const timestamp = new Date().toISOString();
 
     return {
-      id: InvitationId.fromParam(`${OPTIMISTIC_ROW_PREFIX}${timestamp}`),
+      id: `${OPTIMISTIC_ROW_PREFIX}${timestamp}`,
       email: email().trim(),
       role: choice?.roleId ? "member" : (choice?.role ?? "member"),
       roleId: choice?.roleId ?? null,
@@ -451,11 +455,11 @@ export default function AdministratorsSettingsPage() {
     onMutate: async () => {
       const invitation = optimisticInvitation();
 
-      return optimisticallyUpdateCollection(
+      return optimisticallyUpdateCollection<"invitations", TenantInvitation | OptimisticInvitation>(
         qc,
         enterpriseKeys.invitations(params.tenantId),
         "invitations",
-        (rows: TenantInvitation[]) => [invitation, ...rows],
+        (rows) => [invitation, ...rows],
       );
     },
     onSuccess: (result) => {

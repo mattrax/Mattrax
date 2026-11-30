@@ -1,4 +1,4 @@
-import { DeviceId, GroupId, RestrictedSoftwareId, RuleId, ViolationId } from "@mattrax/crypto";
+import { DeviceId, GroupId, RestrictedSoftwareId, ViolationId } from "@mattrax/crypto";
 import { Schema } from "effect";
 
 /**
@@ -542,7 +542,7 @@ export type PatchRestrictedSoftwareAssignmentsRequest =
 
 export const RestrictedSoftwareViolationInfo = Schema.Struct({
   id: ViolationId.schema,
-  ruleId: RuleId.schema,
+  ruleId: RestrictedSoftwareId.schema,
   ruleName: Schema.String,
   action: RestrictedSoftwareAction,
   platform: RestrictedSoftwarePlatform,
@@ -606,7 +606,7 @@ export type DeviceRestrictedSoftwareResponse = typeof DeviceRestrictedSoftwareRe
  * nothing to do. `detail` is bounded by the server before it is stored.
  */
 export const RestrictedSoftwareAgentResultRequest = Schema.Struct({
-  ruleId: RuleId.schema,
+  ruleId: RestrictedSoftwareId.schema,
   action: RestrictedSoftwareAction,
   status: Schema.Literals(["succeeded", "failed", "skipped"]),
   detail: Schema.optional(Schema.NullOr(Schema.String)),

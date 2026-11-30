@@ -1,4 +1,4 @@
-import { DeviceId, GroupId, RunId } from "@mattrax/crypto";
+import { DeviceId, ExecutionId, GroupId } from "@mattrax/crypto";
 import { describe, expect, it } from "vitest";
 import { Effect } from "effect";
 import {
@@ -390,7 +390,7 @@ describe("agent sync and result ingestion", () => {
         db,
         { id: "dv_device-1", organizationId: orgId },
         {
-          runId: RunId.fromParam(queued.target.executionId),
+          runId: ExecutionId.fromParam(queued.target.executionId),
           scriptId: id,
           trigger: "manual",
           exitCode: 0,
@@ -426,7 +426,7 @@ describe("agent sync and result ingestion", () => {
         db,
         { id: "dv_device-1", organizationId: orgId },
         {
-          runId: RunId.fromParam(queued.target.executionId),
+          runId: ExecutionId.fromParam(queued.target.executionId),
           scriptId: id,
           trigger: "manual",
           exitCode: 0,
@@ -460,7 +460,7 @@ describe("agent sync and result ingestion", () => {
         db,
         { id: "dv_device-1", organizationId: orgId },
         {
-          runId: RunId.fromParam("rn_install-abc"),
+          runId: ExecutionId.fromParam("exe_install-abc"),
           scriptId: id,
           trigger: "install",
           exitCode: 1,
@@ -488,7 +488,7 @@ describe("agent sync and result ingestion", () => {
         db,
         { id: "dv_device-1", organizationId: orgId },
         {
-          runId: RunId.fromParam("rn_forged-run"),
+          runId: ExecutionId.fromParam("exe_forged-run"),
           scriptId: id,
           trigger: "interval",
           exitCode: 0,
@@ -514,7 +514,7 @@ describe("agent sync and result ingestion", () => {
       recordScriptAgentResult(
         db,
         { id: "dv_device-1", organizationId: otherOrgId },
-        { runId: RunId.fromParam("rn_x"), scriptId: id, trigger: "manual", exitCode: 0, stdout: "", stderr: "" },
+        { runId: ExecutionId.fromParam("exe_x"), scriptId: id, trigger: "manual", exitCode: 0, stdout: "", stderr: "" },
         now,
       ),
     );
@@ -528,7 +528,7 @@ describe("agent sync and result ingestion", () => {
         recordScriptAgentResult(
           db,
           { id: "dv_device-1", organizationId: orgId },
-          { runId: RunId.fromParam("rn_y"), scriptId: id, trigger: "manual", exitCode: 0, stdout: "", stderr: "" },
+          { runId: ExecutionId.fromParam("exe_y"), scriptId: id, trigger: "manual", exitCode: 0, stdout: "", stderr: "" },
           now,
         ),
       ),

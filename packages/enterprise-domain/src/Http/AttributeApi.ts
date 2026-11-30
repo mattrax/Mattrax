@@ -32,6 +32,8 @@ import { PolicyDeploymentProgressResponse } from "../PolicyDeployment.js";
 import { IdParam } from "./Params.js";
 import { TenantAttributeParam } from "./Params.js";
 import { TenantGroupIdParam } from "./Params.js";
+import { TenantGroupParam } from "./Params.js";
+import { TenantPolicyParam } from "./Params.js";
 import { TenantPolicyVersionParam } from "./Params.js";
 import { TenantDeviceAttributeParam } from "./Params.js";
 import { TenantDeviceParam } from "./Params.js";
@@ -129,7 +131,7 @@ export const enterpriseAttributeApi = HttpApiGroup.make("EnterpriseAttribute")
     // the compiler's size limit; this group already serves traffic.
     HttpApiEndpoint.get("getPolicyScope", "/v1/tenants/:tenantId/policies/:id/scope", {
       error: EnterpriseTenantReadErrors,
-      params: TenantDeviceParam,
+      params: TenantPolicyParam,
       success: PolicyScopeSummary,
     }),
   )
@@ -155,7 +157,7 @@ export const enterpriseAttributeApi = HttpApiGroup.make("EnterpriseAttribute")
   .add(
     HttpApiEndpoint.get("getGroupScope", "/v1/tenants/:tenantId/groups/:id/scope", {
       error: EnterpriseTenantReadErrors,
-      params: TenantDeviceParam,
+      params: TenantGroupParam,
       success: GroupScopeSummary,
     }),
   )

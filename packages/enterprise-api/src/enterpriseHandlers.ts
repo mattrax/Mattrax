@@ -7430,7 +7430,7 @@ export const createEnterpriseService = ({
   });
 
   const rowEnrollment = (row: EnterpriseEnrollment) => ({
-    id: row.id,
+    id: EnrollmentId.fromParam(row.id),
     code: row.code,
     enabledApple: row.enabledApple,
     enabledWindows: row.enabledWindows,
@@ -13008,7 +13008,7 @@ export const createEnterpriseService = ({
               updatedAt: timestamp,
             });
             yield* tx.insert(schema.enterpriseEnrollment).values({
-              id: tenantId,
+              id: EnrollmentId.make(),
               organizationId: tenantId,
               code: enrollment?.code?.trim() || null,
               enabledApple: enrollment?.enabledApple,
@@ -19137,7 +19137,7 @@ export const createEnterpriseService = ({
         return {
           attempts: attempts.map((attempt) => ({
             id: attempt.id,
-            enrollmentId: attempt.enrollmentId,
+            enrollmentId: EnrollmentId.fromParam(attempt.enrollmentId),
             platform: attempt.platform,
             outcome: attempt.outcome,
             detail: attempt.detail,

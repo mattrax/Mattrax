@@ -1,4 +1,4 @@
-import { RestrictedSoftwareId, ScriptId } from "@mattrax/crypto";
+import { DeviceId, RestrictedSoftwareId, ScriptId } from "@mattrax/crypto";
 import type { RouteParam } from "./transport";
 import { required, migrationEndpoint, restrictedSoftwareEndpoint, scriptEndpoint } from "./transport";
 import type { CreateFleetMigrationRequest, IssueFleetMigrationUnenrolRequest, CreateScriptRequest, PatchScriptRequest, PatchScriptAssignmentsRequest, RunScriptRequest, ScriptSettings, CreateRestrictedSoftwareRequest, PatchRestrictedSoftwareRequest, PatchRestrictedSoftwareAssignmentsRequest } from "@mattrax/enterprise-domain/client";
@@ -76,7 +76,10 @@ export const createSoftwareClient = () => ({
   getDeviceRestrictedSoftware: (tenantId: RouteParam, id: RouteParam) =>
     restrictedSoftwareEndpoint((api) =>
       api.getDeviceRestrictedSoftware({
-        params: { tenantId: required(tenantId, "tenantId"), id: RestrictedSoftwareId.fromParam(required(id, "id")) },
+        params: {
+          tenantId: required(tenantId, "tenantId"),
+          id: DeviceId.fromParam(required(id, "id")),
+        },
       }),
     ),
   listScripts: (tenantId: RouteParam) =>

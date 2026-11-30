@@ -1,7 +1,6 @@
 import { DeviceId, GroupId, PolicyId, UserId } from "@mattrax/crypto";
 import { Schema } from "effect";
 import type { DeviceRow } from "./Device.js";
-import { GroupPolicyRelation } from "./Group.js";
 import type { GroupRow } from "./Group.js";
 import { JsonRecord } from "./Errors.js";
 import { NullableString } from "./Errors.js";
@@ -199,6 +198,16 @@ export const DownloadPolicyApplicationResponse = Schema.Struct({
 
 export type DownloadPolicyApplicationResponse = typeof DownloadPolicyApplicationResponse.Type;
 
+/** A device group assigned to a policy; the id is the group, not the policy. */
+export const PolicyGroupRelation = Schema.Struct({
+  id: GroupId.schema,
+  name: Schema.String,
+  mode: PolicyAssignmentMode,
+  priority: Schema.Number,
+});
+
+export type PolicyGroupRelation = typeof PolicyGroupRelation.Type;
+
 export const PolicyAssignmentUser = Schema.Struct({
   id: UserId.schema,
   name: Schema.String,
@@ -220,7 +229,7 @@ export const PolicyAssignmentUserGroup = Schema.Struct({
 export type PolicyAssignmentUserGroup = typeof PolicyAssignmentUserGroup.Type;
 
 export const PolicyAssignmentsResponse = Schema.Struct({
-  groups: Schema.Array(GroupPolicyRelation),
+  groups: Schema.Array(PolicyGroupRelation),
   devices: Schema.Array(
     Schema.Struct({
       id: DeviceId.schema,
@@ -274,11 +283,11 @@ export const EffectivePolicyConfiguration = Schema.Struct({
   policyName: Schema.String,
   priority: Schema.Number,
   scope: EffectivePolicyScope,
-  groupIds: Schema.Array(Schema.String),
+  groupIds: Schema.Array(GroupId.schema),
   groupNames: Schema.Array(Schema.String),
-  userIds: Schema.optional(Schema.Array(Schema.String)),
+  userIds: Schema.optional(Schema.Array(UserId.schema)),
   userNames: Schema.optional(Schema.Array(Schema.String)),
-  userGroupIds: Schema.optional(Schema.Array(Schema.String)),
+  userGroupIds: Schema.optional(Schema.Array(GroupId.schema)),
   userGroupNames: Schema.optional(Schema.Array(Schema.String)),
   hash: Schema.String,
 });
@@ -290,11 +299,11 @@ export const EffectivePolicyContributor = Schema.Struct({
   policyName: Schema.String,
   priority: Schema.Number,
   scope: EffectivePolicyScope,
-  groupIds: Schema.Array(Schema.String),
+  groupIds: Schema.Array(GroupId.schema),
   groupNames: Schema.Array(Schema.String),
-  userIds: Schema.optional(Schema.Array(Schema.String)),
+  userIds: Schema.optional(Schema.Array(UserId.schema)),
   userNames: Schema.optional(Schema.Array(Schema.String)),
-  userGroupIds: Schema.optional(Schema.Array(Schema.String)),
+  userGroupIds: Schema.optional(Schema.Array(GroupId.schema)),
   userGroupNames: Schema.optional(Schema.Array(Schema.String)),
   kinds: Schema.Array(Schema.String),
 });
@@ -318,11 +327,11 @@ export const EffectivePolicyOverride = Schema.Struct({
   policyName: Schema.String,
   priority: Schema.Number,
   scope: EffectivePolicyScope,
-  groupIds: Schema.Array(Schema.String),
+  groupIds: Schema.Array(GroupId.schema),
   groupNames: Schema.Array(Schema.String),
-  userIds: Schema.optional(Schema.Array(Schema.String)),
+  userIds: Schema.optional(Schema.Array(UserId.schema)),
   userNames: Schema.optional(Schema.Array(Schema.String)),
-  userGroupIds: Schema.optional(Schema.Array(Schema.String)),
+  userGroupIds: Schema.optional(Schema.Array(GroupId.schema)),
   userGroupNames: Schema.optional(Schema.Array(Schema.String)),
   reason: EffectivePolicyOverrideReason,
 });
@@ -342,11 +351,11 @@ export const EffectivePolicyExclusion = Schema.Struct({
   policyId: PolicyId.schema,
   policyName: Schema.String,
   scope: EffectivePolicyScope,
-  groupId: Schema.NullOr(Schema.String),
+  groupId: Schema.NullOr(GroupId.schema),
   groupName: Schema.NullOr(Schema.String),
-  userIds: Schema.optional(Schema.Array(Schema.String)),
+  userIds: Schema.optional(Schema.Array(UserId.schema)),
   userNames: Schema.optional(Schema.Array(Schema.String)),
-  userGroupId: Schema.optional(Schema.NullOr(Schema.String)),
+  userGroupId: Schema.optional(Schema.NullOr(GroupId.schema)),
   userGroupName: Schema.optional(Schema.NullOr(Schema.String)),
   kinds: Schema.Array(Schema.String),
   effective: Schema.Boolean,

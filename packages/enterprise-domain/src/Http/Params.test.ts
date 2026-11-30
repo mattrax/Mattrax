@@ -1,7 +1,6 @@
-import { DeviceId, PolicyId, TenantId, TokenId } from "@mattrax/crypto";
+import { TenantId, TokenId } from "@mattrax/crypto";
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
-import { PatchPolicyAssignmentsRequest } from "../Policy.js";
 import { TenantTokenParam } from "./Params.js";
 
 describe("branded entity ids at the HTTP boundary", () => {
@@ -28,13 +27,5 @@ describe("branded entity ids at the HTTP boundary", () => {
       tenantId: "tenant-1",
       tokenId: "token-1",
     });
-  });
-
-  it("rejects a policy id where a device assignment is required", () => {
-    const decode = Schema.decodeUnknownSync(PatchPolicyAssignmentsRequest);
-    const device = DeviceId.make();
-
-    expect(decode({ assign: [device] }).assign).toEqual([device]);
-    expect(() => decode({ assign: [PolicyId.make()] })).toThrow();
   });
 });

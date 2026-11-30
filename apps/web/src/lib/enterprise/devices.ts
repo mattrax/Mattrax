@@ -191,13 +191,19 @@ export const createDevicesClient = () => ({
   getPolicyScope: (tenantId: RouteParam, id: RouteParam) =>
     attributeEndpoint((api) =>
       api.getPolicyScope({
-        params: { tenantId: required(tenantId, "tenantId"), id: DeviceId.fromParam(required(id, "id")) },
+        params: {
+          tenantId: required(tenantId, "tenantId"),
+          id: PolicyId.fromParam(required(id, "id")),
+        },
       }),
     ),
   getGroupScope: (tenantId: RouteParam, id: RouteParam) =>
     attributeEndpoint((api) =>
       api.getGroupScope({
-        params: { tenantId: required(tenantId, "tenantId"), id: DeviceId.fromParam(required(id, "id")) },
+        params: {
+          tenantId: required(tenantId, "tenantId"),
+          id: GroupId.fromParam(required(id, "id")),
+        },
       }),
     ),
   listDevicePreRegistrations: (tenantId: RouteParam) =>

@@ -21,7 +21,7 @@ import {
   EnterpriseTenantReadErrors,
   EnterpriseTenantWriteErrors,
 } from "../Errors.js";
-import { TenantParam, TenantRestrictedSoftwareParam } from "./Params.js";
+import { TenantDeviceParam, TenantParam, TenantRestrictedSoftwareParam } from "./Params.js";
 
 /**
  * Tenant configuration surface for restricted software.
@@ -110,7 +110,7 @@ export const restrictedSoftwareApi = HttpApiGroup.make("RestrictedSoftwareApi")
       "/v1/tenants/:tenantId/devices/:id/restricted-software",
       {
         error: EnterpriseTenantReadErrors,
-        params: TenantRestrictedSoftwareParam,
+        params: TenantDeviceParam,
         success: DeviceRestrictedSoftwareResponse,
       },
     ),
