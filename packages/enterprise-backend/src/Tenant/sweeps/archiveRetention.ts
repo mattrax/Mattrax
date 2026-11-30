@@ -1,7 +1,6 @@
 import { and, inArray, isNotNull, lt, or } from "drizzle-orm";
 import { Effect } from "effect";
-import { Db, schema as s } from "@mattrax/enterprise-core";
-import type { R2Bucket } from "@mattrax/enterprise-core";
+import { Db, R2, schema as s } from "@mattrax/enterprise-core";
 import { TENANT_DELETION_LOG_RETENTION_DAYS } from "../tenantTeardown.ts";
 import { DAY_MS } from "./shared.ts";
 
@@ -14,13 +13,6 @@ export type ArchiveRetentionSweepOptions = {
    * forever. Set to `0` to keep them indefinitely.
    */
   readonly tenantDeletionLogRetentionDays?: number;
-  /**
-   * Object storage for expired handover and diagnostic archives. When present,
-   * the sweep deletes the sealed object before the row. Without it the rows are
-   * still pruned where that cannot orphan bytes; a deployment in that position
-   * must configure an R2 lifecycle rule on the archive prefixes.
-   */
-  readonly storage?: R2Bucket;
 };
 
 export type ArchiveRetentionSweepResult = {
@@ -44,9 +36,10 @@ export type ArchiveRetentionSweepResult = {
  */
 export const runArchiveRetentionSweep = (
   options: ArchiveRetentionSweepOptions = {},
-): Effect.Effect<ArchiveRetentionSweepResult, unknown, Db> =>
+): Effect.Effect<ArchiveRetentionSweepResult, unknown, Db | R2> =>
   Effect.gen(function* () {
     const db = yield* Db;
+    const r2 = yield* R2;
     const now = options.now ?? new Date();
     const tenantDeletionLogRetentionDays =
       options.tenantDeletionLogRetentionDays ?? TENANT_DELETION_LOG_RETENTION_DAYS;
@@ -99,32 +92,26 @@ export const runArchiveRetentionSweep = (
       .limit(5_000);
 
     if (expiredHandoverArchives.length > 0) {
-      let purgeable = expiredHandoverArchives;
-      const storage = options.storage;
+      const deleted = new Set<string>();
 
-      if (storage) {
-        const deleted = new Set<string>();
+      for (let offset = 0; offset < expiredHandoverArchives.length; offset += 500) {
+        const batch = expiredHandoverArchives.slice(offset, offset + 500);
+        const failure = yield* r2
+          .delete(batch.map((row) => row.r2Key))
+          .pipe(Effect.match({ onFailure: (cause) => cause, onSuccess: () => undefined }));
 
-        for (let offset = 0; offset < expiredHandoverArchives.length; offset += 500) {
-          const batch = expiredHandoverArchives.slice(offset, offset + 500);
-          const failure = yield* Effect.tryPromise({
-            try: () => storage.delete(batch.map((row) => row.r2Key)),
-            catch: (cause) => cause,
-          }).pipe(Effect.match({ onFailure: (cause) => cause, onSuccess: () => undefined }));
-
-          if (failure !== undefined) {
-            yield* Effect.logWarning(
-              "Failed to delete expired handover archive objects; rows are retried next run",
-              { cause: failure },
-            );
-            continue;
-          }
-
-          for (const row of batch) deleted.add(row.id);
+        if (failure !== undefined) {
+          yield* Effect.logWarning(
+            "Failed to delete expired handover archive objects; rows are retried next run",
+            { cause: failure },
+          );
+          continue;
         }
 
-        purgeable = expiredHandoverArchives.filter((row) => deleted.has(row.id));
+        for (const row of batch) deleted.add(row.id);
       }
+
+      const purgeable = expiredHandoverArchives.filter((row) => deleted.has(row.id));
 
       if (purgeable.length > 0)
         yield* db.delete(s.deviceHandoverArchive).where(
@@ -147,30 +134,22 @@ export const runArchiveRetentionSweep = (
       .limit(5_000);
 
     if (expiredDiagnostics.length > 0) {
-      // Without a storage binding, deleting a row that still points at an R2
-      // object orphans bytes forever. Keep those rows for a deployment that
-      // later configures storage; only keyless rows can be pruned safely.
-      let purgeable = options.storage
-        ? expiredDiagnostics
-        : expiredDiagnostics.filter((row) => row.r2Key === null);
-      const storage = options.storage;
+      let purgeable = expiredDiagnostics;
+      const keys = expiredDiagnostics.flatMap((row) => (row.r2Key ? [row.r2Key] : []));
 
-      if (storage) {
-        const keys = expiredDiagnostics.flatMap((row) => (row.r2Key ? [row.r2Key] : []));
+      if (keys.length > 0) {
+        const failure = yield* r2
+          .delete(keys)
+          .pipe(Effect.match({ onFailure: (cause) => cause, onSuccess: () => undefined }));
 
-        if (keys.length > 0) {
-          const failure = yield* Effect.tryPromise({
-            try: () => storage.delete(keys),
-            catch: (cause) => cause,
-          }).pipe(Effect.match({ onFailure: (cause) => cause, onSuccess: () => undefined }));
-
-          if (failure !== undefined) {
-            yield* Effect.logWarning(
-              "Failed to delete expired diagnostic archives; rows are retried next run",
-              { cause: failure },
-            );
-            purgeable = expiredDiagnostics.filter((row) => row.r2Key === null);
-          }
+        if (failure !== undefined) {
+          yield* Effect.logWarning(
+            "Failed to delete expired diagnostic archives; rows are retried next run",
+            { cause: failure },
+          );
+          // Without a delete, keep rows that point at an object; keyless rows
+          // can still be pruned safely.
+          purgeable = expiredDiagnostics.filter((row) => row.r2Key === null);
         }
       }
 

@@ -866,7 +866,6 @@ export { extractMobileconfigPlist, parseMobileconfigPreview } from "./Policy/mob
 
 export {
   R2Storage,
-  R2StorageLive,
   base64ToBytes,
   bytesToBase64,
   sha256Hex as storageSha256Hex,

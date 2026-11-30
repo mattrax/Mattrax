@@ -11,7 +11,7 @@ import {
 } from "../src/Tenant/tenantRestore.ts";
 import type { TenantRestoreError } from "../src/Tenant/tenantRestore.ts";
 import { buildTenantExport } from "../src/Tenant/tenantExport.ts";
-import { makeDb, makeOrganization, runEffect } from "./helpers.js";
+import { makeDb, makeOrganization, runEffect, runWithBucket } from "./helpers.js";
 
 const failureReason = (failure: BackupActionError | TenantRestoreError | null) => failure?.reason;
 
@@ -191,13 +191,14 @@ describe("in-place tenant restore", () => {
 
     objects.set("backups/org-1/run-1.json", JSON.stringify(nested));
 
-    await runEffect(
-      restoreTenantFromBackup(db, storage, organization, {
+    await runWithBucket(
+      restoreTenantFromBackup(db, organization, {
         backupId: "run-1",
         actor: { accountId: "user-1", email: "owner@example.com" },
         confirm: "acme",
         now: new Date("2026-11-01T00:00:00Z"),
       }),
+      storage,
     );
 
     const parent = db.store.enterprise_group.find(
@@ -248,13 +249,14 @@ describe("in-place tenant restore", () => {
       }),
     );
 
-    await runEffect(
-      restoreTenantFromBackup(db, storage, organization, {
+    await runWithBucket(
+      restoreTenantFromBackup(db, organization, {
         backupId: "run-1",
         actor: { accountId: "user-1", email: "owner@example.com" },
         confirm: "acme",
         now: new Date("2026-11-01T00:00:00Z"),
       }),
+      storage,
     );
 
     expect(db.store.application[0]).toMatchObject({
@@ -289,13 +291,14 @@ describe("in-place tenant restore", () => {
 
     objects.set("backups/org-1/run-1.json", JSON.stringify(linked));
 
-    await runEffect(
-      restoreTenantFromBackup(db, storage, organization, {
+    await runWithBucket(
+      restoreTenantFromBackup(db, organization, {
         backupId: "run-1",
         actor: { accountId: "user-1", email: "owner@example.com" },
         confirm: "acme",
         now: new Date("2026-11-01T00:00:00Z"),
       }),
+      storage,
     );
 
     const pilot = db.store.enterprise_group.find(
@@ -330,13 +333,14 @@ describe("in-place tenant restore", () => {
 
     objects.set("backups/org-1/run-1.json", JSON.stringify(dangling));
 
-    const failure = await runEffect(
-      restoreTenantFromBackup(db, storage, organization, {
+    const failure = await runWithBucket(
+      restoreTenantFromBackup(db, organization, {
         backupId: "run-1",
         actor: { accountId: "user-1", email: "owner@example.com" },
         confirm: "acme",
         now: new Date("2026-11-01T00:00:00Z"),
       }).pipe(Effect.flip),
+      storage,
     );
 
     expect(failure).toMatchObject({ reason: "invalid_bundle" });
@@ -346,13 +350,14 @@ describe("in-place tenant restore", () => {
   it("replaces configuration, keeps devices, and takes a pinned pre-restore snapshot", async () => {
     const { db, storage, objects, organization } = makeContext();
 
-    const result = await runEffect(
-      restoreTenantFromBackup(db, storage, organization, {
+    const result = await runWithBucket(
+      restoreTenantFromBackup(db, organization, {
         backupId: "run-1",
         actor: { accountId: "user-1", email: "owner@example.com" },
         confirm: "acme",
         now: new Date("2026-11-01T00:00:00Z"),
       }),
+      storage,
     );
 
     expect(result).toMatchObject({
@@ -396,13 +401,14 @@ describe("in-place tenant restore", () => {
   it("restores an uploaded bundle without a stored backup id", async () => {
     const { db, storage, organization } = makeContext();
 
-    const result = await runEffect(
-      restoreTenantFromUploadedBundle(db, storage, organization, {
+    const result = await runWithBucket(
+      restoreTenantFromUploadedBundle(db, organization, {
         bundle,
         actor: { accountId: "user-1", email: "owner@example.com" },
         confirm: "acme",
         now: new Date("2026-11-01T00:00:00Z"),
       }),
+      storage,
     );
 
     expect(result).not.toHaveProperty("backupId");
@@ -429,15 +435,16 @@ describe("in-place tenant restore", () => {
   it("rejects an uploaded bundle without the slug confirmation", async () => {
     const { db, storage, organization } = makeContext();
 
-    const failure = await runEffect(
+    const failure = await runWithBucket(
       Effect.match(
-        restoreTenantFromUploadedBundle(db, storage, organization, {
+        restoreTenantFromUploadedBundle(db, organization, {
           bundle,
           actor: { accountId: "user-1", email: "owner@example.com" },
           confirm: "wrong",
         }),
         { onFailure: (error) => error, onSuccess: () => null },
       ),
+      storage,
     );
 
     expect(failureReason(failure)).toBe("invalid_bundle");
@@ -448,15 +455,16 @@ describe("in-place tenant restore", () => {
   it("rejects an uploaded bundle from an incompatible version before writing", async () => {
     const { db, storage, organization } = makeContext();
 
-    const failure = await runEffect(
+    const failure = await runWithBucket(
       Effect.match(
-        restoreTenantFromUploadedBundle(db, storage, organization, {
+        restoreTenantFromUploadedBundle(db, organization, {
           bundle: { ...bundle, version: 2 },
           actor: { accountId: "user-1", email: "owner@example.com" },
           confirm: "acme",
         }),
         { onFailure: (error) => error, onSuccess: () => null },
       ),
+      storage,
     );
 
     expect(failureReason(failure)).toBe("invalid_bundle");
@@ -520,13 +528,14 @@ describe("in-place tenant restore", () => {
       retention: "default",
     });
 
-    const result = await runEffect(
-      restoreTenantFromBackup(db, storage, organization, {
+    const result = await runWithBucket(
+      restoreTenantFromBackup(db, organization, {
         backupId: "run-2",
         actor: { accountId: "user-1", email: "owner@example.com" },
         confirm: "acme",
         now: new Date("2026-11-02T00:00:00Z"),
       }),
+      storage,
     );
 
     expect(result.counts.deviceAssignments).toBe(2);
@@ -571,13 +580,14 @@ describe("in-place tenant restore", () => {
       }),
     );
 
-    const result = await runEffect(
-      restoreTenantFromBackup(db, storage, organization, {
+    const result = await runWithBucket(
+      restoreTenantFromBackup(db, organization, {
         backupId: "run-1",
         actor: { accountId: "user-1", email: "owner@example.com" },
         confirm: "acme",
         now: new Date("2026-11-01T00:00:00Z"),
       }),
+      storage,
     );
 
     expect(result.counts.deviceAssignments).toBe(0);
@@ -624,13 +634,14 @@ describe("in-place tenant restore", () => {
     });
     objects.set("backups/org-1/run-2.json", JSON.stringify(withDirectoryUsers));
 
-    await runEffect(
-      restoreTenantFromBackup(db, storage, organization, {
+    await runWithBucket(
+      restoreTenantFromBackup(db, organization, {
         backupId: "run-2",
         actor: { accountId: "user-1", email: "owner@example.com" },
         confirm: "acme",
         now: new Date("2026-11-01T00:00:00Z"),
       }),
+      storage,
     );
 
     const restoredUser = db.store.user.find(
@@ -755,13 +766,14 @@ describe("in-place tenant restore", () => {
       retention: "default",
     });
 
-    const restored = await runEffect(
-      restoreTenantFromBackup(db, storage, organization, {
+    const restored = await runWithBucket(
+      restoreTenantFromBackup(db, organization, {
         backupId: "run-2",
         actor: { accountId: "user-1", email: "owner@example.com" },
         confirm: "acme",
         now: new Date("2026-11-02T00:00:00Z"),
       }),
+      storage,
     );
 
     expect(restored.skipped.directoryLinks).toBe(0);
@@ -792,15 +804,16 @@ describe("in-place tenant restore", () => {
   it("refuses a restore the operator did not confirm", async () => {
     const { db, storage, organization } = makeContext();
 
-    const failure = await runEffect(
+    const failure = await runWithBucket(
       Effect.match(
-        restoreTenantFromBackup(db, storage, organization, {
+        restoreTenantFromBackup(db, organization, {
           backupId: "run-1",
           actor: { accountId: "user-1", email: "owner@example.com" },
           confirm: "wrong",
         }),
         { onFailure: (error) => error, onSuccess: () => null },
       ),
+      storage,
     );
 
     expect(failureReason(failure)).toBe("invalid_bundle");
@@ -832,15 +845,16 @@ describe("in-place tenant restore", () => {
       },
     };
 
-    const failure = await runEffect(
+    const failure = await runWithBucket(
       Effect.match(
-        restoreTenantFromBackup(db, invalidStorage, organization, {
+        restoreTenantFromBackup(db, organization, {
           backupId: "run-1",
           actor: { accountId: "user-1", email: "owner@example.com" },
           confirm: "acme",
         }),
         { onFailure: (error) => error, onSuccess: () => null },
       ),
+      invalidStorage,
     );
 
     expect(failureReason(failure)).toBe("invalid_bundle");
@@ -899,17 +913,21 @@ describe("application object ownership", () => {
       }),
     );
 
-    const result = await runEffect(
-      restoreTenantFromBackup(db, storage, organization, {
+    const result = await runWithBucket(
+      restoreTenantFromBackup(db, organization, {
         backupId: "run-1",
         actor: { accountId: "user-1", email: "owner@example.com" },
         confirm: "acme",
         now: new Date("2026-11-01T00:00:00Z"),
       }),
+      storage,
     );
 
     expect(db.store.application[0]).toMatchObject({ name: "Fixture", r2Key: null });
-    expect(db.store.application_installer[0]).toMatchObject({ fileName: "Fixture.pkg", r2Key: null });
+    expect(db.store.application_installer[0]).toMatchObject({
+      fileName: "Fixture.pkg",
+      r2Key: null,
+    });
     expect(result.applicationsWithoutFiles).toBe(1);
     // The row (and therefore assignments) survives; only the object reference
     // is dropped.
@@ -925,13 +943,14 @@ describe("application object ownership", () => {
       JSON.stringify({ ...bundle, applications: [uploadedApplication(key)] }),
     );
 
-    const result = await runEffect(
-      restoreTenantFromBackup(db, storage, organization, {
+    const result = await runWithBucket(
+      restoreTenantFromBackup(db, organization, {
         backupId: "run-1",
         actor: { accountId: "user-1", email: "owner@example.com" },
         confirm: "acme",
         now: new Date("2026-11-01T00:00:00Z"),
       }),
+      storage,
     );
 
     expect(db.store.application[0]).toMatchObject({ r2Key: key });

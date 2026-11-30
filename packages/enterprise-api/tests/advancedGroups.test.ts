@@ -2,7 +2,14 @@ import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import { EnterpriseBadRequest, EnterpriseUnauthorized } from "@mattrax/enterprise-domain";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
-import { makeDb, request, runEffect, schema } from "./helpers.js";
+import {
+  makeDb,
+  request,
+  runEffect,
+  schema,
+  makeTestR2,
+  makeTestEnterpriseConfig,
+} from "./helpers.js";
 
 const origin = "https://enterprise.test";
 
@@ -43,16 +50,18 @@ const makeContext = () => {
     verifyEmailChange: () => Effect.succeed({ status: "ok" }),
   };
 
-  const service = createEnterpriseService({
-    db,
-    schema,
-    origin,
-    // SAFETY: these tests never reach R2.
-    storage: {} as any,
-    // SAFETY: the fake implements only the auth methods these tests exercise.
-    auth: auth as any,
-    authSecret: "advanced-groups-test-secret",
-  });
+  const service = createEnterpriseService(
+    makeTestEnterpriseConfig({
+      db,
+      schema,
+      origin,
+      // SAFETY: these tests never reach R2.
+      r2: makeTestR2(),
+      // SAFETY: the fake implements only the auth methods these tests exercise.
+      auth: auth as any,
+      authSecret: "advanced-groups-test-secret",
+    }),
+  );
 
   return { db, service };
 };

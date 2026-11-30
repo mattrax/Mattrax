@@ -8,7 +8,14 @@ import {
   EnterprisePermissionDenied,
 } from "@mattrax/enterprise-domain";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
-import { makeDb, request, runEffect, schema } from "./helpers.js";
+import {
+  makeDb,
+  request,
+  runEffect,
+  schema,
+  makeTestR2,
+  makeTestEnterpriseConfig,
+} from "./helpers.js";
 
 const origin = "https://enterprise.test";
 
@@ -57,16 +64,18 @@ const makeContext = (options: { db?: any; user?: Partial<TestUser> } = {}) => {
     requireStepUp: () => Effect.void,
   };
 
-  const service = createEnterpriseService({
-    db,
-    schema,
-    origin,
-    // SAFETY: these tests never reach R2; the service only stores the binding.
-    storage: {} as any,
-    // SAFETY: the fake implements only the auth methods these tests exercise.
-    auth: auth as any,
-    authSecret: "policy-deployment-test-secret",
-  });
+  const service = createEnterpriseService(
+    makeTestEnterpriseConfig({
+      db,
+      schema,
+      origin,
+      // SAFETY: these tests never reach R2; the service only stores the binding.
+      r2: makeTestR2(),
+      // SAFETY: the fake implements only the auth methods these tests exercise.
+      auth: auth as any,
+      authSecret: "policy-deployment-test-secret",
+    }),
+  );
 
   return { db, service, user, headers: { cookie: "mattrax_session=test" } };
 };
@@ -144,7 +153,8 @@ describe("getPolicyDeploymentDevices", () => {
 
     setSnapshot(context.db, policy.id, { "mttx.apple.declaration.files": { files: [] } });
 
-    for (const id of ["dv_device-1", "dv_device-2", "dv_device-3"]) seedDevice(context.db, tenant.id, id);
+    for (const id of ["dv_device-1", "dv_device-2", "dv_device-3"])
+      seedDevice(context.db, tenant.id, id);
 
     seedDevice(context.db, tenant.id, "dv_win-1", { proto: "win" });
 
@@ -219,7 +229,9 @@ describe("getPolicyDeploymentDevices", () => {
       ),
     );
 
-    expect(all.devices.find((device) => device.deviceId === DeviceId.fromParam("dv_win-1"))).toMatchObject({
+    expect(
+      all.devices.find((device) => device.deviceId === DeviceId.fromParam("dv_win-1")),
+    ).toMatchObject({
       status: "untracked",
       reason: "Windows does not report declaration status.",
     });
@@ -332,7 +344,9 @@ describe("getPolicyDeploymentDevices", () => {
       pending: 1,
       notInScope: 1,
     });
-    expect(result.devices.find((device) => device.deviceId === DeviceId.fromParam("dv_device-old"))).toMatchObject({
+    expect(
+      result.devices.find((device) => device.deviceId === DeviceId.fromParam("dv_device-old")),
+    ).toMatchObject({
       status: "not-in-scope",
       reason: "No longer in the policy's scope, but still reports this version's declarations.",
     });

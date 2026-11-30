@@ -7,7 +7,15 @@ import {
   windowsLapsPolicyNodes,
 } from "@mattrax/enterprise-domain";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
-import { makeDb, request, requireField, runEffect, schema } from "./helpers.js";
+import {
+  makeDb,
+  makeTestR2,
+  request,
+  requireField,
+  runEffect,
+  schema,
+  makeTestEnterpriseConfig,
+} from "./helpers.js";
 
 const origin = "https://enterprise.test";
 const authSecret = "windows-security-test-secret";
@@ -180,16 +188,19 @@ const makeContext = async (options?: {
     },
   };
 
-  const service = createEnterpriseService({
-    db,
-    schema,
-    origin,
-    storage: storage as any,
-    auth: auth as never,
-    authSecret,
-    azureGraph: azureGraph as never,
-    windowsDiagnosticsMaxBytes: options?.windowsDiagnosticsMaxBytes,
-  });
+  const service = createEnterpriseService(
+    makeTestEnterpriseConfig({
+      db,
+      schema,
+      origin,
+      // SAFETY: the fake implements the put/get surface these tests use.
+      r2: makeTestR2(storage as any),
+      auth: auth as never,
+      authSecret,
+      azureGraph: azureGraph as never,
+      windowsDiagnosticsMaxBytes: options?.windowsDiagnosticsMaxBytes,
+    }),
+  );
 
   const headers = { cookie: "mattrax_session=test" };
   const tenant = await runEffect(

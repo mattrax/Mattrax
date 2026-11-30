@@ -357,7 +357,7 @@ import {
   WINDOWS_FAILURE_RETENTION_DAYS,
 } from "@mattrax/enterprise-core";
 import type { PlanLimitsConfig, WindowsFailureRow } from "@mattrax/enterprise-core";
-import type { HttpClient } from "effect/http";
+import { HttpClient } from "effect/http";
 import type { SoftwareUpdateCache } from "@mattrax/enterprise-backend";
 import {
   and,
@@ -808,12 +808,11 @@ import {
 } from "@mattrax/enterprise-backend";
 import {
   R2Storage,
-  R2StorageLive,
   base64ToBytes,
   bytesToBase64,
   storageSha256Hex as sha256Hex,
 } from "@mattrax/enterprise-backend";
-import type { R2Bucket, TenantRestoreError } from "@mattrax/enterprise-backend";
+import type { TenantRestoreError } from "@mattrax/enterprise-backend";
 import type {
   EnterpriseConfiguration,
   EnterpriseDb,
@@ -892,44 +891,52 @@ export class EnterpriseAnalyticsService extends Context.Service<
   EnterpriseAnalytics
 >()("@mattrax/enterprise-backend/EnterpriseAnalytics") {}
 
-export type EnterpriseHandlersConfig = {
+/** Which deployment assembled this service. Test mode keeps optional secrets. */
+export type EnterpriseDeploymentMode = "hosted" | "self-hosted" | "test";
+
+export type EnterpriseDeploymentConfig = {
+  readonly mode: EnterpriseDeploymentMode;
   readonly origin: string;
-  /** True on Mattrax Cloud, where per-tenant custom hostnames do not exist yet. */
-  readonly hosted?: boolean;
-  /** Deployment branding for account email sent before a tenant exists. */
-  readonly branding?: OnboardingEmailBranding | null;
+};
+
+export type EnterpriseDatabaseConfig = {
+  readonly db: EnterpriseDb;
+  readonly schema: EnterpriseSchema;
+};
+
+export type EnterpriseAuthConfig =
+  | {
+      readonly mode: "test";
+      readonly service: EnterpriseAuth["Service"];
+      readonly secret?: string;
+      readonly superadmins?: ReadonlyArray<string>;
+    }
+  | {
+      readonly mode: "hosted" | "self-hosted";
+      readonly service: EnterpriseAuth["Service"];
+      readonly secret: string;
+      readonly superadmins?: ReadonlyArray<string>;
+    };
+
+export type EnterpriseStorageConfig = {
+  readonly r2: R2["Service"];
+};
+
+export type EnterpriseBillingConfig = {
   /**
    * Customer-facing billing implementation. Hosted Cloud and self-hosted
    * deployments both forward to the services deployment; a deployment with no
-   * billing configured gets a handler that fails loudly instead of at boot.
+   * billing configured falls back to local operators that fail loudly.
    */
-  readonly billing?: BillingOperations;
-  readonly storage: R2Bucket;
-  /** Effect-native storage port. The Promise bucket remains for legacy helpers. */
-  readonly r2?: R2["Service"];
-  /** Layer-owned operational error detail. */
-  readonly errorDiagnostics?: EnterpriseErrorDiagnostics["Service"];
-  /** Application secret used to seal/unseal APNs private keys. */
-  readonly authSecret?: string;
-  /** Microsoft Graph client used by directory sync and Autopilot (optional). */
-  readonly azureGraph?: AzureGraphService;
+  readonly operations?: BillingOperations;
   /**
-   * Deployment-wide Google Workspace service account. Tenants may instead
-   * store their own sealed key; this is the fallback and is never returned.
+   * Deployment plan catalogue parsed from `MATTRAX_PLAN_LIMITS`. Omit it (or
+   * leave it unconfigured) to keep every plan unlimited.
    */
-  readonly googleWorkspace?: GoogleWorkspaceCredentials;
-  /** Public Entra app client id, exposed only to build the admin consent URL. */
-  readonly azureClientId?: string;
-  /**
-   * Overall deadline for revoking Entra consent during an unlink. Defaults to
-   * 20s so a throttled Graph cannot hold the committed unlink response open.
-   */
-  readonly entraConsentRevocationTimeoutMs?: number;
-  /** Federated WSTEP state shown in Settings → Management. */
-  readonly windowsFederated?: {
-    readonly audience?: string;
-    readonly authServiceUrl?: (tenantId: string) => string;
-  };
+  readonly planLimits?: PlanLimitsConfig;
+};
+
+export type EnterpriseAppleConfig = {
   /** Apple MDM vendor certificate/key used to sign APNs CSRs (optional). */
   readonly cloudAppleVendorCert?: string;
   readonly cloudAppleVendorKey?: string;
@@ -939,70 +946,122 @@ export type EnterpriseHandlersConfig = {
   readonly android?: AndroidDeliveryConfig;
   /** ABM/VPP outbound client overrides (tests use an injected fetch). */
   readonly appleApi?: AppleApiConfig;
-  /** Typed catalogue lookup port; defaults to the bounded iTunes client. */
-  readonly applicationStore?: ApplicationStoreService["Service"];
-  /**
-   * Deployment-owned platform operators, parsed from `MATTRAX_SUPERADMINS`.
-   * Normalised, case-insensitive addresses; empty when unconfigured.
-   */
-  readonly superadmins?: ReadonlyArray<string>;
-  /** Per-attempt webhook delivery deadline. Defaults to 5s. */
-  readonly webhookTimeoutMs?: number;
-  /**
-   * Deployment plan catalogue parsed from `MATTRAX_PLAN_LIMITS`. Omit it (or
-   * leave it unconfigured) to keep every plan unlimited.
-   */
-  readonly planLimits?: PlanLimitsConfig;
-  /**
-   * Windows failure-history retention window used by the delivery panel.
-   * Defaults to `WINDOWS_FAILURE_RETENTION_DAYS`; `0` keeps history forever.
-   * Maintenance must be configured with the same value.
-   */
-  readonly windowsFailureRetentionDays?: number;
-  /** Test/deployment override for the diagnostic archive byte cap. */
-  readonly windowsDiagnosticsMaxBytes?: number;
   /**
    * Deployment identity used to CMS-sign Apple enrollment profile downloads.
    * This is an explicit self-hosted override. When it is omitted, each tenant's
    * own SCEP CA signs the download (bootstrapped on first use).
    */
-  readonly appleProfileSigning?: AppleProfileSigningConfig;
-  /** Optional static analytics sink; the API supplies a request-scoped one. */
-  readonly analytics?: EnterpriseAnalytics;
+  readonly profileSigning?: AppleProfileSigningConfig;
+  /**
+   * Lifetime of the bearer SCEP challenge embedded in an Apple enrollment
+   * profile, in seconds. Defaults to one hour and is bounded to a day.
+   */
+  readonly enrollmentProfileTtlSeconds?: number;
+};
+
+export type EnterpriseWindowsConfig = {
+  /** Federated WSTEP state shown in Settings → Management. */
+  readonly federated?: {
+    readonly audience?: string;
+    readonly authServiceUrl?: (tenantId: string) => string;
+  };
+  /**
+   * Windows failure-history retention window used by the delivery panel.
+   * Defaults to `WINDOWS_FAILURE_RETENTION_DAYS`; `0` keeps history forever.
+   */
+  readonly failureRetentionDays?: number;
+  /** Test/deployment override for the diagnostic archive byte cap. */
+  readonly diagnosticsMaxBytes?: number;
+};
+
+export type EnterpriseSoftwareUpdatesConfig = {
+  /**
+   * macOS update feed. SOFA publishes the latest releases and security
+   * releases per major version. A deployment without outbound access can
+   * disable the check; every macOS device then reads `unknown`.
+   */
+  readonly feedUrl?: string;
+  /** How long a cached feed is reused. Defaults to six hours. */
+  readonly cacheTtlMs?: number;
+  /** How long a failed refresh is remembered before retrying. Defaults to 15 minutes. */
+  readonly retryMs?: number;
+  /** Deadline for one feed request. Defaults to five seconds. */
+  readonly timeoutMs?: number;
+  /** Current plus previous macOS majors to consider supported. Defaults to 3. */
+  readonly supportedMajors?: number;
+  /** Disable the feed entirely (air-gapped deployments). */
+  readonly disabled?: boolean;
+  /** Injectable Effect client for the SOFA feed. */
+  readonly httpClient?: HttpClient.HttpClient;
+  /** Layer-owned refresh coalescing and failure memory. */
+  readonly cache?: SoftwareUpdateCache["Service"];
+};
+
+export type EnterpriseEmailConfig = {
   /** Transactional email transport. Invitations are returned without email when omitted. */
-  readonly email?: EmailTransport;
+  readonly transport?: EmailTransport;
   /**
    * Verified sender address for invitation email. Must remain an allowed
    * Cloudflare Email sender; defaults to `hello@mattrax.cloud`.
    */
   readonly invitationFromEmail?: string;
+  /** Deployment branding for account email sent before a tenant exists. */
+  readonly branding?: OnboardingEmailBranding | null;
+};
+
+export type EnterpriseAnalyticsConfig = {
+  /** Optional static analytics sink; the API supplies a request-scoped one. */
+  readonly sink?: EnterpriseAnalytics;
+};
+
+export type EnterpriseDirectoryConfig = {
+  /** Microsoft Graph client used by directory sync and Autopilot (optional). */
+  readonly azureGraph?: AzureGraphService;
+  /** Public Entra app client id, exposed only to build the admin consent URL. */
+  readonly azureClientId?: string;
   /**
-   * Lifetime of the bearer SCEP challenge embedded in an Apple enrollment
-   * profile, in seconds. Defaults to one hour and is bounded to a day so a
-   * shared profile link cannot stay live indefinitely.
+   * Deployment-wide Google Workspace service account. Tenants may instead
+   * store their own sealed key; this is the fallback and is never returned.
    */
-  readonly enrollmentProfileTtlSeconds?: number;
+  readonly googleWorkspace?: GoogleWorkspaceCredentials;
   /**
-   * macOS update feed. SOFA publishes the latest releases and security
-   * releases per major version. A deployment without outbound access can
-   * disable the check; every macOS device then reads `unknown` rather than
-   * "up to date".
+   * Overall deadline for revoking Entra consent during an unlink. Defaults to
+   * 20s so a throttled Graph cannot hold the committed unlink response open.
    */
-  readonly softwareUpdateFeedUrl?: string;
-  /** How long a cached feed is reused. Defaults to six hours. */
-  readonly softwareUpdateCacheTtlMs?: number;
-  /** How long a failed refresh is remembered before retrying. Defaults to 15 minutes. */
-  readonly softwareUpdateRetryMs?: number;
-  /** Deadline for one feed request. Defaults to five seconds. */
-  readonly softwareUpdateTimeoutMs?: number;
-  /** Current plus previous macOS majors to consider supported. Defaults to 3. */
-  readonly softwareUpdateSupportedMajors?: number;
-  /** Disable the feed entirely (air-gapped deployments). */
-  readonly softwareUpdateDisabled?: boolean;
-  /** Injectable Effect client for the SOFA feed. */
-  readonly softwareUpdateHttpClient?: HttpClient.HttpClient;
-  /** Layer-owned refresh coalescing and failure memory. */
-  readonly softwareUpdateCache?: SoftwareUpdateCache["Service"];
+  readonly entraConsentRevocationTimeoutMs?: number;
+};
+
+export type EnterpriseApplicationsConfig = {
+  /** Typed catalogue lookup port; defaults to the bounded iTunes client. */
+  readonly applicationStore?: ApplicationStoreService["Service"];
+};
+
+export type EnterpriseOperationsConfig = {
+  /** Layer-owned operational error detail. */
+  readonly errorDiagnostics?: EnterpriseErrorDiagnostics["Service"];
+  /** Per-attempt webhook delivery deadline. Defaults to 5s. */
+  readonly webhookTimeoutMs?: number;
+};
+
+/**
+ * One deployment's service graph, grouped by concern. Required groups are the
+ * ones no request can run without (database, deployment, auth and storage);
+ * optional capabilities default to an empty group and pass through unchanged.
+ */
+export type EnterpriseRuntimeConfig = {
+  readonly deployment: EnterpriseDeploymentConfig;
+  readonly database: EnterpriseDatabaseConfig;
+  readonly auth: EnterpriseAuthConfig;
+  readonly storage: EnterpriseStorageConfig;
+  readonly billing?: EnterpriseBillingConfig;
+  readonly apple?: EnterpriseAppleConfig;
+  readonly windows?: EnterpriseWindowsConfig;
+  readonly softwareUpdates?: EnterpriseSoftwareUpdatesConfig;
+  readonly email?: EnterpriseEmailConfig;
+  readonly analytics?: EnterpriseAnalyticsConfig;
+  readonly directory?: EnterpriseDirectoryConfig;
+  readonly applications?: EnterpriseApplicationsConfig;
+  readonly operations?: EnterpriseOperationsConfig;
 };
 
 type ServiceFailure = Error | Schema.Json | null | undefined;
@@ -1259,14 +1318,52 @@ export const mcpActivityErrorStatus = (error: unknown): number => {
   return enterpriseErrorStatus(tag);
 };
 
-const wrapServiceErrors = <S extends object>(
+/**
+ * The proxy provides the deployment's R2 service to every method, so the
+ * returned service no longer asks its caller for one. Stripping that
+ * requirement here keeps `EnterpriseService` methods callable from a route
+ * without inventing a second request-scoped R2 dependency.
+ */
+/**
+ * Services the assembled app layer supplies around every handler. R2 is also
+ * provided by the proxy; HttpClient and Android delivery arrive through the
+ * request context. Stripping exactly these keeps a future method that reaches
+ * for `Db` or another service from compiling silently.
+ */
+type DeploymentServices = R2 | HttpClient.HttpClient | AndroidManagement;
+
+type WithoutDeploymentServices<S> = {
+  [K in keyof S]: S[K] extends (...args: infer P) => infer Result
+    ? Result extends Effect.Effect<infer A, infer E, infer R>
+      ? (...args: P) => Effect.Effect<A, E, Exclude<R, DeploymentServices>>
+      : S[K]
+    : S[K];
+};
+
+function wrapServiceErrors<S extends object>(
+  service: S,
+  permissions: boolean | undefined,
+  fallbackAnalytics: EnterpriseAnalytics | undefined,
+  diagnostics: EnterpriseErrorDiagnostics["Service"] | undefined,
+  observeMcpActivity: McpActivityObserver | undefined,
+  r2: R2["Service"],
+): WithoutDeploymentServices<S>;
+function wrapServiceErrors<S extends object>(
+  service: S,
+  permissions?: boolean,
+  fallbackAnalytics?: EnterpriseAnalytics,
+  diagnostics?: EnterpriseErrorDiagnostics["Service"],
+  observeMcpActivity?: McpActivityObserver,
+): S;
+function wrapServiceErrors<S extends object>(
   service: S,
   permissions = false,
   fallbackAnalytics?: EnterpriseAnalytics,
   diagnostics = makeEnterpriseErrorDiagnostics(),
   observeMcpActivity?: McpActivityObserver,
-): S =>
-  new Proxy(service, {
+  r2?: R2["Service"],
+): S | WithoutDeploymentServices<S> {
+  return new Proxy(service, {
     get(_target, property) {
       const value = Object.getOwnPropertyDescriptor(service, property)?.value;
 
@@ -1368,16 +1465,14 @@ const wrapServiceErrors = <S extends object>(
           ),
         );
 
-        return mapServiceErrors(withAnalytics, diagnostics);
+        const withStorage =
+          r2 === undefined ? withAnalytics : withAnalytics.pipe(Effect.provideService(R2, r2));
+
+        return mapServiceErrors(withStorage, diagnostics);
       };
     },
   });
-
-type EnterpriseServiceConfig = EnterpriseHandlersConfig & {
-  readonly db: EnterpriseDb;
-  readonly schema: EnterpriseSchema;
-  readonly auth?: EnterpriseAuth["Service"];
-};
+}
 
 type Dynamic = ReturnType<typeof JSON.parse>;
 
@@ -1436,7 +1531,9 @@ export const makeLocalBillingOperations = ({
   invoices: Effect.fn("BillingOperations.invoices")(() => Effect.succeed({ invoices: [] })),
   reportUsage: Effect.fn("BillingOperations.reportUsage")(() => Effect.void),
   renameTenant: Effect.fn("BillingOperations.renameTenant")(() => Effect.void),
-  preflightTenantDeletion: Effect.fn("BillingOperations.preflightTenantDeletion")(() => Effect.void),
+  preflightTenantDeletion: Effect.fn("BillingOperations.preflightTenantDeletion")(
+    () => Effect.void,
+  ),
   cancelTenant: Effect.fn("BillingOperations.cancelTenant")(() => Effect.succeed("none" as const)),
 });
 
@@ -2345,48 +2442,50 @@ const securityInfoIsStale = (updatedAt: Date | null, at: Date): boolean =>
   at.getTime() - updatedAt.getTime() > DEVICE_SECURITY_INFO_STALE_AFTER_DAYS * 24 * 60 * 60 * 1000;
 
 export const createEnterpriseService = ({
-  db,
-  schema,
-  origin,
-  hosted: configuredHosted,
-  branding,
-  billing: providedBilling,
-  storage,
-  r2,
-  errorDiagnostics,
-  auth: authService,
-  authSecret,
-  cloudAppleVendorCert,
-  cloudAppleVendorKey,
-  apns: apnsService,
-  android: androidConfig,
-  appleApi,
-  applicationStore,
-  superadmins: configuredSuperadmins,
-  email,
-  invitationFromEmail,
-  azureGraph,
-  googleWorkspace,
-  azureClientId,
-  entraConsentRevocationTimeoutMs: configuredEntraConsentRevocationTimeoutMs,
-  windowsFederated,
-  webhookTimeoutMs,
-  planLimits,
-  windowsFailureRetentionDays: configuredWindowsFailureRetentionDays,
-  windowsDiagnosticsMaxBytes: configuredWindowsDiagnosticsMaxBytes,
-  appleProfileSigning,
-  analytics,
-  enrollmentProfileTtlSeconds: configuredEnrollmentProfileTtlSeconds,
-  softwareUpdateFeedUrl,
-  softwareUpdateCacheTtlMs,
-  softwareUpdateRetryMs,
-  softwareUpdateTimeoutMs,
-  softwareUpdateSupportedMajors,
-  softwareUpdateDisabled,
-  softwareUpdateHttpClient,
-  softwareUpdateCache,
-}: EnterpriseServiceConfig) => {
-  if (!authService) throw new Error("EnterpriseAuth service is required");
+  database: { db, schema },
+  deployment: { mode, origin },
+  auth: authGroup,
+  storage: { r2 },
+  billing: { operations: providedBilling, planLimits } = {},
+  apple: {
+    cloudAppleVendorCert,
+    cloudAppleVendorKey,
+    apns: apnsService,
+    android: androidConfig,
+    appleApi,
+    profileSigning: appleProfileSigning,
+    enrollmentProfileTtlSeconds: configuredEnrollmentProfileTtlSeconds,
+  } = {},
+  windows: {
+    federated: windowsFederated,
+    failureRetentionDays: configuredWindowsFailureRetentionDays,
+    diagnosticsMaxBytes: configuredWindowsDiagnosticsMaxBytes,
+  } = {},
+  softwareUpdates: {
+    feedUrl: softwareUpdateFeedUrl,
+    cacheTtlMs: softwareUpdateCacheTtlMs,
+    retryMs: softwareUpdateRetryMs,
+    timeoutMs: softwareUpdateTimeoutMs,
+    supportedMajors: softwareUpdateSupportedMajors,
+    disabled: softwareUpdateDisabled,
+    httpClient: softwareUpdateHttpClient,
+    cache: softwareUpdateCache,
+  } = {},
+  email: { transport: email, invitationFromEmail, branding } = {},
+  analytics: { sink: analytics } = {},
+  directory: {
+    azureGraph,
+    azureClientId,
+    googleWorkspace,
+    entraConsentRevocationTimeoutMs: configuredEntraConsentRevocationTimeoutMs,
+  } = {},
+  applications: { applicationStore } = {},
+  operations: { errorDiagnostics, webhookTimeoutMs } = {},
+}: EnterpriseRuntimeConfig) => {
+  const authService = authGroup.service;
+  const authSecret = authGroup.secret;
+  const configuredSuperadmins = authGroup.superadmins;
+  const configuredHosted = mode === "hosted";
 
   const diagnostics = errorDiagnostics ?? makeEnterpriseErrorDiagnostics();
   const diagnoseError = diagnostics.diagnose;
@@ -2518,10 +2617,12 @@ export const createEnterpriseService = ({
    * cached entitlement and local usage, so plan limits stay visible even when
    * Stripe is not configured; customer operations still fail explicitly.
    */
-  const billing: BillingOperations = providedBilling ?? makeLocalBillingOperations({
-    db,
-    planLimits,
-  });
+  const billing: BillingOperations =
+    providedBilling ??
+    makeLocalBillingOperations({
+      db,
+      planLimits,
+    });
 
   /**
    * Translate an Android delivery failure into the API's stable error tags.
@@ -2622,9 +2723,6 @@ export const createEnterpriseService = ({
       yield* applePush.pushAppleDevices(ids);
       yield* syncAndroidDevices(organizationId, ids);
     });
-
-  const r2Layer = R2StorageLive(storage);
-  const effectiveR2 = r2 ?? R2.make(storage);
 
   /**
    * A tenant-wide MFA requirement applies to every role, including token-bound
@@ -7382,9 +7480,11 @@ export const createEnterpriseService = ({
 
       // Remove the objects only after their rows are gone, so a failed delete
       // leaves an orphan rather than a row pointing at a missing file.
+      const r2 = yield* R2Storage;
+
       for (const row of removed)
         if (isTenantApplicationObjectKey(input.organizationId, row.r2Key))
-          yield* effectiveR2
+          yield* r2
             .delete(row.r2Key)
             .pipe(
               catchCausePreservingInterrupts((cause) =>
@@ -11671,7 +11771,7 @@ export const createEnterpriseService = ({
               new EnterpriseDbError({ message: "The tenant could not be loaded for deletion" }),
             );
 
-          yield* teardownTenant(db, storage, {
+          yield* teardownTenant(db, {
             organizationId: organization.id,
             actor: { id: user.id, email: user.email },
             deps: {
@@ -12274,7 +12374,7 @@ export const createEnterpriseService = ({
         const ctx = yield* requireTenant(request, tenantId, "write");
         yield* assertTenantWideRead(ctx, "backups.write", "Tenant backups");
 
-        const result = yield* runTenantBackupForTenant(db, storage, ctx.organization.id, "manual", {
+        const result = yield* runTenantBackupForTenant(db, ctx.organization.id, "manual", {
           actor: { accountId: ctx.account.id, email: ctx.account.email },
         }).pipe(
           Effect.mapError(
@@ -12334,7 +12434,7 @@ export const createEnterpriseService = ({
             run.startedAt,
           ).slice(0, 10)}.json`,
         };
-      }).pipe(Effect.provide(r2Layer)),
+      }),
     pinTenantBackup: (request, tenantId, backupId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
@@ -12364,7 +12464,7 @@ export const createEnterpriseService = ({
         const ctx = yield* requireTenant(request, tenantId, "write");
         yield* requireStepUp(auth, request, origin, "backup-delete");
 
-        yield* deleteBackupRun(db, storage, ctx.organization.id, backupId, {
+        yield* deleteBackupRun(db, ctx.organization.id, backupId, {
           accountId: ctx.account.id,
           email: ctx.account.email,
         }).pipe(Effect.mapError(backupActionFailure));
@@ -12388,7 +12488,7 @@ export const createEnterpriseService = ({
 
         const body: { confirm?: string } = payload ?? {};
 
-        return yield* restoreTenantFromBackup(db, storage, ctx.organization, {
+        return yield* restoreTenantFromBackup(db, ctx.organization, {
           backupId,
           actor: { accountId: ctx.account.id, email: ctx.account.email },
           confirm: body.confirm ?? "",
@@ -12562,7 +12662,7 @@ export const createEnterpriseService = ({
           },
         });
 
-        return yield* restoreTenantFromUploadedBundle(db, storage, ctx.organization, {
+        return yield* restoreTenantFromUploadedBundle(db, ctx.organization, {
           bundle,
           actor: { accountId: ctx.account.id, email: ctx.account.email },
           confirm: payload.confirm ?? "",
@@ -13495,7 +13595,7 @@ export const createEnterpriseService = ({
         // tenant-prefixed object before removing the row. A failed step keeps
         // the tenant intact so repeating DELETE resumes; the `tenant_deletion`
         // journal records each reclaimed resource for support.
-        const result = yield* teardownTenant(db, storage, {
+        const result = yield* teardownTenant(db, {
           organizationId: ctx.organization.id,
           actor: { id: ctx.account.id, email: ctx.account.email },
           deps: {
@@ -18633,7 +18733,11 @@ export const createEnterpriseService = ({
         readonly ip?: string | null;
         readonly userAgent?: string | null;
       },
-    ): Effect.Effect<{ profile: Uint8Array; filename: string }, Dynamic, Dynamic> =>
+    ): Effect.Effect<
+      { profile: Uint8Array; filename: string },
+      Dynamic,
+      AndroidManagement | HttpClient.HttpClient
+    > =>
       Effect.gen(function* () {
         if (!allowAppleProfileRequest(options?.ip))
           return yield* Effect.fail(
@@ -21514,7 +21618,7 @@ export const createEnterpriseService = ({
           secretKinds: built.secretKinds,
           downloadToken,
         };
-      }).pipe(Effect.provide(r2Layer)),
+      }),
     downloadDeviceHandover: (request, tenantId, archiveId, query) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
@@ -21646,7 +21750,7 @@ export const createEnterpriseService = ({
             ctx.organization.slug,
           )}-${iso(archive.createdAt).slice(0, 10)}-${archive.id.slice(0, 8)}.json`,
         };
-      }).pipe(Effect.provide(r2Layer)),
+      }),
     listDevicePreRegistrations: (request, tenantId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
@@ -27939,7 +28043,7 @@ export const createEnterpriseService = ({
           contentType: body.contentType ?? null,
           size: bytes.byteLength,
         };
-      }).pipe(Effect.provide(r2Layer)),
+      }),
     downloadPolicyApplication: (request, tenantId, policyId, sha256) =>
       Effect.gen(function* () {
         const r2 = yield* R2Storage;
@@ -27957,7 +28061,7 @@ export const createEnterpriseService = ({
           size: object.size ?? bytes.byteLength,
           content: bytesToBase64(new Uint8Array(bytes)),
         };
-      }).pipe(Effect.provide(r2Layer)),
+      }),
     getPolicyAssignments: (request, tenantId, policyId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
@@ -29852,7 +29956,7 @@ export const createEnterpriseService = ({
         yield* audit(ctx, "application.deleted", "application", null, { ids: deleted });
 
         return { deleted, failed };
-      }).pipe(Effect.provide(r2Layer)),
+      }),
     patchApplicationAssignments: (request, tenantId, applicationId, payload) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
@@ -31025,7 +31129,7 @@ export const createEnterpriseService = ({
           contentType: body.contentType ?? null,
           size: bytes.byteLength,
         };
-      }).pipe(Effect.provide(r2Layer)),
+      }),
     downloadApplication: (request, tenantId, applicationId, sha256) =>
       Effect.gen(function* () {
         const r2 = yield* R2Storage;
@@ -31062,7 +31166,7 @@ export const createEnterpriseService = ({
           size: object.size ?? bytes.byteLength,
           content: bytesToBase64(new Uint8Array(bytes)),
         };
-      }).pipe(Effect.provide(r2Layer)),
+      }),
     uploadApplicationInstaller: (request, tenantId, applicationId, installerId, payload) =>
       Effect.gen(function* () {
         const r2 = yield* R2Storage;
@@ -31134,7 +31238,7 @@ export const createEnterpriseService = ({
           contentType: body.contentType ?? null,
           size: bytes.byteLength,
         };
-      }).pipe(Effect.provide(r2Layer)),
+      }),
     downloadApplicationInstaller: (request, tenantId, applicationId, installerId, sha256) =>
       Effect.gen(function* () {
         const r2 = yield* R2Storage;
@@ -31179,7 +31283,7 @@ export const createEnterpriseService = ({
           size: object.size ?? bytes.byteLength,
           content: bytesToBase64(new Uint8Array(bytes)),
         };
-      }).pipe(Effect.provide(r2Layer)),
+      }),
     syncPolicies: (request, tenantId, ids) =>
       Effect.gen(function* () {
         yield* requireTenant(request, tenantId, "write");
@@ -34103,7 +34207,7 @@ export const createEnterpriseService = ({
           body: new Uint8Array(bytes),
           headers: { "cache-control": "no-store" as const },
         });
-      }).pipe(Effect.provide(r2Layer)),
+      }),
     uploadWindowsDiagnostics: (request: HttpServerRequest | Request) =>
       Effect.gen(function* () {
         const unauthorized = {
@@ -34302,7 +34406,7 @@ export const createEnterpriseService = ({
         });
 
         return { status: 200 as const, body: { status: "ok" as const } };
-      }).pipe(Effect.provide(r2Layer)),
+      }),
     getDeviceRecoveryKey: (request, tenantId, deviceId) =>
       Effect.gen(function* () {
         // Reading a recovery key is a privileged action: the same role check as
@@ -35224,7 +35328,7 @@ export const createEnterpriseService = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
 
-        return yield* Effect.promise(() => collectTenantStorageUsage(storage, ctx.organization.id));
+        return yield* collectTenantStorageUsage(ctx.organization.id);
       }),
     billing: (request, tenantId) =>
       Effect.gen(function* () {
@@ -36051,7 +36155,7 @@ export const createEnterpriseService = ({
       });
     }).pipe(Effect.catchCause((cause) => Effect.logWarning("MCP activity audit failed", cause)));
 
-  return wrapServiceErrors(service, true, analytics, diagnostics, observeMcpActivity);
+  return wrapServiceErrors(service, true, analytics, diagnostics, observeMcpActivity, r2);
 };
 
 /** Device handover export and one-time download. */

@@ -329,6 +329,8 @@ const appAuth = makeAppAuth(apiEnv.ORIGIN, {
   recovery: makeRecoveryStrategy(),
 });
 
+const apiRoot = servedApiRoot;
+
 const authHttps = Http.make(appAuth, {
   origin: apiEnv.ORIGIN,
   cookie: { name: sessionCookie },
@@ -339,8 +341,6 @@ const authHttps = Http.make(appAuth, {
 
 // Proof delivery is not part of authentication: passkeys never leave the
 // browser and verification codes are delivered by EnterpriseAuth.
-
-const apiRoot = servedApiRoot;
 
 /**
  * The OpenAPI document is static for a build. Building it lazily once per
@@ -1059,66 +1059,82 @@ const makeAppLayer = (
       ? makeRemoteBillingService({ ...remoteBilling, origin: env.ORIGIN })
       : undefined);
 
-  const servicesLayer = Layer.mergeAll(
-    OnboardingEmailWarnings.layer,
-    EnterpriseService({
-      hosted: Boolean(env.CF_VERSION_METADATA),
-      superadmins,
-      email,
+  const enterpriseServiceLayer = EnterpriseService({
+    deployment: { hosted: Boolean(env.CF_VERSION_METADATA) },
+    auth: { superadmins },
+    billing: { planLimits },
+    apple: {
+      android: androidConfig,
+      enrollmentProfileTtlSeconds,
+    },
+    windows: {
+      federated: windowsFederatedAudience ? { audience: windowsFederatedAudience } : undefined,
+      // Match the delivery panel's "in N days" window to what maintenance keeps.
+      failureRetentionDays: windowsFailureRetentionDays,
+    },
+    softwareUpdates: {
+      // The SOFA feed is public and refreshable at most a few times a day.
+      // Failure cooldowns keep an outage from adding a timeout to every
+      // dashboard request; disabling it leaves macOS statuses unknown.
+      feedUrl: apiEnv.SOFA_FEED_URL,
+      cacheTtlMs: (apiEnv.SOFA_FEED_CACHE_SECONDS ?? 6 * 60 * 60) * 1_000,
+      retryMs: (apiEnv.SOFA_FEED_RETRY_SECONDS ?? 15 * 60) * 1_000,
+      timeoutMs: apiEnv.SOFA_FEED_TIMEOUT_MS ?? 5_000,
+      supportedMajors: apiEnv.SOFA_FEED_SUPPORTED_MAJORS ?? 3,
+      disabled: /^(1|true|yes|on)$/i.test(apiEnv.SOFA_FEED_DISABLED ?? ""),
+    },
+    email: {
+      transport: email,
       // `MAIL_FROM` decides the envelope sender for every provider; the
       // invitation-specific override still wins when an operator wants the
       // branded address only for invites.
       invitationFromEmail: apiEnv.MATTRAX_INVITATION_FROM ?? mailer.sender.email,
       branding: onboardingBranding,
-      enrollmentProfileTtlSeconds,
-      // The SOFA feed is public and refreshable at most a few times a day.
-      // Failure cooldowns keep an outage from adding a timeout to every
-      // dashboard request; disabling it leaves macOS statuses unknown.
-      softwareUpdateFeedUrl: apiEnv.SOFA_FEED_URL,
-      softwareUpdateCacheTtlMs: (apiEnv.SOFA_FEED_CACHE_SECONDS ?? 6 * 60 * 60) * 1_000,
-      softwareUpdateRetryMs: (apiEnv.SOFA_FEED_RETRY_SECONDS ?? 15 * 60) * 1_000,
-      softwareUpdateTimeoutMs: apiEnv.SOFA_FEED_TIMEOUT_MS ?? 5_000,
-      softwareUpdateSupportedMajors: apiEnv.SOFA_FEED_SUPPORTED_MAJORS ?? 3,
-      softwareUpdateDisabled: /^(1|true|yes|on)$/i.test(apiEnv.SOFA_FEED_DISABLED ?? ""),
+    },
+    directory: {
       azureClientId: env.AZURE_CLIENT_ID,
       googleWorkspace: googleCredentials,
-      windowsFederated: windowsFederatedAudience
-        ? { audience: windowsFederatedAudience }
-        : undefined,
-      android: androidConfig,
-      planLimits,
-      // Match the delivery panel's "in N days" window to what maintenance keeps.
-      windowsFailureRetentionDays,
-    }).pipe(
-      Layer.provide(billing ? BillingServiceLive(billing) : Layer.empty),
-      Layer.provideMerge(applicationStoreServiceLayer()),
-      Layer.provideMerge(EnterpriseErrorDiagnostics.layer),
-      // This Layer is an isolate-wide, I/O-free singleton even though the
-      // surrounding request service graph is rebuilt for each Worker request.
-      Layer.provideMerge(SoftwareUpdateCache.layer),
-      // Merge auth into the service layer's output so raw routes (the SSE
-      // stream) can resolve it from the request context too.
-      Layer.provideMerge(enterpriseAuthLive),
-      Layer.provide(staticEnvLayer),
-      Layer.provide(R2.layer(storageBucket)),
-      Layer.provide(apnsLayer),
-      Layer.provide(Db.layer),
-      Layer.provide(azureGraphLayer),
-    ),
-    AppleMdmServicesLive.pipe(
-      Layer.provide(AppleMdmTopic.layer),
-      Layer.provide(managementBackendLayer),
-      Layer.provide(appleMdmConfigLayer),
-      Layer.provide(appleTrustLayer),
-    ),
-    WindowsMdmServiceLive({ origin: env.ORIGIN }).pipe(
-      Layer.provide(WindowsCheckinPortFromManagementBackend),
-      Layer.provide(managementBackendLayer),
-    ),
+    },
+  }).pipe(
+    Layer.provide(billing ? BillingServiceLive(billing) : Layer.empty),
+    Layer.provideMerge(applicationStoreServiceLayer()),
+    Layer.provideMerge(EnterpriseErrorDiagnostics.layer),
+    // This Layer is an isolate-wide, I/O-free singleton even though the
+    // surrounding request service graph is rebuilt for each Worker request.
+    Layer.provideMerge(SoftwareUpdateCache.layer),
+    // Merge auth into the service layer's output so raw routes (the SSE
+    // stream) can resolve it from the request context too.
+    Layer.provideMerge(enterpriseAuthLive),
+    Layer.provide(staticEnvLayer),
+    Layer.provide(R2.layer(storageBucket)),
+    Layer.provide(apnsLayer),
+    Layer.provide(Db.layer),
+    Layer.provide(azureGraphLayer),
+  );
+
+  const appleMdmServicesLayer = AppleMdmServicesLive.pipe(
+    Layer.provide(AppleMdmTopic.layer),
+    Layer.provide(managementBackendLayer),
+    Layer.provide(appleMdmConfigLayer),
+    Layer.provide(appleTrustLayer),
+  );
+
+  const windowsMdmServicesLayer = WindowsMdmServiceLive({ origin: env.ORIGIN }).pipe(
+    Layer.provide(WindowsCheckinPortFromManagementBackend),
+    Layer.provide(managementBackendLayer),
+  );
+
+  const scepRepositoryLayer = ScepRepositoryLive.portsWithOptions({
+    authSecret: env.AUTH_SECRET,
+  }).pipe(Layer.provide(Db.layer));
+
+  const servicesLayer = Layer.mergeAll(
+    OnboardingEmailWarnings.layer,
+    enterpriseServiceLayer,
+    appleMdmServicesLayer,
+    windowsMdmServicesLayer,
     ScepService,
-    ScepRepositoryLive.portsWithOptions({ authSecret: env.AUTH_SECRET }).pipe(
-      Layer.provide(Db.layer),
-    ),
+    scepRepositoryLayer,
     AzureOidcLive(),
     androidManagementLayer(androidConfig, hostedAndroidManagementOptions),
   );
@@ -1883,7 +1899,6 @@ export const createApiRuntime = (
         const maintenance = yield* Effect.exit(
           runMaintenanceSweeps(ALL_MAINTENANCE_SWEEPS, {
             staleDeviceDays: apiEnv.MAINTENANCE_STALE_DEVICE_DAYS,
-            storage,
             auditRetentionDays: apiEnv.MAINTENANCE_AUDIT_RETENTION_DAYS,
             windowsFailureRetentionDays,
             // Outbound webhook retries need the same secret used to seal endpoint
@@ -1905,7 +1920,7 @@ export const createApiRuntime = (
             // Nightly usage report. The services deployment reconciles paid
             // seats and retries a lost report in its own sweep.
             billing: cronBilling ? { reportUsage: cronBilling.reportUsage } : undefined,
-          }),
+          }).pipe(Effect.provideService(R2, R2.make(storage))),
         );
 
         if (Exit.isFailure(maintenance))
@@ -1954,10 +1969,10 @@ export const createApiRuntime = (
         // Tenant backups run after maintenance, bounded and failure-isolated per
         // tenant. `MAINTENANCE_BACKUP_RETENTION_DAYS=0` keeps runs indefinitely.
         const backups = yield* Effect.exit(
-          runScheduledBackups(db, storage, {
+          runScheduledBackups(db, {
             retentionDays: apiEnv.MAINTENANCE_BACKUP_RETENTION_DAYS,
             concurrency: apiEnv.MAINTENANCE_BACKUP_CONCURRENCY,
-          }),
+          }).pipe(Effect.provideService(R2, R2.make(storage))),
         );
 
         // Entra directory sync runs last, also bounded and failure-isolated per
