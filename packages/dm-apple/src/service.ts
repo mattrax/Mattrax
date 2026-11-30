@@ -27,6 +27,7 @@ import type {
   AppleDeviceEventResult,
   AppleFailureReport,
   AppleReturnToServiceConfiguration,
+  AuditContext,
 } from "@mattrax/management-backend";
 import { extractTopicFromCertPemEffect } from "./cert.js";
 import type { AppleTopicError } from "./cert.js";
@@ -75,10 +76,7 @@ const declarationsTimestamp = () => new Date().toISOString().replace(/\.\d{3}Z$/
  * It is deliberately separate from the device payload: the MDM protocol never
  * sees an address, and a device cannot assert one.
  */
-export type RequestAuditContext = {
-  readonly clientIp?: string;
-  readonly userAgent?: string;
-};
+export type RequestAuditContext = AuditContext;
 
 export class AppleMdmService extends Context.Service<AppleMdmService, AppleMdmService.Service>()(
   "AppleMdmService",
@@ -271,7 +269,7 @@ export const appleCheckinScope = (
   identityCertificate?: string,
   identityCertificateFingerprintSha256?: string,
   identityCertificateSerial?: string,
-  context: { readonly clientIp?: string; readonly userAgent?: string } = {},
+  context: RequestAuditContext = {},
 ): CheckinScope => {
   const identity = {
     identityCertificate,

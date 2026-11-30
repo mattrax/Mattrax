@@ -2,6 +2,15 @@ import { Schema } from "effect";
 import { WebhookDeliveryStatus } from "./webhooks.js";
 import { NullableString } from "./Errors.js";
 
+/**
+ * Request headers as a plain record.
+ *
+ * Node adapters and tests provide this shape while the platform provides a
+ * `Headers` instance. Keeping one alias means the auth, precondition and audit
+ * layers cannot drift on whether a header value may be repeated.
+ */
+export type HeaderRecord = Readonly<Record<string, string | string[] | undefined>>;
+
 export const DuplicateRequest = Schema.Struct({ name: Schema.optional(Schema.String) });
 
 export const IdsRequest = Schema.Array(Schema.String);

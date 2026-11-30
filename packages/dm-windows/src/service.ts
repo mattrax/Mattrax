@@ -1,5 +1,5 @@
 import { Context, Data, Effect, Exit, Layer } from "effect";
-import type { WindowsFailurePhase } from "@mattrax/management-backend";
+import type { AuditContext, WindowsFailurePhase } from "@mattrax/management-backend";
 import { ManagementBackend, MdmOrigin } from "@mattrax/management-backend";
 
 export class WindowsMdmError extends Data.TaggedError("WindowsMdmError")<{
@@ -18,16 +18,12 @@ export class WindowsMdmError extends Data.TaggedError("WindowsMdmError")<{
  * token travels in `?tenant=` and identifies which organization the enrollment
  * link belongs to; the identity fields come from the verified mTLS handshake.
  */
-export type WindowsMdmRequestContext = {
+export type WindowsMdmRequestContext = AuditContext & {
   readonly tenantToken?: string;
   readonly identityCertificate?: string;
   readonly identityCertificateSerial?: string;
   /** Verified client certificate DER as standard base64. */
   readonly identityCertificateDerBase64?: string;
-  /** Verified client address, set by the deployment boundary for the audit log. */
-  readonly clientIp?: string;
-  /** Bounded request `User-Agent`; audit only. */
-  readonly userAgent?: string;
 };
 
 export interface WindowsMdmServiceContract {

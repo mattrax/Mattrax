@@ -17,7 +17,7 @@ import {
   realtimeCursorFrom,
   realtimeEventFromRow,
 } from "@mattrax/enterprise-domain";
-import type { RealtimeEvent } from "@mattrax/enterprise-domain";
+import type { HeaderRecord, RealtimeEvent } from "@mattrax/enterprise-domain";
 import { loadTenantAccess } from "@mattrax/enterprise-identity";
 import { parseStoredCredentialScopes } from "@mattrax/enterprise-backend";
 import { catchCausePreservingInterrupts } from "./errorBoundary.js";
@@ -70,8 +70,6 @@ export const REALTIME_MAX_EVENTS_PER_CONNECTION = 200;
 export const REALTIME_MAX_EVENTS_PER_POLL = 100;
 
 const encoder = new TextEncoder();
-
-type HeaderRecord = Record<string, string | string[] | undefined>;
 
 const headerValue = (headers: HeaderRecord, name: string): string | undefined => {
   const value = headers[name.toLowerCase()] ?? headers[name];

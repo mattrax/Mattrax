@@ -342,23 +342,32 @@ export const ProvisioningParam = Schema.Struct({
 
 export type ProvisioningParam = typeof ProvisioningParam.Type;
 
-export interface ProvisioningCharacteristic {
+/**
+ * The recursive shape is private: the exported type below is derived from the
+ * schema, so the two cannot describe different fields.
+ */
+type ProvisioningCharacteristicShape = {
   readonly type: string;
   readonly params?: ReadonlyArray<ProvisioningParam>;
-  readonly characteristics?: ReadonlyArray<ProvisioningCharacteristic>;
-}
+  readonly characteristics?: ReadonlyArray<ProvisioningCharacteristicShape>;
+};
 
-export const ProvisioningCharacteristic: Schema.Schema<ProvisioningCharacteristic> = Schema.Struct({
-  type: Schema.String.pipe(Schema.annotateKey({ soapAttribute: true, soapAttributeName: "type" })),
-  params: Schema.optional(
-    Schema.Array(ProvisioningParam).pipe(Schema.annotateKey({ soapElementName: "parm" })),
-  ),
-  characteristics: Schema.optional(
-    Schema.Array(Schema.suspend(() => ProvisioningCharacteristic)).pipe(
-      Schema.annotateKey({ soapElementName: "characteristic" }),
+export const ProvisioningCharacteristic: Schema.Schema<ProvisioningCharacteristicShape> =
+  Schema.Struct({
+    type: Schema.String.pipe(
+      Schema.annotateKey({ soapAttribute: true, soapAttributeName: "type" }),
     ),
-  ),
-}).pipe(Schema.annotate({ identifier: "characteristic" }));
+    params: Schema.optional(
+      Schema.Array(ProvisioningParam).pipe(Schema.annotateKey({ soapElementName: "parm" })),
+    ),
+    characteristics: Schema.optional(
+      Schema.Array(Schema.suspend(() => ProvisioningCharacteristic)).pipe(
+        Schema.annotateKey({ soapElementName: "characteristic" }),
+      ),
+    ),
+  }).pipe(Schema.annotate({ identifier: "characteristic" }));
+
+export type ProvisioningCharacteristic = typeof ProvisioningCharacteristic.Type;
 
 export const WapProvisioningDoc = Schema.Struct({
   version: Schema.String.pipe(

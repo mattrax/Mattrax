@@ -7,6 +7,37 @@ export interface Migration {
   readonly createdAt: number;
 }
 
+/**
+ * Options shared by the Node migration entry points. The runner itself is
+ * transport-agnostic; this describes the self-host and services migrations.
+ */
+export interface MigrateOptions {
+  readonly databaseUrl: string;
+  readonly migrationsDirectory: string;
+  readonly log?: (message: string) => void;
+}
+
+/**
+ * Drizzle names each migration folder with a UTC `YYYYMMDDHHmmss` stamp. The
+ * bookkeeping row stores that instant in milliseconds, matching what
+ * drizzle-kit writes.
+ */
+export const folderMillis = (name: string): number => {
+  const stamp = name.slice(0, 14);
+  const year = Number(stamp.slice(0, 4));
+  const month = Number(stamp.slice(4, 6)) - 1;
+  const day = Number(stamp.slice(6, 8));
+  const hour = Number(stamp.slice(8, 10));
+  const minute = Number(stamp.slice(10, 12));
+  const second = Number(stamp.slice(12, 14));
+
+  return Date.UTC(year, month, day, hour, minute, second);
+};
+
+/** Whether a thrown value carries a Node/MySQL errno code. */
+export const hasErrnoCode = (cause: unknown, code: string): boolean =>
+  Predicate.isError(cause) && "code" in cause && cause.code === code;
+
 /** Structural subset of mysql2's connection used by the shared runner. */
 export interface MigrationConnection {
   query<T extends unknown[] = unknown[]>(

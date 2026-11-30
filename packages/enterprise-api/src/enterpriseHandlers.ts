@@ -267,6 +267,7 @@ import {
 } from "@mattrax/enterprise-domain";
 import { DEVICE_HANDOVER_SECRET_KINDS } from "@mattrax/enterprise-domain";
 import type { DeviceHandoverSecretKind } from "@mattrax/enterprise-domain";
+import type { HeaderRecord } from "@mattrax/enterprise-domain";
 import type {
   AttributeSource,
   DevicePreRegistrationImportResponse,
@@ -850,10 +851,7 @@ const {
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
 /** Read one header from either a `Headers` instance or a plain record. */
-const headerValue = (
-  headers: Headers | Readonly<Record<string, string | string[] | undefined>>,
-  name: string,
-): string | undefined => {
+const headerValue = (headers: Headers | HeaderRecord, name: string): string | undefined => {
   if (headers instanceof Headers) return headers.get(name)?.trim() || undefined;
 
   const value = headers[name] ?? headers[name.toLowerCase()];
