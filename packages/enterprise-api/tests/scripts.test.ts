@@ -645,17 +645,39 @@ describe("effect import", () => {
 });
 
 describe("handler enforcement", () => {
-  const context = async (options: { stepUp: boolean; role?: string; scriptsEnabled?: boolean }) => {
+  const context = async (options: {
+    stepUp: boolean;
+    role?: string;
+    scriptsEnabled?: boolean;
+    customRolePermissions?: ReadonlyArray<string>;
+  }) => {
+    const customRoleId = options.customRolePermissions ? "role-script-reader" : null;
     const db = makeDb({
       account: [user],
       organization: [{ ...organization, scriptsEnabled: options.scriptsEnabled ?? true }],
+      ...(options.customRolePermissions
+        ? {
+            tenantRole: [
+              {
+                id: "role-script-reader",
+                organizationId: orgId,
+                name: "Script reader",
+                description: null,
+                permissions: options.customRolePermissions,
+                createdByAccountId: user.id,
+                createdAt: now,
+                updatedAt: now,
+              },
+            ],
+          }
+        : {}),
       member: [
         {
           id: "member-1",
           organizationId: orgId,
           accountId: user.id,
           role: options.role ?? "owner",
-          customRoleId: null,
+          customRoleId,
           createdAt: now,
           updatedAt: now,
         },
@@ -776,6 +798,58 @@ describe("handler enforcement", () => {
 
     expect(listed.scripts).toHaveLength(1);
     expect(listed.canRun).toBe(true);
+  });
+
+  it("gives a formerly tag-scoped member the tenant-wide scripts their permission covers", async () => {
+    // #1019 removed scope tags. A delegated reader used to be post-filtered to
+    // the scripts carrying one of their tags; the list must now be governed by
+    // the role's permission alone, so every script in the tenant is returned.
+    const { db, service, headers } = await context({
+      stepUp: true,
+      customRolePermissions: ["scripts.read"],
+    });
+
+    const first = await runEffect(
+      createScript(db, orgId, user.id, { ...scriptValues, name: "First script" }, now),
+    );
+    const second = await runEffect(
+      createScript(db, orgId, user.id, { ...scriptValues, name: "Second script" }, now),
+    );
+
+    if (!("id" in first) || !("id" in second)) throw new Error("Failed to seed scripts");
+
+    // Seed the dormant compatibility rows the released Worker still reads: the
+    // member was scoped to one tag and only the first script carried it. On the
+    // old implementation that hid the untagged script; the permission-only
+    // tenant-wide read must now return both.
+    db.store.scope_tag.push({
+      id: "tag-eu",
+      organizationId: orgId,
+      name: "Europe",
+      description: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.member_scope_tag.push({
+      organizationId: orgId,
+      memberId: "member-1",
+      tagId: "tag-eu",
+      createdAt: now,
+    });
+    db.store.scope_tag_assignment.push({
+      organizationId: orgId,
+      resourceType: "script",
+      resourceId: first.id,
+      tagId: "tag-eu",
+      createdAt: now,
+    });
+
+    const listed = await runEffect(service.listScripts(request(headers), orgId));
+
+    expect(listed.scripts.map((script) => script.name).sort()).toEqual([
+      "First script",
+      "Second script",
+    ]);
   });
 
   it("denies a read-only member and an outsider", async () => {

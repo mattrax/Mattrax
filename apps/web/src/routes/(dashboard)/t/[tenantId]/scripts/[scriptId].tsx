@@ -11,7 +11,6 @@ import { ScriptEditor } from "~/components/mdm/script-editor";
 import type { ScriptDraftValues } from "~/components/mdm/script-editor";
 import StaleWriteBanner from "~/components/stale-write-banner";
 import { copyToClipboard, toast, toastFailure } from "~/components/toast";
-import { ScopeTagAssignmentEditor } from "~/components/scope-tags/scope-tag-select";
 import { Checkbox } from "@mattrax/ui";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
@@ -67,17 +66,6 @@ export const route = {
       {
         permission: "devices.read",
         load: () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "device")),
-      },
-      {
-        permission: "scope_tags.read",
-        load: () => queryClient.ensureQueryData(enterpriseQueries.scopeTags(tenantId)),
-      },
-      {
-        permission: "scope_tags.read",
-        load: () =>
-          queryClient.ensureQueryData(
-            enterpriseQueries.scopeTagAssignments(tenantId, "script", [scriptId]),
-          ),
       },
     ]);
   },
@@ -752,16 +740,6 @@ export default function ScriptDetailPage() {
                         </dd>
                       </div>
                     </dl>
-                  </Panel>
-                  <Panel
-                    title="Scope tags"
-                    description="Limit which delegated administrators can see and run this script."
-                  >
-                    <ScopeTagAssignmentEditor
-                      tenantId={params.tenantId!}
-                      resourceType="script"
-                      resourceIds={[params.scriptId!]}
-                    />
                   </Panel>
                 </div>
               </div>

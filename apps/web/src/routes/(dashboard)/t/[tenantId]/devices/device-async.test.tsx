@@ -111,10 +111,6 @@ const makeApi = () => ({
     Promise<{ violations: unknown[]; rules: unknown[] }>
   >(async () => ({ violations: [], rules: [] })),
   patchGroupMembers: recorder<unknown[], Promise<unknown>>(async () => undefined),
-  listScopeTags: recorder<unknown[], Promise<{ tags: unknown[] }>>(async () => ({ tags: [] })),
-  listScopeTagAssignments: recorder<unknown[], Promise<{ assignments: unknown[] }>>(async () => ({
-    assignments: [],
-  })),
 });
 
 let api = makeApi();
@@ -227,7 +223,6 @@ const makeDeps = (): DevicePageDeps =>
     ),
     entityActions: () => null,
     queryBuilder: { DeviceQueryBuilder: () => null },
-    scopeTags: { ScopeTagAssignmentEditor: () => <div>Scope tag assignment</div> },
     handover: {
       DeviceHandoverDialog: () => null,
       deviceHandoverSecretSummary: (kinds: ReadonlyArray<string>) => kinds.join(", "),
@@ -261,8 +256,6 @@ const makeDeps = (): DevicePageDeps =>
       listDeviceApplications: api.listDeviceApplications,
       getDeviceRestrictedSoftware: api.getDeviceRestrictedSoftware,
       patchGroupMembers: api.patchGroupMembers,
-      listScopeTags: api.listScopeTags,
-      listScopeTagAssignments: api.listScopeTagAssignments,
     },
     enterpriseQueries: {
       ...realEnterpriseQueries,
@@ -348,17 +341,6 @@ const makeDeps = (): DevicePageDeps =>
           violations: [],
           rules: [],
         }),
-      scopeTags: (tenantId: string | undefined) =>
-        settled(enterpriseKeys.scopeTags(tenantId), { tags: [] }),
-      scopeTagAssignments: (
-        tenantId: string | undefined,
-        resourceType: string,
-        resourceIds?: ReadonlyArray<string>,
-      ) =>
-        settled(
-          enterpriseKeys.scopeTagAssignments(tenantId, resourceType, resourceIds?.join(",")),
-          { assignments: [] },
-        ),
       abmDevice: (tenantId: string | undefined, serial: string | undefined) =>
         queryOptions({
           queryKey: enterpriseKeys.abmDevice(tenantId, serial),
@@ -767,7 +749,6 @@ describe("device detail async boundary", () => {
       expect(host.querySelector('[aria-label="Sync device now"]')).not.toBeNull();
       expect(host.querySelector('[aria-label="Edit device details"]')).not.toBeNull();
       expect(textButton(host, platform.actionLabel)).toBeDefined();
-      expect(host.textContent).toContain("Scope tag assignment");
 
       host.querySelector<HTMLButtonElement>('[aria-label="Edit device details"]')!.click();
       flush();

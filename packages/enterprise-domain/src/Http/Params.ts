@@ -19,7 +19,6 @@ import {
   RequestId,
   RestrictedSoftwareId,
   RoleId,
-  ScopeTagId,
   ScriptId,
   TenantId,
   TokenId,
@@ -107,11 +106,6 @@ export const TenantAccountParam = {
 };
 
 export const AccountParam = { accountId: AccountId.schema };
-
-export const TenantScopeTagParam = {
-  tenantId: TenantId.schema,
-  tagId: ScopeTagId.schema,
-};
 
 export const TenantSerialParam = {
   tenantId: TenantId.schema,

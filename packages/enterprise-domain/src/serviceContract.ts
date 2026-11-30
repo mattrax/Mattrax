@@ -20,7 +20,6 @@ import type {
   enterpriseListApi,
   enterpriseOnboardingApi,
   enterpriseOsPolicyApi,
-  enterpriseScopeTagApi,
   enterpriseSoftwareCatalogueApi,
   enterpriseSoftwareUpdateApi,
   enterpriseUserApi,
@@ -52,7 +51,6 @@ type EnterpriseEndpointGroup =
   | typeof enterpriseListApi
   | typeof enterpriseOnboardingApi
   | typeof enterpriseOsPolicyApi
-  | typeof enterpriseScopeTagApi
   | typeof enterpriseSoftwareCatalogueApi
   | typeof enterpriseSoftwareUpdateApi
   | typeof enterpriseUserApi
@@ -405,11 +403,6 @@ export type EnterpriseServiceContract<R> = {
     tenantId: ParamOf<"createScimToken", "tenantId">,
     payload: PayloadOf<"createScimToken">,
   ) => ServiceEffect<"createScimToken", R>;
-  createScopeTag: (
-    request: HttpServerRequest,
-    tenantId: ParamOf<"createScopeTag", "tenantId">,
-    payload: PayloadOf<"createScopeTag">,
-  ) => ServiceEffect<"createScopeTag", R>;
   createScript: (
     request: HttpServerRequest,
     tenantId: ParamOf<"createScript", "tenantId">,
@@ -518,11 +511,6 @@ export type EnterpriseServiceContract<R> = {
     tenantId: ParamOf<"deleteRestrictedSoftware", "tenantId">,
     id: ParamOf<"deleteRestrictedSoftware", "id">,
   ) => ServiceEffect<"deleteRestrictedSoftware", R>;
-  deleteScopeTag: (
-    request: HttpServerRequest,
-    tenantId: ParamOf<"deleteScopeTag", "tenantId">,
-    tagId: ParamOf<"deleteScopeTag", "tagId">,
-  ) => ServiceEffect<"deleteScopeTag", R>;
   deleteScript: (
     request: HttpServerRequest,
     tenantId: ParamOf<"deleteScript", "tenantId">,
@@ -1174,15 +1162,6 @@ export type EnterpriseServiceContract<R> = {
     request: HttpServerRequest,
     tenantId: ParamOf<"listScimTokens", "tenantId">,
   ) => ServiceEffect<"listScimTokens", R>;
-  listScopeTagAssignments: (
-    request: HttpServerRequest,
-    tenantId: ParamOf<"listScopeTagAssignments", "tenantId">,
-    query: QueryOf<"listScopeTagAssignments">,
-  ) => ServiceEffect<"listScopeTagAssignments", R>;
-  listScopeTags: (
-    request: HttpServerRequest,
-    tenantId: ParamOf<"listScopeTags", "tenantId">,
-  ) => ServiceEffect<"listScopeTags", R>;
   listScriptExecutions: (
     request: HttpServerRequest,
     tenantId: ParamOf<"listScriptExecutions", "tenantId">,
@@ -1385,12 +1364,6 @@ export type EnterpriseServiceContract<R> = {
     id: ParamOf<"patchRestrictedSoftwareAssignments", "id">,
     payload: PayloadOf<"patchRestrictedSoftwareAssignments">,
   ) => ServiceEffect<"patchRestrictedSoftwareAssignments", R>;
-  patchScopeTag: (
-    request: HttpServerRequest,
-    tenantId: ParamOf<"patchScopeTag", "tenantId">,
-    tagId: ParamOf<"patchScopeTag", "tagId">,
-    payload: PayloadOf<"patchScopeTag">,
-  ) => ServiceEffect<"patchScopeTag", R>;
   patchScript: (
     request: HttpServerRequest,
     tenantId: ParamOf<"patchScript", "tenantId">,
@@ -1731,17 +1704,6 @@ export type EnterpriseServiceContract<R> = {
     id: ParamOf<"setDeviceUsers", "id">,
     payload: PayloadOf<"setDeviceUsers">,
   ) => ServiceEffect<"setDeviceUsers", R>;
-  setMemberScopeTags: (
-    request: HttpServerRequest,
-    tenantId: ParamOf<"setMemberScopeTags", "tenantId">,
-    accountId: ParamOf<"setMemberScopeTags", "accountId">,
-    payload: PayloadOf<"setMemberScopeTags">,
-  ) => ServiceEffect<"setMemberScopeTags", R>;
-  setScopeTagAssignments: (
-    request: HttpServerRequest,
-    tenantId: ParamOf<"setScopeTagAssignments", "tenantId">,
-    payload: PayloadOf<"setScopeTagAssignments">,
-  ) => ServiceEffect<"setScopeTagAssignments", R>;
   stepUpMethods: (request: HttpServerRequest) => ServiceEffect<"stepUpMethods", R>;
   stepUpTotp: (
     request: HttpServerRequest,

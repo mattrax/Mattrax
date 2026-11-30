@@ -1,9 +1,9 @@
-import { AccountId, RoleId, ScopeTagId } from "@mattrax/crypto";
+import { AccountId, RoleId } from "@mattrax/crypto";
 import type { RouteParam } from "./transport";
 import { required, endpoint, attributeEndpoint, download } from "./transport";
 import type { AuditSearchQuery, CreateTenantRoleRequest, CreateApprovalPolicyRequest, PatchApprovalPolicyRequest, ApprovalRequestQuery, ListTenantInvitationsQuery, PatchTenantRoleRequest } from "@mattrax/enterprise-domain/client";
 
-/** Members, invitations, roles, scope tags, approvals and audit history. */
+/** Members, invitations, roles, approvals and audit history. */
 export const createAccessClient = () => ({
   exportAuditLogDownload: (tenantId: RouteParam, query: Record<string, string> = {}) => {
     const suffix = new URLSearchParams(query).toString();
@@ -43,7 +43,6 @@ export const createAccessClient = () => ({
       email: string;
       role?: string;
       roleId?: string | null;
-      scopeTagIds?: ReadonlyArray<string>;
     },
   ) =>
     endpoint((api) =>
@@ -52,7 +51,6 @@ export const createAccessClient = () => ({
         payload: {
           ...payload,
           roleId: payload.roleId == null ? payload.roleId : RoleId.fromParam(payload.roleId),
-          scopeTagIds: payload.scopeTagIds?.map((id) => ScopeTagId.fromParam(id)),
         },
       }),
     ),
@@ -147,83 +145,6 @@ export const createAccessClient = () => ({
   listRoles: (tenantId: RouteParam) =>
     endpoint((api) =>
       api.listTenantRoles({ params: { tenantId: required(tenantId, "tenantId") } }),
-    ),
-  listScopeTags: (tenantId: RouteParam) =>
-    endpoint((api) => api.listScopeTags({ params: { tenantId: required(tenantId, "tenantId") } })),
-  createScopeTag: (tenantId: RouteParam, payload: { name: string; description?: string | null }) =>
-    endpoint((api) =>
-      api.createScopeTag({
-        params: { tenantId: required(tenantId, "tenantId") },
-        payload,
-      }),
-    ),
-  patchScopeTag: (
-    tenantId: RouteParam,
-    tagId: RouteParam,
-    payload: { name?: string; description?: string | null },
-  ) =>
-    endpoint((api) =>
-      api.patchScopeTag({
-        params: {
-          tenantId: required(tenantId, "tenantId"),
-          tagId: required(tagId, "tagId"),
-        },
-        payload,
-      }),
-    ),
-  deleteScopeTag: (tenantId: RouteParam, tagId: RouteParam) =>
-    endpoint((api) =>
-      api.deleteScopeTag({
-        params: {
-          tenantId: required(tenantId, "tenantId"),
-          tagId: required(tagId, "tagId"),
-        },
-      }),
-    ),
-  listScopeTagAssignments: (
-    tenantId: RouteParam,
-    resourceType: "device" | "group" | "policy" | "application" | "script" | "dashboard",
-    resourceIds?: ReadonlyArray<string>,
-  ) =>
-    endpoint((api) =>
-      api.listScopeTagAssignments({
-        params: { tenantId: required(tenantId, "tenantId") },
-        query: {
-          resourceType,
-          ...(resourceIds && resourceIds.length > 0 ? { resourceIds: resourceIds.join(",") } : {}),
-        },
-      }),
-    ),
-  setScopeTagAssignments: (
-    tenantId: RouteParam,
-    payload: {
-      resourceType: "device" | "group" | "policy" | "application" | "script" | "dashboard";
-      resourceIds: ReadonlyArray<string>;
-      tagIds: ReadonlyArray<string>;
-    },
-  ) =>
-    endpoint((api) =>
-      api.setScopeTagAssignments({
-        params: { tenantId: required(tenantId, "tenantId") },
-        payload: {
-          ...payload,
-          tagIds: payload.tagIds.map((id) => ScopeTagId.fromParam(id)),
-        },
-      }),
-    ),
-  setMemberScopeTags: (
-    tenantId: RouteParam,
-    accountId: RouteParam,
-    tagIds: ReadonlyArray<string>,
-  ) =>
-    endpoint((api) =>
-      api.setMemberScopeTags({
-        params: {
-          tenantId: required(tenantId, "tenantId"),
-          accountId: required(accountId, "accountId"),
-        },
-        payload: { tagIds: tagIds.map((id) => ScopeTagId.fromParam(id)) },
-      }),
     ),
   listApprovalPolicies: (tenantId: RouteParam) =>
     endpoint((api) =>

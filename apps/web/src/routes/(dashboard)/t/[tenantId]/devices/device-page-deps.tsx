@@ -8,7 +8,6 @@ import * as handover from "~/components/mdm/device-handover-dialog";
 import EntityActions from "~/components/mdm/entity-actions";
 import * as common from "~/components/mdm/common";
 import * as table from "~/components/mdm/entity-table";
-import * as scopeTagSelect from "~/components/scope-tags/scope-tag-select";
 import OsComplianceTag from "~/components/os-compliance-badge";
 import * as softwareUpdate from "~/components/software-update-badge";
 import { toast } from "~/components/toast";
@@ -69,7 +68,6 @@ export type DevicePageDeps = {
   readonly hoverCard: typeof EntityHoverCard;
   readonly entityActions: typeof EntityActions;
   readonly queryBuilder: Pick<typeof queryBuilder, "DeviceQueryBuilder">;
-  readonly scopeTags: Pick<typeof scopeTagSelect, "ScopeTagAssignmentEditor">;
   readonly handover: Pick<typeof handover, "DeviceHandoverDialog" | "deviceHandoverSecretSummary">;
   readonly markdown: typeof Markdown;
   readonly softwareUpdate: Pick<typeof softwareUpdate, "SoftwareUpdateTag">;
@@ -104,7 +102,6 @@ const productionDeps: DevicePageDeps = {
   hoverCard: EntityHoverCard,
   entityActions: EntityActions,
   queryBuilder: { DeviceQueryBuilder: queryBuilder.DeviceQueryBuilder },
-  scopeTags: { ScopeTagAssignmentEditor: scopeTagSelect.ScopeTagAssignmentEditor },
   handover: {
     DeviceHandoverDialog: handover.DeviceHandoverDialog,
     deviceHandoverSecretSummary: handover.deviceHandoverSecretSummary,

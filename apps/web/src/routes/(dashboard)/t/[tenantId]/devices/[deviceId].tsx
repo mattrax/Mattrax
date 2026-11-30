@@ -738,17 +738,6 @@ export const route = {
           ),
       },
       {
-        permission: "scope_tags.read",
-        load: () => queryClient.ensureQueryData(enterpriseQueries.scopeTags(tenantId)),
-      },
-      {
-        permission: "scope_tags.read",
-        load: () =>
-          queryClient.ensureQueryData(
-            enterpriseQueries.scopeTagAssignments(tenantId, "device", [deviceId]),
-          ),
-      },
-      {
         // Windows-only panels need the device row to know whether to open.
         permission: "devices.read",
         load: async () => {
@@ -840,7 +829,6 @@ function DeviceDetailContent() {
   const Markdown = deps.markdown;
   const SoftwareUpdateTag = deps.softwareUpdate.SoftwareUpdateTag;
   const OsComplianceTag = deps.osCompliance;
-  const ScopeTagAssignmentEditor = deps.scopeTags.ScopeTagAssignmentEditor;
   // Presence is a function of the clock, so a device drops offline after the
   // 15-minute window even if no new event arrives.
   const presenceNow = usePresenceNow();
@@ -2614,16 +2602,6 @@ function DeviceDetailContent() {
                     >
                       {(content) => <Markdown content={content()} />}
                     </Show>
-                  </DetailCard>
-                  <DetailCard
-                    title="Scope tags"
-                    description="Limit which delegated administrators can see and command this device."
-                  >
-                    <ScopeTagAssignmentEditor
-                      tenantId={params.tenantId!}
-                      resourceType="device"
-                      resourceIds={[params.deviceId!]}
-                    />
                   </DetailCard>
                   <UsersPanel
                     directoryLoaded={settledQueryData(directory) !== undefined}

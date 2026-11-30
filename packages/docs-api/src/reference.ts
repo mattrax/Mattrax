@@ -380,7 +380,7 @@ export const renderReferenceIndex = (): string =>
     "",
     "This section is generated from the Effect `HttpApi` contracts at build time, so it cannot drift from the code.",
     "",
-    "- [REST API reference](/api/reference/rest) — every route in the served OpenAPI document, including account, tenant administration, cutover, groups, dashboards, device views, onboarding, software updates, OS policy, search, software catalogue, scope tags, scripts and authentication.",
+    "- [REST API reference](/api/reference/rest) — every route in the served OpenAPI document, including account, tenant administration, cutover, groups, dashboards, device views, onboarding, software updates, OS policy, search, software catalogue, scripts and authentication.",
     "- [Management webhook reference](/api/reference/management) — the contract a customer management backend implements.",
     "- [OpenAPI document](/api/openapi) — the served, machine-readable specification.",
     "",

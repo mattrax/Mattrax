@@ -28,7 +28,7 @@ const me = {
       roleId: null,
       roleName: "Owner",
       roleKind: "built-in",
-      permissions: ["devices.read", "scope_tags.read"],
+      permissions: ["devices.read"],
       logo: null,
       displayName: null,
       brandColor: null,
@@ -103,7 +103,7 @@ describe("permission-gated route preload", () => {
 
     await preloadPageWithPermissions(preloadArgs(), [
       {
-        anyPermission: ["groups.write", "scope_tags.read"],
+        anyPermission: ["groups.write", "devices.read"],
         load: onboarding,
       },
     ]);

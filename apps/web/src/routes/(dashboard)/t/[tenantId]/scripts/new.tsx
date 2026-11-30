@@ -2,17 +2,15 @@ import { useParams } from "@solidjs/router";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useNavigate } from "~/lib/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
-import { createSignal, Show } from "solid-js";
+import { Show } from "solid-js";
 import { Page, PageHeader, Panel } from "~/components/mdm/common";
 import { ScriptEditor } from "~/components/mdm/script-editor";
 import type { ScriptDraftValues } from "~/components/mdm/script-editor";
 import { toast } from "~/components/toast";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
-import { errorMessage, raisedFailure } from "~/lib/errors";
 import { preloadPageWithPermissions } from "~/lib/route-preload";
 import { AccessDenied, useCan } from "~/lib/permissions";
 import { queryClient } from "~/lib/query-client";
-import { ScopeTagSelect } from "~/components/scope-tags/scope-tag-select";
 
 export const route = {
   preload: (args: RoutePreloadFuncArgs) => {
@@ -22,10 +20,6 @@ export const route = {
       {
         permission: "scripts.read",
         load: () => queryClient.ensureQueryData(enterpriseQueries.scripts(tenantId)),
-      },
-      {
-        permission: "scope_tags.read",
-        load: () => queryClient.ensureQueryData(enterpriseQueries.scopeTags(tenantId)),
       },
     ]);
   },
@@ -37,7 +31,6 @@ export default function NewScriptPage() {
   const qc = useQueryClient();
   const { can } = useCan();
   const scripts = useQuery(() => enterpriseQueries.scripts(params.tenantId));
-  const [scopeTags, setScopeTags] = createSignal<Array<string>>([]);
 
   const create = useMutation(() => ({
     meta: { inlineError: true },
@@ -48,28 +41,6 @@ export default function NewScriptPage() {
         environment: values.environment.filter((entry) => entry.name.trim()),
       }),
     onSuccess: async ({ id }) => {
-      // Tagging is a second request. If it fails, keep the created resource
-      // and let the detail page's tag editor retry rather than leaving the
-      // form ready to create a duplicate on the next click.
-      if (scopeTags().length > 0) {
-        try {
-          await enterprise.setScopeTagAssignments(params.tenantId, {
-            resourceType: "script",
-            resourceIds: [id],
-            tagIds: scopeTags(),
-          });
-        } catch (error) {
-          // The resource exists, so keep it. Say that tagging failed instead
-          // of silently creating a tenant-wide resource.
-          toast.warning("Script created without scope tags", {
-            description: errorMessage(
-              raisedFailure(error),
-              "Could not apply the selected scope tags. Set them from the script page.",
-            ),
-          });
-        }
-      }
-
       // The list is refreshed in the background; navigating first avoids a
       // pending form while the new detail route loads.
       navigate(`/t/${params.tenantId}/scripts/${id}`);
@@ -95,13 +66,6 @@ export default function NewScriptPage() {
           </Panel>
         </Show>
         <Panel title="Script">
-          <div class="mb-5">
-            <ScopeTagSelect
-              tenantId={params.tenantId!}
-              value={scopeTags()}
-              onChange={setScopeTags}
-            />
-          </div>
           <ScriptEditor
             submitLabel="Create script"
             saving={create.isPending}

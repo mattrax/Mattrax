@@ -24,7 +24,6 @@ import TimeHoverCard from "~/components/time-hover-card";
 import MobileconfigPreview from "~/components/mdm/mobileconfig-preview";
 import PolicyProgressBar from "~/components/mdm/policy-progress";
 import PolicyViewTabs from "~/components/mdm/policy-view-tabs";
-import { ScopeTagAssignmentEditor } from "~/components/scope-tags/scope-tag-select";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
@@ -374,17 +373,6 @@ export const route = {
       {
         permission: "management.read",
         load: () => queryClient.ensureQueryData(enterpriseQueries.android(tenantId)),
-      },
-      {
-        permission: "scope_tags.read",
-        load: () => queryClient.ensureQueryData(enterpriseQueries.scopeTags(tenantId)),
-      },
-      {
-        permission: "scope_tags.read",
-        load: () =>
-          queryClient.ensureQueryData(
-            enterpriseQueries.scopeTagAssignments(tenantId, "policy", [policyId]),
-          ),
       },
     ]);
   },
@@ -943,17 +931,6 @@ export default function PolicyDetailPage() {
               </Button>
             </Show>
           </form>
-        </Panel>
-
-        <Panel
-          title="Scope tags"
-          description="Limit which delegated administrators can see and change this policy."
-        >
-          <ScopeTagAssignmentEditor
-            tenantId={params.tenantId!}
-            resourceType="policy"
-            resourceIds={[params.policyId!]}
-          />
         </Panel>
 
         <Panel
