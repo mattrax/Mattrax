@@ -1,7 +1,10 @@
 import { describe, it, expect } from "vitest";
 import { ByteSize, Effect, Layer, Predicate } from "effect";
 import { HttpRouter } from "effect/http";
-import { AppleMdmService, AppleMdmServiceLive, AppleMdmTopic } from "../service.js";
+import { AppleMdmServicesLive } from "../service.js";
+import { AppleMdmTrustDisabled } from "../trust.js";
+import { AppleEnrollmentProfiles } from "../profiles.js";
+import { AppleMdmTopic } from "../topic.js";
 import { AppleMdmConfig } from "../config.js";
 import type {
   AppleDeviceEvent,
@@ -24,7 +27,8 @@ async function makeMdmHandler(
   backendLayer: Layer.Layer<ManagementBackend>,
   maxBodySize?: ByteSize.ByteSize,
 ) {
-  const serviceLayer = AppleMdmServiceLive.pipe(
+  const serviceLayer = AppleMdmServicesLive.pipe(
+    Layer.provideMerge(AppleMdmTrustDisabled),
     Layer.provideMerge(backendLayer),
     Layer.provideMerge(AppleMdmConfig.layer({ origin: TEST_CONFIG.origin })),
     Layer.provideMerge(
@@ -77,12 +81,13 @@ describe("Apple MDM handlers", () => {
 
       const profile = await Effect.runPromise(
         Effect.gen(function* () {
-          const service = yield* AppleMdmService;
+          const service = yield* AppleEnrollmentProfiles;
 
           return yield* service.generateEnrollmentProfile();
         }).pipe(
           Effect.provide(
-            AppleMdmServiceLive.pipe(
+            AppleMdmServicesLive.pipe(
+              Layer.provideMerge(AppleMdmTrustDisabled),
               Layer.provideMerge(backend),
               Layer.provideMerge(AppleMdmConfig.layer({ origin: TEST_CONFIG.origin })),
               Layer.provideMerge(

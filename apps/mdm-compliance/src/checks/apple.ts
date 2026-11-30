@@ -114,7 +114,7 @@ export const appleChecks: ReadonlyArray<Check> = [
       Effect.gen(function* () {
         const harness = createAppleHarness();
 
-        const raw = yield* harness.service.generateEnrollmentProfile({
+        const raw = yield* harness.enrollmentProfiles.generateEnrollmentProfile({
           challenge: "challenge-compliance",
           organizationId: "tenant-compliance",
           organizationName: "Compliance Test",

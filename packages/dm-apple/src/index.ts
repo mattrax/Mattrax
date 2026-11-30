@@ -18,6 +18,22 @@ export * from "./applications.js";
 
 export * from "./ipa.js";
 
+export * from "./request.js";
+
+export * from "./topic.js";
+
+export * from "./verification.js";
+
+export * from "./checkin.js";
+
+export * from "./ddm.js";
+
+export * from "./assets.js";
+
+export * from "./profiles.js";
+
+export * from "./failure-log.js";
+
 export * from "./service.js";
 
 export * from "./handlers.js";
