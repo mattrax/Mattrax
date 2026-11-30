@@ -1090,12 +1090,9 @@ const makeAppLayer = (
       Layer.provide(appleTrustLayer),
     ),
     WindowsMdmServiceLive({ origin: env.ORIGIN }).pipe(Layer.provide(managementBackendLayer)),
-    ScepService.pipe(
-      Layer.provide(
-        ScepRepositoryLive.layerWithOptions({ authSecret: env.AUTH_SECRET }).pipe(
-          Layer.provide(Db.layer),
-        ),
-      ),
+    ScepService,
+    ScepRepositoryLive.portsWithOptions({ authSecret: env.AUTH_SECRET }).pipe(
+      Layer.provide(Db.layer),
     ),
     AzureOidcLive(),
     androidManagementLayer(androidConfig, hostedAndroidManagementOptions),
