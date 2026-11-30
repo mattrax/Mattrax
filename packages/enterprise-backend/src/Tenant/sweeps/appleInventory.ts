@@ -1,9 +1,6 @@
 import { Effect } from "effect";
 import { Db } from "@mattrax/enterprise-core";
-import {
-  refreshAppleLocalAccounts,
-  refreshAppleSecurityInfo,
-} from "@mattrax/mdm-core";
+import { refreshAppleLocalAccounts, refreshAppleSecurityInfo } from "@mattrax/mdm-core";
 import { refreshAppleApplicationInventory } from "../../Device/appleInventory.ts";
 import { rotateAppleLocalAdminPasswords } from "@mattrax/mdm-apple";
 

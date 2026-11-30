@@ -55,7 +55,7 @@ export * from "./types.ts";
  * A host with fewer dependencies can pass any ordered subset to
  * `runMaintenanceSweeps`.
  */
-export const ALL_MAINTENANCE_SWEEPS = [
+export const ALL_MAINTENANCE_SWEEPS = Object.freeze([
   { name: "invitations", run: (options) => runInvitationExpirySweep(options) },
   { name: "stale-devices", run: (options) => runStaleDeviceSweep(options) },
   { name: "auth-sessions", run: (options) => runAuthSessionSweep(options) },
@@ -68,6 +68,7 @@ export const ALL_MAINTENANCE_SWEEPS = [
         Effect.tap((result) =>
           Effect.sync(() => {
             context.serverCertificateState = result.state;
+            context.serverCertificateObserved = true;
           }),
         ),
         Effect.map((result) => ({ serverCertificateChecked: result.checked ? 1 : 0 })),
@@ -77,13 +78,14 @@ export const ALL_MAINTENANCE_SWEEPS = [
     name: "credential-issuance",
     run: (options, context) => {
       const state = context.serverCertificateState;
-
-      return runCredentialIssuanceSweep(
-        options,
+      const domain =
         options.serverCertificateOrigin && state
           ? { origin: options.serverCertificateOrigin, state }
-          : undefined,
-      );
+          : context.serverCertificateObserved
+            ? null
+            : undefined;
+
+      return runCredentialIssuanceSweep(options, domain);
     },
   },
   { name: "credential-alerts", run: (options) => runCredentialAlertSweep(options) },
@@ -97,4 +99,4 @@ export const ALL_MAINTENANCE_SWEEPS = [
   { name: "fleet-migrations", run: (options) => runFleetMigrationSweep(options) },
   { name: "archive-retention", run: (options) => runArchiveRetentionSweep(options) },
   { name: "billing-usage", run: (options) => runBillingUsageSweep(options) },
-] satisfies ReadonlyArray<MaintenanceSweepDefinition>;
+] satisfies ReadonlyArray<MaintenanceSweepDefinition>);

@@ -3,8 +3,6 @@ import { Effect, Exit } from "effect";
 import { Db, billableDeviceCount, schema as s } from "@mattrax/enterprise-core";
 
 export type BillingUsageSweepOptions = {
-  /** Injectable clock for tests. Defaults to `new Date()`. */
-  readonly now?: Date;
   /**
    * Billing client used to report per-tenant usage. The services deployment
    * reconciles Stripe seats from these snapshots; omit it to skip the sweep.

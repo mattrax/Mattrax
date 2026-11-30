@@ -1,9 +1,6 @@
 import { Effect } from "effect";
 import { Db, schema as s } from "@mattrax/enterprise-core";
-import {
-  syncDirectoryGroupsForTenant,
-  syncDynamicGroupsForTenant,
-} from "@mattrax/mdm-core";
+import { syncDirectoryGroupsForTenant, syncDynamicGroupsForTenant } from "@mattrax/mdm-core";
 
 export type GroupMembershipSweepOptions = {
   /** Injectable clock for tests. Defaults to `new Date()`. */

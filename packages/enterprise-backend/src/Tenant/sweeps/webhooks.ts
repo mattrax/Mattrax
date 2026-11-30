@@ -1,9 +1,6 @@
 import { Effect } from "effect";
 import { Db } from "@mattrax/enterprise-core";
-import {
-  pruneWebhookDeliveries,
-  retryFailedWebhookDeliveries,
-} from "@mattrax/mdm-core";
+import { pruneWebhookDeliveries, retryFailedWebhookDeliveries } from "@mattrax/mdm-core";
 
 export type WebhookSweepOptions = {
   /** Injectable clock for tests. Defaults to `new Date()`. */

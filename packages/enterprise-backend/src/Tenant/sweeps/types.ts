@@ -5,16 +5,10 @@ import type {
   InvitationExpirySweepOptions,
   InvitationExpirySweepResult,
 } from "./invitationExpiry.ts";
-import type {
-  StaleDeviceSweepOptions,
-  StaleDeviceSweepResult,
-} from "./staleDevices.ts";
+import type { StaleDeviceSweepOptions, StaleDeviceSweepResult } from "./staleDevices.ts";
 import type { AuthSessionSweepOptions, AuthSessionSweepResult } from "./authSessions.ts";
 import type { RetentionSweepOptions, RetentionSweepResult } from "./retention.ts";
-import type {
-  ScepLifecycleSweepOptions,
-  ScepLifecycleSweepResult,
-} from "./scepLifecycle.ts";
+import type { ScepLifecycleSweepOptions, ScepLifecycleSweepResult } from "./scepLifecycle.ts";
 import type { ServerCertificateSweepOptions } from "./serverCertificate.ts";
 import type {
   CredentialIssuanceSweepOptions,
@@ -25,20 +19,11 @@ import type {
   CredentialAlertSweepResult,
 } from "./credentialAlerts.ts";
 import type { WebhookSweepOptions, WebhookSweepResult } from "./webhooks.ts";
-import type {
-  GroupMembershipSweepOptions,
-  GroupMembershipSweepResult,
-} from "./groupMembership.ts";
-import type {
-  AppleInventorySweepOptions,
-  AppleInventorySweepResult,
-} from "./appleInventory.ts";
+import type { GroupMembershipSweepOptions, GroupMembershipSweepResult } from "./groupMembership.ts";
+import type { AppleInventorySweepOptions, AppleInventorySweepResult } from "./appleInventory.ts";
 import type { VppSyncSweepOptions, VppSyncSweepResult } from "./vpp.ts";
 import type { CommandSweepOptions, CommandSweepResult } from "./commands.ts";
-import type {
-  FleetMigrationSweepOptions,
-  FleetMigrationSweepResult,
-} from "./fleetMigrations.ts";
+import type { FleetMigrationSweepOptions, FleetMigrationSweepResult } from "./fleetMigrations.ts";
 import type {
   ArchiveRetentionSweepOptions,
   ArchiveRetentionSweepResult,
@@ -47,10 +32,7 @@ import type {
   DashboardReportSweepOptions,
   DashboardReportSweepResult,
 } from "./dashboardReports.ts";
-import type {
-  EmailOutboxSweepOptions,
-  EmailOutboxSweepResult,
-} from "./emailOutbox.ts";
+import type { EmailOutboxSweepOptions, EmailOutboxSweepResult } from "./emailOutbox.ts";
 import type { BillingUsageSweepOptions, BillingUsageSweepResult } from "./billing.ts";
 
 /**
@@ -77,13 +59,18 @@ export type MaintenanceOptions = InvitationExpirySweepOptions &
   EmailOutboxSweepOptions &
   BillingUsageSweepOptions;
 
+/** The orchestrator maps the certificate probe's boolean to this counter. */
+type ServerCertificateCheckedResult = {
+  readonly serverCertificateChecked: number;
+};
+
 /** Every counter the full daily run reports. */
 export type MaintenanceResult = InvitationExpirySweepResult &
   StaleDeviceSweepResult &
   AuthSessionSweepResult &
   RetentionSweepResult &
   ScepLifecycleSweepResult &
-  { readonly serverCertificateChecked: number } &
+  ServerCertificateCheckedResult &
   CredentialIssuanceSweepResult &
   CredentialAlertSweepResult &
   WebhookSweepResult &
@@ -98,7 +85,7 @@ export type MaintenanceResult = InvitationExpirySweepResult &
   BillingUsageSweepResult;
 
 /** All counters start at zero so a skipped sweep still has a reportable value. */
-export const EMPTY_MAINTENANCE_RESULT: MaintenanceResult = {
+export const EMPTY_MAINTENANCE_RESULT: MaintenanceResult = Object.freeze({
   expiredInvitations: 0,
   staleDevices: 0,
   expiredAuthSessions: 0,
@@ -154,7 +141,7 @@ export const EMPTY_MAINTENANCE_RESULT: MaintenanceResult = {
   purgedReportRuns: 0,
   vppSynced: 0,
   vppFailed: 0,
-};
+});
 
 /**
  * State one sweep may hand to a later sweep in the same run. The orchestrator
@@ -164,11 +151,19 @@ export type MaintenanceSweepContext = {
   readonly now: Date;
   /** Latest origin TLS observation, consumed by credential issuance. */
   serverCertificateState: ServerCertificateInfo | null;
+  /**
+   * True once the server-certificate sweep has resolved an observation, even
+   * when that observation is `null`. Credential issuance then skips its own
+   * probe so the origin is not checked twice in one run.
+   */
+  serverCertificateObserved: boolean;
 };
 
 /**
  * One schedulable maintenance sweep. The orchestrator only needs this shape, so
- * a deployment can pass the subset its dependencies support.
+ * a deployment can pass the subset its dependencies support. The registry uses
+ * the unified options bag to keep the public shape flat; the sweep functions
+ * themselves declare the narrower option type each sweep owns.
  */
 export type MaintenanceSweepDefinition = {
   readonly name: string;

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { Db } from "@mattrax/enterprise-core";
 import {
   ALL_MAINTENANCE_SWEEPS,
+  runMaintenance,
   runMaintenanceSweeps,
 } from "../src/Tenant/maintenance.ts";
 import type { MaintenanceSweepDefinition } from "../src/Tenant/sweeps/index.ts";
@@ -47,6 +48,35 @@ describe("maintenance orchestrator", () => {
       expiredAuthSessions: 0,
       billingUsageReported: 0,
     });
+  });
+
+  it("runMaintenance config.sweeps runs only the selected subset", async () => {
+    const db = makeDb();
+    db.store.invitation.push({
+      id: "pending",
+      organizationId: "org-1",
+      email: "pending@example.com",
+      role: "member",
+      status: "pending",
+      expiresAt: new Date(now.getTime() - 24 * 60 * 60 * 1000),
+      createdAt: now,
+      updatedAt: now,
+    });
+    const sweeps: ReadonlyArray<MaintenanceSweepDefinition> = [
+      {
+        name: "selected",
+        run: () => Effect.sync(() => ({ staleDevices: 4 })),
+      },
+    ];
+
+    const result = await runEffect(
+      runMaintenance({ now }, { sweeps }).pipe(Effect.provideService(Db, db)),
+    );
+
+    expect(result.staleDevices).toBe(4);
+    // The real invitation sweep was not selected, so the row is untouched.
+    expect(result.expiredInvitations).toBe(0);
+    expect(db.store.invitation[0]).toMatchObject({ status: "pending" });
   });
 
   it("propagates a sweep failure instead of returning a partial result", async () => {

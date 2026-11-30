@@ -6,6 +6,7 @@ import { makeEmailTransport } from "@mattrax/email";
 import type { OutboundEmailMessage } from "@mattrax/email";
 import { generateScepCa, sealCaPrivateKey } from "@mattrax/scep";
 import {
+  CREDENTIAL_ALERT_ACTION,
   runAppleInventorySweep,
   runArchiveRetentionSweep,
   runAuthSessionSweep,
@@ -47,7 +48,9 @@ const device = (
   overrides: Partial<{
     proto: string;
     status: string;
+    serial: string;
     lastSeenAt: Date;
+    enrolledAt: Date;
     applicationsUpdatedAt: Date | null;
   }> = {},
 ) => ({
@@ -61,7 +64,29 @@ const device = (
   ...overrides,
 });
 
-// RSA key generation is paid by whichever sweep test runs first under shuffle.
+/** Seed a tenant whose only credential is an already-expired SCEP CA. */
+const seedExpiredCa = async (db: ReturnType<typeof makeDb>) => {
+  const ca = await Effect.runPromise(
+    generateScepCa("org-1", {
+      now: new Date(now.getTime() - 10 * DAY),
+      lifetimeDays: 5,
+    }),
+  );
+
+  db.store.organization.push(organization());
+  db.store.scep_ca.push({
+    id: 1,
+    organizationId: "org-1",
+    certPem: ca.certPem,
+    privateKeyJwk: ca.privateKeyJwk,
+    source: "generated",
+    createdAt: new Date(now.getTime() - 10 * DAY),
+    rotatedAt: null,
+  });
+};
+
+// SCEP CA generation is RSA-heavy; warm the WebCrypto path once per file so the
+// first SCEP-backed test does not inherit the setup cost.
 beforeAll(async () => {
   await runEffect(generateScepCa("sweep-warmup", { now }));
 });
@@ -306,6 +331,44 @@ describe("credential issuance sweep", () => {
     expect(db.store.scep_ca[0]).toMatchObject({ organizationId: "org-1" });
   });
 
+  it("probes the origin itself when run without an observation", async () => {
+    const db = makeDb();
+    const requests: Array<unknown> = [];
+    const peer = {
+      hostname: "e.mattrax.app",
+      port: 443,
+      subject: null,
+      issuer: null,
+      serialNumber: null,
+      fingerprintSha256: null,
+      notBefore: null,
+      notAfter: null,
+      authorized: false,
+      authorizationError: null,
+      chainLength: 0,
+    };
+
+    const result = await run(
+      db,
+      runCredentialIssuanceSweep({
+        now,
+        authSecret,
+        serverCertificateOrigin: "https://e.mattrax.app",
+        serverCertificateProbe: () => Effect.succeed(peer),
+        requestDomainCertificate: (input) => {
+          requests.push(input);
+
+          return Effect.void;
+        },
+      }),
+    );
+
+    expect(result.missingDomainCertificates).toBe(1);
+    expect(result.domainCertificateRequests).toBe(1);
+    expect(requests).toHaveLength(1);
+    expect(db.store.server_certificate_health).toHaveLength(1);
+  });
+
   it("can be disabled without touching credentials", async () => {
     const db = makeDb();
     db.store.organization.push(organization());
@@ -322,6 +385,68 @@ describe("credential issuance sweep", () => {
 });
 
 describe("credential alert sweep", () => {
+  it("writes one alert per tenant per threshold per UTC day and notifies once", async () => {
+    const db = makeDb();
+    await seedExpiredCa(db);
+    const notified: Array<string> = [];
+
+    const first = await run(
+      db,
+      runCredentialAlertSweep({
+        now,
+        notifyCredentialExpiry: (notification) => {
+          notified.push(notification.threshold);
+
+          return Effect.void;
+        },
+      }),
+    );
+
+    expect(first.credentialAlerts).toBe(1);
+    expect(
+      db.store.audit_log.filter((row: any) => row.action === CREDENTIAL_ALERT_ACTION),
+    ).toHaveLength(1);
+    expect(notified).toEqual(["expired"]);
+
+    // The audit row is the dedupe store, so a later run on the same day does
+    // not write or notify again.
+    const second = await run(
+      db,
+      runCredentialAlertSweep({
+        now: new Date(now.getTime() + 60_000),
+        notifyCredentialExpiry: (notification) => {
+          notified.push(notification.threshold);
+
+          return Effect.void;
+        },
+      }),
+    );
+
+    expect(second.credentialAlerts).toBe(0);
+    expect(
+      db.store.audit_log.filter((row: any) => row.action === CREDENTIAL_ALERT_ACTION),
+    ).toHaveLength(1);
+    expect(notified).toEqual(["expired"]);
+  });
+
+  it("swallows a notifier failure after writing the audit alert", async () => {
+    const db = makeDb();
+    await seedExpiredCa(db);
+
+    const result = await run(
+      db,
+      runCredentialAlertSweep({
+        now,
+        notifyCredentialExpiry: () => Effect.fail(new Error("mail transport down")),
+      }),
+    );
+
+    expect(result.credentialAlerts).toBe(1);
+    expect(
+      db.store.audit_log.filter((row: any) => row.action === CREDENTIAL_ALERT_ACTION),
+    ).toHaveLength(1);
+  });
+
   it("can be disabled without writing alerts", async () => {
     const db = makeDb();
     db.store.organization.push(organization());
@@ -376,7 +501,11 @@ describe("dashboard report sweep", () => {
 
     const result = await run(
       db,
-      runDashboardReportSweep({ now, email, reportEmailFrom: { name: "Acme", email: "ops@example.com" } }),
+      runDashboardReportSweep({
+        now,
+        email,
+        reportEmailFrom: { name: "Acme", email: "ops@example.com" },
+      }),
     );
 
     expect(result.reportsQueued).toBe(1);
@@ -422,6 +551,42 @@ describe("email outbox sweep", () => {
     expect(result.emailOutboxSent).toBe(1);
     expect(sent).toHaveLength(1);
     expect(db.store.email_outbox[0]).toMatchObject({ status: "sent" });
+  });
+
+  it("records a retry when the provider fails", async () => {
+    const db = makeDb();
+    const message = {
+      to: "invitee@example.com",
+      from: { name: "Acme", email: "hello@example.com" },
+      subject: "Join Acme",
+      text: "Accept the invitation",
+      html: "<p>Accept the invitation</p>",
+    };
+    db.store.email_outbox.push({
+      id: "outbox-1",
+      organizationId: "org-1",
+      subjectAccountId: null,
+      recipient: "invitee@example.com",
+      template: "invitation",
+      dedupeKey: "invitation:inv-1:1",
+      payload: message,
+      status: "pending",
+      attempts: 0,
+      nextAttemptAt: now,
+      claimedAt: null,
+      lastError: null,
+      createdAt: now,
+      sentAt: null,
+    });
+    const email = makeEmailTransport(async () => {
+      throw new Error("provider down");
+    });
+
+    const result = await run(db, runEmailOutboxSweep({ now, email }));
+
+    expect(result.emailOutboxSent).toBe(0);
+    expect(result.emailOutboxRetried).toBe(1);
+    expect(db.store.email_outbox[0]).toMatchObject({ status: "pending", attempts: 1 });
   });
 });
 
@@ -543,6 +708,80 @@ describe("command sweep", () => {
 });
 
 describe("fleet migration sweep", () => {
+  it("marks a returned device enrolled and a silent one stuck", async () => {
+    const db = makeDb();
+    const issuedAt = new Date(now.getTime() - 10 * DAY);
+    db.store.organization.push(organization());
+    db.store.fleet_migration.push({
+      id: "migration-1",
+      organizationId: "org-1",
+      name: "Leaving Jamf",
+      sourceMdm: "jamf",
+      platforms: ["apple"],
+      groupId: null,
+      stuckAfterDays: 7,
+      createdByAccountId: null,
+      createdAt: issuedAt,
+      updatedAt: issuedAt,
+    });
+    db.store.fleet_migration_device.push(
+      {
+        id: "entry-returned",
+        organizationId: "org-1",
+        migrationId: "migration-1",
+        serial: "C02RETURN",
+        platform: "apple",
+        status: "unenrol-issued",
+        deviceId: null,
+        executionId: null,
+        unenrolIssuedAt: issuedAt,
+        awaitingEnrolmentAt: null,
+        enrolledAt: null,
+        confirmedAt: null,
+        stuckAt: null,
+        confirmedByAccountId: null,
+        lastEvidence: null,
+        createdAt: issuedAt,
+        updatedAt: issuedAt,
+      },
+      {
+        id: "entry-silent",
+        organizationId: "org-1",
+        migrationId: "migration-1",
+        serial: "C02SILENT",
+        platform: "apple",
+        status: "unenrol-issued",
+        deviceId: null,
+        executionId: null,
+        unenrolIssuedAt: issuedAt,
+        awaitingEnrolmentAt: null,
+        enrolledAt: null,
+        confirmedAt: null,
+        stuckAt: null,
+        confirmedByAccountId: null,
+        lastEvidence: null,
+        createdAt: issuedAt,
+        updatedAt: issuedAt,
+      },
+    );
+    db.store.device.push(
+      device("returned-device", {
+        serial: "C02RETURN",
+        enrolledAt: new Date(now.getTime() - DAY),
+      }),
+    );
+
+    const result = await run(db, runFleetMigrationSweep({ now }));
+
+    expect(result).toEqual({ migrationDevicesEnrolled: 1, migrationDevicesStuck: 1 });
+    expect(
+      db.store.fleet_migration_device.find((row: any) => row.id === "entry-returned"),
+    ).toMatchObject({ status: "enrolled", deviceId: "returned-device" });
+    expect(
+      db.store.fleet_migration_device.find((row: any) => row.id === "entry-silent"),
+    ).toMatchObject({ status: "stuck" });
+  });
+
   it("runs independently on an empty fleet", async () => {
     const db = makeDb();
 
@@ -590,7 +829,6 @@ describe("billing usage sweep", () => {
     const result = await run(
       db,
       runBillingUsageSweep({
-        now,
         billing: {
           reportUsage: (input) => {
             reports.push(input);
@@ -605,5 +843,22 @@ describe("billing usage sweep", () => {
     expect(reports).toEqual([
       { organizationId: "org-1", deviceCount: 1, devicesUsed: 2, tenantCount: 0 },
     ]);
+  });
+
+  it("counts a rejected snapshot without aborting the sweep", async () => {
+    const db = makeDb();
+    db.store.organization.push(organization());
+    db.store.device.push(device("device-1"));
+
+    const result = await run(
+      db,
+      runBillingUsageSweep({
+        billing: {
+          reportUsage: () => Effect.fail(new Error("billing service unavailable")),
+        },
+      }),
+    );
+
+    expect(result).toEqual({ billingUsageReported: 0, billingUsageFailed: 1 });
   });
 });

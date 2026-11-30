@@ -44,6 +44,7 @@ export const runMaintenanceSweeps = (
     const context: MaintenanceSweepContext = {
       now,
       serverCertificateState: null,
+      serverCertificateObserved: false,
     };
     // One mutable accumulator; readonly is a public contract, not an internal
     // one, and Object.assign avoids re-creating the 55-counter object per sweep.
