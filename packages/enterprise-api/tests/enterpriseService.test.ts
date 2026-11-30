@@ -62,8 +62,12 @@ const NOW = Date.parse("2026-11-01T00:00:00Z");
 /** Validity/expiry fixtures that must still be active use a fixed future date. */
 const FUTURE = NOW + 365 * 24 * 60 * 60 * 1000;
 
-/** Fixed reference day for health-age fixtures measured against the verifier's clock. */
-const REFERENCE = NOW + 25 * 24 * 60 * 60 * 1000;
+/**
+ * Health-age fixtures are measured against the verifier's real clock, so this
+ * reference must advance with wall time; a pinned date silently turns the
+ * ten-day-old fixture into a missing device once the calendar catches up.
+ */
+const REFERENCE = Date.now();
 
 const makeFakeApns = () => {
   const pushes: Array<{
@@ -8472,5 +8476,126 @@ describe("dashboard reports", () => {
         service.deleteDashboardReport(request(headers), second.id, dashboard.id, report.id),
       ),
     ).rejects.toBeInstanceOf(EnterpriseNotFound);
+  });
+});
+
+describe("tenant ownership error mapping", () => {
+  const setup = async () => {
+    const { db, service, headers } = await makeContext();
+    const first = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+    const second = await runEffect(
+      service.createTenant(request(headers), { name: "Globex", slug: "globex" }),
+    );
+
+    db.store.device.push(
+      { id: "own-device", organizationId: first.id },
+      { id: "foreign-device", organizationId: second.id },
+    );
+    db.store.policy.push({ id: "foreign-policy", organizationId: second.id });
+    db.store.application.push({ id: "foreign-application", organizationId: second.id });
+    db.store.user.push({ id: "foreign-user", organizationId: second.id });
+    db.store.user_group.push({ id: "foreign-user-group", organizationId: second.id });
+    db.store.enterprise_group.push({ id: "foreign-enterprise-group", organizationId: second.id });
+
+    return { db, service, headers, first, second };
+  };
+
+  const errorOf = async (promise: Promise<unknown>) => {
+    let failure: unknown;
+    try {
+      await promise;
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).toBeDefined();
+    return failure as { readonly _tag: string; readonly message: string };
+  };
+
+  it("answers a foreign device id with 404 NotFound", async () => {
+    const { service, headers, first } = await setup();
+    const error = await errorOf(
+      runEffect(service.getDeviceUsers(request(headers), first.id, "foreign-device")),
+    );
+
+    expect(error).toMatchObject({ _tag: "EnterpriseNotFound", message: "Device not found" });
+    expect(enterpriseErrorStatus(error._tag)).toBe(404);
+  });
+
+  it("answers a foreign policy id with 404 NotFound", async () => {
+    const { service, headers, first } = await setup();
+    const error = await errorOf(
+      runEffect(service.listPolicyDeployments(request(headers), first.id, "foreign-policy")),
+    );
+
+    expect(error).toMatchObject({ _tag: "EnterpriseNotFound", message: "Policy not found" });
+    expect(enterpriseErrorStatus(error._tag)).toBe(404);
+  });
+
+  it("answers a foreign application id with 404 NotFound", async () => {
+    const { service, headers, first } = await setup();
+    const error = await errorOf(
+      runEffect(
+        service.patchApplicationStorefronts(request(headers), first.id, "foreign-application", {
+          storefronts: [],
+        }),
+      ),
+    );
+
+    expect(error).toMatchObject({ _tag: "EnterpriseNotFound", message: "Application not found" });
+    expect(enterpriseErrorStatus(error._tag)).toBe(404);
+  });
+
+  it("answers a foreign user id with 400 BadRequest", async () => {
+    const { service, headers, first } = await setup();
+    const error = await errorOf(
+      runEffect(
+        service.setDeviceUsers(request(headers), first.id, "own-device", {
+          userIds: ["foreign-user"],
+        }),
+      ),
+    );
+
+    expect(error).toMatchObject({
+      _tag: "EnterpriseBadRequest",
+      message: "One or more users are not in this tenant's directory.",
+    });
+    expect(enterpriseErrorStatus(error._tag)).toBe(400);
+  });
+
+  it("answers a foreign directory group id with 400 BadRequest", async () => {
+    const { service, headers, first } = await setup();
+    const error = await errorOf(
+      runEffect(
+        service.addUserGroupMembers(request(headers), first.id, "foreign-user-group", {
+          userIds: [],
+        }),
+      ),
+    );
+
+    expect(error).toMatchObject({
+      _tag: "EnterpriseBadRequest",
+      message: "One or more directory groups are not part of this tenant.",
+    });
+    expect(enterpriseErrorStatus(error._tag)).toBe(400);
+  });
+
+  it("answers a foreign enterprise group id with 400 BadRequest", async () => {
+    const { service, headers, first } = await setup();
+    const error = await errorOf(
+      runEffect(
+        service.createGroup(request(headers), first.id, {
+          name: "Platform",
+          childGroups: ["foreign-enterprise-group"],
+        }),
+      ),
+    );
+
+    expect(error).toMatchObject({
+      _tag: "EnterpriseBadRequest",
+      message: "One or more child groups are not part of this tenant.",
+    });
+    expect(enterpriseErrorStatus(error._tag)).toBe(400);
   });
 });

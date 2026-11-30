@@ -1,17 +1,17 @@
 import { describe, expect, it } from "vitest";
 import { Effect, Layer } from "effect";
 import { HttpRouter } from "effect/http";
-import { InternalServerError, UnknownDevice } from "@mattrax/management-backend";
 import { deserializeSoapElementNode, parseSoapEnvelope } from "@mattrax/soap";
 import { RequestSecurityTokenResponseCollection } from "../src/messages.js";
+import { WindowsCheckinError } from "../src/port.js";
 import type {
   WindowsFailureReport,
-  WindowsManagementRequest,
+  WindowsManagementCheckin,
   WindowsManagementScope,
-} from "@mattrax/management-backend";
+} from "../src/port.js";
 import { WindowsMdmServiceLive } from "../src/service.js";
 import { windowsMdmRoutes } from "../src/handlers.js";
-import { mockManagementBackend, soapEnvelope } from "./helpers.js";
+import { mockWindowsCheckinPort, soapEnvelope } from "./helpers.js";
 
 const config = { origin: "https://test.mattrax.app", providerId: "Mattrax" };
 
@@ -28,10 +28,10 @@ async function provisioningDocument(response: string): Promise<string> {
   );
 }
 
-async function handler(overrides?: Parameters<typeof mockManagementBackend>[0]) {
+async function handler(overrides?: Parameters<typeof mockWindowsCheckinPort>[0]) {
   const layer = windowsMdmRoutes.pipe(
     Layer.provideMerge(
-      WindowsMdmServiceLive(config).pipe(Layer.provideMerge(mockManagementBackend(overrides))),
+      WindowsMdmServiceLive(config).pipe(Layer.provide(mockWindowsCheckinPort(overrides))),
     ),
   );
 
@@ -41,7 +41,7 @@ async function handler(overrides?: Parameters<typeof mockManagementBackend>[0]) 
 describe("Windows MDM handlers", () => {
   it("handles discovery", async () => {
     const h = await handler({
-      windowsDiscovery: () =>
+      discovery: () =>
         Effect.succeed({
           authPolicy: "OnPremise",
           enrollmentVersion: "4.0",
@@ -64,7 +64,7 @@ describe("Windows MDM handlers", () => {
 
   it("handles policy", async () => {
     const h = await handler({
-      getWindowsEnrollmentPolicy: () =>
+      policy: () =>
         Effect.succeed({
           authToken: "token-123",
           minimalKeyLength: "2048",
@@ -91,7 +91,7 @@ describe("Windows MDM handlers", () => {
 
   it("returns configured service URLs in discovery", async () => {
     const h = await handler({
-      windowsDiscovery: () =>
+      discovery: () =>
         Effect.succeed({
           authPolicy: "OnPremise",
           enrollmentVersion: "4.0",
@@ -117,7 +117,7 @@ describe("Windows MDM handlers", () => {
     let received: string | undefined;
 
     const h = await handler({
-      windowsDiscovery: (request: { tenantToken?: string }) => {
+      discovery: (request: { tenantToken?: string }) => {
         received = request.tenantToken;
 
         return Effect.succeed({
@@ -149,7 +149,7 @@ describe("Windows MDM handlers", () => {
 
   it("keeps the tenant token on the provisioning management URL", async () => {
     const h = await handler({
-      windowsEnroll: () =>
+      enroll: () =>
         Effect.succeed({
           deviceId: "device-1",
           signedCertificate: "signed",
@@ -180,7 +180,7 @@ describe("Windows MDM handlers", () => {
 
   it("handles enroll", async () => {
     const h = await handler({
-      windowsEnroll: () =>
+      enroll: () =>
         Effect.succeed({
           deviceId: "device-1",
           signedCertificate: "signed",
@@ -213,7 +213,7 @@ describe("Windows MDM handlers", () => {
 
   it("handles management SyncML", async () => {
     const h = await handler({
-      windowsManagementCheckin: () =>
+      checkin: () =>
         Effect.succeed({ commands: [{ kind: "Get", cmdID: "2", locURI: "./DevInfo/DevId" }] }),
     });
 
@@ -230,7 +230,7 @@ describe("Windows MDM handlers", () => {
   it("forwards the verified DER identity header to Windows check-in", async () => {
     let received: WindowsManagementScope | undefined;
     const h = await handler({
-      windowsManagementCheckin: (scope: WindowsManagementScope) => {
+      checkin: ({ scope }: WindowsManagementCheckin) => {
         received = scope;
 
         return Effect.succeed({ commands: [] });
@@ -259,14 +259,11 @@ describe("Windows MDM handlers", () => {
     });
   });
 
-  it("forwards SyncML Results to the backend", async () => {
+  it("forwards SyncML Results to the port", async () => {
     let received: unknown;
 
     const h = await handler({
-      windowsManagementCheckin: (
-        _scope: WindowsManagementScope,
-        request: WindowsManagementRequest,
-      ) => {
+      checkin: ({ request }: WindowsManagementCheckin) => {
         received = request.results;
 
         return Effect.succeed({
@@ -300,7 +297,7 @@ describe("Windows protocol fault history", () => {
     const reports: Array<WindowsFailureReport> = [];
 
     const h = await handler({
-      windowsRecordFailure: (report: WindowsFailureReport) =>
+      recordFailure: (report: WindowsFailureReport) =>
         Effect.sync(() => {
           reports.push(report);
         }),
@@ -336,7 +333,7 @@ describe("Windows protocol fault history", () => {
     const reports: Array<WindowsFailureReport> = [];
 
     const h = await handler({
-      windowsRecordFailure: (report: WindowsFailureReport) =>
+      recordFailure: (report: WindowsFailureReport) =>
         Effect.sync(() => {
           reports.push(report);
         }),
@@ -359,12 +356,12 @@ describe("Windows protocol fault history", () => {
     ]);
   });
 
-  it("does not duplicate a failure the backend already recorded", async () => {
+  it("does not duplicate a failure the port already recorded", async () => {
     const reports: Array<WindowsFailureReport> = [];
 
     const h = await handler({
-      windowsDiscovery: () => Effect.fail(new UnknownDevice({ recorded: true })),
-      windowsRecordFailure: (report: WindowsFailureReport) =>
+      discovery: () => Effect.fail(new WindowsCheckinError({ kind: "unknown_device", recorded: true })),
+      recordFailure: (report: WindowsFailureReport) =>
         Effect.sync(() => {
           reports.push(report);
         }),
@@ -386,12 +383,12 @@ describe("Windows protocol fault history", () => {
     expect(reports).toEqual([]);
   });
 
-  it("records a backend failure that was never persisted", async () => {
+  it("records a port failure that was never persisted", async () => {
     const reports: Array<WindowsFailureReport> = [];
 
     const h = await handler({
-      windowsDiscovery: () => Effect.fail(new UnknownDevice()),
-      windowsRecordFailure: (report: WindowsFailureReport) =>
+      discovery: () => Effect.fail(new WindowsCheckinError({ kind: "unknown_device" })),
+      recordFailure: (report: WindowsFailureReport) =>
         Effect.sync(() => {
           reports.push(report);
         }),
@@ -418,12 +415,12 @@ describe("Windows protocol fault history", () => {
     ]);
   });
 
-  it("classifies an unpersisted internal backend failure", async () => {
+  it("classifies an unpersisted internal port failure", async () => {
     const reports: Array<WindowsFailureReport> = [];
 
     const h = await handler({
-      windowsDiscovery: () => Effect.fail(new InternalServerError()),
-      windowsRecordFailure: (report: WindowsFailureReport) =>
+      discovery: () => Effect.fail(new WindowsCheckinError({ kind: "internal_error" })),
+      recordFailure: (report: WindowsFailureReport) =>
         Effect.sync(() => {
           reports.push(report);
         }),
@@ -449,8 +446,8 @@ describe("Windows protocol fault history", () => {
     const reports: Array<WindowsFailureReport> = [];
 
     const h = await handler({
-      windowsEnroll: () => Effect.fail(new InternalServerError()),
-      windowsRecordFailure: (report: WindowsFailureReport) =>
+      enroll: () => Effect.fail(new WindowsCheckinError({ kind: "internal_error" })),
+      recordFailure: (report: WindowsFailureReport) =>
         Effect.sync(() => {
           reports.push(report);
         }),

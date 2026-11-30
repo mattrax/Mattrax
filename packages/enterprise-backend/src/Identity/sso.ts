@@ -69,24 +69,17 @@ export const makeSsoStrategy = (): AppAuthStrategyDefinition => ({
             const now = yield* DateTime.now;
             const nowDate = DateTime.toDate(now);
 
-            const payload = yield* verifyToken(services.secret, input.token).pipe(
+            const payload = yield* verifyToken(services.secret, input.token, "sso-assertion").pipe(
               Effect.mapError(() => new SsoRejected({ message: "Invalid SSO assertion" })),
             );
 
-            if (payload.exp <= DateTime.toEpochMillis(now) || payload.purpose !== "sso-assertion")
+            if (payload.exp <= DateTime.toEpochMillis(now))
               return yield* Effect.fail(new SsoRejected({ message: "SSO assertion expired" }));
-            const tenantId = payload.tenantId;
 
-            if (!tenantId)
-              return yield* Effect.fail(
-                new SsoRejected({ message: "SSO assertion has no tenant" }),
-              );
+            const tenantId = payload.tenantId;
 
             // The assertion arrives in a URL, so it is single-use. The primary
             // key insert is the atomic claim; a second redemption loses.
-            if (!payload.jti)
-              return yield* Effect.fail(new SsoRejected({ message: "SSO assertion has no id" }));
-
             yield* services.db
               .delete(schema.ssoAssertion)
               .where(lt(schema.ssoAssertion.expiresAt, nowDate));

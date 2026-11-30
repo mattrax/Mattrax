@@ -619,11 +619,9 @@ snapshots:
 			"name": "@mattrax/apple-business-manager",
 			"dependencies": {
 				"@mattrax/crypto": "workspace:*",
-				"@mattrax/enterprise-core": "workspace:*",
 				"@mattrax/enterprise-tokens": "workspace:*",
 				"@mattrax/plist": "workspace:*",
 				"asn1js": "catalog:",
-				"drizzle-orm": "catalog:",
 				"effect": "catalog:",
 				"pkijs": "catalog:",
 			},
@@ -753,7 +751,6 @@ snapshots:
 			"name": "@mattrax/dm-windows",
 			"dependencies": {
 				"@mattrax/crypto": "workspace:*",
-				"@mattrax/management-backend": "workspace:*",
 				"@mattrax/soap": "workspace:*",
 				"effect": "catalog:",
 			},
@@ -991,6 +988,7 @@ snapshots:
 		"packages/management-backend": {
 			"name": "@mattrax/management-backend",
 			"dependencies": {
+				"@mattrax/dm-windows": "workspace:*",
 				"effect": "catalog:",
 			},
 			"devDependencies": {

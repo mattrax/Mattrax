@@ -1,6 +1,6 @@
 import { Context, Effect, Exit, Layer } from "effect";
 import { HttpRouter } from "effect/http";
-import { ScepRepository, ScepService, scepRoutes } from "@mattrax/scep";
+import { ScepRepository, ScepRepositoryPorts, ScepService, scepRoutes } from "@mattrax/scep";
 import type {
   ScepAuthentication,
   ScepAuthenticationRequest,
@@ -90,8 +90,10 @@ export const createScepHarness = Effect.fnUntraced(function* (
     }),
   );
 
-  const serviceLayer = ScepService.pipe(Layer.provideMerge(repository));
-  const appLayer = scepRoutes.pipe(Layer.provideMerge(serviceLayer));
+  const appLayer = scepRoutes.pipe(
+    Layer.provideMerge(ScepService),
+    Layer.provideMerge(ScepRepositoryPorts.pipe(Layer.provide(repository))),
+  );
   const { handler } = HttpRouter.toWebHandler(appLayer, { disableLogger: true });
 
   return { handler, state };

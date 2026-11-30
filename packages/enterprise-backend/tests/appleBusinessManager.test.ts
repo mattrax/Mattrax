@@ -18,6 +18,7 @@ import {
   syncAppleBusinessManagerDevices,
 } from "@mattrax/apple-business-manager";
 import { makeDb, runEffect } from "./helpers.js";
+import { makeAbmStore } from "../src/Apple/abmStore.ts";
 
 const authSecret = "abm-test-secret";
 
@@ -319,7 +320,7 @@ describe("Apple Business Manager sync", () => {
 
     const sync = runEffect(
       syncAppleBusinessManagerDevices({
-        db,
+        store: makeAbmStore(db),
         organizationId,
         authSecret,
       }),
@@ -327,7 +328,9 @@ describe("Apple Business Manager sync", () => {
 
     await expect(sync).rejects.toBeInstanceOf(AppleBusinessManagerError);
     await expect(sync).rejects.toMatchObject({ kind: "not_configured" });
-    expect((await runEffect(appleBusinessManagerInfo(db, organizationId))).configured).toBe(false);
+    expect(
+      (await runEffect(appleBusinessManagerInfo(makeAbmStore(db), organizationId))).configured,
+    ).toBe(false);
   });
 
   it("stores the credential, syncs devices, marks removed devices and stays tenant-scoped", async () => {
@@ -390,7 +393,7 @@ describe("Apple Business Manager sync", () => {
 
     const info = await runEffect(
       saveAppleBusinessManagerToken({
-        db,
+        store: makeAbmStore(db),
         organizationId,
         authSecret,
         upload: { content: JSON.stringify(await credentialJson()) },
@@ -405,7 +408,7 @@ describe("Apple Business Manager sync", () => {
 
     const result = await runEffect(
       syncAppleBusinessManagerDevices({
-        db,
+        store: makeAbmStore(db),
         organizationId,
         authSecret,
         config: { fetch: fetchImpl },
@@ -439,7 +442,7 @@ describe("Apple Business Manager sync", () => {
       ),
     ).toMatchObject({ enrollmentState: "UNASSIGNED" });
 
-    const refreshed = await runEffect(appleBusinessManagerInfo(db, organizationId));
+    const refreshed = await runEffect(appleBusinessManagerInfo(makeAbmStore(db), organizationId));
     expect(refreshed).toMatchObject({ configured: true, deviceCount: 3, assignedCount: 1 });
     expect(calls.some((call) => call.url.includes("/orgDevices"))).toBe(true);
   });
@@ -459,7 +462,7 @@ describe("Apple Business Manager sync", () => {
     const valid = makeFetch();
     await runEffect(
       saveAppleBusinessManagerToken({
-        db,
+        store: makeAbmStore(db),
         organizationId,
         authSecret,
         upload: { content: JSON.stringify(await credentialJson()) },
@@ -472,7 +475,7 @@ describe("Apple Business Manager sync", () => {
     await expect(
       runEffect(
         syncAppleBusinessManagerDevices({
-          db,
+          store: makeAbmStore(db),
           organizationId,
           authSecret,
           config: { fetch: malformed.fetchImpl },
@@ -491,7 +494,7 @@ describe("Apple Business Manager sync", () => {
     const { fetchImpl } = makeFetch();
     await runEffect(
       saveAppleBusinessManagerToken({
-        db,
+        store: makeAbmStore(db),
         organizationId,
         authSecret,
         upload: {
@@ -509,7 +512,7 @@ describe("Apple Business Manager sync", () => {
     await expect(
       runEffect(
         syncAppleBusinessManagerDevices({
-          db,
+          store: makeAbmStore(db),
           organizationId,
           authSecret,
           config: { fetch: fetchImpl },
@@ -525,7 +528,7 @@ describe("Apple Business Manager sync", () => {
     await expect(
       runEffect(
         saveAppleBusinessManagerToken({
-          db,
+          store: makeAbmStore(db),
           organizationId,
           authSecret,
           upload: { content: JSON.stringify(await credentialJson()) },
@@ -543,7 +546,7 @@ describe("Apple Business Manager sync", () => {
     const { fetchImpl, calls } = makeFetch();
     await runEffect(
       saveAppleBusinessManagerToken({
-        db,
+        store: makeAbmStore(db),
         organizationId,
         authSecret,
         upload: { content: JSON.stringify(await credentialJson()) },
@@ -562,7 +565,7 @@ describe("Apple Business Manager sync", () => {
 
     const result = await runEffect(
       assignAppleBusinessManagerDevice({
-        db,
+        store: makeAbmStore(db),
         organizationId,
         serial: "SERIAL-1",
         authSecret,
@@ -586,7 +589,7 @@ describe("ADE profile links", () => {
     const db = makeDbWithTenant();
 
     const info = await runEffect(
-      appleBusinessManagerInfo(db, organizationId, "https://mdm.example.com/"),
+      appleBusinessManagerInfo(makeAbmStore(db), organizationId, "https://mdm.example.com/"),
     );
 
     expect(info.enrollmentUrl).toBe("https://mdm.example.com/api/v1/abm/ade/enroll");

@@ -5,14 +5,16 @@ import {
   EnterprisePreconditionFailed,
   updatedAtPrecondition,
 } from "@mattrax/enterprise-domain";
-import type { PreconditionCurrent, UpdatedAtPrecondition } from "@mattrax/enterprise-domain";
+import type {
+  HeaderRecord,
+  PreconditionCurrent,
+  UpdatedAtPrecondition,
+} from "@mattrax/enterprise-domain";
 
 /** Platform or Effect `Headers`: both expose a callable `get`. */
 type HeaderGetter = { readonly get: (name: string) => string | null | undefined };
 
 /** A plain header record, which tests and some adapters provide. */
-type HeaderRecord = Readonly<Record<string, string | string[] | undefined>>;
-
 type HeaderSource = HeaderGetter | HeaderRecord;
 
 /** The part of an HTTP request this module reads. */
