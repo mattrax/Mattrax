@@ -204,7 +204,45 @@ export const apnsIdentityRateLimit = sqliteTable("services_apns_identity_rate_li
   updatedAt: timestamp("updated_at").notNull(),
 });
 
+/**
+ * A public deployment key registered by a self-hosted installation.
+ *
+ * The private key never reaches services. One licence may have several rows
+ * during a rotation: the new key is registered first, both are accepted while
+ * the operator finishes the rollout, and the old one is explicitly revoked
+ * afterwards. `id` is the public fingerprint, so registration is naturally
+ * idempotent.
+ */
+export const deploymentIdentity = sqliteTable(
+  "services_deployment_identity",
+  {
+    /** `sha256:<64 hex>` fingerprint of the public key. */
+    id: id().primaryKey(),
+    licenseId: shortText("license_id").notNull(),
+    /** base64url raw Ed25519 public key. Public material only. */
+    publicKey: text("public_key").notNull(),
+    fingerprint: shortText("fingerprint").notNull(),
+    algorithm: shortText("algorithm").notNull().default("Ed25519"),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+    /** Set when a newer key replaced this one; the key stays usable. */
+    rotatedAt: timestamp("rotated_at"),
+    /** A revoked key is no longer accepted for signatures. */
+    revokedAt: timestamp("revoked_at"),
+    lastSeenAt: timestamp("last_seen_at"),
+  },
+  (table) => [
+    uniqueIndex("services_deployment_identity_license_fingerprint_unique").on(
+      table.licenseId,
+      table.fingerprint,
+    ),
+    index("services_deployment_identity_license_idx").on(table.licenseId, table.createdAt),
+    index("services_deployment_identity_revoked_idx").on(table.revokedAt),
+  ],
+);
+
 export const servicesSchema = {
+  deploymentIdentity,
   deploymentLicense,
   tenant,
   subscription,

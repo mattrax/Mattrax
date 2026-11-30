@@ -13,6 +13,12 @@ This page lists the runtime configuration for the Cloud API Worker. Secrets are 
 Back up `AUTH_SECRET`. Rotating it makes existing sealed values unreadable. There is no
 online re-wrap; export and re-seal with the old secret before rotating.
 
+The self-hosted deployment identity is sealed with the same secret. If it can no longer be
+opened, usage and heartbeat calls fall back to the licence bearer and analytics keeps the
+public fingerprint, but the installation cannot sign as itself until you restore the
+secret or rotate the identity. See
+[Deployment identity](/operations/deployment-identity#authsecret-recovery).
+
 ### Web Worker
 
 `AUTH_SECRET` is also a runtime secret on the dashboard Worker (`mattrax`), not just the

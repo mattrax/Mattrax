@@ -101,3 +101,18 @@ export {
   billingUsageForOrganization,
   deploymentUsage,
 } from "./billingUsage.ts";
+
+export {
+  DEPLOYMENT_IDENTITY_ROW_ID,
+  DeploymentIdentityError,
+  ensureDeploymentIdentity,
+  generateDeploymentIdentity,
+  loadDeploymentIdentityRow,
+  openDeploymentIdentityPrivateKey,
+  publicIdentity,
+  readDeploymentIdentity,
+  rotateDeploymentIdentity,
+  type DeploymentIdentityPublic,
+  type DeploymentIdentityRow,
+  type DeploymentIdentityRuntime,
+} from "./deploymentIdentity.ts";

@@ -22,7 +22,8 @@
     "db:migrate": "drizzle-kit migrate",
     "cf:types": "cf workers types",
     "typecheck": "cf workers types && tsc",
-    "license:issue": "tsx scripts/issue-license.ts"
+    "license:issue": "tsx scripts/issue-license.ts",
+    "deployment:identity": "tsx scripts/deployment-identity.ts"
   },
   "dependencies": {
     "@effect/sql-mysql2": "catalog:",

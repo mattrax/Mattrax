@@ -95,6 +95,7 @@ import {
 import {
   BillingServiceLive,
   makeApnsIdentityClient,
+  makeDeploymentIdentityClient,
   makeRemoteBillingService,
   makeServicesBillingService,
 } from "@mattrax/enterprise-billing";
@@ -118,10 +119,11 @@ import {
   Env as CoreEnv,
   R2,
   deploymentUsage,
+  ensureDeploymentIdentity,
   parsePlanLimits,
   schema,
 } from "@mattrax/enterprise-core";
-import type { EnterpriseDb } from "@mattrax/enterprise-core";
+import type { DeploymentIdentityRuntime, EnterpriseDb } from "@mattrax/enterprise-core";
 import { ApnsService } from "@mattrax/apns";
 import { hostedRelayApns, resolveHostApns } from "./apnsRuntime.js";
 import { runScheduledApplePush } from "./scheduledPush.js";
@@ -860,7 +862,7 @@ const remoteBillingConfig = () => {
 };
 
 /** Report deployment usage to the cloud licence so seats stay in sync. */
-const reportLicenseUsage = (db: EnterpriseDb, env: Env) =>
+const reportLicenseUsage = (db: EnterpriseDb, env: Env, identity?: DeploymentIdentityRuntime) =>
   Effect.gen(function* () {
     const config = remoteBillingConfig();
 
@@ -871,8 +873,58 @@ const reportLicenseUsage = (db: EnterpriseDb, env: Env) =>
     yield* makeRemoteBillingService({
       ...config,
       origin: env.ORIGIN,
+      ...(identity ? { identity } : {}),
     }).reportUsage(usage);
   });
+
+/**
+ * Send one signed heartbeat. This is intentionally lighter than the usage
+ * report: it updates the licence's last-seen time and records which registered
+ * key the deployment is currently using.
+ */
+const reportDeploymentHeartbeat = (env: Env, identity?: DeploymentIdentityRuntime) =>
+  Effect.gen(function* () {
+    const config = remoteBillingConfig();
+
+    if (!config) return;
+
+    const client = makeDeploymentIdentityClient({
+      url: config.url,
+      licenseKey: config.licenseKey,
+    });
+
+    yield* client.heartbeat({
+      origin: env.ORIGIN,
+      version,
+      ...(identity
+        ? {
+            identity: {
+              publicKey: identity.publicKey,
+              fingerprint: identity.fingerprint,
+              algorithm: identity.algorithm,
+            },
+            signer: identity,
+          }
+        : {}),
+    });
+  });
+
+/** Resolve the identity for a scheduled job without failing the whole run. */
+const scheduledDeploymentIdentity = (db: EnterpriseDb, env: Env) =>
+  hostedDeployment
+    ? Effect.succeed<DeploymentIdentityRuntime | undefined>(undefined)
+    : ensureDeploymentIdentity(db, { authSecret: env.AUTH_SECRET }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.sync(() => {
+            console.warn(
+              "Deployment identity is unavailable; scheduled reports will use the legacy identity.",
+              cause,
+            );
+
+            return undefined;
+          }),
+        ),
+      );
 
 const decodeSubjectHeader = (value: string): string => {
   try {
@@ -896,6 +948,8 @@ const makeAppLayer = (
    * Node process supplies direct per-tenant HTTP/2 delivery.
    */
   apns: ApnsService.Service,
+  /** Self-hosted Ed25519 identity; absent on hosted Cloud. */
+  deploymentIdentity?: DeploymentIdentityRuntime,
 ) => {
   const androidConfig = androidDeliveryConfig(apiEnv);
 
@@ -1108,7 +1162,11 @@ const makeAppLayer = (
   const billing =
     servicesBilling ??
     (remoteBilling
-      ? makeRemoteBillingService({ ...remoteBilling, origin: env.ORIGIN })
+      ? makeRemoteBillingService({
+          ...remoteBilling,
+          origin: env.ORIGIN,
+          ...(deploymentIdentity ? { identity: deploymentIdentity } : {}),
+        })
       : undefined);
 
   // Self-hosted deployments ask the services deployment to vendor-sign a
@@ -1434,15 +1492,17 @@ const getAppHandler = (
   httpClientLayer: Layer.Layer<HttpClient.HttpClient>,
   backgroundDelivery: BackgroundDeliveryService | undefined,
   apns: ApnsService.Service,
+  deploymentIdentity?: DeploymentIdentityRuntime,
 ) => {
   return HttpRouter.toWebHandler(
-    makeAppLayer(env, cryptoLayer, httpClientLayer, backgroundDelivery, apns),
+    makeAppLayer(env, cryptoLayer, httpClientLayer, backgroundDelivery, apns, deploymentIdentity),
   );
 };
 
 const deploymentId = (env: Env): string | null => env.CF_VERSION_METADATA?.id ?? null;
 
 let reportedMissingPostHogKey = false;
+let reportedUnsealedDeploymentIdentity = false;
 
 const reportMissingPostHogKey = (): void => {
   if (reportedMissingPostHogKey) return;
@@ -1515,6 +1575,7 @@ const readinessResponse = async (
   requestId: string,
   database: ReturnType<typeof databaseLayer>,
   probes: ReadinessProbes,
+  deploymentIdentity?: DeploymentIdentityRuntime,
 ): Promise<Response> => {
   const result = await Effect.runPromise(
     checkReadiness({
@@ -1522,7 +1583,7 @@ const readinessResponse = async (
       checkStorage: () => probes.storage.get(checkStorageReady(env)),
       checkMailer: () => probes.mailer.get(Effect.sync(() => checkMailerReady(env))),
       version,
-      deploymentId: deploymentId(env),
+      deploymentId: deploymentIdentity?.deploymentId ?? deploymentId(env),
     }),
   );
 
@@ -1621,6 +1682,51 @@ export const createApiRuntime = (
     return probes;
   };
 
+  // The deployment identity is database-backed and shared by every request.
+  // Cache the resolved identity only for a host that also caches its graph
+  // (the Node process); a Worker must not share a MySQL connection across
+  // requests.
+  const deploymentIdentities = new WeakMap<Env, Promise<DeploymentIdentityRuntime | undefined>>();
+
+  const resolveDeploymentIdentity = (env: Env) => {
+    if (hostedDeployment) return Promise.resolve(undefined);
+
+    if (options.cacheHandler) {
+      const cached = deploymentIdentities.get(env);
+
+      if (cached) return cached;
+    }
+
+    const resolved = Effect.runPromise(
+      Effect.option(
+        Effect.gen(function* () {
+          const db = yield* Db;
+
+          return yield* ensureDeploymentIdentity(db, { authSecret: env.AUTH_SECRET });
+        }).pipe(Effect.provide(Db.layer), Effect.provide(databaseLayerFor(env))),
+      ),
+    ).then((option) => {
+      const identity = Option.getOrUndefined(option);
+
+      if (!identity)
+        console.warn(
+          "Deployment identity is unavailable; this request falls back to the platform deployment id.",
+        );
+      else if (!identity.canSign && !reportedUnsealedDeploymentIdentity) {
+        reportedUnsealedDeploymentIdentity = true;
+        console.warn(
+          "The deployment identity private key could not be opened with AUTH_SECRET; signed licence calls will fall back to the bearer until it is restored or the identity is rotated.",
+        );
+      }
+
+      return identity;
+    });
+
+    if (options.cacheHandler) deploymentIdentities.set(env, resolved);
+
+    return resolved;
+  };
+
   // A cached handler keeps one graph (and its request-bound I/O) for the
   // process lifetime, so it can own one delivery queue. A Worker rebuilds per
   // request and must let each graph build its own queue. Construct the runtime
@@ -1632,16 +1738,23 @@ export const createApiRuntime = (
       ? (backgroundDelivery ??= deliveryRuntime.runPromise(BackgroundDelivery))
       : undefined;
 
-  const appHandler = async (env: Env) => {
+  const appHandler = async (env: Env, deploymentIdentity?: DeploymentIdentityRuntime) => {
     const delivery = await deliveryQueue();
 
     if (!options.cacheHandler)
-      return getAppHandler(env, cryptoLayer, httpClientLayer, delivery, apns);
+      return getAppHandler(env, cryptoLayer, httpClientLayer, delivery, apns, deploymentIdentity);
 
     let handler = handlers.get(env);
 
     if (!handler) {
-      handler = getAppHandler(env, cryptoLayer, httpClientLayer, delivery, apns);
+      handler = getAppHandler(
+        env,
+        cryptoLayer,
+        httpClientLayer,
+        delivery,
+        apns,
+        deploymentIdentity,
+      );
       handlers.set(env, handler);
     }
 
@@ -1664,12 +1777,19 @@ export const createApiRuntime = (
 
       if (!apiEnv.POSTHOG_KEY) reportMissingPostHogKey();
 
+      // Liveness must not touch MySQL. Every other request can resolve the
+      // database-backed self-hosted identity, which supplies a stable
+      // analytics deployment id and the billing signer.
+      const liveness =
+        (pathname === "/api/health" || pathname === "/health") && request.method === "GET";
+      const deploymentIdentity = liveness ? undefined : await resolveDeploymentIdentity(env);
+
       const analytics = createRequestAnalytics({
         key: apiEnv.POSTHOG_KEY,
         host: apiEnv.POSTHOG_HOST,
         environment: apiEnv.POSTHOG_ENVIRONMENT,
         release: version,
-        deploymentId: deploymentId(env),
+        deploymentId: deploymentIdentity?.deploymentId ?? deploymentId(env),
         requestId,
         method: request.method,
         path: pathname,
@@ -1718,6 +1838,7 @@ export const createApiRuntime = (
             requestId,
             databaseLayerFor(env),
             readinessProbesFor(env),
+            deploymentIdentity,
           );
         } else if (pathname === "/api/metrics" && request.method === "GET") {
           // Handled before the Effect router: it needs no database, no auth
@@ -1746,7 +1867,7 @@ export const createApiRuntime = (
             parentSpan: Option.fromUndefinedOr(trace?.span),
           });
 
-          const handler = await appHandler(env);
+          const handler = await appHandler(env, deploymentIdentity);
           response = await handler.handler(deviceRequest, requestContext);
         }
       } catch (error) {
@@ -1918,6 +2039,18 @@ export const createApiRuntime = (
           observeJob("Scheduled email outbox drain failed", emailOutboxJob(env), (result) => {
             console.log("Scheduled email outbox drain complete", result);
           }),
+          observeJob(
+            "Scheduled deployment heartbeat failed",
+            Effect.gen(function* () {
+              const db = yield* Db;
+              const identity = yield* scheduledDeploymentIdentity(db, env);
+
+              yield* reportDeploymentHeartbeat(env, identity);
+            }),
+            () => {
+              console.log("Scheduled deployment heartbeat complete");
+            },
+          ),
           observeJob("Scheduled dashboard reports failed", dashboardReportsJob(env), (result) => {
             if (result.queued > 0 || result.failed > 0)
               console.log("Scheduled dashboard reports complete", result);
@@ -2018,6 +2151,7 @@ export const createApiRuntime = (
 
       const daily = Effect.gen(function* () {
         const db = yield* Db;
+        const deploymentIdentity = yield* scheduledDeploymentIdentity(db, env);
         const cronBilling = apiEnv.SERVICES_TOKEN
           ? makeServicesBillingService({
               url: services.origin,
@@ -2028,10 +2162,11 @@ export const createApiRuntime = (
             ? makeRemoteBillingService({
                 ...remoteBillingConfig()!,
                 origin: env.ORIGIN,
+                ...(deploymentIdentity ? { identity: deploymentIdentity } : {}),
               })
             : undefined;
 
-        yield* reportLicenseUsage(db, env).pipe(
+        yield* reportLicenseUsage(db, env, deploymentIdentity).pipe(
           Effect.catch((error) =>
             Effect.logWarning("Scheduled licence usage report failed", { error }),
           ),

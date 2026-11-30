@@ -31,6 +31,7 @@ const servicesRoutes =
         "/api/platform/billing/*",
         "/v1/billing/hosted/*",
         "/v1/apns/identity/*",
+        "/v1/deployment/*",
         "/api/v1/billing/webhook",
         "/ingest/*",
       ].map((path) =>

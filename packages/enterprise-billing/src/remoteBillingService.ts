@@ -4,6 +4,7 @@ import { BillingInvoicesResponse, BillingSummary } from "@mattrax/enterprise-dom
 import type { BillingOperations } from "./billingService.ts";
 import type { BillingTransport } from "./billingHttp.ts";
 import { BillingUrl, decodeBillingBody, postBillingJson } from "./billingHttp.ts";
+import type { DeploymentRequestSigner } from "./deploymentIdentity.ts";
 
 /**
  * Billing for a self-hosted deployment.
@@ -21,6 +22,8 @@ export type RemoteBillingOptions = {
   readonly licenseKey: string;
   /** Public origin of this deployment, used for Stripe return URLs. */
   readonly origin: string;
+  /** Optional Ed25519 identity used to sign usage and heartbeat calls. */
+  readonly identity?: DeploymentRequestSigner;
   /** Shared Effect transport supplied by the composition root. */
   readonly httpClient?: HttpClient.HttpClient;
 };
@@ -29,6 +32,7 @@ export const makeRemoteBillingService = ({
   url,
   licenseKey,
   origin,
+  identity,
   httpClient,
 }: RemoteBillingOptions): BillingOperations => {
   const transport: BillingTransport = {
@@ -39,16 +43,28 @@ export const makeRemoteBillingService = ({
     rejected: "The billing service rejected the request.",
     target: "The billing service",
     notConfiguredOn503: true,
-    // The licence server scopes every call to the calling deployment.
-    wrap: (body: Readonly<Record<string, Schema.Json>>) => ({ ...body, origin }),
+    // The licence server scopes every call to the calling deployment. The
+    // public identity travels with the body so the first usage call can
+    // register the key before its signature is checked.
+    wrap: (body: Readonly<Record<string, Schema.Json>>) => ({
+      ...body,
+      origin,
+      ...(identity
+        ? {
+            identity: {
+              publicKey: identity.publicKey,
+              fingerprint: identity.fingerprint,
+            },
+          }
+        : {}),
+    }),
+    ...(identity ? { sign: identity } : {}),
   };
 
   const post = (path: string, body: Readonly<Record<string, Schema.Json>>) => {
     const effect = postBillingJson(transport, path, body);
 
-    return httpClient
-      ? Effect.provideService(effect, HttpClient.HttpClient, httpClient)
-      : effect;
+    return httpClient ? Effect.provideService(effect, HttpClient.HttpClient, httpClient) : effect;
   };
 
   const decode = <A>(codec: Schema.Decoder<A>, value: Schema.Json | undefined) =>
