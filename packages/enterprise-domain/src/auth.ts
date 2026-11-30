@@ -430,7 +430,13 @@ type AppSessionModule = ReturnType<
 /** The session module bound to {@link AuthClaims}. */
 export type AppAuthSessions = AppSessionModule;
 
-/** The library's authentication-completion service bound to {@link AuthClaims}. */
+/**
+ * The library's authentication-completion service bound to {@link AuthClaims}.
+ *
+ * The service is generic over the strategy's claims codec. This alias is the
+ * contract-bound instance, so a strategy factory using it must only be mounted
+ * under {@link AuthApi}; its `claims` input and `value` output are AuthClaims.
+ */
 export type AppAuthCompletion = AppSessionModule["AuthenticationCompletion"]["Service"];
 
 /** A session issued by this application's auth contract. */
@@ -564,9 +570,9 @@ export type AppAuthDefinition = {
 export const makeAppAuth = (origin: string, extraStrategies?: ExtraAuthStrategies): object =>
   buildAppAuth(origin, extraStrategies);
 
-export const AuthDefinition = Object.freeze({
+export const AuthDefinition: AppAuthDefinition = Object.freeze({
   ...buildAppAuth("https://mattrax.invalid"),
   // Persistence roles are selected from the session mode even though the
   // runtime layers are supplied by the server.
   sessionMode: "stateful" as const,
-}) as AppAuthDefinition;
+});

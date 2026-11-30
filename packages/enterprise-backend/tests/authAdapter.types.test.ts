@@ -1,6 +1,6 @@
 import type { AppAuthCompletion, AppAuthSession, AuthClaims } from "@mattrax/enterprise-domain";
 import { Http } from "@yielded/auth";
-import type { Effect } from "effect";
+import { Effect, Layer } from "effect";
 import { describe, expectTypeOf, it } from "vitest";
 import type { AppAuthApi, AppAuthService } from "../src/Account/auth.ts";
 
@@ -9,6 +9,15 @@ describe("auth adapter boundary", () => {
     expectTypeOf<
       Parameters<AppAuthCompletion["prepare"]>[0]["claims"]
     >().toEqualTypeOf<AuthClaims>();
+  });
+
+  it("binds passkey extension keys to their real services", () => {
+    expectTypeOf<
+      AppAuthService["strategies"]["registration"]["RegistrationAuthority"]["Service"]
+    >().not.toBeNever();
+    expectTypeOf<
+      AppAuthService["strategies"]["passkey"]["SessionClaims"]["Service"]
+    >().not.toBeNever();
   });
 
   it("exposes the concrete session API to consumers", () => {
@@ -42,6 +51,11 @@ const typeAssertions = (appAuth: AppAuthService, completion: AppAuthCompletion) 
   }),
   // @ts-expect-error only the strategies this backend binds are exposed
   appAuth.strategies.unknown,
+  Layer.effect(
+    appAuth.strategies.registration.RegistrationAuthority,
+    // @ts-expect-error a stub that is not a passkey registration writer cannot satisfy the key
+    Effect.succeed({}),
+  ),
 ];
 
 void typeAssertions;

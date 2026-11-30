@@ -1,7 +1,7 @@
 import { AuthPersistence } from "@yielded/auth-persistence-drizzle/Mysql2";
 import { requiredPasskeyPersistenceConstraints } from "@yielded/auth-persistence-drizzle";
 import type { PasskeyRegistrationMapping } from "@yielded/auth-persistence-drizzle";
-import type { BoundPersistence, Definition } from "@yielded/auth-persistence/Adapter";
+import type { BoundPersistence } from "@yielded/auth-persistence/Adapter";
 import type { MysqlClient as MysqlClientService } from "@effect/sql-mysql2/MysqlClient";
 import type { Sessions } from "@yielded/auth";
 import { Schema as AuthSchema } from "@yielded/auth";
@@ -255,22 +255,15 @@ const authSessionsTable = mysqlTable(
  * Naming the bound type keeps the library's generic storage roles visible to
  * declaration emit and to every consumer of the generated tables below.
  */
-type AppPersistenceDefinition = Omit<AppAuthDefinition, "sessions"> & {
-  readonly sessions: Definition<typeof AuthClaims, "mattrax/auth/sessions">["sessions"];
-};
-
 export type AppAuthPersistence = BoundPersistence<
   MySqlTable<TableConfig>,
   MysqlClientService,
   typeof AuthClaims,
   "mattrax/auth/sessions",
-  AppPersistenceDefinition
+  AppAuthDefinition
 >;
 
-export const AuthPersistenceConfig: AppAuthPersistence = AuthPersistence.make(
-  // oxlint-disable-next-line quality/no-chained-type-assertions -- The runtime definition carries the bound strategy modules; persistence only reads the portable metadata below.
-  AuthDefinition as unknown as AppPersistenceDefinition,
-);
+export const AuthPersistenceConfig: AppAuthPersistence = AuthPersistence.make(AuthDefinition);
 
 export const authStorage: Parameters<typeof AuthPersistenceConfig.Config.layer>[0] =
   AuthPersistenceConfig.managed({
@@ -289,8 +282,6 @@ export const authStorage: Parameters<typeof AuthPersistenceConfig.Config.layer>[
     tables: { passkeyFlows: authPasskeyFlows, sessions: authSessionsTable },
     prefix: "auth",
   });
-
-export const authSchema: typeof authStorage.schema = authStorage.schema;
 
 /**
  * Concrete shapes of the tables the persistence library generates from its
@@ -358,6 +349,24 @@ type AuthIdentifiersTable = typeof authIdentifiersShape;
 type AuthCredentialsTable = typeof authCredentialsShape;
 type AuthPendingTable = typeof authPendingShape;
 type AuthPasskeyCredentialsTable = typeof authPasskeyCredentialsShape;
+
+/**
+ * The generated schema as seen by consumers. The persistence layout itself is
+ * deliberately erased to `MySqlTable<TableConfig>`, so the concrete role map
+ * is asserted once here, beside the shape definitions that back it.
+ */
+type AppAuthSchema = {
+  readonly identifiers: AuthIdentifiersTable;
+  readonly credentials: AuthCredentialsTable;
+  readonly sessions: typeof authSessionsTable;
+  readonly pending: AuthPendingTable;
+  readonly passkeyCredentials: AuthPasskeyCredentialsTable;
+};
+
+const asAuthSchema = <TSchema extends object>(schema: TSchema): TSchema & AppAuthSchema =>
+  schema as TSchema & AppAuthSchema;
+
+export const authSchema: AppAuthSchema = asAuthSchema(authStorage.schema);
 
 /**
  * The one cast at the persistence boundary. `AuthPersistence.make` fixes its

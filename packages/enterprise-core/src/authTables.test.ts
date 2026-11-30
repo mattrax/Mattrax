@@ -1,3 +1,4 @@
+import { storageTables } from "@yielded/auth-persistence/Adapter";
 import { getTableColumns } from "drizzle-orm";
 import { getTableConfig } from "drizzle-orm/mysql-core";
 import type { AnyMySqlTable } from "drizzle-orm/mysql-core";
@@ -10,90 +11,44 @@ import {
   authSessions,
 } from "./schema.ts";
 
-const columnNames = (table: AnyMySqlTable) => Object.keys(getTableColumns(table)).sort();
+const databaseColumnName = (key: string) =>
+  key.replaceAll(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
+
+const dataTypeFor = (type: "text" | "integer" | "boolean") =>
+  type === "boolean" ? "boolean" : type === "integer" ? "number int53" : "string";
+
+const actualColumns = (table: AnyMySqlTable) =>
+  Object.fromEntries(
+    Object.entries(getTableColumns(table)).map(([key, column]) => [
+      key,
+      { name: column.name, dataType: column.dataType, notNull: column.notNull },
+    ]),
+  );
+
+const generatedTables = [
+  ["identifiers", authIdentifiers],
+  ["credentials", authCredentials],
+  ["sessions", authSessions],
+  ["pending", authPending],
+  ["passkeyCredentials", authPasskeyCredentials],
+] as const;
 
 describe("generated auth tables", () => {
-  it("exposes the identifier columns Drizzle call sites update", () => {
-    expect(getTableConfig(authIdentifiers).name).toBe("auth_identifiers");
-    expect(columnNames(authIdentifiers)).toEqual([
-      "active",
-      "credentialId",
-      "moduleId",
-      "namespace",
-      "revision",
-      "subjectId",
-      "value",
-      "verifiedAt",
-    ]);
-    expect(authIdentifiers.verifiedAt.notNull).toBe(false);
-  });
+  it.each(generatedTables)("matches the library %s storage definition", (role, table) => {
+    expect(getTableConfig(table).name).toBe(`auth_${role}`);
 
-  it("exposes the credential authority columns", () => {
-    expect(getTableConfig(authCredentials).name).toBe("auth_credentials");
-    expect(columnNames(authCredentials)).toEqual([
-      "active",
-      "credentialId",
-      "revision",
-      "subjectId",
-    ]);
-  });
+    const expected = Object.fromEntries(
+      Object.entries(storageTables[role].columns).map(([key, column]) => [
+        key,
+        {
+          name: databaseColumnName(key),
+          dataType: dataTypeFor(column.type),
+          notNull: !("nullable" in column && column.nullable),
+        },
+      ]),
+    );
 
-  it("exposes the session columns the account surface reads", () => {
-    expect(getTableConfig(authSessions).name).toBe("auth_sessions");
-    expect(columnNames(authSessions)).toEqual([
-      "absoluteExpiresAt",
-      "digest",
-      "expiresAt",
-      "issuedAt",
-      "record",
-      "securityRevision",
-      "sessionId",
-      "subjectId",
-    ]);
-  });
-
-  it("exposes the pending authentication columns", () => {
-    expect(getTableConfig(authPending).name).toBe("auth_pending");
-    expect(columnNames(authPending)).toEqual([
-      "attemptLimit",
-      "bindingDigest",
-      "consumed",
-      "digest",
-      "expiresAt",
-      "failedAttempts",
-      "flowId",
-      "kind",
-      "moduleId",
-      "snapshot",
-      "subjectId",
-      "version",
-    ]);
-  });
-
-  it("exposes the passkey credential columns", () => {
-    expect(getTableConfig(authPasskeyCredentials).name).toBe("auth_passkeyCredentials");
-    expect(columnNames(authPasskeyCredentials)).toEqual([
-      "active",
-      "algorithm",
-      "backupEligible",
-      "backupState",
-      "counter",
-      "createdAt",
-      "credentialId",
-      "credentialKey",
-      "credentialRevision",
-      "enrollmentUserVerified",
-      "lastUsedAt",
-      "name",
-      "primarySignIn",
-      "profile",
-      "protocolCredentialId",
-      "publicKey",
-      "rpId",
-      "subjectId",
-      "userHandle",
-    ]);
-    expect(authPasskeyCredentials.lastUsedAt.notNull).toBe(false);
+    expect(actualColumns(table)).toEqual(expected);
   });
 
   it("retains concrete column types for consumers", () => {
