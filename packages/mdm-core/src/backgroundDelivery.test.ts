@@ -7,6 +7,7 @@ import {
   Fiber,
   Layer,
   Logger,
+  ManagedRuntime,
   Ref,
   Scope,
   Tracer,
@@ -285,6 +286,7 @@ describe("background delivery", () => {
     // fits in the buffer, and the next tenant is dropped. This is the intended
     // bounded best-effort policy, not per-tenant isolation.
     expect(accepted).toEqual({ queued: true, rejected: false });
+    expect(messages.some((message) => message.includes("queue is full"))).toBe(true);
     expect(messages.some((message) => message.includes("tenant-c"))).toBe(true);
     expect(messages.some((message) => message.includes("org-c"))).toBe(true);
   });
@@ -390,5 +392,59 @@ describe("background delivery", () => {
     expect(outcome.sameService).toBe(false);
     expect(outcome.firstWorkers).toBe(1);
     expect(outcome.secondWorkers).toBe(1);
+  });
+
+  it("drains through a managed runtime and refuses work after disposal", async () => {
+    const runtime = ManagedRuntime.make(
+      BackgroundDeliveryLive({ concurrency: 1, shutdownTimeoutMs: 1_000 }),
+    );
+    const delivery = await runtime.runPromise(BackgroundDelivery);
+    const count = await Effect.runPromise(Ref.make(0));
+    const started = await Effect.runPromise(Deferred.make<void>());
+    const release = await Effect.runPromise(Deferred.make<void>());
+
+    try {
+      await runtime.runPromise(
+        delivery.enqueue(
+          "running",
+          Deferred.succeed(started, undefined).pipe(
+            Effect.andThen(Deferred.await(release)),
+            Effect.andThen(Ref.update(count, (value) => value + 1)),
+          ),
+        ),
+      );
+      await Effect.runPromise(Deferred.await(started));
+
+      let disposed = false;
+      const disposing = runtime.dispose().then(() => {
+        disposed = true;
+      });
+      await Effect.runPromise(Effect.yieldNow);
+
+      // The accepted job holds the worker, so disposal cannot finish yet.
+      expect(disposed).toBe(false);
+
+      await Effect.runPromise(Deferred.succeed(release, undefined));
+      await disposing;
+
+      expect(await Effect.runPromise(Ref.get(count))).toBe(1);
+
+      // A captured service still observes the ended queue: new work is
+      // rejected instead of being buffered on a dead worker pool.
+      const messages: Array<string> = [];
+      const logger = Logger.make<unknown, void>((options) => {
+        messages.push(String(options.message));
+      });
+      const acceptedAfterDispose = await Effect.runPromise(
+        delivery
+          .enqueue("after-dispose", Effect.void)
+          .pipe(Effect.provide(Logger.layer([logger]))),
+      );
+
+      expect(acceptedAfterDispose).toBe(false);
+      expect(messages.some((message) => message.includes("queue is closing"))).toBe(true);
+    } finally {
+      await runtime.dispose();
+    }
   });
 });

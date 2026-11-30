@@ -6,7 +6,6 @@ import {
   Effect,
   Exit,
   Layer,
-  ManagedRuntime,
   Predicate,
   Schema,
   Tracer,
@@ -108,7 +107,6 @@ import { ManagementBackendEnterpriseLive } from "@mattrax/mdm-apple";
 import {
   BackgroundDelivery,
   BackgroundDeliveryKeepAlive,
-  BackgroundDeliveryLive,
   ScepRepositoryLive,
 } from "@mattrax/mdm-core";
 import type { BackgroundDeliveryService } from "@mattrax/mdm-core";
@@ -143,6 +141,7 @@ import {
   hostedAndroidManagementOptions,
   hostedAndroidRouteOptions,
   hostedAzureGraphOptions,
+  hostedBackgroundDeliveryRuntime,
   loginAttemptBackground,
 } from "./runtimeWiring.js";
 import type { CloudflareExecutionContext, RuntimeExecutionContext } from "./runtimeWiring.js";
@@ -835,7 +834,11 @@ const makeAppLayer = (
   env: Env,
   cryptoLayer: CryptoLayer,
   httpClientLayer: Layer.Layer<HttpClient.HttpClient>,
-  backgroundDelivery: BackgroundDeliveryService,
+  /**
+   * A host-owned queue. Only supplied when this host caches the whole service
+   * graph; a Worker passes nothing so the graph owns a request-scoped queue.
+   */
+  backgroundDelivery: BackgroundDeliveryService | undefined,
 ) => {
   const androidConfig = androidDeliveryConfig(apiEnv);
 
@@ -966,10 +969,9 @@ const makeAppLayer = (
   const managementBackendLayer = ManagementBackendEnterpriseLive.layer(env.ORIGIN, {
     apns,
     authSecret: env.AUTH_SECRET,
-    // The queue is owned by the host runtime, not by this per-request graph:
-    // Workers rebuild the graph per request, and a queue built in one request
-    // cannot use its I/O from another request ("AsyncLocalStorage bound
-    // function"). Disposing the runtime drains it.
+    // Only a cached host graph injects a queue. Workers rebuild per request,
+    // and queue workers inherit this graph's request-bound I/O, so a queue
+    // cannot be shared across invocations ("AsyncLocalStorage bound function").
     backgroundDelivery,
     // Tenant-scoped enrollment URLs carry a signed tenant token, so Cloud no
     // longer needs a deployment-wide pin. An explicitly configured pin is kept
@@ -1273,7 +1275,7 @@ const getAppHandler = (
   env: Env,
   cryptoLayer: CryptoLayer,
   httpClientLayer: Layer.Layer<HttpClient.HttpClient>,
-  backgroundDelivery: BackgroundDeliveryService,
+  backgroundDelivery: BackgroundDeliveryService | undefined,
 ) => {
   // SAFETY: makeAppLayer returns the combined router/service layer; the web
   // handler only reads the router and server services from its output. The
@@ -1459,13 +1461,16 @@ export const createApiRuntime = (
     return probes;
   };
 
-  // The delivery queue is owned by this host runtime, not by a per-request
-  // graph: closing the runtime scope drains accepted jobs. Build it lazily so
-  // health, readiness and metrics requests never allocate a queue.
-  const deliveryRuntime = ManagedRuntime.make(BackgroundDeliveryLive());
+  // A cached handler keeps one graph (and its request-bound I/O) for the
+  // process lifetime, so it can own one delivery queue. A Worker rebuilds per
+  // request and must let each graph build its own queue. Construct the runtime
+  // lazily so hosts that never reach the API graph never allocate a queue.
+  const deliveryRuntime = hostedBackgroundDeliveryRuntime(options.cacheHandler === true);
   let backgroundDelivery: Promise<BackgroundDeliveryService> | undefined;
-  const deliveryQueue = (): Promise<BackgroundDeliveryService> =>
-    (backgroundDelivery ??= deliveryRuntime.runPromise(BackgroundDelivery));
+  const deliveryQueue = (): Promise<BackgroundDeliveryService> | undefined =>
+    deliveryRuntime
+      ? (backgroundDelivery ??= deliveryRuntime.runPromise(BackgroundDelivery))
+      : undefined;
 
   const appHandler = async (env: Env) => {
     const delivery = await deliveryQueue();
@@ -1483,9 +1488,6 @@ export const createApiRuntime = (
   };
 
   return {
-    /** Drain the host-owned delivery queue by closing its runtime scope. */
-    dispose: (): Promise<void> => deliveryRuntime.dispose(),
-
     async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
       const requestId = resolveRequestId(request);
       const startedAt = Date.now();

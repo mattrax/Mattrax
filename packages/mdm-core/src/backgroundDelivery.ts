@@ -99,22 +99,24 @@ const failed = Metric.counter("mdm_background_delivery_failed_total", { incremen
  * shutdown grace period.
  *
  * Jobs must close over the dependencies they need (database handle, APNs
- * transport, HTTP client). The queue can outlive the layer or request that
- * enqueued a job and never resolves services from that request context, so a
- * leaked request layer is not required for delivery to succeed.
+ * transport, HTTP client), or resolve them from the context of the graph that
+ * started the workers. Worker fibers are forked from the first accepted
+ * enqueue, so they inherit that graph's context: a job effect is not
+ * automatically isolated from the request context that enqueued it.
+ *
+ * The layer scope owns the queue: closing it ends the queue and drains accepted
+ * work before returning. A host that rebuilds its request graph (for example a
+ * Worker that must not share a database socket) must build this layer inside
+ * that graph instead of sharing it. Only a host that keeps one graph alive for
+ * the process lifetime (a cached handler or a `ManagedRuntime`) may build the
+ * queue once in a composition-root scope. Two hosts that build equal options in
+ * different scopes get independent queues.
  *
  * This queue is process-local. Webhook callers persist attempt-0
  * `webhook_delivery` rows before enqueueing, so a crash or full queue does not
  * lose the event: maintenance retries recover those rows. APNs wake-up pushes
  * are intentionally non-durable and may be dropped on crash or queue pressure;
  * devices still poll for commands.
- *
- * The layer scope owns the queue: closing it ends the queue and drains accepted
- * work before returning. A host that rebuilds its request graph (for example a
- * Worker that must not share a database socket) should build this layer once in
- * a composition-root scope, or a `ManagedRuntime`, and provide the resulting
- * {@link BackgroundDeliveryService} to each graph. Two hosts that build equal
- * options in different scopes get independent queues.
  */
 export const BackgroundDeliveryLive = (
   options: BackgroundDeliveryOptions = {},
@@ -132,6 +134,9 @@ export const BackgroundDeliveryLive = (
         strategy: "dropping",
       });
       const workerFibers = yield* Ref.make<ReadonlyArray<Fiber.Fiber<void, unknown>>>([]);
+      // Offer returns false both when a dropping queue is full and once the
+      // queue is ending. Keep the distinction so drop diagnostics are honest.
+      const closing = yield* Ref.make(false);
       // Hosts take a Promise, but this queue is already inside an Effect. Use
       // the current runtime to fork the completion waiter into a FiberSet
       // instead of starting a nested runtime with `Effect.runPromise`.
@@ -169,8 +174,8 @@ export const BackgroundDeliveryLive = (
       });
 
       // `Effect.cached` makes the first accepted job start the workers exactly
-      // once. Detached fibers are not interrupted when the enqueueing request
-      // (or scope close) begins; the finalizer owns their bounded drain.
+      // once. Detached fibers are not interrupted when the enqueueing request's
+      // scope closes; the queue's own finalizer owns their bounded drain.
       const startWorkers = yield* Effect.cached(
         Effect.gen(function* () {
           const fibers = yield* Effect.forEach(
@@ -188,16 +193,28 @@ export const BackgroundDeliveryLive = (
 
       yield* Effect.addFinalizer(() =>
         Effect.gen(function* () {
+          yield* Ref.set(closing, true);
           yield* Queue.end(queue);
           const workers = yield* Ref.get(workerFibers);
 
           if (workers.length === 0) return;
 
+          // Draining is bounded by the caller's grace period. Interrupting is
+          // bounded too: a worker stuck in an uninterruptible finalizer must
+          // not hold the scope open forever. A stuck worker can therefore make
+          // disposal take up to twice `shutdownTimeoutMs`.
+          const interrupt = Fiber.interruptAll(workers).pipe(
+            Effect.timeoutOrElse({
+              duration: `${shutdownTimeoutMs} millis`,
+              orElse: () => Effect.void,
+            }),
+          );
+
           yield* Effect.exit(
             Fiber.joinAll(workers).pipe(
               Effect.timeoutOrElse({
                 duration: `${shutdownTimeoutMs} millis`,
-                orElse: () => Fiber.interruptAll(workers),
+                orElse: () => interrupt,
               }),
             ),
           );
@@ -232,9 +249,10 @@ export const BackgroundDeliveryLive = (
               yield* Metric.update(dropped, 1);
 
               const tenant = context.organizationId ?? context.tenantId;
+              const closed = yield* Ref.get(closing);
 
               yield* Effect.logWarning(
-                `Background delivery queue is full; dropped ${name}${tenant ? ` for tenant ${tenant}` : ""}`,
+                `Background delivery queue is ${closed ? "closing" : "full"}; dropped ${name}${tenant ? ` for tenant ${tenant}` : ""}`,
               );
             }
 

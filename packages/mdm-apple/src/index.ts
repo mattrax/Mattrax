@@ -7820,12 +7820,19 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
     options?: {
       readonly apns?: ApnsService.Service;
       readonly webhookFetch?: typeof globalThis.fetch;
+      /**
+       * Options for the queue this layer builds when `backgroundDelivery` is
+       * omitted. Mutually exclusive with `backgroundDelivery`.
+       */
       readonly deliveryQueue?: BackgroundDeliveryOptions;
       /**
-       * A queue already built in the host's composition-root scope. Rebuilt
-       * request graphs reuse it instead of creating a worker pool per graph;
-       * the owner disposes that scope to drain the queue. Omit it to let this
-       * layer own a scoped queue.
+       * A queue already built in a host scope that outlives rebuilt request
+       * graphs. Only a host with a real process lifetime (a cached handler or
+       * `ManagedRuntime`) may share one: worker fibers inherit the context of
+       * the graph that first enqueued, so a Worker that rebuilds per request
+       * must omit this and let each graph own a request-scoped queue. The
+       * owner closes that scope to drain the queue. Mutually exclusive with
+       * `deliveryQueue`.
        */
       readonly backgroundDelivery?: BackgroundDeliveryService;
       readonly authSecret?: string;
@@ -7840,8 +7847,13 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
       readonly enrollmentProfileTtlSeconds?: number;
       readonly auditCheckinCoalesceWindowMs?: number;
     },
-  ) =>
-    Layer.effect(
+  ) => {
+    if (options?.backgroundDelivery && options.deliveryQueue)
+      throw new Error(
+        "ManagementBackendEnterpriseLive.layer: pass backgroundDelivery or deliveryQueue, not both",
+      );
+
+    return Layer.effect(
       ManagementBackend,
       Effect.gen(function* () {
         const db = yield* Db;
@@ -7861,6 +7873,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
           : BackgroundDeliveryLive(options?.deliveryQueue),
       ),
     );
+  };
 }
 
 export const policyHash = jsonHash;
