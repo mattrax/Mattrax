@@ -6,6 +6,7 @@ import { createEnterpriseServices, EnterpriseProvider } from "~/lib/enterprise/c
 import type { createDashboardsClient } from "~/lib/enterprise/dashboards";
 import type { JSX } from "@solidjs/web";
 import { Option } from "effect";
+import { WidgetId } from "@mattrax/crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { dashboardQueryForWidget } from "@mattrax/enterprise-domain/client";
 import type {
@@ -126,8 +127,9 @@ const countedConfig = () => {
   return { config, accesses };
 };
 
-const widget = (overrides: Partial<DashboardWidget> = {}): DashboardWidget => ({
-  id: "widget-1",
+const widget = (
+  overrides: Partial<Omit<DashboardWidget, "id">> & { id?: string } = {},
+): DashboardWidget => ({
   type: "table",
   title: "Devices",
   config: {
@@ -143,6 +145,7 @@ const widget = (overrides: Partial<DashboardWidget> = {}): DashboardWidget => ({
   createdAt: "2026-01-01T00:00:00.000Z",
   updatedAt: "2026-01-01T00:00:00.000Z",
   ...overrides,
+  id: WidgetId.fromParam(overrides.id ?? "widget-1"),
 });
 
 const rows = Array.from({ length: 200 }, (_, index) => ({

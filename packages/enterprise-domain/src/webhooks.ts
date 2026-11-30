@@ -1,4 +1,4 @@
-import { EndpointId } from "@mattrax/crypto";
+import { WebhookDeliveryId, WebhookEventId, WebhookId } from "@mattrax/crypto";
 import { Schema } from "effect";
 
 /**
@@ -227,7 +227,7 @@ export type WebhookDeliveryStatus = typeof WebhookDeliveryStatus.Type;
 const NullableString = Schema.NullOr(Schema.String);
 
 export const WebhookEndpointInfo = Schema.Struct({
-  id: Schema.String,
+  id: WebhookId.schema,
   url: Schema.String,
   description: Schema.optional(NullableString),
   /** Subscribed events. Empty means every event. */
@@ -291,11 +291,11 @@ export type WebhookTestResponse = typeof WebhookTestResponse.Type;
 
 /** A bounded, secret-free delivery record shown in support tooling/tests. */
 const webhookDeliveryFields = {
-  id: Schema.String,
-  endpointId: EndpointId.schema,
+  id: WebhookDeliveryId.schema,
+  endpointId: WebhookId.schema,
   event: Schema.String,
   /** Event id sent as `X-Mattrax-Delivery`; shared by retries and replays. */
-  eventId: Schema.optional(NullableString),
+  eventId: Schema.optional(Schema.NullOr(WebhookEventId.schema)),
   status: WebhookDeliveryStatus,
   attempt: Schema.Number,
   responseStatus: Schema.optional(Schema.NullOr(Schema.Number)),

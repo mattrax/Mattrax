@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { DashboardId } from "@mattrax/crypto";
 import { createComponent, flush } from "solid-js";
 import { render } from "@solidjs/web";
 import { QueryClient } from "@tanstack/solid-query";
@@ -50,7 +51,7 @@ describe("enterprise client injection boundary", () => {
 
   it("derives query helpers from the substituted clients", async () => {
     const getDashboard = recorder(async (): Promise<Dashboard> => ({
-      id: "dashboard-override",
+      id: DashboardId.fromParam("db_dashboard-override"),
       name: "Override",
       description: null,
       isDefault: false,

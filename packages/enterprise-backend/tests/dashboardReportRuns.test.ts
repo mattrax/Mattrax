@@ -1,3 +1,4 @@
+import { AccountId } from "@mattrax/crypto";
 import { describe, expect, it } from "vitest";
 import { makeEmailTransport } from "@mattrax/email";
 import type { OutboundEmailMessage } from "@mattrax/email";
@@ -106,7 +107,7 @@ describe("scheduled dashboard reports", () => {
       dashboard: [dashboardRow],
       dashboard_report: [
         reportRow({
-          memberAccountIds: ["account-1"],
+          memberAccountIds: [AccountId.fromParam("account-1")],
           externalEmails: [],
         }),
       ],
@@ -230,7 +231,7 @@ describe("report recipient validation", () => {
   it("accepts current members and normalises external addresses", async () => {
     const result = await runEffect(
       validateReportRecipients(db, "org-1", {
-        memberAccountIds: ["account-1", "account-1"],
+        memberAccountIds: [AccountId.fromParam("account-1"), AccountId.fromParam("account-1")],
         emails: [" Security@Example.com "],
       }),
     );
@@ -238,7 +239,7 @@ describe("report recipient validation", () => {
     expect(result).toEqual({
       ok: true,
       recipients: {
-        memberAccountIds: ["account-1"],
+        memberAccountIds: [AccountId.fromParam("account-1")],
         emails: ["security@example.com"],
       },
     });
@@ -247,7 +248,7 @@ describe("report recipient validation", () => {
   it("rejects a member from another tenant", async () => {
     const result = await runEffect(
       validateReportRecipients(db, "org-2", {
-        memberAccountIds: ["account-1"],
+        memberAccountIds: [AccountId.fromParam("account-1")],
         emails: [],
       }),
     );
@@ -274,7 +275,11 @@ describe("report recipient validation", () => {
   it("skips disabled and unverified members when resolving", async () => {
     const recipients = await runEffect(
       resolveReportRecipients(db, "org-1", {
-        memberAccountIds: ["account-1", "account-2", "account-3"],
+        memberAccountIds: [
+          AccountId.fromParam("account-1"),
+          AccountId.fromParam("account-2"),
+          AccountId.fromParam("account-3"),
+        ],
         emails: ["external@example.com"],
       }),
     );

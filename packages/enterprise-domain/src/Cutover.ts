@@ -447,7 +447,7 @@ export const CutoverPreviewRequest = Schema.Struct({
   archive: Schema.String,
   passphrase: Schema.String,
   /** Preview conflicts against this tenant instead of a fresh tenant. */
-  targetTenantId: Schema.optional(NullableString),
+  targetTenantId: Schema.optional(Schema.NullOr(TenantId.schema)),
 });
 
 export type CutoverPreviewRequest = typeof CutoverPreviewRequest.Type;
@@ -458,7 +458,7 @@ export const CutoverImportRequest = Schema.Struct({
   /** The archive's tenant slug, retyped. Never a boolean. */
   confirm: Schema.String,
   /** Import into an existing tenant; omit to create a new one. */
-  targetTenantId: Schema.optional(NullableString),
+  targetTenantId: Schema.optional(Schema.NullOr(TenantId.schema)),
   allowCrossDeployment: Schema.optional(Schema.Boolean),
   replaceConfiguration: Schema.optional(Schema.Boolean),
   replaceScepCa: Schema.optional(Schema.Boolean),

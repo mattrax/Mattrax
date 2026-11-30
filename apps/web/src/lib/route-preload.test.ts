@@ -1,3 +1,4 @@
+import { AccountId, TenantId } from "@mattrax/crypto";
 // @vitest-environment happy-dom
 import type { Location, RoutePreloadFuncArgs } from "@solidjs/router";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -9,7 +10,7 @@ import { preloadAccountPage, preloadPageWithPermissions } from "./route-preload"
 
 const me = {
   account: {
-    id: "user-1",
+    id: AccountId.fromParam("user-1"),
     name: "Owner",
     email: "owner@example.com",
     emailVerified: true,
@@ -20,7 +21,7 @@ const me = {
   },
   tenants: [
     {
-      id: "tenant-1",
+      id: TenantId.fromParam("tenant-1"),
       name: "Acme",
       slug: "acme",
       role: "owner",

@@ -461,6 +461,39 @@ describe("Management Backend HTTP E2E", () => {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          policyId: "pl_policy-1",
+          kind: "mttx.apple.device",
+          deviceId: "dv_device-1",
+        }),
+      }),
+    );
+
+    expect(res.status).toBe(200);
+    const body = await readJson(res);
+    expect(body.contentType).toBe("application/x-apple-aspen-config");
+    expect(atob(Schema.decodeUnknownSync(Schema.String)(body.content))).toBe(
+      "pl_policy-1:mttx.apple.device:dv_device-1",
+    );
+
+    await dispose();
+  });
+
+  it("accepts legacy unprefixed ids on getAppleProfile", async () => {
+    const backend = mockManagementBackend({
+      getAppleProfile: (policyId: string, kind: string, deviceId: string) =>
+        Effect.succeed({
+          content: new TextEncoder().encode(`${policyId}:${kind}:${deviceId}`),
+          contentType: "application/x-apple-aspen-config",
+        }),
+    });
+
+    const { handler, dispose } = await makeHandler(backend);
+
+    const res = await handler(
+      new Request("http://localhost/webhook/apple/profile", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
           policyId: "policy-1",
           kind: "mttx.apple.device",
           deviceId: "device-1",
@@ -470,7 +503,6 @@ describe("Management Backend HTTP E2E", () => {
 
     expect(res.status).toBe(200);
     const body = await readJson(res);
-    expect(body.contentType).toBe("application/x-apple-aspen-config");
     expect(atob(Schema.decodeUnknownSync(Schema.String)(body.content))).toBe(
       "policy-1:mttx.apple.device:device-1",
     );

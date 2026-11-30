@@ -1,3 +1,4 @@
+import { AccountId, TenantId } from "@mattrax/crypto";
 import { Context, Effect, Layer, Schema } from "effect";
 import { HttpRouter } from "effect/http";
 import { eq } from "drizzle-orm";
@@ -19,7 +20,7 @@ const sessionCookie = "__Host-mattrax_session=opaque-session";
  */
 const me = {
   account: {
-    id: "account-1",
+    id: AccountId.fromParam("account-1"),
     name: "Owner",
     email: "owner@example.com",
     emailVerified: true,
@@ -28,12 +29,12 @@ const me = {
     totpEnabled: true,
     passkeyEnabled: false,
     mfaRequired: false,
-    defaultTenantId: "tenant-1",
+    defaultTenantId: TenantId.fromParam("tn_tenant-1"),
     superadmin: false,
   },
   tenants: [
     {
-      id: "tenant-1",
+      id: TenantId.fromParam("tn_tenant-1"),
       name: "Acme",
       slug: "acme",
       role: "owner",

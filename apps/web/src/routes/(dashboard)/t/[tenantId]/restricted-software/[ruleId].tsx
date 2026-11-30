@@ -1,3 +1,4 @@
+import { DeviceId, GroupId } from "@mattrax/crypto";
 import { useParams } from "@solidjs/router";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
@@ -339,10 +340,13 @@ function RestrictedSoftwareEditor() {
 
     if (!id) return;
 
+    const targetIdValue =
+      targetType() === "device" ? DeviceId.fromParam(id) : GroupId.fromParam(id);
+
     setAssignments((current) => {
-      if (current.some((row) => row.targetType === targetType() && row.targetId === id))
+      if (current.some((row) => row.targetType === targetType() && row.targetId === targetIdValue))
         return current.map((row) =>
-          row.targetType === targetType() && row.targetId === id
+          row.targetType === targetType() && row.targetId === targetIdValue
             ? { ...row, mode: targetMode() }
             : row,
         );
@@ -353,7 +357,7 @@ function RestrictedSoftwareEditor() {
         ...current,
         {
           targetType: targetType(),
-          targetId: id,
+          targetId: targetIdValue,
           mode: targetMode(),
           name: option?.name ?? id,
         },

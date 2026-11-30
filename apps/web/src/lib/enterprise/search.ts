@@ -1,3 +1,4 @@
+import { ViewId } from "@mattrax/crypto";
 import type { RouteParam, EnterpriseRequestContext } from "./transport";
 import { required, endpoint, listEndpoint } from "./transport";
 import { Effect } from "effect";
@@ -104,7 +105,7 @@ export const createSearchClient = () => ({
     endpoint((api) =>
       api.setDefaultDeviceView({
         params: { tenantId: required(tenantId, "tenantId") },
-        payload: { viewId },
+        payload: { viewId: viewId ? ViewId.fromParam(viewId) : null },
       }),
     ),
   /** Server-paginated group list for the groups table. */

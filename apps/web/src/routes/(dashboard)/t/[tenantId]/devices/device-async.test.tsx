@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { DeviceId, GroupId } from "@mattrax/crypto";
 import { render } from "@solidjs/web";
 import type { JSX } from "@solidjs/web";
 import {
@@ -117,7 +118,7 @@ const makeApi = () => ({
 });
 
 let api = makeApi();
-let params = { tenantId: "tenant-1", deviceId: "device-1" };
+let params = { tenantId: "tenant-1", deviceId: "dv_device-1" };
 
 const settled = <T,>(key: readonly unknown[], data: T) =>
   queryOptions({
@@ -426,7 +427,7 @@ const textButton = (host: HTMLElement, label: string) =>
   [...host.querySelectorAll("button")].find((button) => button.textContent?.trim() === label);
 
 beforeEach(() => {
-  params = { tenantId: "tenant-1", deviceId: "device-1" };
+  params = { tenantId: "tenant-1", deviceId: "dv_device-1" };
   api = makeApi();
 });
 
@@ -437,9 +438,9 @@ afterEach(() => {
 
 describe("device detail async boundary", () => {
   it("paints the cached placeholder heading while health is pending", async () => {
-    params.deviceId = "placeholder-health";
+    params.deviceId = "dv_placeholder-health";
     const placeholder: DeviceRow = {
-      id: params.deviceId,
+      id: DeviceId.fromParam(params.deviceId),
       proto: "apple",
       name: "Cached health MacBook",
       serial: "CACHED-HEALTH",
@@ -484,9 +485,9 @@ describe("device detail async boundary", () => {
   });
 
   it("reports an ABM render failure instead of claiming the serial is absent", async () => {
-    params.deviceId = "abm-render-error";
+    params.deviceId = "dv_abm-render-error";
     const device: DeviceRow = {
-      id: params.deviceId,
+      id: DeviceId.fromParam(params.deviceId),
       proto: "apple",
       name: "Broken ABM Mac",
       serial: "ABM-RENDER-1",
@@ -527,9 +528,9 @@ describe("device detail async boundary", () => {
   });
 
   it("keeps a cached list placeholder read-only until authoritative detail arrives", async () => {
-    params.deviceId = "placeholder-apple";
+    params.deviceId = "dv_placeholder-apple";
     const placeholder: DeviceRow = {
-      id: params.deviceId,
+      id: DeviceId.fromParam(params.deviceId),
       proto: "apple",
       name: "Cached MacBook",
       serial: "CACHED-MAC",
@@ -577,9 +578,9 @@ describe("device detail async boundary", () => {
   });
 
   it("serializes membership mutations and rolls back deferred or fast rejections", async () => {
-    params.deviceId = "membership-device";
+    params.deviceId = "dv_membership-device";
     const row: DeviceRow = {
-      id: params.deviceId,
+      id: DeviceId.fromParam(params.deviceId),
       proto: "apple",
       name: "Membership MacBook",
       serial: "MEMBERSHIP-SERIAL",
@@ -587,14 +588,14 @@ describe("device detail async boundary", () => {
       enrolledAt: at,
       lastSeenAt: at,
       actions: ["sync"],
-      groups: [{ id: "group-existing", name: "Existing group" }],
+      groups: [{ id: GroupId.fromParam("gr_group-existing"), name: "Existing group" }],
     };
     api.getDevice.mockResolvedValue(row);
     api.searchDevices.mockResolvedValue({ devices: [row], total: 1 });
     api.list.mockResolvedValue({
       rows: [
         {
-          id: "group-existing",
+          id: GroupId.fromParam("gr_group-existing"),
           name: "Existing group",
           kind: "manual",
           createdAt: at,
@@ -633,7 +634,7 @@ describe("device detail async boundary", () => {
       });
     });
     await vi.waitFor(() => {
-      expect(host.querySelector('a[href$="/groups/group-existing"]')).not.toBeNull();
+      expect(host.querySelector('a[href$="/groups/gr_group-existing"]')).not.toBeNull();
       expect(host.querySelector<HTMLSelectElement>("#device-group-select")).not.toBeNull();
     });
 
@@ -662,7 +663,7 @@ describe("device detail async boundary", () => {
     flush();
     await vi.waitFor(() => {
       expect(host.querySelector('a[href$="/groups/group-new"]')).toBeNull();
-      expect(host.querySelector('a[href$="/groups/group-existing"]')).not.toBeNull();
+      expect(host.querySelector('a[href$="/groups/gr_group-existing"]')).not.toBeNull();
       expect(textButton(host, "Add")?.disabled).toBe(false);
     });
 
@@ -671,7 +672,7 @@ describe("device detail async boundary", () => {
     textButton(host, "Remove")!.click();
 
     await vi.waitFor(() => {
-      expect(host.querySelector('a[href$="/groups/group-existing"]')).toBeNull();
+      expect(host.querySelector('a[href$="/groups/gr_group-existing"]')).toBeNull();
     });
     await vi.waitFor(() => expect(textButton(host, "Add")!.disabled).toBe(true));
     textButton(host, "Add")!.click();
@@ -680,7 +681,7 @@ describe("device detail async boundary", () => {
     remove.reject(new Error("remove rejected"));
     flush();
     await vi.waitFor(() => {
-      expect(host.querySelector('a[href$="/groups/group-existing"]')).not.toBeNull();
+      expect(host.querySelector('a[href$="/groups/gr_group-existing"]')).not.toBeNull();
     });
 
     let optimisticBeforeRequest = false;
@@ -703,7 +704,7 @@ describe("device detail async boundary", () => {
 
     await vi.waitFor(() => {
       expect(host.querySelector('a[href$="/groups/group-new"]')).toBeNull();
-      expect(host.querySelector('a[href$="/groups/group-existing"]')).not.toBeNull();
+      expect(host.querySelector('a[href$="/groups/gr_group-existing"]')).not.toBeNull();
     });
     expect(optimisticBeforeRequest).toBe(true);
   });
@@ -731,7 +732,7 @@ describe("device detail async boundary", () => {
 
   for (const platform of platforms) {
     it(`renders ${platform.proto} inventory, health, Scope, editing and allowed actions after a pending read`, async () => {
-      params.deviceId = `device-${platform.proto}`;
+      params.deviceId = `dv_device-${platform.proto}`;
       const pending = deferred<DeviceRow>();
       api.getDevice.mockReturnValue(pending.promise);
       const client = makeClient();
@@ -742,7 +743,7 @@ describe("device detail async boundary", () => {
       expect(host.textContent).not.toContain("Check your details");
 
       pending.resolve({
-        id: params.deviceId,
+        id: DeviceId.fromParam(params.deviceId),
         proto: platform.proto,
         name: platform.name,
         model: `${platform.proto} model`,

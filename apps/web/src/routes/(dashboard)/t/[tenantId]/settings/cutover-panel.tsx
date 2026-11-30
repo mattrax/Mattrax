@@ -1,3 +1,4 @@
+import { TenantId } from "@mattrax/crypto";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { useParams } from "@solidjs/router";
 import { useQuery, useQueryClient } from "@tanstack/solid-query";
@@ -211,7 +212,7 @@ export default function CutoverPanel(props: { tenant: TenantDetail | undefined }
       const value = await enterprise.previewTenantCutover({
         archive: archive(),
         passphrase: importPassphrase(),
-        targetTenantId: targetExisting() ? tenantId() : null,
+        targetTenantId: targetExisting() ? TenantId.fromParam(tenantId()) : null,
       });
 
       setPreview(value);
@@ -235,7 +236,7 @@ export default function CutoverPanel(props: { tenant: TenantDetail | undefined }
         archive: archive(),
         passphrase: importPassphrase(),
         confirm: confirm(),
-        targetTenantId: targetExisting() ? tenantId() : null,
+        targetTenantId: targetExisting() ? TenantId.fromParam(tenantId()) : null,
         allowCrossDeployment: allowCrossDeployment(),
         replaceConfiguration: replaceConfiguration(),
         replaceScepCa: replaceScepCa(),

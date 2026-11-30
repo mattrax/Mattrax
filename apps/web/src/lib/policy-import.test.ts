@@ -1,3 +1,4 @@
+import { PolicyId } from "@mattrax/crypto";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import type { PolicyRow } from "@mattrax/enterprise-domain/client";
@@ -8,17 +9,23 @@ import {
   planPolicyImport,
 } from "./policy-import";
 
-const row = (overrides: Partial<PolicyRow> = {}): PolicyRow => ({
-  id: "p1",
-  name: "Baseline",
-  notes: null,
-  priority: 10,
-  configurations: {},
-  configurationScopes: {},
-  createdAt: "2026-01-01T00:00:00.000Z",
-  updatedAt: "2026-01-01T00:00:00.000Z",
-  ...overrides,
-});
+const row = (
+  overrides: Partial<Omit<PolicyRow, "id">> & { id?: string } = {},
+): PolicyRow => {
+  const { id = "p1", ...rest } = overrides;
+
+  return {
+    id: PolicyId.fromParam(id),
+    name: "Baseline",
+    notes: null,
+    priority: 10,
+    configurations: {},
+    configurationScopes: {},
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    ...rest,
+  };
+};
 
 const parse = (text: string) => Effect.runPromise(parsePolicyImportText(text, "test"));
 

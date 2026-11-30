@@ -1,8 +1,7 @@
-import { GroupId } from "@mattrax/crypto";
+import { AccountId, DeviceId, GroupId, PreRegistrationId, ViewId } from "@mattrax/crypto";
 import { Option, Schema } from "effect";
-import { DeviceHealth } from "./Device.js";
+import { DeviceGroupRelation, DeviceHealth } from "./Device.js";
 import { DeviceProtocol } from "./Device.js";
-import { DeviceRelation } from "./Group.js";
 import { DeviceRow } from "./Device.js";
 import { DeviceStatus } from "./Device.js";
 import { GroupNode } from "./Group.js";
@@ -17,14 +16,14 @@ import { WindowsActivationStatus } from "./deviceInventory.js";
 export const DeviceListResponse = Schema.Struct({ rows: Schema.Array(DeviceRow) });
 
 export const DevicePreRegistrationRow = Schema.Struct({
-  id: Schema.String,
+  id: PreRegistrationId.schema,
   serial: Schema.String,
   name: Schema.optional(NullableString),
   assetTag: Schema.optional(NullableString),
   notes: Schema.optional(NullableString),
-  groupId: Schema.optional(NullableString),
+  groupId: Schema.optional(Schema.NullOr(GroupId.schema)),
   groupName: Schema.optional(NullableString),
-  consumedDeviceId: Schema.optional(NullableString),
+  consumedDeviceId: Schema.optional(Schema.NullOr(DeviceId.schema)),
   createdAt: Schema.String,
   updatedAt: Schema.String,
 });
@@ -43,7 +42,7 @@ export const DevicePreRegistrationImportRow = Schema.Struct({
   assetTag: Schema.optional(NullableString),
   notes: Schema.optional(NullableString),
   /** Tenant-scoped group id. Mutually exclusive with `groupName` when both resolve. */
-  groupId: Schema.optional(NullableString),
+  groupId: Schema.optional(Schema.NullOr(GroupId.schema)),
   /** Tenant-scoped group name; resolved case-insensitively. */
   groupName: Schema.optional(NullableString),
 });
@@ -59,7 +58,7 @@ export type DevicePreRegistrationImportRequest = typeof DevicePreRegistrationImp
 export const DevicePreRegistrationImportResult = Schema.Struct({
   serial: Schema.String,
   status: Schema.Literals(["created", "updated", "error"]),
-  id: Schema.optional(NullableString),
+  id: Schema.optional(Schema.NullOr(PreRegistrationId.schema)),
   error: Schema.optional(NullableString),
 });
 
@@ -81,7 +80,7 @@ export const GroupListResponse = Schema.Struct({ rows: Schema.Array(GroupRow) })
  * resolved. `problem` explains a circular, missing or skipped reference.
  */
 export const GroupPreviewReference = Schema.Struct({
-  id: Schema.String,
+  id: GroupId.schema,
   name: Schema.String,
   count: Schema.Number,
   problem: Schema.optional(NullableString),
@@ -289,7 +288,7 @@ export type DeviceSearchQuery = typeof DeviceSearchQuery.Type;
 /** A device row plus its group memberships, populated by the search endpoint. */
 export const DeviceSearchRow = Schema.Struct({
   ...DeviceRow.fields,
-  groups: Schema.Array(DeviceRelation),
+  groups: Schema.Array(DeviceGroupRelation),
   /** Always present on search rows: the table renders it as a column. */
   health: Schema.suspend(() => DeviceHealth),
 });
@@ -369,13 +368,13 @@ export const DEVICE_VIEW_DEFAULT_PAGE_SIZE = 50;
 export const DEVICE_VIEW_MAX_PAGE_SIZE = 200;
 
 export const DeviceView = Schema.Struct({
-  id: Schema.String,
+  id: ViewId.schema,
   name: Schema.String,
   description: Schema.optional(Schema.NullOr(Schema.String)),
   visibility: DeviceViewVisibility,
   query: DeviceViewQuery,
   /** Missing when the owning account was deleted; the view survives. */
-  createdByAccountId: Schema.optional(Schema.NullOr(Schema.String)),
+  createdByAccountId: Schema.optional(Schema.NullOr(AccountId.schema)),
   isOwner: Schema.Boolean,
   /** The caller's per-member default. At most one view is true. */
   isDefault: Schema.Boolean,
@@ -413,7 +412,7 @@ export type PatchDeviceViewRequest = typeof PatchDeviceViewRequest.Type;
 
 /** `viewId: null` clears the member's default and restores the built-in list. */
 export const SetDefaultDeviceViewRequest = Schema.Struct({
-  viewId: Schema.NullOr(Schema.String),
+  viewId: Schema.NullOr(ViewId.schema),
 });
 
 export type SetDefaultDeviceViewRequest = typeof SetDefaultDeviceViewRequest.Type;

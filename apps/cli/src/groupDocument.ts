@@ -1,3 +1,4 @@
+import { DeviceId, PolicyId } from "@mattrax/crypto";
 import { Effect, FileSystem, Schema } from "effect";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import type {
@@ -219,9 +220,9 @@ export interface GroupApplyReport {
 const resolvePolicyRefs = (
   policies: ReadonlyArray<PolicyRow>,
   references: ReadonlyArray<string>,
-): Effect.Effect<ReadonlyArray<string>, CliFailure> =>
+): Effect.Effect<ReadonlyArray<PolicyId>, CliFailure> =>
   Effect.gen(function* () {
-    const ids: string[] = [];
+    const ids: PolicyId[] = [];
 
     for (const reference of references) {
       const needle = reference.toLocaleLowerCase();
@@ -249,7 +250,8 @@ const resolvePolicyRefs = (
           }),
         );
 
-      if (!ids.includes(matches[0].id)) ids.push(matches[0].id);
+      const id = PolicyId.fromParam(matches[0].id);
+      if (!ids.includes(id)) ids.push(id);
     }
 
     return ids;
@@ -258,9 +260,9 @@ const resolvePolicyRefs = (
 const resolveDeviceRefs = (
   devices: ReadonlyArray<DeviceRow>,
   references: ReadonlyArray<string>,
-): Effect.Effect<ReadonlyArray<string>, CliFailure> =>
+): Effect.Effect<ReadonlyArray<DeviceId>, CliFailure> =>
   Effect.gen(function* () {
-    const ids: string[] = [];
+    const ids: DeviceId[] = [];
 
     for (const reference of references) {
       const needle = reference.toLocaleLowerCase();
@@ -285,21 +287,22 @@ const resolveDeviceRefs = (
           }),
         );
 
-      if (!ids.includes(matches[0].id)) ids.push(matches[0].id);
+      const id = DeviceId.fromParam(matches[0].id);
+      if (!ids.includes(id)) ids.push(id);
     }
 
     return ids;
   });
 
-interface MemberDiff {
-  readonly assign: ReadonlyArray<string>;
-  readonly unassign: ReadonlyArray<string>;
+interface MemberDiff<T extends string> {
+  readonly assign: ReadonlyArray<T>;
+  readonly unassign: ReadonlyArray<T>;
 }
 
-const difference = (
-  desired: ReadonlyArray<string>,
-  current: ReadonlyArray<string>,
-): MemberDiff => ({
+const difference = <T extends string>(
+  desired: ReadonlyArray<T>,
+  current: ReadonlyArray<T>,
+): MemberDiff<T> => ({
   assign: desired.filter((id) => !current.includes(id)),
   unassign: current.filter((id) => !desired.includes(id)),
 });
@@ -431,12 +434,12 @@ const applyOne = (
       .filter((policy) => policy.mode === "include")
       .map((policy) => policy.id);
 
-    const deviceDiff: MemberDiff =
+    const deviceDiff: MemberDiff<DeviceId> =
       kind === "manual" && group.devices !== undefined
         ? difference(deviceIds, currentDevices)
         : { assign: [], unassign: [] };
 
-    const policyDiff =
+    const policyDiff: MemberDiff<PolicyId> =
       group.policies !== undefined
         ? difference(policyIds, currentPolicies)
         : { assign: [], unassign: [] };

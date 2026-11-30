@@ -1,3 +1,4 @@
+import { AccountId, TenantId } from "@mattrax/crypto";
 import type {
   MeResponse,
   SsrRevisionPayload,
@@ -28,7 +29,7 @@ const NOW = Date.parse("2026-06-01T12:00:00.000Z");
 
 const me: MeResponse = {
   account: {
-    id: "user-1",
+    id: AccountId.fromParam("user-1"),
     name: "Owner",
     email: "owner@example.com",
     emailVerified: true,
@@ -37,11 +38,11 @@ const me: MeResponse = {
     totpEnabled: false,
     passkeyEnabled: false,
     mfaRequired: false,
-    defaultTenantId: "tenant-1",
+    defaultTenantId: TenantId.fromParam("tn_tenant-1"),
   },
   tenants: [
     {
-      id: "tenant-1",
+      id: TenantId.fromParam("tn_tenant-1"),
       name: "Acme",
       slug: "acme",
       role: "owner",
@@ -173,7 +174,7 @@ describe("SSR preload", () => {
     });
 
     expect(bootstrapCalls).toBe(0);
-    expect(stale.session?.me?.account.defaultTenantId).toBe("tenant-1");
+    expect(stale.session?.me?.account.defaultTenantId).toBe("tn_tenant-1");
 
     // PATCH /api/v1/me expires both SSR cookies, so the next document arrives
     // with only the session cookie and must bootstrap the new shell once.
@@ -240,7 +241,9 @@ describe("SSR preload", () => {
     // The warm token only names tenant-1; painting it for tenant-2 would show
     // a shell without the tenant (and an empty switcher) for five minutes.
     expect(bootstrapCalls).toBe(1);
-    expect(outcome.session?.me?.tenants.map((tenant) => tenant.id)).toEqual(["tenant-1"]);
+    expect(outcome.session?.me?.tenants.map((tenant) => tenant.id)).toEqual([
+      "tn_tenant-1",
+    ]);
   });
 
   it("bootstraps when the revision cookie is missing", async () => {
@@ -557,7 +560,7 @@ describe("SSR preload", () => {
   it("keeps three owner tenants warm after built-in permission compression", async () => {
     const tenants = Array.from({ length: 3 }, (_, index) => ({
       ...me.tenants[0],
-      id: `tenant-${index}`,
+      id: TenantId.fromParam(`tenant-${index}`),
       name: `Tenant ${index}`,
       slug: `tenant-${index}`,
       permissions: undefined,

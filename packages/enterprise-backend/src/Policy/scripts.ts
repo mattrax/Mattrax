@@ -120,7 +120,7 @@ const toScriptInfo = (
     readonly lastRunStatus: string | null;
   },
 ): ScriptInfo => ({
-  id: row.id,
+  id: ScriptId.fromParam(row.id),
   name: row.name,
   description: row.description,
   language: row.language,
@@ -889,7 +889,7 @@ const executionInfo = (
   row: ExecutionRow,
   names: { readonly scriptName: string; readonly deviceName: string },
 ): ScriptExecutionInfo => ({
-  id: row.id,
+  id: ExecutionId.fromParam(row.id),
   scriptId: ScriptId.fromParam(row.scriptId),
   scriptName: names.scriptName,
   deviceId: DeviceId.fromParam(row.deviceId),
@@ -1040,7 +1040,7 @@ export const scriptAgentSync = (
       const run = runByScript.get(script.id);
 
       agentScripts.push({
-        id: script.id,
+        id: ScriptId.fromParam(script.id),
         name: script.name,
         language: script.language,
         body: script.body,
@@ -1049,7 +1049,7 @@ export const scriptAgentSync = (
         environment: [...environmentOf(script)],
         trigger: triggerOf(script),
         digest: yield* Effect.promise(() => scriptDigest(script)),
-        runId: run?.id ?? null,
+        runId: run?.id ? ExecutionId.fromParam(run.id) : null,
         runExpiresAt: iso(run?.expiresAt ?? null),
       });
     }

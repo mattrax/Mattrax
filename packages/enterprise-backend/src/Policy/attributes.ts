@@ -1,3 +1,4 @@
+import { AttributeId, ScriptId } from "@mattrax/crypto";
 import { Effect, Option, Schema } from "effect";
 import type { HttpClient } from "effect/http";
 import { and, eq, inArray } from "drizzle-orm";
@@ -123,7 +124,7 @@ export const attributeDefinitionRow = (
   options: { readonly deviceCount?: number; readonly scriptName?: string | null } = {},
 ): AttributeDefinitionRow => {
   const result: AttributeDefinitionRow = {
-    id: row.id,
+    id: AttributeId.fromParam(row.id),
     key: row.key,
     label: row.label,
     type: row.type,
@@ -131,7 +132,7 @@ export const attributeDefinitionRow = (
     required: row.required,
     visibility: row.visibility,
     source: row.source,
-    scriptId: row.scriptId ?? null,
+    scriptId: row.scriptId ? ScriptId.fromParam(row.scriptId) : null,
     scriptOutputKey: row.scriptOutputKey ?? null,
     scriptName: options.scriptName ?? null,
     sortOrder: row.sortOrder,

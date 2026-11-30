@@ -1,96 +1,276 @@
 import { AppleUserActionName } from "../deviceActions.js";
+import {
+  AccountId,
+  ApplicationId,
+  BackupId,
+  ArchiveId,
+  AttributeId,
+  DashboardId,
+  DeploymentId,
+  DeviceId,
+  FleetMigrationId,
+  GroupId,
+  InstallerId,
+  InvitationId,
+  MigrationEntryId,
+  PolicyId,
+  PreRegistrationId,
+  ReportId,
+  RequestId,
+  RestrictedSoftwareId,
+  RoleId,
+  ScopeTagId,
+  ScriptId,
+  TenantId,
+  TokenId,
+  UserId,
+  ViewId,
+  WebhookDeliveryId,
+  WebhookId,
+  WidgetId,
+} from "@mattrax/crypto";
 import { Schema } from "effect";
 
 export { AppleUserActionName };
 
 export const IdParam = { id: Schema.String };
 
-export const TenantParam = { tenantId: Schema.String };
+export const TenantParam = { tenantId: TenantId.schema };
 
-export const TenantIdParam = { tenantId: Schema.String, id: Schema.String };
+export const TenantDeviceParam = {
+  tenantId: TenantId.schema,
+  id: DeviceId.schema,
+};
 
-export const TenantHandoverParam = { tenantId: Schema.String, archiveId: Schema.String };
+export const TenantGroupParam = {
+  tenantId: TenantId.schema,
+  id: GroupId.schema,
+};
+
+export const TenantPolicyParam = {
+  tenantId: TenantId.schema,
+  id: PolicyId.schema,
+};
+
+export const TenantApplicationParam = {
+  tenantId: TenantId.schema,
+  id: ApplicationId.schema,
+};
+
+export const TenantScriptParam = {
+  tenantId: TenantId.schema,
+  id: ScriptId.schema,
+};
+
+export const TenantRestrictedSoftwareParam = {
+  tenantId: TenantId.schema,
+  id: RestrictedSoftwareId.schema,
+};
+
+export const TenantBackupParam = {
+  tenantId: TenantId.schema,
+  id: BackupId.schema,
+};
+
+export const TenantDirectoryUserParam = {
+  tenantId: TenantId.schema,
+  id: UserId.schema,
+};
+
+export const TenantHandoverParam = {
+  tenantId: TenantId.schema,
+  archiveId: ArchiveId.schema,
+};
 
 /** One Windows diagnostic archive under a device. */
 export const TenantDiagnosticsParam = {
-  tenantId: Schema.String,
-  id: Schema.String,
+  tenantId: TenantId.schema,
+  id: DeviceId.schema,
   archiveId: Schema.String,
 };
 
 /** One escrowed BitLocker key under a device. */
 export const TenantBitlockerKeyParam = {
-  tenantId: Schema.String,
-  id: Schema.String,
+  tenantId: TenantId.schema,
+  id: DeviceId.schema,
   keyId: Schema.String,
 };
 
-export const TenantInvitationParam = { tenantId: Schema.String, invitationId: Schema.String };
+export const TenantInvitationParam = {
+  tenantId: TenantId.schema,
+  invitationId: InvitationId.schema,
+};
 
-export const TenantAccountParam = { tenantId: Schema.String, accountId: Schema.String };
+export const TenantAccountParam = {
+  tenantId: TenantId.schema,
+  accountId: AccountId.schema,
+};
 
-export const TenantUserParam = { tenantId: Schema.String, userId: Schema.String };
+export const AccountParam = { accountId: AccountId.schema };
 
-export const TenantPreRegistrationParam = { tenantId: Schema.String, id: Schema.String };
+export const TenantScopeTagParam = {
+  tenantId: TenantId.schema,
+  tagId: ScopeTagId.schema,
+};
+
+export const TenantSerialParam = {
+  tenantId: TenantId.schema,
+  serial: Schema.String,
+};
+
+export const TenantAdamIdParam = {
+  tenantId: TenantId.schema,
+  adamId: Schema.String,
+};
+
+export const TenantApplicationDownloadParam = {
+  tenantId: TenantId.schema,
+  id: ApplicationId.schema,
+  sha256: Schema.String,
+};
+
+export const TenantApplicationInstallerParam = {
+  tenantId: TenantId.schema,
+  id: ApplicationId.schema,
+  installerId: InstallerId.schema,
+};
+
+export const TenantApplicationInstallerDownloadParam = {
+  tenantId: TenantId.schema,
+  id: ApplicationId.schema,
+  installerId: InstallerId.schema,
+  sha256: Schema.String,
+};
+
+export const TenantPolicyApplicationParam = {
+  tenantId: TenantId.schema,
+  id: PolicyId.schema,
+  sha256: Schema.String,
+};
+
+export const TenantDeploymentParam = {
+  tenantId: TenantId.schema,
+  id: PolicyId.schema,
+  deploymentId: DeploymentId.schema,
+};
+
+export const TenantGroupIdParam = {
+  tenantId: TenantId.schema,
+  groupId: GroupId.schema,
+};
+
+export const TenantPolicyVersionParam = {
+  tenantId: TenantId.schema,
+  id: PolicyId.schema,
+  version: Schema.String,
+};
+
+export const TenantUserParam = {
+  tenantId: TenantId.schema,
+  userId: UserId.schema,
+};
+
+export const TenantPreRegistrationParam = {
+  tenantId: TenantId.schema,
+  id: PreRegistrationId.schema,
+};
 
 /** A user channel is addressed by the device plus Apple's opaque user id. */
 export const TenantDeviceUserParam = {
-  tenantId: Schema.String,
-  id: Schema.String,
+  tenantId: TenantId.schema,
+  id: DeviceId.schema,
+  /** Apple's opaque platform user id, not a Mattrax UserId. */
   userId: Schema.String,
 };
 
-export const TenantAttributeParam = { tenantId: Schema.String, attributeId: Schema.String };
+export const TenantAttributeParam = {
+  tenantId: TenantId.schema,
+  attributeId: AttributeId.schema,
+};
 
 /** One attribute's value on one device (device id is `:id`). */
 export const TenantDeviceAttributeParam = {
-  tenantId: Schema.String,
-  id: Schema.String,
-  attributeId: Schema.String,
+  tenantId: TenantId.schema,
+  id: DeviceId.schema,
+  attributeId: AttributeId.schema,
 };
 
-export const TenantWebhookParam = { tenantId: Schema.String, webhookId: Schema.String };
+export const TenantWebhookParam = {
+  tenantId: TenantId.schema,
+  webhookId: WebhookId.schema,
+};
 
 export const TenantWebhookDeliveryParam = {
-  tenantId: Schema.String,
-  webhookId: Schema.String,
-  deliveryId: Schema.String,
+  tenantId: TenantId.schema,
+  webhookId: WebhookId.schema,
+  deliveryId: WebhookDeliveryId.schema,
 };
 
-export const TenantAutopilotDeviceParam = { tenantId: Schema.String, serial: Schema.String };
+export const TenantAutopilotDeviceParam = {
+  tenantId: TenantId.schema,
+  serial: Schema.String,
+};
 
-export const TenantAutopilotProfileParam = { tenantId: Schema.String, profileId: Schema.String };
+export const TenantAutopilotProfileParam = {
+  tenantId: TenantId.schema,
+  profileId: Schema.String,
+};
 
-export const TenantMigrationParam = { tenantId: Schema.String, migrationId: Schema.String };
+export const TenantMigrationParam = {
+  tenantId: TenantId.schema,
+  migrationId: FleetMigrationId.schema,
+};
 
 export const TenantMigrationEntryParam = {
-  tenantId: Schema.String,
-  migrationId: Schema.String,
-  entryId: Schema.String,
+  tenantId: TenantId.schema,
+  migrationId: FleetMigrationId.schema,
+  entryId: MigrationEntryId.schema,
 };
 
-export const TenantDeviceViewParam = { tenantId: Schema.String, viewId: Schema.String };
+export const TenantDeviceViewParam = {
+  tenantId: TenantId.schema,
+  viewId: ViewId.schema,
+};
 
-export const TenantDashboardParam = { tenantId: Schema.String, dashboardId: Schema.String };
+export const TenantDashboardParam = {
+  tenantId: TenantId.schema,
+  dashboardId: DashboardId.schema,
+};
 
 export const TenantDashboardWidgetParam = {
-  tenantId: Schema.String,
-  dashboardId: Schema.String,
-  widgetId: Schema.String,
+  tenantId: TenantId.schema,
+  dashboardId: DashboardId.schema,
+  widgetId: WidgetId.schema,
 };
 
 export const TenantDashboardReportParam = {
-  tenantId: Schema.String,
-  dashboardId: Schema.String,
-  reportId: Schema.String,
+  tenantId: TenantId.schema,
+  dashboardId: DashboardId.schema,
+  reportId: ReportId.schema,
 };
 
-export const TenantRoleParam = { tenantId: Schema.String, roleId: Schema.String };
+export const TenantRoleParam = {
+  tenantId: TenantId.schema,
+  roleId: RoleId.schema,
+};
 
-export const TenantApprovalParam = { tenantId: Schema.String, approvalId: Schema.String };
+export const TenantApprovalParam = {
+  tenantId: TenantId.schema,
+  approvalId: RequestId.schema,
+};
 
-export const TenantApprovalPolicyParam = { tenantId: Schema.String, policyId: Schema.String };
+export const TenantApprovalPolicyParam = {
+  tenantId: TenantId.schema,
+  policyId: PolicyId.schema,
+};
 
+/** The SCIM token is issued by Mattrax and always carries its prefix. */
+export const TenantTokenParam = {
+  tenantId: TenantId.schema,
+  tokenId: TokenId.schema,
+};
+
+/** OAuth/MCP connection ids are auth-issued opaque UUIDs, not `cn_` values. */
 export const McpConnectionParam = { connectionId: Schema.String };
 
 export const ApiTokenParam = { tokenId: Schema.String };

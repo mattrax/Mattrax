@@ -1,4 +1,4 @@
-import { RunId, ScriptId } from "@mattrax/crypto";
+import { ExecutionId, ScriptId } from "@mattrax/crypto";
 import { describe, expect, it } from "vitest";
 import { Effect } from "effect";
 import type { ScriptAgentResultRequest } from "@mattrax/enterprise-domain";
@@ -230,7 +230,7 @@ const report = (db: any, stdout: string, overrides: Partial<ScriptAgentResultReq
       db,
       device,
       {
-        runId: RunId.fromParam("rn_run-1"),
+        runId: ExecutionId.fromParam("exe_run-1"),
         scriptId: ScriptId.fromParam(script.id),
         trigger: "manual",
         exitCode: 0,

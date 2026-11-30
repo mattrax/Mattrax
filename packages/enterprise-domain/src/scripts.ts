@@ -1,4 +1,4 @@
-import { DeviceId, ExecutionId, RunId, ScriptId } from "@mattrax/crypto";
+import { DeviceId, ExecutionId, GroupId, ScriptId } from "@mattrax/crypto";
 import { Schema } from "effect";
 
 /**
@@ -552,7 +552,7 @@ export const verifyScriptAgentToken = async (
 // ─── Contracts ────────────────────────────────────────────────────
 
 export const ScriptInfo = Schema.Struct({
-  id: Schema.String,
+  id: ScriptId.schema,
   name: Schema.String,
   description: Schema.optional(Schema.NullOr(Schema.String)),
   language: ScriptLanguage,
@@ -630,14 +630,14 @@ export type PatchScriptRequest = typeof PatchScriptRequest.Type;
 export const PatchScriptAssignmentsRequest = Schema.Struct({
   assign: Schema.optional(
     Schema.Struct({
-      groups: Schema.optional(Schema.Array(Schema.String)),
-      devices: Schema.optional(Schema.Array(Schema.String)),
+      groups: Schema.optional(Schema.Array(GroupId.schema)),
+      devices: Schema.optional(Schema.Array(DeviceId.schema)),
     }),
   ),
   unassign: Schema.optional(
     Schema.Struct({
-      groups: Schema.optional(Schema.Array(Schema.String)),
-      devices: Schema.optional(Schema.Array(Schema.String)),
+      groups: Schema.optional(Schema.Array(GroupId.schema)),
+      devices: Schema.optional(Schema.Array(DeviceId.schema)),
     }),
   ),
 });
@@ -645,16 +645,16 @@ export const PatchScriptAssignmentsRequest = Schema.Struct({
 export type PatchScriptAssignmentsRequest = typeof PatchScriptAssignmentsRequest.Type;
 
 export const ScriptAssignmentsResponse = Schema.Struct({
-  groups: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
-  devices: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
+  groups: Schema.Array(Schema.Struct({ id: GroupId.schema, name: Schema.String })),
+  devices: Schema.Array(Schema.Struct({ id: DeviceId.schema, name: Schema.String })),
 });
 
 export type ScriptAssignmentsResponse = typeof ScriptAssignmentsResponse.Type;
 
 export const RunScriptRequest = Schema.Struct({
   /** Omit both to run on every currently assigned device. */
-  devices: Schema.optional(Schema.Array(Schema.String)),
-  groups: Schema.optional(Schema.Array(Schema.String)),
+  devices: Schema.optional(Schema.Array(DeviceId.schema)),
+  groups: Schema.optional(Schema.Array(GroupId.schema)),
 });
 
 export type RunScriptRequest = typeof RunScriptRequest.Type;
@@ -678,7 +678,7 @@ export const RunScriptResponse = Schema.Struct({
 export type RunScriptResponse = typeof RunScriptResponse.Type;
 
 export const ScriptExecutionInfo = Schema.Struct({
-  id: Schema.String,
+  id: ExecutionId.schema,
   scriptId: ScriptId.schema,
   scriptName: Schema.String,
   deviceId: DeviceId.schema,
@@ -709,8 +709,8 @@ export type ScriptExecutionsResponse = typeof ScriptExecutionsResponse.Type;
 
 /** Result posted by the on-device agent. Output is capped again server-side. */
 export const ScriptAgentResultRequest = Schema.Struct({
-  /** Agent-side run identity; retries reuse it and collapse to one row. */
-  runId: RunId.schema,
+  /** Execution row the agent is reporting; retries reuse it. */
+  runId: ExecutionId.schema,
   scriptId: ScriptId.schema,
   trigger: ScriptTriggerType,
   exitCode: Schema.optional(Schema.NullOr(Schema.Number)),
@@ -736,7 +736,7 @@ export type ScriptAgentResultResponse = typeof ScriptAgentResultResponse.Type;
 
 /** One script definition returned to the agent by the poll endpoint. */
 export const ScriptAgentScript = Schema.Struct({
-  id: Schema.String,
+  id: ScriptId.schema,
   name: Schema.String,
   language: ScriptLanguage,
   body: Schema.String,
@@ -747,7 +747,7 @@ export const ScriptAgentScript = Schema.Struct({
   /** Content digest; changes mean the agent needs to run install triggers. */
   digest: Schema.String,
   /** Set when a manual run is queued; consumed by the agent exactly once. */
-  runId: Schema.optional(Schema.NullOr(Schema.String)),
+  runId: Schema.optional(Schema.NullOr(ExecutionId.schema)),
   runExpiresAt: Schema.optional(Schema.NullOr(Schema.String)),
 });
 

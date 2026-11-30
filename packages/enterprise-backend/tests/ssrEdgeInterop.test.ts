@@ -1,3 +1,4 @@
+import { AccountId, TenantId } from "@mattrax/crypto";
 import { Effect } from "effect";
 import { BUILT_IN_ROLE_PERMISSIONS, ssrTenantPermissions } from "@mattrax/enterprise-domain";
 import { describe, expect, it } from "vitest";
@@ -27,7 +28,7 @@ const signed = () =>
       emailVerified: true,
       authRevision: "revision-1",
       account: {
-        id: "user-1",
+        id: AccountId.fromParam("user-1"),
         name: "Owner",
         email: "owner@example.com",
         emailVerified: true,
@@ -39,7 +40,7 @@ const signed = () =>
       },
       tenants: [
         {
-          id: "tenant-1",
+          id: TenantId.fromParam("tn_tenant-1"),
           name: "Acme",
           slug: "acme",
           role: "owner",
@@ -69,7 +70,7 @@ describe("SSR signer/edge interop", () => {
       emailVerified: true,
       ver: "revision-1",
     });
-    expect(payload?.tenants?.map((tenant) => tenant.id)).toEqual(["tenant-1"]);
+    expect(payload?.tenants?.map((tenant) => tenant.id)).toEqual(["tn_tenant-1"]);
     expect(payload?.tenants?.[0]?.permissions).toBeUndefined();
     expect([...ssrTenantPermissions(payload!.tenants![0])]).toEqual([
       ...BUILT_IN_ROLE_PERMISSIONS.owner,

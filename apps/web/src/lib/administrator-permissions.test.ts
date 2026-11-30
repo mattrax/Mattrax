@@ -1,4 +1,4 @@
-import { AccountId } from "@mattrax/crypto";
+import { AccountId, RoleId } from "@mattrax/crypto";
 import { describe, expect, it } from "vitest";
 import {
   canChangeAdministratorRole,
@@ -41,7 +41,7 @@ describe("administrator permissions", () => {
   it("allows a custom role to be changed without owner authority", () => {
     expect(
       canChangeAdministratorRole(
-        { accountId: other, role: "member", roleId: "role-1" },
+        { accountId: other, role: "member", roleId: RoleId.fromParam("rol_role-1") },
         { ...actor, isOwner: false },
       ),
     ).toBe(true);

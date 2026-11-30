@@ -1,11 +1,11 @@
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
-import { Schema } from "effect";
 import {
   AdminAccountResponse,
   AdminAccountsQuery,
   AdminAccountsResponse,
   PatchAdminAccountSuperadminRequest,
 } from "../Admin.js";
+import { AccountParam } from "./Params.js";
 import {
   EnterpriseAuthRequiredErrors,
   EnterpriseBadRequest,
@@ -49,7 +49,7 @@ export const enterpriseAdminApi = HttpApiGroup.make("EnterpriseAdmin")
           EnterpriseNotFound.pipe(HttpApiSchema.status(404)),
           EnterpriseConflict.pipe(HttpApiSchema.status(409)),
         ],
-        params: { accountId: Schema.String },
+        params: AccountParam,
         payload: PatchAdminAccountSuperadminRequest,
         success: AdminAccountResponse,
       },

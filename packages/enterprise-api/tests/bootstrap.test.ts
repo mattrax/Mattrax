@@ -1,3 +1,4 @@
+import { TenantId } from "@mattrax/crypto";
 import { Effect } from "effect";
 import { ssrSessionFingerprint, ssrTenantPermissions } from "@mattrax/enterprise-domain";
 import { describe, expect, it } from "vitest";
@@ -60,10 +61,13 @@ const makeContext = () => {
   const db = makeDb();
 
   db.store.account.push(user);
-  db.store.organization.push(organization("tenant-a", "Acme"), organization("tenant-b", "Beta"));
+  db.store.organization.push(
+    organization("tn_tenant-a", "Acme"),
+    organization("tn_tenant-b", "Beta"),
+  );
   db.store.member.push(
-    member("member-a", "tenant-a", "owner"),
-    member("member-b", "tenant-b", "member"),
+    member("member-a", "tn_tenant-a", "owner"),
+    member("member-b", "tn_tenant-b", "member"),
   );
 
   const session = {
@@ -154,7 +158,7 @@ describe("GET /api/v1/bootstrap", () => {
       emailVerified: true,
       mfaEnabled: false,
     });
-    expect(result.me.tenants.map((tenant) => tenant.id)).toEqual(["tenant-a", "tenant-b"]);
+    expect(result.me.tenants.map((tenant) => tenant.id)).toEqual(["tn_tenant-a", "tn_tenant-b"]);
 
     expect(result.ssrToken).toEqual(expect.stringMatching(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/));
     expect(result.ssrTokenExpiresAt).toBeGreaterThan(Date.now());
@@ -169,7 +173,7 @@ describe("GET /api/v1/bootstrap", () => {
     expect(payload.sid).toBe("session-1");
     expect(payload.ver).toBe("revision-1");
     expect(payload.ch).toBe(await ssrSessionFingerprint(authSecret, "test"));
-    expect(payload.tenants?.map((tenant) => tenant.id)).toEqual(["tenant-a", "tenant-b"]);
+    expect(payload.tenants?.map((tenant) => tenant.id)).toEqual(["tn_tenant-a", "tn_tenant-b"]);
 
     // The revision cookie names the same session and auth revision the token
     // carries; the edge compares these two values before using a warm token.
@@ -201,8 +205,8 @@ describe("GET /api/v1/bootstrap", () => {
     const result = await runEffect(context.service.bootstrap(request(context.headers)));
     const payload = await runEffect(verifySsrToken(authSecret, result.ssrToken!));
 
-    const owner = payload.tenants?.find((tenant) => tenant.id === "tenant-a");
-    const member = payload.tenants?.find((tenant) => tenant.id === "tenant-b");
+    const owner = payload.tenants?.find((tenant) => tenant.id === TenantId.fromParam("tn_tenant-a"));
+    const member = payload.tenants?.find((tenant) => tenant.id === TenantId.fromParam("tn_tenant-b"));
 
     // The owner holds write authority in Acme...
     expect(owner?.roleKind).toBe("built-in");

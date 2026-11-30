@@ -1,3 +1,4 @@
+import { UserId } from "@mattrax/crypto";
 import { describe, expect, it } from "vitest";
 import { EnterpriseBadRequest, EnterpriseNotFound } from "@mattrax/enterprise-domain";
 import type { UserMergeCounts } from "@mattrax/enterprise-domain";
@@ -471,12 +472,12 @@ describe("merging duplicate directory users", () => {
       "recreated",
       "same-email",
     ]);
-    expect(candidates.find((candidate) => candidate.user.id === "recreated")?.reasons).toEqual([
+    expect(candidates.find((candidate) => candidate.user.id === UserId.fromParam("recreated"))?.reasons).toEqual([
       "previously-merged",
     ]);
-    expect(candidates.find((candidate) => candidate.user.id === "same-email")?.reasons).toEqual([
+    expect(candidates.find((candidate) => candidate.user.id === UserId.fromParam("same-email"))?.reasons).toEqual([
       "same-email",
     ]);
-    expect(candidates.some((candidate) => candidate.user.id === "target")).toBe(false);
+    expect(candidates.some((candidate) => candidate.user.id === UserId.fromParam("target"))).toBe(false);
   });
 });

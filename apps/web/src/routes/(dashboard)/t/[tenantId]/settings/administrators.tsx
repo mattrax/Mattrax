@@ -58,6 +58,7 @@ import Chip from "~/components/settings/status-chip";
 import { preloadSettingsPage } from "~/components/settings/preload";
 import { queryClient } from "~/lib/query-client";
 
+
 const roleValue = (account: { role: string; roleId?: string | null }) =>
   account.roleId ? `role:${account.roleId}` : `builtin:${account.role}`;
 
@@ -113,7 +114,11 @@ type InvitationFilter = "active" | "accepted" | "canceled" | "all";
  */
 const OPTIMISTIC_ROW_PREFIX = "optimistic:";
 
-const isOptimisticRow = (id: string) => id.startsWith(OPTIMISTIC_ROW_PREFIX);
+type OptimisticInvitationId = `optimistic:${string}`;
+type OptimisticInvitation = Omit<TenantInvitation, "id"> & { id: OptimisticInvitationId };
+
+const isOptimisticRow = (id: string | OptimisticInvitationId) =>
+  id.startsWith(OPTIMISTIC_ROW_PREFIX);
 
 const matchesFilter = (item: TenantInvitation, filter: InvitationFilter) => {
   const status = effectiveStatus(item);
@@ -391,7 +396,7 @@ export default function AdministratorsSettingsPage() {
   };
 
   /** The invitation row the invite form submitted, before the server answers. */
-  const optimisticInvitation = (): TenantInvitation => {
+  const optimisticInvitation = (): OptimisticInvitation => {
     const choice = selectedChoice();
     const author = session().data?.user;
     const timestamp = new Date().toISOString();
@@ -404,7 +409,9 @@ export default function AdministratorsSettingsPage() {
       roleName: choice?.label ?? "Member",
       status: "pending",
       isExpired: false,
-      invitedBy: author ? { id: author.id, name: author.name, email: author.email } : undefined,
+      invitedBy: author
+        ? { id: AccountId.fromParam(author.id), name: author.name, email: author.email }
+        : undefined,
       createdAt: timestamp,
       expiresAt: new Date(Date.now() + 7 * 86_400_000).toISOString(),
       lastSentAt: timestamp,
@@ -448,11 +455,11 @@ export default function AdministratorsSettingsPage() {
     onMutate: async () => {
       const invitation = optimisticInvitation();
 
-      return optimisticallyUpdateCollection(
+      return optimisticallyUpdateCollection<"invitations", TenantInvitation | OptimisticInvitation>(
         qc,
         enterpriseKeys.invitations(params.tenantId),
         "invitations",
-        (rows: TenantInvitation[]) => [invitation, ...rows],
+        (rows) => [invitation, ...rows],
       );
     },
     onSuccess: (result) => {
@@ -593,7 +600,11 @@ export default function AdministratorsSettingsPage() {
               id: result.id,
               status: "pending",
               isExpired: false,
-              requestedBy: { id: actor.id, name: actor.name, email: actor.email },
+              requestedBy: {
+                id: AccountId.fromParam(actor.id),
+                name: actor.name,
+                email: actor.email,
+              },
               target: {
                 id: target.accountId,
                 name: target.name,

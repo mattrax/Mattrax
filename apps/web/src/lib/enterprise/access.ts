@@ -1,3 +1,4 @@
+import { AccountId, RoleId, ScopeTagId } from "@mattrax/crypto";
 import type { RouteParam } from "./transport";
 import { required, endpoint, attributeEndpoint, download } from "./transport";
 import type { AuditSearchQuery, CreateTenantRoleRequest, CreateApprovalPolicyRequest, PatchApprovalPolicyRequest, ApprovalRequestQuery, ListTenantInvitationsQuery, PatchTenantRoleRequest } from "@mattrax/enterprise-domain/client";
@@ -46,7 +47,14 @@ export const createAccessClient = () => ({
     },
   ) =>
     endpoint((api) =>
-      api.inviteTenantAccount({ params: { tenantId: required(tenantId, "tenantId") }, payload }),
+      api.inviteTenantAccount({
+        params: { tenantId: required(tenantId, "tenantId") },
+        payload: {
+          ...payload,
+          roleId: payload.roleId == null ? payload.roleId : RoleId.fromParam(payload.roleId),
+          scopeTagIds: payload.scopeTagIds?.map((id) => ScopeTagId.fromParam(id)),
+        },
+      }),
     ),
   listInvitations: (tenantId: RouteParam, query: ListTenantInvitationsQuery = {}) =>
     endpoint((api) =>
@@ -91,7 +99,7 @@ export const createAccessClient = () => ({
     endpoint((api) =>
       api.requestTenantOwnershipTransfer({
         params: { tenantId: required(tenantId, "tenantId") },
-        payload: { targetAccountId },
+        payload: { targetAccountId: AccountId.fromParam(targetAccountId) },
       }),
     ),
   cancelOwnershipTransfer: (tenantId: RouteParam) =>
@@ -115,7 +123,10 @@ export const createAccessClient = () => ({
           tenantId: required(tenantId, "tenantId"),
           accountId: required(accountId, "accountId"),
         },
-        payload,
+        payload: {
+          ...payload,
+          roleId: payload.roleId == null ? payload.roleId : RoleId.fromParam(payload.roleId),
+        },
       }),
     ),
   /** Change several members to the same built-in or custom role. */
@@ -126,7 +137,11 @@ export const createAccessClient = () => ({
     attributeEndpoint((api) =>
       api.patchTenantAccountRoles({
         params: { tenantId: required(tenantId, "tenantId") },
-        payload,
+        payload: {
+          ...payload,
+          accountIds: payload.accountIds.map((id) => AccountId.fromParam(id)),
+          roleId: payload.roleId == null ? payload.roleId : RoleId.fromParam(payload.roleId),
+        },
       }),
     ),
   listRoles: (tenantId: RouteParam) =>
@@ -190,7 +205,10 @@ export const createAccessClient = () => ({
     endpoint((api) =>
       api.setScopeTagAssignments({
         params: { tenantId: required(tenantId, "tenantId") },
-        payload,
+        payload: {
+          ...payload,
+          tagIds: payload.tagIds.map((id) => ScopeTagId.fromParam(id)),
+        },
       }),
     ),
   setMemberScopeTags: (
@@ -204,7 +222,7 @@ export const createAccessClient = () => ({
           tenantId: required(tenantId, "tenantId"),
           accountId: required(accountId, "accountId"),
         },
-        payload: { tagIds: [...tagIds] },
+        payload: { tagIds: tagIds.map((id) => ScopeTagId.fromParam(id)) },
       }),
     ),
   listApprovalPolicies: (tenantId: RouteParam) =>

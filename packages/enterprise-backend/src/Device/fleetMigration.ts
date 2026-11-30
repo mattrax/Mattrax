@@ -1,4 +1,4 @@
-import { FleetMigrationId, MigrationEntryId } from "@mattrax/crypto";
+import { DeviceId, ExecutionId, FleetMigrationId, GroupId, MigrationEntryId } from "@mattrax/crypto";
 import { Effect } from "effect";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { schema as s } from "@mattrax/enterprise-core";
@@ -146,11 +146,11 @@ const summary = (
   entries: ReadonlyArray<EntryRow>,
   groupName: string | null,
 ): FleetMigrationSummary => ({
-  id: row.id,
+  id: FleetMigrationId.fromParam(row.id),
   name: row.name,
   sourceMdm: row.sourceMdm,
   platforms: row.platforms.map(platformOf),
-  groupId: row.groupId,
+  groupId: row.groupId ? GroupId.fromParam(row.groupId) : null,
   groupName,
   stuckAfterDays: row.stuckAfterDays,
   counts: fleetMigrationCounts(entries),
@@ -162,14 +162,14 @@ const entryInfo = (row: EntryRow, device: DeviceRow | undefined): FleetMigration
   const status = statusOf(row.status);
 
   return {
-    id: row.id,
+    id: MigrationEntryId.fromParam(row.id),
     migrationId: FleetMigrationId.fromParam(row.migrationId),
     serial: row.serial,
     platform: platformOf(row.platform),
     status,
-    deviceId: row.deviceId,
+    deviceId: row.deviceId ? DeviceId.fromParam(row.deviceId) : null,
     deviceName: device?.name ?? null,
-    executionId: row.executionId,
+    executionId: row.executionId ? ExecutionId.fromParam(row.executionId) : null,
     unenrolIssuedAt: iso(row.unenrolIssuedAt),
     awaitingEnrolmentAt: iso(row.awaitingEnrolmentAt),
     enrolledAt: iso(row.enrolledAt),
@@ -350,6 +350,13 @@ export const sweepFleetMigrations = (db: EnterpriseDb, input: { readonly now: Da
     return { migrations: migrations.length, enrolled, stuck };
   });
 
+/** The enrollment link resolves the row id, which is not the tenant id after a reset/import. */
+const enrollmentIdForOrganization = (db: EnterpriseDb, organizationId: string) =>
+  Effect.map(
+    db.query.enterpriseEnrollment.findFirst({ where: { organizationId } }),
+    (row) => row?.id ?? organizationId,
+  );
+
 const groupNames = (db: EnterpriseDb, organizationId: string) =>
   Effect.gen(function* () {
     const groups = yield* db
@@ -413,15 +420,16 @@ export const getFleetMigration = (
     );
 
     const names = yield* groupNames(db, organizationId);
+    const enrollmentId = yield* enrollmentIdForOrganization(db, organizationId);
 
     const enrollment = {
       url: migrationEnrolmentGuide({
         platform: migration.platforms[0] ?? "apple",
         origin,
-        organizationId,
+        enrollmentId,
       }).enrollmentUrl,
       guides: migration.platforms.flatMap((platform) => {
-        const guide = migrationEnrolmentGuide({ platform, origin, organizationId });
+        const guide = migrationEnrolmentGuide({ platform, origin, enrollmentId });
 
         return [
           {
@@ -765,7 +773,7 @@ export const issueFleetMigrationUnenrol = (
     const requested = input.entryIds ? new Set(input.entryIds) : null;
 
     const candidates = entries
-      .filter((entry) => !requested || requested.has(entry.id))
+      .filter((entry) => !requested || requested.has(MigrationEntryId.fromParam(entry.id)))
       // A default batch only picks up work that has not been handed off yet.
       // Re-issuing a device that is already `unenrol-issued` is explicit: the
       // operator selects the stragglers (or a stuck device, which is eligible).
@@ -854,7 +862,7 @@ export const issueFleetMigrationUnenrol = (
 
         if (queued.target.skippedReason) {
           results.push({
-            entryId: entry.id,
+            entryId: MigrationEntryId.fromParam(entry.id),
             serial: entry.serial,
             platform,
             status: statusOf(entry.status),
@@ -893,12 +901,12 @@ export const issueFleetMigrationUnenrol = (
           );
 
         results.push({
-          entryId: entry.id,
+          entryId: MigrationEntryId.fromParam(entry.id),
           serial: entry.serial,
           platform,
           status: "unenrol-issued",
           delivery: "script",
-          executionId: queued.target.executionId,
+          executionId: ExecutionId.fromParam(queued.target.executionId),
           instructions: recipe.instructions,
           skippedReason: null,
         });
@@ -931,7 +939,7 @@ export const issueFleetMigrationUnenrol = (
         );
 
       results.push({
-        entryId: entry.id,
+        entryId: MigrationEntryId.fromParam(entry.id),
         serial: entry.serial,
         platform,
         status: "unenrol-issued",
@@ -1091,6 +1099,7 @@ export const fleetMigrationExportRows = (input: {
   readonly entries: ReadonlyArray<EntryRow>;
   readonly devices: ReadonlyMap<string, DeviceRow>;
   readonly origin: string;
+  readonly enrollmentId: string;
 }): ReadonlyArray<FleetMigrationExportRow> => {
   const migration = input.migration;
 
@@ -1100,7 +1109,7 @@ export const fleetMigrationExportRows = (input: {
     const guide = migrationEnrolmentGuide({
       platform,
       origin: input.origin,
-      organizationId: migration.organizationId,
+      enrollmentId: input.enrollmentId,
     });
 
     const device = input.devices.get(normalizeMigrationSerial(entry.serial));
@@ -1199,7 +1208,8 @@ export const exportFleetMigration = (
       entries.map((entry) => entry.serial),
     );
 
-    const rows = fleetMigrationExportRows({ migration, entries, devices, origin });
+    const enrollmentId = yield* enrollmentIdForOrganization(db, organizationId);
+    const rows = fleetMigrationExportRows({ migration, entries, devices, origin, enrollmentId });
 
     return {
       format,

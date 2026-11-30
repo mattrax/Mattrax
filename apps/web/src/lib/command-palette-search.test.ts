@@ -1,3 +1,4 @@
+import { AccountId, DeviceId, GroupId, PolicyId, UserId } from "@mattrax/crypto";
 import { describe, expect, it } from "vitest";
 import type {
   ApplicationSearchRow,
@@ -10,33 +11,45 @@ import type {
 } from "@mattrax/enterprise-domain/client";
 import { groupRank, matchesSearchTerm, searchRowCommand } from "./command-palette-search";
 
-const deviceRow = (overrides: Partial<DeviceRow>): DeviceRow => ({
-  id: "device-1",
-  proto: "apple",
-  name: "Mac",
-  status: "enrolled",
-  enrolledAt: "2026-11-01T00:00:00.000Z",
-  lastSeenAt: "2026-11-18T00:00:00.000Z",
-  ...overrides,
-});
+const deviceRow = (overrides: Partial<Omit<DeviceRow, "id">> & { id?: string }): DeviceRow => {
+  const { id = "device-1", ...rest } = overrides;
 
-const groupRow = (overrides: Partial<GroupRow>): GroupRow => ({
-  id: "group-1",
-  name: "Staff",
-  kind: "manual",
-  createdAt: "2026-11-01T00:00:00.000Z",
-  updatedAt: "2026-11-01T00:00:00.000Z",
-  ...overrides,
-});
+  return {
+    id: DeviceId.fromParam(id),
+    proto: "apple",
+    name: "Mac",
+    status: "enrolled",
+    enrolledAt: "2026-11-01T00:00:00.000Z",
+    lastSeenAt: "2026-11-18T00:00:00.000Z",
+    ...rest,
+  };
+};
 
-const policyRow = (overrides: Partial<PolicyRow>): PolicyRow => ({
-  id: "policy-1",
-  name: "Baseline",
-  priority: 0,
-  createdAt: "2026-11-01T00:00:00.000Z",
-  updatedAt: "2026-11-01T00:00:00.000Z",
-  ...overrides,
-});
+const groupRow = (overrides: Partial<Omit<GroupRow, "id">> & { id?: string }): GroupRow => {
+  const { id = "group-1", ...rest } = overrides;
+
+  return {
+    id: GroupId.fromParam(id),
+    name: "Staff",
+    kind: "manual",
+    createdAt: "2026-11-01T00:00:00.000Z",
+    updatedAt: "2026-11-01T00:00:00.000Z",
+    ...rest,
+  };
+};
+
+const policyRow = (overrides: Partial<Omit<PolicyRow, "id">> & { id?: string }): PolicyRow => {
+  const { id = "policy-1", ...rest } = overrides;
+
+  return {
+    id: PolicyId.fromParam(id),
+    name: "Baseline",
+    priority: 0,
+    createdAt: "2026-11-01T00:00:00.000Z",
+    updatedAt: "2026-11-01T00:00:00.000Z",
+    ...rest,
+  };
+};
 
 const applicationRow = (overrides: Partial<ApplicationSearchRow>): ApplicationSearchRow => ({
   id: "app-1",
@@ -47,22 +60,32 @@ const applicationRow = (overrides: Partial<ApplicationSearchRow>): ApplicationSe
   ...overrides,
 });
 
-const userRow = (overrides: Partial<UserSearchRow>): UserSearchRow => ({
-  id: "directory-user-1",
-  name: "Ada Lovelace",
-  email: "ada@example.com",
-  ...overrides,
-});
+const userRow = (overrides: Partial<Omit<UserSearchRow, "id">> & { id?: string }): UserSearchRow => {
+  const { id = "directory-user-1", ...rest } = overrides;
+
+  return {
+    id: UserId.fromParam(id),
+    name: "Ada Lovelace",
+    email: "ada@example.com",
+    ...rest,
+  };
+};
 
 type AdministratorRow = Extract<SearchResult["rows"][number], { role: string }>;
 
-const administratorRow = (overrides: Partial<AdministratorRow>): AdministratorRow => ({
-  id: "account-1",
-  name: "Grace Hopper",
-  email: "grace@example.com",
-  role: "owner",
-  ...overrides,
-});
+const administratorRow = (
+  overrides: Partial<Omit<AdministratorRow, "id">> & { id?: string },
+): AdministratorRow => {
+  const { id = "account-1", ...rest } = overrides;
+
+  return {
+    id: AccountId.fromParam(id),
+    name: "Grace Hopper",
+    email: "grace@example.com",
+    role: "owner",
+    ...rest,
+  };
+};
 
 const softwareRow = (overrides: Partial<SoftwareSearchRow>): SoftwareSearchRow => ({
   name: "Figma",

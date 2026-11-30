@@ -1,4 +1,4 @@
-import { DeviceId, RestrictedSoftwareId, RuleId } from "@mattrax/crypto";
+import { DeviceId, GroupId, RestrictedSoftwareId, ViolationId } from "@mattrax/crypto";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { Effect } from "effect";
 import {
@@ -50,7 +50,7 @@ const toInfo = (
     readonly openViolationCount: number;
   },
 ): RestrictedSoftwareRuleInfo => ({
-  id: row.id,
+  id: RestrictedSoftwareId.fromParam(row.id),
   name: row.name,
   platform: row.platform,
   matchType: row.matchType,
@@ -255,13 +255,13 @@ export const getRestrictedSoftwareDetail = (
         assignment.targetType === "device"
           ? {
               targetType: "device" as const,
-              targetId: assignment.targetId,
+              targetId: DeviceId.fromParam(assignment.targetId),
               mode: assignment.mode,
               name: deviceNames.get(assignment.targetId) ?? "Deleted device",
             }
           : {
               targetType: "group" as const,
-              targetId: assignment.targetId,
+              targetId: GroupId.fromParam(assignment.targetId),
               mode: assignment.mode,
               name: groupNames.get(assignment.targetId) ?? "Deleted group",
             },
@@ -597,8 +597,8 @@ const toViolation = (input: {
   readonly rule: RuleRow | undefined;
   readonly deviceName: string;
 }): RestrictedSoftwareViolationInfo => ({
-  id: input.violation.id,
-  ruleId: RuleId.fromParam(input.violation.restrictedSoftwareId),
+  id: ViolationId.fromParam(input.violation.id),
+  ruleId: RestrictedSoftwareId.fromParam(input.violation.restrictedSoftwareId),
   ruleName: input.rule?.name ?? "Deleted rule",
   action: input.violation.action as RestrictedSoftwareViolationInfo["action"],
   platform: input.violation.platform,

@@ -1,3 +1,4 @@
+import { UserId } from "@mattrax/crypto";
 import { useParams } from "@solidjs/router";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { Option, Schema } from "effect";
@@ -134,7 +135,7 @@ export default function DirectorySyncPage() {
 
       const failures: BulkFailure[] = result.failed.map((row) => ({
         id: row.id,
-        name: names.get(row.id) ?? row.id,
+        name: names.get(UserId.fromParam(row.id)) ?? row.id,
         reason: bulkFailureReason(row.reason),
       }));
 

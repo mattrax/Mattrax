@@ -10,6 +10,7 @@ import {
 import { Show, createSignal, flush } from "solid-js";
 import { Button } from "@mattrax/ui";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { DeviceId } from "@mattrax/crypto";
 import type { DeviceRow } from "@mattrax/enterprise-domain/client";
 import { enterpriseKeys } from "~/lib/enterprise";
 import type { enterprise, enterpriseQueries } from "~/lib/enterprise";
@@ -184,10 +185,12 @@ describe("useDeviceLockScreen", () => {
       pin: null,
     }));
     const [row] = createSignal<DeviceRow | undefined>({
-      id: "device-1",
+      id: DeviceId.fromParam("dv_device-1"),
       proto: "apple",
       name: "iPad",
       status: "enrolled",
+      enrolledAt: "2026-06-01T00:00:00.000Z",
+      lastSeenAt: "2026-06-01T00:00:00.000Z",
       effectiveLockScreenMessage: "",
       effectiveLockScreenIncludeAssetTag: false,
     } as DeviceRow);
@@ -245,10 +248,12 @@ describe("panel drafts", () => {
     const [visible, setVisible] = createSignal(true);
     const row = () =>
       ({
-        id: "device-1",
+        id: DeviceId.fromParam("dv_device-1"),
         proto: "apple",
         name: "iPad",
         status: "enrolled",
+        enrolledAt: "2026-06-01T00:00:00.000Z",
+        lastSeenAt: "2026-06-01T00:00:00.000Z",
       }) as DeviceRow;
     const lostMode = () =>
       authoritative()

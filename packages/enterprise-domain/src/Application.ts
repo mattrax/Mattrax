@@ -1,3 +1,4 @@
+import { ApplicationId, DeviceId, GroupId, InstallerId } from "@mattrax/crypto";
 import { Schema } from "effect";
 import { DeviceRelation } from "./Group.js";
 import { GroupRelation } from "./Group.js";
@@ -16,7 +17,7 @@ export const ApplicationSource = Schema.Literals(["manifest", "store", "upload"]
 export type ApplicationSource = typeof ApplicationSource.Type;
 
 export const ApplicationInstallerRow = Schema.Struct({
-  id: Schema.String,
+  id: InstallerId.schema,
   platform: ApplicationPlatform,
   source: ApplicationSource,
   bundleId: Schema.optional(NullableString),
@@ -45,7 +46,7 @@ export type ApplicationInstallerRow = typeof ApplicationInstallerRow.Type;
 
 export const ApplicationInstallerInput = Schema.Struct({
   /** Present when updating an existing installer. */
-  id: Schema.optional(Schema.String),
+  id: Schema.optional(InstallerId.schema),
   platform: ApplicationPlatform,
   source: Schema.optional(ApplicationSource),
   bundleId: Schema.optional(NullableString),
@@ -60,7 +61,7 @@ export const ApplicationInstallerInput = Schema.Struct({
 export type ApplicationInstallerInput = typeof ApplicationInstallerInput.Type;
 
 export const ApplicationRow = Schema.Struct({
-  id: Schema.String,
+  id: ApplicationId.schema,
   name: Schema.String,
   platform: ApplicationPlatform,
   bundleId: Schema.optional(NullableString),
@@ -272,17 +273,17 @@ export type ApplicationStorefrontRefreshResult = typeof ApplicationStorefrontRef
 export const PatchApplicationAssignmentsRequest = Schema.Struct({
   assign: Schema.optional(
     Schema.Struct({
-      groups: Schema.optional(Schema.Array(Schema.String)),
+      groups: Schema.optional(Schema.Array(GroupId.schema)),
       /** Directory (Entra/SCIM) user groups; members' devices receive the app. */
-      userGroups: Schema.optional(Schema.Array(Schema.String)),
-      devices: Schema.optional(Schema.Array(Schema.String)),
+      userGroups: Schema.optional(Schema.Array(GroupId.schema)),
+      devices: Schema.optional(Schema.Array(DeviceId.schema)),
     }),
   ),
   unassign: Schema.optional(
     Schema.Struct({
-      groups: Schema.optional(Schema.Array(Schema.String)),
-      userGroups: Schema.optional(Schema.Array(Schema.String)),
-      devices: Schema.optional(Schema.Array(Schema.String)),
+      groups: Schema.optional(Schema.Array(GroupId.schema)),
+      userGroups: Schema.optional(Schema.Array(GroupId.schema)),
+      devices: Schema.optional(Schema.Array(DeviceId.schema)),
     }),
   ),
 });
