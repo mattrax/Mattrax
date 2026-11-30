@@ -14,6 +14,7 @@ import {
   vppInfo,
 } from "@mattrax/apple-business-manager";
 import { makeDb, runEffect } from "./helpers.js";
+import { makeVppStore } from "../src/Apple/vppStore.ts";
 
 const authSecret = "vpp-test-secret";
 
@@ -120,7 +121,7 @@ const makeDbWithTenant = () => {
 const saveToken = async (db: any, fetchImpl: typeof fetch) =>
   runEffect(
     saveVppToken({
-      db,
+      store: makeVppStore(db),
       organizationId,
       authSecret,
       upload: { content: contentToken() },
@@ -196,7 +197,7 @@ describe("Apps and Books tokens", () => {
 
   it("fails closed when unconfigured and records Apple rejection", async () => {
     const db = makeDbWithTenant();
-    await expect(runEffect(vppInfo(db, organizationId))).resolves.toMatchObject({
+    await expect(runEffect(vppInfo(makeVppStore(db), organizationId))).resolves.toMatchObject({
       configured: false,
       status: "unconfigured",
     });
@@ -231,7 +232,7 @@ describe("Apps and Books asset sync and licences", () => {
 
     const result = await runEffect(
       syncVppAssets({
-        db,
+        store: makeVppStore(db),
         organizationId,
         authSecret,
         config: { fetch: fetchImpl },
@@ -270,7 +271,7 @@ describe("Apps and Books asset sync and licences", () => {
     await expect(
       runEffect(
         syncVppAssets({
-          db,
+          store: makeVppStore(db),
           organizationId,
           authSecret,
           config: { fetch: malformed.fetchImpl },
@@ -292,7 +293,7 @@ describe("Apps and Books asset sync and licences", () => {
 
     const first = await runEffect(
       assignVppLicence({
-        db,
+        store: makeVppStore(db),
         organizationId,
         deviceId: "device-1",
         adamId: "361309726",
@@ -312,7 +313,7 @@ describe("Apps and Books asset sync and licences", () => {
 
     const second = await runEffect(
       assignVppLicence({
-        db,
+        store: makeVppStore(db),
         organizationId,
         deviceId: "device-1",
         adamId: "361309726",
@@ -335,7 +336,7 @@ describe("Apps and Books asset sync and licences", () => {
     await expect(
       runEffect(
         assignVppLicence({
-          db,
+          store: makeVppStore(db),
           organizationId,
           deviceId: "device-1",
           adamId: "361309726",
@@ -355,7 +356,7 @@ describe("Apps and Books asset sync and licences", () => {
     seedAsset(db);
     await runEffect(
       assignVppLicence({
-        db,
+        store: makeVppStore(db),
         organizationId,
         deviceId: "device-1",
         adamId: "361309726",
@@ -366,7 +367,7 @@ describe("Apps and Books asset sync and licences", () => {
 
     const result = await runEffect(
       releaseVppLicence({
-        db,
+        store: makeVppStore(db),
         organizationId,
         deviceId: "device-1",
         adamId: "361309726",
@@ -389,7 +390,7 @@ describe("Apps and Books asset sync and licences", () => {
     await expect(
       runEffect(
         assignVppLicence({
-          db,
+          store: makeVppStore(db),
           organizationId,
           deviceId: "device-other",
           adamId: "361309726",
@@ -422,7 +423,7 @@ describe("Apps and Books asset sync and licences", () => {
 
     await runEffect(
       syncVppAssets({
-        db,
+        store: makeVppStore(db),
         organizationId,
         authSecret,
         config: { fetch: fetchImpl },
@@ -446,7 +447,7 @@ describe("Apps and Books asset sync and licences", () => {
 
     await runEffect(
       syncVppAssets({
-        db,
+        store: makeVppStore(db),
         organizationId,
         authSecret,
         config: { fetch: renamed.fetchImpl },
@@ -478,7 +479,7 @@ describe("Apps and Books asset sync and licences", () => {
     await saveToken(db, fetchImpl);
 
     const first = await runEffect(
-      syncScheduledVppAssets({ db, authSecret, config: { fetch: fetchImpl } }),
+      syncScheduledVppAssets({ store: makeVppStore(db), authSecret, config: { fetch: fetchImpl } }),
     );
 
     expect(first).toEqual({ tenants: 1, synced: 1, failed: 0 });
@@ -486,7 +487,7 @@ describe("Apps and Books asset sync and licences", () => {
 
     // A token synced moments ago is not due again.
     const second = await runEffect(
-      syncScheduledVppAssets({ db, authSecret, config: { fetch: fetchImpl } }),
+      syncScheduledVppAssets({ store: makeVppStore(db), authSecret, config: { fetch: fetchImpl } }),
     );
 
     expect(second).toEqual({ tenants: 0, synced: 0, failed: 0 });
@@ -494,7 +495,7 @@ describe("Apps and Books asset sync and licences", () => {
     // With the interval elapsed it runs again.
     const third = await runEffect(
       syncScheduledVppAssets({
-        db,
+        store: makeVppStore(db),
         authSecret,
         config: { fetch: fetchImpl },
         intervalMs: -1,
@@ -507,7 +508,7 @@ describe("Apps and Books asset sync and licences", () => {
   it("skips the scheduled sync when the deployment has no secret", async () => {
     const db = makeDbWithTenant();
 
-    await expect(runEffect(syncScheduledVppAssets({ db }))).resolves.toEqual({
+    await expect(runEffect(syncScheduledVppAssets({ store: makeVppStore(db) }))).resolves.toEqual({
       tenants: 0,
       synced: 0,
       failed: 0,

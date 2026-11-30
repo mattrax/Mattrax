@@ -67,6 +67,7 @@ import {
   syncAndroidPoliciesForTenant,
   syncDirectoryGroupsForTenant,
   makeApplePush,
+  makeVppStore,
   makeAppAuth,
   makeAuthLive,
   makeRecoveryStrategy,
@@ -978,7 +979,7 @@ const makeAppLayer = (
       Effect.runPromise(
         appleBusinessManager
           .releaseVppLicence({
-            db,
+            store: makeVppStore(db),
             organizationId,
             deviceId,
             adamId,

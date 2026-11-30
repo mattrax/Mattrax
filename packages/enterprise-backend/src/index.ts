@@ -159,6 +159,12 @@ export type {
   VppTokenRow,
 } from "@mattrax/apple-business-manager";
 
+// Persistence adapters for the ABM/VPP ports. They depend on the tenant schema,
+// not on the vendor clients, so exporting them does not pull Apple HTTP into
+// the startup closure.
+export { makeAbmStore } from "./Apple/abmStore.ts";
+export { makeVppStore } from "./Apple/vppStore.ts";
+
 export {
   SCRIPT_EXECUTION_SWEEP_LIMIT,
   createScript,

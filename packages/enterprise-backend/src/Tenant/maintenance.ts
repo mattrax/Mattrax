@@ -44,6 +44,7 @@ import type { EmailAddress, EmailTransport } from "@mattrax/email";
 import { drainEmailOutbox, purgeEmailOutbox } from "../Mail/emailOutbox.ts";
 import { purgeDashboardReportRuns, runScheduledReports } from "../Dashboard/reportRun.ts";
 import { pruneLoginAttempts } from "../Account/loginAttempts.ts";
+import { makeVppStore } from "../Apple/vppStore.ts";
 
 /**
  * A tenant owner/admin recipient. Shared by credential-expiry notifications
@@ -1230,7 +1231,7 @@ export const runMaintenance = (
 
       if (vppClient) {
         const vpp = yield* vppClient.syncScheduledVppAssets({
-          db,
+          store: makeVppStore(db),
           authSecret: options.authSecret,
           now,
         });
