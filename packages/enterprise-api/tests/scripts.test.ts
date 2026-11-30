@@ -800,10 +800,10 @@ describe("handler enforcement", () => {
     expect(listed.canRun).toBe(true);
   });
 
-  it("gives a formerly tag-scoped member the tenant-wide scripts their permission covers", async () => {
+  it("lists every tenant script for a permission-only custom role", async () => {
     // #1019 removed scope tags. A delegated reader used to be post-filtered to
-    // the scripts carrying one of their tags; the list must now be governed by
-    // the role's permission alone, so every script in the tenant is returned.
+    // the scripts carrying one of their tags; the list is now governed by the
+    // role's permission alone, so every script in the tenant is returned.
     const { db, service, headers } = await context({
       stepUp: true,
       customRolePermissions: ["scripts.read"],
@@ -817,32 +817,6 @@ describe("handler enforcement", () => {
     );
 
     if (!("id" in first) || !("id" in second)) throw new Error("Failed to seed scripts");
-
-    // Seed the dormant compatibility rows the released Worker still reads: the
-    // member was scoped to one tag and only the first script carried it. On the
-    // old implementation that hid the untagged script; the permission-only
-    // tenant-wide read must now return both.
-    db.store.scope_tag.push({
-      id: "tag-eu",
-      organizationId: orgId,
-      name: "Europe",
-      description: null,
-      createdAt: now,
-      updatedAt: now,
-    });
-    db.store.member_scope_tag.push({
-      organizationId: orgId,
-      memberId: "member-1",
-      tagId: "tag-eu",
-      createdAt: now,
-    });
-    db.store.scope_tag_assignment.push({
-      organizationId: orgId,
-      resourceType: "script",
-      resourceId: first.id,
-      tagId: "tag-eu",
-      createdAt: now,
-    });
 
     const listed = await runEffect(service.listScripts(request(headers), orgId));
 

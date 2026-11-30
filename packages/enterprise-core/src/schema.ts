@@ -80,14 +80,6 @@ export const account = mysqlTable(
     }),
     disabled: boolean("disabled").notNull().default(false),
     /**
-     * DORMANT COMPATIBILITY COLUMN. Platform superadmins were removed in #1056:
-     * no code reads or writes this column, and no account holds authority
-     * beyond its tenant memberships. It remains for one release because deploy
-     * migrations run before the new Worker serves traffic, so the previous
-     * Worker may still reference it. A follow-up migration drops it.
-     */
-    superadmin: boolean("superadmin").notNull().default(false),
-    /**
      * How this account was created. `manual` is website registration and
      * invitation acceptance; `sso` is first-sign-in provisioning. `scim` and
      * `graph` remain for accounts provisioned before directory sync was split
@@ -964,99 +956,6 @@ export const member = mysqlTable(
 );
 
 /**
- * Dormant scope-tag compatibility schema.
- *
- * #1019 removed scope tags from the product. No API, RBAC, UI or enforcement
- * code reads these three tables or the invitation column below. They stay in
- * the schema and in the live database for one release because the previously
- * deployed Worker left-joins `member_scope_tag` while resolving every
- * authenticated tenant request. Deployments apply migrations before the new
- * Worker is live, so dropping the table in the same release would fail those
- * requests for the duration of the rollout.
- *
- * Do not add product references to these tables. A follow-up migration drops
- * `member_scope_tag`, `scope_tag_assignment`, `scope_tag` and
- * `invitation.scope_tag_ids` once no deployed Worker version reads them.
- */
-export const scopeTag = mysqlTable(
-  "scope_tag",
-  {
-    id: id().primaryKey(),
-    organizationId: id("organization_id")
-      .notNull()
-      .references(() => organization.id, { onDelete: "cascade" }),
-    name: shortText("name").notNull(),
-    description: text("description"),
-    createdAt: timestamp("created_at").notNull(),
-    updatedAt: timestamp("updated_at").notNull(),
-  },
-  (table) => [
-    uniqueIndex("scope_tag_organization_name_unique").on(table.organizationId, table.name),
-  ],
-);
-
-/**
- * Dormant: the resource tags written by the removed feature.
- *
- * Kept only so the follow-up drop can be made after the last Worker that read
- * scoping is retired. See {@link scopeTag}.
- */
-export const scopeTagAssignment = mysqlTable(
-  "scope_tag_assignment",
-  {
-    organizationId: id("organization_id")
-      .notNull()
-      .references(() => organization.id, { onDelete: "cascade" }),
-    resourceType: varchar("resource_type", {
-      length: 24,
-      enum: ["device", "group", "policy", "application", "script", "dashboard"],
-    }).notNull(),
-    resourceId: varchar("resource_id", { length: 64 }).notNull(),
-    tagId: id("tag_id")
-      .notNull()
-      .references(() => scopeTag.id, { onDelete: "cascade" }),
-    createdAt: timestamp("created_at").notNull(),
-  },
-  (table) => [
-    primaryKey({
-      columns: [table.organizationId, table.resourceType, table.resourceId, table.tagId],
-    }),
-    index("scope_tag_assignment_scope_idx").on(
-      table.organizationId,
-      table.resourceType,
-      table.tagId,
-    ),
-    index("scope_tag_assignment_tag_idx").on(table.tagId),
-  ],
-);
-
-/**
- * Dormant: the tags a membership could reach under the removed feature.
- *
- * Kept only for the deferred contract migration. See {@link scopeTag}.
- */
-export const memberScopeTag = mysqlTable(
-  "member_scope_tag",
-  {
-    organizationId: id("organization_id")
-      .notNull()
-      .references(() => organization.id, { onDelete: "cascade" }),
-    memberId: id("member_id")
-      .notNull()
-      .references(() => member.id, { onDelete: "cascade" }),
-    tagId: id("tag_id")
-      .notNull()
-      .references(() => scopeTag.id, { onDelete: "restrict" }),
-    createdAt: timestamp("created_at").notNull(),
-  },
-  (table) => [
-    primaryKey({ columns: [table.memberId, table.tagId] }),
-    index("member_scope_tag_organization_idx").on(table.organizationId, table.tagId),
-    index("member_scope_tag_tag_idx").on(table.tagId),
-  ],
-);
-
-/**
  * A tenant's four-eyes policy for one destructive action.
  *
  * Policies are optional: when no row matches an action, the endpoint behaves
@@ -1439,12 +1338,6 @@ export const invitation = mysqlTable(
     email: varchar("email", { length: 320 }).notNull(),
     role: varchar("role", { length: 32 }),
     customRoleId: id("custom_role_id").references(() => tenantRole.id, { onDelete: "set null" }),
-    /**
-     * Dormant compatibility column: #1019 removed scope tags and no product
-     * code reads this. Dropped by the follow-up migration with the three
-     * dormant tag tables; see `scopeTag` above.
-     */
-    scopeTagIds: json("scope_tag_ids").$type<string[]>(),
     status: varchar("status", { length: 32 }).notNull(),
     /** SHA-256 of the one-time acceptance token; the raw token is only in the invite link. */
     tokenHash: varchar("token_hash", { length: 255 }),

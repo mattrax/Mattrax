@@ -25,15 +25,12 @@ import {
  * no production module may grant or read platform-wide authority, and no
  * permission, route or environment variable may expose it again.
  *
- * The physical `account.superadmin` column stays for one release because deploy
- * migrations run before the new Worker serves traffic, so the previous Worker
- * may still reference it. The only allowed reference is therefore the schema
- * definition itself.
+ * The `account.superadmin` column is dropped in the same migration, so no
+ * production module or schema definition may reference it.
  */
 
 const repoRoot = join(import.meta.dirname, "../../..");
 
-const compatibilitySchema = join(repoRoot, "packages/enterprise-core/src/schema.ts");
 
 const productionSourceFiles = (): ReadonlyArray<string> => {
   const files: string[] = [];
@@ -83,12 +80,10 @@ const withoutWorkspaceDelegation = (text: string) =>
     .replaceAll(/Workspace super-admin/gi, "");
 
 describe("superadmin product removal", () => {
-  it("is not referenced by any production module except the dormant schema", () => {
+  it("is not referenced by any production module", () => {
     const offenders = productionSourceFiles()
-      .filter(
-        (file) =>
-          file !== compatibilitySchema &&
-          superadminReference.test(withoutWorkspaceDelegation(readFileSync(file, "utf8"))),
+      .filter((file) =>
+        superadminReference.test(withoutWorkspaceDelegation(readFileSync(file, "utf8"))),
       )
       .map((file) => relative(repoRoot, file))
       .sort();
