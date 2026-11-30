@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Cause, Effect, Exit } from "effect";
 import { describe, expect, it } from "vitest";
 import { recorder } from "../../config/testing/recorder.ts";
 import { ScimMembershipNotifier, makeScimOperations } from "@mattrax/enterprise-api";
@@ -185,6 +185,52 @@ describe("ScimOperations users", () => {
     expect(db.store.user.find((row: any) => row.id === first.id)?.email).toBe("ada@example.com");
   });
 
+  it("rolls back earlier instructions when a userName conflicts", async () => {
+    const db = makeDb();
+    const ops = operations(db);
+    const first = await createUser(db, "ada@example.com");
+    await createUser(db, "bob@example.com");
+
+    const error = await fail(
+      ops.patchUser({
+        organizationId,
+        userId: first.id,
+        operations: [
+          { type: "name", name: "Should not persist" },
+          { type: "userName", userName: "bob@example.com" },
+        ],
+      }),
+    );
+
+    expect(error).toMatchObject({
+      _tag: "ScimOperationError",
+      status: 409,
+      scimType: "uniqueness",
+    });
+    expect(db.store.user.find((row: any) => row.id === first.id)).toMatchObject({
+      name: "ada@example.com",
+      email: "ada@example.com",
+    });
+  });
+
+  it("reports a missing user when patching", async () => {
+    const db = makeDb();
+
+    const error = await fail(
+      operations(db).patchUser({
+        organizationId,
+        userId: "missing-user",
+        operations: [],
+      }),
+    );
+
+    expect(error).toMatchObject({
+      _tag: "ScimOperationError",
+      status: 404,
+      detail: "User not found",
+    });
+  });
+
   it("reports a missing user when deleting", async () => {
     const db = makeDb();
 
@@ -199,7 +245,7 @@ describe("ScimOperations users", () => {
     });
   });
 
-  it("hands linked devices to the notifier before deleting the user", async () => {
+  it("reports devices that were linked before deletion", async () => {
     const db = makeDb();
     const ops = operations(db);
     const user = await createUser(db);
@@ -219,6 +265,29 @@ describe("ScimOperations users", () => {
     expect(notifier.calls).toHaveLength(1);
     expect(notifier.mock.calls[0]?.[2]).toEqual([user.id]);
     expect(notifier.mock.calls[0]?.[3]).toEqual(["device-1"]);
+  });
+});
+
+describe("ScimOperations error contract", () => {
+  it("surfaces injected storage failures as typed infrastructure failures", async () => {
+    const db = makeDb();
+    db.failNextWrite("insert", "user");
+
+    const exit = await Effect.runPromiseExit(
+      operations(db).createUser({ organizationId, userName: "ada@example.com" }),
+    );
+
+    expect(Exit.isFailure(exit)).toBe(true);
+
+    if (Exit.isFailure(exit)) {
+      expect(exit.cause.reasons.some(Cause.isDieReason)).toBe(false);
+
+      const failure = exit.cause.reasons.find(Cause.isFailReason);
+
+      expect(failure?.error).toMatchObject({ _tag: "ScimInfrastructureError" });
+    }
+
+    expect(db.store.user).toEqual([]);
   });
 });
 

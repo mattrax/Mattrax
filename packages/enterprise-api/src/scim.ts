@@ -13,8 +13,6 @@ import type {
   ScimUserPatchInstruction,
 } from "./scimOperations.js";
 
-export { ScimMembershipNotifier } from "./scimOperations.js";
-
 const json = (body: Schema.Json, status = 200) => HttpServerResponse.jsonUnsafe(body, { status });
 
 type ScimErrorBody = {
@@ -470,6 +468,11 @@ const handler = (request: HttpServerRequest.HttpServerRequest) =>
   }).pipe(
     Effect.catchTag("ScimOperationError", (error) =>
       Effect.succeed(scimError(error.status, error.detail, error.scimType)),
+    ),
+    Effect.catchTag("ScimInfrastructureError", (error) =>
+      Effect.logError("SCIM request failed", error.cause).pipe(
+        Effect.as(scimError(500, "SCIM request failed")),
+      ),
     ),
     catchCausePreservingInterrupts((cause) =>
       Effect.logError("SCIM request failed", cause).pipe(

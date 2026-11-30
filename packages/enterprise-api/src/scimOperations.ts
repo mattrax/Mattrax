@@ -82,8 +82,9 @@ export type ScimGroupMembershipOperation = {
 type ScimOperationStatus = 400 | 404 | 409 | 500;
 
 /**
- * A SCIM-domain failure. The HTTP codec renders it as the SCIM error envelope,
- * so the same status, detail and `scimType` are shared by every transport.
+ * A SCIM-domain failure. `status` and `scimType` are SCIM protocol semantics,
+ * not HTTP transport decisions: the HTTP codec renders them into the SCIM
+ * error envelope, while migrations and repair jobs can inspect them directly.
  */
 export class ScimOperationError extends Data.TaggedError("ScimOperationError")<{
   readonly status: ScimOperationStatus;
@@ -91,53 +92,80 @@ export class ScimOperationError extends Data.TaggedError("ScimOperationError")<{
   readonly scimType?: "invalidSyntax" | "invalidValue" | "uniqueness";
 }> {}
 
+/**
+ * A database or other infrastructure failure. It is intentionally typed so a
+ * long-running migration or repair job can log, back off and retry it instead
+ * of treating it as an unrecoverable defect. The HTTP adapter renders it as the
+ * same generic 500 envelope as any other unexpected failure.
+ */
+export class ScimInfrastructureError extends Data.TaggedError("ScimInfrastructureError")<{
+  readonly cause: unknown;
+}> {}
+
+export type ScimOperationFailure = ScimOperationError | ScimInfrastructureError;
+
 const failure = (
   status: ScimOperationStatus,
   detail: string,
   scimType?: ScimOperationError["scimType"],
 ) => new ScimOperationError(scimType ? { status, detail, scimType } : { status, detail });
 
+/**
+ * Transport-free SCIM operations.
+ *
+ * Authorization precondition: every method trusts its `organizationId` input.
+ * Holding `Db` (or the `ScimOperations` tag) is enough to provision any
+ * organisation, so caller-side token, tenant-membership and policy checks are
+ * required. The HTTP adapter performs those checks before resolving this
+ * service; offline callers must enforce the same boundary themselves.
+ */
 export type ScimOperationsService = {
   readonly listUsers: (input: {
     readonly organizationId: string;
-  }) => Effect.Effect<ReadonlyArray<ScimUser>, ScimOperationError>;
+  }) => Effect.Effect<ReadonlyArray<ScimUser>, ScimOperationFailure>;
   readonly getUser: (input: {
     readonly organizationId: string;
     readonly userId: string;
-  }) => Effect.Effect<ScimUser | null, ScimOperationError>;
+  }) => Effect.Effect<ScimUser | null, ScimOperationFailure>;
   readonly createUser: (
     input: ScimCreateUserInput,
-  ) => Effect.Effect<ScimCreateUserResult, ScimOperationError>;
+  ) => Effect.Effect<ScimCreateUserResult, ScimOperationFailure>;
   readonly patchUser: (input: {
     readonly organizationId: string;
     readonly userId: string;
     readonly operations: ReadonlyArray<ScimUserPatchInstruction>;
-  }) => Effect.Effect<ScimUser, ScimOperationError>;
+  }) => Effect.Effect<ScimUser, ScimOperationFailure>;
   readonly deleteUser: (input: {
     readonly organizationId: string;
     readonly userId: string;
-  }) => Effect.Effect<void, ScimOperationError>;
+  }) => Effect.Effect<void, ScimOperationFailure>;
   readonly listGroups: (input: {
     readonly organizationId: string;
-  }) => Effect.Effect<ReadonlyArray<ScimGroupView>, ScimOperationError>;
+  }) => Effect.Effect<ReadonlyArray<ScimGroupView>, ScimOperationFailure>;
   readonly getGroup: (input: {
     readonly organizationId: string;
     readonly groupId: string;
-  }) => Effect.Effect<ScimGroupView | null, ScimOperationError>;
+  }) => Effect.Effect<ScimGroupView | null, ScimOperationFailure>;
   readonly createGroup: (
     input: ScimCreateGroupInput,
-  ) => Effect.Effect<ScimGroupView, ScimOperationError>;
+  ) => Effect.Effect<ScimGroupView, ScimOperationFailure>;
   readonly patchGroup: (input: {
     readonly organizationId: string;
     readonly groupId: string;
     readonly operations: ReadonlyArray<ScimGroupMembershipOperation>;
-  }) => Effect.Effect<ScimGroupView, ScimOperationError>;
+  }) => Effect.Effect<ScimGroupView, ScimOperationFailure>;
   readonly deleteGroup: (input: {
     readonly organizationId: string;
     readonly groupId: string;
-  }) => Effect.Effect<void, ScimOperationError>;
+  }) => Effect.Effect<void, ScimOperationFailure>;
 };
 
+/**
+ * Effect service tag for the operations above. `layer` is derived from `Db`
+ * and therefore carries the same authorization precondition: resolving it
+ * grants provisioning access to every organisation. The HTTP adapter is the
+ * component that authenticates the SCIM bearer token and binds it to a tenant.
+ */
 export class ScimOperations extends Context.Service<ScimOperations, ScimOperationsService>()(
   "@mattrax/enterprise-api/ScimOperations",
 ) {
@@ -162,12 +190,17 @@ const mutation = <A>(
 ): ScimMutation<A> => ({ result, changedUserIds, changedDeviceIds });
 
 /**
- * Keep expected SCIM failures typed while letting a database failure reach the
- * transport boundary as a defect, where it renders as the generic 500.
+ * Keep expected SCIM failures and infrastructure failures typed. Interrupts and
+ * defects pass through untouched; the HTTP adapter still turns both into the
+ * generic 500 response.
  */
-const scimOperation = <A, E>(effect: Effect.Effect<A, E>): Effect.Effect<A, ScimOperationError> =>
+const scimOperation = <A, E>(
+  effect: Effect.Effect<A, E>,
+): Effect.Effect<A, ScimOperationFailure> =>
   Effect.catch(effect, (error) =>
-    error instanceof ScimOperationError ? Effect.fail(error) : Effect.die(error),
+    Effect.fail<ScimOperationFailure>(
+      error instanceof ScimOperationError ? error : new ScimInfrastructureError({ cause: error }),
+    ),
   );
 
 const listUsers = (db: ScimDb, organizationId: string) =>
@@ -756,6 +789,11 @@ const reconcileMembership = (
  * Domain operations behind SCIM. Every method is transport-free, so a
  * migration or repair job can provision directory users and groups through the
  * same rules the SCIM adapter uses.
+ *
+ * Authorization precondition: this constructor only checks that the caller has
+ * a `Db` handle. It does not verify SCIM tokens, tenant membership or policy.
+ * Any caller holding the database can target any `organizationId`; use the
+ * HTTP adapter, or enforce the same authorization boundary before calling it.
  */
 export function makeScimOperations(db: EnterpriseDb): ScimOperationsService {
   return {
