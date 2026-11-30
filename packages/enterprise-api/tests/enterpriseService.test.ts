@@ -62,8 +62,8 @@ const NOW = Date.parse("2026-11-01T00:00:00Z");
 /** Validity/expiry fixtures that must still be active use a fixed future date. */
 const FUTURE = NOW + 365 * 24 * 60 * 60 * 1000;
 
-/** Fixed reference day for health-age fixtures measured against the verifier's clock. */
-const REFERENCE = NOW + 25 * 24 * 60 * 60 * 1000;
+/** Reference time for health-age fixtures measured against the verifier's real clock. */
+const REFERENCE = Date.now();
 
 const makeFakeApns = () => {
   const pushes: Array<{
