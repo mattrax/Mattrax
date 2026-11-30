@@ -130,7 +130,7 @@ const unrefClock = (live: Clock.Clock): Clock.Clock => ({
 
 export interface CronSchedulerOptions {
   expressions: readonly string[];
-  trigger: (expression: string) => Effect.Effect<void>;
+  trigger: (expression: string) => Effect.Effect<void, unknown>;
   log?: (message: string) => void;
 }
 
@@ -165,7 +165,7 @@ export const startCronScheduler = ({
   let lastMinute: string | undefined;
   let stopped = false;
 
-  const runTick = (at: Date): Effect.Effect<void> =>
+  const runTick = (at: Date): Effect.Effect<void, unknown> =>
     Effect.gen(function* () {
       for (const schedule of schedules) {
         if (!schedule.matches(at)) continue;

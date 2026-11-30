@@ -84,6 +84,60 @@ export const clientAddress = (
 const validAddress = (value: string | undefined): string | null =>
   value !== undefined && Result.isSuccess(NetAddress.ipFromString(value)) ? value : null;
 
+/**
+ * CloudFront's `CloudFront-Viewer-Address` is `address:port`. IPv6 is sent
+ * **without** brackets as `2001:db8::1:443`, so the final colon is the port
+ * even though the address itself contains colons. The rate limiter and audit
+ * log only want the address, and a malformed value must become "unknown"
+ * rather than a string that merely looks like an address.
+ */
+export const cloudFrontViewerAddress = (value: string | undefined): string | null => {
+  const trimmed = value?.trim();
+
+  if (!trimmed) return null;
+
+  if (trimmed.startsWith("[")) {
+    const closing = trimmed.indexOf("]");
+
+    if (closing <= 1) return null;
+
+    const address = trimmed.slice(1, closing);
+    const suffix = trimmed.slice(closing + 1);
+
+    // A bracketed value without a valid port is not a shape the edge produces.
+    if (!suffix.startsWith(":") || parsePort(suffix.slice(1)) === null) return null;
+
+    return validAddress(address);
+  }
+
+  // Separate the final colon only when its suffix is a decimal port and the
+  // prefix is a valid address. This handles IPv4:port and unbracketed IPv6:port
+  // without treating a bare IPv6 hextet (for example `::1`) as a port.
+  const separator = trimmed.lastIndexOf(":");
+
+  if (separator > 0 && parsePort(trimmed.slice(separator + 1)) !== null) {
+    const address = validAddress(trimmed.slice(0, separator));
+
+    if (address !== null) return address;
+  }
+
+  // Keep a bare-address fallback for values a probe or a future edge sends
+  // without a port.
+  return validAddress(trimmed);
+};
+
+const parsePort = (value: string): number | null => {
+  if (!/^\d{1,5}$/.test(value)) return null;
+
+  const port = Number(value);
+
+  return port >= 1 && port <= 65_535 ? port : null;
+};
+
+/** Validate an already-extracted address, e.g. one set by a trusted boundary. */
+export const isValidClientAddress = (value: string | undefined): boolean =>
+  validAddress(value?.trim()) !== null;
+
 /** A stored address is bounded; IPv6 with a zone id still fits comfortably. */
 export const CLIENT_ADDRESS_MAX_LENGTH = 64;
 

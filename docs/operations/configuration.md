@@ -72,6 +72,25 @@ with the write and avoids similar stale reads on policy and membership changes.
 | ----------------- | ------- | --------------------------------------- |
 | `TRUSTED_ORIGINS` | —       | Comma-separated extra same-site origins |
 
+## CloudFront edge (Node host)
+
+These are opt-in and apply to the Node/Railway host. Leave both unset on the
+Cloudflare Worker and on a self-hosted container behind its own reverse proxy.
+
+| Variable                     | Default | Purpose                                                                                         |
+| ---------------------------- | ------- | ----------------------------------------------------------------------------------------------- |
+| `MATTRAX_EDGE`               | off     | `cloudfront` trusts CloudFront viewer-certificate headers at the Node boundary.                 |
+| `MATTRAX_EDGE_ORIGIN_SECRET` | —       | At least 32 characters; must match the CloudFront origin custom header `x-mattrax-edge-secret`. |
+
+With `MATTRAX_EDGE=cloudfront`, a request without the origin secret is rejected
+except for `GET`/`HEAD /api/health`, which Railway polls directly. The origin
+secret is read by the Node host configuration only and is never copied into the
+shared API environment. Caller-supplied
+`x-device-identity-*`, `x-mattrax-*`, `CloudFront-*`, `x-forwarded-*`,
+`cf-connecting-ip` and `x-real-ip` values are removed before the runtime
+sees them. See [CloudFront](/operations/cloudfront) for the distribution
+configuration.
+
 ## Billing
 
 | Variable              | Purpose                                                     |

@@ -11,7 +11,8 @@
   "main": "src/server.ts",
   "scripts": {
     "start": "node src/server.ts",
-    "build:api": "vp build --config vite.config.ts"
+    "build:api": "vp build --config vite.config.ts",
+    "build:server": "vp build --config vite.server.config.ts"
   },
   "dependencies": {
     "@effect/platform-node": "catalog:",

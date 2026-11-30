@@ -118,6 +118,49 @@ describe("client key", () => {
     expect(clientKey(forwarded, { trustForwarded: true })).toBe("10.0.0.1");
     expect(clientKey(request("/api/v1/completePasskeySignIn"))).toBe("local");
   });
+
+  it("uses the verified edge address only when the boundary marked it", () => {
+    const edge = request("/api/v1/completePasskeySignIn", {
+      headers: {
+        "x-mattrax-edge-verified": "cloudfront",
+        "x-mattrax-client-address": "2001:db8::1",
+        "x-forwarded-for": "198.51.100.9",
+      },
+    });
+
+    expect(clientKey(edge, { trustEdgeVerified: true })).toBe("2001:db8::1");
+    expect(clientKey(edge)).toBe("local");
+    expect(
+      clientKey(
+        request("/api/v1/completePasskeySignIn", {
+          headers: { "x-mattrax-client-address": "2001:db8::1" },
+        }),
+        { trustEdgeVerified: true },
+      ),
+    ).toBe("local");
+    expect(
+      clientKey(
+        request("/api/v1/completePasskeySignIn", {
+          headers: {
+            "x-mattrax-edge-verified": "cloudfront",
+            "x-mattrax-client-address": "not-an-ip",
+          },
+        }),
+        { trustEdgeVerified: true },
+      ),
+    ).toBe("local");
+
+    const cloudflareRequest = request("/api/v1/completePasskeySignIn", {
+      headers: {
+        "cf-connecting-ip": "203.0.113.4",
+        "x-mattrax-edge-verified": "cloudfront",
+        "x-mattrax-client-address": "2001:db8::1",
+      },
+    });
+
+    Object.defineProperty(cloudflareRequest, "cf", { value: {} });
+    expect(clientKey(cloudflareRequest, { trustEdgeVerified: true })).toBe("203.0.113.4");
+  });
 });
 
 describe("rate limit bindings from env", () => {

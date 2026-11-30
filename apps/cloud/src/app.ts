@@ -225,6 +225,13 @@ import { FetchHttpClient, HttpClient } from "effect/http";
 const TRUST_PROXY_HEADERS = apiEnv.TRUST_PROXY_HEADERS === "1";
 
 /**
+ * The Node/CloudFront boundary extracts the viewer address and marks the
+ * request. This process may use that marker as a limiter key; every other
+ * deployment keeps the existing forwarded-header policy.
+ */
+const TRUST_EDGE_ADDRESS = apiEnv.MATTRAX_EDGE === "cloudfront";
+
+/**
  * The release version this process is running. A release image receives the
  * git tag through the build and the environment; a source build reports the
  * workspace package version.
@@ -305,7 +312,10 @@ const consumeWindowsDiagnosticsUploadRateLimit = localConsumer({
 const checkWindowsDiagnosticsUploadRateLimit = (request: Request) =>
   consumeWindowsDiagnosticsUploadRateLimit(
     windowsDiagnosticsUploadRateLimitRule,
-    `windows-diagnostics-upload:${clientKey(request, { trustForwarded: TRUST_PROXY_HEADERS })}`,
+    `windows-diagnostics-upload:${clientKey(request, {
+      trustForwarded: TRUST_PROXY_HEADERS,
+      trustEdgeVerified: TRUST_EDGE_ADDRESS,
+    })}`,
   );
 
 const isWindowsDiagnosticsUpload = (request: Request) =>
@@ -335,8 +345,13 @@ const rateLimiterLayer = (env: Env) => {
         bindings,
         store: localRateLimitStore,
         trustForwarded: TRUST_PROXY_HEADERS,
+        trustEdgeVerified: TRUST_EDGE_ADDRESS,
       })
-    : RateLimiterLocal({ store: localRateLimitStore, trustForwarded: TRUST_PROXY_HEADERS });
+    : RateLimiterLocal({
+        store: localRateLimitStore,
+        trustForwarded: TRUST_PROXY_HEADERS,
+        trustEdgeVerified: TRUST_EDGE_ADDRESS,
+      });
 };
 
 const appAuth = makeAppAuth(apiEnv.ORIGIN, {
@@ -1544,6 +1559,7 @@ const TRUST_DEVICE_IDENTITY_HEADERS = apiEnv.TRUST_DEVICE_IDENTITY_HEADERS === "
 const TRUSTED_DEVICE_IDENTITY_PEERS = parseTrustedPeerAddresses(
   apiEnv.TRUSTED_DEVICE_IDENTITY_PEERS,
 );
+const EDGE_IDENTITY = TRUST_EDGE_ADDRESS ? { mode: "cloudfront" as const } : undefined;
 
 /**
  * Build the API runtime for a host. The Cloudflare entry supplies the Workers
@@ -1713,6 +1729,7 @@ export const createApiRuntime = (
               trustIdentityHeaders: TRUST_DEVICE_IDENTITY_HEADERS,
               trustedPeers: TRUSTED_DEVICE_IDENTITY_PEERS,
               trustForwarded: TRUST_PROXY_HEADERS,
+              edge: EDGE_IDENTITY,
             }),
           });
 

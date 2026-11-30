@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Effect, Layer } from "effect";
 import { FetchHttpClient, HttpRouter } from "effect/http";
+import { EDGE_VERIFIED_HEADER, EDGE_VERIFIED_VALUE } from "@mattrax/cloud-services";
 import {
   WindowsCheckinError,
   WindowsCheckinPort,
@@ -217,6 +218,99 @@ describe("device identity trust boundary", () => {
 
       expect(headers.get("x-device-identity-certificate-der-base64")).toBeNull();
     }
+  });
+});
+
+describe("CloudFront edge identity boundary", () => {
+  const edge = { mode: "cloudfront" } as const;
+
+  it("ignores CloudFront fields unless the Node boundary marked the request", () => {
+    const headers = deviceIdentityHeaders(
+      request({
+        ...identityHeaders,
+        "cloudfront-viewer-cert-subject": "CN=forged,OU=org-dummy",
+        "cloudfront-viewer-cert-serial-number": "FF:FF",
+        "cloudfront-viewer-address": "198.51.100.25:443",
+        "x-mattrax-client-address": "203.0.113.9",
+      }),
+      { trustIdentityHeaders: false, trustedPeers, trustForwarded: false, edge },
+    );
+
+    expect(identity(headers)).toEqual(noIdentity);
+    expect(headers.get("x-mattrax-client-address")).toBeNull();
+    expect(headers.get("cloudfront-viewer-cert-subject")).toBeNull();
+    expect(headers.get(EDGE_VERIFIED_HEADER)).toBeNull();
+  });
+
+  it("preserves the boundary's canonical identity and IPv6 address only with its marker", () => {
+    const headers = deviceIdentityHeaders(
+      request({
+        ...identityHeaders,
+        "x-mattrax-client-address": "2001:db8:85a3::8a2e:370:7334",
+        [EDGE_VERIFIED_HEADER]: EDGE_VERIFIED_VALUE,
+      }),
+      { trustIdentityHeaders: false, trustedPeers, trustForwarded: false, edge },
+    );
+
+    expect(identity(headers)).toEqual(expectedIdentity);
+    expect(headers.get("x-mattrax-client-address")).toBe("2001:db8:85a3::8a2e:370:7334");
+    expect(headers.get(EDGE_VERIFIED_HEADER)).toBeNull();
+  });
+
+  it("drops an invalid boundary address and an incomplete identity", () => {
+    const headers = deviceIdentityHeaders(
+      request({
+        "x-device-identity-certificate": "CN=device-dummy,OU=org-dummy",
+        "x-mattrax-client-address": "203.0.113.42:443",
+        [EDGE_VERIFIED_HEADER]: EDGE_VERIFIED_VALUE,
+      }),
+      { trustIdentityHeaders: false, trustedPeers, trustForwarded: false, edge },
+    );
+
+    expect(identity(headers)).toEqual(noIdentity);
+    expect(headers.get("x-mattrax-client-address")).toBeNull();
+  });
+
+  it("drops a boundary identity whose certificate has no CN", () => {
+    const headers = deviceIdentityHeaders(
+      request({
+        "x-device-identity-certificate": "O=Mattrax,OU=org-dummy",
+        "x-device-identity-certificate-serial": "A1:B2:C3",
+        [EDGE_VERIFIED_HEADER]: EDGE_VERIFIED_VALUE,
+      }),
+      { trustIdentityHeaders: false, trustedPeers, trustForwarded: false, edge },
+    );
+
+    expect(identity(headers)).toEqual(noIdentity);
+  });
+
+  it("never trusts the boundary marker on a Cloudflare request", () => {
+    const headers = deviceIdentityHeaders(
+      request(
+        {
+          ...identityHeaders,
+          "x-mattrax-client-address": "203.0.113.9",
+          [EDGE_VERIFIED_HEADER]: EDGE_VERIFIED_VALUE,
+        },
+        {},
+      ),
+      { trustIdentityHeaders: false, trustedPeers, trustForwarded: false, edge },
+    );
+
+    expect(identity(headers)).toEqual(noIdentity);
+    expect(headers.get("x-mattrax-client-address")).toBeNull();
+  });
+
+  it("keeps the existing off behaviour when no edge adapter is configured", () => {
+    const headers = deviceIdentityHeaders(
+      request({
+        ...identityHeaders,
+        [NODE_PEER_ADDRESS_HEADER]: "127.0.0.1",
+      }),
+      { trustIdentityHeaders: true, trustedPeers, trustForwarded: false },
+    );
+
+    expect(identity(headers)).toEqual(expectedIdentity);
   });
 });
 
