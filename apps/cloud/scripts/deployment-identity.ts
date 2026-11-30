@@ -2,8 +2,9 @@ import { Effect } from "effect";
 import mysql from "mysql2/promise";
 import type { RowDataPacket } from "mysql2/promise";
 import { deploymentIdFromFingerprint } from "@mattrax/crypto";
-import { makeDeploymentIdentityClient } from "@mattrax/enterprise-billing";
 import { DEPLOYMENT_IDENTITY_ROW_ID, generateDeploymentIdentity } from "@mattrax/enterprise-core";
+import { registerDeploymentIdentityForRotation } from "./deploymentIdentityCli.ts";
+import { mysqlConnectionOptionsFromUrl } from "./mysqlCredentials.ts";
 
 /**
  * Show or rotate this deployment's Ed25519 identity.
@@ -69,7 +70,10 @@ type IdentityRow = RowDataPacket & {
   rotated_at: Date | null;
 };
 
-const connection = await mysql.createConnection({ uri: databaseUrl, timezone: "Z" });
+const connection = await mysql.createConnection({
+  ...mysqlConnectionOptionsFromUrl(databaseUrl),
+  timezone: "Z",
+});
 
 const load = async (): Promise<IdentityRow | undefined> => {
   const [rows] = await connection.query<IdentityRow[]>(
@@ -112,71 +116,74 @@ try {
       const existing = await load();
       const licenseKey = process.env.MATTRAX_LICENSE_KEY?.trim();
       const origin = argument("origin")?.trim() || process.env.ORIGIN?.trim();
-      const register = licenseKey && origin && !argv.includes("--no-register");
+      const localOnly = argv.includes("--no-register");
 
-      const generated = await Effect.runPromise(
-        generateDeploymentIdentity({ authSecret, now: new Date() }),
-      );
+      if (!localOnly && (!licenseKey || !origin)) {
+        console.error(
+          "MATTRAX_LICENSE_KEY and ORIGIN are required to register the rotated key. Pass --no-register only for an intentional offline rotation.",
+        );
+        process.exitCode = 1;
+      } else {
+        if (localOnly)
+          console.warn(
+            "Local-only rotation: services will reject the new key until it is registered.",
+          );
 
-      if (register) {
-        const registrationClient = makeDeploymentIdentityClient({
-          url: (process.env.MATTRAX_SERVICES_URL ?? "https://services.mattrax.app").replace(
-            /\/+$/,
-            "",
-          ),
-          licenseKey,
-        });
-
-        await Effect.runPromise(
-          registrationClient.register({
-            origin,
-            identity: {
-              publicKey: generated.publicKey,
-              fingerprint: generated.fingerprint,
-              algorithm: generated.algorithm,
-            },
-            previousFingerprint: existing?.fingerprint ?? null,
-          }),
+        const generated = await Effect.runPromise(
+          generateDeploymentIdentity({ authSecret, now: new Date() }),
         );
 
-        console.log("Registered the new public key with services.");
-      } else if (!argv.includes("--no-register")) {
-        console.warn(
-          "Skipping services registration: MATTRAX_LICENSE_KEY and ORIGIN are required.",
+        if (!localOnly && licenseKey && origin) {
+          await Effect.runPromise(
+            registerDeploymentIdentityForRotation({
+              servicesUrl: process.env.MATTRAX_SERVICES_URL ?? "https://services.mattrax.app",
+              licenseKey,
+              fetch: globalThis.fetch,
+              origin,
+              identity: {
+                publicKey: generated.publicKey,
+                fingerprint: generated.fingerprint,
+                algorithm: generated.algorithm,
+              },
+              previousFingerprint: existing?.fingerprint ?? null,
+            }),
+          );
+
+          console.log("Registered the new public key with services.");
+        }
+
+        await connection.query(
+          `INSERT INTO deployment_identity
+            (id, public_key, fingerprint, algorithm, sealed_private_key, created_at, updated_at, rotated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE
+            public_key = VALUES(public_key),
+            fingerprint = VALUES(fingerprint),
+            algorithm = VALUES(algorithm),
+            sealed_private_key = VALUES(sealed_private_key),
+            updated_at = VALUES(updated_at),
+            rotated_at = VALUES(rotated_at)`,
+          [
+            DEPLOYMENT_IDENTITY_ROW_ID,
+            generated.publicKey,
+            generated.fingerprint,
+            generated.algorithm,
+            generated.sealedPrivateKey,
+            generated.createdAt,
+            generated.updatedAt,
+            generated.rotatedAt ?? generated.updatedAt,
+          ],
         );
+
+        const written = await load();
+
+        console.log("Deployment identity rotated. Restart the server to use the new key.");
+        if (existing)
+          console.log(
+            `Previous fingerprint (still registered until revoked): ${existing.fingerprint}`,
+          );
+        if (written) print(written);
       }
-
-      await connection.query(
-        `INSERT INTO deployment_identity
-          (id, public_key, fingerprint, algorithm, sealed_private_key, created_at, updated_at, rotated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-         ON DUPLICATE KEY UPDATE
-          public_key = VALUES(public_key),
-          fingerprint = VALUES(fingerprint),
-          algorithm = VALUES(algorithm),
-          sealed_private_key = VALUES(sealed_private_key),
-          updated_at = VALUES(updated_at),
-          rotated_at = VALUES(rotated_at)`,
-        [
-          DEPLOYMENT_IDENTITY_ROW_ID,
-          generated.publicKey,
-          generated.fingerprint,
-          generated.algorithm,
-          generated.sealedPrivateKey,
-          generated.createdAt,
-          generated.updatedAt,
-          generated.rotatedAt ?? generated.updatedAt,
-        ],
-      );
-
-      const written = await load();
-
-      console.log("Deployment identity rotated. Restart the server to use the new key.");
-      if (existing)
-        console.log(
-          `Previous fingerprint (still registered until revoked): ${existing.fingerprint}`,
-        );
-      if (written) print(written);
     }
   }
 } finally {

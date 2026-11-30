@@ -93,6 +93,9 @@ const CheckoutBody = Schema.Struct({
   trialDays: Schema.optional(Schema.NullOr(Schema.Number)),
 });
 
+/** Usage and identity registration are tiny JSON documents. */
+const MAX_USAGE_BODY_BYTES = 16 * 1_024;
+
 const UsageBody = Schema.Struct({
   origin: Schema.String,
   deviceCount: Schema.Number,
@@ -119,6 +122,11 @@ const rawBodyOf = <A>(
   codec: Schema.Decoder<A>,
 ): Effect.Effect<{ readonly body: A; readonly text: string } | undefined> =>
   request.text.pipe(
+    Effect.flatMap((text) =>
+      new TextEncoder().encode(text).byteLength > MAX_USAGE_BODY_BYTES
+        ? Effect.fail(new Error("The request body is too large."))
+        : Effect.succeed(text),
+    ),
     Effect.map((text) => {
       const parsed = Option.getOrUndefined(Schema.decodeUnknownOption(codec)(safeJsonBody(text)));
 

@@ -6,9 +6,10 @@ import {
   exportDeploymentPrivateKey,
   exportDeploymentPublicKey,
   generateDeploymentKeyPair,
+  importDeploymentPrivateKey,
   openSecret,
   sealSecret,
-  signDeploymentRequest,
+  signDeploymentRequestWithKey,
 } from "@mattrax/crypto";
 import type { EnterpriseDb } from "./db.ts";
 import { deploymentIdentity } from "./schema.ts";
@@ -142,6 +143,14 @@ const runtimeFromRow = (
       try: () => openSecret(authSecret, row.sealedPrivateKey),
       catch: unsealFailed,
     });
+    const signingKey = yield* Effect.tryPromise({
+      try: () => importDeploymentPrivateKey(privateKey),
+      catch: () =>
+        new DeploymentIdentityError({
+          reason: "unseal_failed",
+          message: "The deployment identity private key is malformed.",
+        }),
+    });
 
     return {
       publicKey: row.publicKey,
@@ -158,7 +167,7 @@ const runtimeFromRow = (
         return Effect.tryPromise({
           try: async () => ({
             timestamp,
-            signature: await signDeploymentRequest(privateKey, {
+            signature: await signDeploymentRequestWithKey(signingKey, {
               method: input.method,
               path: input.path,
               timestamp,
@@ -250,25 +259,6 @@ export const ensureDeploymentIdentity = (
 
     return yield* runtimeOrPublicOnly(yield* persistedRow(db), input.authSecret);
   }).pipe(Effect.mapError(asIdentityError));
-
-/** Read the identity without generating one. */
-export const readDeploymentIdentity = (db: EnterpriseDb) =>
-  Effect.gen(function* () {
-    const row = yield* loadDeploymentIdentityRow(db);
-
-    return row ? publicIdentity(row) : undefined;
-  });
-
-/** Public projection: never includes the sealed or plaintext private key. */
-export const publicIdentity = (row: DeploymentIdentityRow): DeploymentIdentityPublic => ({
-  publicKey: row.publicKey,
-  fingerprint: row.fingerprint,
-  deploymentId: deploymentIdFromFingerprint(row.fingerprint),
-  algorithm: row.algorithm,
-  createdAt: row.createdAt,
-  updatedAt: row.updatedAt,
-  rotatedAt: row.rotatedAt,
-});
 
 /**
  * Replace the local identity with a freshly generated key.

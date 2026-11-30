@@ -81,6 +81,8 @@ export type BillingTransport = {
    * deployment that has not registered a key simply omits them.
    */
   readonly sign?: DeploymentRequestSigner;
+  /** Paths services actually verifies. Omit to sign every request. */
+  readonly signPaths?: ReadonlyArray<string>;
 };
 
 /**
@@ -107,17 +109,22 @@ export const postBillingJson = (
 
     const payload = transport.wrap ? transport.wrap(body) : body;
     const payloadText = JSON.stringify(payload);
-    const signature = transport.sign
-      ? Option.getOrUndefined(
-          yield* Effect.option(
-            transport.sign.signRequest({
-              method: "POST",
-              path: new URL(target).pathname,
-              body: payloadText,
-            }),
-          ),
-        )
-      : undefined;
+    const signer = transport.sign;
+    const shouldSign =
+      signer !== undefined &&
+      (transport.signPaths === undefined || transport.signPaths.includes(path));
+    const signature =
+      shouldSign && signer
+        ? Option.getOrUndefined(
+            yield* Effect.option(
+              signer.signRequest({
+                method: "POST",
+                path: new URL(target).pathname,
+                body: payloadText,
+              }),
+            ),
+          )
+        : undefined;
 
     const exchange = Effect.gen(function* () {
       let request = HttpClientRequest.post(target).pipe(

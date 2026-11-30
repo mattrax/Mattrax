@@ -17,7 +17,7 @@ The self-hosted deployment identity is sealed with the same secret. If it can no
 opened, usage and heartbeat calls fall back to the licence bearer and analytics keeps the
 public fingerprint, but the installation cannot sign as itself until you restore the
 secret or rotate the identity. See
-[Deployment identity](/operations/deployment-identity#authsecret-recovery).
+[Deployment identity](/operations/deployment-identity#auth_secret-recovery).
 
 ### Web Worker
 

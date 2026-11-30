@@ -109,8 +109,6 @@ export {
   generateDeploymentIdentity,
   loadDeploymentIdentityRow,
   openDeploymentIdentityPrivateKey,
-  publicIdentity,
-  readDeploymentIdentity,
   rotateDeploymentIdentity,
   type DeploymentIdentityPublic,
   type DeploymentIdentityRow,

@@ -101,6 +101,22 @@ describe.skipIf(!process.env.TEST_MYSQL_URL)("deployment identity on disposable 
     expect(String(error)).not.toContain("wrong-secret");
   });
 
+  it("resolves concurrent first boots to one persisted identity", async () => {
+    const results = await Promise.all(
+      Array.from({ length: 5 }, () =>
+        runtime.runPromise(ensureDeploymentIdentity(db, { authSecret })),
+      ),
+    );
+
+    expect(new Set(results.map((identity) => identity.fingerprint)).size).toBe(1);
+
+    const rows = await fixture.query<RowDataPacket[]>(
+      "SELECT fingerprint FROM deployment_identity",
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.fingerprint).toBe(results[0]?.fingerprint);
+  });
+
   it("rotates the singleton row and marks the rotation", async () => {
     const first = await runtime.runPromise(ensureDeploymentIdentity(db, { authSecret }));
     const rotated = await runtime.runPromise(
@@ -122,7 +138,8 @@ describe.skipIf(!process.env.TEST_MYSQL_URL)("deployment identity on disposable 
     );
     expect(stored[0]?.fingerprint).toBe(rotated.fingerprint);
 
-    // A deleted row simulates a lost volume: the next boot recreates it.
+    // Deleting the row simulates a database restore/loss: the next boot
+    // creates a new identity rather than resurrecting the old key.
     await fixture.query("DELETE FROM deployment_identity");
     const recreated = await runtime.runPromise(ensureDeploymentIdentity(db, { authSecret }));
     expect(recreated.fingerprint).not.toBe(rotated.fingerprint);

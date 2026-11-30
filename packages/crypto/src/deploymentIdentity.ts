@@ -184,17 +184,24 @@ export const deploymentRequestMessage = async (input: DeploymentRequest): Promis
   ].join("\n");
 };
 
-/** Sign one canonical deployment request. Returns base64url. */
-export async function signDeploymentRequest(
-  privateKey: string,
+/** Sign one canonical deployment request with an already imported key. */
+export async function signDeploymentRequestWithKey(
+  key: CryptoKey,
   input: DeploymentRequest,
 ): Promise<string> {
-  const key = await importDeploymentPrivateKey(privateKey);
   const message = await deploymentRequestMessage(input);
 
   return bytesToBase64Url(
     new Uint8Array(await crypto.subtle.sign({ name: "Ed25519" }, key, encoder.encode(message))),
   );
+}
+
+/** Sign one canonical deployment request. Returns base64url. */
+export async function signDeploymentRequest(
+  privateKey: string,
+  input: DeploymentRequest,
+): Promise<string> {
+  return signDeploymentRequestWithKey(await importDeploymentPrivateKey(privateKey), input);
 }
 
 /** Verify one canonical deployment request signature. Never throws for a bad signature. */

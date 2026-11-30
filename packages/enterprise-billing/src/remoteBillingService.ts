@@ -1,5 +1,5 @@
-import { Effect, Schema } from "effect";
-import { HttpClient } from "effect/http";
+import { Effect, identity as identityEffect, Layer, Schema } from "effect";
+import { FetchHttpClient, HttpClient } from "effect/http";
 import { BillingInvoicesResponse, BillingSummary } from "@mattrax/enterprise-domain";
 import type { BillingOperations } from "./billingService.ts";
 import type { BillingTransport } from "./billingHttp.ts";
@@ -24,15 +24,21 @@ export type RemoteBillingOptions = {
   readonly origin: string;
   /** Optional Ed25519 identity used to sign usage and heartbeat calls. */
   readonly identity?: DeploymentRequestSigner;
+  /** Injected fetch seam for tests; production uses the shared HttpClient. */
+  readonly fetch?: typeof globalThis.fetch;
   /** Shared Effect transport supplied by the composition root. */
   readonly httpClient?: HttpClient.HttpClient;
 };
+
+const fetchClientLayer = (fetchImpl: typeof globalThis.fetch) =>
+  FetchHttpClient.layer.pipe(Layer.provide(Layer.succeed(FetchHttpClient.Fetch, fetchImpl)));
 
 export const makeRemoteBillingService = ({
   url,
   licenseKey,
   origin,
   identity,
+  fetch,
   httpClient,
 }: RemoteBillingOptions): BillingOperations => {
   const transport: BillingTransport = {
@@ -59,12 +65,18 @@ export const makeRemoteBillingService = ({
         : {}),
     }),
     ...(identity ? { sign: identity } : {}),
+    // Services only verifies these routes; signing others would advertise a
+    // guarantee the receiver does not enforce.
+    signPaths: ["/api/platform/billing/usage"],
   };
 
   const post = (path: string, body: Readonly<Record<string, Schema.Json>>) => {
     const effect = postBillingJson(transport, path, body);
+    const provided = httpClient
+      ? Effect.provideService(effect, HttpClient.HttpClient, httpClient)
+      : effect;
 
-    return httpClient ? Effect.provideService(effect, HttpClient.HttpClient, httpClient) : effect;
+    return provided.pipe(fetch ? Effect.provide(fetchClientLayer(fetch)) : identityEffect);
   };
 
   const decode = <A>(codec: Schema.Decoder<A>, value: Schema.Json | undefined) =>

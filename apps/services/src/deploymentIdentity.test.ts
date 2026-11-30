@@ -11,8 +11,12 @@ import {
   deploymentIdFromFingerprint,
   signDeploymentRequest,
 } from "@mattrax/crypto";
-import { revokeDeploymentIdentity, ServicesDbService } from "@mattrax/enterprise-billing";
-import type { ServicesDb } from "@mattrax/enterprise-billing";
+import {
+  makeRemoteBillingService,
+  revokeDeploymentIdentity,
+  ServicesDbService,
+} from "@mattrax/enterprise-billing";
+import type { DeploymentRequestSigner, ServicesDb } from "@mattrax/enterprise-billing";
 import { makeServicesTestDatabase } from "@mattrax/enterprise-billing/testing";
 import type { ServicesTestDatabase } from "@mattrax/enterprise-billing/testing";
 import { createServicesHandler } from "./app.ts";
@@ -55,6 +59,27 @@ const signed = async (
   ),
   "content-type": "application/json",
   authorization: `Bearer ${licenseKey}`,
+});
+
+/** The shape runtime code derives from its sealed identity. */
+const signerFor = (key: Key): DeploymentRequestSigner => ({
+  fingerprint: key.fingerprint,
+  publicKey: key.publicKey,
+  algorithm: "Ed25519",
+  signRequest: (input) =>
+    Effect.promise(async () => {
+      const timestamp = input.timestamp ?? Math.floor(Date.now() / 1_000).toString();
+
+      return {
+        timestamp,
+        signature: await signDeploymentRequest(key.privateKey, {
+          method: input.method,
+          path: input.path,
+          timestamp,
+          body: input.body,
+        }),
+      };
+    }),
 });
 
 describe("deployment identity registration and signed requests", () => {
@@ -235,6 +260,71 @@ describe("deployment identity registration and signed requests", () => {
       deploymentId: deploymentIdFromFingerprint(key.fingerprint),
       signed: true,
     });
+  });
+
+  it("rejects stale timestamps and incomplete signature headers", async () => {
+    const key = await keyPair();
+    const registration = JSON.stringify({
+      origin,
+      identity: { publicKey: key.publicKey, fingerprint: key.fingerprint },
+    });
+
+    expect(
+      (
+        await post("/v1/deployment/identity", registration, {
+          "content-type": "application/json",
+          authorization: `Bearer ${licenseKey}`,
+        })
+      ).status,
+    ).toBe(200);
+
+    const body = JSON.stringify({ origin, deviceCount: 2, tenantCount: 1 });
+
+    const stale = await post(
+      "/api/platform/billing/usage",
+      body,
+      await signed("/api/platform/billing/usage", body, key, "1000000000"),
+    );
+    expect(stale.status).toBe(401);
+
+    const incomplete = await post("/api/platform/billing/usage", body, {
+      "content-type": "application/json",
+      authorization: `Bearer ${licenseKey}`,
+      "x-mattrax-deployment-fingerprint": key.fingerprint,
+    });
+    expect(incomplete.status).toBe(401);
+
+    const emptySignature = await post("/api/platform/billing/usage", body, {
+      "content-type": "application/json",
+      authorization: `Bearer ${licenseKey}`,
+      "x-mattrax-deployment-fingerprint": key.fingerprint,
+      "x-mattrax-deployment-timestamp": Math.floor(Date.now() / 1_000).toString(),
+      "x-mattrax-deployment-signature": "",
+    });
+    expect(emptySignature.status).toBe(401);
+  });
+
+  it("signs the real billing transport and services verifies it end to end", async () => {
+    const key = await keyPair();
+    const billing = makeRemoteBillingService({
+      url: "https://services.test",
+      licenseKey,
+      origin,
+      identity: signerFor(key),
+      fetch: async (input, init) => handler(new Request(input, init)),
+    });
+
+    await Effect.runPromise(billing.reportUsage({ deviceCount: 2, tenantCount: 1 }));
+
+    const [license] = await fixture.all<{ device_count: number }>(
+      sql`SELECT device_count FROM services_deployment_license WHERE id = ${licenseId}`,
+    );
+    const [identity] = await fixture.all<{ public_key: string; revoked_at: number | null }>(
+      sql`SELECT public_key, revoked_at FROM services_deployment_identity WHERE license_id = ${licenseId}`,
+    );
+
+    expect(license?.device_count).toBe(2);
+    expect(identity).toEqual({ public_key: key.publicKey, revoked_at: null });
   });
 
   it("does not store or return private key material", async () => {

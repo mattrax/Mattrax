@@ -1703,26 +1703,41 @@ export const createApiRuntime = (
           const db = yield* Db;
 
           return yield* ensureDeploymentIdentity(db, { authSecret: env.AUTH_SECRET });
-        }).pipe(Effect.provide(Db.layer), Effect.provide(databaseLayerFor(env))),
+        }).pipe(
+          Effect.provide(Db.layer),
+          Effect.provide(databaseLayerFor(env)),
+          // Identity is an optimisation for analytics and signing; a slow
+          // database must not hold up a request or readiness probe.
+          Effect.timeoutOption(2_000),
+        ),
       ),
-    ).then((option) => {
-      const identity = Option.getOrUndefined(option);
+    )
+      .then((option) => {
+        const identity = Option.getOrUndefined(Option.flatten(option));
 
-      if (!identity)
-        console.warn(
-          "Deployment identity is unavailable; this request falls back to the platform deployment id.",
-        );
-      else if (!identity.canSign && !reportedUnsealedDeploymentIdentity) {
-        reportedUnsealedDeploymentIdentity = true;
-        console.warn(
-          "The deployment identity private key could not be opened with AUTH_SECRET; signed licence calls will fall back to the bearer until it is restored or the identity is rotated.",
-        );
-      }
+        if (!identity)
+          console.warn(
+            "Deployment identity is unavailable; this request falls back to the platform deployment id.",
+          );
+        else if (!identity.canSign && !reportedUnsealedDeploymentIdentity) {
+          reportedUnsealedDeploymentIdentity = true;
+          console.warn(
+            "The deployment identity private key could not be opened with AUTH_SECRET; signed licence calls will fall back to the bearer until it is restored or the identity is rotated.",
+          );
+        }
 
-      return identity;
-    });
+        return identity;
+      })
+      .catch(() => undefined);
 
-    if (options.cacheHandler) deploymentIdentities.set(env, resolved);
+    if (options.cacheHandler) {
+      deploymentIdentities.set(env, resolved);
+      void resolved.then((identity) => {
+        // A database blip or an unsealed key must be retried, not cached for
+        // the lifetime of the process.
+        if (!identity || !identity.canSign) deploymentIdentities.delete(env);
+      });
+    }
 
     return resolved;
   };
@@ -1777,12 +1792,14 @@ export const createApiRuntime = (
 
       if (!apiEnv.POSTHOG_KEY) reportMissingPostHogKey();
 
-      // Liveness must not touch MySQL. Every other request can resolve the
-      // database-backed self-hosted identity, which supplies a stable
-      // analytics deployment id and the billing signer.
-      const liveness =
-        (pathname === "/api/health" || pathname === "/health") && request.method === "GET";
-      const deploymentIdentity = liveness ? undefined : await resolveDeploymentIdentity(env);
+      // Only routes whose analytics or self-hosted billing need the identity
+      // touch MySQL. In particular /api/metrics and liveness stay database-free.
+      const needsDeploymentIdentity =
+        (pathname === "/api/ready" && request.method === "GET") ||
+        shouldTrackApiRequest(pathname, request.method);
+      const deploymentIdentity = needsDeploymentIdentity
+        ? await resolveDeploymentIdentity(env)
+        : undefined;
 
       const analytics = createRequestAnalytics({
         key: apiEnv.POSTHOG_KEY,

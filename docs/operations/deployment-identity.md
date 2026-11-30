@@ -53,7 +53,9 @@ while the deployment rolls out the new one, then an operator revokes it.
    ```
 
    The new public key is registered first. If registration fails, the local row
-   is left untouched so the running deployment keeps its old key.
+   is left untouched so the running deployment keeps its old key. A licence key
+   and origin are required; an offline rotation must say `--no-register`
+   explicitly, and services will reject the new key until it is registered.
 
 2. Restart the deployment. New processes sign with the new key; the old key
    remains registered for a process that has not restarted or for a rollback.
@@ -93,16 +95,18 @@ Once registered:
 A signature covers the request method, path, Unix timestamp and SHA-256 of the
 exact JSON body. Services accepts a timestamp within five minutes of its clock,
 looks the fingerprint up against the licence, and checks that the key is not
-revoked. A present-but-invalid signature is rejected; it never falls back to the
-bearer. Requests without signature headers remain accepted with the bearer
-alone, so older installations keep working.
+revoked. The deployment and services hosts must therefore have synchronised
+clocks (NTP); a clock drift beyond five minutes rejects otherwise valid usage
+and heartbeat calls. A present-but-invalid or incomplete signature is rejected;
+it never falls back to the bearer. Requests without any signature headers remain
+accepted with the bearer alone, so older installations keep working.
 
 No private key, signature or licence key is written to logs.
 
 ## Analytics and privacy
 
-Self-hosted API and dashboard analytics use a stable deployment id derived from
-the public fingerprint:
+Self-hosted API analytics use a stable deployment id derived from the public
+fingerprint:
 
 ```text
 deployment_id = dp_<sha256 of the raw public key, hex>
@@ -113,12 +117,17 @@ The id survives restarts and image deploys, unlike the old `selfhost` value
 (which changes on every deploy). The fingerprint is public derivation material;
 it cannot be used to sign requests.
 
+The dashboard's browser analytics still uses the dashboard build hash as its
+`deployment_id`; it is not yet wired to the API's fingerprint-derived value.
+That is a stable id for one running build, not for the installation across
+upgrades.
+
 Analytics remains opt-in through `POSTHOG_KEY`. Product events contain the same
 metadata as before: request path, method, status, tenant and role identifiers,
 and the deployment id. Request bodies, cookies, query strings, emails and
 tokens are not sent. Push metadata never reaches the Mattrax operator.
 
-## `AUTH_SECRET` recovery
+## AUTH_SECRET recovery
 
 The private key is sealed with the deployment's `AUTH_SECRET`. If
 `AUTH_SECRET` is rotated, lost or restored from a different backup, the stored

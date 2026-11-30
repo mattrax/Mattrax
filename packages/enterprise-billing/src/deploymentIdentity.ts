@@ -1,5 +1,5 @@
 import { Data, Effect, Layer, Option, Schema } from "effect";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import {
   DEPLOYMENT_IDENTITY_HEADERS,
@@ -239,14 +239,6 @@ export const registerDeploymentIdentity = (
         }),
       );
 
-    if (persisted.licenseId !== input.licenseId)
-      return yield* Effect.fail(
-        new DeploymentIdentityRegistrationError({
-          reason: "different_license",
-          message: "This deployment key is already registered to another licence.",
-        }),
-      );
-
     if (input.previousFingerprint && input.previousFingerprint !== persisted.fingerprint) {
       const previous = yield* loadForLicense(db, input.licenseId, input.previousFingerprint);
 
@@ -324,13 +316,14 @@ export type DeploymentRequestSignatureHeaders = {
   readonly signature: string;
 };
 
-/** True when the caller attempted a signature, even if it is incomplete. */
+const hasHeader = (headers: DeploymentRequestHeaders, name: string): boolean =>
+  Object.keys(headers).some((key) => key.toLowerCase() === name);
+
+/** True when the caller attempted a signature, even if it is empty/incomplete. */
 export const hasDeploymentSignatureHeaders = (headers: DeploymentRequestHeaders): boolean =>
-  Boolean(
-    headerValue(headers, DEPLOYMENT_IDENTITY_HEADERS.fingerprint) ??
-    headerValue(headers, DEPLOYMENT_IDENTITY_HEADERS.timestamp) ??
-    headerValue(headers, DEPLOYMENT_IDENTITY_HEADERS.signature),
-  );
+  hasHeader(headers, DEPLOYMENT_IDENTITY_HEADERS.fingerprint) ||
+  hasHeader(headers, DEPLOYMENT_IDENTITY_HEADERS.timestamp) ||
+  hasHeader(headers, DEPLOYMENT_IDENTITY_HEADERS.signature);
 
 /** Read signature headers. All three must be present to count as signed. */
 export const readDeploymentRequestSignature = (
@@ -636,34 +629,4 @@ export const makeDeploymentIdentityClient = ({
   };
 };
 
-/** Update the licence's heartbeat and return the registration projection. */
-export const recordDeploymentHeartbeat = (
-  db: ServicesDb,
-  input: { readonly licenseId: string; readonly now?: Date },
-) =>
-  Effect.gen(function* () {
-    const now = input.now ?? new Date();
-
-    yield* db
-      .update(schema.deploymentLicense)
-      .set({ lastSeenAt: now, updatedAt: now })
-      .where(eq(schema.deploymentLicense.id, input.licenseId));
-  });
-
 export { deploymentIdFromFingerprint };
-
-/** Count active keys, used by the ops CLI to warn about an unfinished rotation. */
-export const countActiveDeploymentIdentities = (db: ServicesDb, licenseId: string) =>
-  Effect.gen(function* () {
-    const rows = yield* db
-      .select({ id: schema.deploymentIdentity.id })
-      .from(schema.deploymentIdentity)
-      .where(
-        and(
-          eq(schema.deploymentIdentity.licenseId, licenseId),
-          sql`${schema.deploymentIdentity.revokedAt} IS NULL`,
-        ),
-      );
-
-    return rows.length;
-  });

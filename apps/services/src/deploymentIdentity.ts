@@ -9,7 +9,6 @@ import {
   deploymentIdFromFingerprint,
   deploymentIdentityProjection,
   MAX_DEPLOYMENT_IDENTITY_BODY_BYTES,
-  recordDeploymentHeartbeat,
   registerDeploymentIdentity,
   ServicesDbService,
   touchDeploymentIdentity,
@@ -46,7 +45,7 @@ const bodyOf = <A>(
 ): Effect.Effect<{ readonly body: A; readonly text: string } | undefined> =>
   request.text.pipe(
     Effect.flatMap((text) =>
-      text.length > MAX_DEPLOYMENT_IDENTITY_BODY_BYTES
+      new TextEncoder().encode(text).byteLength > MAX_DEPLOYMENT_IDENTITY_BODY_BYTES
         ? Effect.fail(new Error("The request body is too large."))
         : Effect.succeed(text),
     ),
@@ -130,8 +129,6 @@ const handleHeartbeat = (request: HttpServerRequest.HttpServerRequest) =>
     if (signature.kind === "invalid") return problem("Invalid deployment signature.", 401);
 
     const now = new Date();
-
-    yield* recordDeploymentHeartbeat(db, { licenseId: bound.id, now });
 
     const fingerprint =
       signature.kind === "verified" ? signature.fingerprint : parsed.body.identity?.fingerprint;
