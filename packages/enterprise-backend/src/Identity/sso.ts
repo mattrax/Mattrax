@@ -3,18 +3,18 @@ import { Context, DateTime, Effect, Layer, Redacted, Schema } from "effect";
 import { Auth, Schema as AuthSchema, Sessions } from "@yielded/auth";
 import { AuthCredentialCommandCollector } from "@yielded/auth/Operations";
 import type { AuthInvocation } from "@yielded/auth/Operations";
-import type { StrategyDefinition } from "@yielded/auth/Auth";
 import { Db, authCredentials, authRequirementForSubject, schema } from "@mattrax/enterprise-core";
-import type { AuthClaims } from "@mattrax/enterprise-domain";
+import type {
+  AppAuthCompletion,
+  AppAuthStrategyDefinition,
+  AuthClaims,
+} from "@mattrax/enterprise-domain";
 import { SsoRejected } from "@mattrax/enterprise-domain";
 import { verifyToken } from "@mattrax/enterprise-tokens";
 
 type SsoServices = {
   readonly db: Db["Service"];
-  /* oxlint-disable-next-line typescript/no-explicit-any -- The completion
-   * service is generic over the strategy's claims codec, which only exists
-   * inside the library's `bind` callback, so its shape cannot be named here. */
-  readonly completion: any;
+  readonly completion: AppAuthCompletion;
   readonly secret: string;
 };
 
@@ -41,10 +41,7 @@ const digest = (value: string) =>
  * token. The strategy only trusts that assertion and revalidates the subject,
  * tenant membership and active credential vector before issuing a session.
  */
-/* oxlint-disable-next-line typescript/no-explicit-any -- `StrategyDefinition`
- * is generic over the library's claims type lambda, which callers only see
- * through the service it produces. */
-export const makeSsoStrategy = (): StrategyDefinition<any, string | undefined> => ({
+export const makeSsoStrategy = (): AppAuthStrategyDefinition => ({
   namespace: undefined,
   bind: ({ sessions }) => {
     const layer = Layer.effect(
@@ -56,7 +53,9 @@ export const makeSsoStrategy = (): StrategyDefinition<any, string | undefined> =
 
         return SsoServicesTag.of({
           db,
-          completion,
+          // SAFETY: this strategy only runs under this application's auth
+          // contract, so the generic completion service is bound to AuthClaims.
+          completion: completion as AppAuthCompletion,
           secret: Redacted.value(config.secret),
         });
       }).pipe(Effect.tapCause((cause) => Effect.logError(`SSO layer failed: ${String(cause)}`))),

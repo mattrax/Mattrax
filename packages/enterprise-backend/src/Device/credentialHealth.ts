@@ -10,6 +10,7 @@ import { ApnsPrivateKeyJwk, openSecret, pemDecode } from "@mattrax/crypto";
 import { loadPkijs } from "@mattrax/scep";
 import type {
   ApnsCredentialHealth,
+  CredentialHealthResponse,
   DeviceCertificateCounts,
   ScepCaCredentialHealth,
   ServerCertificateInfo,
@@ -41,12 +42,7 @@ export const CERTIFICATE_HISTORY_GRACE_DAYS = 30;
  */
 export const APNS_RENEWAL_URL = "https://identity.apple.com/pushcert/";
 
-export type CredentialHealth = {
-  readonly apns: ApnsCredentialHealth;
-  readonly scepCa: ScepCaCredentialHealth;
-  readonly deviceCertificates: DeviceCertificateCounts;
-  readonly serverCertificate: ServerCertificateInfo;
-};
+export type CredentialHealth = CredentialHealthResponse;
 
 /** A parser or key read that could not complete, with the underlying cause. */
 export class CredentialHealthReadError extends Data.TaggedError("CredentialHealthReadError")<{

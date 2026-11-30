@@ -1,42 +1,20 @@
-import { Effect, Layer, Schema } from "effect";
-import { ManagementBackend, ManagementNotSupported } from "@mattrax/management-backend";
+import { Effect, Layer } from "effect";
+import { WindowsCheckinError, WindowsCheckinPort } from "../src/port.js";
+import type { WindowsCheckinPortContract } from "../src/port.js";
 
-type ManagementBackendType = InstanceType<typeof ManagementBackend>;
-
-const IdleManifest = Schema.TaggedStruct("Idle", {});
-
-export function mockManagementBackend(overrides?: Partial<ManagementBackendType>) {
+/**
+ * A protocol-only port. No management backend, no database, no Apple graph:
+ * the SOAP/SyncML tests exercise exactly the seam the protocol needs.
+ */
+export function mockWindowsCheckinPort(overrides?: Partial<WindowsCheckinPortContract>) {
   return Layer.succeed(
-    ManagementBackend,
-    ManagementBackend.of({
-      getAppleBootstrapToken: () => Effect.succeed(null),
-      appleReturnToServiceConfiguration: () => Effect.succeed({ enabled: false }),
-      appleDeviceEvent: overrides?.appleDeviceEvent ?? (() => Effect.void),
-      appleManagementCheckin:
-        overrides?.appleManagementCheckin ?? (() => Effect.succeed(IdleManifest.make({}))),
-      getAppleDeclarationTokens:
-        overrides?.getAppleDeclarationTokens ??
-        (() =>
-          Effect.succeed({
-            activationsToken: "a",
-            configurationsToken: "c",
-            assetsToken: "as",
-            managementToken: "m",
-          })),
-      getAppleDeclarationItems:
-        overrides?.getAppleDeclarationItems ??
-        (() => Effect.succeed({ activations: [], configurations: [], assets: [], management: [] })),
-      getAppleDeclaration: overrides?.getAppleDeclaration ?? (() => Effect.succeed(null)),
-      getAppleAsset: overrides?.getAppleAsset ?? (() => Effect.succeed(null)),
-      windowsDiscovery:
-        overrides?.windowsDiscovery ?? (() => Effect.fail(new ManagementNotSupported())),
-      getWindowsEnrollmentPolicy:
-        overrides?.getWindowsEnrollmentPolicy ?? (() => Effect.fail(new ManagementNotSupported())),
-      windowsEnroll: overrides?.windowsEnroll ?? (() => Effect.fail(new ManagementNotSupported())),
-      windowsManagementCheckin:
-        overrides?.windowsManagementCheckin ?? (() => Effect.fail(new ManagementNotSupported())),
-      windowsDeviceEvent: overrides?.windowsDeviceEvent ?? (() => Effect.void),
-      windowsRecordFailure: overrides?.windowsRecordFailure ?? (() => Effect.void),
+    WindowsCheckinPort,
+    WindowsCheckinPort.of({
+      discovery: overrides?.discovery ?? (() => Effect.fail(new WindowsCheckinError({ kind: "other" }))),
+      policy: overrides?.policy ?? (() => Effect.fail(new WindowsCheckinError({ kind: "other" }))),
+      enroll: overrides?.enroll ?? (() => Effect.fail(new WindowsCheckinError({ kind: "other" }))),
+      checkin: overrides?.checkin ?? (() => Effect.fail(new WindowsCheckinError({ kind: "other" }))),
+      recordFailure: overrides?.recordFailure ?? (() => Effect.void),
     }),
   );
 }

@@ -3,7 +3,11 @@ import { useParams } from "@solidjs/router";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
-import { PERMISSION_GROUPS, BULK_MEMBER_LIMIT } from "@mattrax/enterprise-domain/client";
+import {
+  PERMISSION_GROUPS,
+  BULK_MEMBER_LIMIT,
+  OWNER_ONLY_PERMISSIONS,
+} from "@mattrax/enterprise-domain/client";
 import type { Permission } from "@mattrax/enterprise-domain/client";
 import { ErrorText, Panel, QueryError } from "~/components/mdm/common";
 import TimeHoverCard from "~/components/time-hover-card";
@@ -52,17 +56,6 @@ import { cn } from "~/lib/utils";
 import Chip from "~/components/settings/status-chip";
 import { preloadSettingsPage } from "~/components/settings/preload";
 import { queryClient } from "~/lib/query-client";
-
-/**
- * Owner-only permissions mirror the API ceiling (`OWNER_ONLY_PERMISSIONS`).
- * They may appear in a custom role, but only a built-in owner can grant them.
- */
-const OWNER_ONLY_PERMISSIONS: ReadonlySet<Permission> = new Set([
-  "tenant.delete",
-  "tenant.export",
-  "backups.read",
-  "backups.write",
-]);
 
 type RoleChoice = {
   value: string;

@@ -1,7 +1,11 @@
 import { Context, Data, Effect, Exit, Layer } from "effect";
 import type { HttpClient } from "effect/http";
-import type { WindowsFailurePhase } from "@mattrax/management-backend";
-import { ManagementBackend, MdmOrigin } from "@mattrax/management-backend";
+import { WindowsCheckinPort } from "./port.js";
+import type {
+  WindowsCheckinContext,
+  WindowsFailurePhase,
+  WindowsMdmOrigin,
+} from "./port.js";
 
 export class WindowsMdmError extends Data.TaggedError("WindowsMdmError")<{
   message: string;
@@ -19,20 +23,10 @@ export class WindowsMdmError extends Data.TaggedError("WindowsMdmError")<{
  * token travels in `?tenant=` and identifies which organization the enrollment
  * link belongs to; the identity fields come from the verified mTLS handshake.
  */
-export type WindowsMdmRequestContext = {
-  readonly tenantToken?: string;
-  readonly identityCertificate?: string;
-  readonly identityCertificateSerial?: string;
-  /** Verified client certificate DER as standard base64. */
-  readonly identityCertificateDerBase64?: string;
-  /** Verified client address, set by the deployment boundary for the audit log. */
-  readonly clientIp?: string;
-  /** Bounded request `User-Agent`; audit only. */
-  readonly userAgent?: string;
-};
+export type WindowsMdmRequestContext = WindowsCheckinContext;
 
 export interface WindowsMdmServiceContract {
-  readonly mdmOrigin: MdmOrigin;
+  readonly mdmOrigin: WindowsMdmOrigin;
   readonly discovery: (
     xml: string,
     context?: WindowsMdmRequestContext,
@@ -49,7 +43,10 @@ export interface WindowsMdmServiceContract {
     xml: string,
     context?: WindowsMdmRequestContext,
   ) => Effect.Effect<string, WindowsMdmError, HttpClient.HttpClient>;
-  readonly fault: (message: string, relatesTo?: string) => Effect.Effect<string, WindowsMdmError, HttpClient.HttpClient>;
+  readonly fault: (
+    message: string,
+    relatesTo?: string,
+  ) => Effect.Effect<string, WindowsMdmError, HttpClient.HttpClient>;
 }
 
 export class WindowsMdmService extends Context.Service<
@@ -96,18 +93,22 @@ export const retryingLazyImport = <A>(
  * the first Windows request rather than at module evaluation: a deployment
  * whose fleet is Apple-only or whose traffic is the browser API never pays for
  * it. Each method delegates to a single lazily-built implementation per layer.
+ *
+ * Only `WindowsCheckinPort` is required: the protocol does not depend on the
+ * full management backend. Methods hold the audit webhook client in their
+ * requirement channel so a raw device route cannot silently skip delivery.
  */
 export const WindowsMdmServiceLive = (config: { origin: string; providerId?: string }) =>
   Layer.effect(
     WindowsMdmService,
     Effect.gen(function* () {
-      const backend = yield* ManagementBackend;
-      const mdmOrigin = new MdmOrigin({ url: config.origin });
+      const port = yield* WindowsCheckinPort;
+      const mdmOrigin: WindowsMdmOrigin = { url: config.origin };
 
       // Several calls share one import, but a rejected chunk load is evicted so
       // a transient deployment/cache failure does not poison the whole isolate.
       const load = retryingLazyImport(() =>
-        import("./service-impl.js").then((module) => module.makeWindowsMdmService(backend, config)),
+        import("./service-impl.js").then((module) => module.makeWindowsMdmService(port, config)),
       );
 
       // A rejected chunk load is a typed error, so the routes answer with a

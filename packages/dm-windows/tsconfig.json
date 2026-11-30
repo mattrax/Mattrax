@@ -6,9 +6,6 @@
   },
   "references": [
     {
-      "path": "../management-backend"
-    },
-    {
       "path": "../crypto"
     },
     {

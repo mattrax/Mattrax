@@ -6,7 +6,7 @@ import {
   WindowsSyncMLMeta,
   WindowsSyncMLSource,
   WindowsSyncMLTarget,
-} from "@mattrax/management-backend";
+} from "./syncmlSchema.js";
 
 // ---------------------------------------------------------------------------
 // Discovery Service
@@ -342,23 +342,36 @@ export const ProvisioningParam = Schema.Struct({
 
 export type ProvisioningParam = typeof ProvisioningParam.Type;
 
-export interface ProvisioningCharacteristic {
+/**
+ * The recursive shape is private: the exported type below is derived from the
+ * schema, so the two cannot describe different fields.
+ *
+ * `Schema.Tree` only models arrays and records of one node, so it cannot carry
+ * the per-field SOAP annotations (`soapAttribute`/`soapElementName`) that this
+ * WAP characteristic needs. Keep the explicit `Schema.suspend` recursion.
+ */
+type ProvisioningCharacteristicShape = {
   readonly type: string;
   readonly params?: ReadonlyArray<ProvisioningParam>;
-  readonly characteristics?: ReadonlyArray<ProvisioningCharacteristic>;
-}
+  readonly characteristics?: ReadonlyArray<ProvisioningCharacteristicShape>;
+};
 
-export const ProvisioningCharacteristic: Schema.Schema<ProvisioningCharacteristic> = Schema.Struct({
-  type: Schema.String.pipe(Schema.annotateKey({ soapAttribute: true, soapAttributeName: "type" })),
-  params: Schema.optional(
-    Schema.Array(ProvisioningParam).pipe(Schema.annotateKey({ soapElementName: "parm" })),
-  ),
-  characteristics: Schema.optional(
-    Schema.Array(Schema.suspend(() => ProvisioningCharacteristic)).pipe(
-      Schema.annotateKey({ soapElementName: "characteristic" }),
+export const ProvisioningCharacteristic: Schema.Schema<ProvisioningCharacteristicShape> =
+  Schema.Struct({
+    type: Schema.String.pipe(
+      Schema.annotateKey({ soapAttribute: true, soapAttributeName: "type" }),
     ),
-  ),
-}).pipe(Schema.annotate({ identifier: "characteristic" }));
+    params: Schema.optional(
+      Schema.Array(ProvisioningParam).pipe(Schema.annotateKey({ soapElementName: "parm" })),
+    ),
+    characteristics: Schema.optional(
+      Schema.Array(Schema.suspend(() => ProvisioningCharacteristic)).pipe(
+        Schema.annotateKey({ soapElementName: "characteristic" }),
+      ),
+    ),
+  }).pipe(Schema.annotate({ identifier: "characteristic" }));
+
+export type ProvisioningCharacteristic = typeof ProvisioningCharacteristic.Type;
 
 export const WapProvisioningDoc = Schema.Struct({
   version: Schema.String.pipe(
@@ -371,8 +384,8 @@ export const WapProvisioningDoc = Schema.Struct({
 
 export type WapProvisioningDoc = typeof WapProvisioningDoc.Type;
 
-// The item and command shapes are the canonical management-backend schemas.
-// This module only adds the per-command XML identifier the serializer uses.
+// The item and command shapes are the canonical protocol schemas. This module
+// only adds the per-command XML identifier the serializer uses.
 export const SyncMLTarget = WindowsSyncMLTarget;
 
 export type SyncMLTarget = typeof SyncMLTarget.Type;

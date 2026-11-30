@@ -4,5 +4,10 @@
     "types": ["node"],
     "outDir": "./dist"
   },
+  "references": [
+    {
+      "path": "../dm-windows"
+    }
+  ],
   "include": ["src"]
 }

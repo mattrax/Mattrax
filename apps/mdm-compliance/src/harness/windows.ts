@@ -2,21 +2,22 @@ import type { Schema } from "effect";
 import { Effect, Layer, Match } from "effect";
 import { FetchHttpClient, HttpRouter } from "effect/http";
 import {
-  ManagementBackend,
-  ManagementManifest,
-  ManagementNotSupported,
-  UnknownDevice,
-} from "@mattrax/management-backend";
+  WindowsCheckinError,
+  WindowsCheckinPort,
+  WindowsMdmService,
+  WindowsMdmServiceLive,
+  windowsMdmRoutes,
+} from "@mattrax/dm-windows";
 import type {
-  WindowsDeviceEvent,
   WindowsDiscoveryRequest,
+  WindowsDiscoveryResult,
   WindowsEnrollmentPolicy,
   WindowsEnrollmentRequest,
-  WindowsManagementRequest,
+  WindowsEnrollmentResult,
+  WindowsManagementCheckin,
   WindowsManagementResponse,
   WindowsManagementScope,
-} from "@mattrax/management-backend";
-import { WindowsMdmService, WindowsMdmServiceLive, windowsMdmRoutes } from "@mattrax/dm-windows";
+} from "@mattrax/dm-windows";
 import {
   DiscoverResponse,
   GetPoliciesResponse,
@@ -29,24 +30,14 @@ export type WindowsHarnessState = {
   discovery: WindowsDiscoveryRequest[];
   policy: Array<{ authToken: string; tenantToken?: string }>;
   enrollments: WindowsEnrollmentRequest[];
-  management: Array<{ scope: WindowsManagementScope; request: WindowsManagementRequest }>;
-  events: Array<{ scope: WindowsManagementScope; event: WindowsDeviceEvent }>;
-  discoveryResponse: {
-    authPolicy: string;
-    enrollmentVersion: string;
-    enrollmentPolicyServiceUrl: string;
-    enrollmentServiceUrl: string;
-    authServiceUrl?: string;
-  } | null;
+  management: WindowsManagementCheckin[];
+  events: Array<{
+    scope: WindowsManagementScope;
+    event: { _tag: "ManagementCheckin"; deviceId: string };
+  }>;
+  discoveryResponse: WindowsDiscoveryResult | null;
   enrollmentPolicy: WindowsEnrollmentPolicy | null;
-  enrollmentResult: {
-    deviceId: string;
-    signedCertificate: string;
-    identityCertificate: string;
-    username: string;
-    secret: string;
-    providerId: string;
-  } | null;
+  enrollmentResult: WindowsEnrollmentResult | null;
   managementResponse: WindowsManagementResponse;
   discoveryError: "unknown" | "unsupported" | null;
   policyError: "unknown" | "unsupported" | null;
@@ -99,29 +90,13 @@ export const createWindowsHarness = (): WindowsHarness => {
 
   const failFor = (kind: "unknown" | "unsupported" | null) =>
     Match.value(kind).pipe(
-      Match.when("unknown", () => Effect.fail(new UnknownDevice())),
-      Match.when("unsupported", () => Effect.fail(new ManagementNotSupported())),
+      Match.when("unknown", () => Effect.fail(new WindowsCheckinError({ kind: "unknown_device" }))),
+      Match.when("unsupported", () => Effect.fail(new WindowsCheckinError({ kind: "other" }))),
       Match.orElse(() => null),
     );
 
-  const backend = ManagementBackend.of({
-    appleDeviceEvent: () => Effect.void,
-    getAppleBootstrapToken: () => Effect.succeed(null),
-    appleReturnToServiceConfiguration: () => Effect.succeed({ enabled: false }),
-    appleManagementCheckin: () => Effect.succeed(ManagementManifest.members[0].make({})),
-    getAppleDeclarationTokens: () =>
-      Effect.succeed({
-        activationsToken: "",
-        configurationsToken: "",
-        assetsToken: "",
-        managementToken: "",
-        declarationsToken: "",
-      }),
-    getAppleDeclarationItems: () =>
-      Effect.succeed({ activations: [], configurations: [], assets: [], management: [] }),
-    getAppleDeclaration: () => Effect.succeed(null),
-    getAppleAsset: () => Effect.succeed(null),
-    windowsDiscovery: (request) => {
+  const port = WindowsCheckinPort.of({
+    discovery: (request) => {
       const failure = failFor(state.discoveryError);
 
       if (failure) return failure;
@@ -136,12 +111,14 @@ export const createWindowsHarness = (): WindowsHarness => {
         },
       );
     },
-    getWindowsEnrollmentPolicy: (authToken, context) => {
+    policy: (request) => {
       const failure = failFor(state.policyError);
 
       if (failure) return failure;
       state.policy.push(
-        context?.tenantToken ? { authToken, tenantToken: context.tenantToken } : { authToken },
+        request.tenantToken
+          ? { authToken: request.authToken, tenantToken: request.tenantToken }
+          : { authToken: request.authToken },
       );
 
       return Effect.succeed(
@@ -149,11 +126,11 @@ export const createWindowsHarness = (): WindowsHarness => {
           minimalKeyLength: "2048",
           certificateValidityPeriodSeconds: "31536000",
           renewalPeriodSeconds: "18144000",
-          authToken,
+          authToken: request.authToken,
         },
       );
     },
-    windowsEnroll: (request) => {
+    enroll: (request) => {
       const failure = failFor(state.enrollmentError);
 
       if (failure) return failure;
@@ -170,22 +147,23 @@ export const createWindowsHarness = (): WindowsHarness => {
         },
       );
     },
-    windowsManagementCheckin: (scope, request) => {
+    checkin: ({ scope, request }) => {
       const failure = failFor(state.managementError);
 
       if (failure) return failure;
       state.management.push({ scope, request });
+      state.events.push({
+        scope,
+        event: { _tag: "ManagementCheckin", deviceId: scope.deviceId },
+      });
 
       return Effect.succeed(state.managementResponse);
     },
-    windowsDeviceEvent: (scope, event) =>
-      Effect.sync(() => {
-        state.events.push({ scope, event });
-      }),
+    recordFailure: () => Effect.void,
   });
 
   const serviceLayer = WindowsMdmServiceLive({ origin, providerId: "Compliance" }).pipe(
-    Layer.provideMerge(Layer.succeed(ManagementBackend, backend)),
+    Layer.provideMerge(Layer.succeed(WindowsCheckinPort, port)),
   );
 
   const appLayer = windowsMdmRoutes.pipe(

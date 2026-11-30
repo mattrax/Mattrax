@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { Effect, Layer, Schema } from "effect";
+import { Effect, Layer } from "effect";
 import { FetchHttpClient, HttpRouter } from "effect/http";
-import { ManagementBackend, ManagementNotSupported } from "@mattrax/management-backend";
-import type { WindowsEnrollmentRequest, WindowsManagementScope } from "@mattrax/management-backend";
-import { WindowsMdmServiceLive, windowsMdmRoutes } from "@mattrax/dm-windows";
+import {
+  WindowsCheckinError,
+  WindowsCheckinPort,
+  WindowsMdmServiceLive,
+  windowsMdmRoutes,
+} from "@mattrax/dm-windows";
+import type { WindowsEnrollmentRequest, WindowsManagementScope } from "@mattrax/dm-windows";
 import { deviceIdentityHeaders, NODE_PEER_ADDRESS_HEADER } from "./deviceIdentity.js";
 import { parseTrustedPeerAddresses } from "./trustedPeer.js";
 
@@ -218,7 +222,6 @@ describe("device identity trust boundary", () => {
 
 describe("Windows device identity ingress", () => {
   const config = { origin: "https://mattrax.example.com", providerId: "Mattrax" };
-  const IdleManifest = Schema.TaggedStruct("Idle", {});
   const enrollBody =
     '<wst:RequestSecurityToken xmlns:wst="http://docs.oasis-open.org/ws-sx/ws-trust/200512"><TokenType>token</TokenType><RequestType>issue</RequestType><BinarySecurityToken ValueType="pkcs10" EncodingType="base64">csr</BinarySecurityToken><ac:AdditionalContext xmlns:ac="http://schemas.xmlsoap.org/ws/2006/12/authorization"><ContextItem Name="DeviceID"><Value>device-dummy</Value></ContextItem></ac:AdditionalContext></wst:RequestSecurityToken>';
   const enrollEnvelope = `<?xml version="1.0" encoding="UTF-8"?>
@@ -231,26 +234,10 @@ describe("Windows device identity ingress", () => {
     | { readonly kind: "checkin"; readonly scope: WindowsManagementScope };
 
   const handler = (calls: BackendCall[]) => {
-    const backend = ManagementBackend.of({
-      getAppleBootstrapToken: () => Effect.succeed(null),
-      appleReturnToServiceConfiguration: () => Effect.succeed({ enabled: false }),
-      appleDeviceEvent: () => Effect.void,
-      appleManagementCheckin: () => Effect.succeed(IdleManifest.make({})),
-      getAppleDeclarationTokens: () =>
-        Effect.succeed({
-          activationsToken: "a",
-          configurationsToken: "c",
-          assetsToken: "as",
-          managementToken: "m",
-          declarationsToken: "d",
-        }),
-      getAppleDeclarationItems: () =>
-        Effect.succeed({ activations: [], configurations: [], assets: [], management: [] }),
-      getAppleDeclaration: () => Effect.succeed(null),
-      getAppleAsset: () => Effect.succeed(null),
-      windowsDiscovery: () => Effect.fail(new ManagementNotSupported()),
-      getWindowsEnrollmentPolicy: () => Effect.fail(new ManagementNotSupported()),
-      windowsEnroll: (request) => {
+    const port = WindowsCheckinPort.of({
+      discovery: () => Effect.fail(new WindowsCheckinError({ kind: "other" })),
+      policy: () => Effect.fail(new WindowsCheckinError({ kind: "other" })),
+      enroll: (request) => {
         calls.push({ kind: "enroll", request });
 
         return Effect.succeed({
@@ -262,20 +249,19 @@ describe("Windows device identity ingress", () => {
           providerId: "Mattrax",
         });
       },
-      windowsManagementCheckin: (scope) => {
+      checkin: ({ scope }) => {
         calls.push({ kind: "checkin", scope });
 
         return Effect.succeed({ commands: [] });
       },
-      windowsDeviceEvent: () => Effect.void,
-      windowsRecordFailure: () => Effect.void,
+      recordFailure: () => Effect.void,
     });
 
     return HttpRouter.toWebHandler(
       windowsMdmRoutes.pipe(
         Layer.provideMerge(
           WindowsMdmServiceLive(config).pipe(
-            Layer.provideMerge(Layer.succeed(ManagementBackend, backend)),
+            Layer.provideMerge(Layer.succeed(WindowsCheckinPort, port)),
           ),
         ),
         Layer.provideMerge(FetchHttpClient.layer),

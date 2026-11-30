@@ -4,6 +4,7 @@ import type { Schema } from "effect";
 import type { StepUpAction } from "./stepUp.js";
 import type { EnterpriseApplicationError } from "./Errors.js";
 import type { HttpClient } from "effect/http";
+import type { HeaderRecord } from "./Common.js";
 import type { HttpServerRequest } from "effect/http/HttpServerRequest";
 import type {
   ApplicationStorefrontRefreshResult,
@@ -14,8 +15,6 @@ import type {
  * remains incremental migration debt. New vertical slices use typed services;
  * this index signature only keeps the legacy handler composition available. */
 type Dynamic = any;
-
-type HeadersRecord = Record<string, string | string[] | undefined>;
 
 export type EnterpriseAuthUser = {
   readonly id: string;
@@ -93,7 +92,7 @@ export class EnterpriseAuth extends Context.Service<
   EnterpriseAuth,
   {
     requireUser(
-      requestLike: Request | { readonly headers: HeadersRecord },
+      requestLike: Request | { readonly headers: HeaderRecord },
     ): Effect.Effect<EnterpriseAuthResolved, EnterpriseAuthFailure>;
     /**
      * Resolve the caller and require a step-up grant for one action. Browser
@@ -101,11 +100,11 @@ export class EnterpriseAuth extends Context.Service<
      * because they are already an explicitly issued, scoped credential.
      */
     requireStepUp(
-      requestLike: Request | { readonly headers: HeadersRecord },
+      requestLike: Request | { readonly headers: HeaderRecord },
       action: StepUpAction,
     ): Effect.Effect<EnterpriseAuthResolved, EnterpriseAuthFailure>;
     stepUpMethods(
-      requestLike: Request | { readonly headers: HeadersRecord },
+      requestLike: Request | { readonly headers: HeaderRecord },
     ): Effect.Effect<EnterpriseStepUpMethods, EnterpriseAuthFailure>;
     stepUpTotp(request: Request, payload: unknown): AuthJsonResult;
     beginStepUpPasskey(request: Request, payload: unknown): AuthJsonResult;

@@ -2,10 +2,10 @@ import { RecoveryId, RevisionId } from "@mattrax/crypto";
 import { Auth, Schema as AuthSchema, Sessions } from "@yielded/auth";
 import { AuthCredentialCommandCollector } from "@yielded/auth/Operations";
 import type { AuthInvocation } from "@yielded/auth/Operations";
-import type { StrategyDefinition } from "@yielded/auth/Auth";
 import { Context, DateTime, Effect, Layer, Schema } from "effect";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { Db, authCredentials, authRequirementForSubject, schema } from "@mattrax/enterprise-core";
+import type { AppAuthCompletion, AppAuthStrategyDefinition } from "@mattrax/enterprise-domain";
 import type { EnterpriseDb } from "@mattrax/enterprise-core";
 import type { AuthClaims } from "@mattrax/enterprise-domain";
 import { EnterpriseInternal, RecoveryRejected } from "@mattrax/enterprise-domain";
@@ -822,10 +822,7 @@ export const redeemRecoveryToken = (
 
 type RecoveryServices = {
   readonly db: EnterpriseDb;
-  /* oxlint-disable-next-line typescript/no-explicit-any -- The completion
-   * service is generic over the strategy's claims codec, which only exists
-   * inside the library's `bind` callback, so its shape cannot be named here. */
-  readonly completion: any;
+  readonly completion: AppAuthCompletion;
 };
 
 class RecoveryServicesTag extends Context.Service<RecoveryServicesTag, RecoveryServices>()(
@@ -850,10 +847,7 @@ const digest = (value: string) =>
  * and its credential vector after the consumption transaction, so the issued
  * session carries the post-recovery security revision.
  */
-/* oxlint-disable-next-line typescript/no-explicit-any -- `StrategyDefinition`
- * is generic over the library's claims type lambda, which callers only see
- * through the service it produces. */
-export const makeRecoveryStrategy = (): StrategyDefinition<any, string | undefined> => ({
+export const makeRecoveryStrategy = (): AppAuthStrategyDefinition => ({
   namespace: undefined,
   bind: ({ sessions }) => {
     const layer = Layer.effect(
@@ -863,7 +857,9 @@ export const makeRecoveryStrategy = (): StrategyDefinition<any, string | undefin
 
         return RecoveryServicesTag.of({
           db,
-          completion: yield* sessions.AuthenticationCompletion,
+          // SAFETY: this strategy only runs under this application's auth
+          // contract, so the generic completion service is bound to AuthClaims.
+          completion: (yield* sessions.AuthenticationCompletion) as AppAuthCompletion,
         });
       }),
     );

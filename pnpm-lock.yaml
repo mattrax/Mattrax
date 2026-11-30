@@ -751,7 +751,6 @@ snapshots:
 			"name": "@mattrax/dm-windows",
 			"dependencies": {
 				"@mattrax/crypto": "workspace:*",
-				"@mattrax/management-backend": "workspace:*",
 				"@mattrax/soap": "workspace:*",
 				"effect": "catalog:",
 			},
@@ -901,6 +900,7 @@ snapshots:
 				"@mattrax/enterprise-domain": "workspace:*",
 				"@mattrax/management-backend": "workspace:*",
 				"@yielded/auth": "catalog:",
+				"@yielded/auth-persistence": "catalog:",
 				"@yielded/auth-persistence-drizzle": "catalog:",
 				"drizzle-orm": "catalog:",
 				"effect": "catalog:",
@@ -988,6 +988,7 @@ snapshots:
 		"packages/management-backend": {
 			"name": "@mattrax/management-backend",
 			"dependencies": {
+				"@mattrax/dm-windows": "workspace:*",
 				"effect": "catalog:",
 			},
 			"devDependencies": {

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { installGlobals } from "../../../../packages/config/testing/globals.ts";
 import { recorder } from "../../../../packages/config/testing/recorder.ts";
+import { ApprovalRequiredError, approvalRetryFor, clearApprovalRetry } from "./approval-retry";
 import { authClient } from "./auth";
 
 const NativeRequest = globalThis.Request;
@@ -190,5 +191,63 @@ describe("browser auth transport", () => {
         tag: "AuthResponseError",
       },
     });
+  });
+});
+
+describe("auth approval replay", () => {
+  it("retries an approval-gated auth call with the approval header", async () => {
+    fetch.mockResolvedValueOnce(
+      Response.json(
+        {
+          _tag: "ApprovalRequired",
+          message: "Needs approval",
+          requestId: "req_test",
+          status: "pending",
+        },
+        { status: 403 },
+      ),
+    );
+
+    await expect(authClient.createApiToken({ name: "CI token" })).rejects.toBeInstanceOf(
+      ApprovalRequiredError,
+    );
+
+    const retry = approvalRetryFor("req_test");
+
+    expect(retry?.action).toBe("api-token-create");
+
+    fetch.mockResolvedValueOnce(
+      Response.json({
+        _tag: "Success",
+        value: {
+          token: "tok_test",
+          item: {
+            id: "tok_1",
+            name: "CI token",
+            tokenPrefix: "mttx_",
+            scopes: [],
+            permissions: [],
+            tenantId: null,
+            createdAt: "2026-01-01T00:00:00.000Z",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+            lastUsedAt: null,
+            expiresAt: null,
+            revokedAt: null,
+          },
+        },
+      }),
+    );
+
+    try {
+      await retry?.retry({ approvalId: "req_test" });
+
+      const [input, init] = fetch.mock.calls[1]!;
+      const headers = new Headers(init?.headers);
+
+      expect(String(input)).toBe("https://mattrax.test/api/v1/account/api-tokens");
+      expect(headers.get("x-mattrax-approval")).toBe("req_test");
+    } finally {
+      clearApprovalRetry("req_test");
+    }
   });
 });

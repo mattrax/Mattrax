@@ -1,12 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { Effect, Layer, Schema } from "effect";
-import {
-  MdmOrigin,
+import type {
   WindowsEnrollmentRequest,
-  WindowsManagementScope,
-} from "@mattrax/management-backend";
+  WindowsManagementCheckin,
+} from "../src/port.js";
 import { WindowsMdmService, WindowsMdmServiceLive } from "../src/service.js";
-import { mockManagementBackend } from "./helpers.js";
+import { mockWindowsCheckinPort } from "./helpers.js";
 import { HttpClientTest } from "./httpClient.js";
 
 const runTest = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -26,22 +25,22 @@ const envelope = (body: string, security: string) => `<?xml version="1.0"?>
   <s:Body>${body}</s:Body>
 </s:Envelope>`;
 
-const service = (overrides?: Parameters<typeof mockManagementBackend>[0]) =>
+const service = (overrides?: Parameters<typeof mockWindowsCheckinPort>[0]) =>
   Effect.gen(function* () {
     return yield* WindowsMdmService;
   }).pipe(
     Effect.provide(
-      WindowsMdmServiceLive(config).pipe(Layer.provide(mockManagementBackend(overrides))),
+      WindowsMdmServiceLive(config).pipe(Layer.provide(mockWindowsCheckinPort(overrides))),
     ),
   );
 
 describe("Windows SOAP protocol boundaries", () => {
   const expectHeaderRejected = async (route: "policy" | "enroll") => {
-    let backendCalls = 0;
+    let portCalls = 0;
     const implementation = await runTest(
       service({
-        getWindowsEnrollmentPolicy: () => {
-          backendCalls++;
+        policy: () => {
+          portCalls++;
 
           return Effect.succeed({
             authToken: "token",
@@ -50,8 +49,8 @@ describe("Windows SOAP protocol boundaries", () => {
             renewalPeriodSeconds: "15552000",
           });
         },
-        windowsEnroll: () => {
-          backendCalls++;
+        enroll: () => {
+          portCalls++;
 
           return Effect.succeed({
             deviceId: "device-1",
@@ -81,7 +80,7 @@ describe("Windows SOAP protocol boundaries", () => {
         cause: { reason: "header_too_large" },
       },
     });
-    expect(backendCalls).toBe(0);
+    expect(portCalls).toBe(0);
   };
 
   it("rejects thousands of token-shaped elements on the policy route", async () => {
@@ -93,18 +92,18 @@ describe("Windows SOAP protocol boundaries", () => {
   });
 
   const expectBodyRejected = async (route: "policy" | "enroll") => {
-    let backendCalls = 0;
+    let portCalls = 0;
     const implementation = await runTest(
       service({
-        getWindowsEnrollmentPolicy: () => {
-          backendCalls++;
+        policy: () => {
+          portCalls++;
 
-          return Effect.die("backend must not run");
+          return Effect.die("port must not run");
         },
-        windowsEnroll: () => {
-          backendCalls++;
+        enroll: () => {
+          portCalls++;
 
-          return Effect.die("backend must not run");
+          return Effect.die("port must not run");
         },
       }),
     );
@@ -118,7 +117,7 @@ describe("Windows SOAP protocol boundaries", () => {
       _tag: "Failure",
       failure: { cause: { reason: "request_too_large" } },
     });
-    expect(backendCalls).toBe(0);
+    expect(portCalls).toBe(0);
   };
 
   it("rejects an oversized body on the policy route before token validation", async () => {
@@ -133,8 +132,8 @@ describe("Windows SOAP protocol boundaries", () => {
     let token: string | undefined;
     const implementation = await runTest(
       service({
-        getWindowsEnrollmentPolicy: (presented: string) => {
-          token = presented;
+        policy: (request) => {
+          token = request.authToken;
 
           return Effect.succeed({
             authToken: "next",
@@ -166,7 +165,7 @@ describe("Windows SOAP protocol boundaries", () => {
     const requests: CapturedEnrollment[] = [];
     const implementation = await runTest(
       service({
-        windowsEnroll: (request: WindowsEnrollmentRequest) => {
+        enroll: (request: WindowsEnrollmentRequest) => {
           requests.push({
             tenantToken: request.tenantToken,
             context: request.context,
@@ -219,45 +218,51 @@ describe("Windows SOAP protocol boundaries", () => {
     expect(requests[1].identityCertificateDerBase64).toBeUndefined();
   });
 
-  it("round-trips optional trusted identity proof in the enrollment request schema", () => {
-    const input = {
-      authToken: "token",
-      csr: "csr",
-      deviceId: "device-1",
-      context: { DeviceID: "device-1" },
-      mdmOrigin: new MdmOrigin({ url: config.origin }),
-      identityCertificate: "CN=device-1,OU=org-1",
-      identityCertificateSerial: "abcd",
-      identityCertificateDerBase64: "ZGVy",
-    };
-    const decoded = Schema.decodeUnknownSync(WindowsEnrollmentRequest)(input);
+  it("passes a protocol-local scope and decoded SyncML request to the port", async () => {
+    let received: WindowsManagementCheckin | undefined;
+    const implementation = await runTest(
+      service({
+        checkin: (checkin: WindowsManagementCheckin) => {
+          received = checkin;
 
-    expect(decoded).toEqual(input);
-    expect(Schema.encodeSync(WindowsEnrollmentRequest)(decoded)).toEqual(input);
-
-    const {
-      identityCertificate: _certificate,
-      identityCertificateSerial: _serial,
-      identityCertificateDerBase64: _der,
-      ...firstEnrollment
-    } = input;
-    expect(Schema.decodeUnknownSync(WindowsEnrollmentRequest)(firstEnrollment)).toEqual(
-      firstEnrollment,
+          return Effect.succeed({ commands: [] });
+        },
+      }),
     );
-  });
 
-  it("round-trips verified DER identity in the management scope schema", () => {
-    const input = {
-      deviceId: "device-1",
-      identityCertificate: "CN=device-1,OU=org-1",
-      identityCertificateSerial: "abcd",
-      identityCertificateDerBase64: "ZGVy",
-      mdmOrigin: new MdmOrigin({ url: config.origin }),
-    };
-    const decoded = Schema.decodeUnknownSync(WindowsManagementScope)(input);
+    await runTest(
+      implementation.management(
+        '<SyncML xmlns="SYNCML:SYNCML1.2"><SyncHdr><VerDTD>1.2</VerDTD><VerProto>DM/1.2</VerProto><SessionID>1</SessionID><MsgID>1</MsgID><Target><LocURI>server</LocURI></Target><Source><LocURI>device-1</LocURI></Source></SyncHdr><SyncBody><Final/></SyncBody></SyncML>',
+        {
+          identityCertificate: "CN=device-1,OU=org-1",
+          identityCertificateSerial: "abcd",
+          identityCertificateDerBase64: "ZGVy",
+          tenantToken: "tenant-token",
+        },
+      ),
+    );
 
-    expect(decoded).toEqual(input);
-    expect(Schema.encodeSync(WindowsManagementScope)(decoded)).toEqual(input);
+    expect(received).toEqual({
+      scope: {
+        deviceId: "device-1",
+        identityCertificate: "CN=device-1,OU=org-1",
+        identityCertificateSerial: "abcd",
+        identityCertificateDerBase64: "ZGVy",
+        tenantToken: "tenant-token",
+        clientIp: undefined,
+        userAgent: undefined,
+        mdmOrigin: { url: config.origin },
+      },
+      request: {
+        sessionID: "1",
+        msgID: "1",
+        source: "device-1",
+        target: "server",
+        statuses: [],
+        alerts: [],
+        results: [],
+      },
+    });
   });
 
   it("ignores tokens in the wrong namespace, nested tokens, and ambiguous duplicates", async () => {

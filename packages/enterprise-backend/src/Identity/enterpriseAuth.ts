@@ -26,6 +26,7 @@ import {
 } from "@mattrax/enterprise-domain";
 import type {
   EnterpriseAuthFailure,
+  HeaderRecord,
   Permission,
   StepUpAction,
   StepUpMethod,
@@ -65,11 +66,11 @@ import {
 import { captureSessionContext } from "../Account/sessions.ts";
 import { signToken, verifyToken } from "@mattrax/enterprise-tokens";
 
-type HeadersRecord = Record<string, string | string[] | undefined>;
+type HeadersRecord = HeaderRecord;
 
 const SessionReference = Schema.Struct({ sessionId: Schema.optional(Schema.String) });
 
-const sessionIdOf = (session: Schema.Json | undefined) =>
+const sessionIdOf = (session: unknown) =>
   Option.getOrUndefined(Schema.decodeUnknownOption(SessionReference)(session))?.sessionId;
 
 const StepUpMethods = Schema.Struct({
@@ -91,7 +92,7 @@ const SessionAssurance = Schema.Struct({
 });
 
 /** Human sign-in method recorded on the session ("passkey", "sso-oidc", …). */
-const sessionMethod = (session: Schema.Json | undefined): string | undefined =>
+const sessionMethod = (session: unknown): string | undefined =>
   Option.getOrUndefined(Schema.decodeUnknownOption(SessionAssurance)(session))?.assurance?.method;
 
 const parseCookies = (header: string | null | undefined) =>
@@ -440,7 +441,7 @@ export const makeEnterpriseAuthLive = (options: EnterpriseAuthOptions) =>
        * exist. Failure to record is never allowed to fail authentication: a
        * descriptor is metadata, not a security decision.
        */
-      const captureSession = (request: Request, session: Schema.Json | undefined) =>
+      const captureSession = (request: Request, session: unknown) =>
         Effect.gen(function* () {
           const reference = Option.getOrUndefined(
             Schema.decodeUnknownOption(

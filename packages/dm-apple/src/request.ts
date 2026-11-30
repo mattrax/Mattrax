@@ -1,5 +1,6 @@
 import { Context, Effect, Layer } from "effect";
 import { CheckinScope, MdmOrigin } from "@mattrax/management-backend";
+import type { AuditContext } from "@mattrax/management-backend";
 import type { resolveCheckinChannel } from "./schema.js";
 import { AppleMdmConfig } from "./config.js";
 
@@ -28,14 +29,12 @@ export class AppleRequestIdentity extends Context.Service<
 }
 
 export declare namespace AppleRequestIdentity {
-  export type Service = {
+  export type Service = AuditContext & {
     readonly identityCertificate?: string;
     /** SHA-256 of the verified CMS signer, when the host verified a signature. */
     readonly identityCertificateFingerprintSha256?: string;
     /** Serial (lowercase hex) of the mTLS identity presented by the device. */
     readonly identityCertificateSerial?: string;
-    readonly clientIp?: string;
-    readonly userAgent?: string;
   };
 }
 

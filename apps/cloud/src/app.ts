@@ -112,6 +112,7 @@ import {
   ScepRepositoryLive,
 } from "@mattrax/mdm-core";
 import type { BackgroundDeliveryService } from "@mattrax/mdm-core";
+import { WindowsCheckinPortFromManagementBackend } from "@mattrax/management-backend/windowsCheckinPort";
 import { managementWebhookOpenApi } from "@mattrax/management-backend-http";
 import {
   Db,
@@ -1110,7 +1111,10 @@ const makeAppLayer = (
       Layer.provide(appleMdmConfigLayer),
       Layer.provide(appleTrustLayer),
     ),
-    WindowsMdmServiceLive({ origin: env.ORIGIN }).pipe(Layer.provide(managementBackendLayer)),
+    WindowsMdmServiceLive({ origin: env.ORIGIN }).pipe(
+      Layer.provide(WindowsCheckinPortFromManagementBackend),
+      Layer.provide(managementBackendLayer),
+    ),
     ScepService,
     ScepRepositoryLive.portsWithOptions({ authSecret: env.AUTH_SECRET }).pipe(
       Layer.provide(Db.layer),
