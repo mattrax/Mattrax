@@ -2,7 +2,14 @@ import { describe, expect, it } from "vitest";
 import { makeEmailTransport } from "@mattrax/enterprise-backend";
 import type { OutboundEmailMessage } from "@mattrax/email";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
-import { makeDb, request, runEffect, schema } from "./helpers.js";
+import {
+  makeDb,
+  request,
+  runEffect,
+  schema,
+  makeTestR2,
+  makeTestEnterpriseConfig,
+} from "./helpers.js";
 
 const origin = "https://enterprise.test";
 
@@ -10,21 +17,23 @@ const makeContext = () => {
   const db = makeDb();
   const sent: OutboundEmailMessage[] = [];
 
-  const service = createEnterpriseService({
-    db,
-    schema,
-    origin,
-    // SAFETY: these tests never reach R2 or the auth service.
-    storage: {} as any,
-    auth: {} as any,
-    authSecret: "deployment-branding-test-secret",
-    email: makeEmailTransport(async (message) => void sent.push(message), { local: true }),
-    branding: {
-      brandName: "Acme Device Management",
-      brandColor: "#16a34a",
-      logoUrl: "/assets/acme.png",
-    },
-  });
+  const service = createEnterpriseService(
+    makeTestEnterpriseConfig({
+      db,
+      schema,
+      origin,
+      // SAFETY: these tests never reach R2 or the auth service.
+      r2: makeTestR2(),
+      auth: {} as any,
+      authSecret: "deployment-branding-test-secret",
+      email: makeEmailTransport(async (message) => void sent.push(message), { local: true }),
+      branding: {
+        brandName: "Acme Device Management",
+        brandColor: "#16a34a",
+        logoUrl: "/assets/acme.png",
+      },
+    }),
+  );
 
   return { db, service, sent };
 };

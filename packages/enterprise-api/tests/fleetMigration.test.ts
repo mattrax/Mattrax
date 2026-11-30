@@ -18,7 +18,14 @@ import {
 } from "@mattrax/enterprise-backend";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
 import { permissionForMethod } from "@mattrax/enterprise-identity";
-import { makeDb, request, runEffect, schema } from "./helpers.js";
+import {
+  makeDb,
+  request,
+  runEffect,
+  schema,
+  makeTestR2,
+  makeTestEnterpriseConfig,
+} from "./helpers.js";
 
 const orgId = "org-1";
 
@@ -639,16 +646,18 @@ describe("permissions", () => {
       verifyEmailChange: () => Effect.succeed({ status: "ok" }),
     };
 
-    const service = createEnterpriseService({
-      db,
-      schema,
-      origin,
-      // SAFETY: these tests never reach R2; the service only stores the binding.
-      storage: {} as any,
-      // SAFETY: the fake only implements the auth methods this test exercises.
-      auth: auth as any,
-      authSecret: "fleet-migration-test-secret",
-    });
+    const service = createEnterpriseService(
+      makeTestEnterpriseConfig({
+        db,
+        schema,
+        origin,
+        // SAFETY: these tests never reach R2; the service only stores the binding.
+        r2: makeTestR2(),
+        // SAFETY: the fake only implements the auth methods this test exercises.
+        auth: auth as any,
+        authSecret: "fleet-migration-test-secret",
+      }),
+    );
 
     const tenant = await runEffect(
       service.createTenant(request(headers), { name: "Acme", slug: "acme" }),

@@ -1,7 +1,7 @@
 import { Effect } from "effect";
 import { TestConsole } from "effect/testing";
 import { beforeAll, describe, expect, it } from "vitest";
-import { Db } from "@mattrax/enterprise-core";
+import { Db, R2 } from "@mattrax/enterprise-core";
 import { makeEmailTransport } from "@mattrax/email";
 import type { OutboundEmailMessage } from "@mattrax/email";
 import { generateScepCa, sealCaPrivateKey } from "@mattrax/scep";
@@ -27,7 +27,7 @@ import {
   runWebhookSweep,
   VPP_CLIENT_LOAD_FAILED,
 } from "../src/Tenant/sweeps/index.ts";
-import { makeDb, runEffect } from "./helpers.js";
+import { makeDb, makeTestR2, runEffect } from "./helpers.js";
 import type { HttpClient } from "effect/http";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -35,8 +35,14 @@ const now = new Date("2026-11-10T12:00:00.000Z");
 
 const run = <A, E>(
   db: ReturnType<typeof makeDb>,
-  effect: Effect.Effect<A, E, Db | HttpClient.HttpClient>,
-) => runEffect(effect.pipe(Effect.provideService(Db, db)));
+  effect: Effect.Effect<A, E, Db | R2 | HttpClient.HttpClient>,
+) =>
+  runEffect(
+    effect.pipe(
+      Effect.provideService(Db, db),
+      Effect.provideService(R2, makeTestR2()),
+    ),
+  );
 
 const organization = (id = "org-1") => ({
   id,

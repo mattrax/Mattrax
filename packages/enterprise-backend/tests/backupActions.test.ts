@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { R2Bucket } from "@mattrax/enterprise-core";
 import { deleteBackupRun, readTenantBackup, setBackupRetention } from "../src/Tenant/backup.ts";
 import type { BackupActionError } from "../src/Tenant/backup.ts";
-import { makeDb, runEffect } from "./helpers.js";
+import { makeDb, runEffect, runWithBucket } from "./helpers.js";
 
 const failureReason = (failure: BackupActionError | null) => failure?.reason;
 
@@ -165,7 +165,7 @@ describe("backup retention actions", () => {
     const db = makeDbWithRuns();
     const storage = makeStorage({ "backups/org-1/run-0.json": "{}" });
 
-    const result = await runEffect(deleteBackupRun(db, storage, "org-1", "run-0"));
+    const result = await runWithBucket(deleteBackupRun(db, "org-1", "run-0"), storage);
 
     expect(result.deleted).toBe(true);
     expect(storage.deleted).toEqual(["backups/org-1/run-0.json"]);
@@ -178,11 +178,12 @@ describe("backup retention actions", () => {
     const storage = makeStorage({ "backups/org-1/run-0.json": "{}" });
     storage.failNextDelete();
 
-    const failure = await runEffect(
-      Effect.match(deleteBackupRun(db, storage, "org-1", "run-0"), {
+    const failure = await runWithBucket(
+      Effect.match(deleteBackupRun(db, "org-1", "run-0"), {
         onFailure: (error) => error,
         onSuccess: () => null,
       }),
+      storage,
     );
 
     expect(failureReason(failure)).toBe("storage");
@@ -192,7 +193,7 @@ describe("backup retention actions", () => {
   it("is idempotent when the run is already gone", async () => {
     const db = makeDbWithRuns();
 
-    expect(await runEffect(deleteBackupRun(db, makeStorage(), "org-1", "missing"))).toEqual({
+    expect(await runWithBucket(deleteBackupRun(db, "org-1", "missing"), makeStorage())).toEqual({
       deleted: false,
     });
   });
@@ -200,11 +201,12 @@ describe("backup retention actions", () => {
   it("refuses to delete a run while it is writing", async () => {
     const db = makeDbWithRuns();
 
-    const failure = await runEffect(
-      Effect.match(deleteBackupRun(db, makeStorage(), "org-1", "run-3"), {
+    const failure = await runWithBucket(
+      Effect.match(deleteBackupRun(db, "org-1", "run-3"), {
         onFailure: (error) => error,
         onSuccess: () => null,
       }),
+      makeStorage(),
     );
 
     expect(failureReason(failure)).toBe("running");
@@ -214,16 +216,32 @@ describe("backup retention actions", () => {
     const db = makeDbWithRuns();
     const storage = makeStorage({ "backups/org-1/run-0.json": '{"version":1}' });
 
-    const loaded = await runEffect(readTenantBackup(db, storage, "org-1", "run-0"));
+    const loaded = await runWithBucket(readTenantBackup(db, "org-1", "run-0"), storage);
     expect(loaded.text).toBe('{"version":1}');
 
-    const failure = await runEffect(
-      Effect.match(readTenantBackup(db, storage, "org-1", "run-2"), {
+    const failure = await runWithBucket(
+      Effect.match(readTenantBackup(db, "org-1", "run-2"), {
         onFailure: (error) => error,
         onSuccess: () => null,
       }),
+      storage,
     );
 
     expect(failureReason(failure)).toBe("not_restorable");
+  });
+
+  it("maps a missing object for a keyed run to not_restorable", async () => {
+    const db = makeDbWithRuns();
+
+    const failure = await runWithBucket(
+      Effect.match(readTenantBackup(db, "org-1", "run-0"), {
+        onFailure: (error) => error,
+        onSuccess: () => null,
+      }),
+      makeStorage(),
+    );
+
+    expect(failureReason(failure)).toBe("not_restorable");
+    expect(failure?.message).toContain("no longer available");
   });
 });

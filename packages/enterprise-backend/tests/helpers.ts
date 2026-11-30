@@ -1,6 +1,9 @@
 import { Effect, Schema } from "effect";
+import type { HttpClient } from "effect/http";
 import { HttpClientTest } from "./httpClient.js";
 import type { HttpServerRequest } from "effect/http";
+import { R2 } from "@mattrax/enterprise-core";
+import type { R2Bucket } from "@mattrax/enterprise-core";
 import { MySqlTable } from "drizzle-orm/mysql-core";
 import { createEnterpriseSchema } from "../src/schema.ts";
 import type { EnterpriseDb, EnterpriseOrganization } from "../src/schema.ts";
@@ -757,8 +760,36 @@ export const runEffect = async <A, E>(
   effect: Effect.Effect<A, E, any> | Promise<Effect.Effect<A, E, any>>,
 ) =>
   Effect.runPromise(
-    (await effect).pipe(Effect.provide(HttpClientTest)) as Effect.Effect<A, E, never>,
+    (await effect).pipe(
+      Effect.provide(HttpClientTest),
+      Effect.provideService(R2, makeTestR2()),
+    ) as Effect.Effect<A, E, never>,
   );
+
+/** Run a helper that reads object storage from the Effect context. */
+export const runWithBucket = async <A, E>(
+  effect: Effect.Effect<A, E, R2 | HttpClient.HttpClient>,
+  bucket: R2Bucket,
+) =>
+  runEffect(effect.pipe(Effect.provideService(R2, R2.make(bucket))));
+
+const emptyBucket = (): R2Bucket => ({
+  head: async () => null,
+  get: async () => null,
+  put: async (key) => ({
+    key,
+    version: "1",
+    size: 0,
+    etag: "etag",
+    httpEtag: "etag",
+    uploaded: new Date(),
+  }),
+  delete: async () => undefined,
+  list: async () => ({ objects: [], truncated: false, delimitedPrefixes: [] }),
+});
+
+/** An R2 service for sweeps that require storage but do not inspect objects. */
+export const makeTestR2 = (bucket: R2Bucket = emptyBucket()): R2["Service"] => R2.make(bucket);
 
 export const request = (
   headers: Record<string, string> = {},

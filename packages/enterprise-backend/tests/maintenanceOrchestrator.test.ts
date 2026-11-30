@@ -1,13 +1,13 @@
 import { Effect, Exit } from "effect";
 import { describe, expect, it } from "vitest";
-import { Db } from "@mattrax/enterprise-core";
+import { Db, R2 } from "@mattrax/enterprise-core";
 import {
   ALL_MAINTENANCE_SWEEPS,
   runMaintenance,
   runMaintenanceSweeps,
 } from "../src/Tenant/maintenance.ts";
 import type { MaintenanceSweepDefinition } from "../src/Tenant/sweeps/index.ts";
-import { makeDb, runEffect } from "./helpers.js";
+import { makeDb, makeTestR2, runEffect } from "./helpers.js";
 import { HttpClientTest } from "./httpClient.js";
 
 const now = new Date("2026-11-10T12:00:00.000Z");
@@ -96,6 +96,7 @@ describe("maintenance orchestrator", () => {
     const exit = await Effect.runPromiseExit(
       runMaintenanceSweeps(sweeps, { now }).pipe(
         Effect.provideService(Db, db),
+        Effect.provideService(R2, makeTestR2()),
         Effect.provide(HttpClientTest),
       ),
     );

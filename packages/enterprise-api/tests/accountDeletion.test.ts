@@ -7,7 +7,14 @@ import {
   EnterpriseTenantTeardownFailed,
   EnterpriseForbidden,
 } from "@mattrax/enterprise-domain";
-import { makeDb, request, runEffect, schema } from "./helpers.js";
+import {
+  makeDb,
+  makeTestR2,
+  request,
+  runEffect,
+  schema,
+  makeTestEnterpriseConfig,
+} from "./helpers.js";
 
 const origin = "https://enterprise.test";
 const authSecret = "account-deletion-test-secret";
@@ -131,24 +138,26 @@ const makeContext = (
     ...options.billing,
   };
 
-  const service = createEnterpriseService({
-    db,
-    schema,
-    origin,
-    // SAFETY: the fake only implements the auth methods these tests exercise.
-    auth: auth as any,
-    // SAFETY: teardown lists and deletes tenant-prefixed objects; these tests
-    // own no objects, so an empty bucket is the whole contract.
-    storage: {
-      list: async () => ({ objects: [], truncated: false }),
-      delete: async () => undefined,
-      ...options.storage,
-    } as any,
-    // SAFETY: the tenant is solo and has no subscription; only the teardown
-    // preflight and cancellation are reached.
-    billing: billing as any,
-    authSecret,
-  });
+  const service = createEnterpriseService(
+    makeTestEnterpriseConfig({
+      db,
+      schema,
+      origin,
+      // SAFETY: the fake only implements the auth methods these tests exercise.
+      auth: auth as any,
+      // SAFETY: teardown lists and deletes tenant-prefixed objects; these tests
+      // own no objects, so an empty bucket is the whole contract.
+      r2: makeTestR2({
+        list: async () => ({ objects: [], truncated: false, delimitedPrefixes: [] }),
+        delete: async () => undefined,
+        ...options.storage,
+      } as any),
+      // SAFETY: the tenant is solo and has no subscription; only the teardown
+      // preflight and cancellation are reached.
+      billing: billing as any,
+      authSecret,
+    }),
+  );
 
   return { db, service, user };
 };

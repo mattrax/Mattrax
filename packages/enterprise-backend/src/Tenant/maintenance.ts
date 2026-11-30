@@ -1,6 +1,6 @@
 import { Effect } from "effect";
 import type { HttpClient } from "effect/http";
-import type { Db } from "@mattrax/enterprise-core";
+import type { Db, R2 } from "@mattrax/enterprise-core";
 import { ALL_MAINTENANCE_SWEEPS } from "./sweeps/index.ts";
 import { EMPTY_MAINTENANCE_RESULT } from "./sweeps/types.ts";
 import type {
@@ -37,7 +37,7 @@ export type MaintenanceRunConfig = {
 export const runMaintenanceSweeps = (
   sweeps: ReadonlyArray<MaintenanceSweepDefinition>,
   options: MaintenanceOptions = {},
-): Effect.Effect<MaintenanceResult, unknown, Db | HttpClient.HttpClient> =>
+): Effect.Effect<MaintenanceResult, unknown, Db | R2 | HttpClient.HttpClient> =>
   Effect.gen(function* () {
     // One clock for the whole run: a date-bucket sweep and the retention
     // sweeps must agree on "now" even if the run crosses midnight.
@@ -81,5 +81,5 @@ export const runMaintenanceSweeps = (
 export const runMaintenance = (
   options: MaintenanceOptions = {},
   config: MaintenanceRunConfig = {},
-): Effect.Effect<MaintenanceResult, unknown, Db | HttpClient.HttpClient> =>
+): Effect.Effect<MaintenanceResult, unknown, Db | R2 | HttpClient.HttpClient> =>
   runMaintenanceSweeps(config.sweeps ?? ALL_MAINTENANCE_SWEEPS, options);

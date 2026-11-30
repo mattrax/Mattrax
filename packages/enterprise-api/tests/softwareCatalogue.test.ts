@@ -6,7 +6,14 @@ import {
   EnterprisePermissionDenied,
 } from "@mattrax/enterprise-domain";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
-import { makeDb, request, runEffect, schema } from "./helpers.js";
+import {
+  makeDb,
+  request,
+  runEffect,
+  schema,
+  makeTestR2,
+  makeTestEnterpriseConfig,
+} from "./helpers.js";
 
 const organizationId = "org-1";
 const otherOrganizationId = "org-2";
@@ -119,21 +126,23 @@ const makeContext = (role: "owner" | "member" = "owner") => {
     verifyEmailChange: () => Effect.succeed({ status: "ok" }),
   };
 
-  const service = createEnterpriseService({
-    // SAFETY: the in-memory fake implements the query/insert/update surface the
-    // service uses at runtime, but not the full `Db` service type.
-    db,
-    schema,
-    origin: "https://enterprise.test",
-    // SAFETY: this test never reaches R2; the service only stores the binding.
-    storage: {} as any,
-    // SAFETY: the fake only implements the auth methods this test exercises.
-    auth: auth as any,
-    authSecret: "software-catalogue-test-secret",
-    appleApi: {
-      fetch: (async () => new Response("{}")) as typeof globalThis.fetch,
-    },
-  });
+  const service = createEnterpriseService(
+    makeTestEnterpriseConfig({
+      // SAFETY: the in-memory fake implements the query/insert/update surface the
+      // service uses at runtime, but not the full `Db` service type.
+      db,
+      schema,
+      origin: "https://enterprise.test",
+      // SAFETY: this test never reaches R2; the service only stores the binding.
+      r2: makeTestR2(),
+      // SAFETY: the fake only implements the auth methods this test exercises.
+      auth: auth as any,
+      authSecret: "software-catalogue-test-secret",
+      appleApi: {
+        fetch: (async () => new Response("{}")) as typeof globalThis.fetch,
+      },
+    }),
+  );
 
   return { db, service, headers: { cookie: "mattrax_session=test" } };
 };

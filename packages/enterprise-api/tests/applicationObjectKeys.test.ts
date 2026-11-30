@@ -3,7 +3,14 @@ import { describe, expect, it } from "vitest";
 import { EnterpriseNotFound } from "@mattrax/enterprise-domain";
 import type { R2Bucket, R2PutValue } from "@mattrax/enterprise-core";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
-import { makeDb, request, runEffect, schema } from "./helpers.js";
+import {
+  makeDb,
+  makeTestR2,
+  request,
+  runEffect,
+  schema,
+  makeTestEnterpriseConfig,
+} from "./helpers.js";
 
 const origin = "https://enterprise.test";
 
@@ -111,14 +118,16 @@ const makeContext = () => {
 
   const { storage, objects, read, deleted } = makeStorage();
 
-  const service = createEnterpriseService({
-    db,
-    schema,
-    origin,
-    storage,
-    auth: auth as never,
-    authSecret: "application-object-test-secret",
-  });
+  const service = createEnterpriseService(
+    makeTestEnterpriseConfig({
+      db,
+      schema,
+      origin,
+      r2: makeTestR2(storage),
+      auth: auth as never,
+      authSecret: "application-object-test-secret",
+    }),
+  );
 
   return { db, service, objects, read, deleted };
 };

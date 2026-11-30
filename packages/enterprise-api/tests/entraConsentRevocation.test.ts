@@ -7,7 +7,7 @@ import {
   AzureGraphConsentRevocationFailed,
 } from "@mattrax/azure-graph";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
-import { makeDb, request, schema } from "./helpers.js";
+import { makeDb, request, schema, makeTestR2, makeTestEnterpriseConfig } from "./helpers.js";
 
 const origin = "https://enterprise.test";
 
@@ -122,18 +122,20 @@ const makeContext = (
     requireStepUp: () => Effect.void,
   };
 
-  const service = createEnterpriseService({
-    db,
-    schema,
-    origin,
-    // SAFETY: this test never reaches R2; the service only stores the binding.
-    storage: {} as any,
-    // SAFETY: the fake only implements the auth methods this test exercises.
-    auth: auth as any,
-    authSecret: "enterprise-test-secret",
-    azureClientId: "client-id",
-    entraConsentRevocationTimeoutMs: options.timeoutMs,
-  });
+  const service = createEnterpriseService(
+    makeTestEnterpriseConfig({
+      db,
+      schema,
+      origin,
+      // SAFETY: this test never reaches R2; the service only stores the binding.
+      r2: makeTestR2(),
+      // SAFETY: the fake only implements the auth methods this test exercises.
+      auth: auth as any,
+      authSecret: "enterprise-test-secret",
+      azureClientId: "client-id",
+      entraConsentRevocationTimeoutMs: options.timeoutMs,
+    }),
+  );
 
   return { db, service, headers: { cookie: "mattrax_session=test" } };
 };

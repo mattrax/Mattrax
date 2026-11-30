@@ -16,7 +16,13 @@ import {
   enterpriseAccountHandlers,
   enterpriseHandlers,
 } from "@mattrax/enterprise-api";
-import { makeDb, makeHttpHandler, schema } from "./helpers.js";
+import {
+  makeDb,
+  makeHttpHandler,
+  schema,
+  makeTestR2,
+  makeTestEnterpriseConfig,
+} from "./helpers.js";
 import { enterpriseSecurityHeaders } from "../../../apps/web/src/lib/enterprise-headers.ts";
 
 const origin = "https://enterprise.test";
@@ -183,15 +189,17 @@ const makeAuthHandler = async (
       return realAuth.requireStepUp(request, action);
     },
   };
-  const service = createEnterpriseService({
-    db,
-    schema,
-    origin,
-    // SAFETY: account deletion with no tenant never reaches storage.
-    storage: {} as any,
-    auth,
-    authSecret,
-  });
+  const service = createEnterpriseService(
+    makeTestEnterpriseConfig({
+      db,
+      schema,
+      origin,
+      // SAFETY: account deletion with no tenant never reaches storage.
+      r2: makeTestR2(),
+      auth,
+      authSecret,
+    }),
+  );
   const api = HttpApi.make("AccountAuthHttpTest").add(enterpriseApi).add(enterpriseAccountApi);
   const layer = HttpApiBuilder.layer(api).pipe(
     Layer.provide(

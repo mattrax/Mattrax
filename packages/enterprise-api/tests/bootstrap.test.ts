@@ -4,7 +4,14 @@ import { describe, expect, it } from "vitest";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
 import { isAccountMethod, permissionForMethod } from "@mattrax/enterprise-identity";
 import { verifySsrRevision, verifySsrToken } from "@mattrax/enterprise-backend";
-import { makeDb, request, runEffect, schema } from "./helpers.js";
+import {
+  makeDb,
+  request,
+  runEffect,
+  schema,
+  makeTestR2,
+  makeTestEnterpriseConfig,
+} from "./helpers.js";
 
 const origin = "https://enterprise.test";
 
@@ -81,16 +88,18 @@ const makeContext = () => {
     requireStepUp: () => Effect.void,
   };
 
-  const service = createEnterpriseService({
-    db,
-    schema,
-    origin,
-    // SAFETY: these tests never reach R2; the service only stores the binding.
-    storage: {} as any,
-    // SAFETY: the fake implements only the auth methods bootstrap and `me` use.
-    auth: auth as any,
-    authSecret,
-  });
+  const service = createEnterpriseService(
+    makeTestEnterpriseConfig({
+      db,
+      schema,
+      origin,
+      // SAFETY: these tests never reach R2; the service only stores the binding.
+      r2: makeTestR2(),
+      // SAFETY: the fake implements only the auth methods bootstrap and `me` use.
+      auth: auth as any,
+      authSecret,
+    }),
+  );
 
   return {
     service,
@@ -234,22 +243,24 @@ describe("GET /api/v1/bootstrap", () => {
 
     // SAFETY: the fake auth resolves a user from headers; this override models
     // a bearer caller by returning no session snapshot.
-    const service = createEnterpriseService({
-      db: makeDb(),
-      schema,
-      origin,
-      storage: {} as any,
-      auth: {
-        requireUser: () => Effect.succeed({ user, session: undefined }),
-        listApiTokens: () => Effect.succeed({ tokens: [] }),
-        createApiToken: () => Effect.die("not used"),
-        revokeApiToken: () => Effect.succeed({ status: "ok" }),
-        requestEmailChange: () => Effect.succeed({ status: "ok" }),
-        verifyEmailChange: () => Effect.succeed({ status: "ok" }),
-        requireStepUp: () => Effect.void,
-      } as any,
-      authSecret,
-    });
+    const service = createEnterpriseService(
+      makeTestEnterpriseConfig({
+        db: makeDb(),
+        schema,
+        origin,
+        r2: makeTestR2(),
+        auth: {
+          requireUser: () => Effect.succeed({ user, session: undefined }),
+          listApiTokens: () => Effect.succeed({ tokens: [] }),
+          createApiToken: () => Effect.die("not used"),
+          revokeApiToken: () => Effect.succeed({ status: "ok" }),
+          requestEmailChange: () => Effect.succeed({ status: "ok" }),
+          verifyEmailChange: () => Effect.succeed({ status: "ok" }),
+          requireStepUp: () => Effect.void,
+        } as any,
+        authSecret,
+      }),
+    );
 
     const result = await runEffect(service.bootstrap(request(context.headers)));
 

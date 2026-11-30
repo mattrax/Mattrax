@@ -125,5 +125,11 @@ export class EnterpriseAuth extends Context.Service<
 
 export class EnterpriseService extends Context.Service<
   EnterpriseService,
-  Record<string, (...args: Array<Dynamic>) => Effect.Effect<Dynamic, Dynamic, Dynamic>>
+  /**
+   * The API layer wraps every method with the deployment dependencies and a
+   * request-scoped R2 injection, so calling a method never adds a context
+   * requirement. Keeping `never` here stops the legacy dynamic result type
+   * from turning the router's request-service channel into `any`.
+   */
+  Record<string, (...args: Array<Dynamic>) => Effect.Effect<Dynamic, Dynamic, never>>
 >()("@mattrax/enterprise-domain/EnterpriseService") {}
