@@ -2,7 +2,8 @@ import { Effect, Layer } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { describe, expect, it } from "vitest";
 import { Http } from "@yielded/auth";
-import { makeAppAuth, SsoRejected } from "@mattrax/enterprise-domain";
+import { makeAppAuth } from "@mattrax/enterprise-backend";
+import { SsoRejected } from "@mattrax/enterprise-domain";
 
 const origin = "https://app.test";
 
@@ -12,9 +13,7 @@ const origin = "https://app.test";
  * status and Failure envelope rather than a bespoke endpoint schema.
  */
 const makeHandler = () => {
-  // SAFETY: the domain helper hides the library's private service type; the
-  // same value is the Context key and the service the handler resolves.
-  const appAuth = makeAppAuth(origin) as any;
+  const appAuth = makeAppAuth(origin);
   const authHttp = Http.make(appAuth, {
     origin,
     cookie: { name: "__Host-mattrax_session" },
