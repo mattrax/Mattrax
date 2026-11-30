@@ -78,10 +78,57 @@ export type MdmBulkSelection = {
   setAllMatching: (value: boolean) => void;
 };
 
-export function MdmTable<T extends { id: string; name?: string }>(props: {
+/**
+ * Props every table needs: the rows, their columns and the empty state. The
+ * base table filters and sorts those rows locally; callers that need a
+ * different selection, query or column-state model compose one of the
+ * wrappers below instead of widening this type.
+ */
+export type MdmBaseTableProps<T> = {
   rows: readonly T[] | undefined;
   columns: MdmColumn<T>[];
   empty: JSX.Element;
+  /**
+   * When set, the row becomes a pointer target for navigation. Keyboard users
+   * follow the link rendered in the name cell, so the row itself is neither
+   * focusable nor a second tab stop.
+   */
+  rowHref?: (row: T) => string;
+  loading?: boolean;
+  /**
+   * A background refetch is in flight while the previous rows stay visible.
+   * The body dims, the toolbar shows a "Refreshing…" pill and the table reports
+   * `aria-busy`, so a filter change never looks like a settled empty result.
+   */
+  isFetching?: boolean;
+  /** Reloads the current page; adds a Refresh button and an `R` shortcut. */
+  onRefresh?: () => void;
+  error?: unknown;
+  searchPlaceholder?: string;
+  /**
+   * Controls rendered on the search row itself: a split FilterBar (its applied
+   * chips wrap onto their own row) and the page's sort/view actions. Pages
+   * that only need a second row keep using `toolbar`.
+   */
+  inlineToolbar?: JSX.Element;
+  /** Extra controls rendered below the search row (warnings, export, …). */
+  toolbar?: JSX.Element;
+  /** Accessible name for the table. */
+  caption?: string;
+  /**
+   * Show the leading row-number column. Server tables paginated by offset pass
+   * their offset via {@link rowNumberStart} so numbering continues.
+   */
+  rowNumbers?: boolean;
+  /** Rows before the current page, used to number an offset-paginated table. */
+  rowNumberStart?: number;
+};
+
+/**
+ * Selection seam. Checkboxes and the bulk bar only exist for a table that opts
+ * into this group; the base table stays read-only.
+ */
+export type MdmSelectionProps<T> = {
   /**
    * Bulk action bar contents. `select` replaces the current selection with the
    * given row ids, which lets an action keep the rows that failed selected.
@@ -104,6 +151,22 @@ export function MdmTable<T extends { id: string; name?: string }>(props: {
    */
   selectedIds?: () => ReadonlySet<string>;
   onSelectedChange?: (ids: ReadonlySet<string>) => void;
+  /**
+   * Changes whenever the parent's filter changes. A different value clears the
+   * selection (and an all-matching choice) even if the page happens to contain
+   * the same ids. Controlled membership tables ignore it.
+   */
+  selectionKey?: string;
+  /** Total number of rows on the server; enables the "showing x of y" label. */
+  total?: number;
+};
+
+/**
+ * Column-state seam. A table without this group keeps visibility in memory;
+ * with it, the picker either persists locally under `storageKey` or follows
+ * the parent's saved view through the controlled pair.
+ */
+export type MdmColumnStateProps = {
   /** Persist column visibility under this key. */
   storageKey?: string;
   /**
@@ -114,40 +177,24 @@ export function MdmTable<T extends { id: string; name?: string }>(props: {
   visibleColumnIds?: () => ReadonlyArray<string> | undefined;
   /** Receives the next visible ids when a controlled table's picker changes. */
   onVisibleColumnsChange?: (ids: string[]) => void;
-  /**
-   * When set, the row becomes a pointer target for navigation. Keyboard users
-   * follow the link rendered in the name cell, so the row itself is neither
-   * focusable nor a second tab stop.
-   */
-  rowHref?: (row: T) => string;
-  loading?: boolean;
-  /**
-   * A background refetch is in flight while the previous rows stay visible.
-   * The body dims, the toolbar shows a "Refreshing…" pill and the table reports
-   * `aria-busy`, so a filter change never looks like a settled empty result.
-   */
-  isFetching?: boolean;
-  /** Reloads the current page; adds a Refresh button and an `R` shortcut. */
-  onRefresh?: () => void;
-  error?: unknown;
-  searchPlaceholder?: string;
-  /**
-   * `server` disables the built-in client-side filtering/sorting so the parent
-   * can drive both through the API using the controlled props below.
-   */
-  mode?: "client" | "server";
+};
+
+/**
+ * Controlled search seam. A client table can hand its search to the parent to
+ * reuse the parent's filter state; a server table always uses this pair.
+ */
+export type MdmSearchControlProps = {
   searchValue?: string;
   onSearchChange?: (value: string) => void;
+};
+
+/**
+ * Server-query seam. `server` disables the built-in client-side
+ * filtering/sorting so the parent can drive both through the API.
+ */
+export type MdmServerQueryProps = MdmSearchControlProps & {
   sortValue?: MdmSortState;
   onSortChange?: (value: MdmSortState) => void;
-  /**
-   * Controls rendered on the search row itself: a split FilterBar (its applied
-   * chips wrap onto their own row) and the page's sort/view actions. Pages
-   * that only need a second row keep using `toolbar`.
-   */
-  inlineToolbar?: JSX.Element;
-  /** Extra controls rendered below the search row (warnings, export, …). */
-  toolbar?: JSX.Element;
   /**
    * Loads the next page when the reader nears the end of the table. The
    * sentinel row over-fetches by a few hundred pixels, so a fast scroll never
@@ -168,22 +215,31 @@ export function MdmTable<T extends { id: string; name?: string }>(props: {
   pageToken?: number;
   /** Total number of rows on the server; enables the "showing x of y" label. */
   total?: number;
-  /**
-   * Changes whenever the parent's filter changes. A different value clears the
-   * selection (and an all-matching choice) even if the page happens to contain
-   * the same ids. Controlled membership tables ignore it.
-   */
-  selectionKey?: string;
-  /** Accessible name for the table. */
-  caption?: string;
-  /**
-   * Show the leading row-number column. Server tables paginated by offset pass
-   * their offset via {@link rowNumberStart} so numbering continues.
-   */
-  rowNumbers?: boolean;
-  /** Rows before the current page, used to number an offset-paginated table. */
-  rowNumberStart?: number;
-}) {
+};
+
+/** Compatibility bag accepted by {@link MdmTable}. New callers compose a wrapper. */
+export type MdmTableProps<T> = MdmBaseTableProps<T> & {
+  mode?: "client" | "server";
+} & Partial<MdmSelectionProps<T>> &
+  MdmColumnStateProps &
+  MdmServerQueryProps;
+
+/** Selection plus column persistence. */
+export type MdmSelectionTableProps<T> = MdmBaseTableProps<T> &
+  MdmSelectionProps<T> &
+  MdmSearchControlProps &
+  MdmColumnStateProps;
+
+/** Server query plus optional selection and column persistence. */
+export type MdmServerTableProps<T> = MdmBaseTableProps<T> &
+  MdmServerQueryProps &
+  Partial<MdmSelectionProps<T>> &
+  MdmColumnStateProps;
+
+/** Base table whose column visibility is persisted or externally controlled. */
+export type MdmPersistentColumnsTableProps<T> = MdmBaseTableProps<T> & MdmColumnStateProps;
+
+export function MdmTable<T extends { id: string; name?: string }>(props: MdmTableProps<T>) {
   const [selected, setSelected] = createSignal<Record<string, true>>({});
   const [allMatching, setAllMatching] = createSignal(false);
   const [internalSearch, setInternalSearch] = createSignal("");
@@ -1846,4 +1902,43 @@ export function MdmTable<T extends { id: string; name?: string }>(props: {
       </Show>
     </div>
   );
+}
+
+/**
+ * Read-only table. It keeps the local search and sort, but deliberately has no
+ * checkbox column, bulk bar or server-query controls.
+ */
+export function MdmBaseTable<T extends { id: string; name?: string }>(
+  props: MdmBaseTableProps<T>,
+) {
+  return <MdmTable<T> {...props} selectable={false} />;
+}
+
+/** Read-only table whose column visibility persists under `storageKey`. */
+export function MdmPersistentColumnsTable<T extends { id: string; name?: string }>(
+  props: MdmPersistentColumnsTableProps<T>,
+) {
+  return <MdmTable<T> {...props} selectable={false} />;
+}
+
+/**
+ * Table with checkboxes and an optional bulk action bar. Selection may be
+ * uncontrolled, or controlled through `selectedIds`/`onSelectedChange` for
+ * membership pickers.
+ */
+export function MdmSelectionTable<T extends { id: string; name?: string }>(
+  props: MdmSelectionTableProps<T>,
+) {
+  return <MdmTable<T> {...props} />;
+}
+
+/**
+ * Server-driven table: search, sort and paging are owned by the caller. The
+ * selection group is optional so a read-only report and an infinite,
+ * selectable list share this seam.
+ */
+export function MdmServerTable<T extends { id: string; name?: string }>(
+  props: MdmServerTableProps<T>,
+) {
+  return <MdmTable<T> {...props} mode="server" />;
 }
