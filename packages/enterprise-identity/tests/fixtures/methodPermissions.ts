@@ -1,6 +1,13 @@
 /**
  * Permission each contract method resolved to before the dispatch-descriptor
- * refactor, generated from `permissionForMethod` at main `5b383f22`.
+ * refactor, generated from `permissionForMethod` at main `ec141864` (the
+ * branded-ID merge).
+ *
+ * One deliberate correction: `cancelTenantOwnershipTransfer` is recorded as
+ * `tenant.read`. Main moved the endpoint under
+ * `/v1/tenants/:tenantId/ownership-transfer` and its handler now calls
+ * `requireTenant(..., "read")`; keeping the old public classification would
+ * hide that tenant check from the dispatch table.
  *
  * Entries for the 344 contract methods the wrapped enterprise service exposes
  * come from that call. The remaining 25 endpoints — the 24 auth-group
@@ -9,9 +16,9 @@
  * consulted the permission map, so they are recorded as null; they are
  * account-scoped, not tenant operations.
  *
- * Do not update this fixture to make a descriptor change pass: it is the record
- * of the previous authorisation surface, and a difference means access was
- * widened or narrowed.
+ * Do not update this fixture to make any other descriptor change pass: it is
+ * the record of the previous authorisation surface, and a difference means
+ * access was widened or narrowed.
  */
 export const PREVIOUS_METHOD_PERMISSIONS = {
   acceptInvitation: null,
@@ -38,7 +45,8 @@ export const PREVIOUS_METHOD_PERMISSIONS = {
   cancelApprovalRequest: "tenant.read",
   cancelEmailChange: null,
   cancelTenantInvitation: "members.write",
-  cancelTenantOwnershipTransfer: null,
+  // Deliberate correction: the handler now requires tenant read.
+  cancelTenantOwnershipTransfer: "tenant.read",
   collectDeviceAttribute: "scripts.write",
   completePasskeyEnrollment: null,
   completePasskeyPending: null,

@@ -22,6 +22,10 @@ export class RequiredPermission extends Context.Service<
  * Account-scoped methods authenticate the caller but never resolve a tenant
  * membership, so no tenant permission applies and a custom role cannot gain
  * access to them by name.
+ *
+ * This includes the auth-group operations (sign-in, passkey, session and TOTP
+ * ceremonies). Some run before a session exists, but they still resolve an
+ * account rather than a tenant, so they carry the same classification.
  */
 export const isAccountMethod = (method: string): boolean =>
   descriptorForMethod(method)?.scope === "account";

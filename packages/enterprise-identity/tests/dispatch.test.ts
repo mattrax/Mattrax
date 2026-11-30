@@ -72,6 +72,16 @@ describe("dispatch descriptors", () => {
     }
   });
 
+  it("classifies the tenant-scoped ownership-transfer cancellation", () => {
+    // Main moved the endpoint under /v1/tenants/:tenantId and its handler now
+    // calls requireTenant(..., "read"), so it is not a public method.
+    expect(DISPATCH_DESCRIPTORS.cancelTenantOwnershipTransfer).toEqual({
+      scope: "tenant",
+      permission: "tenant.read",
+      tenant: { argument: 1 },
+    });
+  });
+
   it("declares the methods whose tenant is not the second argument", () => {
     expect(DISPATCH_DESCRIPTORS.getAdeEnrollmentProfile.tenant).toBe("none");
     expect(DISPATCH_DESCRIPTORS.getAppleEnrollmentProfile.tenant).toBe("none");
@@ -129,21 +139,6 @@ describe("tenant extraction", () => {
     // The old heuristic took any string at index 1; this proves the rule is the
     // declared index rather than the argument's runtime type.
     expect(tenantIdForDispatch(descriptor(placement), [request, "tenant-a"])).toBeUndefined();
-  });
-
-  it("reads a nested payload property", () => {
-    const placement = { argument: 1, property: "targetTenantId" } as const;
-
-    expect(
-      tenantIdForDispatch(descriptor(placement), [request, { targetTenantId: "tenant-b" }]),
-    ).toBe("tenant-b");
-    expect(tenantIdForDispatch(descriptor(placement), [request, { targetTenantId: 42 }])).toBe(
-      undefined,
-    );
-    expect(tenantIdForDispatch(descriptor(placement), [request, "tenant-b"])).toBeUndefined();
-    expect(tenantIdForDispatch(descriptor(placement), [request, { other: "tenant-b" }])).toBe(
-      undefined,
-    );
   });
 
   it("never infers a tenant for none or manual placements", () => {

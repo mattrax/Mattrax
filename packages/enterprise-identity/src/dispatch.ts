@@ -6,10 +6,9 @@ import type { EnterpriseApiMethod, Permission } from "@mattrax/enterprise-domain
  * - `"none"`: the method resolves no tenant membership (account, public or
  *   token-bound endpoints).
  * - `{ argument }`: the tenant id is the argument at that index.
- * - `{ argument, property }`: the argument is a payload object and `property`
- *   holds the tenant id.
- * - `"manual"`: the handler resolves and checks the tenant itself, so the
- *   dispatch proxy provides no `RequiredPermission`.
+ * - `"manual"`: the handler resolves and checks a tenant that is not a plain
+ *   string argument (for example `payload.targetTenantId`), so the dispatch
+ *   proxy provides no `RequiredPermission`.
  */
 export type TenantPlacement =
   | "none"
@@ -17,8 +16,6 @@ export type TenantPlacement =
   | {
       /** Index into the method's arguments. */
       readonly argument: number;
-      /** Property of that argument when the id is nested in a payload. */
-      readonly property?: string;
     };
 
 type TenantDispatchDescriptor = {
@@ -490,6 +487,7 @@ export const DISPATCH_DESCRIPTORS = {
 
   // tenant.read ---------------------------------------------------
   cancelApprovalRequest: tenant("tenant.read"),
+  cancelTenantOwnershipTransfer: tenant("tenant.read"),
   // The FileVault escrow certificate is tenant configuration. Reading it is a
   // tenant read; replacing the key pair is a tenant write.
   getAppleFdeEscrowKey: tenant("tenant.read"),
@@ -532,7 +530,9 @@ export const DISPATCH_DESCRIPTORS = {
   testWebhookEndpoint: tenant("webhooks.write"),
 
   // Account and session surface. These authenticate the caller but resolve no
-  // tenant membership, so a tenant role cannot grant or widen them.
+  // tenant membership, so a tenant role cannot grant or widen them. The
+  // auth-group operations (sign-in, passkey, session and TOTP ceremonies) live
+  // here too: some run before a session exists, but none resolves a tenant.
   beginPasskeyEnrollment: account,
   beginPasskeyPending: account,
   beginPasskeyRegistration: account,
@@ -616,9 +616,6 @@ export const DISPATCH_DESCRIPTORS = {
   // Each verifies its own credential, device signature or bearer token in the
   // handler before touching tenant data.
   appleByodDiscovery: publicRoute,
-  // A target may decline without member-management rights; the handler still
-  // enforces requester/target/owner before touching the row.
-  cancelTenantOwnershipTransfer: publicRoute,
   enrollAdeDevice: publicRoute,
   getAppleByodEnrollmentProfile: publicRoute,
   getEnrollment: publicRoute,
@@ -640,22 +637,13 @@ const DESCRIPTORS_BY_METHOD: ReadonlyMap<string, DispatchDescriptor> = new Map(
 export const descriptorForMethod = (method: string): DispatchDescriptor | undefined =>
   DESCRIPTORS_BY_METHOD.get(method);
 
-/** One named property of a payload, when it is a string. */
-const nestedTenantId = (value: unknown, property: string): string | undefined => {
-  if (typeof value !== "object" || value === null) return undefined;
-
-  const candidate = Object.entries(value).find(([key]) => key === property)?.[1];
-
-  return typeof candidate === "string" ? candidate : undefined;
-};
-
 /**
  * The tenant id a descriptor points at for one invocation, or undefined when
  * the method declares none or resolves it itself.
  *
- * Extraction is driven entirely by the table: a method whose tenant lives
- * somewhere other than the second argument must say so, and the proxy never
- * guesses from the argument's runtime type.
+ * Extraction is driven entirely by the table: a method whose tenant is not a
+ * plain string argument must declare `"none"` or `"manual"`, and the proxy
+ * never guesses from the argument's runtime type.
  */
 export const tenantIdForDispatch = (
   descriptor: DispatchDescriptor,
@@ -667,7 +655,5 @@ export const tenantIdForDispatch = (
 
   const argument = args[placement.argument];
 
-  if (placement.property === undefined) return typeof argument === "string" ? argument : undefined;
-
-  return nestedTenantId(argument, placement.property);
+  return typeof argument === "string" ? argument : undefined;
 };

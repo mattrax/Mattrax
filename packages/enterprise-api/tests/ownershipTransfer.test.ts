@@ -760,7 +760,9 @@ describe("tenant ownership transfer", () => {
   });
 
   it("lets a target with a custom role cancel without members.write access", async () => {
-    expect(permissionForMethod("cancelTenantOwnershipTransfer")).toBeUndefined();
+    // The endpoint is tenant-scoped (the handler calls requireTenant read), but
+    // cancelling does not require member-management rights.
+    expect(permissionForMethod("cancelTenantOwnershipTransfer")).toBe("tenant.read");
 
     const owner = makeContext();
     const tenant = await createTenant(owner, "acme");
