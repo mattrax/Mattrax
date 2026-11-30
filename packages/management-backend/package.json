@@ -5,9 +5,11 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./windowsCheckinPort": "./src/windowsCheckinPort.ts",
     "./package.json": "./package.json"
   },
   "dependencies": {
+    "@mattrax/dm-windows": "workspace:*",
     "effect": "catalog:"
   },
   "devDependencies": {

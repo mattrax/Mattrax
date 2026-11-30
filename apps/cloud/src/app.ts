@@ -1,5 +1,15 @@
 import "reflect-metadata";
-import { Cause, Context, DateTime, Effect, Exit, Layer, Predicate, Schema, Tracer } from "effect";
+import {
+  Cause,
+  Context,
+  DateTime,
+  Effect,
+  Exit,
+  Layer,
+  Predicate,
+  Schema,
+  Tracer,
+} from "effect";
 import { HttpApiBuilder, OpenApi } from "effect/http-api";
 import { HttpRouter, HttpServer, HttpServerResponse } from "effect/http";
 import { version } from "../package.json" with { type: "json" };
@@ -54,7 +64,8 @@ import {
   DEFAULT_EMAIL_FROM,
   DEFAULT_ONBOARDING_REPLY_TO,
   ONBOARDING_SUPPORT_EMAIL,
-  runMaintenance,
+  ALL_MAINTENANCE_SWEEPS,
+  runMaintenanceSweeps,
   runOnboardingEmails,
   runScheduledBackups,
   runScheduledEntraSync,
@@ -67,6 +78,7 @@ import {
   syncAndroidPoliciesForTenant,
   syncDirectoryGroupsForTenant,
   makeApplePush,
+  makeVppStore,
   makeAppAuth,
   makeAuthLive,
   makeRecoveryStrategy,
@@ -91,10 +103,16 @@ import type { CredentialExpiryNotification } from "@mattrax/enterprise-backend";
 import { appleMdmHandlers, appleMdmRoutes } from "@mattrax/dm-apple";
 import { windowsMdmRoutes, WindowsMdmServiceLive } from "@mattrax/dm-windows";
 import { scepRoutes } from "@mattrax/scep";
-import { AppleMdmConfig, AppleMdmService, AppleMdmTopic } from "@mattrax/dm-apple";
+import { AppleMdmConfig, AppleMdmServicesLive, AppleMdmTopic } from "@mattrax/dm-apple";
 import { ScepService } from "@mattrax/scep";
 import { ManagementBackendEnterpriseLive } from "@mattrax/mdm-apple";
-import { BackgroundDeliveryKeepAlive, ScepRepositoryLive } from "@mattrax/mdm-core";
+import {
+  BackgroundDelivery,
+  BackgroundDeliveryKeepAlive,
+  ScepRepositoryLive,
+} from "@mattrax/mdm-core";
+import type { BackgroundDeliveryService } from "@mattrax/mdm-core";
+import { WindowsCheckinPortFromManagementBackend } from "@mattrax/management-backend/windowsCheckinPort";
 import { managementWebhookOpenApi } from "@mattrax/management-backend-http";
 import {
   Db,
@@ -126,6 +144,7 @@ import {
   hostedAndroidManagementOptions,
   hostedAndroidRouteOptions,
   hostedAzureGraphOptions,
+  hostedBackgroundDeliveryRuntime,
   loginAttemptBackground,
 } from "./runtimeWiring.js";
 import type { CloudflareExecutionContext, RuntimeExecutionContext } from "./runtimeWiring.js";
@@ -818,7 +837,11 @@ const makeAppLayer = (
   env: Env,
   cryptoLayer: CryptoLayer,
   httpClientLayer: Layer.Layer<HttpClient.HttpClient>,
-  cacheHandler: boolean,
+  /**
+   * A host-owned queue. Only supplied when this host caches the whole service
+   * graph; a Worker passes nothing so the graph owns a request-scoped queue.
+   */
+  backgroundDelivery: BackgroundDeliveryService | undefined,
 ) => {
   const androidConfig = androidDeliveryConfig(apiEnv);
 
@@ -949,10 +972,10 @@ const makeAppLayer = (
   const managementBackendLayer = ManagementBackendEnterpriseLive.layer(env.ORIGIN, {
     apns,
     authSecret: env.AUTH_SECRET,
-    // Only a host that caches this layer may share the delivery queue. Workers
-    // rebuild the graph per request, and a queue built in one request cannot
-    // use its I/O from another request ("AsyncLocalStorage bound function").
-    isolateWideDelivery: cacheHandler,
+    // Only a cached host graph injects a queue. Workers rebuild per request,
+    // and queue workers inherit this graph's request-bound I/O, so a queue
+    // cannot be shared across invocations ("AsyncLocalStorage bound function").
+    backgroundDelivery,
     // Tenant-scoped enrollment URLs carry a signed tenant token, so Cloud no
     // longer needs a deployment-wide pin. An explicitly configured pin is kept
     // as a fallback for single-tenant deployments that still use the old
@@ -978,7 +1001,7 @@ const makeAppLayer = (
       Effect.runPromise(
         appleBusinessManager
           .releaseVppLicence({
-            db,
+            store: makeVppStore(db),
             organizationId,
             deviceId,
             adamId,
@@ -1082,19 +1105,19 @@ const makeAppLayer = (
       Layer.provide(Db.layer),
       Layer.provide(azureGraphLayer),
     ),
-    AppleMdmService.layer.pipe(
+    AppleMdmServicesLive.pipe(
       Layer.provide(AppleMdmTopic.layer),
       Layer.provide(managementBackendLayer),
       Layer.provide(appleMdmConfigLayer),
       Layer.provide(appleTrustLayer),
     ),
-    WindowsMdmServiceLive({ origin: env.ORIGIN }).pipe(Layer.provide(managementBackendLayer)),
-    ScepService.pipe(
-      Layer.provide(
-        ScepRepositoryLive.layerWithOptions({ authSecret: env.AUTH_SECRET }).pipe(
-          Layer.provide(Db.layer),
-        ),
-      ),
+    WindowsMdmServiceLive({ origin: env.ORIGIN }).pipe(
+      Layer.provide(WindowsCheckinPortFromManagementBackend),
+      Layer.provide(managementBackendLayer),
+    ),
+    ScepService,
+    ScepRepositoryLive.portsWithOptions({ authSecret: env.AUTH_SECRET }).pipe(
+      Layer.provide(Db.layer),
     ),
     AzureOidcLive(),
     androidManagementLayer(androidConfig, hostedAndroidManagementOptions),
@@ -1258,14 +1281,14 @@ const getAppHandler = (
   env: Env,
   cryptoLayer: CryptoLayer,
   httpClientLayer: Layer.Layer<HttpClient.HttpClient>,
-  cacheHandler: boolean,
+  backgroundDelivery: BackgroundDeliveryService | undefined,
 ) => {
   // SAFETY: makeAppLayer returns the combined router/service layer; the web
   // handler only reads the router and server services from its output. The
   // layer's inferred requirement channel includes framework request services
   // that `toWebHandler` cannot name, so the assertion stays at this boundary.
   return HttpRouter.toWebHandler(
-    makeAppLayer(env, cryptoLayer, httpClientLayer, cacheHandler) as Layer.Layer<
+    makeAppLayer(env, cryptoLayer, httpClientLayer, backgroundDelivery) as Layer.Layer<
       unknown,
       unknown,
       HttpRouter.HttpRouter
@@ -1444,14 +1467,26 @@ export const createApiRuntime = (
     return probes;
   };
 
-  const appHandler = (env: Env) => {
-    if (!options.cacheHandler)
-      return getAppHandler(env, cryptoLayer, httpClientLayer, false);
+  // A cached handler keeps one graph (and its request-bound I/O) for the
+  // process lifetime, so it can own one delivery queue. A Worker rebuilds per
+  // request and must let each graph build its own queue. Construct the runtime
+  // lazily so hosts that never reach the API graph never allocate a queue.
+  const deliveryRuntime = hostedBackgroundDeliveryRuntime(options.cacheHandler === true);
+  let backgroundDelivery: Promise<BackgroundDeliveryService> | undefined;
+  const deliveryQueue = (): Promise<BackgroundDeliveryService> | undefined =>
+    deliveryRuntime
+      ? (backgroundDelivery ??= deliveryRuntime.runPromise(BackgroundDelivery))
+      : undefined;
+
+  const appHandler = async (env: Env) => {
+    const delivery = await deliveryQueue();
+
+    if (!options.cacheHandler) return getAppHandler(env, cryptoLayer, httpClientLayer, delivery);
 
     let handler = handlers.get(env);
 
     if (!handler) {
-      handler = getAppHandler(env, cryptoLayer, httpClientLayer, true);
+      handler = getAppHandler(env, cryptoLayer, httpClientLayer, delivery);
       handlers.set(env, handler);
     }
 
@@ -1554,10 +1589,8 @@ export const createApiRuntime = (
 
           if (trace) requestServices.set(Tracer.ParentSpan.key, trace.span);
 
-          response = await appHandler(env).handler(
-            deviceRequest,
-            Context.makeUnsafe(requestServices),
-          );
+          const handler = await appHandler(env);
+          response = await handler.handler(deviceRequest, Context.makeUnsafe(requestServices));
         }
       } catch (error) {
         uncaught = error;
@@ -1841,8 +1874,11 @@ export const createApiRuntime = (
 
         // Maintenance is allowed to fail without skipping backups: a broken
         // retention query must not leave the fleet without a recent bundle.
+        // Compose the standard sweep set explicitly. A deployment with only
+        // some dependencies can pass an ordered subset here; this job has the
+        // full Enterprise database and Cloud bindings, so it runs every sweep.
         const maintenance = yield* Effect.exit(
-          runMaintenance({
+          runMaintenanceSweeps(ALL_MAINTENANCE_SWEEPS, {
             staleDeviceDays: apiEnv.MAINTENANCE_STALE_DEVICE_DAYS,
             storage,
             auditRetentionDays: apiEnv.MAINTENANCE_AUDIT_RETENTION_DAYS,

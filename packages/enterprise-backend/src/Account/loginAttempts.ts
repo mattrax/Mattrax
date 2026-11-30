@@ -9,6 +9,7 @@ import {
   normalisePath,
 } from "@mattrax/enterprise-domain";
 import type {
+  HeaderRecord,
   LoginAttemptFactor,
   LoginAttemptFailure,
   LoginAttemptMethod,
@@ -140,7 +141,7 @@ export const approximateNetwork = (address: string | null | undefined): string |
 
 /** The bounded client fields for one request, or nulls when the host supplies none. */
 export const loginAttemptClient = (
-  headers: Readonly<Record<string, string | string[] | undefined>>,
+  headers: HeaderRecord,
 ) => {
   const rawUserAgent = headers["user-agent"];
 
@@ -170,7 +171,7 @@ export const PENDING_PROOF_COOKIE = "__Host-effect-auth-pending-proof";
 const SESSION_MODULE_ID = "effect-auth/sessions";
 
 const cookieFrom = (
-  headers: Readonly<Record<string, string | string[] | undefined>>,
+  headers: HeaderRecord,
   name: string,
 ): string | null => {
   const raw = headers["cookie"];
@@ -214,7 +215,7 @@ export const pendingCredentialDigest = (credential: string): Effect.Effect<strin
  */
 export const pendingAttemptSubject = (
   db: EnterpriseDb,
-  headers: Readonly<Record<string, string | string[] | undefined>>,
+  headers: HeaderRecord,
 ): Effect.Effect<string | null> =>
   Effect.gen(function* () {
     const credential = cookieFrom(headers, PENDING_PROOF_COOKIE);
@@ -469,7 +470,7 @@ export const recordObservedLoginAttempt = (
   db: EnterpriseDb,
   input: {
     readonly path: string;
-    readonly headers: Readonly<Record<string, string | string[] | undefined>>;
+    readonly headers: HeaderRecord;
     readonly body: string | null;
   },
 ): Effect.Effect<void> =>

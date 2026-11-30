@@ -6,13 +6,14 @@
   "exports": {
     ".": "./src/index.ts",
     "./messages": "./src/messages.ts",
+    "./port": "./src/port.ts",
     "./syncml": "./src/syncml.ts",
+    "./syncml-schema": "./src/syncmlSchema.ts",
     "./wstep": "./src/wstep.ts",
     "./package.json": "./package.json"
   },
   "dependencies": {
     "@mattrax/crypto": "workspace:*",
-    "@mattrax/management-backend": "workspace:*",
     "@mattrax/soap": "workspace:*",
     "effect": "catalog:"
   },

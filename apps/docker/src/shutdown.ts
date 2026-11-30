@@ -35,6 +35,12 @@ export type ShutdownOptions = {
  * Stop accepting work, drain what is already tracked and close the API request
  * scope -- one Effect with a single deadline.
  *
+ * The API delivery queue is drained through `apiBackgroundTasks`: every accepted
+ * job registers a `waitUntil` promise, so the background-task collector is the
+ * delivery drain path. The queue's runtime scope is process-lifetime and is not
+ * closed here, because its own shutdown grace period is longer than this
+ * deadline and `ManagedRuntime.dispose` cannot be interrupted mid-drain.
+ *
  * Returns the exit code instead of exiting: a failed drain or scope close is
  * logged and reported as a failed shutdown, so an operator cannot mistake it
  * for a clean stop. Reaching the deadline is not a failure by itself: the

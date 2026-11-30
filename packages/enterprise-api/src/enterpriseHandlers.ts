@@ -104,6 +104,7 @@ import {
   BUILT_IN_ROLE_PERMISSIONS,
   BUILT_IN_ROLE_LABELS,
   BUILT_IN_TENANT_ROLES,
+  OWNER_ONLY_PERMISSIONS,
   hasPermission,
   isBuiltInTenantRole,
   EnterpriseLastTenantAccount,
@@ -267,6 +268,7 @@ import {
 } from "@mattrax/enterprise-domain";
 import { DEVICE_HANDOVER_SECRET_KINDS } from "@mattrax/enterprise-domain";
 import type { DeviceHandoverSecretKind } from "@mattrax/enterprise-domain";
+import type { HeaderRecord } from "@mattrax/enterprise-domain";
 import type {
   AttributeSource,
   DevicePreRegistrationImportResponse,
@@ -331,6 +333,7 @@ import {
 import { derivePolicyDelivery, resolvePolicyScopes } from "./policyList.js";
 import { resolvePolicyDeployment } from "./policyDeployment.js";
 import {
+  assertTenantOwnsIds,
   authCredentials,
   authIdentifiers,
   authPending,
@@ -742,6 +745,7 @@ import {
   loadCredentialHealth,
 } from "@mattrax/enterprise-backend";
 import { loadScepCaState } from "@mattrax/enterprise-backend";
+import { makeAbmStore, makeVppStore } from "@mattrax/enterprise-backend";
 import type { ScepCaState } from "@mattrax/enterprise-backend";
 import {
   listTenantBackups as listTenantBackupRuns,
@@ -850,10 +854,7 @@ const {
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
 /** Read one header from either a `Headers` instance or a plain record. */
-const headerValue = (
-  headers: Headers | Readonly<Record<string, string | string[] | undefined>>,
-  name: string,
-): string | undefined => {
+const headerValue = (headers: Headers | HeaderRecord, name: string): string | undefined => {
   if (headers instanceof Headers) return headers.get(name)?.trim() || undefined;
 
   const value = headers[name] ?? headers[name.toLowerCase()];
@@ -2288,19 +2289,6 @@ type MemberJoinedAuditMetadata = {
 };
 
 /**
- * Permissions that stay with owners even when delegated. Custom roles may hold
- * them, but only an owner can create, edit or assign such a role. Every other
- * permission is itself a ceiling: an actor can only grant what their own
- * resolved role already holds.
- */
-const OWNER_ONLY_PERMISSIONS: ReadonlySet<string> = new Set([
-  "tenant.delete",
-  "tenant.export",
-  "backups.read",
-  "backups.write",
-]);
-
-/**
  * Role matrix:
  * - owner: read, write, delete
  * - admin: read, write
@@ -2505,6 +2493,11 @@ export const createEnterpriseService = ({
     apns,
     authSecret,
   });
+
+  // ABM/VPP persistence is supplied by the host. The vendor client and its
+  // service only see these narrow ports, never the Drizzle handle or schema.
+  const abmStore = makeAbmStore(db);
+  const vppStore = makeVppStore(db);
 
   // Webhook delivery resolves the shared HttpClient from the Effect context;
   // there is no per-service fetch seam to configure.
@@ -2964,8 +2957,8 @@ export const createEnterpriseService = ({
         );
 
       if (!isBuiltInOwnerMember(ctx.member)) {
-        const ownerOnly = permissions.filter((permission) =>
-          OWNER_ONLY_PERMISSIONS.has(permission),
+        const ownerOnly = permissions.filter(
+          (permission) => isPermission(permission) && OWNER_ONLY_PERMISSIONS.has(permission),
         );
 
         if (ownerOnly.length)
@@ -4382,91 +4375,55 @@ export const createEnterpriseService = ({
     });
 
   const assertTenantDevices = (tenantId: string, ids: ReadonlyArray<string>) =>
-    Effect.gen(function* () {
-      if (ids.length === 0) return;
-
-      const rows = yield* db
-        .select({ id: schema.device.id })
-        .from(schema.device)
-        .where(
-          and(eq(schema.device.organizationId, tenantId), inArray(schema.device.id, [...ids])),
-        );
-
-      if (rows.length !== new Set(ids).size)
-        return yield* Effect.fail(new EnterpriseNotFound({ message: "Device not found" }));
-    });
+    assertTenantOwnsIds(
+      db,
+      schema.device,
+      tenantId,
+      ids,
+      () => new EnterpriseNotFound({ message: "Device not found" }),
+    );
 
   const assertTenantPolicies = (tenantId: string, ids: ReadonlyArray<string>) =>
-    Effect.gen(function* () {
-      if (ids.length === 0) return;
-
-      const rows = yield* db
-        .select({ id: schema.policy.id })
-        .from(schema.policy)
-        .where(
-          and(eq(schema.policy.organizationId, tenantId), inArray(schema.policy.id, [...ids])),
-        );
-
-      if (rows.length !== new Set(ids).size)
-        return yield* Effect.fail(new EnterpriseNotFound({ message: "Policy not found" }));
-    });
+    assertTenantOwnsIds(
+      db,
+      schema.policy,
+      tenantId,
+      ids,
+      () => new EnterpriseNotFound({ message: "Policy not found" }),
+    );
 
   const assertTenantUsers = (tenantId: string, ids: ReadonlyArray<string>) =>
-    Effect.gen(function* () {
-      if (ids.length === 0) return;
-
-      const rows = yield* db
-        .select({ id: schema.user.id })
-        .from(schema.user)
-        .where(and(eq(schema.user.organizationId, tenantId), inArray(schema.user.id, [...ids])));
-
-      if (rows.length !== new Set(ids).size)
-        return yield* Effect.fail(
-          new EnterpriseBadRequest({
-            message: "One or more users are not in this tenant's directory.",
-          }),
-        );
-    });
+    assertTenantOwnsIds(
+      db,
+      schema.user,
+      tenantId,
+      ids,
+      () =>
+        new EnterpriseBadRequest({
+          message: "One or more users are not in this tenant's directory.",
+        }),
+    );
 
   const assertTenantUserGroups = (tenantId: string, ids: ReadonlyArray<string>) =>
-    Effect.gen(function* () {
-      if (ids.length === 0) return;
-
-      const rows = yield* db
-        .select({ id: schema.userGroup.id })
-        .from(schema.userGroup)
-        .where(
-          and(
-            eq(schema.userGroup.organizationId, tenantId),
-            inArray(schema.userGroup.id, [...ids]),
-          ),
-        );
-
-      if (rows.length !== new Set(ids).size)
-        return yield* Effect.fail(
-          new EnterpriseBadRequest({
-            message: "One or more directory groups are not part of this tenant.",
-          }),
-        );
-    });
+    assertTenantOwnsIds(
+      db,
+      schema.userGroup,
+      tenantId,
+      ids,
+      () =>
+        new EnterpriseBadRequest({
+          message: "One or more directory groups are not part of this tenant.",
+        }),
+    );
 
   const assertTenantApplications = (tenantId: string, ids: ReadonlyArray<string>) =>
-    Effect.gen(function* () {
-      if (ids.length === 0) return;
-
-      const rows = yield* db
-        .select({ id: schema.application.id })
-        .from(schema.application)
-        .where(
-          and(
-            eq(schema.application.organizationId, tenantId),
-            inArray(schema.application.id, [...ids]),
-          ),
-        );
-
-      if (rows.length !== new Set(ids).size)
-        return yield* Effect.fail(new EnterpriseNotFound({ message: "Application not found" }));
-    });
+    assertTenantOwnsIds(
+      db,
+      schema.application,
+      tenantId,
+      ids,
+      () => new EnterpriseNotFound({ message: "Application not found" }),
+    );
 
   const applicationAssignedDeviceIds = (organizationId: string, applicationId: string) =>
     Effect.gen(function* () {
@@ -5132,28 +5089,16 @@ export const createEnterpriseService = ({
     });
 
   const assertTenantGroups = (tenantId: string, ids: ReadonlyArray<string>) =>
-    Effect.gen(function* () {
-      const uniqueIds = [...new Set(ids)];
-
-      if (uniqueIds.length === 0) return;
-
-      const rows = yield* db
-        .select({ id: schema.enterpriseGroup.id })
-        .from(schema.enterpriseGroup)
-        .where(
-          and(
-            eq(schema.enterpriseGroup.organizationId, tenantId),
-            inArray(schema.enterpriseGroup.id, uniqueIds),
-          ),
-        );
-
-      if (rows.length !== uniqueIds.length)
-        return yield* Effect.fail(
-          new EnterpriseBadRequest({
-            message: "One or more child groups are not part of this tenant.",
-          }),
-        );
-    });
+    assertTenantOwnsIds(
+      db,
+      schema.enterpriseGroup,
+      tenantId,
+      ids,
+      () =>
+        new EnterpriseBadRequest({
+          message: "One or more child groups are not part of this tenant.",
+        }),
+    );
 
   /**
    * Verify every new child edge before writing any of them: the target groups
@@ -18899,7 +18844,7 @@ export const createEnterpriseService = ({
             }),
           );
 
-        const abm = yield* loadAppleBusinessManager(db, device.organizationId);
+        const abm = yield* loadAppleBusinessManager(abmStore, device.organizationId);
 
         if (!abm)
           return yield* Effect.fail(
@@ -18942,7 +18887,7 @@ export const createEnterpriseService = ({
             }),
           );
         const signed = yield* mapAppleFailure(readAdeProfileToken({ authSecret, token }));
-        const abm = yield* loadAppleBusinessManager(db, signed.organizationId);
+        const abm = yield* loadAppleBusinessManager(abmStore, signed.organizationId);
 
         if (!abm)
           return yield* Effect.fail(
@@ -20340,7 +20285,9 @@ export const createEnterpriseService = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
 
-        return yield* mapAppleFailure(appleBusinessManagerInfo(db, ctx.organization.id, origin));
+        return yield* mapAppleFailure(
+          appleBusinessManagerInfo(abmStore, ctx.organization.id, origin),
+        );
       }),
     uploadAppleBusinessManagerToken: (request, tenantId, payload) =>
       Effect.gen(function* () {
@@ -20360,7 +20307,7 @@ export const createEnterpriseService = ({
 
         const info = yield* mapAppleFailure(
           saveAppleBusinessManagerToken({
-            db,
+            store: abmStore,
             organizationId: ctx.organization.id,
             authSecret,
             upload: body,
@@ -20379,7 +20326,7 @@ export const createEnterpriseService = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
         yield* mapAppleFailure(
-          clearAppleBusinessManagerToken({ db, organizationId: ctx.organization.id }),
+          clearAppleBusinessManagerToken({ store: abmStore, organizationId: ctx.organization.id }),
         );
         yield* audit(ctx, "abm.token_deleted", "apple_business_manager", ctx.organization.id);
 
@@ -20391,7 +20338,7 @@ export const createEnterpriseService = ({
 
         const result = yield* mapAppleFailure(
           syncAppleBusinessManagerDevices({
-            db,
+            store: abmStore,
             organizationId: ctx.organization.id,
             authSecret,
             config: appleApi ? appleApi : undefined,
@@ -20462,7 +20409,7 @@ export const createEnterpriseService = ({
 
         const result = yield* mapAppleFailure(
           assignAppleBusinessManagerDevice({
-            db,
+            store: abmStore,
             organizationId: ctx.organization.id,
             serial,
             authSecret,
@@ -20489,7 +20436,7 @@ export const createEnterpriseService = ({
               message: "AUTH_SECRET is required to sign ADE profile links.",
             }),
           );
-        const abm = yield* loadAppleBusinessManager(db, ctx.organization.id);
+        const abm = yield* loadAppleBusinessManager(abmStore, ctx.organization.id);
 
         if (!abm)
           return yield* Effect.fail(
@@ -20551,7 +20498,7 @@ export const createEnterpriseService = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
 
-        return yield* mapVppFailure(vppInfo(db, ctx.organization.id));
+        return yield* mapVppFailure(vppInfo(vppStore, ctx.organization.id));
       }),
     uploadVppToken: (request, tenantId, payload) =>
       Effect.gen(function* () {
@@ -20565,7 +20512,7 @@ export const createEnterpriseService = ({
 
         const info = yield* mapVppFailure(
           saveVppToken({
-            db,
+            store: vppStore,
             organizationId: ctx.organization.id,
             authSecret,
             upload: body,
@@ -20582,7 +20529,9 @@ export const createEnterpriseService = ({
     deleteVppToken: (request, tenantId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
-        yield* mapVppFailure(clearVppToken({ db, organizationId: ctx.organization.id }));
+        yield* mapVppFailure(
+          clearVppToken({ store: vppStore, organizationId: ctx.organization.id }),
+        );
         yield* audit(ctx, "vpp.token_deleted", "vpp_token", ctx.organization.id);
 
         return ok;
@@ -20597,7 +20546,7 @@ export const createEnterpriseService = ({
         // are still valid and the catalogue fallback supplies a display name.
         const appMetadata = yield* Effect.gen(function* () {
           if (!authSecret) return undefined;
-          const abm = yield* loadAppleBusinessManager(db, ctx.organization.id);
+          const abm = yield* loadAppleBusinessManager(abmStore, ctx.organization.id);
 
           if (!abm) return undefined;
 
@@ -20624,7 +20573,7 @@ export const createEnterpriseService = ({
 
         const result = yield* mapVppFailure(
           syncVppAssets({
-            db,
+            store: vppStore,
             organizationId: ctx.organization.id,
             authSecret,
             config: appleApi ? appleApi : undefined,
@@ -20706,7 +20655,7 @@ export const createEnterpriseService = ({
         yield* assertResourcesScope(ctx, db, "device", body.devices ?? [], "A device");
         yield* assertResourcesScope(ctx, db, "group", body.groups ?? [], "A group");
 
-        const asset = yield* findVppAsset(db, ctx.organization.id, adamId);
+        const asset = yield* findVppAsset(vppStore, ctx.organization.id, adamId);
 
         if (!asset)
           return yield* Effect.fail(
@@ -20761,7 +20710,7 @@ export const createEnterpriseService = ({
         for (const device of appleDevices) {
           const outcome = yield* mapVppFailure(
             assignVppLicence({
-              db,
+              store: vppStore,
               organizationId: ctx.organization.id,
               deviceId: device.id,
               adamId,
@@ -20848,7 +20797,7 @@ export const createEnterpriseService = ({
         for (const deviceId of body.devices) {
           const outcome = yield* mapVppFailure(
             releaseVppLicence({
-              db,
+              store: vppStore,
               organizationId: ctx.organization.id,
               deviceId,
               adamId,
@@ -30681,7 +30630,7 @@ export const createEnterpriseService = ({
                   }),
                 );
 
-              const asset = yield* findVppAssetByStoreId(db, ctx.organization.id, storeId);
+              const asset = yield* findVppAssetByStoreId(vppStore, ctx.organization.id, storeId);
 
               if (!asset) {
                 skipped += storeDevices.length;
@@ -30694,7 +30643,7 @@ export const createEnterpriseService = ({
               for (const device of storeDevices) {
                 const outcome = yield* mapVppFailure(
                   assignVppLicence({
-                    db,
+                    store: vppStore,
                     organizationId: ctx.organization.id,
                     deviceId: device.id,
                     adamId: storeId,

@@ -1,0 +1,246 @@
+import type { Effect } from "effect";
+
+/**
+ * Persistence port for Apple Apps and Books (VPP).
+ *
+ * The service owns the Apple protocol, licence accounting and catalogue
+ * reconciliation; this port is the only way it touches tenant rows. A host
+ * implements it with its own database (see `@mattrax/enterprise-backend`), so
+ * the vendor client has no Drizzle or schema dependency.
+ */
+
+export type VppStatus = "unconfigured" | "active" | "error";
+
+export type VppAssignmentState = "assigned" | "revoked" | "failed";
+
+/** The tenant's stored content token and sync state. */
+export type VppTenantRecord = {
+  readonly organizationId: string;
+  readonly encryptedToken: string;
+  readonly tokenExpiry: Date | null;
+  readonly appleOrgId: string | null;
+  readonly status: VppStatus;
+  readonly lastSyncedAt: Date | null;
+  readonly lastError: string | null;
+  readonly createdAt: Date;
+  readonly updatedAt: Date;
+};
+
+export type VppTenantPatch = Partial<{
+  encryptedToken: string;
+  tokenExpiry: Date | null;
+  appleOrgId: string | null;
+  status: VppStatus;
+  lastSyncedAt: Date | null;
+  lastError: string | null;
+  updatedAt: Date;
+}>;
+
+/** The catalogue columns licence sync needs to match a purchased app. */
+export type VppCatalogueEntry = {
+  readonly id: string;
+  readonly name: string;
+  readonly bundleId: string | null;
+  readonly storeId: string | null;
+};
+
+/** Fields a purchased app may update on an existing catalogue entry. */
+export type VppCataloguePatch = Partial<{
+  name: string;
+  bundleId: string | null;
+}>;
+
+/**
+ * A catalogue entry the sync creates for a purchased App Store app.
+ *
+ * The port carries the full provenance, not just the display fields: every
+ * adapter must create an Apple store entry with no uploaded artefact, so a
+ * second host cannot produce a row the install UI cannot use.
+ */
+export type VppCatalogueInsert = {
+  readonly name: string;
+  readonly bundleId: string | null;
+  readonly storeId: string;
+  readonly platform: "apple";
+  readonly source: "store";
+  readonly version: null;
+  readonly manifestUrl: null;
+  readonly fileName: null;
+  readonly contentType: null;
+  readonly size: null;
+  readonly sha256: null;
+  readonly r2Key: null;
+  readonly notes: string;
+};
+
+/** A licence pool reported by Apple. */
+export type VppAssetRecord = {
+  readonly organizationId: string;
+  readonly adamId: string;
+  readonly name: string;
+  readonly bundleId: string | null;
+  readonly totalLicenses: number;
+  readonly availableLicenses: number;
+  readonly assignedLicenses: number;
+  readonly retiredLicenses: number;
+  readonly pricingParam: string | null;
+  readonly deviceAssignable: boolean;
+  readonly revocable: boolean;
+  readonly productType: string | null;
+  /** Opaque Apple JSON; the tenant column is untyped. */
+  readonly supportedPlatforms: unknown;
+  readonly lastSyncedAt: Date | null;
+  readonly createdAt: Date;
+  readonly updatedAt: Date;
+};
+
+export type VppAssetPatch = Partial<{
+  name: string;
+  bundleId: string | null;
+  totalLicenses: number;
+  availableLicenses: number;
+  assignedLicenses: number;
+  retiredLicenses: number;
+  pricingParam: string | null;
+  deviceAssignable: boolean;
+  revocable: boolean;
+  productType: string | null;
+  supportedPlatforms: unknown;
+  lastSyncedAt: Date | null;
+  updatedAt: Date;
+}>;
+
+export type VppAssetInsert = VppAssetPatch & {
+  readonly adamId: string;
+  readonly createdAt: Date;
+};
+
+/** The device columns licence assignment needs. */
+export type VppDeviceRecord = {
+  readonly id: string;
+  readonly serial: string | null;
+};
+
+/** A device-to-asset assignment row. */
+export type VppAssignmentRecord = {
+  readonly organizationId: string;
+  readonly deviceId: string;
+  readonly adamId: string;
+  readonly serial: string;
+  readonly pricingParam: string | null;
+  readonly state: VppAssignmentState;
+  readonly eventId: string | null;
+  readonly lastError: string | null;
+  readonly createdAt: Date;
+  readonly updatedAt: Date;
+};
+
+export type VppAssignmentPatch = Partial<{
+  serial: string;
+  pricingParam: string | null;
+  state: VppAssignmentState;
+  eventId: string | null;
+  lastError: string | null;
+  updatedAt: Date;
+}>;
+
+export type VppAssignmentInsert = VppAssignmentPatch & {
+  readonly deviceId: string;
+  readonly adamId: string;
+  readonly createdAt: Date;
+};
+
+/**
+ * Tenant-scoped persistence used by the Apps and Books service. `listTenants`
+ * is the only cross-tenant read, and it exists solely for the scheduled sync.
+ */
+export interface VppStore {
+  readonly loadTenant: (
+    organizationId: string,
+  ) => Effect.Effect<VppTenantRecord | undefined, unknown>;
+
+  /**
+   * Every tenant token, including unconfigured and errored rows. The scheduled
+   * sync filters for the due/active subset itself.
+   */
+  readonly listTenants: () => Effect.Effect<ReadonlyArray<VppTenantRecord>, unknown>;
+
+  /**
+   * Insert a tenant with the host's defaults plus `patch`. The service always
+   * includes `updatedAt`, so adapters only need to persist it.
+   */
+  readonly insertTenant: (
+    organizationId: string,
+    patch: VppTenantPatch,
+  ) => Effect.Effect<void, unknown>;
+
+  /**
+   * Update an existing tenant; does nothing when the row is absent. The
+   * service always includes `updatedAt`, so adapters only need to persist it.
+   */
+  readonly updateTenant: (
+    organizationId: string,
+    patch: VppTenantPatch,
+  ) => Effect.Effect<void, unknown>;
+
+  /** Delete the token, its licence pools and device assignments. */
+  readonly deleteTenant: (organizationId: string) => Effect.Effect<void, unknown>;
+
+  readonly listCatalogue: (
+    organizationId: string,
+  ) => Effect.Effect<ReadonlyArray<VppCatalogueEntry>, unknown>;
+
+  readonly insertCatalogue: (
+    organizationId: string,
+    entry: VppCatalogueInsert,
+  ) => Effect.Effect<void, unknown>;
+
+  readonly updateCatalogue: (
+    organizationId: string,
+    id: string,
+    patch: VppCataloguePatch,
+  ) => Effect.Effect<void, unknown>;
+
+  readonly listAssets: (
+    organizationId: string,
+  ) => Effect.Effect<ReadonlyArray<VppAssetRecord>, unknown>;
+
+  readonly findAsset: (
+    organizationId: string,
+    adamId: string,
+  ) => Effect.Effect<VppAssetRecord | undefined, unknown>;
+
+  readonly insertAsset: (
+    organizationId: string,
+    asset: VppAssetInsert,
+  ) => Effect.Effect<void, unknown>;
+
+  readonly updateAsset: (
+    organizationId: string,
+    adamId: string,
+    patch: VppAssetPatch,
+  ) => Effect.Effect<void, unknown>;
+
+  readonly findDevice: (
+    organizationId: string,
+    deviceId: string,
+  ) => Effect.Effect<VppDeviceRecord | undefined, unknown>;
+
+  readonly findAssignment: (
+    organizationId: string,
+    deviceId: string,
+    adamId: string,
+  ) => Effect.Effect<VppAssignmentRecord | undefined, unknown>;
+
+  readonly insertAssignment: (
+    organizationId: string,
+    assignment: VppAssignmentInsert,
+  ) => Effect.Effect<void, unknown>;
+
+  readonly updateAssignment: (
+    organizationId: string,
+    deviceId: string,
+    adamId: string,
+    patch: VppAssignmentPatch,
+  ) => Effect.Effect<void, unknown>;
+}

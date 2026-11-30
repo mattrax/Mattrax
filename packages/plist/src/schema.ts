@@ -10,25 +10,19 @@ export class PlistSerializeError extends Data.TaggedError("PlistSerializeError")
   cause?: unknown;
 }> {}
 
-export type PlistValue =
-  | string
-  | number
-  | boolean
-  | Date
-  | Uint8Array
-  | ArrayBuffer
-  | readonly PlistValue[]
-  | { readonly [key: string]: PlistValue };
-
-export const PlistValue: Schema.Decoder<PlistValue> = Schema.suspend(() =>
+/**
+ * A property-list value. The recursive shape is declared once, by the schema;
+ * the TypeScript type is derived from it.
+ */
+export const PlistValue = Schema.Tree(
   Schema.Union([
     Schema.String,
     Schema.Finite,
     Schema.Boolean,
     Schema.Date,
-    Schema.instanceOf(Uint8Array),
+    Schema.Uint8Array,
     Schema.instanceOf(ArrayBuffer),
-    Schema.Array(PlistValue),
-    Schema.Record(Schema.String, PlistValue),
   ]),
 );
+
+export type PlistValue = typeof PlistValue.Type;

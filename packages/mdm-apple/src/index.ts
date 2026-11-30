@@ -153,7 +153,6 @@ import { ScepRepositoryLive } from "@mattrax/mdm-core";
 import {
   BackgroundDelivery,
   BackgroundDeliveryLive,
-  SharedBackgroundDeliveryLive,
   deliverQueuedWebhook,
   enqueueWebhookEvent,
 } from "@mattrax/mdm-core";
@@ -7821,13 +7820,21 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
     options?: {
       readonly apns?: ApnsService.Service;
       readonly webhookFetch?: typeof globalThis.fetch;
+      /**
+       * Options for the queue this layer builds when `backgroundDelivery` is
+       * omitted. Mutually exclusive with `backgroundDelivery`.
+       */
       readonly deliveryQueue?: BackgroundDeliveryOptions;
       /**
-       * Share one delivery queue across rebuilt request layers. Enable this in
-       * a hosted runtime; tests and short-lived hosts keep the scoped queue so
-       * disposing the layer still drains its work.
+       * A queue already built in a host scope that outlives rebuilt request
+       * graphs. Only a host with a real process lifetime (a cached handler or
+       * `ManagedRuntime`) may share one: worker fibers inherit the context of
+       * the graph that first enqueued, so a Worker that rebuilds per request
+       * must omit this and let each graph own a request-scoped queue. The
+       * owner closes that scope to drain the queue. Mutually exclusive with
+       * `deliveryQueue`.
        */
-      readonly isolateWideDelivery?: boolean;
+      readonly backgroundDelivery?: BackgroundDeliveryService;
       readonly authSecret?: string;
       readonly windowsOrganizationId?: string;
       readonly requireWindowsDeviceIdentity?: boolean;
@@ -7840,8 +7847,13 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
       readonly enrollmentProfileTtlSeconds?: number;
       readonly auditCheckinCoalesceWindowMs?: number;
     },
-  ) =>
-    Layer.effect(
+  ) => {
+    if (options?.backgroundDelivery && options.deliveryQueue)
+      throw new Error(
+        "ManagementBackendEnterpriseLive.layer: pass backgroundDelivery or deliveryQueue, not both",
+      );
+
+    return Layer.effect(
       ManagementBackend,
       Effect.gen(function* () {
         const db = yield* Db;
@@ -7856,11 +7868,12 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
       }),
     ).pipe(
       Layer.provideMerge(
-        options?.isolateWideDelivery
-          ? SharedBackgroundDeliveryLive(options.deliveryQueue)
+        options?.backgroundDelivery
+          ? Layer.succeed(BackgroundDelivery, options.backgroundDelivery)
           : BackgroundDeliveryLive(options?.deliveryQueue),
       ),
     );
+  };
 }
 
 export const policyHash = jsonHash;

@@ -26,6 +26,7 @@ import {
 } from "@mattrax/enterprise-domain";
 import type {
   EnterpriseAuthFailure,
+  HeaderRecord,
   Permission,
   StepUpAction,
   StepUpMethod,
@@ -65,7 +66,7 @@ import {
 import { captureSessionContext } from "../Account/sessions.ts";
 import { signToken, verifyToken } from "@mattrax/enterprise-tokens";
 
-type HeadersRecord = Record<string, string | string[] | undefined>;
+type HeadersRecord = HeaderRecord;
 
 const SessionReference = Schema.Struct({ sessionId: Schema.optional(Schema.String) });
 
@@ -1517,7 +1518,11 @@ export const makeEnterpriseAuthLive = (options: EnterpriseAuthOptions) =>
                 new EnterpriseBadRequest({ message: "Enter the six-digit code" }),
               );
 
-            const challenge = yield* verifyToken(authSecret, body.challenge ?? "").pipe(
+            const challenge = yield* verifyToken(
+              authSecret,
+              body.challenge ?? "",
+              "email-verify-code",
+            ).pipe(
               Effect.catch(() =>
                 Effect.fail(
                   new EnterpriseBadRequest({
@@ -1531,8 +1536,6 @@ export const makeEnterpriseAuthLive = (options: EnterpriseAuthOptions) =>
 
             if (
               challenge.exp <= now ||
-              challenge.purpose !== "email-verify-code" ||
-              codeHash === undefined ||
               challenge.sub !== user.id ||
               challenge.email.toLowerCase() !== user.email.toLowerCase()
             )
@@ -1565,13 +1568,13 @@ export const makeEnterpriseAuthLive = (options: EnterpriseAuthOptions) =>
           }
 
           const now = DateTime.toEpochMillis(yield* DateTime.now);
-          const payload = yield* verifyToken(authSecret, body.token ?? "").pipe(
+          const payload = yield* verifyToken(authSecret, body.token ?? "", "email-verify").pipe(
             Effect.catch(() =>
               Effect.fail(new EnterpriseBadRequest({ message: "Invalid or expired token" })),
             ),
           );
 
-          if (payload.exp <= now || payload.purpose !== "email-verify")
+          if (payload.exp <= now)
             return yield* Effect.fail(
               new EnterpriseBadRequest({ message: "Invalid or expired token" }),
             );

@@ -557,7 +557,7 @@ const readSignupState = (
   state: string,
 ): Effect.Effect<AndroidSignupState, AndroidDeliveryError> =>
   Effect.gen(function* () {
-    const payload = yield* verifyToken(authSecret, state).pipe(
+    const payload = yield* verifyToken(authSecret, state, "android-signup").pipe(
       Effect.mapError(
         (cause) =>
           new AndroidDeliveryError({
@@ -568,19 +568,11 @@ const readSignupState = (
       ),
     );
 
-    if (payload.purpose !== SIGNUP_STATE_PURPOSE || payload.exp <= Date.now())
+    if (payload.exp <= Date.now())
       return yield* Effect.fail(
         new AndroidDeliveryError({
           kind: "invalid_state",
           message: "The Android signup state has expired.",
-        }),
-      );
-
-    if (!payload.nonce)
-      return yield* Effect.fail(
-        new AndroidDeliveryError({
-          kind: "invalid_state",
-          message: "The Android signup state is incomplete.",
         }),
       );
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   BUILT_IN_ROLE_PERMISSIONS,
+  OWNER_ONLY_PERMISSIONS,
   PERMISSIONS,
   builtInRolePermissions,
   credentialPermissions,
@@ -22,6 +23,19 @@ describe("RBAC catalogue", () => {
     expect(builtInRolePermissions("owner,auditor").size).toBe(PERMISSIONS.length);
     expect(hasAnyWritePermission(builtInRolePermissions("member"))).toBe(false);
     expect(hasAnyWritePermission(builtInRolePermissions("admin"))).toBe(true);
+  });
+
+  it("keeps the owner-only ceiling in one place", () => {
+    expect([...OWNER_ONLY_PERMISSIONS].sort()).toEqual([
+      "backups.read",
+      "backups.write",
+      "tenant.delete",
+      "tenant.export",
+    ]);
+    expect([...OWNER_ONLY_PERMISSIONS].every(isPermission)).toBe(true);
+    expect(
+      BUILT_IN_ROLE_PERMISSIONS.admin.some((permission) => OWNER_ONLY_PERMISSIONS.has(permission)),
+    ).toBe(false);
   });
 
   it("validates and labels permissions", () => {
