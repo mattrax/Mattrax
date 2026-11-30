@@ -540,6 +540,7 @@ import {
 import type { DeviceActivitySourceKeyset } from "@mattrax/enterprise-backend";
 import {
   clearTenantAccountDirectoryState,
+  descriptorForMethod,
   hasOwnerRole,
   isBuiltInOwnerMember,
   isUnscopedMember,
@@ -548,6 +549,8 @@ import {
   permissionForMethod,
   RequiredPermission,
   resolveTenantRoleFrom,
+  tenantIdForDispatch,
+  UNMAPPED_METHOD_PERMISSION,
 } from "@mattrax/enterprise-identity";
 import {
   directoryProviderRegistry,
@@ -1340,7 +1343,12 @@ type WithoutDeploymentServices<S> = {
     : S[K];
 };
 
-function wrapServiceErrors<S extends object>(
+/**
+ * Wraps a service so each method dispatches with its descriptor's permission
+ * and tenant placement. Exported so tests can exercise methods outside the
+ * contract, including the fail-closed path for a name with no descriptor.
+ */
+export function wrapServiceErrors<S extends object>(
   service: S,
   permissions: boolean | undefined,
   fallbackAnalytics: EnterpriseAnalytics | undefined,
@@ -1348,14 +1356,14 @@ function wrapServiceErrors<S extends object>(
   observeMcpActivity: McpActivityObserver | undefined,
   r2: R2["Service"],
 ): WithoutDeploymentServices<S>;
-function wrapServiceErrors<S extends object>(
+export function wrapServiceErrors<S extends object>(
   service: S,
   permissions?: boolean,
   fallbackAnalytics?: EnterpriseAnalytics,
   diagnostics?: EnterpriseErrorDiagnostics["Service"],
   observeMcpActivity?: McpActivityObserver,
 ): S;
-function wrapServiceErrors<S extends object>(
+export function wrapServiceErrors<S extends object>(
   service: S,
   permissions = false,
   fallbackAnalytics?: EnterpriseAnalytics,
@@ -1375,12 +1383,26 @@ function wrapServiceErrors<S extends object>(
 
         if (!Effect.isEffect(result)) return result;
         const method = String(property);
-        const permission = permissions ? permissionForMethod(method) : undefined;
-        const tenantId = Schema.is(Schema.String)(args[1]) ? args[1] : undefined;
+        // The descriptor, not the argument's runtime type, says where this
+        // method's tenant id lives. Methods with no tenant (`"none"`) or one
+        // the handler resolves itself (`"manual"`) get no RequiredPermission.
+        const descriptor = permissions ? descriptorForMethod(method) : undefined;
+        // A name with no descriptor is unknown, not account-scoped: attach the
+        // unmapped permission so `requireTenant` denies it instead of falling
+        // back to coarse read/write access. Known methods attach their
+        // permission only when the descriptor yields a tenant for this
+        // invocation; account/public and "none"/"manual" placements have none.
+        const permission =
+          descriptor !== undefined
+            ? (descriptor.permission ?? undefined)
+            : permissions
+              ? UNMAPPED_METHOD_PERMISSION
+              : undefined;
+        const tenantId = descriptor ? tenantIdForDispatch(descriptor, args) : undefined;
         const startedAt = Date.now();
 
         const mapped =
-          permission && tenantId
+          permission !== undefined && (descriptor === undefined || tenantId !== undefined)
             ? Effect.provideService(result, RequiredPermission, {
                 permission,
                 method,
