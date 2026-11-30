@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@effect/platform-node": "catalog:",
+    "@mattrax/apns": "workspace:*",
     "@mattrax/cloud-services": "workspace:*",
     "effect": "catalog:",
     "mysql2": "catalog:"

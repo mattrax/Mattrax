@@ -4,7 +4,7 @@ import type { Schema } from "effect";
 import { FetchHttpClient, HttpRouter, HttpServerResponse } from "effect/http";
 import { MysqlClient } from "@effect/sql-mysql2";
 import { NodeRuntime } from "@effect/platform-node";
-import { NodePushTransport } from "@mattrax/apns";
+import { NodePushTransport } from "@mattrax/apns/node";
 import {
   billingWebhookRoutes,
   deploymentLicenseIdForKeyHash,

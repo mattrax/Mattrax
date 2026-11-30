@@ -49,7 +49,9 @@ Worker, so they only need to be set once (for example with `cf secrets put`):
 - `AUTH_SECRET`, `TRUSTED_ORIGINS`, the Stripe keys, Apple/Android/Entra
   credentials and `POSTHOG_*` as used by production.
 - `SERVICES_TOKEN` on the API Worker, matching the services deployment. It
-  authorises hosted billing and signs APNs relay requests.
+  authorises hosted billing and signs APNs relay requests from the Cloudflare
+  Worker. The relay stays in the Cloudflare topology until the hosted API moves
+  to the Node/Railway host, which sends APNs directly.
 - `DEV_MAILBOX_SECRET` on **both** Workers. Previews opt into
   `DEV_MAILBOX=true` + `DEV_MAILBOX_ALLOW_REMOTE=true`, which requires this
   secret; it lets a tester read sign-up codes from `/api/debug/emails` without
@@ -69,8 +71,26 @@ relay requests, so the two releases must move together:
 3. Remove the legacy standalone relay secret once Cloud is signing with
    `SERVICES_TOKEN`. The unsupported `apps/apns-relay` host has been retired.
 
-A self-hosted deployment is unaffected: it authenticates the relay and billing
-with `MATTRAX_LICENSE_KEY` and needs no coordinated rollout.
+A self-hosted deployment is unaffected: it sends APNs directly and uses
+`MATTRAX_LICENSE_KEY` for billing only, so it needs no coordinated rollout.
+
+### Hosted API migration (Cloudflare → Railway)
+
+The Cloudflare API Worker cannot attach a different client certificate to a
+per-tenant `fetch`, so hosted APNs delivery continues through the relay while
+it runs on Workers. The Node host used by Railway builds the same runtime with
+`directApns()` and a process-lifetime background queue:
+
+1. Point the Railway API at the same MySQL, R2 endpoint and secrets as the
+   Worker. Keep `SERVICES_TOKEN` for billing while both hosts run.
+2. Deploy the Node host and move `/api`, `/mdm` and `/scim` traffic to it.
+   Its pushes use each tenant's certificate over HTTP/2 and no longer call the
+   relay.
+3. Drain the Worker, then remove its routes and (once no Worker sends pushes)
+   the relay's `SERVICES_TOKEN` use. Billing still uses the services token.
+
+Roll back by restoring the Worker routes; the relay is stateless and needs no
+migration. A self-hosted image needs no changes for either step.
 
 ## Cloudflare resources
 

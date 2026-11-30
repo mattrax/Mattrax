@@ -9,13 +9,15 @@ A deployment picks one transport and provides `ApnsService`:
 
 | Transport                                                   | Use case                                                                                                                                                         |
 | ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `NodePushTransport` (`ApnsServiceNode` / `ApnsServiceLive`) | Self-hosted and single-certificate deployments. Attaches the tenant certificate through `node:https` HTTP/2.                                                     |
+| `NodePushTransport` (`ApnsServiceNode` / `ApnsServiceLive`) | Node hosts (self-hosted and Railway). Import from `@mattrax/apns/node`; attaches the tenant certificate through `node:http2`, one session per push.              |
 | `MtlsPushTransport` (`ApnsServiceMtls`)                     | Whitelabel Workers with a preconfigured mTLS Fetcher binding (one binding per certificate).                                                                      |
 | `RelayPushTransport` (`ApnsServiceRelay`)                   | Hosted multi-tenant Cloud. POSTs an HMAC-SHA256 signed request to the services APNs relay because a single Worker cannot select a client certificate per tenant. |
 | `NoopPushTransport` (`ApnsServiceNoop`)                     | Fallback when no transport is configured. `push` fails with a clear `ApnsError`; devices still poll so declarative management converges.                         |
 
-Cloud uses the relay when `SERVICES_TOKEN` is set, signing with that token as
-the HMAC key; the relay URL is derived from the hosted services origin.
+The Worker entry (`@mattrax/apns`) deliberately does not export the direct
+transport, so a Worker bundle cannot pull in `node:http2`. Cloud uses the relay
+when `SERVICES_TOKEN` is set, signing with that token as the HMAC key; the relay
+URL is derived from the hosted services origin.
 Self-hosted installs authenticate with `MATTRAX_LICENSE_KEY`. Without either it
 falls back to the no-op transport.
 
