@@ -21,7 +21,13 @@ export class AppleMdmTrust extends Context.Service<AppleMdmTrust, AppleMdmTrustS
   "@mattrax/dm-apple/AppleMdmTrust",
 ) {}
 
-export const AppleMdmTrustDefault: Layer.Layer<AppleMdmTrust> = Layer.succeed(
+/**
+ * Deliberate opt-out for hosts that do not configure device message signatures.
+ *
+ * A host must provide this (or a real `AppleMdmTrust`) at its composition
+ * root; `AppleSignature` never silently falls back to unverified messages.
+ */
+export const AppleMdmTrustDisabled: Layer.Layer<AppleMdmTrust> = Layer.succeed(
   AppleMdmTrust,
   AppleMdmTrust.of({
     requireSignature: false,

@@ -5,6 +5,7 @@ import * as asn1js from "asn1js";
 import * as pkijs from "pkijs";
 import { createScepChallenge, verifyScepChallenge } from "../challenge.js";
 import { ScepService } from "../service.js";
+import { ScepRepositoryPorts } from "../repository.js";
 import type { ScepRepository } from "../repository.js";
 import { ScepError } from "../schema.js";
 import {
@@ -267,10 +268,11 @@ async function makeScepHandler(secret: string) {
       }),
   });
 
-  const serviceLayer = ScepService.pipe(Layer.provideMerge(repoLayer));
-
   const { handler } = HttpRouter.toWebHandler(
-    (await import("../routes.js")).scepRoutes.pipe(Layer.provideMerge(serviceLayer)),
+    (await import("../routes.js")).scepRoutes.pipe(
+      Layer.provideMerge(ScepService),
+      Layer.provideMerge(ScepRepositoryPorts.pipe(Layer.provide(repoLayer))),
+    ),
   );
 
   return { handler, caCert, caKeyPair };

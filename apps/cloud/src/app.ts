@@ -54,7 +54,8 @@ import {
   DEFAULT_EMAIL_FROM,
   DEFAULT_ONBOARDING_REPLY_TO,
   ONBOARDING_SUPPORT_EMAIL,
-  runMaintenance,
+  ALL_MAINTENANCE_SWEEPS,
+  runMaintenanceSweeps,
   runOnboardingEmails,
   runScheduledBackups,
   runScheduledEntraSync,
@@ -91,7 +92,7 @@ import type { CredentialExpiryNotification } from "@mattrax/enterprise-backend";
 import { appleMdmHandlers, appleMdmRoutes } from "@mattrax/dm-apple";
 import { windowsMdmRoutes, WindowsMdmServiceLive } from "@mattrax/dm-windows";
 import { scepRoutes } from "@mattrax/scep";
-import { AppleMdmConfig, AppleMdmService, AppleMdmTopic } from "@mattrax/dm-apple";
+import { AppleMdmConfig, AppleMdmServicesLive, AppleMdmTopic } from "@mattrax/dm-apple";
 import { ScepService } from "@mattrax/scep";
 import { ManagementBackendEnterpriseLive } from "@mattrax/mdm-apple";
 import { WindowsCheckinPortFromManagementBackend } from "@mattrax/management-backend/windowsCheckinPort";
@@ -1083,7 +1084,7 @@ const makeAppLayer = (
       Layer.provide(Db.layer),
       Layer.provide(azureGraphLayer),
     ),
-    AppleMdmService.layer.pipe(
+    AppleMdmServicesLive.pipe(
       Layer.provide(AppleMdmTopic.layer),
       Layer.provide(managementBackendLayer),
       Layer.provide(appleMdmConfigLayer),
@@ -1093,12 +1094,9 @@ const makeAppLayer = (
       Layer.provide(WindowsCheckinPortFromManagementBackend),
       Layer.provide(managementBackendLayer),
     ),
-    ScepService.pipe(
-      Layer.provide(
-        ScepRepositoryLive.layerWithOptions({ authSecret: env.AUTH_SECRET }).pipe(
-          Layer.provide(Db.layer),
-        ),
-      ),
+    ScepService,
+    ScepRepositoryLive.portsWithOptions({ authSecret: env.AUTH_SECRET }).pipe(
+      Layer.provide(Db.layer),
     ),
     AzureOidcLive(),
     androidManagementLayer(androidConfig, hostedAndroidManagementOptions),
@@ -1845,8 +1843,11 @@ export const createApiRuntime = (
 
         // Maintenance is allowed to fail without skipping backups: a broken
         // retention query must not leave the fleet without a recent bundle.
+        // Compose the standard sweep set explicitly. A deployment with only
+        // some dependencies can pass an ordered subset here; this job has the
+        // full Enterprise database and Cloud bindings, so it runs every sweep.
         const maintenance = yield* Effect.exit(
-          runMaintenance({
+          runMaintenanceSweeps(ALL_MAINTENANCE_SWEEPS, {
             staleDeviceDays: apiEnv.MAINTENANCE_STALE_DEVICE_DAYS,
             storage,
             auditRetentionDays: apiEnv.MAINTENANCE_AUDIT_RETENTION_DAYS,

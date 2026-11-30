@@ -1,8 +1,9 @@
 import { describe, it, expect } from "vitest";
 import { ByteSize, Effect, Layer } from "effect";
 import { HttpRouter } from "effect/http";
-import { scepRoutesWith } from "../routes.js";
+import { scepGetCACapsRoutes, scepGetCACertRoutes, scepRoutesWith } from "../routes.js";
 import { ScepService } from "../service.js";
+import { ScepCaStore, ScepRepositoryPorts } from "../repository.js";
 import type { ScepRepository } from "../repository.js";
 import { ScepError } from "../schema.js";
 import { certToPem } from "../pkcs7.js";
@@ -23,12 +24,54 @@ async function makeScepHandler(
   repoLayer: Layer.Layer<ScepRepository>,
   maxBodySize?: ByteSize.ByteSize,
 ) {
-  const serviceLayer = ScepService.pipe(Layer.provideMerge(repoLayer));
-  const appLayer = scepRoutesWith(maxBodySize).pipe(Layer.provideMerge(serviceLayer));
+  const appLayer = scepRoutesWith(maxBodySize).pipe(
+    Layer.provideMerge(ScepService),
+    Layer.provideMerge(ScepRepositoryPorts.pipe(Layer.provide(repoLayer))),
+  );
   const { handler } = HttpRouter.toWebHandler(appLayer);
 
   return handler;
 }
+
+describe("operation-scoped SCEP route layers", () => {
+  it("serves GetCACaps with no persistence port", async () => {
+    const { handler } = HttpRouter.toWebHandler(
+      scepGetCACapsRoutes.pipe(Layer.provideMerge(ScepService)),
+    );
+
+    const response = await handler(new Request(`${SCEP_URL}?operation=GetCACaps`));
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain("SHA-256");
+  });
+
+  it("serves GetCACert with only the CA store", async () => {
+    const keyPair = await generateKeyPair();
+    const caCert = await createTestCaCert(keyPair, "Scoped Route CA");
+    const privateKeyJwk = await crypto.subtle.exportKey("jwk", keyPair.privateKey);
+    const caStore = Layer.succeed(
+      ScepCaStore,
+      ScepCaStore.of({
+        getCa: () => Effect.succeed({ certPem: certToPem(caCert), privateKeyJwk }),
+        saveCa: (_scope, candidate) => Effect.succeed(candidate),
+        replaceCa: (_scope, candidate) => Effect.succeed(candidate),
+        rotateCa: (_scope, candidate) => Effect.succeed(candidate),
+        trustedCaCertificates: () => Effect.succeed([]),
+        listRetiredCa: () => Effect.succeed([]),
+      }),
+    );
+
+    const { handler } = HttpRouter.toWebHandler(
+      scepGetCACertRoutes.pipe(Layer.provideMerge(ScepService), Layer.provideMerge(caStore)),
+    );
+
+    const response = await handler(new Request(`${SCEP_URL}?operation=GetCACert`));
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toContain("application/x-x509-ca-cert");
+    expect((await response.arrayBuffer()).byteLength).toBeGreaterThan(0);
+  });
+});
 
 describe("SCEP routes", () => {
   describe("GET /mdm/apple/scep/:organizationId", () => {
