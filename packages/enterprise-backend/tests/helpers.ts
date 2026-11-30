@@ -57,9 +57,10 @@ type DrizzleTable = MySqlTable;
 
 const isDrizzleTable = (value: unknown): value is DrizzleTable => value instanceof MySqlTable;
 
+// oxlint-disable-next-line quality/no-chained-type-assertions -- Entries are filtered by the runtime table predicate immediately above.
 const defaultTables = Object.fromEntries(
   Object.entries(schema).filter(([, value]) => isDrizzleTable(value)),
-);
+) as unknown as Record<string, DrizzleTable>;
 
 export type TestDb = EnterpriseDb & {
   readonly store: Record<string, any[]>;

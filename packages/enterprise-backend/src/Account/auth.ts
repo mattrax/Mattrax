@@ -1,11 +1,13 @@
 import { Auth, Hooks, Passkey, Sessions, Totp } from "@yielded/auth";
+import type { SessionApi } from "@yielded/auth/Auth";
 import { makeAppAuth as makeDomainAppAuth } from "@mattrax/enterprise-domain";
 import {
   appSessionConfiguration,
   PASSKEY_MODULE_ID,
   TOTP_MODULE_ID,
 } from "@mattrax/enterprise-domain";
-import type { AuthClaims } from "@mattrax/enterprise-domain";
+import { AuthApi } from "@mattrax/enterprise-domain";
+import type { AppAuthSession, AppAuthSessions, AuthClaims } from "@mattrax/enterprise-domain";
 import {
   Database,
   makePasskeyRegistrationServices,
@@ -23,7 +25,7 @@ import {
   totpMapping,
 } from "@mattrax/enterprise-core";
 import { DateTime } from "effect";
-import { Effect, Layer, Option, Predicate, Redacted, Schema } from "effect";
+import { Context, Effect, Layer, Option, Predicate, Redacted, Schema } from "effect";
 import { and, eq } from "drizzle-orm";
 import { ACCOUNT_AUDIT, recordAccountAudit } from "./accountAudit.ts";
 import { readStepUpGrant, stepUpServiceLayer, verifyStepUpGrant } from "./stepUp.ts";
@@ -120,10 +122,44 @@ export const deriveTotpSecretKey = async (authSecret: string) =>
 
 type TotpActionProof = { code?: string; grant?: string };
 
-/* oxlint-disable-next-line typescript/no-explicit-any -- The upstream auth
- * service exposes private strategy lambdas that cannot be named portably. This
- * is the single backend adapter boundary; domain contracts stay unknown/typed. */
-export type AppAuthService = any;
+/**
+ * The runtime value produced by the built auth definition. Only its identity
+ * and claims are used as a session key; the {@link AppAuthApi} shape carries
+ * the session methods.
+ */
+type AppAuthServiceValue = {
+  readonly id: "mattrax/auth";
+  readonly claims: AuthClaims;
+};
+
+/**
+ * The auth runtime surface this backend consumes. Session methods come from
+ * the library's public `SessionApi`; strategy extension keys are named by the
+ * two bindings `makeAuthLive` supplies.
+ */
+export type AppAuthApi = SessionApi<AppAuthSession>;
+
+/**
+ * The built auth definition as it crosses the runtime adapter. The upstream
+ * inferred type mentions private strategy lambdas, so this narrow interface is
+ * the only place the boundary is erased; every consumer below type-checks
+ * against these concrete members.
+ */
+export type AppAuthService = Context.Key<AppAuthServiceValue, AppAuthApi> & {
+  readonly namespace: "mattrax/auth";
+  readonly claims: AuthClaims;
+  readonly contract: typeof AuthApi;
+  readonly sessions: AppAuthSessions;
+  readonly strategies: {
+    readonly registration: {
+      readonly RegistrationAuthority: Context.Key<unknown, unknown>;
+    };
+    readonly passkey: {
+      readonly SessionClaims: Context.Key<unknown, unknown>;
+    };
+  };
+  readonly layer: Layer.Layer<AppAuthServiceValue, unknown, unknown>;
+};
 
 export const makeAppAuth = (...args: Parameters<typeof makeDomainAppAuth>): AppAuthService =>
   makeDomainAppAuth(...args) as AppAuthService;

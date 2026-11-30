@@ -1,5 +1,8 @@
 import { AuthPersistence } from "@yielded/auth-persistence-drizzle/Mysql2";
 import { requiredPasskeyPersistenceConstraints } from "@yielded/auth-persistence-drizzle";
+import type { PasskeyRegistrationMapping } from "@yielded/auth-persistence-drizzle";
+import type { BoundPersistence, Definition } from "@yielded/auth-persistence/Adapter";
+import type { MysqlClient as MysqlClientService } from "@effect/sql-mysql2/MysqlClient";
 import type { Sessions } from "@yielded/auth";
 import { Schema as AuthSchema } from "@yielded/auth";
 import {
@@ -15,6 +18,7 @@ import {
 } from "@mattrax/enterprise-domain";
 import type {
   AppAuthDefinition,
+  AuthClaims,
   DeviceViewQuery,
   DynamicGroupRules,
 } from "@mattrax/enterprise-domain";
@@ -35,6 +39,7 @@ import {
   uniqueIndex,
   varchar,
 } from "drizzle-orm/mysql-core";
+import type { AnyMySqlTable, MySqlTable, TableConfig } from "drizzle-orm/mysql-core";
 import type { Schema as EffectSchema } from "effect";
 import { Effect } from "effect";
 
@@ -245,55 +250,141 @@ const authSessionsTable = mysqlTable(
   ],
 );
 
-/* oxlint-disable typescript/no-explicit-any -- The persistence library erases its
- * generated table and layout types to `MySqlTable<TableConfig>`, so the concrete
- * drizzle column type is only available from the value itself. Annotating these
- * exports with the erased type breaks every `.update(table).set(...)` call. */
-export const AuthPersistenceConfig: any = AuthPersistence.make(
-  AuthDefinition as AppAuthDefinition & Parameters<typeof AuthPersistence.make>[0],
+/**
+ * The persistence adapter is bound to the application's portable definition.
+ * Naming the bound type keeps the library's generic storage roles visible to
+ * declaration emit and to every consumer of the generated tables below.
+ */
+type AppPersistenceDefinition = Omit<AppAuthDefinition, "sessions"> & {
+  readonly sessions: Definition<typeof AuthClaims, "mattrax/auth/sessions">["sessions"];
+};
+
+export type AppAuthPersistence = BoundPersistence<
+  MySqlTable<TableConfig>,
+  MysqlClientService,
+  typeof AuthClaims,
+  "mattrax/auth/sessions",
+  AppPersistenceDefinition
+>;
+
+export const AuthPersistenceConfig: AppAuthPersistence = AuthPersistence.make(
+  // oxlint-disable-next-line quality/no-chained-type-assertions -- The runtime definition carries the bound strategy modules; persistence only reads the portable metadata below.
+  AuthDefinition as unknown as AppPersistenceDefinition,
 );
 
-export const authStorage: any = AuthPersistenceConfig.managed({
-  subjects: {
-    table: account,
-    id: "id",
-    status: "disabled",
-    activeValue: false,
-    securityRevision: "authRevision",
-    idCodec: AuthSchema.SubjectId,
-    requirements: (row: AuthSubjectFactors) => Effect.succeed(authRequirementForSubject(row)),
-    // The baseline action policy is passkey-only; TOTP management adds its own
-    // authenticator code on top of a passkey step-up.
-    actionRequirements: () => Effect.succeed(authRequirement),
-  },
-  tables: { passkeyFlows: authPasskeyFlows, sessions: authSessionsTable },
-  prefix: "auth",
-});
+export const authStorage: Parameters<typeof AuthPersistenceConfig.Config.layer>[0] =
+  AuthPersistenceConfig.managed({
+    subjects: {
+      table: account,
+      id: "id",
+      status: "disabled",
+      activeValue: false,
+      securityRevision: "authRevision",
+      idCodec: AuthSchema.SubjectId,
+      requirements: (row: AuthSubjectFactors) => Effect.succeed(authRequirementForSubject(row)),
+      // The baseline action policy is passkey-only; TOTP management adds its own
+      // authenticator code on top of a passkey step-up.
+      actionRequirements: () => Effect.succeed(authRequirement),
+    },
+    tables: { passkeyFlows: authPasskeyFlows, sessions: authSessionsTable },
+    prefix: "auth",
+  });
 
-export const authSchema: any = authStorage.schema;
+export const authSchema: typeof authStorage.schema = authStorage.schema;
 
 /**
- * The managed-layout accessor erases each generated table to
- * `MySqlTable<TableConfig>` because `AuthPersistence.make` fixes its table
- * parameter. Drizzle still needs the concrete column type at the call site, so
- * these stay untyped at this single boundary; the mappings below type every
- * value that crosses it.
+ * Concrete shapes of the tables the persistence library generates from its
+ * storage roles. The runtime tables come from `authStorage.schema`; these
+ * definitions exist only so {@link authTable} can restore the column contract
+ * that the library's generic table parameter erases. Keep them aligned with
+ * the generated schema and the deployed migrations.
  */
-export const authIdentifiers: any = authSchema.identifiers;
+const authIdentifiersShape = mysqlTable("auth_identifiers", {
+  namespace: varchar("namespace", { length: 191 }).notNull(),
+  value: varchar("value", { length: 320 }).notNull(),
+  moduleId: text("module_id"),
+  credentialId: text("credential_id"),
+  subjectId: varchar("subject_id", { length: 191 }).notNull(),
+  revision: text("revision").notNull(),
+  verifiedAt: bigint("verified_at", { mode: "number" }),
+  active: boolean("active").notNull(),
+});
 
-export const authCredentials: any = authSchema.credentials;
+const authCredentialsShape = mysqlTable("auth_credentials", {
+  credentialId: varchar("credential_id", { length: 191 }).notNull(),
+  subjectId: varchar("subject_id", { length: 191 }).notNull(),
+  revision: text("revision").notNull(),
+  active: boolean("active").notNull(),
+});
 
-export const authSessions: any = authSchema.sessions;
+const authPendingShape = mysqlTable("auth_pending", {
+  moduleId: varchar("module_id", { length: 191 }).notNull(),
+  kind: text("kind").notNull(),
+  digest: varchar("digest", { length: 191 }).notNull(),
+  version: text("version").notNull(),
+  flowId: text("flow_id").notNull(),
+  subjectId: text("subject_id").notNull(),
+  bindingDigest: text("binding_digest").notNull(),
+  snapshot: text("snapshot").notNull(),
+  expiresAt: bigint("expires_at", { mode: "number" }).notNull(),
+  attemptLimit: bigint("attempt_limit", { mode: "number" }).notNull(),
+  failedAttempts: bigint("failed_attempts", { mode: "number" }).notNull(),
+  consumed: boolean("consumed").notNull(),
+});
 
-export const authPending: any = authSchema.pending;
+const authPasskeyCredentialsShape = mysqlTable("auth_passkeyCredentials", {
+  credentialId: varchar("credential_id", { length: 191 }).notNull(),
+  subjectId: text("subject_id").notNull(),
+  rpId: text("rp_id").notNull(),
+  protocolCredentialId: text("protocol_credential_id").notNull(),
+  credentialKey: varchar("credential_key", { length: 191 }).notNull(),
+  userHandle: text("user_handle").notNull(),
+  publicKey: text("public_key").notNull(),
+  algorithm: bigint("algorithm", { mode: "number" }).notNull(),
+  profile: text("profile").notNull(),
+  credentialRevision: text("credential_revision").notNull(),
+  active: boolean("active").notNull(),
+  primarySignIn: boolean("primary_sign_in").notNull(),
+  enrollmentUserVerified: boolean("enrollment_user_verified").notNull(),
+  backupEligible: boolean("backup_eligible").notNull(),
+  backupState: boolean("backup_state").notNull(),
+  counter: bigint("counter", { mode: "number" }).notNull(),
+  name: text("name").notNull(),
+  createdAt: bigint("created_at", { mode: "number" }).notNull(),
+  lastUsedAt: bigint("last_used_at", { mode: "number" }),
+});
+
+type AuthIdentifiersTable = typeof authIdentifiersShape;
+type AuthCredentialsTable = typeof authCredentialsShape;
+type AuthPendingTable = typeof authPendingShape;
+type AuthPasskeyCredentialsTable = typeof authPasskeyCredentialsShape;
+
+/**
+ * The one cast at the persistence boundary. `AuthPersistence.make` fixes its
+ * table parameter to `MySqlTable<TableConfig>`, so generated tables lose their
+ * columns at the type level even though the runtime value is the concrete
+ * table. Every export below is a real generated table narrowed here, and the
+ * shapes above are checked against the library's runtime schema by tests.
+ */
+const authTable = <TTable extends AnyMySqlTable>(table: MySqlTable<TableConfig>): TTable =>
+  table as TTable;
+
+export const authIdentifiers = authTable<AuthIdentifiersTable>(authSchema.identifiers);
+
+export const authCredentials = authTable<AuthCredentialsTable>(authSchema.credentials);
+
+export const authSessions = authTable<typeof authSessionsTable>(authSchema.sessions);
+
+export const authPending = authTable<AuthPendingTable>(authSchema.pending);
 
 /**
  * Passkey credentials and in-flight ceremonies generated by the managed
  * persistence layout. Credentials are RP-global (the library keys them by RP id
  * and protocol credential id); challenges are scoped by module and flow.
  */
-export const authPasskeyCredentials: any = authSchema.passkeyCredentials;
-/* oxlint-enable typescript/no-explicit-any */
+export const authPasskeyCredentials = authTable<AuthPasskeyCredentialsTable>(
+  authSchema.passkeyCredentials,
+);
 
 /**
  * Consumed SSO assertion ids.
@@ -445,8 +536,19 @@ type PasskeyWriteSummary = { readonly name: string; readonly createdAtMillis: nu
 
 type ManagedPasskeyCredentialRowInput = Readonly<Partial<ManagedPasskeyCredentialRow>>;
 
-/** A persisted status column; both boolean and SQL text/bit drivers return these. */
-type PersistedStatus = boolean | string | number | null;
+type AppPasskeyRegistrationMapping = PasskeyRegistrationMapping<
+  typeof account,
+  AuthPasskeyCredentialsTable,
+  AuthCredentialsTable,
+  typeof authPasskeyFlows,
+  string,
+  typeof Registration.Type
+>;
+
+/** The credential value the library decoder consumes, minus revision fields. */
+type PasskeyCredentialValue = ReturnType<
+  AppPasskeyRegistrationMapping["read"]["credential"]["decode"]
+>;
 
 const passkeyCredentialRow = (row: ManagedPasskeyCredentialRowInput) => {
   // SAFETY: the registration read selects every credential column, so the row
@@ -471,11 +573,7 @@ const passkeyCredentialRow = (row: ManagedPasskeyCredentialRowInput) => {
  * the ceremony row and the subject values the library inserts atomically with
  * the first credential.
  */
-/* oxlint-disable-next-line typescript/no-explicit-any -- The library's decoder
- * returns branded credential values (`PasskeyProtocolCredentialId` and
- * friends) whose constructors are not exported; the mapping is the only place
- * that contract is expressed, and the callbacks above type every input. */
-export const passkeyRegistrationMapping: any = {
+export const passkeyRegistrationMapping: AppPasskeyRegistrationMapping = {
   moduleId: PASSKEY_MODULE_ID,
   read: {
     subject: {
@@ -488,7 +586,7 @@ export const passkeyRegistrationMapping: any = {
       decodeId: (row: Readonly<Partial<typeof account.$inferSelect>>) => row.id!,
       decodeRequirement: (row: AuthSubjectFactors) =>
         Effect.succeed(authRequirementForSubject(row)),
-      isActiveStatus: (value: PersistedStatus) => value === false,
+      isActiveStatus: (value: unknown) => value === false,
       activeCondition: sql`${account.disabled} = false`,
     },
     credential: {
@@ -509,9 +607,14 @@ export const passkeyRegistrationMapping: any = {
       backupEligible: "backupEligible",
       backupState: "backupState",
       counter: "counter",
-      decode: (row: ManagedPasskeyCredentialRowInput) => {
+      decode: (row: ManagedPasskeyCredentialRowInput): PasskeyCredentialValue => {
         const credential = passkeyCredentialRow(row);
 
+        // SAFETY: the library validates the decoded credential against
+        // `PasskeyCredential` at the protocol boundary. The row only carries
+        // opaque strings and numbers, so branded fields cannot be constructed
+        // here without re-parsing every credential on every read.
+        // oxlint-disable-next-line quality/no-chained-type-assertions -- Branded protocol fields only exist after the library validates this value.
         return {
           credentialId: credential.credentialId,
           rpId: credential.rpId,
@@ -525,11 +628,11 @@ export const passkeyRegistrationMapping: any = {
           backupEligible: credential.backupEligible,
           backupState: credential.backupState,
           counter: credential.counter,
-        };
+        } as unknown as PasskeyCredentialValue;
       },
       decodeSubjectId: (row: ManagedPasskeyCredentialRowInput) =>
         passkeyCredentialRow(row).subjectId,
-      isActiveStatus: (value: PersistedStatus) => value === true,
+      isActiveStatus: (value: unknown) => value === true,
       activeCondition: sql`${authPasskeyCredentials.active} = true`,
     },
     authority: {
@@ -538,7 +641,7 @@ export const passkeyRegistrationMapping: any = {
       credentialId: "credentialId",
       revision: "revision",
       status: "active",
-      isActiveStatus: (value: PersistedStatus) => value === true,
+      isActiveStatus: (value: unknown) => value === true,
       activeCondition: sql`${authCredentials.active} = true`,
     },
     subjectIds: {
@@ -562,7 +665,10 @@ export const passkeyRegistrationMapping: any = {
     requestBindingExpiresAt: "requestBindingExpiresAt",
     issuedAt: "issuedAt",
     expiresAt: "expiresAt",
-    encodeInsert: () => ({}),
+    // SAFETY: the registration owner supplies the remaining flow columns and
+    // merges the application snapshot beside this insert; this mapping only
+    // contributes the values it owns.
+    encodeInsert: () => ({}) as typeof authPasskeyFlows.$inferInsert,
   },
   clock: {
     encodeInstant: (millis: number) => millis,
@@ -697,7 +803,10 @@ export const passkeyRegistrationMapping: any = {
           email: registration.email,
           // The grant is mandatory and is rechecked at eligibility, in this
           // insert, and by finalEligibility before the credential commits.
-          emailVerified: sql`exists(select 1 from ${registrationVerification} where ${registrationVerification.email} = ${registration.email} and ${registrationVerification.grant} = ${registration.grant} and ${registrationVerification.verifiedAt} is not null and ${registrationVerification.verifiedAt} <= current_timestamp(3) and ${registrationVerification.expiresAt} > current_timestamp(3))`,
+          // SAFETY: Drizzle executes this predicate inside the insert; the
+          // generated insert type only knows the decoded boolean.
+          // oxlint-disable-next-line quality/no-chained-type-assertions -- Drizzle executes the predicate; the insert type only knows the decoded boolean.
+          emailVerified: sql`exists(select 1 from ${registrationVerification} where ${registrationVerification.email} = ${registration.email} and ${registrationVerification.grant} = ${registration.grant} and ${registrationVerification.verifiedAt} is not null and ${registrationVerification.verifiedAt} <= current_timestamp(3) and ${registrationVerification.expiresAt} > current_timestamp(3))` as unknown as boolean,
           image: null,
           disabled: false,
           source: "manual",
