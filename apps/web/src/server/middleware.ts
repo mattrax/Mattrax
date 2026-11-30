@@ -171,7 +171,10 @@ const middleware: StartMiddleware = async (event, next) => {
   if (posthogKey)
     setPostHogConfig(event.request, {
       key: posthogKey,
-      host: bindings.POSTHOG_HOST?.trim() || "https://us.i.posthog.com",
+      host:
+        bindings.POSTHOG_PROXY_URL?.trim() ||
+        bindings.POSTHOG_HOST?.trim() ||
+        "https://us.i.posthog.com",
       environment: postHogEnvironment(new URL(event.request.url).hostname),
       release: DEPLOYMENT_ID,
       deploymentId: DEPLOYMENT_ID,

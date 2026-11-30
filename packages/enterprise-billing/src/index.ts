@@ -16,6 +16,6 @@ export * from "./servicesBillingService.ts";
 
 export { servicesSchema } from "./schema.ts";
 
-export { Db as ServicesDbService } from "./db.ts";
+export { Db as ServicesDbService, ServicesNoRowsChanged, servicesDbFromRaw } from "./db.ts";
 
 export type { ServicesDb } from "./db.ts";

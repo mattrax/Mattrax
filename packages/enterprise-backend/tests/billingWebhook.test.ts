@@ -1,7 +1,6 @@
 import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { Effect, Layer, Schema } from "effect";
-import * as SqlError from "effect/sql/SqlError";
 import { HttpRouter } from "effect/http";
 import { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { ServicesDbService, servicesSchema } from "@mattrax/enterprise-billing";
@@ -25,29 +24,12 @@ const periodEnd = 1_769_817_600;
 
 const ledgerQuery = "insert into services_stripe_event (id, type) values (?, ?)";
 
-const mysqlDriverError = (errno: number, code: string, message: string) =>
-  Object.assign(new Error(message), { code, errno, sqlMessage: message });
-
-const drizzleSqlError = (reason: SqlError.SqlErrorReason, query = ledgerQuery) =>
+const drizzleSqlError = (message: string, query = ledgerQuery) =>
   new EffectDrizzleQueryError({
     query,
     params: undefined,
-    cause: new SqlError.SqlError({ reason }),
+    cause: new Error(message),
   });
-
-const duplicateEventError = (eventId: string) =>
-  drizzleSqlError(
-    new SqlError.UniqueViolation({
-      cause: mysqlDriverError(
-        1062,
-        "ER_DUP_ENTRY",
-        `Duplicate entry '${eventId}' for key 'services_stripe_event.PRIMARY'`,
-      ),
-      message: `Duplicate entry '${eventId}' for key 'services_stripe_event.PRIMARY'`,
-      operation: "insert",
-      constraint: "services_stripe_event.PRIMARY",
-    }),
-  );
 
 const seedOrganization = (
   db: ReturnType<typeof makeDb>,
@@ -112,32 +94,6 @@ const signed = (payload: string, secret = webhookSecret) => ({
  * fails through Drizzle and Effect's structured unique-violation error, as in
  * production.
  */
-const makeLedgerDb = () => {
-  const db = makeDb();
-  const insert = db.insert.bind(db);
-
-  db.insert = ((table: any) => {
-    const builder: any = insert(table);
-
-    if (table !== servicesSchema.stripeEvent) return builder;
-
-    const values = builder.values.bind(builder);
-
-    builder.values = (rows: any) => {
-      const row = Array.isArray(rows) ? rows[0] : rows;
-
-      if (db.store.services_stripe_event.some((existing: any) => existing.id === row.id))
-        return Effect.fail(duplicateEventError(row.id));
-
-      return values(rows);
-    };
-
-    return builder;
-  }) as typeof db.insert;
-
-  return db;
-};
-
 const makeFailingLedgerDb = (error: unknown) => {
   const db = makeDb();
   const insert = db.insert.bind(db);
@@ -506,27 +462,20 @@ describe("Stripe subscription lifecycle", () => {
     expect(pushed).toEqual([{ revision: 1, status: "active" }]);
   });
 
-  it("locks the exact subscription row before mutating its revision", async () => {
+  it("mutates the revision and entitlement in one transaction", async () => {
     const db = makeDb();
     seedOrganization(db, "org-1", "cus_1");
-    const select = db.select.bind(db);
-    const locks: string[] = [];
+    const transaction = db.transaction.bind(db);
+    let transactions = 0;
 
-    db.select = ((fields?: any) => {
-      const builder: any = select(fields);
-      const lock = builder.for.bind(builder);
-
-      builder.for = (strength: string) => {
-        locks.push(strength);
-        return lock(strength);
-      };
-
-      return builder;
-    }) as typeof db.select;
+    db.transaction = ((work: any) => {
+      transactions += 1;
+      return transaction(work);
+    }) as typeof db.transaction;
 
     await deliverEvent(db, "customer.subscription.updated", subscription());
 
-    expect(locks).toEqual(["update", "update"]);
+    expect(transactions).toBe(1);
     expect(db.store.services_subscription[0]).toMatchObject({ entitlementRevision: 1 });
   });
 });
@@ -546,7 +495,7 @@ describe("Stripe Checkout completion", () => {
   });
 
   it("records the purchased subscription and applies the tenant metadata", async () => {
-    const db = makeLedgerDb();
+    const db = makeDb();
     seedOrganization(db, "org-1", null);
 
     await expect(
@@ -567,7 +516,7 @@ describe("Stripe Checkout completion", () => {
   });
 
   it("keeps a trial active until the subscription event refines it", async () => {
-    const db = makeLedgerDb();
+    const db = makeDb();
     seedOrganization(db, "org-1", "cus_1");
 
     await deliverEvent(
@@ -580,7 +529,7 @@ describe("Stripe Checkout completion", () => {
   });
 
   it("ignores a payment-mode session", async () => {
-    const db = makeLedgerDb();
+    const db = makeDb();
     seedOrganization(db, "org-1", "cus_1");
 
     await expect(
@@ -594,7 +543,7 @@ describe("Stripe Checkout completion", () => {
   });
 
   it("refuses a session whose metadata and customer disagree", async () => {
-    const db = makeLedgerDb();
+    const db = makeDb();
     seedOrganization(db, "org-1", "cus_1");
 
     await expectWebhookFailure(
@@ -609,7 +558,7 @@ describe("Stripe Checkout completion", () => {
   });
 
   it("dedupes a redelivered completion through the event ledger", async () => {
-    const db = makeLedgerDb();
+    const db = makeDb();
     seedOrganization(db, "org-1", "cus_1");
 
     const payload = JSON.stringify(event("checkout.session.completed", checkoutSession()));
@@ -623,7 +572,7 @@ describe("Stripe Checkout completion", () => {
   });
 
   it("allows replacement only through a validated Checkout completion", async () => {
-    const db = makeLedgerDb();
+    const db = makeDb();
     seedOrganization(db, "org-1", "cus_1");
     db.store.services_subscription.push({
       id: "local-sub",
@@ -667,7 +616,7 @@ describe("Stripe Checkout completion", () => {
   });
 
   it("rejects Checkout that names another tenant's recorded subscription", async () => {
-    const db = makeLedgerDb();
+    const db = makeDb();
     seedOrganization(db, "org-1", "cus_1");
     seedOrganization(db, "org-2", "cus_2");
     db.store.services_subscription.push({
@@ -917,7 +866,7 @@ describe("Stripe webhook tenant resolution", () => {
 
 describe("Stripe event ledger", () => {
   it("records a verified event once and skips a redelivery", async () => {
-    const db = makeLedgerDb();
+    const db = makeDb();
     seedOrganization(db, "org-1", "cus_1");
 
     const payload = JSON.stringify(event("customer.subscription.created", subscription()));
@@ -939,7 +888,7 @@ describe("Stripe event ledger", () => {
   });
 
   it("rejects a concurrent duplicate delivery atomically", async () => {
-    const db = makeLedgerDb();
+    const db = makeDb();
     seedOrganization(db, "org-1", "cus_1");
 
     const payload = JSON.stringify(
@@ -960,7 +909,7 @@ describe("Stripe event ledger", () => {
   });
 
   it("records ignored event types so their redelivery is also deduped", async () => {
-    const db = makeLedgerDb();
+    const db = makeDb();
     const payload = JSON.stringify(event("customer.created", { id: "cus_1", object: "customer" }));
 
     await expect(deliver(db, payload)).resolves.toEqual({ ignored: true });
@@ -969,7 +918,7 @@ describe("Stripe event ledger", () => {
   });
 
   it("keeps different event ids independent", async () => {
-    const db = makeLedgerDb();
+    const db = makeDb();
     seedOrganization(db, "org-1", "cus_1");
 
     await deliverEvent(db, "customer.subscription.created", subscription());
@@ -1019,68 +968,16 @@ describe("POST /api/v1/billing/webhook", () => {
 
   it.each([
     {
-      name: "connection",
-      error: () =>
-        drizzleSqlError(
-          new SqlError.ConnectionError({
-            cause: mysqlDriverError(2003, "ECONNREFUSED", "connect ECONNREFUSED"),
-            message: "connect ECONNREFUSED",
-            operation: "insert",
-          }),
-        ),
+      name: "database locked",
+      error: () => drizzleSqlError("database is locked"),
     },
     {
-      name: "deadlock",
-      error: () =>
-        drizzleSqlError(
-          new SqlError.DeadlockError({
-            cause: mysqlDriverError(1213, "ER_LOCK_DEADLOCK", "Deadlock found"),
-            message: "Deadlock found",
-            operation: "insert",
-          }),
-        ),
+      name: "disk I/O error",
+      error: () => drizzleSqlError("disk I/O error"),
     },
     {
-      name: "lock timeout",
-      error: () =>
-        drizzleSqlError(
-          new SqlError.LockTimeoutError({
-            cause: mysqlDriverError(1205, "ER_LOCK_WAIT_TIMEOUT", "Lock wait timeout"),
-            message: "Lock wait timeout",
-            operation: "insert",
-          }),
-        ),
-    },
-    {
-      name: "non-unique constraint",
-      error: () =>
-        drizzleSqlError(
-          new SqlError.ConstraintError({
-            cause: mysqlDriverError(1452, "ER_NO_REFERENCED_ROW_2", "Constraint failed"),
-            message: "Constraint failed",
-            operation: "insert",
-          }),
-        ),
-    },
-    {
-      name: "unique constraint on another table",
-      error: () =>
-        drizzleSqlError(
-          new SqlError.UniqueViolation({
-            cause: mysqlDriverError(1062, "ER_DUP_ENTRY", "Duplicate entry"),
-            constraint: "services_subscription.PRIMARY",
-            operation: "insert",
-          }),
-        ),
-    },
-    {
-      name: "unstructured driver duplicate",
-      error: () =>
-        new EffectDrizzleQueryError({
-          query: ledgerQuery,
-          params: undefined,
-          cause: mysqlDriverError(1062, "ER_DUP_ENTRY", "Duplicate entry"),
-        }),
+      name: "constraint failure",
+      error: () => drizzleSqlError("constraint failed"),
     },
   ])("returns 500 for a Drizzle-wrapped $name failure", async ({ error }) => {
     const db = makeFailingLedgerDb(error());
@@ -1105,7 +1002,7 @@ describe("POST /api/v1/billing/webhook", () => {
   });
 
   it("returns 500 when a later stripe_event update fails", async () => {
-    const db = makeLedgerDb();
+    const db = makeDb();
     seedOrganization(db, "org-1", "cus_1");
     const update = db.update.bind(db);
 
@@ -1122,11 +1019,7 @@ describe("POST /api/v1/billing/webhook", () => {
         next.where = (_condition: any) =>
           Effect.fail(
             drizzleSqlError(
-              new SqlError.ConnectionError({
-                cause: mysqlDriverError(2013, "CR_SERVER_LOST", "Lost connection"),
-                message: "Lost connection",
-                operation: "update",
-              }),
+              "database is locked",
               "update services_stripe_event set tenant_id = ? where id = ?",
             ),
           );

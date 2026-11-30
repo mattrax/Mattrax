@@ -6,6 +6,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./schema": "./src/schema.ts",
+    "./plan-limits": "./src/planLimits.ts",
+    "./plan-limits-config": "./src/planLimitsConfig.ts",
     "./package.json": "./package.json"
   },
   "dependencies": {

@@ -1,7 +1,7 @@
 import { Context, Effect, Exit, Layer } from "effect";
 import { and, eq, lt } from "drizzle-orm";
-import type { PlanLimitsConfig } from "@mattrax/enterprise-core";
-import { DEFAULT_PLAN_NAME, planLimitsFor } from "@mattrax/enterprise-core";
+import type { PlanLimitsConfig } from "@mattrax/enterprise-core/plan-limits-config";
+import { DEFAULT_PLAN_NAME, planLimitsFor } from "@mattrax/enterprise-core/plan-limits-config";
 import type {
   EffectStripeClient,
   StripeClientLike,
@@ -222,7 +222,10 @@ const upsertUsage = (db: ServicesDb, usage: BillingUsage) =>
       reportedAt: now,
     };
 
-    yield* db.insert(schema.tenantUsage).values(values).onDuplicateKeyUpdate({ set: values });
+    yield* db
+      .insert(schema.tenantUsage)
+      .values(values)
+      .onConflictDoUpdate({ target: schema.tenantUsage.tenantId, set: values });
   });
 
 /** The plan and status that the application caches for limit checks. */
@@ -266,8 +269,7 @@ export const reconcileEntitlements = (
             .select({ revision: schema.subscription.entitlementRevision })
             .from(schema.subscription)
             .where(eq(schema.subscription.tenantId, tenant.tenantId))
-            .limit(1)
-            .for("update");
+            .limit(1);
 
           if (!current) return;
 

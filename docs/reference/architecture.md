@@ -16,14 +16,19 @@ boundary keeps protocol handling independent from product state.
 | Hosted services     | `cloud-services`                                                                                                                                        | Mail, SSO, analytics, rate limits, readiness       |
 | Surfaces            | `apps/web`, `apps/cloud`, `apps/docker`, `apps/services`                                                                                                | Dashboard, API, Node host, push relay and billing  |
 
-The APNs relay has a single implementation in `apps/services`. It exists for
-the Cloudflare API Worker, which cannot attach a different client certificate
-per tenant to a single `fetch`; hosted Cloud authenticates with
-`SERVICES_TOKEN`. The Node host (`apps/docker`, also the Railway target) selects
-`NodePushTransport` instead: each push opens HTTP/2 to Apple with the tenant's
-certificate and decrypted private key, and bulk fan-outs run on the host's
-background queue. Self-hosted deployments use that direct path. The relay stays
-until the hosted Cloudflare API is cut over to Node.
+`apps/services` has two runtimes: a Cloudflare Worker for Stripe billing,
+licence billing and the PostHog ingestion proxy (D1-backed), and the legacy Node
+APNs relay used until push delivery moves into the application binary. Hosted
+Cloud authenticates the relay with `SERVICES_TOKEN`; self-hosted production
+deployments use the same relay with their deployment licence.
+
+The APNs relay exists for the Cloudflare API Worker, which cannot attach a
+different client certificate per tenant to a single `fetch`. The Node host
+(`apps/docker`, also the Railway target) selects `NodePushTransport` instead:
+each push opens HTTP/2 to Apple with the tenant's certificate and decrypted
+private key, and bulk fan-outs run on the host's background queue. Self-hosted
+deployments use that direct path. The relay stays until the hosted Cloudflare
+API is cut over to Node.
 
 ## Module conventions
 

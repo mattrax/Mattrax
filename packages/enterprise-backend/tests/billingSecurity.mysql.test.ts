@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { MysqlClient } from "@effect/sql-mysql2";
 import { HttpRouter } from "effect/http";
+import { sql } from "drizzle-orm";
 import type { RowDataPacket } from "mysql2/promise";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { Db } from "@mattrax/enterprise-core";
@@ -10,9 +11,10 @@ import {
   makeEntitlementSync,
   processStripeWebhook,
   reconcileEntitlements,
-  ServicesDbService,
   tenantEntitlement,
 } from "@mattrax/enterprise-billing";
+import { makeServicesTestDatabase } from "@mattrax/enterprise-billing/testing";
+import type { ServicesTestDatabase } from "@mattrax/enterprise-billing/testing";
 import { applyBillingEntitlement, billingEntitlementRoutes } from "../src/billingEntitlement.ts";
 import { effectMysqlOptions, startMysqlFixture } from "./mysql.ts";
 import type { MysqlFixture } from "./mysql.ts";
@@ -67,24 +69,23 @@ const deliver = (db: any, id: string, type: string, object: unknown) => {
 
 describe.skipIf(!process.env.TEST_MYSQL_URL)("billing races on disposable MySQL", () => {
   let fixture: MysqlFixture;
-  let runtime: ManagedRuntime.ManagedRuntime<Db | ServicesDbService, never>;
+  let runtime: ManagedRuntime.ManagedRuntime<Db, never>;
+  let services: ServicesTestDatabase;
 
   beforeAll(async () => {
     fixture = (await startMysqlFixture())!;
+    services = await makeServicesTestDatabase();
     const database = MysqlClient.layer(effectMysqlOptions(fixture.connection));
-    runtime = ManagedRuntime.make(
-      Layer.mergeAll(Db.layer, ServicesDbService.layer).pipe(Layer.provide(database), Layer.orDie),
-    );
+    runtime = ManagedRuntime.make(Db.layer.pipe(Layer.provide(database), Layer.orDie));
   });
 
   beforeEach(async () => {
     await fixture.query("DELETE FROM organization");
-    await fixture.query("DELETE FROM services_stripe_event");
-    await fixture.query("DELETE FROM services_subscription");
-    await fixture.query("DELETE FROM services_tenant");
+    await services.clear();
   });
 
   afterAll(async () => {
+    await services?.dispose();
     await runtime?.dispose();
     await fixture?.dispose();
   });
@@ -94,24 +95,16 @@ describe.skipIf(!process.env.TEST_MYSQL_URL)("billing races on disposable MySQL"
     status = "active",
     revision = 0,
   ) => {
-    await fixture.query(
-      "INSERT INTO services_tenant (id, name, stripe_customer_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-      ["org-1", "Acme", "cus_1", now, now],
+    await services.run(
+      sql`INSERT INTO services_tenant (id, name, stripe_customer_id, created_at, updated_at)
+        VALUES ('org-1', 'Acme', 'cus_1', ${now.getTime()}, ${now.getTime()})`,
     );
-    await fixture.query(
-      "INSERT INTO services_subscription (id, plan, tenant_id, stripe_customer_id, stripe_subscription_id, status, entitlement_revision, cancel_at_period_end, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      [
-        "local-sub",
-        "device",
-        "org-1",
-        "cus_1",
-        stripeSubscriptionId,
-        status,
-        revision,
-        false,
-        now,
-        now,
-      ],
+    await services.run(
+      sql`INSERT INTO services_subscription
+        (id, plan, tenant_id, stripe_customer_id, stripe_subscription_id, status,
+         entitlement_revision, cancel_at_period_end, created_at, updated_at)
+        VALUES ('local-sub', 'device', 'org-1', 'cus_1', ${stripeSubscriptionId}, ${status},
+          ${revision}, 0, ${now.getTime()}, ${now.getTime()})`,
     );
   };
 
@@ -208,18 +201,18 @@ describe.skipIf(!process.env.TEST_MYSQL_URL)("billing races on disposable MySQL"
   });
 
   it("reconciles a committed revision-0 old-service mutation before duplicate replay can repair it", async () => {
-    const servicesDb = await runtime.runPromise(ServicesDbService);
+    const servicesDb = services.db;
     const cloudDb = await runtime.runPromise(Db);
     await seedSubscription("sub_1", "active", 0);
-    await fixture.query(
-      "INSERT INTO services_stripe_event (id, type, tenant_id, license_id, received_at) VALUES (?, ?, ?, ?, ?)",
-      ["evt_old_service", "customer.subscription.deleted", "org-1", null, now],
+    await services.run(
+      sql`INSERT INTO services_stripe_event (id, type, tenant_id, license_id, received_at)
+        VALUES ('evt_old_service', 'customer.subscription.deleted', 'org-1', NULL, ${now.getTime()})`,
     );
     // Simulate the mutation committed by an old services instance during the
     // transition: it changes state but knows nothing about revisions.
-    await fixture.query(
-      "UPDATE services_subscription SET status = ?, updated_at = ? WHERE tenant_id = ?",
-      ["canceled", now, "org-1"],
+    await services.run(
+      sql`UPDATE services_subscription SET status = 'canceled', updated_at = ${now.getTime()}
+        WHERE tenant_id = 'org-1'`,
     );
     await fixture.query(
       "INSERT INTO organization (id, billing_plan, billing_status, billing_entitlement_revision, updated_at) VALUES (?, ?, ?, ?, ?)",
@@ -308,7 +301,7 @@ describe.skipIf(!process.env.TEST_MYSQL_URL)("billing races on disposable MySQL"
   });
 
   it("serializes concurrent billing events without losing entitlement revisions", async () => {
-    const db = await runtime.runPromise(ServicesDbService);
+    const db = services.db;
     await seedSubscription();
 
     await Promise.all([
@@ -321,19 +314,18 @@ describe.skipIf(!process.env.TEST_MYSQL_URL)("billing races on disposable MySQL"
       ),
     ]);
 
-    const [row] = await fixture.query<RowDataPacket[]>(
-      "SELECT status, entitlement_revision FROM services_subscription WHERE tenant_id = ?",
-      ["org-1"],
+    const row = await services.get<{ status: string; entitlement_revision: number }>(
+      sql`SELECT status, entitlement_revision FROM services_subscription WHERE tenant_id = 'org-1'`,
     );
-    const [ledger] = await fixture.query<RowDataPacket[]>(
-      "SELECT COUNT(*) AS count FROM services_stripe_event",
+    const ledger = await services.get<{ count: number }>(
+      sql`SELECT COUNT(*) AS count FROM services_stripe_event`,
     );
     expect(row).toMatchObject({ status: "canceled", entitlement_revision: 2 });
-    expect(ledger.count).toBe(2);
+    expect(ledger?.count).toBe(2);
   });
 
   it("rejects stale subscription identities and permits only validated Checkout replacement", async () => {
-    const db = await runtime.runPromise(ServicesDbService);
+    const db = services.db;
     await seedSubscription("sub_current", "unpaid", 3);
 
     await expect(
@@ -345,9 +337,13 @@ describe.skipIf(!process.env.TEST_MYSQL_URL)("billing races on disposable MySQL"
         status: "paid",
       }),
     ).rejects.toMatchObject({ _tag: "BillingWebhookError", statusCode: 400 });
-    let [row] = await fixture.query<RowDataPacket[]>(
-      "SELECT stripe_subscription_id, status, entitlement_revision FROM services_subscription WHERE tenant_id = ?",
-      ["org-1"],
+    let row = await services.get<{
+      stripe_subscription_id: string;
+      status: string;
+      entitlement_revision: number;
+    }>(
+      sql`SELECT stripe_subscription_id, status, entitlement_revision
+        FROM services_subscription WHERE tenant_id = 'org-1'`,
     );
     expect(row).toMatchObject({
       stripe_subscription_id: "sub_current",
@@ -365,9 +361,13 @@ describe.skipIf(!process.env.TEST_MYSQL_URL)("billing races on disposable MySQL"
       client_reference_id: "org-1",
       metadata: { organizationId: "org-1", plan: "device" },
     });
-    [row] = await fixture.query<RowDataPacket[]>(
-      "SELECT stripe_subscription_id, status, entitlement_revision FROM services_subscription WHERE tenant_id = ?",
-      ["org-1"],
+    row = await services.get<{
+      stripe_subscription_id: string;
+      status: string;
+      entitlement_revision: number;
+    }>(
+      sql`SELECT stripe_subscription_id, status, entitlement_revision
+        FROM services_subscription WHERE tenant_id = 'org-1'`,
     );
     expect(row).toMatchObject({
       stripe_subscription_id: "sub_new",
@@ -383,9 +383,13 @@ describe.skipIf(!process.env.TEST_MYSQL_URL)("billing races on disposable MySQL"
         subscription("sub_current"),
       ),
     ).rejects.toBeInstanceOf(BillingWebhookError);
-    [row] = await fixture.query<RowDataPacket[]>(
-      "SELECT stripe_subscription_id, status, entitlement_revision FROM services_subscription WHERE tenant_id = ?",
-      ["org-1"],
+    row = await services.get<{
+      stripe_subscription_id: string;
+      status: string;
+      entitlement_revision: number;
+    }>(
+      sql`SELECT stripe_subscription_id, status, entitlement_revision
+        FROM services_subscription WHERE tenant_id = 'org-1'`,
     );
     expect(row).toMatchObject({
       stripe_subscription_id: "sub_new",

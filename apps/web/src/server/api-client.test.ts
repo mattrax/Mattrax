@@ -121,6 +121,7 @@ describe("ApiClient", () => {
       AUTH_SECRET: undefined,
       POSTHOG_KEY: undefined,
       POSTHOG_HOST: undefined,
+      POSTHOG_PROXY_URL: undefined,
       SUPPORT_URL: undefined,
       MATTRAX_CLOUD: false,
       API_URL: undefined,
