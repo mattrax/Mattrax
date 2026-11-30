@@ -1,40 +1,22 @@
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import {
   APPLE_LOCK_SCREEN_MESSAGE_MAX_LENGTH,
   DeviceAppleState,
   DeviceActionNameList,
   DeviceLocalAccount,
-  DeviceLockScreenDelivery,
   DeviceRow,
-  EffectivePolicyResponse,
   normalizeDeviceCommandStatus,
-  WINDOWS_COMMAND_REQUEST_LABELS,
 } from "@mattrax/enterprise-domain/client";
 import type { DeviceActionName, AttributeDefinitionRow } from "@mattrax/enterprise-domain/client";
-import { Match, Option, Schema } from "effect";
-import {
-  createEffect,
-  createMemo,
-  createOptimistic,
-  createSignal,
-  Errored,
-  For,
-  Loading,
-  Show,
-} from "solid-js";
-import type { JSX } from "@solidjs/web";
+import { Option, Schema } from "effect";
+import { createEffect, createSignal, Errored, For, Loading, Show } from "solid-js";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
 import { Input } from "@mattrax/ui";
 import {
   Card,
-  CardAction,
   CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-  Checkbox,
   CheckboxField,
   NativeSelect,
   Tabs,
@@ -54,36 +36,15 @@ import {
 import { enterpriseKeys, enterpriseQueries, entitySummaryPlaceholder } from "~/lib/enterprise";
 import { preloadPageWithPermissions } from "~/lib/route-preload";
 import { queryClient } from "~/lib/query-client";
-import type { DeviceApplication } from "~/lib/enterprise";
-import {
-  appleUserBindingLabel,
-  appleUserDisplayName,
-  appleUserEnrollmentLabel,
-  appleUserLoginName,
-  appleUserPushLabel,
-  appleUserPushTone,
-} from "~/lib/device-apple-users";
-import { appleUserIdentitySourceLabel } from "~/lib/device-apple-users";
-import type { AppleUserActionName } from "@mattrax/enterprise-domain/client";
-import {
-  commandStatusTone,
-  isActiveCommandStatus,
-  mergeActivityPages,
-} from "~/lib/device-activity";
-import { policyDeliveryLabel, policyDeliveryState } from "~/lib/device-scope";
-import type { PolicyDeliveryState } from "~/lib/device-scope";
+import { commandStatusTone } from "~/lib/device-activity";
 import {
   appleDeviceArtworkUrl,
   appleWarrantyUrl,
   DEVICE_ARTWORK_WIDTH,
 } from "~/lib/device-artwork";
 import { reportRenderFailure } from "~/components/error-boundary";
-import { copyToClipboard } from "~/components/toast";
 import TimeHoverCard from "~/components/time-hover-card";
-import { errorMessage, raisedFailure } from "~/lib/errors";
-import { defaultApplyNameToDevice, shouldQueueDeviceNamePush } from "~/lib/device-name";
-import { optimisticallyPatchItem, optimisticallyRemoveDevices } from "~/lib/optimistic";
-import { deviceRestrictedSoftwareQueryEnabled } from "~/lib/restricted-software-query";
+import { raisedFailure } from "~/lib/errors";
 import {
   decodeSoftwareUpdate,
   isMacOsUpdateTracked,
@@ -91,20 +52,44 @@ import {
 } from "~/lib/software-updates";
 import { decodeOsCompliance } from "~/lib/os-compliance";
 import { useDevicePageDeps } from "./device-page-deps";
-
-type ChipTone = "success" | "warning" | "danger" | "brand" | "muted";
-
-type GroupMembership = {
-  id: string;
-  name: string;
-  source?: "manual" | "dynamic" | "directory" | "nested";
-  inheritedFrom?: ReadonlyArray<{ id: string; name: string }>;
-};
-
-type GroupMembershipState = {
-  resolved: boolean;
-  groups: readonly GroupMembership[];
-};
+import AbmPanel from "./detail/panels/abm-panel";
+import { ActivityPanel } from "./detail/panels/activity-panel";
+import CommandHistoryPanel from "./detail/panels/command-history-panel";
+import EffectivePolicyPanel from "./detail/panels/effective-policy-panel";
+import GroupsPanel from "./detail/panels/groups-panel";
+import HealthPanel from "./detail/panels/health-panel";
+import LostModePanel from "./detail/panels/lost-mode-panel";
+import RemoteActionsPanel from "./detail/panels/remote-actions-panel";
+import UsersPanel from "./detail/panels/users-panel";
+import {
+  useAppleUserChannels,
+  useDeviceActivity,
+  useDeviceApplications,
+  useDeviceAbm,
+  useDeviceDestructiveActions,
+  useDeviceDetails,
+  useDeviceEffectivePolicy,
+  useDeviceHealth,
+  useDeviceLockScreen,
+  useDeviceLostMode,
+  useDeviceRecovery,
+  useDeviceRemoteActions,
+  useDeviceScope,
+  useDeviceSync,
+  useDeviceUsers,
+  useDeviceWindowsFailures,
+} from "./detail/controllers";
+import {
+  Chip,
+  DetailCard,
+  DeviceHealthTag,
+  DeviceStatusTag,
+  MetaRow,
+  formatArchiveBytes,
+  windowsFailureTone,
+} from "./detail/device-detail-ui";
+import { settledQueryData } from "~/lib/settled-query-data";
+import type { ChipTone } from "./detail/device-detail-ui";
 
 const ACTIVITY_PAGE_SIZE = 50;
 
@@ -115,128 +100,7 @@ const COMMAND_PAGE_SIZE = 20;
 
 const decodeDeviceRow = Schema.decodeUnknownOption(DeviceRow);
 
-const decodeEffectivePolicy = Schema.decodeUnknownOption(EffectivePolicyResponse);
-
-const decodeJson = Schema.decodeUnknownOption(Schema.Json);
-
 const isString = Schema.is(Schema.String);
-
-/** Read secondary query data only after success so first loads keep local fallbacks. */
-function settledQueryData<T>(query: {
-  readonly isSuccess: boolean;
-  readonly data: T | undefined;
-}): T | undefined {
-  return query.isSuccess ? query.data : undefined;
-}
-
-const chipVariants: Record<ChipTone, "success" | "warning" | "destructive" | "brand" | "outline"> =
-  {
-    success: "success",
-    warning: "warning",
-    danger: "destructive",
-    brand: "brand",
-    muted: "outline",
-  };
-
-function Chip(props: { tone?: ChipTone; children: JSX.Element }) {
-  return <Badge variant={chipVariants[props.tone ?? "muted"]}>{props.children}</Badge>;
-}
-
-/** Certificate/enrollment faults block a device; policy and check-in ones degrade it. */
-const windowsFailureTone = (phase: string): ChipTone =>
-  phase === "wstep" || phase === "enrollment" ? "danger" : phase === "policy" ? "warning" : "muted";
-
-const statusMeta = {
-  enrolled: { variant: "success", dot: "success" },
-  enrolling: { variant: "brand", dot: "info" },
-  unenrolling: { variant: "warning", dot: "warning" },
-  unenrolled: { variant: "outline", dot: "neutral" },
-} as const;
-
-const healthMeta = {
-  healthy: { variant: "success", dot: "success", label: "Healthy" },
-  attention: { variant: "warning", dot: "warning", label: "Attention" },
-  missing: { variant: "info", dot: "info", label: "MIA" },
-  critical: { variant: "destructive", dot: "destructive", label: "Critical" },
-  unknown: { variant: "outline", dot: "neutral", label: "Unknown" },
-} as const;
-
-const isStatus = (value: string): value is keyof typeof statusMeta => value in statusMeta;
-
-const isHealthLevel = (value: string): value is keyof typeof healthMeta => value in healthMeta;
-
-/** Status earns colour; every other badge stays quiet. */
-function DeviceStatusTag(props: { status: string }) {
-  const meta = () => (isStatus(props.status) ? statusMeta[props.status] : statusMeta.unenrolled);
-
-  return (
-    <Badge variant={meta().variant} dot={meta().dot}>
-      <span class="capitalize">{props.status}</span>
-    </Badge>
-  );
-}
-
-function DeviceHealthTag(props: { level: string }) {
-  const meta = () => (isHealthLevel(props.level) ? healthMeta[props.level] : healthMeta.unknown);
-
-  return (
-    <Badge variant={meta().variant} dot={meta().dot}>
-      {meta().label}
-    </Badge>
-  );
-}
-
-/**
- * The one card used by the device page: title, optional supporting line and a
- * right-aligned action, then the body. No nested surfaces inside.
- */
-function DetailCard(props: {
-  title: string;
-  description?: JSX.Element;
-  action?: JSX.Element;
-  flush?: boolean;
-  children: JSX.Element;
-}) {
-  return (
-    <Card>
-      <CardHeader>
-        {/* The card title is the section heading on this page. The primitive
-            renders a div, so state the role without changing its layout. */}
-        <CardTitle role="heading" aria-level={2}>
-          {props.title}
-        </CardTitle>
-        <Show when={props.description}>
-          <CardDescription>{props.description}</CardDescription>
-        </Show>
-        <Show when={props.action}>
-          <CardAction>{props.action}</CardAction>
-        </Show>
-      </CardHeader>
-      <CardContent>
-        <div class={props.flush ? "-mx-4 -my-4" : undefined}>{props.children}</div>
-      </CardContent>
-    </Card>
-  );
-}
-
-/** A stacked label/value row used across the detail panels. */
-function MetaRow(props: { label: string; children: JSX.Element }) {
-  return (
-    <div class="flex items-baseline justify-between gap-4 border-b border-border py-2 last:border-0">
-      <dt class="shrink-0 text-xs text-muted-foreground">{props.label}</dt>
-      <dd class="min-w-0 break-words text-right text-xs text-foreground">{props.children}</dd>
-    </div>
-  );
-}
-
-const formatArchiveBytes = (value?: number | null) =>
-  value === null || value === undefined
-    ? "—"
-    : new Intl.NumberFormat(undefined, {
-        style: "unit",
-        unit: "megabyte",
-        maximumFractionDigits: 1,
-      }).format(value / 1024 / 1024);
 
 function WindowsSecretPrompt(): string | undefined {
   const reason = window.prompt(
@@ -809,145 +673,6 @@ function DeviceArtwork(props: { proto: string; modelIdentifier?: string | null; 
   );
 }
 
-/** The mutation surface the ABM panel drives; both are device-scoped actions. */
-type DeviceActionMutation = {
-  readonly isPending: boolean;
-  readonly error: Error | null;
-  readonly mutate: () => void;
-};
-
-function AbmPanel(props: {
-  tenantId: string | undefined;
-  serial: string | undefined;
-  writable: boolean;
-  assignAbm: DeviceActionMutation;
-  adeProfile: DeviceActionMutation;
-  adeUrl: () => string | null;
-}) {
-  // Test seam: lookups and presentational helpers come from the page context.
-  const deps = useDevicePageDeps();
-  const { enterpriseQueries } = deps;
-  const { ErrorText, QueryError } = deps.common;
-  const abmConfig = useQuery(() => enterpriseQueries.abm(props.tenantId));
-  const [configured, setConfigured] = createSignal(false);
-
-  createEffect(
-    () => settledQueryData(abmConfig)?.configured === true,
-    (value) => {
-      setConfigured(value);
-    },
-  );
-
-  // A tenant without an ABM credential has no inventory to look a serial up in;
-  // skipping the request keeps the console free of expected 404s.
-  const abmDevice = useQuery(() => ({
-    ...enterpriseQueries.abmDevice(props.tenantId, props.serial),
-    enabled: Boolean(props.serial) && configured(),
-  }));
-
-  return (
-    <DetailCard
-      title="Apple Business Manager"
-      description="Automated Device Enrollment state for this serial."
-    >
-      <div class="space-y-3 text-xs">
-        <Show
-          when={configured() && settledQueryData(abmDevice)}
-          fallback={
-            <Show
-              when={abmDevice.isError}
-              fallback={
-                <p class="text-muted-foreground">
-                  {!configured()
-                    ? "Apple Business Manager is not connected for this tenant."
-                    : "This serial is not in the tenant's Apple Business Manager inventory."}{" "}
-                  <a
-                    class="font-medium text-foreground underline underline-offset-2"
-                    href={`/t/${props.tenantId}/settings/management`}
-                  >
-                    Open Apple Business Manager settings
-                  </a>
-                  .
-                </p>
-              }
-            >
-              <QueryError error={abmDevice.error} onRetry={() => void abmDevice.refetch()} />
-            </Show>
-          }
-        >
-          {(abm) => (
-            <>
-              <div class="flex flex-wrap items-center gap-2">
-                <Chip tone="muted">
-                  <span class="capitalize">{abm().enrollmentState.toLowerCase()}</span>
-                </Chip>
-                <Chip tone="muted">
-                  <span class="capitalize">profile {abm().profileStatus}</span>
-                </Chip>
-                <Show when={abm().deviceFamily}>
-                  <span class="text-xs text-muted-foreground">{abm().deviceFamily}</span>
-                </Show>
-                <Show when={abm().os}>
-                  <span class="text-xs text-muted-foreground">{abm().os}</span>
-                </Show>
-              </div>
-              <Show when={abm().assignedProfileUuid}>
-                <p class="break-all font-mono text-xs text-muted-foreground">
-                  ADE profile {abm().assignedProfileUuid}
-                </p>
-              </Show>
-              <Show when={abm().assignedServerId}>
-                <p class="break-all font-mono text-xs text-muted-foreground">
-                  MDM server {abm().assignedServerId}
-                </p>
-              </Show>
-              <p class="text-xs text-muted-foreground">
-                Last ABM update{" "}
-                <TimeHoverCard
-                  label="Last ABM update"
-                  value={abm().lastSeenAt}
-                  display="local"
-                  class="inline w-auto"
-                />
-              </p>
-              <div class="flex flex-wrap gap-2">
-                <Show when={abm().enrollmentState !== "ASSIGNED" && props.writable}>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={props.assignAbm.isPending}
-                    onClick={() => props.assignAbm.mutate()}
-                  >
-                    {props.assignAbm.isPending ? "Assigning…" : "Assign to Mattrax"}
-                  </Button>
-                </Show>
-                <Show when={abm().enrollmentState === "ASSIGNED" && props.writable}>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={props.adeProfile.isPending}
-                    onClick={() => props.adeProfile.mutate()}
-                  >
-                    {props.adeProfile.isPending ? "Creating link…" : "Get ADE profile link"}
-                  </Button>
-                </Show>
-              </div>
-              <Show when={props.adeUrl()}>
-                {(url) => (
-                  <p class="break-all rounded-md bg-surface p-2 font-mono text-xs text-muted-foreground">
-                    {url()}
-                  </p>
-                )}
-              </Show>
-              <ErrorText error={props.assignAbm.error ?? props.adeProfile.error} />
-            </>
-          )}
-        </Show>
-      </div>
-    </DetailCard>
-  );
-}
-
 export const route = {
   preload: (args: RoutePreloadFuncArgs) => {
     const { tenantId, deviceId } = args.params;
@@ -1116,13 +841,20 @@ function DeviceDetailContent() {
   const SoftwareUpdateTag = deps.softwareUpdate.SoftwareUpdateTag;
   const OsComplianceTag = deps.osCompliance;
   const ScopeTagAssignmentEditor = deps.scopeTags.ScopeTagAssignmentEditor;
-  const ReadOnlyNotice = deps.permissions.ReadOnlyNotice;
   // Presence is a function of the clock, so a device drops offline after the
   // 15-minute window even if no new event arrives.
   const presenceNow = usePresenceNow();
   const params = deps.router.useParams();
   const navigate = deps.router.useNavigate();
   const queryClient = useQueryClient();
+  const detailScope = {
+    tenantId: params.tenantId,
+    deviceId: params.deviceId,
+    queryClient,
+    enterprise,
+    enterpriseQueries,
+    toast,
+  };
   const { can } = deps.permissions.useCan();
   // A list row is enough to paint the page, never enough to authorise a write
   // against detail-only fields. Wait for the authoritative response first.
@@ -1163,17 +895,6 @@ function DeviceDetailContent() {
   const deviceSerial = () => trackedDeviceSnapshot()?.serial ?? undefined;
   const deviceName = () => trackedDeviceSnapshot()?.name;
 
-  /**
-   * Presence-only secret check. It is a separate read so the device payload
-   * (and every list row) stays out of the escrow table.
-   */
-  const handoverImpact = useQuery(() => ({
-    queryKey: ["enterprise", "device-handover-impact", params.tenantId, params.deviceId] as const,
-    queryFn: () =>
-      enterprise.deviceHandoverImpact(params.tenantId, params.deviceId ? [params.deviceId] : []),
-    enabled: Boolean(params.tenantId && params.deviceId && writable()),
-  }));
-
   // The list payload keeps these nested objects opaque so the shared device
   // schema stays small; the detail page decodes them here.
   const appleState = () =>
@@ -1181,189 +902,36 @@ function DeviceDetailContent() {
 
   const lostMode = () => appleState()?.lostMode ?? null;
 
+  const lostModeDraft = useDeviceLostMode({
+    deviceId: () => row()?.id,
+    isPlaceholderData: () => device.isPlaceholderData,
+    lostMode,
+  });
+
   const localAccounts = () =>
     Option.getOrUndefined(
       Schema.decodeUnknownOption(Schema.Array(DeviceLocalAccount))(appleState()?.localAccounts),
     ) ?? [];
-  const scopeLabel = (scope: string) => {
-    if (scope === "direct") return "Direct include";
+  const {
+    directory,
+    selectedUsers,
+    usersMessage,
+    usersDirty,
+    toggleUser,
+    saveUsers,
+    reset: resetUsers,
+  } = useDeviceUsers(detailScope);
 
-    if (scope === "group") return "Group include";
+  const {
+    appleUsers,
+    appleUserMessage,
+    appleUserAction,
+    bindAppleIdentity,
+    unbindAppleIdentity,
+    reset: resetAppleUsers,
+  } = useAppleUserChannels(detailScope);
 
-    if (scope === "user") return "User include";
-
-    if (scope === "user-group") return "User group include";
-
-    return scope;
-  };
-
-  const exclusionLabel = (exclusion: {
-    scope: string;
-    groupName?: string | null;
-    userNames?: ReadonlyArray<string>;
-    userGroupName?: string | null;
-  }) => {
-    if (exclusion.scope === "direct") return "is excluded directly";
-
-    if (exclusion.scope === "user")
-      return `is excluded for ${exclusion.userNames?.join(", ") ?? "a user"}`;
-
-    if (exclusion.scope === "user-group")
-      return `is excluded for ${exclusion.userGroupName ?? "a directory group"}`;
-
-    return `is excluded by ${exclusion.groupName ?? "a group"}`;
-  };
-
-  const audienceNames = (policy: {
-    groupNames: ReadonlyArray<string>;
-    userNames?: ReadonlyArray<string>;
-    userGroupNames?: ReadonlyArray<string>;
-  }) => [
-    ...new Set([
-      ...policy.groupNames,
-      ...(policy.userNames ?? []),
-      ...(policy.userGroupNames ?? []),
-    ]),
-  ];
-
-  const deviceUsers = useQuery(() =>
-    enterpriseQueries.deviceUsers(params.tenantId, params.deviceId),
-  );
-
-  const directory = useQuery(() => enterpriseQueries.directory(params.tenantId));
-  const [selectedUsers, setSelectedUsers] = createSignal<Set<string>>(new Set());
-  const [usersMessage, setUsersMessage] = createSignal<string | null>(null);
-  const [usersDirty, setUsersDirty] = createSignal(false);
-
-  createEffect(
-    () => settledQueryData(deviceUsers),
-    (data) => {
-      // A background refetch must not discard unsaved checkbox changes.
-      if (!data || usersDirty()) return;
-      setSelectedUsers(new Set(data.users.map((user) => user.id)));
-    },
-  );
-
-  const toggleUser = (id: string) => {
-    const next = new Set(selectedUsers());
-
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
-    setSelectedUsers(next);
-    setUsersDirty(true);
-  };
-
-  const saveUsers = useMutation(() => ({
-    meta: { inlineError: true },
-    mutationFn: () =>
-      enterprise.setDeviceUsers(params.tenantId, params.deviceId, [...selectedUsers()]),
-    onSuccess: async () => {
-      setUsersMessage("Device users saved.");
-      setUsersDirty(false);
-      await queryClient.invalidateQueries({
-        queryKey: enterpriseKeys.deviceUsers(params.tenantId, params.deviceId),
-      });
-      await queryClient.invalidateQueries({
-        queryKey: enterpriseKeys.deviceEffectivePolicy(params.tenantId, params.deviceId),
-      });
-    },
-  }));
-
-  const appleUsers = useQuery(() =>
-    enterpriseQueries.deviceAppleUsers(params.tenantId, params.deviceId),
-  );
-
-  const [appleUserMessage, setAppleUserMessage] = createSignal<string | null>(null);
-
-  const appleUserAction = useMutation(() => ({
-    meta: { inlineError: true },
-    mutationFn: (input: { userId: string; action: AppleUserActionName }) =>
-      enterprise.deviceAppleUserAction(
-        params.tenantId,
-        params.deviceId,
-        input.userId,
-        input.action,
-      ),
-    onSuccess: async (_result, input) => {
-      setAppleUserMessage(
-        input.action === "sync"
-          ? "Wake-up sent to the user channel."
-          : "Profile refresh queued for the user channel.",
-      );
-      await queryClient.invalidateQueries({
-        queryKey: enterpriseKeys.deviceAppleUsers(params.tenantId, params.deviceId),
-      });
-      await queryClient.invalidateQueries({
-        queryKey: enterpriseKeys.item(params.tenantId, "device", params.deviceId),
-      });
-    },
-  }));
-
-  const bindAppleIdentity = useMutation(() => ({
-    meta: { inlineError: true },
-    mutationFn: (input: { platformUserId: string; userId: string }) =>
-      enterprise.bindAppleUserIdentity(
-        params.tenantId,
-        params.deviceId,
-        input.platformUserId,
-        input.userId,
-      ),
-    onSuccess: async () => {
-      setAppleUserMessage("Directory identity linked. The user channel will sync its policy.");
-      await queryClient.invalidateQueries({
-        queryKey: enterpriseKeys.deviceAppleUsers(params.tenantId, params.deviceId),
-      });
-      await queryClient.invalidateQueries({
-        queryKey: enterpriseKeys.deviceEffectivePolicy(params.tenantId, params.deviceId),
-      });
-    },
-  }));
-
-  const unbindAppleIdentity = useMutation(() => ({
-    meta: { inlineError: true },
-    mutationFn: (platformUserId: string) =>
-      enterprise.unbindAppleUserIdentity(params.tenantId, params.deviceId, platformUserId),
-    onSuccess: async () => {
-      setAppleUserMessage(
-        "Directory identity removed. This channel no longer receives user policy.",
-      );
-      await queryClient.invalidateQueries({
-        queryKey: enterpriseKeys.deviceAppleUsers(params.tenantId, params.deviceId),
-      });
-      await queryClient.invalidateQueries({
-        queryKey: enterpriseKeys.deviceEffectivePolicy(params.tenantId, params.deviceId),
-      });
-    },
-  }));
-
-  const [name, setName] = createSignal("");
-  const [assetTag, setAssetTag] = createSignal("");
-  const [notes, setNotes] = createSignal("");
-  const [applyName, setApplyName] = createSignal(false);
-  const [lockScreenMessage, setLockScreenMessage] = createSignal("");
-  const [lockScreenIncludeAssetTag, setLockScreenIncludeAssetTag] = createSignal(false);
-  const [lostModeMessage, setLostModeMessage] = createSignal("");
-  const [lostModePhone, setLostModePhone] = createSignal("");
-  const [lostModeFootnote, setLostModeFootnote] = createSignal("");
-  const [editOpen, setEditOpen] = createSignal(false);
   const [tab, setTab] = createSignal<"overview" | "scope">("overview");
-  const [selectedGroupId, setSelectedGroupId] = createSignal("");
-
-  const [confirmAction, setConfirmAction] = createSignal<"unenroll" | "delete" | "revoke" | null>(
-    null,
-  );
-  const [handoverOpen, setHandoverOpen] = createSignal(false);
-
-  /** Secret kinds the delete flow must warn about, from presence metadata. */
-  const escrowedSecretKinds = () =>
-    writable() ? (settledQueryData(handoverImpact)?.devices[0]?.secretKinds ?? []) : [];
-
-  const [confirmName, setConfirmName] = createSignal("");
-
-  const closeConfirm = () => {
-    setConfirmName("");
-    setConfirmAction(null);
-  };
 
   /**
    * Pushing a name is a device command, so the option needs both the command
@@ -1371,46 +939,6 @@ function DeviceDetailContent() {
    */
   const canApplyName = () =>
     row()?.proto === "apple" && supports("set-device-name") && canCommand();
-
-  /**
-   * Supervision is not reported by Apple, so the option starts off and only a
-   * stored `true` turns it on. User Enrollment is excluded by the action.
-   */
-  const currentApplyName = () => defaultApplyNameToDevice(row()?.namePushEnabled);
-
-  let seededDeviceId: string | undefined;
-
-  createEffect(
-    () => {
-      const snapshot = rowSnapshot();
-
-      return {
-        id: snapshot?.id,
-        placeholder: device.isPlaceholderData,
-        updatedAt: device.dataUpdatedAt,
-        device: snapshot,
-      };
-    },
-    (value) => {
-      if (!value.device || value.placeholder || seededDeviceId === value.id) return;
-
-      seededDeviceId = value.id;
-      const device = value.device;
-      setName(device.name);
-      setAssetTag(device.assetTag ?? "");
-      setNotes(device.notes ?? "");
-      setApplyName(defaultApplyNameToDevice(device.namePushEnabled));
-      setLockScreenMessage(device.effectiveLockScreenMessage ?? "");
-      setLockScreenIncludeAssetTag(device.effectiveLockScreenIncludeAssetTag ?? false);
-      const mode = Option.getOrUndefined(
-        Schema.decodeUnknownOption(DeviceAppleState)(device.apple),
-      )?.lostMode;
-
-      setLostModeMessage(mode?.message ?? "");
-      setLostModePhone(mode?.phone ?? "");
-      setLostModeFootnote(mode?.footnote ?? "");
-    },
-  );
 
   // Reconcile every view of this device at once. Serial awaits here used to
   // turn one command into a chain of round trips after the UI had already
@@ -1456,414 +984,94 @@ function DeviceDetailContent() {
     ]);
   };
 
-  /**
-   * Queue Apple's `Settings`/`DeviceName` command. Kept separate from the
-   * rename so a failed push is reported on its own and never rolls back the
-   * management name the administrator just saved.
-   */
-  const applyNameToDevice = useMutation(() => ({
-    meta: { inlineError: true },
-    mutationFn: (deviceName: string) =>
-      enterprise.deviceAction(params.tenantId, params.deviceId, {
-        action: "set-device-name",
-        deviceName,
-      }),
-    onSuccess: async (_result, deviceName) => {
-      toast.success("Device name queued", {
-        description: `"${deviceName}" will be applied the next time the device checks in. Follow it under Command history.`,
-      });
-      await invalidate();
-    },
-    onError: (error) => {
-      toast.error("Could not apply the device name", {
-        description: errorMessage(raisedFailure(error), "Try again in a moment."),
-      });
-    },
-  }));
+  const {
+    name,
+    setName,
+    assetTag,
+    setAssetTag,
+    notes,
+    setNotes,
+    applyName,
+    setApplyName,
+    editOpen,
+    setEditOpen,
+    applyNameToDevice,
+    save,
+    detailsDirty,
+  } = useDeviceDetails(detailScope, {
+    row,
+    rowSnapshot,
+    isPlaceholderData: () => device.isPlaceholderData,
+    dataUpdatedAt: () => device.dataUpdatedAt,
+    canApplyName,
+    writable,
+    invalidate,
+  });
 
-  /**
-   * A lock screen message is a device command, so the panel needs the command
-   * permission and an Apple device that advertises the action.
-   */
-  const lockScreenSupported = () => supports("set-lock-screen-message");
-
-  /** The message the device is currently configured to show. */
-  const lockScreenDesiredMessage = () => row()?.effectiveLockScreenMessage ?? "";
-
-  const lockScreenDesiredInclude = () => row()?.effectiveLockScreenIncludeAssetTag ?? false;
-
-  const lockScreenDirty = () =>
-    Boolean(row()) &&
-    (lockScreenMessage().trim() !== lockScreenDesiredMessage() ||
-      lockScreenIncludeAssetTag() !== lockScreenDesiredInclude());
-
-  const lockScreenProblem = () => {
-    const device = row();
-
-    if (!device) return null;
-    if (!lockScreenMessage().trim()) return "Enter a lock screen message.";
-    if (lockScreenMessage().trim().length > APPLE_LOCK_SCREEN_MESSAGE_MAX_LENGTH)
-      return `The lock screen message must be at most ${APPLE_LOCK_SCREEN_MESSAGE_MAX_LENGTH} characters.`;
-    if (lockScreenIncludeAssetTag() && !device.assetTag?.trim())
-      return "This device has no asset tag. Add one in Edit details, or turn off Include asset tag.";
-
-    return null;
-  };
-
-  const decodeLockScreenDelivery = Schema.decodeUnknownOption(DeviceLockScreenDelivery);
-
-  const latestLockScreenCommand = () =>
-    Option.getOrUndefined(decodeLockScreenDelivery(row()?.lockScreenDelivery));
-
-  /**
-   * Persist the per-device override and install Apple's shared-device lock screen profile. The
-   * API stores the same values, so the check-in re-applies them even if this
-   * request's command expires.
-   */
-  const applyLockScreenMessage = useMutation(() => ({
-    meta: { inlineError: true },
-    mutationFn: (input: { message: string; includeAssetTag: boolean }) =>
-      enterprise.deviceAction(params.tenantId, params.deviceId, {
-        action: "set-lock-screen-message",
-        lockScreenMessage: input.message,
-        lockScreenIncludeAssetTag: input.includeAssetTag,
-      }),
-    onSuccess: async () => {
-      toast.success("Lock screen message queued", {
-        description:
-          "The message will be applied the next time the device checks in. Follow the command under Command history.",
-      });
-      await invalidate();
-    },
-    onError: (error) => {
-      toast.error("Could not apply the lock screen message", {
-        description: errorMessage(raisedFailure(error), "Try again in a moment."),
-      });
-    },
-  }));
-
-  /** Drop the per-device override so the policy default (if any) applies again. */
-  const clearLockScreenOverride = useMutation(() => ({
-    meta: { inlineError: true },
-    mutationFn: () =>
-      enterprise.patchDevice(params.tenantId, params.deviceId, {
-        lockScreenMessage: null,
-        lockScreenIncludeAssetTag: null,
-      }),
-    onSuccess: async () => {
-      toast.success("Using the policy default", {
-        description:
-          "If this policy has a default it applies; otherwise the lock screen profile is removed on the next check-in.",
-      });
-      await invalidate();
-
-      // The editor is seeded from the effective message, so reseed it from the
-      // refreshed row instead of leaving the cleared override on screen.
-      const refreshed = rowSnapshot();
-      setLockScreenMessage(refreshed?.effectiveLockScreenMessage ?? "");
-      setLockScreenIncludeAssetTag(refreshed?.effectiveLockScreenIncludeAssetTag ?? false);
-    },
-    onError: (error) => {
-      toast.error("Could not clear the lock screen message", {
-        description: errorMessage(raisedFailure(error), "Try again in a moment."),
-      });
-    },
-  }));
-
-  const save = useMutation(() => ({
-    meta: { inlineError: true },
-    mutationFn: () =>
-      enterprise.patchDevice(params.tenantId, params.deviceId, {
-        name: name(),
-        assetTag: assetTag() || null,
-        notes: notes() || null,
-        ...(canApplyName() ? { applyNameToDevice: applyName() } : {}),
-      }),
-    onMutate: async () => {
-      // Capture the pre-save values before the optimistic write. Reading the
-      // row in onSuccess compares against the optimistic name and loses the
-      // fact that the operator renamed the device.
-      const previousName = rowSnapshot()?.name ?? null;
-      const previousApplyName = defaultApplyNameToDevice(rowSnapshot()?.namePushEnabled);
-
-      const restore = await optimisticallyPatchItem(
-        queryClient,
-        params.tenantId!,
-        "device",
-        params.deviceId!,
-        { name: name(), assetTag: assetTag() || null, notes: notes() || null },
-      );
-
-      // The dialog closes on submit; the header already shows the new values.
-      setEditOpen(false);
-
-      return { restore, previousName, previousApplyName };
-    },
-    onSuccess: (_result, _payload, context) => {
-      toast.success("Device details saved");
-
-      // The rename is already committed. Push it separately so a command
-      // failure cannot undo or hide the saved name; the check-in opt-in is
-      // the durable retry path. Saving an unrelated field must not queue a
-      // command unless the name changed or the option was just turned on.
-      if (
-        shouldQueueDeviceNamePush({
-          supported: canApplyName(),
-          applyName: applyName(),
-          submittedName: name(),
-          previousName: context?.previousName,
-          previousApplyName: context?.previousApplyName,
-        })
-      )
-        applyNameToDevice.mutate(name().trim());
-
-      void invalidate();
-    },
-    onError: (error, _payload, context) => {
-      context?.restore();
-      toast.error("Could not save device details", {
-        description: errorMessage(raisedFailure(error), "Try again in a moment."),
-      });
-    },
-  }));
-
-  const detailsDirty = () =>
-    editOpen() &&
-    writable() &&
-    Boolean(row()) &&
-    (name() !== row()!.name ||
-      assetTag() !== (row()!.assetTag ?? "") ||
-      notes() !== (row()!.notes ?? "") ||
-      (canApplyName() && applyName() !== currentApplyName()));
+  const {
+    lockScreenMessage,
+    setLockScreenMessage,
+    lockScreenIncludeAssetTag,
+    setLockScreenIncludeAssetTag,
+    lockScreenSupported,
+    lockScreenDirty,
+    lockScreenProblem,
+    latestLockScreenCommand,
+    applyLockScreenMessage,
+    clearLockScreenOverride,
+  } = useDeviceLockScreen(detailScope, {
+    row,
+    rowSnapshot,
+    isPlaceholderData: () => device.isPlaceholderData,
+    dataUpdatedAt: () => device.dataUpdatedAt,
+    supports,
+    invalidate,
+  });
 
   const unsaved = deps.unsavedChanges.useUnsavedChanges(() => detailsDirty() || usersDirty(), {
     title: "Discard device changes?",
     description: "Device details or linked users have edits that have not been saved.",
   });
 
-  /** The device's group memberships resolve through a search; snapshot it so a
-   * failed assignment can put the previous list back. */
-  const groupsKey = () =>
-    [...enterpriseKeys.item(params.tenantId, "device", params.deviceId), "groups"] as const;
-  const membershipTerm = () => deviceSerial() ?? deviceName();
-  const [optimisticMemberships, setOptimisticMemberships] = createOptimistic<
-    GroupMembershipState | undefined
-  >(undefined);
-  const [membershipBusyOverlay, setMembershipBusyOverlay] = createOptimistic(false);
+  const sync = useDeviceSync(detailScope, invalidate);
 
-  const snapshotGroups = () => {
-    const previous = queryClient.getQueriesData<GroupMembershipState>({ queryKey: groupsKey() });
-
-    void queryClient.cancelQueries({ queryKey: groupsKey() });
-
-    return () => {
-      for (const [key, data] of previous) queryClient.setQueryData(key, data);
-    };
-  };
-
-  const invalidateGroups = async () => {
-    await queryClient.invalidateQueries({
-      queryKey: [...enterpriseKeys.item(params.tenantId, "device", params.deviceId), "groups"],
-    });
-    await queryClient.invalidateQueries({
-      queryKey: enterpriseKeys.list(params.tenantId, "group"),
-    });
-    await invalidate();
-  };
-
-  // Solid Query mutations do not supply React-style onMutate context, so each
-  // flight keeps the cache rollback that onError must run.
-  let membershipMutationInFlight = false;
-  let restoreGroupAdd: (() => void) | undefined;
-
-  const addToGroup = useMutation(() => ({
-    meta: { inlineError: true },
-    mutationFn: (groupId: string) =>
-      enterprise.patchGroupMembers(params.tenantId, groupId, {
-        assign: { devices: [params.deviceId!] },
-      }),
-    onMutate: (groupId) => {
-      setMembershipBusyOverlay(true);
-      const name = knownGroup(groupId)?.name ?? groupId;
-      restoreGroupAdd = snapshotGroups();
-      const current = queryClient.getQueryData<GroupMembershipState>([
-        ...groupsKey(),
-        membershipTerm() ?? "",
-      ]) ?? { resolved: true, groups: [] };
-
-      setOptimisticMemberships({
-        ...current,
-        groups: current.groups.some((group) => group.id === groupId)
-          ? current.groups
-          : [...current.groups, { id: groupId, name }],
-      });
-
-      queryClient.setQueriesData(
-        { queryKey: groupsKey() },
-        (current: GroupMembershipState | undefined) =>
-          current && !current.groups.some((group) => group.id === groupId)
-            ? { ...current, groups: [...current.groups, { id: groupId, name }] }
-            : current,
-      );
-    },
-    onSuccess: () => {
-      membershipMutationInFlight = false;
-      restoreGroupAdd = undefined;
-      setSelectedGroupId("");
-      toast.success("Device added to group");
-      void invalidateGroups();
-    },
-    onError: (error, _groupId) => {
-      membershipMutationInFlight = false;
-      restoreGroupAdd?.();
-      restoreGroupAdd = undefined;
-      toast.error("Could not add the device to the group", {
-        description: errorMessage(raisedFailure(error), "Try again in a moment."),
-      });
-    },
-  }));
-
-  let restoreGroupRemove: (() => void) | undefined;
-
-  const removeFromGroup = useMutation(() => ({
-    meta: { inlineError: true },
-    mutationFn: (groupId: string) =>
-      enterprise.patchGroupMembers(params.tenantId, groupId, {
-        unassign: { devices: [params.deviceId!] },
-      }),
-    onMutate: (groupId) => {
-      setMembershipBusyOverlay(true);
-      restoreGroupRemove = snapshotGroups();
-      const current = queryClient.getQueryData<GroupMembershipState>([
-        ...groupsKey(),
-        membershipTerm() ?? "",
-      ]) ?? { resolved: true, groups: [] };
-
-      setOptimisticMemberships({
-        ...current,
-        groups: current.groups.filter((group) => group.id !== groupId),
-      });
-
-      queryClient.setQueriesData(
-        { queryKey: groupsKey() },
-        (current: GroupMembershipState | undefined) =>
-          current
-            ? { ...current, groups: current.groups.filter((group) => group.id !== groupId) }
-            : current,
-      );
-    },
-    onSuccess: () => {
-      membershipMutationInFlight = false;
-      restoreGroupRemove = undefined;
-      toast.success("Device removed from group");
-      void invalidateGroups();
-    },
-    onError: (error, _groupId) => {
-      membershipMutationInFlight = false;
-      restoreGroupRemove?.();
-      restoreGroupRemove = undefined;
-      toast.error("Could not remove the device from the group", {
-        description: errorMessage(raisedFailure(error), "Try again in a moment."),
-      });
-    },
-  }));
-
-  const sync = useMutation(() => ({
-    meta: { inlineError: true },
-    mutationFn: () => enterprise.deviceAction(params.tenantId, params.deviceId),
-    onSuccess: () => {
-      toast.success("Sync requested", {
-        description: "The device checks in for pending commands on its next contact.",
-      });
-      void invalidate();
-    },
-    onError: (error) =>
-      toast.error("Could not request a sync", {
-        description: errorMessage(raisedFailure(error), "Try again in a moment."),
-      }),
-  }));
-
-  const membershipBusy = () =>
-    membershipBusyOverlay() || addToGroup.isPending || removeFromGroup.isPending;
-  const startAddToGroup = (groupId: string) => {
-    if (!groupId || membershipMutationInFlight) return;
-
-    membershipMutationInFlight = true;
-    addToGroup.mutate(groupId);
-  };
-  const startRemoveFromGroup = (groupId: string) => {
-    if (membershipMutationInFlight) return;
-
-    membershipMutationInFlight = true;
-    removeFromGroup.mutate(groupId);
-  };
-
-  const commands = useQuery(() =>
-    enterpriseQueries.deviceCommands(params.tenantId, params.deviceId),
-  );
-
-  // Infinite queries are client-driven; the first page during SSR would not
-  // carry the request cookie and would render as unauthenticated.
-  const activity = useInfiniteQuery(() =>
-    enterpriseQueries.deviceActivity(params.tenantId, params.deviceId, ACTIVITY_PAGE_SIZE),
-  );
-
-  const activityEvents = createMemo(() => mergeActivityPages(settledQueryData(activity)?.pages));
-
-  // Command history pages on the client: the endpoint already bounds the
-  // response, and this keeps the panel's height predictable.
-  const [commandLimit, setCommandLimit] = createSignal(COMMAND_PAGE_SIZE);
+  const {
+    commands,
+    activity,
+    activityEvents,
+    setCommandLimit,
+    commandRows,
+    visibleCommands,
+    hasOlderCommands,
+    commandHistoryTruncated,
+    reset: resetActivity,
+  } = useDeviceActivity(detailScope);
 
   createEffect(
     () => params.deviceId,
     () => {
-      setCommandLimit(COMMAND_PAGE_SIZE);
+      resetActivity();
+      resetCommand();
+      resetAbm();
+      resetDestructive();
       setTab("overview");
       setEditOpen(false);
-      setSelectedGroupId("");
+      resetScope();
       // The route component is reused across device ids; user selection is
       // device-scoped state and must not leak into the next device.
-      setSelectedUsers(new Set<string>());
-      setUsersDirty(false);
-      setUsersMessage(null);
+      resetUsers();
+      resetAppleUsers();
     },
   );
 
-  const commandRows = () => settledQueryData(commands)?.commands ?? [];
-  const visibleCommands = () => commandRows().slice(0, commandLimit());
-  const hasOlderCommands = () => commandRows().length > commandLimit();
-  const commandHistoryTruncated = () => commandRows().length >= COMMAND_FETCH_LIMIT;
+  const { health, deliveryBadge } = useDeviceHealth(detailScope, platform);
 
-  const health = useQuery(() => enterpriseQueries.deviceHealth(params.tenantId, params.deviceId));
+  const windowsFailures = useDeviceWindowsFailures(detailScope, platform);
+  const { effectivePolicy, resolved } = useDeviceEffectivePolicy(detailScope);
 
-  const windowsFailures = useQuery(() => ({
-    ...enterpriseQueries.deviceWindowsFailures(params.tenantId, params.deviceId),
-    // Never fetch the history for a non-Windows device: the section does not
-    // render and the endpoint would return nothing useful.
-    enabled: platform() === "win",
-  }));
-
-  const effectivePolicy = useQuery(() =>
-    enterpriseQueries.deviceEffectivePolicy(params.tenantId, params.deviceId),
-  );
-
-  const applications = useQuery(() =>
-    enterpriseQueries.deviceApplications(params.tenantId, params.deviceId),
-  );
-
-  const restrictedSoftware = useQuery(() => {
-    const options = enterpriseQueries.deviceRestrictedSoftware(params.tenantId, params.deviceId);
-
-    return {
-      ...options,
-      enabled:
-        options.enabled &&
-        deviceRestrictedSoftwareQueryEnabled({
-          canRead: can("restricted_software.read"),
-          overview: tab() === "overview",
-          hasDevice: Boolean(params.tenantId && params.deviceId),
-        }),
-    };
+  const { applications, restrictedSoftware, appNames } = useDeviceApplications(detailScope, {
+    canReadRestricted: () => can("restricted_software.read"),
+    overview: () => tab() === "overview",
   });
 
   /**
@@ -1872,266 +1080,100 @@ function DeviceDetailContent() {
    * this device by serial/name once the Scope tab opens. The API gap is
    * reported to the backend owners so this can become a direct read.
    */
-  const groupMemberships = useQuery(() => ({
-    queryKey: [
-      ...enterpriseKeys.item(params.tenantId, "device", params.deviceId),
-      "groups",
-      membershipTerm() ?? "",
-    ],
-    queryFn: async (): Promise<{ resolved: boolean; groups: readonly GroupMembership[] }> => {
-      const term = membershipTerm();
+  const {
+    groupMemberships,
+    membershipState,
+    groupDirectory,
+    membershipRows,
+    joinableGroups,
+    selectedGroupId,
+    setSelectedGroupId,
+    addToGroup,
+    removeFromGroup,
+    membershipBusy,
+    startAddToGroup,
+    startRemoveFromGroup,
+    reset: resetScope,
+  } = useDeviceScope(detailScope, {
+    membershipTerm: () => deviceSerial() ?? deviceName(),
+    enabled: () => tab() === "scope" && authoritativeLoaded(),
+    directoryEnabled: () => tab() === "scope" && Boolean(params.tenantId),
+    writable,
+    invalidate,
+  });
 
-      if (!term) return { resolved: true, groups: [] };
+  const {
+    configured: abmConfigured,
+    abmDevice,
+    adeUrl,
+    assignAbm,
+    adeProfile,
+    reset: resetAbm,
+  } = useDeviceAbm(
+    detailScope,
+    deviceSerial,
+    () => platform() === "apple" && Boolean(deviceSerial()),
+  );
 
-      const result = await enterprise.searchDevices(params.tenantId, { q: term, limit: 200 });
-      const match = result.devices.find((candidate) => candidate.id === params.deviceId);
+  const {
+    command,
+    lockPin,
+    manifestUrl,
+    setManifestUrl,
+    osUpdateAction,
+    setOsUpdateAction,
+    osUpdateDeadline,
+    setOsUpdateDeadline,
+    reset: resetCommand,
+  } = useDeviceRemoteActions(detailScope, invalidate);
 
-      return match ? { resolved: true, groups: match.groups } : { resolved: false, groups: [] };
-    },
-    enabled:
-      tab() === "scope" &&
-      authoritativeLoaded() &&
-      Boolean(params.tenantId && params.deviceId && membershipTerm()),
-  }));
-
-  const membershipState = () => optimisticMemberships() ?? settledQueryData(groupMemberships);
-
-  const groupDirectory = useQuery(() => ({
-    queryKey: enterpriseKeys.list(params.tenantId, "group"),
-    queryFn: () => enterprise.list(params.tenantId, "group"),
-    enabled: tab() === "scope" && Boolean(params.tenantId),
-  }));
-
-  const knownGroup = (id: string) =>
-    settledQueryData(groupDirectory)?.rows.find((group) => group.id === id);
-
-  const membershipRows = () =>
-    (membershipState()?.groups ?? []).map((group) => ({
-      ...group,
-      kind: group.source === "directory" ? ("directory" as const) : knownGroup(group.id)?.kind,
-    }));
-
-  const assignedGroupIds = () => new Set((membershipState()?.groups ?? []).map((g) => g.id));
-
-  const joinableGroups = () =>
-    (settledQueryData(groupDirectory)?.rows ?? []).filter(
-      (group) =>
-        group.kind !== "dynamic" && !group.directoryGroupId && !assignedGroupIds().has(group.id),
-    );
-
-  const membershipTone = (kind: "manual" | "dynamic" | "directory" | undefined) =>
-    kind === "dynamic" || kind === "directory" ? "brand" : "muted";
-
-  const membershipLabel = (kind: "manual" | "dynamic" | "directory" | undefined) => {
-    if (kind === "dynamic") return "Dynamic match";
-
-    if (kind === "directory") return "Directory";
-
-    return "Manual";
-  };
-
-  const membershipDescription = (kind: "manual" | "dynamic" | "directory" | undefined) => {
-    if (kind === "dynamic") return "Included by the group's current rules.";
-
-    if (kind === "directory") return "Derived from the linked directory group.";
-
-    return "Assigned directly on this device.";
-  };
-
-  const [adeUrl, setAdeUrl] = createSignal<string | null>(null);
-
-  const assignAbm = useMutation(() => ({
-    meta: { inlineError: true },
-    mutationFn: () => {
-      const serial = deviceSerial();
-
-      if (!serial) throw new Error("This device has no serial number.");
-
-      return enterprise.assignAbmDevice(params.tenantId, serial);
-    },
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({
-        queryKey: enterpriseKeys.abmDevice(params.tenantId, deviceSerial()),
-      });
-      await queryClient.invalidateQueries({ queryKey: enterpriseKeys.abm(params.tenantId) });
-    },
-  }));
-
-  const adeProfile = useMutation(() => ({
-    meta: { inlineError: true },
-    mutationFn: () => {
-      const serial = deviceSerial();
-
-      if (!serial) throw new Error("This device has no serial number.");
-
-      return enterprise.getAbmDeviceProfileUrl(params.tenantId, serial);
-    },
-    onSuccess: (result) => setAdeUrl(result.url),
-  }));
-
-  const resolved = () =>
-    Option.getOrUndefined(decodeEffectivePolicy(settledQueryData(effectivePolicy)));
-  const [manifestUrl, setManifestUrl] = createSignal("");
-  const [lockPin, setLockPin] = createSignal<string | null>(null);
-  const [recoveryDialogOpen, setRecoveryDialogOpen] = createSignal(false);
-  const [recoveryKey, setRecoveryKey] = createSignal<string | null>(null);
-  const [recoveryCopied, setRecoveryCopied] = createSignal(false);
-  const [localAdminOpen, setLocalAdminOpen] = createSignal(false);
-  const [localAdminPassword, setLocalAdminPassword] = createSignal<string | null>(null);
-
-  const command = useMutation(() => ({
-    meta: { inlineError: true },
-    mutationFn: (payload: {
-      action:
-        | "lock"
-        | "wipe"
-        | "return-to-service"
-        | "restart"
-        | "shutdown"
-        | "clear-passcode"
-        | "install-app"
-        | "collect-security-info"
-        | "refresh-applications"
-        | "start-lost-mode"
-        | "stop-lost-mode"
-        | "play-lost-mode-sound"
-        | "refresh-local-accounts"
-        | "rotate-local-admin-password"
-        | "reset-password"
-        | "clear-app-data"
-        | "request-device-info"
-        | "relinquish-ownership"
-        | "fresh-start"
-        | "collect-diagnostics"
-        | "rotate-bitlocker-key"
-        | "schedule-os-update"
-        | "set-device-name";
-      deviceName?: string;
-      lostModeMessage?: string;
-      lostModePhone?: string;
-      lostModeFootnote?: string;
-      manifestUrl?: string;
-      osUpdateInstallAction?:
-        | "Default"
-        | "InstallASAP"
-        | "InstallLater"
-        | "NotifyOnly"
-        | "InstallForceRestart";
-      osUpdateProductKey?: string;
-      osUpdateDeadline?: string;
-      freshStartRetainUserData?: boolean;
-    }) => enterprise.deviceAction(params.tenantId, params.deviceId, payload),
-    onSuccess: async (result) => {
-      setLockPin(result.pin ?? null);
-
-      if (result.returnToService) {
-        const summary = result.returnToService;
-
-        toast.success("Return to Service requested", {
-          description: summary.automatedDeviceEnrollment
-            ? "The device will erase, rejoin Wi-Fi and re-enroll through Automated Device Enrollment."
-            : "The device will erase, rejoin Wi-Fi and re-enroll using its embedded enrolment profile.",
-        });
-      }
-
-      if (result.freshStart) {
-        toast[result.freshStart.retainUserData ? "success" : "warning"]("Fresh Start requested", {
-          description:
-            result.freshStart.warning ??
-            "The device removes OEM and user-installed applications on its next check-in.",
-        });
-      }
-
-      if (result.diagnostics)
-        toast.success("Diagnostics requested", {
-          description:
-            "The archive uploads quietly, appears here when ready and expires after 24 hours.",
-        });
-
-      await invalidate();
-      await queryClient.invalidateQueries({
-        queryKey: enterpriseKeys.deviceWindowsSecurity(params.tenantId, params.deviceId),
-      });
-      await queryClient.invalidateQueries({
-        queryKey: enterpriseKeys.deviceWindowsDiagnostics(params.tenantId, params.deviceId),
-      });
-    },
-  }));
-
-  const revealRecoveryKey = useMutation(() => ({
-    meta: { inlineError: true },
-    mutationFn: () => enterprise.getDeviceRecoveryKey(params.tenantId, params.deviceId),
-    onSuccess: (result) => {
-      setRecoveryKey(result.recoveryKey);
-      setRecoveryCopied(false);
-    },
-  }));
-
-  const revealLocalAdmin = useMutation(() => ({
-    meta: { inlineError: true },
-    mutationFn: () => enterprise.getDeviceLocalAdmin(params.tenantId, params.deviceId),
-    onSuccess: (result) => setLocalAdminPassword(result.password),
-  }));
+  const {
+    recoveryDialogOpen,
+    setRecoveryDialogOpen,
+    recoveryKey,
+    recoveryCopied,
+    localAdminOpen,
+    setLocalAdminOpen,
+    localAdminPassword,
+    revealRecoveryKey,
+    revealLocalAdmin,
+    openRecoveryDialog,
+    closeRecoveryDialog,
+    openLocalAdminDialog,
+    closeLocalAdminDialog,
+    copyRecoveryKey,
+  } = useDeviceRecovery(detailScope);
 
   // Destructive actions close the confirm dialog only after success; on error
   // the dialog stays open so its `ErrorText` is visible.
-  const unenroll = useMutation(() => ({
-    meta: { inlineError: true },
-    mutationFn: () => enterprise.deviceUnenroll(params.tenantId, params.deviceId),
-    onMutate: async () => {
-      const restore = await optimisticallyPatchItem(
-        queryClient,
-        params.tenantId!,
-        "device",
-        params.deviceId!,
-        { status: "unenrolling" },
-      );
-
-      // The confirm dialog dismisses on submit; a failure reopens the state
-      // with the row restored and the error toast names the reason.
-      closeConfirm();
-
-      return { restore };
-    },
-    onSuccess: () => void invalidate(),
-    onError: (error, _payload, context) => {
-      context?.restore();
-      toast.error("Could not unenroll the device", {
-        description: errorMessage(raisedFailure(error), "Try again in a moment."),
-      });
-    },
-  }));
-
-  const revokeIdentity = useMutation(() => ({
-    meta: { inlineError: true },
-    mutationFn: () => enterprise.revokeDeviceIdentity(params.tenantId, params.deviceId),
-    onSuccess: async () => {
-      await invalidate();
-      closeConfirm();
-    },
-  }));
-
-  const remove = useMutation(() => ({
-    meta: { inlineError: true },
-    mutationFn: () =>
-      enterprise.deleteDevices(params.tenantId, params.deviceId ? [params.deviceId] : []),
-    onMutate: async () => {
-      const ids = params.deviceId ? [params.deviceId] : [];
-      const restore = await optimisticallyRemoveDevices(queryClient, params.tenantId!, ids);
-
-      closeConfirm();
-      navigate(`/t/${params.tenantId}/devices`);
-
-      return { restore };
-    },
-    onSuccess: () => void invalidate(),
-    onError: (error, _payload, context) => {
-      context?.restore();
-      toast.error("Could not delete the device", {
-        description: errorMessage(raisedFailure(error), "Try again in a moment."),
-      });
-    },
-  }));
+  const {
+    handoverImpact,
+    escrowedSecretKinds,
+    confirmAction,
+    setConfirmAction,
+    confirmName,
+    setConfirmName,
+    handoverOpen,
+    setHandoverOpen,
+    closeConfirm,
+    unenroll,
+    revokeIdentity,
+    remove,
+    confirmDescription,
+    confirmLabel,
+    confirmPending,
+    deleteBlocked,
+    deleteCheckBlocked,
+    confirmDestructive,
+    reset: resetDestructive,
+  } = useDeviceDestructiveActions(detailScope, {
+    row,
+    writable,
+    canHandover,
+    invalidate,
+    navigate,
+    secretSummary: deviceHandoverSecretSummary,
+  });
 
   /** macOS update status carried on the device row; `undefined` on other platforms. */
   const osUpdate = () => decodeSoftwareUpdate(row()?.osUpdate);
@@ -2161,12 +1203,6 @@ function DeviceDetailContent() {
 
     return { pending, installState, failureCount, failed };
   };
-
-  const [osUpdateAction, setOsUpdateAction] = createSignal<
-    "InstallASAP" | "InstallLater" | "NotifyOnly"
-  >("InstallASAP");
-
-  const [osUpdateDeadline, setOsUpdateDeadline] = createSignal("");
 
   /** Only a missing security release or a major upgrade is worth a banner. */
   const osUpdateWarning = () => {
@@ -2472,23 +1508,6 @@ function DeviceDetailContent() {
     return `${amount.toFixed(amount >= 10 ? 0 : 1)} ${units[unit]}`;
   };
 
-  const copyRecoveryKey = async () => {
-    const key = recoveryKey();
-
-    if (!key) return;
-
-    setRecoveryCopied(await copyToClipboard(key, "Recovery key"));
-  };
-
-  const openRecoveryDialog = () => {
-    setRecoveryKey(null);
-    setRecoveryCopied(false);
-    setRecoveryDialogOpen(true);
-  };
-
-  const appNames = (): readonly DeviceApplication[] =>
-    settledQueryData(applications)?.applications ?? [];
-
   /**
    * Provisioning mode Google actually gave the device. `DEVICE_OWNER` is a
    * fully managed (company-owned) device; `PROFILE_OWNER` is a work profile on
@@ -2540,201 +1559,6 @@ function DeviceDetailContent() {
     if (isString(value)) return [value];
 
     return [JSON.stringify(value)];
-  };
-
-  const certificateDays = (notAfter: string) => {
-    const expires = new Date(notAfter);
-
-    if (Number.isNaN(expires.getTime())) return null;
-
-    return Math.ceil((expires.getTime() - Date.now()) / (24 * 60 * 60 * 1000));
-  };
-
-  const certificateTone = (notAfter: string, revoked: boolean): ChipTone => {
-    if (revoked) return "danger";
-    const days = certificateDays(notAfter);
-
-    if (days === null) return "muted";
-
-    if (days <= 7) return "danger";
-
-    if (days <= 30) return "warning";
-
-    return "success";
-  };
-
-  const certificateDaysLabel = (notAfter: string) => {
-    const expires = new Date(notAfter);
-
-    if (Number.isNaN(expires.getTime())) return "expiry unknown";
-    const remaining = expires.getTime() - Date.now();
-
-    if (remaining <= 0) {
-      const elapsed = Math.abs(remaining);
-
-      if (elapsed < 60 * 60 * 1000) return "expired";
-
-      if (elapsed < 24 * 60 * 60 * 1000)
-        return `expired ${Math.ceil(elapsed / (60 * 60 * 1000))}h ago`;
-
-      return `expired ${Math.ceil(elapsed / (24 * 60 * 60 * 1000))}d ago`;
-    }
-
-    const days = Math.ceil(remaining / (24 * 60 * 60 * 1000));
-
-    return `${days}d left`;
-  };
-
-  const activityTone = (kind: string): ChipTone => {
-    switch (kind) {
-      case "command":
-        return "brand";
-      case "declaration":
-        return "warning";
-      case "certificate":
-        return "success";
-      default:
-        return "muted";
-    }
-  };
-
-  const deliveryTone = (state: PolicyDeliveryState): ChipTone => {
-    switch (state) {
-      case "delivered":
-        return "success";
-      case "failed":
-        return "danger";
-      case "inactive":
-      case "pending":
-        return "warning";
-      default:
-        return "muted";
-    }
-  };
-
-  const deliveryFor = (policy: { policyId: string; kinds: ReadonlyArray<string> }) =>
-    policyDeliveryState({
-      policyId: policy.policyId,
-      kinds: policy.kinds,
-      declarations: settledQueryData(health)?.declarations,
-      tracked: row()?.proto === "apple",
-    });
-
-  const deliveryBadge = (policy: { policyId: string; kinds: ReadonlyArray<string> }) => {
-    if (row()?.proto === "apple" && health.isPending)
-      return { label: "Checking…", tone: "muted" as const };
-
-    if (row()?.proto === "apple" && health.isError)
-      return { label: "Unknown", tone: "muted" as const };
-
-    const state = deliveryFor(policy);
-
-    return { label: policyDeliveryLabel(state), tone: deliveryTone(state) };
-  };
-
-  const pushBadge = () => {
-    const push = settledQueryData(health)?.push;
-
-    if (!push) return { label: "Unknown", tone: "muted" } as const;
-
-    if (push.invalidToken) return { label: "Re-enroll required", tone: "danger" } as const;
-
-    if (push.consecutiveFailures > 0) return { label: "Failing", tone: "warning" } as const;
-
-    if (push.lastSuccessAt) return { label: "Delivering", tone: "success" } as const;
-
-    return { label: "Not attempted", tone: "muted" } as const;
-  };
-
-  const declarationIssues = () =>
-    (settledQueryData(health)?.declarations ?? []).filter((declaration) => {
-      const valid = declaration.valid.trim().toLowerCase();
-
-      return (
-        valid !== "valid" ||
-        ((declaration.declarationType === "configurations" ||
-          declaration.declarationType === "activations") &&
-          !declaration.active)
-      );
-    });
-
-  const declarationReasons = (reasons: Schema.Json | undefined) => {
-    if (reasons === null || reasons === undefined) return [];
-    const values = Array.isArray(reasons) ? reasons : [reasons];
-
-    return values
-      .map((value) => {
-        if (isString(value)) return value;
-
-        const object = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.JsonObject)(value));
-
-        if (object !== undefined)
-          return [object.code, object.description].filter(isString).join(": ");
-
-        return "";
-      })
-      .filter(Boolean);
-  };
-
-  const certificates = () => settledQueryData(health)?.certificates ?? [];
-  const hasActiveCertificate = () => certificates().some((certificate) => !certificate.revokedAt);
-
-  const confirmDescription = () =>
-    Match.value(confirmAction()).pipe(
-      Match.when("delete", () => {
-        const base =
-          row()?.proto === "android"
-            ? "The device is removed from the tenant and this device's Google Enterprise record is deleted, which removes Android Device Policy and the work data it manages. The record and its history are removed from Mattrax. This cannot be undone."
-            : "The device record and its history will be permanently removed. This cannot be undone.";
-
-        if (escrowedSecretKinds().length === 0) return base;
-
-        return `${base} Deleting also permanently destroys the escrowed ${deviceHandoverSecretSummary(
-          escrowedSecretKinds(),
-        )}. Hand the device over first if you may need them.`;
-      }),
-      Match.when(
-        "revoke",
-        () =>
-          "The SCEP identity certificates issued to this device will be revoked. The device cannot renew them and may need to re-enroll.",
-      ),
-      Match.orElse(() =>
-        row()?.proto === "android"
-          ? "Mattrax deletes this device's Google Enterprise record, which removes Android Device Policy and the work data it manages. To let an employee keep the device for personal use, use Relinquish ownership in Remote actions instead."
-          : "The device will be asked to remove its management profile.",
-      ),
-    );
-
-  const confirmLabel = () =>
-    Match.value(confirmAction()).pipe(
-      Match.when("delete", () => "Delete device"),
-      Match.when("revoke", () => "Revoke identity"),
-      Match.orElse(() => "Unenroll device"),
-    );
-
-  const confirmPending = () => unenroll.isPending || remove.isPending || revokeIdentity.isPending;
-
-  /** A device with escrowed secrets cannot be deleted without the export right. */
-  const deleteBlocked = () =>
-    confirmAction() === "delete" && escrowedSecretKinds().length > 0 && !canHandover();
-
-  /** Never offer delete before the presence check has answered. */
-  const deleteCheckBlocked = () =>
-    confirmAction() === "delete" && (handoverImpact.isPending || handoverImpact.isError);
-  /**
-   * Each mutation's `onSuccess` closes the dialog. Failures leave it open and
-   * the dialog's `ErrorText` renders the mutation error.
-   */
-  const confirmDestructive = () => {
-    const action = confirmAction();
-
-    if (!action) return;
-
-    if (deleteBlocked()) return;
-
-    if (action === "delete") remove.mutate();
-    else if (action === "revoke") revokeIdentity.mutate();
-    else unenroll.mutate();
   };
 
   return (
@@ -3040,8 +1864,7 @@ function DeviceDetailContent() {
                                 variant="outline"
                                 size="xs"
                                 onClick={() => {
-                                  setLocalAdminPassword(null);
-                                  setLocalAdminOpen(true);
+                                  openLocalAdminDialog();
                                 }}
                               >
                                 Reveal
@@ -3452,7 +2275,7 @@ function DeviceDetailContent() {
                     )}
                   </Show>
                   <Show when={row()!.proto === "apple" && row()!.serial}>
-                    {(serial) => (
+                    {(_serial) => (
                       <Errored
                         fallback={(error, reset) => {
                           // The panel threw while rendering. That says nothing
@@ -3487,11 +2310,19 @@ function DeviceDetailContent() {
                       >
                         <AbmPanel
                           tenantId={params.tenantId}
-                          serial={serial()}
                           writable={can("management.write")}
-                          assignAbm={assignAbm}
-                          adeProfile={adeProfile}
-                          adeUrl={adeUrl}
+                          configured={abmConfigured()}
+                          device={settledQueryData(abmDevice)}
+                          deviceIsError={abmDevice.isError}
+                          deviceError={abmDevice.error}
+                          onRetryDevice={() => void abmDevice.refetch()}
+                          assignPending={assignAbm.isPending}
+                          assignError={assignAbm.error}
+                          onAssign={() => assignAbm.mutate()}
+                          profilePending={adeProfile.isPending}
+                          profileError={adeProfile.error}
+                          onCreateProfile={() => adeProfile.mutate()}
+                          adeUrl={adeUrl()}
                         />
                       </Errored>
                     )}
@@ -3531,518 +2362,43 @@ function DeviceDetailContent() {
                       </DetailCard>
                     )}
                   </Show>
-                  <DetailCard flush title="Activity" description="Newest first.">
-                    <Show
-                      when={settledQueryData(activity)}
-                      fallback={
-                        <div class="p-4 sm:p-5">
-                          <Show when={activity.isError} fallback={<SkeletonRows rows={5} />}>
-                            <QueryError
-                              error={activity.error}
-                              onRetry={() => void activity.refetch()}
-                            />
-                          </Show>
-                        </div>
-                      }
-                    >
-                      <Show
-                        when={activityEvents().length > 0}
-                        fallback={
-                          <p class="px-4 py-6 text-xs text-muted-foreground sm:px-5">
-                            No activity has been recorded for this device yet.
-                          </p>
-                        }
-                      >
-                        <ul class="max-h-104 divide-y divide-border overflow-auto">
-                          <For each={activityEvents()}>
-                            {(event) => (
-                              <li class="px-4 py-2.5 text-xs sm:px-5">
-                                <div class="flex items-center justify-between gap-2">
-                                  <span class="flex min-w-0 items-center gap-1.5">
-                                    <Chip tone={activityTone(event.kind)}>
-                                      <span class="uppercase tracking-wide">{event.kind}</span>
-                                    </Chip>
-                                    <strong class="truncate font-medium text-foreground">
-                                      {event.title}
-                                    </strong>
-                                  </span>
-                                  <TimeHoverCard
-                                    label="Activity"
-                                    value={event.at}
-                                    focusable={false}
-                                    class="w-auto shrink-0 whitespace-nowrap text-xs text-muted-foreground"
-                                  />
-                                </div>
-                                <Show when={event.detail || event.status}>
-                                  <p class="mt-1 text-muted-foreground">
-                                    {[event.status, event.detail].filter(Boolean).join(" · ")}
-                                  </p>
-                                </Show>
-                              </li>
-                            )}
-                          </For>
-                        </ul>
-                      </Show>
-                      <div class="flex flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-2.5 sm:px-5">
-                        <span class="text-xs tabular-nums text-muted-foreground">
-                          {activityEvents().length}
-                          {activity.hasNextPage ? "+" : ""} event
-                          {activityEvents().length === 1 ? "" : "s"}
-                        </span>
-                        <Show when={activity.isFetchNextPageError}>
-                          <span role="status" class="text-xs text-destructive">
-                            Could not load older activity. Try again.
-                          </span>
-                        </Show>
-                        <Show
-                          when={activity.hasNextPage}
-                          fallback={
-                            <span class="text-xs text-muted-foreground">
-                              All older activity is loaded.
-                            </span>
-                          }
-                        >
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            disabled={activity.isFetchingNextPage}
-                            onClick={() => void activity.fetchNextPage()}
-                          >
-                            {activity.isFetchingNextPage
-                              ? "Loading older activity…"
-                              : "Load older activity"}
-                          </Button>
-                        </Show>
-                      </div>
-                    </Show>
-                  </DetailCard>
+                  <ActivityPanel
+                    events={activityEvents()}
+                    loaded={settledQueryData(activity) !== undefined}
+                    isError={activity.isError}
+                    error={activity.error}
+                    onRetry={() => void activity.refetch()}
+                    hasNextPage={activity.hasNextPage}
+                    isFetchingNextPage={activity.isFetchingNextPage}
+                    isFetchNextPageError={activity.isFetchNextPageError}
+                    onLoadMore={() => void activity.fetchNextPage()}
+                  />
                   <Show when={commandRows().length > 0 || commands.isError}>
-                    <DetailCard
-                      flush
-                      title="Command history"
-                      description="Remote commands sent to this device."
-                    >
-                      <Show
-                        when={!commands.isError}
-                        fallback={
-                          <div class="p-4 sm:p-5">
-                            <QueryError
-                              error={commands.error}
-                              onRetry={() => void commands.refetch()}
-                            />
-                          </div>
-                        }
-                      >
-                        <ul class="max-h-72 divide-y divide-border overflow-auto">
-                          <For each={visibleCommands()}>
-                            {(historyItem) => (
-                              <li class="px-4 py-2.5 text-xs sm:px-5">
-                                <div class="flex items-center justify-between gap-2">
-                                  <strong class="min-w-0 truncate font-medium text-foreground">
-                                    {WINDOWS_COMMAND_REQUEST_LABELS.get(historyItem.requestType) ??
-                                      historyItem.requestType}
-                                  </strong>
-                                  <Chip tone={commandStatusTone(historyItem.status)}>
-                                    {historyItem.statusLabel}
-                                  </Chip>
-                                </div>
-                                <Show when={historyItem.resultStatus || historyItem.resultDetail}>
-                                  <p class="mt-1 text-muted-foreground">
-                                    {historyItem.resultStatus ?? ""}{" "}
-                                    {historyItem.resultDetail ?? ""}
-                                  </p>
-                                </Show>
-                                <Show
-                                  when={
-                                    historyItem.expiresAt &&
-                                    isActiveCommandStatus(historyItem.status)
-                                      ? historyItem.expiresAt
-                                      : undefined
-                                  }
-                                >
-                                  {(deadline) => (
-                                    <p class="mt-1 text-muted-foreground">
-                                      Deadline{" "}
-                                      <TimeHoverCard
-                                        label="Deadline"
-                                        value={deadline()}
-                                        display="local"
-                                        class="inline w-auto"
-                                      />
-                                    </p>
-                                  )}
-                                </Show>
-                                <p class="mt-1 text-muted-foreground">
-                                  <TimeHoverCard
-                                    label="Command created"
-                                    value={historyItem.createdAt}
-                                    display="local"
-                                    class="w-auto"
-                                  />
-                                </p>
-                              </li>
-                            )}
-                          </For>
-                        </ul>
-                        <div class="flex flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-2.5 sm:px-5">
-                          <span class="text-xs tabular-nums text-muted-foreground">
-                            {visibleCommands().length} of {commandRows().length}
-                            {commandHistoryTruncated() ? "+" : ""} command
-                            {commandRows().length === 1 ? "" : "s"}
-                          </span>
-                          <Show when={hasOlderCommands()}>
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              onClick={() => setCommandLimit((value) => value + COMMAND_PAGE_SIZE)}
-                            >
-                              Show older commands
-                            </Button>
-                          </Show>
-                          <Show when={commandHistoryTruncated()}>
-                            <p class="basis-full text-xs text-muted-foreground">
-                              Showing the newest {COMMAND_FETCH_LIMIT} commands for this device.
-                            </p>
-                          </Show>
-                        </div>
-                      </Show>
-                    </DetailCard>
+                    <CommandHistoryPanel
+                      rows={visibleCommands()}
+                      total={commandRows().length}
+                      isError={commands.isError}
+                      error={commands.error}
+                      onRetry={() => void commands.refetch()}
+                      hasOlder={hasOlderCommands()}
+                      truncated={commandHistoryTruncated()}
+                      fetchLimit={COMMAND_FETCH_LIMIT}
+                      onShowOlder={() => setCommandLimit((value) => value + COMMAND_PAGE_SIZE)}
+                    />
                   </Show>
                 </div>
 
                 <div class="min-w-0 space-y-4">
-                  <DetailCard
-                    title="Health"
-                    description="Compliance rollup from enrollment, check-in freshness and declaration state."
-                    action={
-                      <DeviceHealthTag
-                        level={settledQueryData(health)?.health.level ?? "unknown"}
-                      />
-                    }
-                  >
-                    <Show
-                      when={settledQueryData(health)}
-                      fallback={
-                        <Show when={health.isError} fallback={<SkeletonRows rows={5} />}>
-                          <QueryError error={health.error} onRetry={() => void health.refetch()} />
-                        </Show>
-                      }
-                    >
-                      <div class="space-y-4">
-                        <div class="space-y-4">
-                          <div class="space-y-2">
-                            <p class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                              Last seen{" "}
-                              <TimeHoverCard
-                                label="Last seen"
-                                value={settledQueryData(health)?.health.lastSeenAt}
-                                display="utc"
-                                fallback="Never"
-                                class="inline w-auto"
-                              />
-                              <Show when={settledQueryData(health)?.health.level === "missing"}>
-                                <Chip tone="brand">MIA</Chip>
-                              </Show>
-                              <Show
-                                when={
-                                  settledQueryData(health)?.health.stale &&
-                                  settledQueryData(health)?.health.level !== "missing"
-                                }
-                              >
-                                <Chip tone="warning">Stale</Chip>
-                              </Show>
-                            </p>
-                            <Show
-                              when={(settledQueryData(health)?.health.reasons.length ?? 0) > 0}
-                              fallback={
-                                <p class="text-xs text-success">
-                                  No compliance or inventory issues detected.
-                                </p>
-                              }
-                            >
-                              <ul class="space-y-1.5">
-                                <For each={settledQueryData(health)?.health.reasons ?? []}>
-                                  {(reason) => (
-                                    <li class="flex items-start gap-2 text-xs">
-                                      <span
-                                        class={Match.value(reason.severity).pipe(
-                                          Match.when(
-                                            "critical",
-                                            () =>
-                                              "mt-1.5 size-2 shrink-0 rounded-full bg-destructive",
-                                          ),
-                                          Match.when(
-                                            "warning",
-                                            () => "mt-1.5 size-2 shrink-0 rounded-full bg-warning",
-                                          ),
-                                          Match.orElse(
-                                            () =>
-                                              "mt-1.5 size-2 shrink-0 rounded-full bg-muted-foreground/50",
-                                          ),
-                                        )}
-                                        aria-hidden="true"
-                                      />
-                                      <span
-                                        class={
-                                          reason.severity === "critical"
-                                            ? "text-destructive"
-                                            : "text-foreground"
-                                        }
-                                      >
-                                        {reason.label}
-                                      </span>
-                                    </li>
-                                  )}
-                                </For>
-                              </ul>
-                            </Show>
-                          </div>
-                          <div class="space-y-2 border-t border-border pt-3">
-                            <p class="label-caps flex flex-wrap items-center gap-2">
-                              Failing declarations
-                              <Show when={(settledQueryData(health)?.declarations.length ?? 0) > 0}>
-                                <span class="ml-2 normal-case tracking-normal text-muted-foreground">
-                                  {declarationIssues().length} of{" "}
-                                  {settledQueryData(health)?.declarations.length}
-                                </span>
-                              </Show>
-                            </p>
-                            <Show
-                              when={declarationIssues().length > 0}
-                              fallback={
-                                <p class="text-xs text-muted-foreground">
-                                  No failing declarations.
-                                </p>
-                              }
-                            >
-                              <For each={declarationIssues()}>
-                                {(declaration) => (
-                                  <div class="rounded-md bg-surface p-2 text-xs">
-                                    <div class="flex items-center justify-between gap-2">
-                                      <strong class="min-w-0 truncate font-medium">
-                                        {declaration.identifier}
-                                      </strong>
-                                      <span class="shrink-0 text-muted-foreground">
-                                        {declaration.valid} ·{" "}
-                                        {declaration.active ? "active" : "inactive"}
-                                      </span>
-                                    </div>
-                                    <Show
-                                      when={
-                                        declarationReasons(
-                                          Option.getOrUndefined(decodeJson(declaration.reasons)),
-                                        ).length > 0
-                                      }
-                                    >
-                                      <ul class="mt-1 space-y-0.5 text-destructive">
-                                        <For
-                                          each={declarationReasons(
-                                            Option.getOrUndefined(decodeJson(declaration.reasons)),
-                                          )}
-                                        >
-                                          {(reason) => <li>{reason}</li>}
-                                        </For>
-                                      </ul>
-                                    </Show>
-                                  </div>
-                                )}
-                              </For>
-                            </Show>
-                          </div>
-                        </div>
-
-                        <div class="space-y-2 border-t border-border pt-3">
-                          <div class="flex flex-wrap items-center justify-between gap-2">
-                            <p class="label-caps flex flex-wrap items-center gap-2">
-                              SCEP identity certificates
-                            </p>
-                            <Show when={certificates().length > 0 && writable()}>
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                disabled={!hasActiveCertificate() || revokeIdentity.isPending}
-                                onClick={() => setConfirmAction("revoke")}
-                              >
-                                Revoke identity
-                              </Button>
-                            </Show>
-                          </div>
-                          <Show
-                            when={certificates().length > 0}
-                            fallback={
-                              <p class="text-xs text-muted-foreground">
-                                No device-scoped SCEP identity is recorded. Apple SCEP identities
-                                are tenant-scoped and cannot be revoked per device.
-                              </p>
-                            }
-                          >
-                            <ul class="divide-y divide-border">
-                              <For each={certificates()}>
-                                {(certificate) => (
-                                  <li class="flex flex-wrap items-center justify-between gap-2 p-2 text-xs">
-                                    <span class="min-w-0 break-all font-mono">
-                                      {certificate.serial}
-                                    </span>
-                                    <span class="flex flex-wrap items-center gap-2">
-                                      <span class="text-muted-foreground">
-                                        expires{" "}
-                                        <TimeHoverCard
-                                          label="Certificate expires"
-                                          value={certificate.notAfter}
-                                          display="local"
-                                          class="inline w-auto"
-                                        />
-                                      </span>
-                                      <Chip
-                                        tone={certificateTone(
-                                          certificate.notAfter,
-                                          Boolean(certificate.revokedAt),
-                                        )}
-                                      >
-                                        {certificate.revokedAt
-                                          ? "revoked"
-                                          : certificateDaysLabel(certificate.notAfter)}
-                                      </Chip>
-                                    </span>
-                                    <Chip tone={certificate.revokedAt ? "danger" : "success"}>
-                                      <Show when={certificate.revokedAt} fallback="active">
-                                        {(revokedAt) => (
-                                          <>
-                                            revoked{" "}
-                                            <TimeHoverCard
-                                              label="Certificate revoked"
-                                              value={revokedAt()}
-                                              display="local"
-                                              class="inline w-auto"
-                                            />
-                                          </>
-                                        )}
-                                      </Show>
-                                    </Chip>
-                                  </li>
-                                )}
-                              </For>
-                            </ul>
-                          </Show>
-                        </div>
-
-                        <Show
-                          when={(settledQueryData(health)?.managedCertificates ?? []).some(
-                            (certificate) => certificate.source !== "scep",
-                          )}
-                        >
-                          <div class="space-y-2 border-t border-border pt-3">
-                            <p class="label-caps">Managed certificates</p>
-                            <p class="text-xs leading-relaxed text-muted-foreground">
-                              Apple reports managed certificates and their expiry. Windows has no
-                              certificate inventory, so an entry marked Policy material is what the
-                              policy delivers rather than device evidence.
-                            </p>
-                            <ul class="divide-y divide-border">
-                              <For
-                                each={(settledQueryData(health)?.managedCertificates ?? []).filter(
-                                  (certificate) => certificate.source !== "scep",
-                                )}
-                              >
-                                {(certificate) => (
-                                  <li class="flex flex-wrap items-center justify-between gap-2 p-2 text-xs">
-                                    <span class="min-w-0 flex-1">
-                                      <span class="block truncate font-medium text-foreground">
-                                        {certificate.subject}
-                                      </span>
-                                      <span class="block truncate font-mono text-xs text-muted-foreground">
-                                        {certificate.identifier}
-                                      </span>
-                                    </span>
-                                    <span class="flex flex-wrap items-center gap-2">
-                                      <Chip
-                                        tone={
-                                          certificate.source === "apple-inventory"
-                                            ? "success"
-                                            : "muted"
-                                        }
-                                      >
-                                        {certificate.source === "apple-inventory"
-                                          ? "Device"
-                                          : "Policy material"}
-                                      </Chip>
-                                      <Chip tone="muted">
-                                        {certificate.isIdentity ? "identity" : "certificate"}
-                                      </Chip>
-                                      <Show when={certificate.notAfter}>
-                                        {(notAfter) => (
-                                          <>
-                                            <span class="text-muted-foreground">
-                                              expires{" "}
-                                              <TimeHoverCard
-                                                label="Certificate expires"
-                                                value={notAfter()}
-                                                display="local"
-                                                class="inline w-auto"
-                                              />
-                                            </span>
-                                            <Chip tone={certificateTone(notAfter(), false)}>
-                                              {certificateDaysLabel(notAfter())}
-                                            </Chip>
-                                          </>
-                                        )}
-                                      </Show>
-                                    </span>
-                                  </li>
-                                )}
-                              </For>
-                            </ul>
-                          </div>
-                        </Show>
-
-                        <Show when={row()!.proto === "apple" && settledQueryData(health)?.push}>
-                          <div class="space-y-2 border-t border-border pt-3">
-                            <div class="flex flex-wrap items-center justify-between gap-2">
-                              <p class="label-caps flex flex-wrap items-center gap-2">
-                                APNs push delivery
-                              </p>
-                              <Chip tone={pushBadge().tone}>{pushBadge().label}</Chip>
-                            </div>
-                            <dl class="grid">
-                              <MetaRow label="Last attempt">
-                                <TimeHoverCard
-                                  label="Push last attempt"
-                                  value={settledQueryData(health)?.push.lastAttemptAt}
-                                  fallback="Never"
-                                  class="w-auto"
-                                />
-                              </MetaRow>
-                              <MetaRow label="Last success">
-                                <TimeHoverCard
-                                  label="Push last success"
-                                  value={settledQueryData(health)?.push.lastSuccessAt}
-                                  fallback="Never"
-                                  class="w-auto"
-                                />
-                              </MetaRow>
-                              <MetaRow label="Consecutive failures">
-                                {settledQueryData(health)?.push.consecutiveFailures}
-                              </MetaRow>
-                              <MetaRow label="Push credentials">
-                                {settledQueryData(health)?.push.configured ? "Present" : "Missing"}
-                              </MetaRow>
-                            </dl>
-                            <Show when={settledQueryData(health)?.push.lastError}>
-                              <p class="rounded-lg bg-destructive/[0.07] p-2 text-xs text-destructive">
-                                {settledQueryData(health)?.push.lastError}
-                              </p>
-                            </Show>
-                            <Show when={settledQueryData(health)?.push.invalidToken}>
-                              <p class="text-xs text-destructive">
-                                Apple rejected this device token. The device must re-enroll before
-                                it can receive pushes again.
-                              </p>
-                            </Show>
-                          </div>
-                        </Show>
-                      </div>
-                    </Show>
-                  </DetailCard>
+                  <HealthPanel
+                    data={settledQueryData(health)}
+                    isError={health.isError}
+                    error={health.error}
+                    onRetry={() => void health.refetch()}
+                    proto={row()?.proto}
+                    writable={writable()}
+                    revokePending={revokeIdentity.isPending}
+                    onRevokeIdentity={() => setConfirmAction("revoke")}
+                  />
 
                   <Show when={row()!.proto === "apple"}>
                     <DetailCard
@@ -4269,282 +2625,38 @@ function DeviceDetailContent() {
                       resourceIds={[params.deviceId!]}
                     />
                   </DetailCard>
-                  <DetailCard
-                    title="Users"
-                    description="User-assigned policies follow these directory users to this device."
-                  >
-                    <div class="space-y-3">
-                      <p class="rounded-md bg-surface px-3 py-2 text-xs leading-relaxed text-muted-foreground">
-                        Device-scoped settings in a user-assigned policy stay on the device channel
-                        and affect every user on this device. User-scoped settings are delivered
-                        only to a linked, verified Apple user channel below. Windows applies device
-                        settings on its next check-in and has no per-login channel.
-                      </p>
-                      <Show
-                        when={settledQueryData(directory)}
-                        fallback={
-                          <Show when={directory.isError} fallback={<SkeletonRows rows={4} />}>
-                            <QueryError
-                              error={directory.error}
-                              onRetry={() => void directory.refetch()}
-                            />
-                          </Show>
-                        }
-                      >
-                        <Show
-                          when={(settledQueryData(directory)?.users ?? []).some(
-                            (user) => !user.disabled,
-                          )}
-                          fallback={
-                            <p class="text-xs text-muted-foreground">
-                              No directory users. Sync Entra or SCIM first.
-                            </p>
-                          }
-                        >
-                          <div class="max-h-64 divide-y divide-border overflow-auto">
-                            <For
-                              each={(settledQueryData(directory)?.users ?? []).filter(
-                                (user) => !user.disabled,
-                              )}
-                            >
-                              {(user) => (
-                                <label class="flex items-center gap-2.5 px-2.5 py-1.5 text-xs transition-colors duration-140 ease-swift hover:bg-muted/30">
-                                  <Checkbox
-                                    checked={selectedUsers().has(user.id)}
-                                    disabled={!writable()}
-                                    onCheckedChange={() => toggleUser(user.id)}
-                                  />
-                                  <span class="min-w-0 flex-1">
-                                    <span class="block truncate text-foreground">{user.name}</span>
-                                    <span class="block truncate text-xs text-muted-foreground">
-                                      {user.email}
-                                    </span>
-                                  </span>
-                                  <Badge variant="outline" class="shrink-0">
-                                    {user.source}
-                                  </Badge>
-                                </label>
-                              )}
-                            </For>
-                          </div>
-                        </Show>
-                      </Show>
-                      <ErrorText error={saveUsers.error} />
-                      <Show when={usersMessage()}>
-                        {(text) => (
-                          <p
-                            role="status"
-                            class="rounded-lg bg-success/[0.07] px-3 py-2 text-xs text-success"
-                          >
-                            {text()}
-                          </p>
-                        )}
-                      </Show>
-                      <Show
-                        when={writable()}
-                        fallback={
-                          <ReadOnlyNotice>
-                            Your role can view linked users but not change them.
-                          </ReadOnlyNotice>
-                        }
-                      >
-                        <Button disabled={saveUsers.isPending} onClick={() => saveUsers.mutate()}>
-                          {saveUsers.isPending ? "Saving…" : "Save users"}
-                        </Button>
-                      </Show>
-
-                      <Show when={row()?.proto === "apple"}>
-                        <div class="space-y-2 border-t border-border/60 pt-3">
-                          <div class="flex flex-wrap items-center justify-between gap-2">
-                            <span class="label-caps">Apple user channels</span>
-                            <Show when={settledQueryData(appleUsers)}>
-                              <Badge variant="outline" class="shrink-0">
-                                {appleUserEnrollmentLabel(
-                                  settledQueryData(appleUsers)?.enrollmentMode,
-                                )}
-                              </Badge>
-                            </Show>
-                          </div>
-                          <p class="text-xs leading-relaxed text-muted-foreground">
-                            Every macOS or Shared iPad login Apple manages over the user channel. A
-                            channel is created when the user signs in and authenticates with the
-                            device's MDM identity. Link a channel to a directory person to deliver
-                            user-scoped settings to that login; device-scoped settings stay on the
-                            device channel and are never replayed here.
-                          </p>
-                          <Show
-                            when={settledQueryData(appleUsers)}
-                            fallback={
-                              <Show when={appleUsers.isError} fallback={<SkeletonRows rows={2} />}>
-                                <QueryError
-                                  error={appleUsers.error}
-                                  onRetry={() => void appleUsers.refetch()}
-                                />
-                              </Show>
-                            }
-                          >
-                            <Show
-                              when={(settledQueryData(appleUsers)?.users.length ?? 0) > 0}
-                              fallback={
-                                <p class="text-xs text-muted-foreground">
-                                  No user channels yet. A channel appears after the next user signs
-                                  in to this Mac or Shared iPad.
-                                </p>
-                              }
-                            >
-                              <div class="divide-y divide-border">
-                                <For each={settledQueryData(appleUsers)?.users ?? []}>
-                                  {(user) => (
-                                    <div class="flex flex-wrap items-start gap-2 px-2.5 py-2">
-                                      <div class="min-w-0 flex-1">
-                                        <span class="flex items-center gap-1.5">
-                                          <span class="truncate text-xs text-foreground">
-                                            {appleUserDisplayName(user)}
-                                          </span>
-                                          <Chip tone="muted">
-                                            {appleUserBindingLabel(user.binding)}
-                                          </Chip>
-                                        </span>
-                                        <span class="block truncate text-xs text-muted-foreground">
-                                          {appleUserLoginName(user)} · Last check-in{" "}
-                                          <TimeHoverCard
-                                            label="Last check-in"
-                                            value={user.lastSeenAt}
-                                            display="local"
-                                            fallback="never"
-                                            class="inline w-auto"
-                                          />
-                                        </span>
-                                        <span class="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
-                                          <Show
-                                            when={user.identity}
-                                            fallback={
-                                              <Chip tone="muted">No directory identity</Chip>
-                                            }
-                                          >
-                                            {(identity) => (
-                                              <>
-                                                <Chip tone="success">Linked</Chip>
-                                                <span class="min-w-0 truncate text-muted-foreground">
-                                                  {identity().name} · {identity().email}
-                                                </span>
-                                                <span class="text-subtle-foreground">
-                                                  ·{" "}
-                                                  {appleUserIdentitySourceLabel(identity().source)}
-                                                </span>
-                                              </>
-                                            )}
-                                          </Show>
-                                        </span>
-                                        <NativeSelect
-                                          class="mt-1.5 h-7 max-w-76"
-                                          value={user.identity?.userId ?? ""}
-                                          aria-label={`Directory identity for ${appleUserDisplayName(user)}`}
-                                          disabled={
-                                            !can("devices.write") ||
-                                            bindAppleIdentity.isPending ||
-                                            unbindAppleIdentity.isPending
-                                          }
-                                          onChange={(event) => {
-                                            const userId = event.currentTarget.value;
-
-                                            if (userId)
-                                              bindAppleIdentity.mutate({
-                                                platformUserId: user.platformUserId,
-                                                userId,
-                                              });
-                                            else unbindAppleIdentity.mutate(user.platformUserId);
-                                          }}
-                                        >
-                                          <option value="">No directory identity</option>
-                                          <For
-                                            each={(settledQueryData(directory)?.users ?? []).filter(
-                                              (person) => !person.disabled,
-                                            )}
-                                          >
-                                            {(person) => (
-                                              <option value={person.id}>
-                                                {person.name} — {person.email}
-                                              </option>
-                                            )}
-                                          </For>
-                                        </NativeSelect>
-                                        <span class="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-                                          <Chip tone={appleUserPushTone(user.push)}>
-                                            {appleUserPushLabel(user.push)}
-                                          </Chip>
-                                          <span>
-                                            {user.profiles.length === 1
-                                              ? "1 profile"
-                                              : `${user.profiles.length} profiles`}
-                                          </span>
-                                        </span>
-                                      </div>
-                                      <div class="flex shrink-0 gap-1">
-                                        <Show when={user.actions.includes("sync")}>
-                                          <Button
-                                            variant="outline"
-                                            size="xs"
-                                            disabled={appleUserAction.isPending}
-                                            onClick={() =>
-                                              appleUserAction.mutate({
-                                                userId: user.platformUserId,
-                                                action: "sync",
-                                              })
-                                            }
-                                          >
-                                            Wake
-                                          </Button>
-                                        </Show>
-                                        <Show when={user.actions.includes("refresh-profiles")}>
-                                          <Button
-                                            variant="outline"
-                                            size="xs"
-                                            disabled={appleUserAction.isPending}
-                                            onClick={() =>
-                                              appleUserAction.mutate({
-                                                userId: user.platformUserId,
-                                                action: "refresh-profiles",
-                                              })
-                                            }
-                                          >
-                                            Refresh profiles
-                                          </Button>
-                                        </Show>
-                                      </div>
-                                    </div>
-                                  )}
-                                </For>
-                              </div>
-                            </Show>
-                          </Show>
-                          <ErrorText
-                            error={
-                              appleUserAction.error ??
-                              bindAppleIdentity.error ??
-                              unbindAppleIdentity.error
-                            }
-                          />
-                          <Show when={appleUserMessage()}>
-                            {(text) => (
-                              <p
-                                role="status"
-                                class="rounded-lg bg-success/[0.07] px-3 py-2 text-xs text-success"
-                              >
-                                {text()}
-                              </p>
-                            )}
-                          </Show>
-                          <Show when={!writable()}>
-                            <p class="text-xs text-muted-foreground">
-                              Your role can view user channels but not wake them or queue a profile
-                              refresh.
-                            </p>
-                          </Show>
-                        </div>
-                      </Show>
-                    </div>
-                  </DetailCard>
+                  <UsersPanel
+                    directoryLoaded={settledQueryData(directory) !== undefined}
+                    directoryUsers={settledQueryData(directory)?.users ?? []}
+                    directoryIsError={directory.isError}
+                    directoryError={directory.error}
+                    onRetryDirectory={() => void directory.refetch()}
+                    selectedUsers={selectedUsers()}
+                    writable={writable()}
+                    onToggleUser={toggleUser}
+                    savePending={saveUsers.isPending}
+                    saveError={saveUsers.error}
+                    onSave={() => saveUsers.mutate()}
+                    usersMessage={usersMessage()}
+                    proto={row()?.proto}
+                    appleLoaded={settledQueryData(appleUsers) !== undefined}
+                    appleUsers={settledQueryData(appleUsers)?.users ?? []}
+                    appleEnrollmentMode={settledQueryData(appleUsers)?.enrollmentMode}
+                    appleIsError={appleUsers.isError}
+                    appleError={appleUsers.error}
+                    onRetryApple={() => void appleUsers.refetch()}
+                    appleActionPending={appleUserAction.isPending}
+                    appleActionError={appleUserAction.error}
+                    onAppleAction={(input) => appleUserAction.mutate(input)}
+                    bindPending={bindAppleIdentity.isPending}
+                    bindError={bindAppleIdentity.error}
+                    onBindIdentity={(input) => bindAppleIdentity.mutate(input)}
+                    unbindPending={unbindAppleIdentity.isPending}
+                    unbindError={unbindAppleIdentity.error}
+                    onUnbindIdentity={(id) => unbindAppleIdentity.mutate(id)}
+                    appleMessage={appleUserMessage()}
+                    canWrite={can("devices.write")}
+                  />
                   <Show
                     when={
                       row()!.proto === "apple" &&
@@ -4553,132 +2665,19 @@ function DeviceDetailContent() {
                         supports("play-lost-mode-sound"))
                     }
                   >
-                    <DetailCard
-                      title="Lost Mode"
-                      description="Locks a lost iPhone or iPad and shows a return message. Apple reports its location while Lost Mode is active."
-                    >
-                      <div class="space-y-3">
-                        <Show when={lostMode()?.enabled}>
-                          <div class="rounded-lg bg-warning/[0.07] px-3 py-2 text-xs text-warning">
-                            This device is in Lost Mode
-                            <Show when={lostMode()?.acknowledgedAt}>
-                              {" since "}
-                              <TimeHoverCard
-                                label="Lost Mode acknowledged"
-                                value={lostMode()!.acknowledgedAt}
-                                display="utc"
-                                class="inline w-auto"
-                              />
-                            </Show>
-                            .
-                          </div>
-                          <Show
-                            when={lostMode()?.location}
-                            fallback={
-                              <p class="text-xs text-muted-foreground">
-                                No location has been reported yet. Apple sends it from a separate
-                                location request after Lost Mode is acknowledged.
-                              </p>
-                            }
-                          >
-                            {(location) => (
-                              <div class="space-y-1 rounded-lg bg-surface px-3 py-2 text-xs">
-                                <p class="font-medium text-foreground">
-                                  {location().latitude.toFixed(5)},{" "}
-                                  {location().longitude.toFixed(5)}
-                                </p>
-                                <p class="text-muted-foreground">
-                                  {location().horizontalAccuracy
-                                    ? `±${location().horizontalAccuracy} m`
-                                    : "Accuracy not reported"}
-                                  <Show when={location().reportedAt}>
-                                    {" · reported "}
-                                    <TimeHoverCard
-                                      label="Location reported"
-                                      value={location().reportedAt}
-                                      display="utc"
-                                      class="inline w-auto"
-                                    />
-                                  </Show>
-                                </p>
-                                <a
-                                  class="text-xs text-primary underline underline-offset-2"
-                                  href={`https://maps.apple.com/?ll=${location().latitude},${location().longitude}&q=${location().latitude},${location().longitude}`}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                >
-                                  Open in Maps
-                                </a>
-                              </div>
-                            )}
-                          </Show>
-                        </Show>
-                        <Field label="Message">
-                          <Textarea
-                            value={lostModeMessage()}
-                            placeholder="This device is lost. Please call the IT desk."
-                            onInput={(event) => setLostModeMessage(event.currentTarget.value)}
-                          />
-                        </Field>
-                        <div class="grid grid-cols-2 gap-2">
-                          <Field label="Phone number">
-                            <Input
-                              value={lostModePhone()}
-                              placeholder="+61 400 000 000"
-                              onInput={(event) => setLostModePhone(event.currentTarget.value)}
-                            />
-                          </Field>
-                          <Field label="Footnote">
-                            <Input
-                              value={lostModeFootnote()}
-                              placeholder="Asset AST-1042"
-                              onInput={(event) => setLostModeFootnote(event.currentTarget.value)}
-                            />
-                          </Field>
-                        </div>
-                        <div class="grid grid-cols-2 gap-2">
-                          <Show when={supports("start-lost-mode")}>
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              disabled={command.isPending}
-                              onClick={() =>
-                                command.mutate({
-                                  action: "start-lost-mode",
-                                  lostModeMessage: lostModeMessage().trim() || undefined,
-                                  lostModePhone: lostModePhone().trim() || undefined,
-                                  lostModeFootnote: lostModeFootnote().trim() || undefined,
-                                })
-                              }
-                            >
-                              {lostMode()?.enabled ? "Update message" : "Start lost mode"}
-                            </Button>
-                          </Show>
-                          <Show when={lostMode()?.enabled && supports("play-lost-mode-sound")}>
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              disabled={command.isPending}
-                              onClick={() => command.mutate({ action: "play-lost-mode-sound" })}
-                            >
-                              Play sound
-                            </Button>
-                          </Show>
-                          <Show when={lostMode()?.enabled && supports("stop-lost-mode")}>
-                            <Button
-                              variant="destructive"
-                              size="sm"
-                              class="col-span-2"
-                              disabled={command.isPending}
-                              onClick={() => command.mutate({ action: "stop-lost-mode" })}
-                            >
-                              End lost mode
-                            </Button>
-                          </Show>
-                        </div>
-                        <ErrorText error={command.error} />
-                      </div>
-                    </DetailCard>
+                    <LostModePanel
+                      lostMode={lostMode()}
+                      message={lostModeDraft.lostModeMessage()}
+                      phone={lostModeDraft.lostModePhone()}
+                      footnote={lostModeDraft.lostModeFootnote()}
+                      onMessageChange={lostModeDraft.setLostModeMessage}
+                      onPhoneChange={lostModeDraft.setLostModePhone}
+                      onFootnoteChange={lostModeDraft.setLostModeFootnote}
+                      supports={supports}
+                      pending={command.isPending}
+                      error={command.error}
+                      onCommand={(payload) => command.mutate(payload)}
+                    />
                   </Show>
                   <Show
                     when={
@@ -4802,328 +2801,20 @@ function DeviceDetailContent() {
                       canCommand()
                     }
                   >
-                    <DetailCard
-                      title="Remote actions"
-                      description={
-                        row()!.proto === "android"
-                          ? "Commands are sent to the device through Android Management."
-                          : "Commands are queued and delivered on the device's next check-in."
-                      }
-                    >
-                      <div class="space-y-3">
-                        <div class="grid grid-cols-2 gap-2">
-                          <Show when={supports("lock")}>
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              disabled={command.isPending}
-                              onClick={() => command.mutate({ action: "lock" })}
-                            >
-                              Lock
-                            </Button>
-                          </Show>
-                          <Show when={supports("restart")}>
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              disabled={command.isPending}
-                              onClick={() => command.mutate({ action: "restart" })}
-                            >
-                              Restart
-                            </Button>
-                          </Show>
-                          <Show when={supports("shutdown")}>
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              disabled={command.isPending}
-                              onClick={() => command.mutate({ action: "shutdown" })}
-                            >
-                              Shut down
-                            </Button>
-                          </Show>
-                          <Show when={supports("clear-passcode")}>
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              disabled={command.isPending}
-                              onClick={() => command.mutate({ action: "clear-passcode" })}
-                            >
-                              Clear passcode
-                            </Button>
-                          </Show>
-                          {/* Lost Mode has its own card for Apple platforms,
-                              including the return message. Repeating the same
-                              commands here puts two identical buttons on the
-                              page. */}
-                          <Show when={supports("reset-password")}>
-                            <Button
-                              variant="destructive"
-                              size="sm"
-                              class="col-span-2"
-                              disabled={command.isPending}
-                              onClick={() => {
-                                if (
-                                  window.confirm(
-                                    "Reset the device password? Android Device Policy sets a new temporary password and locks the device. Mattrax never stores or displays the password.",
-                                  )
-                                )
-                                  command.mutate({ action: "reset-password" });
-                              }}
-                            >
-                              Reset password
-                            </Button>
-                          </Show>
-                          <Show when={supports("request-device-info")}>
-                            <Button
-                              variant="destructive"
-                              size="sm"
-                              class="col-span-2"
-                              disabled={command.isPending}
-                              onClick={() => command.mutate({ action: "request-device-info" })}
-                            >
-                              Request device info
-                            </Button>
-                          </Show>
-                          <Show when={supports("clear-app-data")}>
-                            <Button
-                              variant="destructive"
-                              size="sm"
-                              class="col-span-2"
-                              disabled={command.isPending}
-                              onClick={() => {
-                                if (
-                                  window.confirm(
-                                    "Clear work-profile app data? Data stored by every managed app on this device is erased. Personal apps and data are not affected.",
-                                  )
-                                )
-                                  command.mutate({ action: "clear-app-data" });
-                              }}
-                            >
-                              Clear app data
-                            </Button>
-                          </Show>
-                          <Show when={supports("relinquish-ownership")}>
-                            <Button
-                              variant="destructive"
-                              size="sm"
-                              class="col-span-2"
-                              disabled={command.isPending}
-                              onClick={() => {
-                                if (
-                                  window.confirm(
-                                    "Relinquish ownership of this device? The work profile and all policies are removed, the device leaves the organisation, and Google deletes it from the enterprise once it acknowledges the command. Personal apps and data are kept.",
-                                  )
-                                )
-                                  command.mutate({ action: "relinquish-ownership" });
-                              }}
-                            >
-                              Relinquish ownership
-                            </Button>
-                          </Show>
-                          <Show when={supports("return-to-service")}>
-                            <Button
-                              variant="destructive"
-                              size="sm"
-                              class="col-span-2"
-                              disabled={command.isPending}
-                              onClick={() => {
-                                if (
-                                  window.confirm(
-                                    "Return this device to service? It will erase, rejoin the assigned Wi-Fi network and enrol itself again. Apps and data are removed.",
-                                  )
-                                )
-                                  command.mutate({ action: "return-to-service" });
-                              }}
-                            >
-                              Return to service
-                            </Button>
-                          </Show>
-                          <Show when={supports("fresh-start")}>
-                            <Button
-                              variant="destructive"
-                              size="sm"
-                              class="col-span-2"
-                              disabled={command.isPending}
-                              onClick={() => {
-                                if (
-                                  window.confirm(
-                                    "Fresh Start (keep user files) removes OEM and user-installed applications but keeps files. Continue?",
-                                  )
-                                )
-                                  command.mutate({
-                                    action: "fresh-start",
-                                    freshStartRetainUserData: true,
-                                  });
-                              }}
-                            >
-                              Fresh Start · keep files
-                            </Button>
-                          </Show>
-                          <Show when={supports("fresh-start")}>
-                            <Button
-                              variant="destructive"
-                              size="sm"
-                              class="col-span-2"
-                              disabled={command.isPending}
-                              onClick={() => {
-                                if (
-                                  window.confirm(
-                                    "Fresh Start (remove everything) returns this device to the out-of-box experience and erases user files and applications. It must be enrolled again afterwards. Continue?",
-                                  )
-                                )
-                                  command.mutate({
-                                    action: "fresh-start",
-                                    freshStartRetainUserData: false,
-                                  });
-                              }}
-                            >
-                              Fresh Start · remove everything
-                            </Button>
-                          </Show>
-                          <Show when={supports("collect-diagnostics")}>
-                            <Button
-                              variant="destructive"
-                              size="sm"
-                              class="col-span-2"
-                              disabled={command.isPending}
-                              onClick={() => command.mutate({ action: "collect-diagnostics" })}
-                            >
-                              Collect diagnostics
-                            </Button>
-                          </Show>
-                          <Show when={supports("wipe")}>
-                            <Button
-                              variant="destructive"
-                              size="sm"
-                              class="col-span-2"
-                              disabled={command.isPending}
-                              onClick={() => {
-                                if (
-                                  window.confirm(
-                                    "Erase this device? This cannot be undone and will wipe all data.",
-                                  )
-                                )
-                                  command.mutate({ action: "wipe" });
-                              }}
-                            >
-                              Erase device
-                            </Button>
-                          </Show>
-                        </div>
-                        <Show when={supports("install-app")}>
-                          <Field label="Install app from manifest URL">
-                            <div class="flex gap-2">
-                              <Input
-                                class="h-7"
-                                value={manifestUrl()}
-                                placeholder="https://example.com/manifest.plist"
-                                onInput={(event) => setManifestUrl(event.currentTarget.value)}
-                              />
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                disabled={command.isPending || !manifestUrl()}
-                                onClick={() =>
-                                  command.mutate({
-                                    action: "install-app",
-                                    manifestUrl: manifestUrl(),
-                                  })
-                                }
-                              >
-                                Install
-                              </Button>
-                            </div>
-                          </Field>
-                        </Show>
-                        <Show when={supports("schedule-os-update")}>
-                          <div class="rounded-lg border border-border p-3">
-                            <p class="text-xs font-medium text-foreground">OS update command</p>
-                            <p class="mt-1 text-xs leading-relaxed text-muted-foreground">
-                              Sends Apple's <code class="font-mono">ScheduleOSUpdate</code>
-                              command. It runs on the next check-in and may restart the device.
-                              Apple has no absolute deadline; <em>Install later</em> lets the user
-                              postpone it. iOS/iPadOS 17+ normally receive the tenant policy through
-                              Apple's DDM declaration instead, so this command is only advertised
-                              when DDM is unavailable (below 17 or legacy delivery).
-                            </p>
-                            <div class="mt-2 grid gap-2 sm:grid-cols-2">
-                              <Field label="Install action">
-                                <NativeSelect
-                                  value={osUpdateAction()}
-                                  onChange={(event) => {
-                                    const value = event.currentTarget.value;
-
-                                    if (
-                                      value === "InstallASAP" ||
-                                      value === "InstallLater" ||
-                                      value === "NotifyOnly"
-                                    )
-                                      setOsUpdateAction(value);
-                                  }}
-                                >
-                                  <option value="InstallASAP">Install immediately</option>
-                                  <option value="InstallLater">
-                                    Install later (user can defer)
-                                  </option>
-                                  <option value="NotifyOnly">Notify only</option>
-                                </NativeSelect>
-                              </Field>
-                              <Show when={osUpdateAction() === "InstallLater"}>
-                                <Field
-                                  label="Deadline"
-                                  hint="Converted into a bounded deferral count."
-                                >
-                                  <Input
-                                    type="date"
-                                    value={osUpdateDeadline()}
-                                    onInput={(event) =>
-                                      setOsUpdateDeadline(event.currentTarget.value)
-                                    }
-                                  />
-                                </Field>
-                              </Show>
-                            </div>
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              class="mt-2"
-                              disabled={command.isPending}
-                              onClick={() => {
-                                const deadline = osUpdateDeadline();
-
-                                if (
-                                  window.confirm(
-                                    "Request the latest OS update on this device? The command is delivered on its next check-in and may restart it.",
-                                  )
-                                )
-                                  command.mutate({
-                                    action: "schedule-os-update",
-                                    osUpdateInstallAction: osUpdateAction(),
-                                    ...(osUpdateAction() === "InstallLater" && deadline
-                                      ? {
-                                          osUpdateDeadline: new Date(
-                                            `${deadline}T23:59:59.000Z`,
-                                          ).toISOString(),
-                                        }
-                                      : {}),
-                                  });
-                              }}
-                            >
-                              Request OS update
-                            </Button>
-                          </div>
-                        </Show>
-                        <Show when={lockPin()}>
-                          {(pin) => (
-                            <p class="rounded-lg bg-warning/[0.07] p-3 text-xs text-warning">
-                              Device lock PIN: <strong class="font-mono">{pin()}</strong>
-                            </p>
-                          )}
-                        </Show>
-                        <ErrorText error={command.error} />
-                      </div>
-                    </DetailCard>
+                    <RemoteActionsPanel
+                      proto={row()!.proto}
+                      supports={supports}
+                      pending={command.isPending}
+                      error={command.error}
+                      lockPin={lockPin()}
+                      manifestUrl={manifestUrl()}
+                      osUpdateAction={osUpdateAction()}
+                      osUpdateDeadline={osUpdateDeadline()}
+                      onManifestUrlChange={setManifestUrl}
+                      onOsUpdateActionChange={setOsUpdateAction}
+                      onOsUpdateDeadlineChange={setOsUpdateDeadline}
+                      onCommand={(payload) => command.mutate(payload)}
+                    />
                   </Show>
                 </div>
               </div>
@@ -5134,312 +2825,36 @@ function DeviceDetailContent() {
                 class="grid items-start gap-4 lg:grid-cols-(--scope-grid)"
                 style={{ "--scope-grid": "minmax(0,380px) minmax(0,1fr)" }}
               >
-                <DetailCard
-                  title="Groups"
-                  description="Direct membership and the dynamic groups whose rules currently include this device."
-                >
-                  <div class="space-y-3">
-                    <Show
-                      when={membershipState()}
-                      fallback={
-                        <Show when={groupMemberships.isError} fallback={<SkeletonRows rows={3} />}>
-                          <QueryError
-                            error={groupMemberships.error}
-                            onRetry={() => void groupMemberships.refetch()}
-                          />
-                        </Show>
-                      }
-                    >
-                      {(data) => (
-                        <Show
-                          when={data().resolved}
-                          fallback={
-                            <div class="space-y-2 rounded-lg bg-warning/[0.07] p-3 text-xs text-warning">
-                              <p>
-                                This device was not returned by the tenant search index, so its
-                                group membership could not be resolved.
-                              </p>
-                              <Button
-                                variant="outline"
-                                size="xs"
-                                onClick={() => void groupMemberships.refetch()}
-                              >
-                                Try again
-                              </Button>
-                            </div>
-                          }
-                        >
-                          <Show
-                            when={membershipRows().length > 0}
-                            fallback={
-                              <p class="text-xs text-muted-foreground">
-                                No group includes this device. Add it to a manual group below.
-                              </p>
-                            }
-                          >
-                            <ul class="divide-y divide-border">
-                              <For each={membershipRows()}>
-                                {(group) => (
-                                  <li class="flex items-start justify-between gap-3 rounded-md p-2.5 transition-colors duration-140 ease-swift hover:bg-hover">
-                                    <div class="min-w-0">
-                                      <a
-                                        class="font-medium text-foreground hover:underline"
-                                        href={`/t/${params.tenantId}/groups/${group.id}`}
-                                      >
-                                        {group.name}
-                                      </a>
-                                      <div class="mt-1 flex flex-wrap items-center gap-1.5">
-                                        <Show
-                                          when={group.kind}
-                                          fallback={<Chip tone="muted">Group</Chip>}
-                                        >
-                                          {(kind) => (
-                                            <Chip tone={membershipTone(kind())}>
-                                              {membershipLabel(kind())}
-                                            </Chip>
-                                          )}
-                                        </Show>
-                                        <span class="text-xs text-muted-foreground">
-                                          {membershipDescription(group.kind)}
-                                        </span>
-                                      </div>
-                                    </div>
-                                    <Show
-                                      when={
-                                        writable() &&
-                                        group.kind === "manual" &&
-                                        group.source !== "directory"
-                                      }
-                                    >
-                                      <Button
-                                        variant="ghost"
-                                        size="xs"
-                                        disabled={membershipBusy()}
-                                        onClick={() => startRemoveFromGroup(group.id)}
-                                      >
-                                        Remove
-                                      </Button>
-                                    </Show>
-                                  </li>
-                                )}
-                              </For>
-                            </ul>
-                          </Show>
-                        </Show>
-                      )}
-                    </Show>
+                <GroupsPanel
+                  tenantId={params.tenantId}
+                  loaded={membershipState() !== undefined}
+                  resolved={membershipState()?.resolved ?? false}
+                  isError={groupMemberships.isError}
+                  error={groupMemberships.error}
+                  onRetry={() => void groupMemberships.refetch()}
+                  rows={membershipRows()}
+                  writable={writable()}
+                  membershipBusy={membershipBusy()}
+                  onRemove={startRemoveFromGroup}
+                  directoryLoaded={settledQueryData(groupDirectory) !== undefined}
+                  joinableGroups={joinableGroups()}
+                  selectedGroupId={selectedGroupId()}
+                  onSelectGroupId={setSelectedGroupId}
+                  onAdd={startAddToGroup}
+                  addPending={addToGroup.isPending}
+                  directoryError={groupDirectory.error}
+                  actionError={addToGroup.error ?? removeFromGroup.error}
+                />
 
-                    <Show
-                      when={writable()}
-                      fallback={
-                        <ReadOnlyNotice>
-                          Your role can view group membership but not change it.
-                        </ReadOnlyNotice>
-                      }
-                    >
-                      <Show
-                        when={settledQueryData(groupDirectory)}
-                        fallback={<SkeletonRows rows={1} />}
-                      >
-                        <Show
-                          when={joinableGroups().length > 0}
-                          fallback={
-                            <p class="border-t border-border pt-3 text-xs text-muted-foreground">
-                              Every manual group already includes this device.
-                            </p>
-                          }
-                        >
-                          <div class="flex flex-col gap-2 border-t border-border pt-3 sm:flex-row">
-                            <label class="sr-only" for="device-group-select">
-                              Add this device to a group
-                            </label>
-                            <NativeSelect
-                              id="device-group-select"
-                              class="h-7"
-                              disabled={membershipBusy()}
-                              value={selectedGroupId()}
-                              onChange={(event) => setSelectedGroupId(event.currentTarget.value)}
-                            >
-                              <option value="">Add to group…</option>
-                              <For each={joinableGroups()}>
-                                {(group) => <option value={group.id}>{group.name}</option>}
-                              </For>
-                            </NativeSelect>
-                            <Button
-                              size="sm"
-                              disabled={!selectedGroupId() || membershipBusy()}
-                              onClick={() => startAddToGroup(selectedGroupId())}
-                            >
-                              {addToGroup.isPending ? "Adding…" : "Add"}
-                            </Button>
-                          </div>
-                        </Show>
-                      </Show>
-                    </Show>
-                    <QueryError error={groupDirectory.error} />
-                    <ErrorText error={addToGroup.error ?? removeFromGroup.error} />
-                  </div>
-                </DetailCard>
-
-                <DetailCard
-                  title="Effective policy"
-                  description="Policies and setting kinds that resolve for this device right now."
-                  action={
-                    <span class="text-xs tabular-nums text-muted-foreground">
-                      {resolved()?.configurations.length ?? 0} resolved kinds
-                    </span>
-                  }
-                >
-                  <Show
-                    when={settledQueryData(effectivePolicy)}
-                    fallback={
-                      <Show when={effectivePolicy.isError} fallback={<SkeletonRows rows={4} />}>
-                        <QueryError
-                          error={effectivePolicy.error}
-                          onRetry={() => void effectivePolicy.refetch()}
-                        />
-                      </Show>
-                    }
-                  >
-                    <div class="space-y-4">
-                      <Show
-                        when={(resolved()?.policies.length ?? 0) > 0}
-                        fallback={
-                          <p class="text-xs text-muted-foreground">
-                            No policy resolves for this device. Assign an included policy directly
-                            or through a group.
-                          </p>
-                        }
-                      >
-                        <div class="space-y-2">
-                          <p class="label-caps flex flex-wrap items-center gap-2">
-                            Policies in effect
-                          </p>
-                          <ul class="divide-y divide-border">
-                            <For each={resolved()?.policies ?? []}>
-                              {(policy) => (
-                                <li class="space-y-1 p-3 text-xs">
-                                  <div class="flex flex-wrap items-center justify-between gap-2">
-                                    <a
-                                      class="min-w-0 font-medium text-foreground hover:underline"
-                                      href={`/t/${params.tenantId}/policies/${policy.policyId}`}
-                                    >
-                                      {policy.policyName}
-                                    </a>
-                                    <span class="flex shrink-0 flex-wrap items-center gap-1.5">
-                                      <Chip tone={deliveryBadge(policy).tone}>
-                                        {deliveryBadge(policy).label}
-                                      </Chip>
-                                      <Chip tone="muted">priority {policy.priority}</Chip>
-                                    </span>
-                                  </div>
-                                  <p class="text-xs text-muted-foreground">
-                                    {policy.kinds.length} setting
-                                    {policy.kinds.length === 1 ? "" : "s"} ·{" "}
-                                    {scopeLabel(policy.scope)}
-                                    <Show when={audienceNames(policy).length > 0}>
-                                      {" "}
-                                      via {audienceNames(policy).join(", ")}
-                                    </Show>
-                                  </p>
-                                </li>
-                              )}
-                            </For>
-                          </ul>
-                        </div>
-                      </Show>
-
-                      <Show
-                        when={(resolved()?.configurations.length ?? 0) > 0}
-                        fallback={
-                          <p class="text-xs text-muted-foreground">
-                            No resolved setting kinds are reported for this device yet.
-                          </p>
-                        }
-                      >
-                        <div class="space-y-2">
-                          <p class="label-caps flex flex-wrap items-center gap-2">
-                            Resolved settings
-                          </p>
-                          <ul class="divide-y divide-border">
-                            <For each={resolved()?.configurations ?? []}>
-                              {(configuration) => (
-                                <li class="space-y-1 p-3 text-xs">
-                                  <div class="flex flex-wrap items-center justify-between gap-2">
-                                    <span class="min-w-0 font-mono text-xs text-muted-foreground">
-                                      {configuration.kind}
-                                    </span>
-                                    <span class="flex shrink-0 flex-wrap items-center gap-1.5">
-                                      <Chip tone="muted">{scopeLabel(configuration.scope)}</Chip>
-                                      <Chip tone="muted">priority {configuration.priority}</Chip>
-                                    </span>
-                                  </div>
-                                  <p class="min-w-0">
-                                    <a
-                                      class="font-medium text-foreground hover:underline"
-                                      href={`/t/${params.tenantId}/policies/${configuration.policyId}`}
-                                    >
-                                      {configuration.policyName}
-                                    </a>
-                                    <Show when={audienceNames(configuration).length > 0}>
-                                      <span class="text-muted-foreground">
-                                        {" "}
-                                        via {audienceNames(configuration).join(", ")}
-                                      </span>
-                                    </Show>
-                                  </p>
-                                </li>
-                              )}
-                            </For>
-                          </ul>
-                        </div>
-                      </Show>
-
-                      <Show when={(resolved()?.overridden.length ?? 0) > 0}>
-                        <div>
-                          <p class="label-caps flex flex-wrap items-center gap-2">
-                            Overridden policies
-                          </p>
-                          <ul class="mt-2 space-y-1">
-                            <For each={resolved()?.overridden ?? []}>
-                              {(override) => (
-                                <li class="rounded-lg bg-warning/[0.07] p-2 text-xs text-warning">
-                                  <span class="font-medium">{override.policyName}</span> (
-                                  {override.kind}) lost to {override.reason.replaceAll("-", " ")}.
-                                </li>
-                              )}
-                            </For>
-                          </ul>
-                        </div>
-                      </Show>
-
-                      <Show when={(resolved()?.exclusions.length ?? 0) > 0}>
-                        <div>
-                          <p class="label-caps flex flex-wrap items-center gap-2">Exclusions</p>
-                          <ul class="mt-2 space-y-1">
-                            <For each={resolved()?.exclusions ?? []}>
-                              {(exclusion) => (
-                                <li
-                                  class={
-                                    exclusion.effective
-                                      ? "rounded-lg bg-destructive/[0.07] p-2 text-xs text-destructive"
-                                      : "rounded-md bg-surface p-2 text-xs text-muted-foreground"
-                                  }
-                                >
-                                  <span class="font-medium">{exclusion.policyName}</span>{" "}
-                                  {exclusionLabel(exclusion)}.{" "}
-                                  {exclusion.effective
-                                    ? "It removed an applicable assignment."
-                                    : "No applicable assignment to remove."}
-                                </li>
-                              )}
-                            </For>
-                          </ul>
-                        </div>
-                      </Show>
-                    </div>
-                  </Show>
-                </DetailCard>
+                <EffectivePolicyPanel
+                  tenantId={params.tenantId}
+                  data={resolved()}
+                  loaded={settledQueryData(effectivePolicy) !== undefined}
+                  isError={effectivePolicy.isError}
+                  error={effectivePolicy.error}
+                  onRetry={() => void effectivePolicy.refetch()}
+                  deliveryBadge={deliveryBadge}
+                />
               </div>
             </TabsPanel>
           </Tabs>
@@ -5538,12 +2953,8 @@ function DeviceDetailContent() {
       <Dialog
         open={recoveryDialogOpen()}
         onOpenChange={(open) => {
-          setRecoveryDialogOpen(open);
-
-          if (!open) {
-            setRecoveryKey(null);
-            setRecoveryCopied(false);
-          }
+          if (!open) closeRecoveryDialog();
+          else setRecoveryDialogOpen(true);
         }}
       >
         <DialogContent class="max-w-lg">
@@ -5563,7 +2974,7 @@ function DeviceDetailContent() {
                 </p>
                 <ErrorText error={revealRecoveryKey.error} />
                 <DialogFooter>
-                  <Button variant="outline" onClick={() => setRecoveryDialogOpen(false)}>
+                  <Button variant="outline" onClick={closeRecoveryDialog}>
                     Cancel
                   </Button>
                   <Button
@@ -5606,7 +3017,7 @@ function DeviceDetailContent() {
                   </Show>
                 </p>
                 <DialogFooter>
-                  <Button variant="outline" onClick={() => setRecoveryDialogOpen(false)}>
+                  <Button variant="outline" onClick={closeRecoveryDialog}>
                     Close
                   </Button>
                 </DialogFooter>
@@ -5619,9 +3030,8 @@ function DeviceDetailContent() {
       <Dialog
         open={localAdminOpen()}
         onOpenChange={(open) => {
-          setLocalAdminOpen(open);
-
-          if (!open) setLocalAdminPassword(null);
+          if (!open) closeLocalAdminDialog();
+          else setLocalAdminOpen(true);
         }}
       >
         <DialogContent class="max-w-lg">
@@ -5638,7 +3048,7 @@ function DeviceDetailContent() {
               <>
                 <ErrorText error={revealLocalAdmin.error} />
                 <DialogFooter>
-                  <Button variant="outline" onClick={() => setLocalAdminOpen(false)}>
+                  <Button variant="outline" onClick={closeLocalAdminDialog}>
                     Cancel
                   </Button>
                   <Button
@@ -5677,7 +3087,7 @@ function DeviceDetailContent() {
                   />
                 </p>
                 <DialogFooter>
-                  <Button variant="outline" onClick={() => setLocalAdminOpen(false)}>
+                  <Button variant="outline" onClick={closeLocalAdminDialog}>
                     Close
                   </Button>
                 </DialogFooter>

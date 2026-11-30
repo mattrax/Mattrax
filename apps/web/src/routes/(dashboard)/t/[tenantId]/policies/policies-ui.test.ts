@@ -17,7 +17,7 @@ const between = (contents: string, start: string, end: string) => {
 describe("policy import placement", () => {
   it("keeps Import out of the policies list header", () => {
     const page = source("index.tsx");
-    const header = between(page, 'title="Policies"', "<MdmTable");
+    const header = between(page, 'title="Policies"', "<MdmServerTable");
 
     // The list header is reserved for creating a policy; import is a rarer
     // action and lives in the editor flow instead.

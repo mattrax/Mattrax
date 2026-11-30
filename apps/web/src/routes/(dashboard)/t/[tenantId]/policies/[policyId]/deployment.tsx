@@ -15,7 +15,7 @@ import {
 } from "~/components/mdm/common";
 import TimeHoverCard from "~/components/time-hover-card";
 import PolicyProgressBar from "~/components/mdm/policy-progress";
-import { MdmTable } from "~/components/mdm/entity-table";
+import { MdmServerTable } from "~/components/mdm/entity-table";
 import type { MdmColumn } from "~/components/mdm/entity-table";
 import PolicyViewTabs from "~/components/mdm/policy-view-tabs";
 import { Badge } from "@mattrax/ui";
@@ -357,7 +357,7 @@ export default function PolicyDeploymentPage() {
                 description="Action-needed first, then by device name."
                 actions={<Badge variant="outline">{rangeLabel()}</Badge>}
               >
-                <MdmTable
+                <MdmServerTable
                   rows={rows()}
                   columns={columns}
                   total={data().counts.total}

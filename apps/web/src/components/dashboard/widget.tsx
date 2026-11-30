@@ -1,3 +1,4 @@
+import { settledQueryData } from "~/lib/settled-query-data";
 import { useQueries, useQuery } from "@tanstack/solid-query";
 import type {
   DashboardQueryBatchResponse,
@@ -56,13 +57,6 @@ const isWeakKey = (value: unknown): value is object =>
  * Cache the decoded value so the batch provider and widget view can share it.
  */
 /** Read query data only after success so pending async values never suspend during render. */
-function settledQueryData<T>(query: {
-  readonly isSuccess: boolean;
-  readonly data: T | undefined;
-}): T | undefined {
-  return query.isSuccess ? query.data : undefined;
-}
-
 export const createDashboardWidgetConfigResolver = (
   decode: (config: unknown) => Option.Option<DashboardWidgetConfig>,
 ) => {
@@ -337,8 +331,7 @@ const useDashboardWidgetServices = (): DashboardWidgetServices => {
 };
 
 /** Provider for the widget query seams; defaults to the injected dashboards client. */
-export const DashboardWidgetServicesProvider =
-  createContext<DashboardWidgetServices | null>(null);
+export const DashboardWidgetServicesProvider = createContext<DashboardWidgetServices | null>(null);
 
 /**
  * Fetch every widget on a dashboard with one request.

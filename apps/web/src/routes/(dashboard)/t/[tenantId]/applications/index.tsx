@@ -6,7 +6,7 @@ import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-j
 import { EmptyState, LinkButton, Page, PageHeader, PlatformBadge } from "~/components/mdm/common";
 import TimeHoverCard from "~/components/time-hover-card";
 import ApplicationViewTabs from "~/components/mdm/application-view-tabs";
-import { MdmTable } from "~/components/mdm/entity-table";
+import { MdmServerTable } from "~/components/mdm/entity-table";
 import type { MdmSortState } from "~/components/mdm/entity-table";
 import { EntityQueryBar, formatEntityQuery, parseEntityQuery } from "~/components/mdm/entity-query";
 import type { EntityCondition, EntityField } from "~/components/mdm/entity-query";
@@ -193,8 +193,7 @@ export default function ApplicationsPage() {
         }
       />
       <ApplicationViewTabs tenantId={params.tenantId ?? ""} active="applications" />
-      <MdmTable<ApplicationRow>
-        mode="server"
+      <MdmServerTable<ApplicationRow>
         rows={rows()}
         total={total()}
         loading={apps.isPending}

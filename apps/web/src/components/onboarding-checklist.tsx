@@ -1,3 +1,4 @@
+import { settledQueryData } from "~/lib/settled-query-data";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import type { TenantOnboardingState } from "@mattrax/enterprise-domain/client";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
@@ -38,13 +39,6 @@ import { Button } from "@mattrax/ui";
  * remains disabled for a dismissed checklist.
  */
 /** Read secondary query data only after success so pending async values never throw or suspend during render. */
-function settledQueryData<T>(query: {
-  readonly isSuccess: boolean;
-  readonly data: T | undefined;
-}): T | undefined {
-  return query.isSuccess ? query.data : undefined;
-}
-
 /**
  * Test seam for the account, permissions and enterprise calls. Production
  * callers omit it; tests inject fakes instead of replacing modules.

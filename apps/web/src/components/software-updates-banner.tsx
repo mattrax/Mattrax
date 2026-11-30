@@ -1,3 +1,4 @@
+import { settledQueryData } from "~/lib/settled-query-data";
 import { useQuery } from "@tanstack/solid-query";
 import { Show } from "solid-js";
 import { Button } from "@mattrax/ui";
@@ -19,13 +20,6 @@ const plural = (count: number, singular: string, pluralForm = `${singular}s`) =>
  * turn a SOFA outage into a dashboard error.
  */
 /** Read secondary query data only after success so pending async values never throw or suspend during render. */
-function settledQueryData<T>(query: {
-  readonly isSuccess: boolean;
-  readonly data: T | undefined;
-}): T | undefined {
-  return query.isSuccess ? query.data : undefined;
-}
-
 export default function SoftwareUpdatesBanner(props: { tenantId: string }) {
   const { can } = useCan();
 
