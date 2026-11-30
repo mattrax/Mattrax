@@ -61,6 +61,9 @@ export const TokenSchemas = {
     verifier: Schema.String,
     requestBindingExpiresAtMillis: Schema.Number,
   }),
+  // Keep these token-level fields in sync with `SsrTokenPayload` in
+  // `@mattrax/enterprise-domain`; that schema owns the nested account and
+  // tenant shapes and is applied after this member verifies.
   ssr: tokenSchema("ssr", {
     sid: Schema.String,
     ch: Schema.String,
@@ -114,12 +117,12 @@ export type TokenPayload = {
   [Purpose in TokenPurpose]: TokenPayloadFor<Purpose>;
 }[TokenPurpose];
 
-type PurposesOf<Purpose extends TokenPurpose | readonly TokenPurpose[]> =
-  Purpose extends readonly TokenPurpose[] ? Purpose[number] : Purpose;
+/** A verifier must name at least one purpose. */
+export type TokenPurposes = readonly [TokenPurpose, ...TokenPurpose[]];
 
-const schemaFor = (purposes: readonly TokenPurpose[]) =>
+const schemaFor = (purposes: TokenPurposes) =>
   purposes.length === 1
-    ? TokenSchemas[purposes[0]!]
+    ? TokenSchemas[purposes[0]]
     : Schema.Union(purposes.map((purpose) => TokenSchemas[purpose]));
 
 const cryptoError = (cause: unknown) =>
@@ -127,7 +130,9 @@ const cryptoError = (cause: unknown) =>
 
 /**
  * Sign one purpose-specific member. The payload's `purpose` literal selects
- * the member, so a caller cannot accidentally sign fields from another flow.
+ * the member at compile time, so a caller cannot accidentally sign fields from
+ * another flow. This only serialises the payload with `JSON.stringify`; it
+ * does not run the member schema at runtime.
  */
 export const signToken = Effect.fnUntraced(function* <Purpose extends TokenPurpose>(
   secret: string,
@@ -159,14 +164,11 @@ export const signToken = Effect.fnUntraced(function* <Purpose extends TokenPurpo
   return `${body}.${bytesToBase64Url(new Uint8Array(signature))}`;
 });
 
-/**
- * Verify a token against one purpose, or against a set of purposes that share
- * a callback. The returned payload is narrowed to the member(s) selected, so
- * reading a field another flow owns is a compile error.
- */
-export const verifyToken = Effect.fnUntraced(function* <
-  Purpose extends TokenPurpose | readonly TokenPurpose[],
->(secret: string, token: string, purpose: Purpose) {
+const verifyTokenImpl = Effect.fnUntraced(function* (
+  secret: string,
+  token: string,
+  purposes: TokenPurposes,
+) {
   const [body, signature] = token.split(".");
 
   if (!body || !signature || token.includes(".") === false || token.split(".").length !== 2)
@@ -200,15 +202,37 @@ export const verifyToken = Effect.fnUntraced(function* <
       reason: "invalid_signature",
     });
 
-  const purposes: readonly TokenPurpose[] =
-    typeof purpose === "string" ? [purpose as TokenPurpose] : (purpose as readonly TokenPurpose[]);
-
   return yield* Effect.try({
     try: () =>
       Schema.decodeUnknownSync(schemaFor(purposes))(
         JSON.parse(new TextDecoder().decode(base64UrlToBytes(body))),
-      ) as TokenPayloadFor<PurposesOf<Purpose>>,
+      ) as TokenPayload,
     catch: (cause) =>
       new TokenError({ message: "Invalid token payload", reason: "invalid_payload", cause }),
   });
 });
+
+/**
+ * Verify a token against one purpose, or against a non-empty set of purposes
+ * that share a callback. The returned payload is narrowed to the member(s)
+ * selected, so reading a field another flow owns is a compile error.
+ */
+export function verifyToken<Purpose extends TokenPurpose>(
+  secret: string,
+  token: string,
+  purpose: Purpose,
+): Effect.Effect<TokenPayloadFor<Purpose>, TokenError>;
+export function verifyToken<Purposes extends TokenPurposes>(
+  secret: string,
+  token: string,
+  purposes: Purposes,
+): Effect.Effect<TokenPayloadFor<Purposes[number]>, TokenError>;
+export function verifyToken(
+  secret: string,
+  token: string,
+  purpose: TokenPurpose | TokenPurposes,
+): Effect.Effect<TokenPayload, TokenError> {
+  const purposes: TokenPurposes = typeof purpose === "string" ? [purpose] : purpose;
+
+  return verifyTokenImpl(secret, token, purposes);
+}

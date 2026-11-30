@@ -26,6 +26,10 @@ const signBody = async (body: string) => {
   return `${body}.${base64Url(new Uint8Array(signature))}`;
 };
 
+/** Sign arbitrary JSON without the purpose-keyed TypeScript contract. */
+const signRaw = (payload: unknown) =>
+  signBody(base64Url(new TextEncoder().encode(JSON.stringify(payload))));
+
 const expectTokenError = async (effect: Effect.Effect<unknown, unknown>, reason: string) => {
   await expect(Effect.runPromise(effect)).rejects.toMatchObject({ _tag: "TokenError", reason });
 };
@@ -237,6 +241,19 @@ describe("enterprise token codec", () => {
     await expectTokenError(verifyToken(secret, byod, "sso-state"), "invalid_payload");
   });
 
+  it("rejects every field of one member when only the purpose literal differs", async () => {
+    // Both payloads carry every field the verifier requires. Only the signed
+    // purpose literal distinguishes them, so these fail solely on purpose.
+    const wrongGrant = await signRaw({ ...stepUpGrant, purpose: "step-up-flow" });
+    const wrongByod = await signRaw({ ...appleByodState, purpose: "sso-state" });
+
+    await expectTokenError(verifyToken(secret, wrongGrant, "step-up-grant"), "invalid_payload");
+    await expectTokenError(
+      verifyToken(secret, wrongByod, "apple-byod-sso-state"),
+      "invalid_payload",
+    );
+  });
+
   it("narrows the payload to the purpose that was verified", async () => {
     const grant = await sign("step-up-grant");
     const payload = await Effect.runPromise(verifyToken(secret, grant, "step-up-grant"));
@@ -248,6 +265,8 @@ describe("enterprise token codec", () => {
     void payload.challengeId;
     // @ts-expect-error a step-up grant does not carry an SSR session fingerprint
     void payload.ch;
+    // @ts-expect-error a verifier needs at least one purpose
+    void verifyToken(secret, grant, []);
   });
 
   it("returns a typed error when WebCrypto rejects", async () => {
@@ -272,10 +291,7 @@ describe("enterprise token codec", () => {
       readonly self = this;
     }
 
-    await expectTokenError(
-      signToken(secret, { ...ssr, account: new Cyclic() }),
-      "invalid_payload",
-    );
+    await expectTokenError(signToken(secret, { ...ssr, account: new Cyclic() }), "invalid_payload");
   });
 
   it("verifies a token offered to a callback that accepts several purposes", async () => {
