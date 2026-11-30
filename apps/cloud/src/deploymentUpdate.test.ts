@@ -50,6 +50,22 @@ describe("semantic version comparison", () => {
     expect(compareSemanticVersions("development", "1.4.0")).toBeUndefined();
     expect(isUpdateAvailable("0.0.0", "latest")).toBeNull();
   });
+
+  it("rejects SemVer leading zeros and malformed prereleases", () => {
+    expect(parseSemanticVersion("01.4.0")).toBeUndefined();
+    expect(parseSemanticVersion("1.04.0")).toBeUndefined();
+    expect(parseSemanticVersion("1.4.00")).toBeUndefined();
+    expect(parseSemanticVersion("1.4.0-01")).toBeUndefined();
+  });
+
+  it("compares long numeric prerelease identifiers without precision loss", () => {
+    expect(
+      compareSemanticVersions(
+        "1.4.0-999999999999999999999999999999",
+        "1.4.0-1000000000000000000000000000000",
+      ),
+    ).toBe(-1);
+  });
 });
 
 describe("deployment update cache", () => {
@@ -139,6 +155,9 @@ describe("deployment update cache", () => {
       updateAvailable: null,
       checkedAt: null,
       stale: true,
+      notesUrl: null,
+      releasedAt: null,
+      image: null,
     });
   });
 
@@ -160,6 +179,61 @@ describe("deployment update cache", () => {
     await service.check();
 
     expect(calls).toBe(2);
+  });
+
+  it("returns the manifest notes URL with a successful answer", async () => {
+    const service = createDeploymentUpdateService({
+      current: () => "1.4.0",
+      fetchImpl: async () => manifest("1.5.0"),
+    });
+
+    await expect(service.check()).resolves.toMatchObject({
+      latest: "1.5.0",
+      notesUrl: "https://github.com/mattrax/Mattrax/releases/tag/v1.5.0",
+    });
+  });
+
+  it("times out an upstream request instead of holding the page", async () => {
+    const service = createDeploymentUpdateService({
+      current: () => "1.4.0",
+      timeoutMs: 5,
+      fetchImpl: (_input, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+        }),
+    });
+
+    await expect(service.check()).resolves.toMatchObject({
+      latest: null,
+      stale: true,
+    });
+  });
+
+  it("deduplicates concurrent upstream requests", async () => {
+    let calls = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const service = createDeploymentUpdateService({
+      current: () => "1.4.0",
+      fetchImpl: async () => {
+        calls += 1;
+        await gate;
+
+        return manifest("1.5.0");
+      },
+    });
+
+    const first = service.check();
+    const second = service.check();
+
+    expect(calls).toBe(1);
+    release();
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      expect.objectContaining({ latest: "1.5.0" }),
+      expect.objectContaining({ latest: "1.5.0" }),
+    ]);
   });
 
   it("handles a malformed manifest as a soft failure", async () => {

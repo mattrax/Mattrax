@@ -1,4 +1,5 @@
 import { Option, Schema } from "effect";
+import { enterpriseSecurityHeaders } from "~/lib/enterprise-headers";
 
 /**
  * The self-hosted deployment update status returned by
@@ -14,6 +15,9 @@ export const DeploymentUpdate = Schema.Struct({
   updateAvailable: Schema.NullOr(Schema.Boolean),
   checkedAt: Schema.NullOr(Schema.String),
   stale: Schema.Boolean,
+  notesUrl: Schema.NullOr(Schema.String),
+  releasedAt: Schema.NullOr(Schema.String),
+  image: Schema.NullOr(Schema.String),
 });
 
 export type DeploymentUpdate = typeof DeploymentUpdate.Type;
@@ -23,9 +27,13 @@ export const loadDeploymentUpdate = async (
   force: boolean,
 ): Promise<DeploymentUpdate> => {
   const path = force ? "/api/deployment/update/check" : "/api/deployment/update";
+  const method = force ? "POST" : "GET";
   const response = await fetch(`${path}?tenantId=${encodeURIComponent(tenantId)}`, {
-    method: force ? "POST" : "GET",
-    headers: { accept: "application/json" },
+    method,
+    headers: {
+      accept: "application/json",
+      ...enterpriseSecurityHeaders(method),
+    },
   });
 
   if (!response.ok) throw new Error(`The update check is unavailable (${response.status}).`);
@@ -65,9 +73,15 @@ export const describeDeploymentUpdate = (
     };
 
   if (result.updateAvailable === false)
-    return { label: "This deployment is up to date.", tone: "current" };
+    return {
+      label: `This deployment is up to date.${result.stale ? " (last known)" : ""}`,
+      tone: "current",
+    };
 
-  return { label: "Could not compare versions.", tone: "error" };
+  return {
+    label: `Could not compare versions.${result.stale ? " (last known)" : ""}`,
+    tone: "error",
+  };
 };
 
 export const deploymentUpdateToneClass = (tone: DeploymentUpdateState["tone"]): string => {

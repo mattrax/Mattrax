@@ -20,7 +20,12 @@ export const DEPLOYMENT_UPDATE_CACHE_MS = 60 * 60 * 1_000;
 /** After a failed upstream fetch, wait before trying again on a plain GET. */
 export const DEPLOYMENT_UPDATE_RETRY_MS = 5 * 60 * 1_000;
 
-const versionPattern = /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+/** A release-manifest request must never hold the About page open. */
+export const DEPLOYMENT_UPDATE_TIMEOUT_MS = 5_000;
+
+/** Strict SemVer 2.0, with the release tag's optional leading `v`. */
+const versionPattern =
+  /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 
 const releaseUrl = Schema.String.check(
   Schema.makeFilter<string>((value) => {
@@ -37,7 +42,7 @@ const releaseUrl = Schema.String.check(
 );
 
 export const ReleaseManifest = Schema.Struct({
-  version: Schema.String.check(Schema.isPattern(versionPattern)),
+  version: Schema.String.check(Schema.makeFilter<string>((value) => versionPattern.test(value))),
   releasedAt: Schema.String,
   notesUrl: releaseUrl,
   image: Schema.String,
@@ -51,6 +56,9 @@ export const DeploymentUpdateResult = Schema.Struct({
   updateAvailable: Schema.NullOr(Schema.Boolean),
   checkedAt: Schema.NullOr(Schema.String),
   stale: Schema.Boolean,
+  notesUrl: Schema.NullOr(Schema.String),
+  releasedAt: Schema.NullOr(Schema.String),
+  image: Schema.NullOr(Schema.String),
 });
 
 export type DeploymentUpdateResult = Schema.Schema.Type<typeof DeploymentUpdateResult>;
@@ -64,9 +72,7 @@ export type SemanticVersion = {
 
 /** Parse the release version grammar Docker tags allow, with or without a `v`. */
 export const parseSemanticVersion = (input: string): SemanticVersion | undefined => {
-  const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(
-    input.trim(),
-  );
+  const match = versionPattern.exec(input.trim());
 
   if (!match) return undefined;
 
@@ -102,9 +108,10 @@ const comparePrerelease = (left: ReadonlyArray<string>, right: ReadonlyArray<str
     const numericB = /^\d+$/.test(b);
 
     if (numericA && numericB) {
-      const difference = Number(a) - Number(b);
-
-      if (difference !== 0) return difference < 0 ? -1 : 1;
+      // Compare by digit count then lexically; `Number` loses precision for
+      // long identifiers. The strict parser already rejected leading zeros.
+      if (a.length !== b.length) return a.length < b.length ? -1 : 1;
+      if (a !== b) return a < b ? -1 : 1;
       continue;
     }
 
@@ -150,6 +157,7 @@ export type DeploymentUpdateServiceOptions = {
   readonly now?: () => number;
   readonly ttlMs?: number;
   readonly retryMs?: number;
+  readonly timeoutMs?: number;
   readonly manifestUrl?: string;
   /** Read-only token for a private mirror or a higher GitHub rate limit. */
   readonly token?: string;
@@ -180,10 +188,12 @@ export const createDeploymentUpdateService = (
   const now = options.now ?? Date.now;
   const ttlMs = options.ttlMs ?? DEPLOYMENT_UPDATE_CACHE_MS;
   const retryMs = options.retryMs ?? DEPLOYMENT_UPDATE_RETRY_MS;
+  const timeoutMs = options.timeoutMs ?? DEPLOYMENT_UPDATE_TIMEOUT_MS;
   const manifestUrl = options.manifestUrl ?? RELEASE_MANIFEST_URL;
 
   let cached: CachedUpdate | undefined;
   let failed: FailedUpdate | undefined;
+  let inFlight: Promise<DeploymentUpdateResult> | undefined;
 
   const fetchManifest = async (): Promise<ReleaseManifest> => {
     const headers = new Headers({
@@ -193,7 +203,12 @@ export const createDeploymentUpdateService = (
 
     if (options.token) headers.set("authorization", `Bearer ${options.token}`);
 
-    const response = await fetchImpl(manifestUrl, { headers });
+    const response = await fetchImpl(manifestUrl, {
+      headers,
+      // Air-gapped installations and a stalled GitHub must resolve to the soft
+      // "could not check" state instead of holding the settings request open.
+      signal: AbortSignal.timeout(timeoutMs),
+    });
 
     if (!response.ok) throw new Error(`The release manifest is unavailable (${response.status}).`);
 
@@ -220,6 +235,9 @@ export const createDeploymentUpdateService = (
       updateAvailable: isUpdateAvailable(current, latest),
       checkedAt: new Date(checkedAtMs).toISOString(),
       stale,
+      notesUrl: manifest.notesUrl,
+      releasedAt: manifest.releasedAt,
+      image: manifest.image,
     };
   };
 
@@ -229,6 +247,9 @@ export const createDeploymentUpdateService = (
     updateAvailable: null,
     checkedAt: null,
     stale: true,
+    notesUrl: null,
+    releasedAt: null,
+    image: null,
   });
 
   return {
@@ -241,23 +262,36 @@ export const createDeploymentUpdateService = (
         if (failed && at - failed.failedAt < retryMs) return failed.result;
       }
 
-      try {
-        const manifest = await fetchManifest();
-        const result = resultFor(manifest, at, false);
+      // Concurrent About pages and a user pressing "Check" share one upstream
+      // request instead of each opening their own.
+      if (inFlight) return inFlight;
 
-        cached = { result, fetchedAt: at };
-        failed = undefined;
+      const request = (async (): Promise<DeploymentUpdateResult> => {
+        try {
+          const manifest = await fetchManifest();
+          const result = resultFor(manifest, at, false);
 
-        return result;
-      } catch {
-        // A fresh install with no previous answer still has to render softly;
-        // a deployment that has checked before keeps showing that answer.
-        const result = cached ? { ...cached.result, stale: true } : unavailable();
+          cached = { result, fetchedAt: at };
+          failed = undefined;
 
-        failed = { result, failedAt: at };
+          return result;
+        } catch {
+          // A fresh install with no previous answer still has to render softly;
+          // a deployment that has checked before keeps showing that answer.
+          const result = cached ? { ...cached.result, stale: true } : unavailable();
 
-        return result;
-      }
+          failed = { result, failedAt: at };
+
+          return result;
+        }
+      })();
+
+      const tracked = request.finally(() => {
+        if (inFlight === tracked) inFlight = undefined;
+      });
+      inFlight = tracked;
+
+      return tracked;
     },
   };
 };

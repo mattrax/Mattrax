@@ -474,27 +474,67 @@ jobs:
 
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" "${args[@]}"
 
-      # The canonical "latest server release" pointer the self-hosted About page
-      # reads. It lives on its own rolling `server-channels` release, mirroring
-      # `agent-channels` for mattraxd. Only the newest stable vX.Y.Z tag may
-      # move it: prereleases and re-cuts of an older release leave it alone.
+  # The canonical "latest server release" pointer the self-hosted About page
+  # reads. It lives on its own rolling `server-channels` release, mirroring
+  # `agent-channels` for mattraxd. The job runs for tag pushes and for a
+  # workflow_dispatch whose prepared version is stable and newest, and the
+  # download/replace step is serialised so concurrent runs cannot interleave.
+  channel:
+    name: Server update channel
+    needs: [prepare, publish]
+    if: needs.publish.result == 'success' && needs.prepare.outputs.prerelease != 'true' && needs.publish.outputs.latest_moved == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: release-server-channel
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      IMAGE: ${{ needs.prepare.outputs.image }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      EVENT_NAME: ${{ github.event_name }}
+    steps:
       - name: Publish the server update channel
-        if: needs.prepare.outputs.prerelease != 'true' && needs.publish.outputs.latest_moved == 'true'
-        env:
-          IMAGE: ${{ needs.prepare.outputs.image }}
-          VERSION: ${{ needs.prepare.outputs.version }}
-          TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
 
-          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "::notice::$TAG is not a stable vX.Y.Z tag; server-channels is unchanged."
+          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::notice::$VERSION is not a stable X.Y.Z version; server-channels is unchanged."
             exit 0
           fi
 
-          mkdir -p server-channels
+          work="$(mktemp -d)"
+          existing=""
+
+          if gh release view server-channels --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            if gh release download server-channels --repo "$GITHUB_REPOSITORY" \
+              --pattern latest.json --dir "$work" --clobber >/dev/null 2>&1; then
+              existing="$(jq -r '.version // empty' "$work/latest.json" 2>/dev/null || true)"
+            fi
+          fi
+
+          # The concurrency group serialises writers, and this check protects
+          # against an older run that was already inside the job when a newer
+          # release landed. Equal versions may refresh the manifest.
+          if printf '%s' "$existing" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            newest="$(printf '%s\n%s\n' "$existing" "$VERSION" | sort -V | tail -n 1)"
+            if [ "$newest" != "$VERSION" ]; then
+              echo "::notice::server-channels already points at $existing, which is newer than $VERSION; leaving it unchanged."
+              exit 0
+            fi
+          fi
+
           released_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          notes_url="${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY/releases/tag/$TAG"
+          base_url="${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY/releases"
+          notes_url="$base_url"
+          if [ "$EVENT_NAME" = "push" ] && printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            notes_url="$base_url/tag/$TAG"
+          fi
+
+          mkdir -p server-channels
           jq -n \
             --arg version "$VERSION" \
             --arg releasedAt "$released_at" \

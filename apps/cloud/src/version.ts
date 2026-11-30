@@ -13,6 +13,14 @@ declare const __MATTRAX_VERSION__: string | undefined;
 
 const buildVersion = typeof __MATTRAX_VERSION__ === "string" ? __MATTRAX_VERSION__.trim() : "";
 
+/**
+ * Node hosts can also change the release version at runtime without rebuilding.
+ * Workers get the binding through the env schema instead; `process` is absent
+ * where it is not defined.
+ */
+const runtimeVersion =
+  typeof process === "undefined" ? "" : (process.env.MATTRAX_VERSION?.trim() ?? "");
+
 /** Strip the release tag's leading `v` so every surface displays 1.4.0. */
 const normalise = (value: string): string => value.replace(/^v/i, "").trim();
 
@@ -21,4 +29,4 @@ const normalise = (value: string): string => value.replace(/^v/i, "").trim();
  * the build-time stamp and finally the package version.
  */
 export const serverVersion = (configured?: string): string =>
-  normalise(configured?.trim() || buildVersion || packageVersion);
+  normalise(configured?.trim() || runtimeVersion || buildVersion || packageVersion);

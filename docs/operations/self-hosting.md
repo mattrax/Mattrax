@@ -316,6 +316,11 @@ operator action. An installation without outbound access simply reports
 "Could not check for updates"; it is not an error. Set `GITHUB_TOKEN` to a
 read-only token if anonymous GitHub requests are rate limited.
 
+The channel asset is created by the first stable `vX.Y.Z` release, or by a
+`workflow_dispatch` release whose version is the newest stable one. Before
+that first publication the About check reports "Could not check for updates";
+there is no separate seeding step.
+
 ### Breaking change: hosted services endpoints
 
 `APNS_RELAY_URL` and `MATTRAX_BILLING_URL` are no longer read. Remove them,

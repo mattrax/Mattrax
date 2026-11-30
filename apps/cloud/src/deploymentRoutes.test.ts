@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   UPDATE_CHECK_LIMIT,
   UPDATE_CHECK_WINDOW_MS,
+  UPDATE_LIMIT_STORE_SWEEP_THRESHOLD,
   consumeUpdateCheckLimit,
 } from "./deploymentRoutes.js";
 
@@ -39,6 +40,19 @@ describe("manual update-check limit", () => {
 
     expect(app).toContain("serverVersion(apiEnv.MATTRAX_VERSION)");
     expect(app).toContain('"GET",\n    "/api/version"');
+  });
+
+  it("sweeps expired keys before the map grows without bound", () => {
+    const store = new Map<string, { count: number; resetAt: number }>();
+    const now = 1_000;
+
+    for (let index = 0; index <= UPDATE_LIMIT_STORE_SWEEP_THRESHOLD; index += 1)
+      store.set(`expired-${index}`, { count: 1, resetAt: now - 1 });
+
+    consumeUpdateCheckLimit(store, "live", now);
+
+    expect(store.has("expired-0")).toBe(false);
+    expect(store.has("live")).toBe(true);
   });
 
   it("scopes counters per client and resets after the window", () => {

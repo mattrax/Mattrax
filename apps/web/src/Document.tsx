@@ -129,7 +129,7 @@ export default function Document(props: { children?: JSX.Element }) {
           <script>{`window.__MATTRAX_SUPPORT__=${serializedSupport.replaceAll("<", String.raw`\u003c`)};`}</script>
         )}
         {cloud !== undefined && (
-          <script>{`window.__MATTRAX_CLOUD__=${cloud ? "true" : "false"};window.__MATTRAX_VERSION__=${JSON.stringify(SERVER_VERSION)};`}</script>
+          <script>{`window.__MATTRAX_CLOUD__=${cloud ? "true" : "false"};`}</script>
         )}
       </head>
 

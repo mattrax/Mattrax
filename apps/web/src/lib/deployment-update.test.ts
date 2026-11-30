@@ -7,6 +7,9 @@ const base = {
   updateAvailable: true,
   checkedAt: "2026-11-30T00:00:00.000Z",
   stale: false,
+  notesUrl: "https://github.com/mattrax/Mattrax/releases/tag/v1.5.0",
+  releasedAt: "2026-11-30T00:00:00Z",
+  image: "ghcr.io/mattrax/mattrax:1.5.0",
 } as const;
 
 describe("About update state", () => {
@@ -32,10 +35,28 @@ describe("About update state", () => {
     ).toEqual({ label: "This deployment is up to date.", tone: "current" });
   });
 
+  it("qualifies a stale up-to-date answer", () => {
+    expect(
+      describeDeploymentUpdate(
+        { ...base, latest: "1.4.0", updateAvailable: false, stale: true },
+        { pending: false, failed: true },
+      ),
+    ).toEqual({ label: "This deployment is up to date. (last known)", tone: "current" });
+  });
+
   it("treats a missing latest version as a soft could-not-check", () => {
     expect(
       describeDeploymentUpdate(
-        { ...base, latest: null, updateAvailable: null, checkedAt: null, stale: true },
+        {
+          ...base,
+          latest: null,
+          updateAvailable: null,
+          checkedAt: null,
+          stale: true,
+          notesUrl: null,
+          releasedAt: null,
+          image: null,
+        },
         { pending: false, failed: true },
       ),
     ).toEqual({ label: "Could not check for updates.", tone: "error" });

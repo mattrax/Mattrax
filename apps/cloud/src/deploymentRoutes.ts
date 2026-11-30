@@ -4,7 +4,6 @@ import type { Schema } from "effect";
 import { Db } from "@mattrax/enterprise-core";
 import { EnterpriseAuth } from "@mattrax/enterprise-domain";
 import { authorizeTenantPermission } from "@mattrax/enterprise-api";
-import { clientKey } from "@mattrax/cloud-services";
 import type { DeploymentUpdateResult, DeploymentUpdateService } from "./deploymentUpdate.js";
 
 /**
@@ -18,7 +17,12 @@ import type { DeploymentUpdateResult, DeploymentUpdateService } from "./deployme
 
 export const UPDATE_CHECK_LIMIT = 10;
 
+export const UPDATE_GET_LIMIT = 30;
+
 export const UPDATE_CHECK_WINDOW_MS = 60_000;
+
+/** Keep the fixed-window maps from growing with every account that ever checked. */
+export const UPDATE_LIMIT_STORE_SWEEP_THRESHOLD = 256;
 
 export type UpdateCheckCounter = {
   readonly count: number;
@@ -34,6 +38,14 @@ export type UpdateCheckLimit = {
 
 const updateCheckStore: UpdateCheckLimitStore = new Map();
 
+const updateGetStore: UpdateCheckLimitStore = new Map();
+
+const sweepExpiredCounters = (store: UpdateCheckLimitStore, now: number): void => {
+  if (store.size <= UPDATE_LIMIT_STORE_SWEEP_THRESHOLD) return;
+
+  for (const [key, counter] of store) if (counter.resetAt <= now) store.delete(key);
+};
+
 /**
  * Fixed-window counters for the button. Exact for the single-container
  * self-hosted host; a Worker isolate would only see its own copy, but the
@@ -43,7 +55,10 @@ export const consumeUpdateCheckLimit = (
   store: UpdateCheckLimitStore,
   key: string,
   now: number,
+  limit: number = UPDATE_CHECK_LIMIT,
 ): UpdateCheckLimit => {
+  sweepExpiredCounters(store, now);
+
   const current = store.get(key);
 
   if (!current || current.resetAt <= now) {
@@ -52,7 +67,7 @@ export const consumeUpdateCheckLimit = (
     return { allowed: true, retryAfterSeconds: 0 };
   }
 
-  if (current.count >= UPDATE_CHECK_LIMIT)
+  if (current.count >= limit)
     return {
       allowed: false,
       retryAfterSeconds: Math.max(1, Math.ceil((current.resetAt - now) / 1_000)),
@@ -67,7 +82,6 @@ export type DeploymentUpdateRoutesOptions = {
   /** Hosted deployments hide the feature entirely. */
   readonly disabled: boolean;
   readonly service: DeploymentUpdateService;
-  readonly trustForwarded: boolean;
 };
 
 const json = (body: Schema.Json, status = 200, headers: Record<string, string> = {}) =>
@@ -80,7 +94,7 @@ const tenantIdFrom = (request: HttpServerRequest.HttpServerRequest): string | un
   new URL(request.url, "http://localhost").searchParams.get("tenantId")?.trim() || undefined;
 
 const authorize = (
-  request: HttpServerRequest.HttpServerRequest,
+  request: Request,
   tenantId: string,
 ): Effect.Effect<
   | { readonly allowed: true; readonly accountId: string }
@@ -96,7 +110,7 @@ const authorize = (
       db,
       auth,
       tenantId,
-      headers: request.headers,
+      request,
       permission: "tenant.read",
       action: "view deployment updates",
     });
@@ -116,10 +130,23 @@ export const deploymentUpdateRoutes = (options: DeploymentUpdateRoutesOptions) =
 
       if (!tenantId) return json({ error: "Missing tenant" }, 400);
 
-      const authorization = yield* authorize(request, tenantId);
+      const webRequest = yield* HttpServerRequest.toWeb(request);
+      const authorization = yield* authorize(webRequest, tenantId);
 
       if (!authorization.allowed)
         return json({ error: authorization.message }, authorization.status);
+
+      const limit = consumeUpdateCheckLimit(
+        updateGetStore,
+        `deployment-update-get:${authorization.accountId}`,
+        Date.now(),
+        UPDATE_GET_LIMIT,
+      );
+
+      if (!limit.allowed)
+        return json({ error: "Too many update checks. Try again shortly." }, 429, {
+          "retry-after": String(limit.retryAfterSeconds),
+        });
 
       return json(yield* check(options.service));
     });
@@ -132,14 +159,19 @@ export const deploymentUpdateRoutes = (options: DeploymentUpdateRoutesOptions) =
 
       if (!tenantId) return json({ error: "Missing tenant" }, 400);
 
-      // Charge the cheap limiter before the session lookup and membership
-      // query so a retry loop cannot turn into database load.
+      // Key the bucket on the authenticated account, not an IP that several
+      // people can share. The global API limiter still protects unauthenticated
+      // traffic; this limit only stops one signed-in account pressing the
+      // button in a loop.
       const webRequest = yield* HttpServerRequest.toWeb(request);
+      const authorization = yield* authorize(webRequest, tenantId);
+
+      if (!authorization.allowed)
+        return json({ error: authorization.message }, authorization.status);
+
       const limit = consumeUpdateCheckLimit(
         updateCheckStore,
-        `deployment-update-check:${clientKey(webRequest, {
-          trustForwarded: options.trustForwarded,
-        })}`,
+        `deployment-update-check:${authorization.accountId}`,
         Date.now(),
       );
 
@@ -148,16 +180,11 @@ export const deploymentUpdateRoutes = (options: DeploymentUpdateRoutesOptions) =
           "retry-after": String(limit.retryAfterSeconds),
         });
 
-      const authorization = yield* authorize(request, tenantId);
-
-      if (!authorization.allowed)
-        return json({ error: authorization.message }, authorization.status);
-
       return json(yield* check(options.service, { force: true }));
     });
 
   return [
     HttpRouter.add("GET", "/api/deployment/update", get),
     HttpRouter.add("POST", "/api/deployment/update/check", post),
-  ];
+  ] as const;
 };

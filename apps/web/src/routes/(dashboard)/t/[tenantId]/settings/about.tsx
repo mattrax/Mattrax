@@ -8,6 +8,7 @@ import { Button, Input, LoadingState } from "@mattrax/ui";
 import { ChevronDown } from "~/components/ui/app-icons";
 import { DEPLOYMENT_ID, SERVER_VERSION } from "~/lib/deployment";
 import { isCloudDeployment } from "~/lib/deployment-config-store";
+import { resolveTenantId } from "~/lib/tenant";
 import {
   deploymentUpdateToneClass,
   describeDeploymentUpdate,
@@ -49,6 +50,10 @@ const serverVersionQueryOptions = () =>
     // The build stamp is in the first frame; the API is a confirmation, not a
     // reason to show "Checking…" or to fetch before hydration.
     initialData: SERVER_VERSION,
+    // The build stamp paints the first frame, but the API is authoritative
+    // (it can receive a runtime version override). Treat the seed as stale so
+    // the client confirms it immediately instead of never fetching.
+    initialDataUpdatedAt: 0,
     staleTime: Number.POSITIVE_INFINITY,
     enabled: !isServer,
     retry: false,
@@ -126,7 +131,7 @@ export default function AboutSettingsPage() {
   const queryClient = useQueryClient();
   const [noticesOpen, setNoticesOpen] = createSignal(false);
   const serverVersion = useQuery(serverVersionQueryOptions);
-  const tenantId = () => params.tenantId ?? "";
+  const tenantId = () => resolveTenantId(params.tenantId) ?? params.tenantId ?? "";
   const deploymentUpdate = useQuery(() => deploymentUpdateQueryOptions(tenantId()));
   const checkForUpdates = useMutation(() => ({
     mutationFn: () => loadDeploymentUpdate(tenantId(), true),
@@ -211,7 +216,7 @@ export default function AboutSettingsPage() {
             <dt class="text-xs text-muted-foreground">Mattrax Server version</dt>
             <dd class="font-mono text-xs text-foreground">
               <Show
-                when={serverVersion.data}
+                when={deploymentUpdate.data?.current ?? serverVersion.data}
                 fallback={
                   <span class="text-muted-foreground">
                     {serverVersion.isError ? "Unavailable" : "Checking…"}
@@ -253,15 +258,17 @@ export default function AboutSettingsPage() {
                 >
                   {updateView().label}
                 </p>
-                <Show when={update()?.updateAvailable === true && update()?.latest}>
-                  <a
-                    class="mt-1 inline-block text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
-                    href="https://github.com/mattrax/Mattrax/releases"
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    Release notes
-                  </a>
+                <Show when={update()?.updateAvailable === true && update()?.notesUrl}>
+                  {(notesUrl) => (
+                    <a
+                      class="mt-1 inline-block text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
+                      href={notesUrl()}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      Release notes
+                    </a>
+                  )}
                 </Show>
               </div>
               <Button
@@ -310,9 +317,7 @@ export default function AboutSettingsPage() {
           </summary>
 
           <div class="mt-4">
-            <Show when={licenceError()}>
-              {(error) => <ErrorText error={error()} />}
-            </Show>
+            <Show when={licenceError()}>{(error) => <ErrorText error={error()} />}</Show>
 
             <Show
               when={bundle()}

@@ -4,7 +4,9 @@ Hosted deployments are driven by `.github/workflows/deploy.yml`, modelled on the
 setup in `oscartbeaumont/shell.build` and the [`cf` CLI](https://github.com/cloudflare/cf).
 
 - Every push to `main` applies production Drizzle migrations and then deploys the
-  API Worker and the dashboard Worker (`pnpm deploy:prod:all`).
+  API Worker and the dashboard Worker (`pnpm deploy:prod:all`). Both Workers
+  must be deployed with `MATTRAX_CLOUD=true`: it hides the self-hosted update
+  check in the dashboard and disables its API endpoints.
 - Every pull request from this repository gets a Worker Preview of both Workers,
   posted as a sticky comment and deleted when the PR closes. Fork PRs and
   Dependabot PRs skip the preview jobs (they cannot read the deployment

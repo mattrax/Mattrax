@@ -441,7 +441,6 @@ const handlersLayer = Layer.mergeAll(
   ...deploymentUpdateRoutes({
     disabled: hostedDeployment,
     service: deploymentUpdateService,
-    trustForwarded: TRUST_PROXY_HEADERS,
   }),
   HttpRouter.add("GET", "/api/openapi.json", Effect.sync(openApiResponse)),
   HttpRouter.add(

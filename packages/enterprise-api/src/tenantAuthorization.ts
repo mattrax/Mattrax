@@ -35,13 +35,17 @@ export const authorizeTenantPermission = (input: {
   readonly db: EnterpriseDb;
   readonly auth: EnterpriseAuth["Service"];
   readonly tenantId: string;
-  readonly headers: HeaderRecord;
+  /**
+   * The real Request, so cookie-authentication CSRF policy sees the method and
+   * URL. Header-only callers are for safe (GET) routes such as realtime.
+   */
+  readonly request: Request | { readonly headers: HeaderRecord };
   readonly permission: Permission;
   /** Human-readable action for the denial message, e.g. "view updates". */
   readonly action: string;
 }): Effect.Effect<TenantPermissionAuthorization, never> =>
   Effect.gen(function* () {
-    const resolved = yield* Effect.exit(input.auth.requireUser({ headers: input.headers }));
+    const resolved = yield* Effect.exit(input.auth.requireUser(input.request));
 
     if (Exit.isFailure(resolved)) {
       const failure = Cause.findErrorOption(resolved.cause);

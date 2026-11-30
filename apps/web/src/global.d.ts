@@ -11,8 +11,6 @@ declare global {
   interface Window {
     /** True on the hosted product; injected by the SSR shell before hydration. */
     __MATTRAX_CLOUD__?: boolean;
-    /** The server release version; mirrors the build-time constant. */
-    __MATTRAX_VERSION__?: string;
     /** Public PostHog config injected by the SSR shell; decoded by `~/lib/posthog`. */
     __MATTRAX_POSTHOG__?: PostHogBrowserConfig;
     /** Deployment support or calendar URL injected by the SSR shell. */
