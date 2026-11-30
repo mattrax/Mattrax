@@ -3,6 +3,8 @@ import { isServer } from "@solidjs/web";
 import { Option, Schema } from "effect";
 import type { RaisedFailure } from "~/lib/errors";
 import { registerPostHogReader } from "./posthog-context";
+import { decodePostHogBrowserConfig } from "./posthog-config";
+import type { PostHogBrowserConfig } from "./posthog-config";
 import { sanitizePostHogCapture } from "./posthog-sanitize";
 import { AnalyticsQueue, AnalyticsQueueError, AnalyticsStorageQueue } from "./analytics-queue";
 
@@ -19,13 +21,7 @@ import { AnalyticsQueue, AnalyticsQueueError, AnalyticsStorageQueue } from "./an
  * The distinct id is anonymous until `syncPostHogUser` identifies the account.
  */
 
-type PostHogConfig = {
-  readonly key: string;
-  readonly host: string;
-  readonly environment?: string;
-  readonly release?: string;
-  readonly deploymentId?: string;
-};
+type PostHogConfig = PostHogBrowserConfig;
 
 type AnalyticsProperties = Record<string, Schema.Json>;
 
@@ -320,9 +316,11 @@ const start = (server = isServer): void => {
   if (server || started) return;
   started = true;
 
-  const injected = window.__MATTRAX_POSTHOG__;
+  // SSR injects the config before hydration; a malformed or absent value
+  // leaves analytics disabled rather than trusting an unchecked global.
+  const injected = Option.getOrUndefined(decodePostHogBrowserConfig(window.__MATTRAX_POSTHOG__));
 
-  if (!injected?.key) return;
+  if (!injected) return;
   config = injected;
 
   const stored = readStorage();

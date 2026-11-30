@@ -2,6 +2,7 @@ import { useLocation } from "@solidjs/router";
 import { Match } from "effect";
 import { createMemo, createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
 import { deriveDevicePresence } from "@mattrax/enterprise-domain/client";
+import type { DeviceHealthLevel, DeviceHealthReason } from "@mattrax/enterprise-domain/client";
 import type { JSX } from "@solidjs/web";
 import {
   Card,
@@ -594,7 +595,7 @@ export function PresenceDot(props: { online: boolean; class?: string }) {
   );
 }
 
-const healthStyles = new Map<string, { class: string; label: string }>([
+const healthStyles = new Map<DeviceHealthLevel, { class: string; label: string }>([
   [
     "healthy",
     { class: "border-success/25 bg-success/10 text-success-foreground", label: "Healthy" },
@@ -611,10 +612,8 @@ const healthStyles = new Map<string, { class: string; label: string }>([
   ["unknown", { class: "border-border bg-surface text-muted-foreground", label: "Unknown" }],
 ]);
 
-const healthStyle = (level: string) =>
+const healthStyle = (level: DeviceHealthLevel) =>
   healthStyles.get(level) ?? healthStyles.get("unknown") ?? { class: "", label: level };
-
-type HealthReason = { code: string; label: string; severity: string };
 
 /**
  * Health/compliance rollup derived by the backend.
@@ -623,7 +622,10 @@ type HealthReason = { code: string; label: string; severity: string };
  * the device out of `healthy`; the list is also the trigger's accessible name,
  * so the information is not hover-only.
  */
-export function DeviceHealthBadge(props: { level: string; reasons?: ReadonlyArray<HealthReason> }) {
+export function DeviceHealthBadge(props: {
+  level: DeviceHealthLevel;
+  reasons?: ReadonlyArray<DeviceHealthReason>;
+}) {
   const style = () => healthStyle(props.level);
   const reasons = () => props.reasons ?? [];
 

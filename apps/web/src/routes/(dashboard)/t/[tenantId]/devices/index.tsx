@@ -40,7 +40,14 @@ import {
   formatDeviceQueryText,
   parseDeviceQueryText,
 } from "~/lib/enterprise";
-import type { DeviceHealthFilter, DeviceQuery, DeviceRow } from "~/lib/enterprise";
+import { WindowsActivationStatus } from "@mattrax/enterprise-domain/client";
+import type {
+  DeviceHealthFilter,
+  DeviceHealthLevel,
+  DeviceHealthReason,
+  DeviceQuery,
+  DeviceRow,
+} from "~/lib/enterprise";
 import {
   DEVICE_IMPORT_MAX_ROWS,
   parseDeviceImportCsv,
@@ -117,14 +124,12 @@ export const route = {
   },
 };
 
-type HealthReason = { code: string; label: string; severity: string };
-
 const statusMeta = {
   enrolled: { variant: "success", dot: "success" },
   enrolling: { variant: "brand", dot: "info" },
   unenrolling: { variant: "warning", dot: "warning" },
   unenrolled: { variant: "outline", dot: "neutral" },
-} as const;
+} as const satisfies Record<DeviceRow["status"], { variant: string; dot: string }>;
 
 const healthMeta = {
   healthy: { variant: "success", dot: "success", label: "Healthy" },
@@ -132,9 +137,9 @@ const healthMeta = {
   missing: { variant: "info", dot: "info", label: "MIA" },
   critical: { variant: "destructive", dot: "destructive", label: "Critical" },
   unknown: { variant: "outline", dot: "neutral", label: "Unknown" },
-} as const;
+} as const satisfies Record<DeviceHealthLevel, { variant: string; dot: string; label: string }>;
 
-type DeviceActivationStatus = "activated" | "not-activated" | "unknown";
+type DeviceActivationStatus = WindowsActivationStatus;
 
 type DeviceActivationFilter = DeviceActivationStatus | "";
 
@@ -146,8 +151,7 @@ const activationMeta = {
   unknown: { variant: "outline", dot: "neutral", label: "Unknown" },
 } as const;
 
-const isActivationStatus = (value: string): value is DeviceActivationStatus =>
-  value === "activated" || value === "not-activated" || value === "unknown";
+const isActivationStatus = Schema.is(WindowsActivationStatus);
 
 const isStatus = (value: string): value is keyof typeof statusMeta => value in statusMeta;
 
@@ -164,7 +168,10 @@ function DeviceStatusTag(props: { status: string }) {
   );
 }
 
-function DeviceHealthTag(props: { level: string; reasons?: ReadonlyArray<HealthReason> }) {
+function DeviceHealthTag(props: {
+  level: DeviceHealthLevel;
+  reasons?: ReadonlyArray<DeviceHealthReason>;
+}) {
   // Test seam: presentational tooltip primitives come from the page deps.
   const { Tooltip, TooltipContent, TooltipTrigger } = useDevicePageDeps().tooltip;
   const meta = () => (isHealthLevel(props.level) ? healthMeta[props.level] : healthMeta.unknown);
@@ -203,7 +210,7 @@ function DeviceHealthTag(props: { level: string; reasons?: ReadonlyArray<HealthR
 }
 
 /** Windows activation, when mattraxd has reported it. */
-function DeviceActivationTag(props: { status?: string | null }) {
+function DeviceActivationTag(props: { status?: WindowsActivationStatus | null }) {
   const meta = () =>
     props.status && isActivationStatus(props.status) ? activationMeta[props.status] : null;
 

@@ -6,13 +6,15 @@ import {
   Operations,
   Passkey,
   PasskeyContract,
-  Schema as AuthSchema,
   Sessions,
   Totp,
   TotpContract,
 } from "@yielded/auth";
+import { Registration } from "./registration.js";
 import type { Effect } from "effect";
 import { Match, Schema } from "effect";
+
+export * from "./registration.js";
 
 /** Stable TOTP module namespace. It is also the persistence scope for secrets. */
 export const TOTP_MODULE_ID = "mattrax/auth/totp";
@@ -140,19 +142,6 @@ export const authenticationRequirement = (
       ],
   maximumAgeMillis: AUTH_REQUIREMENT_MAX_AGE_MILLIS,
 });
-
-export const Registration = Schema.Struct({
-  name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120)),
-  email: Schema.String.check(Schema.isMaxLength(320)).pipe(Schema.decodeTo(AuthSchema.Email)),
-  /**
-   * Proof that the address completed the guest verification code. The created
-   * subject starts verified only when it matches a live challenge. Registration
-   * cannot provision an account without this mailbox proof.
-   */
-  grant: Schema.NonEmptyString.check(Schema.isMaxLength(128)),
-});
-
-export type Registration = typeof Registration.Type;
 
 export class SsoRejected extends Schema.TaggedError<SsoRejected>()("SsoRejected", {
   message: Schema.String,

@@ -244,7 +244,9 @@ export const applicationsInventoryStale = (input: {
  * agent therefore samples WMI and reports the raw value to the server, which
  * keeps both the raw number and this stable enum.
  */
-export const WindowsActivationStatus = Schema.Literals(["activated", "not-activated", "unknown"]);
+export const WINDOWS_ACTIVATION_STATUSES = ["activated", "not-activated", "unknown"] as const;
+
+export const WindowsActivationStatus = Schema.Literals(WINDOWS_ACTIVATION_STATUSES);
 
 export type WindowsActivationStatus = typeof WindowsActivationStatus.Type;
 

@@ -187,6 +187,8 @@ export const CreateApplicationRequest = Schema.Struct({
   removeOnUnassign: Schema.optional(Schema.Boolean),
 });
 
+export type CreateApplicationRequest = typeof CreateApplicationRequest.Type;
+
 export const PatchApplicationRequest = Schema.Struct({
   /** The application's `updatedAt` when the caller loaded it; a mismatch is a 412. */
   expectedUpdatedAt: Schema.optional(Schema.String),
@@ -202,6 +204,8 @@ export const PatchApplicationRequest = Schema.Struct({
   /** Remove the app from devices that lose their assignment. */
   removeOnUnassign: Schema.optional(Schema.Boolean),
 });
+
+export type PatchApplicationRequest = typeof PatchApplicationRequest.Type;
 
 export const ApplicationStorefrontInput = Schema.Struct({
   /** ISO 3166-1 alpha-2 storefront, for example `US` or `GB`. */
@@ -221,6 +225,8 @@ export type ApplicationStorefrontInput = typeof ApplicationStorefrontInput.Type;
 export const PatchApplicationStorefrontsRequest = Schema.Struct({
   storefronts: Schema.Array(ApplicationStorefrontInput),
 });
+
+export type PatchApplicationStorefrontsRequest = typeof PatchApplicationStorefrontsRequest.Type;
 
 /** Regions to check; omitted means the storefronts already recorded for the app. */
 export const RefreshApplicationStorefrontsRequest = Schema.Struct({
@@ -251,6 +257,8 @@ export const UnlinkApplicationRequest = Schema.Struct({
   reason: Schema.optional(Schema.String),
 });
 
+export type UnlinkApplicationRequest = typeof UnlinkApplicationRequest.Type;
+
 export const ApplicationStorefrontRefreshResult = Schema.Struct({
   ...ApplicationStorefrontListResponse.fields,
   /** Storefronts Apple could not be asked about; their rows were left untouched. */
@@ -278,6 +286,8 @@ export const PatchApplicationAssignmentsRequest = Schema.Struct({
     }),
   ),
 });
+
+export type PatchApplicationAssignmentsRequest = typeof PatchApplicationAssignmentsRequest.Type;
 
 export const ApplicationInstallResult = Schema.Struct({
   status: Schema.Literal("ok"),

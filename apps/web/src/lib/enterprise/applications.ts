@@ -1,20 +1,18 @@
+import type {
+  ApplicationInstallerInput,
+  CreateApplicationRequest,
+  PatchApplicationAssignmentsRequest,
+  PatchApplicationRequest,
+  PatchApplicationStorefrontsRequest,
+  RefreshApplicationStorefrontsRequest,
+  UnlinkApplicationRequest,
+} from "@mattrax/enterprise-domain/client";
+import { InstallerId } from "@mattrax/crypto";
 import type { RouteParam } from "./transport";
 import { required, endpoint } from "./transport";
-import { InstallerId } from "@mattrax/crypto";
 
 /** Applications, their installers, assignments and storefronts. */
-export type ApplicationInstallerPayload = {
-  id?: string;
-  platform: "apple" | "win" | "android";
-  source?: "manifest" | "store" | "upload";
-  bundleId?: string | null;
-  version?: string | null;
-  manifestUrl?: string | null;
-  storeId?: string | null;
-  minOsVersion?: string | null;
-  requiredCapability?: string | null;
-  priority?: number;
-};
+export type ApplicationInstallerPayload = ApplicationInstallerInput;
 
 export const createApplicationsClient = () => ({
   listApplications: (tenantId: RouteParam) =>
@@ -27,44 +25,14 @@ export const createApplicationsClient = () => ({
         params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
       }),
     ),
-  createApplication: (
-    tenantId: RouteParam,
-    payload: {
-      name: string;
-      platform?: "apple" | "win" | "android";
-      bundleId?: string | null;
-      version?: string | null;
-      source?: "manifest" | "store" | "upload";
-      manifestUrl?: string | null;
-      storeId?: string | null;
-      notes?: string | null;
-      installers?: ApplicationInstallerPayload[];
-    },
-  ) =>
+  createApplication: (tenantId: RouteParam, payload: CreateApplicationRequest) =>
     endpoint((api) =>
       api.createApplication({
         params: { tenantId: required(tenantId, "tenantId") },
         payload,
       }),
     ),
-  patchApplication: (
-    tenantId: RouteParam,
-    id: RouteParam,
-    payload: {
-      name?: string;
-      bundleId?: string | null;
-      version?: string | null;
-      source?: "manifest" | "store" | "upload";
-      manifestUrl?: string | null;
-      storeId?: string | null;
-      notes?: string | null;
-      installers?: ApplicationInstallerPayload[];
-      /** Remove the app from devices that lose their assignment. */
-      removeOnUnassign?: boolean;
-      /** The application's `updatedAt` when the editor loaded it; 412 on a mismatch. */
-      expectedUpdatedAt?: string;
-    },
-  ) =>
+  patchApplication: (tenantId: RouteParam, id: RouteParam, payload: PatchApplicationRequest) =>
     endpoint((api) =>
       api.patchApplication({
         params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
@@ -81,10 +49,7 @@ export const createApplicationsClient = () => ({
   patchApplicationAssignments: (
     tenantId: RouteParam,
     id: RouteParam,
-    payload: {
-      assign?: { groups?: string[]; userGroups?: string[]; devices?: string[] };
-      unassign?: { groups?: string[]; userGroups?: string[]; devices?: string[] };
-    },
+    payload: PatchApplicationAssignmentsRequest,
   ) =>
     endpoint((api) =>
       api.patchApplicationAssignments({
@@ -96,17 +61,7 @@ export const createApplicationsClient = () => ({
   patchApplicationStorefronts: (
     tenantId: RouteParam,
     id: RouteParam,
-    payload: {
-      storefronts: Array<{
-        region: string;
-        storeId?: string | null;
-        available?: boolean;
-        name?: string | null;
-        bundleId?: string | null;
-        version?: string | null;
-        reason?: string | null;
-      }>;
-    },
+    payload: PatchApplicationStorefrontsRequest,
   ) =>
     endpoint((api) =>
       api.patchApplicationStorefronts({
@@ -118,7 +73,7 @@ export const createApplicationsClient = () => ({
   refreshApplicationStorefronts: (
     tenantId: RouteParam,
     id: RouteParam,
-    payload: { regions?: string[] } = {},
+    payload: RefreshApplicationStorefrontsRequest = {},
   ) =>
     endpoint((api) =>
       api.refreshApplicationStorefronts({
@@ -130,7 +85,7 @@ export const createApplicationsClient = () => ({
   unlinkApplicationAssignments: (
     tenantId: RouteParam,
     id: RouteParam,
-    payload: { reason?: string } = {},
+    payload: UnlinkApplicationRequest = {},
   ) =>
     endpoint((api) =>
       api.unlinkApplicationAssignments({

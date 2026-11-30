@@ -64,3 +64,7 @@ export * from "./approvals.ts";
 export * from "./ssr.ts";
 
 export * from "./paths.ts";
+
+export * from "./registration.ts";
+
+export * from "./deviceInventory.ts";
