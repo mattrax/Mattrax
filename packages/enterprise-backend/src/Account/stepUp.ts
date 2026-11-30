@@ -105,14 +105,13 @@ export const readStepUpGrant = Effect.fnUntraced(function* (
     readonly action: StepUpAction;
   },
 ) {
-  const payload = yield* recoverToken(verifyToken(secret, token));
+  const payload = yield* recoverToken(verifyToken(secret, token, "step-up-grant"));
 
   if (payload === undefined) return undefined;
 
   const now = yield* DateTime.now;
 
-  return payload.purpose === "step-up-grant" &&
-    payload.sub === expected.subjectId &&
+  return payload.sub === expected.subjectId &&
     payload.sid === expected.sessionId &&
     payload.action === expected.action &&
     payload.exp > DateTime.toEpochMillis(now)
@@ -179,21 +178,17 @@ export const verifyStepUpFlow = Effect.fnUntraced(function* (
     readonly action: StepUpAction;
   },
 ) {
-  const payload = yield* recoverToken(verifyToken(secret, token));
+  const payload = yield* recoverToken(verifyToken(secret, token, "step-up-flow"));
 
   if (payload === undefined) return undefined;
 
   const now = yield* DateTime.now;
 
   if (
-    payload.purpose !== "step-up-flow" ||
     payload.sub !== expected.subjectId ||
     payload.sid !== expected.sessionId ||
     payload.action !== expected.action ||
-    payload.exp <= DateTime.toEpochMillis(now) ||
-    payload.flowId === undefined ||
-    payload.verifier === undefined ||
-    payload.requestBindingExpiresAtMillis === undefined
+    payload.exp <= DateTime.toEpochMillis(now)
   )
     return undefined;
 

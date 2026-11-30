@@ -10,7 +10,7 @@ import {
   EnterpriseUnauthorized,
 } from "@mattrax/enterprise-domain";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
-import { scimHandler } from "@mattrax/enterprise-api";
+import { ScimOperations, makeScimOperations, scimHandler } from "@mattrax/enterprise-api";
 import { makeDb, request, runEffect, schema } from "./helpers.js";
 
 const origin = "https://enterprise.test";
@@ -880,8 +880,16 @@ describe("SCIM directory provisioning", () => {
         : Effect.succeed(options.body ?? {}),
     }) as any;
 
+  const runScim = (db: any, request: any) =>
+    runEffect(
+      scimHandler(request).pipe(
+        Effect.provideService(Db, db),
+        Effect.provideService(ScimOperations, makeScimOperations(db)),
+      ),
+    );
+
   const callScim = (db: any, options: Parameters<typeof scimRequest>[0]) =>
-    runEffect(Effect.provideService(scimHandler(scimRequest(options)), Db, db));
+    runScim(db, scimRequest(options));
 
   const createScimUser = async (db: any, body: ScimUserBody, tenant?: string) => {
     const response = await callScim(db, { method: "POST", body, tenantId: tenant });
@@ -1228,6 +1236,14 @@ describe("SCIM token expiry and rotation", () => {
       json: Effect.succeed({}),
     }) as any;
 
+  const runScim = (db: any, request: any) =>
+    runEffect(
+      scimHandler(request).pipe(
+        Effect.provideService(Db, db),
+        Effect.provideService(ScimOperations, makeScimOperations(db)),
+      ),
+    );
+
   it("defaults new tokens to a 90-day lifetime, stores only the hash and reports expiry", async () => {
     const owner = await makeContext();
     const tenant = await createTenant(owner, "acme");
@@ -1335,8 +1351,9 @@ describe("SCIM token expiry and rotation", () => {
       expiresAt: new Date(Date.now() - 1_000),
     });
 
-    const response = await runEffect(
-      Effect.provideService(scimHandler(scimRequest({ token, tenantId: tenant.id })), Db, owner.db),
+    const response = await runScim(
+      owner.db,
+      scimRequest({ token, tenantId: tenant.id }),
     );
 
     expect(response.status).toBe(401);
@@ -1350,8 +1367,9 @@ describe("SCIM token expiry and rotation", () => {
 
     const row = await seedScimToken(owner.db, tenant.id, token);
 
-    const response = await runEffect(
-      Effect.provideService(scimHandler(scimRequest({ token, tenantId: tenant.id })), Db, owner.db),
+    const response = await runScim(
+      owner.db,
+      scimRequest({ token, tenantId: tenant.id }),
     );
 
     expect(response.status).toBe(200);
@@ -1365,24 +1383,18 @@ describe("SCIM token expiry and rotation", () => {
 
     await seedScimToken(owner.db, other.id, "other-tenant-token");
 
-    const crossTenant = await runEffect(
-      Effect.provideService(
-        scimHandler(scimRequest({ token: "other-tenant-token", tenantId: tenant.id })),
-        Db,
-        owner.db,
-      ),
+    const crossTenant = await runScim(
+      owner.db,
+      scimRequest({ token: "other-tenant-token", tenantId: tenant.id }),
     );
 
     expect(crossTenant.status).toBe(401);
 
     await seedScimToken(owner.db, tenant.id, "legacy-token", { expiresAt: null });
 
-    const legacy = await runEffect(
-      Effect.provideService(
-        scimHandler(scimRequest({ token: "legacy-token", tenantId: tenant.id })),
-        Db,
-        owner.db,
-      ),
+    const legacy = await runScim(
+      owner.db,
+      scimRequest({ token: "legacy-token", tenantId: tenant.id }),
     );
 
     expect(legacy.status).toBe(200);
