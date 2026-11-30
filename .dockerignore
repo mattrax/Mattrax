@@ -19,6 +19,8 @@
 **/playwright-report
 **/test-results
 apps/docker/.data
+apps/web/public/catalog/windows
+apps/web/public/licenses.json
 docs/doc_build
 doc_build
 *.log

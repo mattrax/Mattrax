@@ -50,12 +50,12 @@ To run the dev server over HTTPS instead, run `pnpm dev:cert` and
 | `pnpm doc:build`     | Build the documentation site.                    |
 | `pnpm web dev`       | Run only the web app (and its API Worker).       |
 | `pnpm cloud dev`     | Run only the API app.                            |
-| `pnpm catalog:split` | Rebuild the split Windows policy catalogue.      |
-| `pnpm catalog:check` | Verify the committed catalogue split is current. |
+| `pnpm catalog:split` | Regenerate the split Windows policy catalogue.     |
 
 The Windows policy catalogue is served incrementally from
-`apps/web/public/catalog/windows/`; the source file stays at
-`data/catalog/windows.json`. See [docs/reference/policy-catalogue.md](docs/reference/policy-catalogue.md)
+`apps/web/public/catalog/windows/`, which is generated (and gitignored) from
+`data/catalog/windows.json` by `pnpm web dev`, `pnpm web build` and the catalogue test.
+See [docs/reference/policy-catalogue.md](docs/reference/policy-catalogue.md)
 for the file layout and regeneration steps.
 
 The browser suite drives a real Chrome via CDP by default. Set

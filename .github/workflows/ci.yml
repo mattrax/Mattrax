@@ -552,7 +552,7 @@ jobs:
           key: >-
             web-e2e-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(
               'pnpm-lock.yaml', 'apps/*/src/**', 'apps/*/scripts/**',
-              'apps/*/public/**', 'apps/*/migrations/**', 'apps/*/package.json',
+              'apps/*/public/**', 'data/catalog/**', 'apps/*/migrations/**', 'apps/*/package.json',
               'apps/*/*.config.ts', 'packages/**', 'docs/**',
               'vite.config.ts', 'package.json') }}
       - name: Fetch the base branch
@@ -682,7 +682,7 @@ jobs:
           key: >-
             web-e2e-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(
               'pnpm-lock.yaml', 'apps/*/src/**', 'apps/*/scripts/**',
-              'apps/*/public/**', 'apps/*/migrations/**', 'apps/*/package.json',
+              'apps/*/public/**', 'data/catalog/**', 'apps/*/migrations/**', 'apps/*/package.json',
               'apps/*/*.config.ts', 'packages/**', 'docs/**',
               'vite.config.ts', 'package.json') }}
       - name: Wait for MySQL and the schema
