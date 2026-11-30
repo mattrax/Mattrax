@@ -40,7 +40,8 @@ import { DeviceActionRequest, DeviceActionResponse } from "../Device.js";
 import {
   TenantApprovalParam,
   TenantApprovalPolicyParam,
-  TenantIdParam,
+  TenantBackupParam,
+  TenantDeviceParam,
   TenantParam,
 } from "./Params.js";
 
@@ -168,7 +169,7 @@ export const enterpriseApprovalApi = HttpApiGroup.make("EnterpriseApproval")
         EnterpriseBadRequest.pipe(HttpApiSchema.status(400)),
         EnterpriseConflict.pipe(HttpApiSchema.status(409)),
       ],
-      params: TenantIdParam,
+      params: TenantBackupParam,
       success: Schema.String.pipe(
         HttpApiSchema.asText({ contentType: "application/json; charset=utf-8" }),
       ),
@@ -184,7 +185,7 @@ export const enterpriseApprovalApi = HttpApiGroup.make("EnterpriseApproval")
         ...EnterpriseStepUpRequired,
         ...EnterpriseApprovalRequired,
       ],
-      params: TenantIdParam,
+      params: TenantBackupParam,
       payload: BackupRestoreRequest,
       success: BackupRestoreResponse,
     }),
@@ -246,7 +247,7 @@ export const enterpriseApprovalApi = HttpApiGroup.make("EnterpriseApproval")
         ...EnterpriseStepUpRequired,
         ...EnterpriseApprovalRequired,
       ],
-      params: TenantIdParam,
+      params: TenantDeviceParam,
       payload: DeviceActionRequest,
       success: DeviceActionResponse,
     }),

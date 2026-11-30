@@ -42,7 +42,7 @@ import {
 import {
   TenantBitlockerKeyParam,
   TenantDiagnosticsParam,
-  TenantIdParam,
+  TenantDeviceParam,
   TenantParam,
 } from "./Params.js";
 import { WindowsFailureListResponse, WindowsFailureQuery } from "../Device.js";
@@ -68,7 +68,7 @@ export const enterpriseWindowsApi = HttpApiGroup.make("EnterpriseWindows")
       "/v1/tenants/:tenantId/devices/:id/windows-security",
       {
         error: EnterpriseTenantReadErrors,
-        params: TenantIdParam,
+        params: TenantDeviceParam,
         success: DeviceWindowsSecurityResponse,
       },
     ),
@@ -81,7 +81,7 @@ export const enterpriseWindowsApi = HttpApiGroup.make("EnterpriseWindows")
         // Reading the local administrator password is as privileged as a
         // FileVault key: dedicated permission, fresh step-up and audit.
         error: WINDOWS_REVEAL_ERRORS,
-        params: TenantIdParam,
+        params: TenantDeviceParam,
         query: DeviceWindowsSecurityQuery,
         success: HttpApiSchema.WithHeaders(DeviceLapsPasswordResponse, NO_STORE),
       },
@@ -103,7 +103,7 @@ export const enterpriseWindowsApi = HttpApiGroup.make("EnterpriseWindows")
   .add(
     HttpApiEndpoint.get("listDeviceDiagnostics", "/v1/tenants/:tenantId/devices/:id/diagnostics", {
       error: EnterpriseTenantReadErrors,
-      params: TenantIdParam,
+      params: TenantDeviceParam,
       success: DeviceDiagnosticsResponse,
     }),
   )

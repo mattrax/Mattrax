@@ -28,6 +28,7 @@ import { Skeleton } from "@mattrax/ui";
 import { authClient } from "~/lib/auth";
 import { enterprise, enterpriseKeys, enterpriseQueries, meQueryOptions } from "~/lib/enterprise";
 import type { McpConnectionInfo } from "~/lib/enterprise";
+import { TenantId } from "@mattrax/crypto";
 import { optimisticallyPatchMe, optimisticallyUpdateCollection } from "~/lib/optimistic";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import { routes } from "~/lib/routes";
@@ -368,10 +369,14 @@ export default function AccountPage() {
     setDefaultTenantError(null);
     setDefaultTenantSaved(false);
 
-    const restore = await optimisticallyPatchMe(queryClient, { defaultTenantId: value });
+    const restore = await optimisticallyPatchMe(queryClient, {
+      defaultTenantId: value === null ? null : TenantId.fromParam(value),
+    });
 
     try {
-      await enterprise.updateMe({ defaultTenantId: value });
+      await enterprise.updateMe({
+        defaultTenantId: value === null ? null : TenantId.fromParam(value),
+      });
       setDefaultTenantId(value ?? "");
       setDefaultTenantSaved(true);
       setTimeout(() => setDefaultTenantSaved(false), 3000);

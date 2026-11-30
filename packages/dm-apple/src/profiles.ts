@@ -1,3 +1,4 @@
+import { DeviceId, PolicyId } from "@mattrax/crypto";
 import { Context, Effect, Layer, Schema } from "effect";
 import { ManagementBackend } from "@mattrax/management-backend";
 import { PlistValue, serializePlist } from "@mattrax/plist";
@@ -60,7 +61,13 @@ export class AppleProfiles extends Context.Service<AppleProfiles, AppleProfiles.
 
         if (!backend.getAppleProfile) return null;
 
-        return yield* backend.getAppleProfile(policyId, kind, deviceId).pipe(
+        return yield* backend
+          .getAppleProfile(
+            PolicyId.fromParam(policyId),
+            kind,
+            DeviceId.fromParam(deviceId),
+          )
+          .pipe(
           Effect.catchTag("ManagementNotSupported", () => Effect.succeed(null)),
           Effect.catchTag("UnknownDevice", () => Effect.succeed(null)),
           Effect.mapError(toMdmError("Failed to fetch profile")),

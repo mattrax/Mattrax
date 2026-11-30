@@ -1,4 +1,4 @@
-import { ArchiveId, DeviceId, UserId } from "@mattrax/crypto";
+import { ArchiveId, DeviceId, GroupId, PolicyId, UserId } from "@mattrax/crypto";
 import { AppleUserActionName } from "./deviceActions.js";
 import { DeviceActionName } from "./deviceActions.js";
 import { DeviceAttributeValues } from "./attributes.js";
@@ -159,7 +159,7 @@ export type WindowsPolicyInfo = typeof WindowsPolicyInfo.Type;
  */
 export const WindowsMdmFailure = Schema.Struct({
   id: Schema.String,
-  deviceId: Schema.optional(NullableString),
+  deviceId: Schema.optional(Schema.NullOr(DeviceId.schema)),
   deviceIdentifier: Schema.optional(NullableString),
   serial: Schema.optional(NullableString),
   hostname: Schema.optional(NullableString),
@@ -177,7 +177,7 @@ export type WindowsMdmFailure = typeof WindowsMdmFailure.Type;
 /** Tenant-level Windows failure rollup shown in Settings → Delivery. */
 export const WindowsFailureQuery = Schema.Struct({
   /** Restrict to one device row; omitted means the whole tenant. */
-  deviceId: Schema.optional(Schema.String),
+  deviceId: Schema.optional(DeviceId.schema),
   limit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 50 }))),
 });
 
@@ -301,7 +301,7 @@ export const DeviceAppleState = Schema.Struct({
 export type DeviceAppleState = typeof DeviceAppleState.Type;
 
 export const DeviceRow = Schema.Struct({
-  id: Schema.String,
+  id: DeviceId.schema,
   proto: DeviceProtocol,
   name: Schema.String,
   model: Schema.optional(NullableString),
@@ -481,13 +481,13 @@ export const DeviceRow = Schema.Struct({
   groups: Schema.optional(
     Schema.Array(
       Schema.Struct({
-        id: Schema.String,
+        id: GroupId.schema,
         name: Schema.String,
         /** `nested` means the device is inherited from a child group. */
         source: Schema.optional(GroupMembershipKind),
         /** Child groups that bring an inherited device in, when known. */
         inheritedFrom: Schema.optional(
-          Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
+          Schema.Array(Schema.Struct({ id: GroupId.schema, name: Schema.String })),
         ),
       }),
     ),
@@ -646,7 +646,7 @@ export type DeviceHandoverRequest = typeof DeviceHandoverRequest.Type;
 
 /** One archive that was written to object storage, without its contents. */
 export const DeviceHandoverArchiveInfo = Schema.Struct({
-  id: Schema.String,
+  id: ArchiveId.schema,
   filename: Schema.String,
   /** Unix ISO timestamp; the signed download stops working after this. */
   expiresAt: Schema.String,
@@ -661,13 +661,13 @@ export type DeviceHandoverArchiveInfo = typeof DeviceHandoverArchiveInfo.Type;
 
 /** Presence-only impact of deleting devices, used to warn before delete. */
 export const DeviceHandoverImpactRequest = Schema.Struct({
-  ids: Schema.Array(Schema.String),
+  ids: Schema.Array(DeviceId.schema),
 });
 
 export type DeviceHandoverImpactRequest = typeof DeviceHandoverImpactRequest.Type;
 
 export const DeviceHandoverImpactEntry = Schema.Struct({
-  id: Schema.String,
+  id: DeviceId.schema,
   name: Schema.String,
   secretKinds: Schema.Array(DeviceHandoverSecretKind),
 });
@@ -878,7 +878,7 @@ export const DeviceManagedCertificateInfo = Schema.Struct({
   fingerprintSha256: Schema.optional(NullableString),
   notAfter: Schema.optional(NullableString),
   source: Schema.Literals(["apple-inventory", "policy-material", "scep"]),
-  policyId: Schema.optional(NullableString),
+  policyId: Schema.optional(Schema.NullOr(PolicyId.schema)),
   kind: Schema.optional(NullableString),
 });
 
@@ -1104,7 +1104,7 @@ export type DeviceHealthReasonGroup = typeof DeviceHealthReasonGroup.Type;
 
 /** A non-healthy device resolved to the fields the overview renders. */
 export const DeviceHealthAttentionDevice = Schema.Struct({
-  id: Schema.String,
+  id: DeviceId.schema,
   name: Schema.String,
   level: DeviceHealthLevel,
   reasons: Schema.Array(DeviceHealthReason),

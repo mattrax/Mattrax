@@ -1,4 +1,4 @@
-import { DeviceId, PolicyId } from "@mattrax/crypto";
+import { AccountId, DeviceId, PolicyId } from "@mattrax/crypto";
 import { Schema } from "effect";
 import { PolicyDeliveryState } from "./Policy.js";
 
@@ -84,7 +84,7 @@ export const PolicyDeploymentProgressResponse = Schema.Struct({
   version: Schema.Number,
   /** When this version was saved, or null if the row was removed. */
   createdAt: Schema.NullOr(Schema.String),
-  createdByAccountId: Schema.NullOr(Schema.String),
+  createdByAccountId: Schema.NullOr(AccountId.schema),
   /** The same rollup state the policy list reports for this version. */
   state: PolicyDeliveryState,
   counts: PolicyDeploymentCounts,

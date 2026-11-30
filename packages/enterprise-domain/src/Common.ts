@@ -1,6 +1,6 @@
+import { AccountId, DeploymentId } from "@mattrax/crypto";
 import { Schema } from "effect";
 import { WebhookDeliveryStatus } from "./webhooks.js";
-import { NullableString } from "./Errors.js";
 
 /**
  * Request headers as a plain record.
@@ -38,10 +38,10 @@ export const BulkUpdateResult = Schema.Struct({
 export const BULK_MEMBER_LIMIT = 500;
 
 export const PolicyDeploymentInfo = Schema.Struct({
-  id: Schema.String,
+  id: DeploymentId.schema,
   version: Schema.Number,
   createdAt: Schema.String,
-  createdByAccountId: Schema.optional(NullableString),
+  createdByAccountId: Schema.optional(Schema.NullOr(AccountId.schema)),
 });
 
 export const PolicyDeploymentsResponse = Schema.Struct({

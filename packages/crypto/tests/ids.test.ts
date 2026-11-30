@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Schema } from "effect";
-import { DeviceId, newId, TenantId } from "../src/index.ts";
+import { DeviceId, GroupId, newId, PolicyId, TenantId } from "../src/index.ts";
 
 describe("typed identifiers", () => {
   it("generates a prefixed identifier with a fresh suffix", () => {
@@ -30,5 +30,18 @@ describe("typed identifiers", () => {
     // @ts-expect-error a tenant id is not a device id
     const device: DeviceId = tenant;
     expect(device).toBe(tenant);
+  });
+
+  it("keeps every entity kind distinct at compile time", () => {
+    const device = DeviceId.make();
+
+    // @ts-expect-error a device id is not a tenant id
+    const tenant: TenantId = device;
+    // @ts-expect-error a device id is not a policy id
+    const policy: PolicyId = device;
+    // @ts-expect-error a policy id is not a group id
+    const group: GroupId = PolicyId.make();
+
+    expect([tenant, policy, group]).toBeDefined();
   });
 });

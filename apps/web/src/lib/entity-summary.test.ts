@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { DeviceId, GroupId } from "@mattrax/crypto";
 import { QueryClient, QueryObserver } from "@tanstack/solid-query";
 import { Effect, Layer } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
@@ -41,7 +42,7 @@ const context: EnterpriseRequestContext = { transport: recordingTransport };
 const at = "2026-06-01T12:00:00.000Z";
 
 const deviceRow = (overrides: Partial<DeviceRow> = {}): DeviceRow => ({
-  id: "device-a",
+  id: DeviceId.fromParam("dv_device-a"),
   proto: "apple",
   name: "Alice's MacBook",
   model: "MacBook Pro",
@@ -54,7 +55,7 @@ const deviceRow = (overrides: Partial<DeviceRow> = {}): DeviceRow => ({
 });
 
 const groupRow = (overrides: Partial<GroupRow> = {}): GroupRow => ({
-  id: "group-a",
+  id: GroupId.fromParam("gr_group-a"),
   name: "Staff",
   kind: "manual",
   createdAt: at,
@@ -262,7 +263,7 @@ describe("entity summary cache", () => {
     client.setQueryData(key, {
       tenantId: "tenant-2",
       entity: "device",
-      id: "device-a",
+      id: DeviceId.fromParam("dv_device-a"),
       row: deviceRow(),
     });
     expect(entitySummaryPlaceholder(client, tenantId, "device", "device-a")).toBeUndefined();
@@ -270,7 +271,7 @@ describe("entity summary cache", () => {
     client.setQueryData(key, {
       tenantId,
       entity: "device",
-      id: "device-a",
+      id: DeviceId.fromParam("dv_device-a"),
       row: { id: "device-a", name: "Still partial" },
     });
     expect(entitySummaryPlaceholder(client, tenantId, "device", "device-a")).toBeUndefined();

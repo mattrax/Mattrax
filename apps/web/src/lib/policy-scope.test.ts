@@ -1,4 +1,4 @@
-import { DeviceId, PolicyId } from "@mattrax/crypto";
+import { DeviceId, PolicyId, UserId } from "@mattrax/crypto";
 import { describe, expect, it } from "vitest";
 import type { PolicyScopeDevice } from "@mattrax/enterprise-domain/client";
 import {
@@ -69,7 +69,7 @@ describe("policyScopeReasonLabel", () => {
             {
               kind: "mttx.apple.device",
               reason: "higher-priority",
-              winnerPolicyId: "policy-high",
+              winnerPolicyId: PolicyId.fromParam("pl_policy-high"),
               winnerPolicyName: "High",
             },
           ],
@@ -170,8 +170,16 @@ describe("policyScopeWarnings", () => {
 describe("policyScopeCounts", () => {
   it("counts distinct devices across user-channel entries", () => {
     const counts = policyScopeCounts([
-      entry({ userId: "user-1", channel: "user", userName: "Oscar" }),
-      entry({ userId: "user-2", channel: "user", userName: "Sam" }),
+      entry({
+        userId: UserId.fromParam("usr_user-1"),
+        channel: "user",
+        userName: "Oscar",
+      }),
+      entry({
+        userId: UserId.fromParam("usr_user-2"),
+        channel: "user",
+        userName: "Sam",
+      }),
       entry({
         deviceId: DeviceId.fromParam("dv_device-2"),
         status: "overridden",

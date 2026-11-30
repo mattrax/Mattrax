@@ -987,6 +987,7 @@ snapshots:
 		"packages/management-backend": {
 			"name": "@mattrax/management-backend",
 			"dependencies": {
+				"@mattrax/crypto": "workspace:*",
 				"@mattrax/dm-windows": "workspace:*",
 				"effect": "catalog:",
 			},
@@ -998,6 +999,7 @@ snapshots:
 		"packages/management-backend-http": {
 			"name": "@mattrax/management-backend-http",
 			"dependencies": {
+				"@mattrax/crypto": "workspace:*",
 				"@mattrax/management-backend": "workspace:*",
 				"effect": "catalog:",
 			},

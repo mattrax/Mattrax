@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { sealSecret } from "@mattrax/crypto";
+import { RestrictedSoftwareId, sealSecret } from "@mattrax/crypto";
 import { makeEmailTransport } from "@mattrax/email";
 import {
   markAndroidRestrictedSoftwarePolicyDelivered,
@@ -675,8 +675,8 @@ describe("restricted software configuration", () => {
     const result = await runEffect(listRestrictedSoftware(db, "org-1"));
     const byId = new Map(result.rules.map((row) => [row.id, row]));
 
-    expect(byId.get("rule-1")?.assignedDeviceCount).toBe(0);
-    expect(byId.get("rule-2")?.assignedDeviceCount).toBe(1);
+    expect(byId.get(RestrictedSoftwareId.fromParam("rule-1"))?.assignedDeviceCount).toBe(0);
+    expect(byId.get(RestrictedSoftwareId.fromParam("rule-2"))?.assignedDeviceCount).toBe(1);
   });
 
   it("computes the violation summary from the whole set, not the capped page", async () => {

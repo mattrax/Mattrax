@@ -1,3 +1,4 @@
+import { AccountId, TenantId } from "@mattrax/crypto";
 // @vitest-environment happy-dom
 import { createRouter, memoryHistory } from "@solidjs/router";
 import { render } from "@solidjs/web";
@@ -22,7 +23,7 @@ const holdRequests = () => {
 /** A writable membership, so the empty state's CTA would be offered if shown. */
 const me = (): MeResponse => ({
   account: {
-    id: "account-1",
+    id: AccountId.fromParam("account-1"),
     name: "Ada Lovelace",
     email: "ada@example.com",
     emailVerified: true,
@@ -30,12 +31,12 @@ const me = (): MeResponse => ({
     totpEnabled: false,
     passkeyEnabled: true,
     mfaRequired: false,
-    defaultTenantId: TENANT,
+    defaultTenantId: TenantId.fromParam(TENANT),
     superadmin: false,
   },
   tenants: [
     {
-      id: TENANT,
+      id: TenantId.fromParam(TENANT),
       name: "Acme",
       slug: "acme",
       role: "owner",

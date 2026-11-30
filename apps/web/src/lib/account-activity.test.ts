@@ -1,3 +1,4 @@
+import { AccountId, AuditId, LoginAttemptId } from "@mattrax/crypto";
 import { describe, expect, test } from "vitest";
 import type { AccountAuditEntry, LoginAttemptInfo } from "@mattrax/enterprise-domain/client";
 import {
@@ -8,40 +9,55 @@ import {
   visibleAccountActivity,
 } from "./account-activity";
 
-const auditEntry = (overrides: Partial<AccountAuditEntry> = {}): AccountAuditEntry => ({
-  id: "audit-1",
-  action: "account.sign_in",
-  category: "account",
-  targetType: "session",
-  targetId: "session-1",
-  actorAccountId: "account-1",
-  actorEmail: "owner@example.com",
-  actorType: "account",
-  ip: null,
-  userAgent: null,
-  deviceId: null,
-  deviceCertificateFingerprint: null,
-  deviceCertificateSerial: null,
-  principalId: null,
-  protocol: null,
-  metadata: { method: "passkey", browser: "Chrome", platform: "macOS" },
-  createdAt: "2026-11-29T10:00:00.000Z",
-  ...overrides,
-});
+const auditEntry = (
+  overrides: Partial<Omit<AccountAuditEntry, "id" | "actorAccountId">> & {
+    id?: string;
+    actorAccountId?: string;
+  } = {},
+): AccountAuditEntry => {
+  const { id = "audit-1", actorAccountId = "account-1", ...rest } = overrides;
 
-const attempt = (overrides: Partial<LoginAttemptInfo> = {}): LoginAttemptInfo => ({
-  id: "attempt-1",
-  createdAt: "2026-11-29T11:00:00.000Z",
-  success: false,
-  method: "passkey",
-  factor: null,
-  failureReason: "passkey_rejected",
-  ip: "203.0.113.0/24",
-  browser: "Chrome",
-  platform: "macOS",
-  deviceType: "desktop",
-  ...overrides,
-});
+  return {
+    id: AuditId.fromParam(id),
+    action: "account.sign_in",
+    category: "account",
+    targetType: "session",
+    targetId: "session-1",
+    actorAccountId: AccountId.fromParam(actorAccountId),
+    actorEmail: "owner@example.com",
+    actorType: "account",
+    ip: null,
+    userAgent: null,
+    deviceId: null,
+    deviceCertificateFingerprint: null,
+    deviceCertificateSerial: null,
+    principalId: null,
+    protocol: null,
+    metadata: { method: "passkey", browser: "Chrome", platform: "macOS" },
+    createdAt: "2026-11-29T10:00:00.000Z",
+    ...rest,
+  };
+};
+
+const attempt = (
+  overrides: Partial<Omit<LoginAttemptInfo, "id">> & { id?: string } = {},
+): LoginAttemptInfo => {
+  const { id = "attempt-1", ...rest } = overrides;
+
+  return {
+    id: LoginAttemptId.fromParam(id),
+    createdAt: "2026-11-29T11:00:00.000Z",
+    success: false,
+    method: "passkey",
+    factor: null,
+    failureReason: "passkey_rejected",
+    ip: "203.0.113.0/24",
+    browser: "Chrome",
+    platform: "macOS",
+    deviceType: "desktop",
+    ...rest,
+  };
+};
 
 const view = (
   entries: ReadonlyArray<AccountAuditEntry>,

@@ -1,4 +1,4 @@
-import { PolicyId } from "@mattrax/crypto";
+import { AccountId, DeviceId, GroupId, PolicyId, UserId } from "@mattrax/crypto";
 import { Schema } from "effect";
 import { DeviceProtocol, DeviceStatus } from "./Device.js";
 import { GroupRelation } from "./Group.js";
@@ -26,7 +26,7 @@ export type UserGroupSource = typeof UserGroupSource.Type;
 
 /** One row of the tenant's user list. */
 export const UserListRow = Schema.Struct({
-  id: Schema.String,
+  id: UserId.schema,
   name: Schema.String,
   email: Schema.String,
   externalId: Schema.optional(NullableString),
@@ -53,7 +53,7 @@ export type UserListResponse = typeof UserListResponse.Type;
 
 /** A directory group the user belongs to. */
 export const UserGroupRef = Schema.Struct({
-  id: Schema.String,
+  id: GroupId.schema,
   name: Schema.String,
   source: UserGroupSource,
 });
@@ -62,7 +62,7 @@ export type UserGroupRef = typeof UserGroupRef.Type;
 
 /** A device linked to the user through `device_user`. */
 export const UserDeviceRef = Schema.Struct({
-  id: Schema.String,
+  id: DeviceId.schema,
   name: Schema.String,
   proto: DeviceProtocol,
   status: DeviceStatus,
@@ -75,7 +75,7 @@ export type UserDeviceRef = typeof UserDeviceRef.Type;
 
 /** The Mattrax account this directory person signs in with, once linked. */
 export const UserLinkedAccount = Schema.Struct({
-  id: Schema.String,
+  id: AccountId.schema,
   name: Schema.String,
   email: Schema.String,
 });
@@ -110,7 +110,7 @@ export const UserPolicyAssignment = Schema.Struct({
 export type UserPolicyAssignment = typeof UserPolicyAssignment.Type;
 
 export const UserDetail = Schema.Struct({
-  id: Schema.String,
+  id: UserId.schema,
   name: Schema.String,
   email: Schema.String,
   externalId: Schema.optional(NullableString),
@@ -164,7 +164,7 @@ export type UserMergeCounts = typeof UserMergeCounts.Type;
 
 /** The identity of one directory person, without any tenant-reading extras. */
 export const DirectoryUserRef = Schema.Struct({
-  id: Schema.String,
+  id: UserId.schema,
   name: Schema.String,
   email: Schema.String,
   externalId: Schema.optional(NullableString),
@@ -197,7 +197,7 @@ export const PreviewDirectoryUserMergeRequest = Schema.Struct({
 export type PreviewDirectoryUserMergeRequest = typeof PreviewDirectoryUserMergeRequest.Type;
 
 export const MergeDirectoryUsersRequest = Schema.Struct({
-  sourceIds: Schema.Array(Schema.String).check(
+  sourceIds: Schema.Array(UserId.schema).check(
     Schema.isMinLength(1),
     Schema.isMaxLength(USER_MERGE_SOURCE_LIMIT),
   ),
@@ -245,7 +245,7 @@ export const DirectoryUserMergeResult = Schema.Struct({
   deduplicated: UserMergeCounts,
   ssoIdentitiesRetained: Schema.Number,
   /** Requested sources that a prior merge had already removed. */
-  alreadyMerged: Schema.Array(Schema.String),
+  alreadyMerged: Schema.Array(UserId.schema),
 });
 
 export type DirectoryUserMergeResult = typeof DirectoryUserMergeResult.Type;
@@ -334,7 +334,7 @@ export type UserGroupPolicyEdge = UserPolicyEdge & {
 };
 
 /** The id/name pair both the response schema and the derivation use. */
-type GroupRef = { readonly id: string; readonly name: string };
+type GroupRef = { readonly id: GroupId; readonly name: string };
 
 const byName = (left: GroupRef, right: GroupRef) =>
   left.name.localeCompare(right.name) || left.id.localeCompare(right.id);
@@ -411,7 +411,7 @@ export const deriveUserPolicies = (input: {
 
   for (const edge of input.groups) {
     const item = contribution(edge);
-    const group: GroupRef = { id: edge.groupId, name: edge.groupName };
+    const group: GroupRef = { id: GroupId.fromParam(edge.groupId), name: edge.groupName };
 
     if (edge.mode === "exclude") item.exclusions.set(group.id, group);
     else item.groups.set(group.id, group);

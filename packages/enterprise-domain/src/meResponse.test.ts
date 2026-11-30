@@ -1,10 +1,11 @@
+import { AccountId, TenantId } from "@mattrax/crypto";
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import { MeResponse } from "./Tenant.ts";
 
 const me = () => ({
   account: {
-    id: "account-1",
+    id: AccountId.fromParam("account-1"),
     name: "Owner",
     email: "owner@example.com",
     emailVerified: true,
@@ -15,7 +16,7 @@ const me = () => ({
   },
   tenants: [
     {
-      id: "tenant-1",
+      id: TenantId.fromParam("tn_tenant-1"),
       name: "Acme",
       slug: "acme",
       role: "owner",

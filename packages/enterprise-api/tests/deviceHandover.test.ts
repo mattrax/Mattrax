@@ -242,8 +242,8 @@ describe("device handover archives", () => {
       service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
     );
 
-    db.store.device.push(deviceRow("device-1", tenant.id));
-    await seedSecrets(db, "device-1", tenant.id, {
+    db.store.device.push(deviceRow("dv_device-1", tenant.id));
+    await seedSecrets(db, "dv_device-1", tenant.id, {
       filevault_recovery_key: "fv-key-1234",
       local_admin_password: "admin-password-1234",
       recovery_lock_password: "",
@@ -251,7 +251,7 @@ describe("device handover archives", () => {
 
     const created = await runEffect(
       service.createDeviceHandover(request(headers), tenant.id, {
-        ids: ["device-1"],
+        ids: ["dv_device-1"],
         passphrase,
         reason: "Lease returned to IT",
       }),
@@ -291,11 +291,11 @@ describe("device handover archives", () => {
       secretKinds: ["filevault_recovery_key", "local_admin_password"],
       devices: [
         {
-          id: "device-1",
-          name: "device-1",
-          serial: "SERIAL-device-1",
-          assetTag: "AST-device-1",
-          notes: "note for device-1",
+          id: "dv_device-1",
+          name: "dv_device-1",
+          serial: "SERIAL-dv_device-1",
+          assetTag: "AST-dv_device-1",
+          notes: "note for dv_device-1",
           secretKinds: ["filevault_recovery_key", "local_admin_password"],
           secrets: {
             filevault_recovery_key: "fv-key-1234",
@@ -315,7 +315,7 @@ describe("device handover archives", () => {
     expect(audit[0]).toMatchObject({
       organizationId: tenant.id,
       targetType: "device",
-      targetId: "device-1",
+      targetId: "dv_device-1",
       metadata: {
         archiveId: created.id,
         reason: "Lease returned to IT",
@@ -341,12 +341,12 @@ describe("device handover archives", () => {
       service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
     );
 
-    db.store.device.push(deviceRow("device-1", tenant.id));
-    await seedSecrets(db, "device-1", tenant.id, { filevault_recovery_key: "fv-key-1234" });
+    db.store.device.push(deviceRow("dv_device-1", tenant.id));
+    await seedSecrets(db, "dv_device-1", tenant.id, { filevault_recovery_key: "fv-key-1234" });
 
     const created = await runEffect(
       service.createDeviceHandover(request(headers), tenant.id, {
-        ids: ["device-1"],
+        ids: ["dv_device-1"],
         passphrase,
         reason: "Device replaced",
       }),
@@ -394,7 +394,7 @@ describe("device handover archives", () => {
     expect(audits).toHaveLength(1);
     expect(audits[0]).toMatchObject({
       targetType: "device",
-      targetId: "device-1",
+      targetId: "dv_device-1",
       metadata: { archiveId: created.id, secretKinds: ["filevault_recovery_key"] },
     });
     expect(JSON.stringify(audits)).not.toContain("fv-key-1234");
@@ -418,15 +418,15 @@ describe("device handover archives", () => {
       }),
     );
 
-    stepUpRequired.db.store.device.push(deviceRow("device-1", tenant.id));
-    await seedSecrets(stepUpRequired.db, "device-1", tenant.id, {
+    stepUpRequired.db.store.device.push(deviceRow("dv_device-1", tenant.id));
+    await seedSecrets(stepUpRequired.db, "dv_device-1", tenant.id, {
       filevault_recovery_key: "fv-key-1234",
     });
 
     await expect(
       runEffect(
         stepUpRequired.service.createDeviceHandover(request(stepUpRequired.headers), tenant.id, {
-          ids: ["device-1"],
+          ids: ["dv_device-1"],
           passphrase,
           reason: "Lease returned",
         }),
@@ -439,13 +439,13 @@ describe("device handover archives", () => {
       service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
     );
 
-    db.store.device.push(deviceRow("device-1", second.id));
-    await seedSecrets(db, "device-1", second.id, { filevault_recovery_key: "fv-key-1234" });
+    db.store.device.push(deviceRow("dv_device-1", second.id));
+    await seedSecrets(db, "dv_device-1", second.id, { filevault_recovery_key: "fv-key-1234" });
 
     await expect(
       runEffect(
         service.createDeviceHandover(request(headers), second.id, {
-          ids: ["device-1"],
+          ids: ["dv_device-1"],
           passphrase,
           reason: "",
         }),
@@ -455,7 +455,7 @@ describe("device handover archives", () => {
     await expect(
       runEffect(
         service.createDeviceHandover(request(headers), second.id, {
-          ids: ["device-1"],
+          ids: ["dv_device-1"],
           passphrase: "short",
           reason: "Lease returned",
         }),
@@ -466,7 +466,7 @@ describe("device handover archives", () => {
     await expect(
       runEffect(
         service.createDeviceHandover(request({ cookie: "mattrax_session=member" }), second.id, {
-          ids: ["device-1"],
+          ids: ["dv_device-1"],
           passphrase,
           reason: "Lease returned",
         }),
@@ -481,23 +481,23 @@ describe("device handover archives", () => {
       service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
     );
 
-    db.store.device.push(deviceRow("device-1", tenant.id), deviceRow("device-2", tenant.id));
-    await seedSecrets(db, "device-1", tenant.id, {
+    db.store.device.push(deviceRow("dv_device-1", tenant.id), deviceRow("dv_device-2", tenant.id));
+    await seedSecrets(db, "dv_device-1", tenant.id, {
       activation_lock_bypass_code: "bypass-1234",
       recovery_lock_password: "recovery-lock-1234",
     });
 
     const impact = await runEffect(
       service.deviceHandoverImpact(request(headers), tenant.id, {
-        ids: ["device-1", "device-2"],
+        ids: ["dv_device-1", "dv_device-2"],
       }),
     );
 
     expect(impact).toEqual({
       devices: [
         {
-          id: "device-1",
-          name: "device-1",
+          id: "dv_device-1",
+          name: "dv_device-1",
           secretKinds: ["activation_lock_bypass_code", "recovery_lock_password"],
         },
       ],
@@ -513,11 +513,11 @@ describe("device handover archives", () => {
     );
     const at = now();
 
-    db.store.device.push(deviceRow("device-1", tenant.id));
+    db.store.device.push(deviceRow("dv_device-1", tenant.id));
     db.store.device_bitlocker_key.push({
       id: "key-row-1",
       organizationId: tenant.id,
-      deviceId: "device-1",
+      deviceId: "dv_device-1",
       volumeType: "operating-system",
       volumeId: "operating-system",
       keyId: "graph-key-1",
@@ -534,7 +534,7 @@ describe("device handover archives", () => {
     });
 
     const impact = await runEffect(
-      service.deviceHandoverImpact(request(headers), tenant.id, { ids: ["device-1"] }),
+      service.deviceHandoverImpact(request(headers), tenant.id, { ids: ["dv_device-1"] }),
     );
     const decodedImpact = Schema.decodeUnknownSync(DeviceHandoverImpactResponse)(impact);
 
@@ -542,7 +542,7 @@ describe("device handover archives", () => {
 
     const created = await runEffect(
       service.createDeviceHandover(request(headers), tenant.id, {
-        ids: ["device-1"],
+        ids: ["dv_device-1"],
         passphrase,
         reason: "Laptop returned",
       }),
@@ -573,19 +573,19 @@ describe("device handover archives", () => {
       service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
     );
 
-    db.store.device.push(deviceRow("device-1", tenant.id));
-    await seedSecrets(db, "device-1", tenant.id, {
+    db.store.device.push(deviceRow("dv_device-1", tenant.id));
+    await seedSecrets(db, "dv_device-1", tenant.id, {
       windows_laps_password: "laps-password-1234",
     });
 
     const impact = await runEffect(
-      service.deviceHandoverImpact(request(headers), tenant.id, { ids: ["device-1"] }),
+      service.deviceHandoverImpact(request(headers), tenant.id, { ids: ["dv_device-1"] }),
     );
 
     expect(impact.devices).toEqual([]);
 
     await expect(
-      runEffect(service.deleteDevices(request(headers), tenant.id, ["device-1"])),
+      runEffect(service.deleteDevices(request(headers), tenant.id, ["dv_device-1"])),
     ).resolves.toMatchObject({ status: "ok" });
   });
 
@@ -597,13 +597,13 @@ describe("device handover archives", () => {
     const roleId = addRole(db, tenant.id, ["devices.read", "devices.write"]);
 
     addMember(db, tenant.id, { customRoleId: roleId });
-    db.store.device.push(deviceRow("device-1", tenant.id));
-    await seedSecrets(db, "device-1", tenant.id, { filevault_recovery_key: "fv-key-1234" });
+    db.store.device.push(deviceRow("dv_device-1", tenant.id));
+    await seedSecrets(db, "dv_device-1", tenant.id, { filevault_recovery_key: "fv-key-1234" });
 
     await expect(
       runEffect(
         service.deleteDevices(request({ cookie: "mattrax_session=member" }), tenant.id, [
-          "device-1",
+          "dv_device-1",
         ]),
       ),
     ).rejects.toMatchObject({
@@ -611,7 +611,7 @@ describe("device handover archives", () => {
       permission: "devices.handover",
     });
 
-    expect(db.store.device.some((row: any) => row.id === "device-1")).toBe(true);
+    expect(db.store.device.some((row: any) => row.id === "dv_device-1")).toBe(true);
     expect(db.store.audit_log.some((entry: any) => entry.action === "device.deleted")).toBe(false);
   });
 
@@ -621,22 +621,22 @@ describe("device handover archives", () => {
       service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
     );
 
-    db.store.device.push(deviceRow("device-1", tenant.id));
-    await seedSecrets(db, "device-1", tenant.id, {
+    db.store.device.push(deviceRow("dv_device-1", tenant.id));
+    await seedSecrets(db, "dv_device-1", tenant.id, {
       filevault_recovery_key: "fv-key-1234",
       bootstrap_token: "bootstrap-1234",
     });
 
-    await runEffect(service.deleteDevices(request(headers), tenant.id, ["device-1"]));
+    await runEffect(service.deleteDevices(request(headers), tenant.id, ["dv_device-1"]));
 
-    expect(db.store.device.some((row: any) => row.id === "device-1")).toBe(false);
+    expect(db.store.device.some((row: any) => row.id === "dv_device-1")).toBe(false);
 
     const audit = db.store.audit_log.find((entry: any) => entry.action === "device.deleted");
 
     expect(audit).toMatchObject({
       targetType: "device",
       metadata: {
-        ids: ["device-1"],
+        ids: ["dv_device-1"],
         destroyedSecretKinds: ["filevault_recovery_key", "bootstrap_token"],
       },
     });
@@ -671,12 +671,12 @@ describe("device handover archives", () => {
       service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
     );
 
-    db.store.device.push(deviceRow("device-1", tenant.id));
-    await seedSecrets(db, "device-1", tenant.id, { filevault_recovery_key: "fv-key-1234" });
+    db.store.device.push(deviceRow("dv_device-1", tenant.id));
+    await seedSecrets(db, "dv_device-1", tenant.id, { filevault_recovery_key: "fv-key-1234" });
 
     await runEffect(
       service.createDeviceHandover(request(headers), tenant.id, {
-        ids: ["device-1"],
+        ids: ["dv_device-1"],
         passphrase,
         reason: "Lease returned",
       }),
@@ -684,13 +684,13 @@ describe("device handover archives", () => {
 
     expect(db.store.device_handover_archive[0].devices).toEqual([
       {
-        id: "device-1",
-        name: "device-1",
-        serial: "SERIAL-device-1",
+        id: "dv_device-1",
+        name: "dv_device-1",
+        serial: "SERIAL-dv_device-1",
         secretKinds: ["filevault_recovery_key"],
       },
     ]);
-    expect(JSON.stringify(db.store.device_handover_archive[0])).not.toContain("AST-device-1");
+    expect(JSON.stringify(db.store.device_handover_archive[0])).not.toContain("AST-dv_device-1");
     expect(JSON.stringify(db.store.device_handover_archive[0])).not.toContain("note for");
   });
 
@@ -700,12 +700,12 @@ describe("device handover archives", () => {
       service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
     );
 
-    db.store.device.push(deviceRow("device-1", tenant.id));
-    await seedSecrets(db, "device-1", tenant.id, { filevault_recovery_key: "fv-key-1234" });
+    db.store.device.push(deviceRow("dv_device-1", tenant.id));
+    await seedSecrets(db, "dv_device-1", tenant.id, { filevault_recovery_key: "fv-key-1234" });
 
     const created = await runEffect(
       service.createDeviceHandover(request(headers), tenant.id, {
-        ids: ["device-1"],
+        ids: ["dv_device-1"],
         passphrase,
         reason: "Lease returned",
       }),
@@ -741,13 +741,13 @@ describe("device handover archives", () => {
       service.createTenant(request(headers), { name: "Second", slug: "second" }),
     );
 
-    db.store.device.push(deviceRow("device-2", second.id));
-    await seedSecrets(db, "device-2", second.id, { filevault_recovery_key: "fv-key-1234" });
+    db.store.device.push(deviceRow("dv_device-2", second.id));
+    await seedSecrets(db, "dv_device-2", second.id, { filevault_recovery_key: "fv-key-1234" });
 
     await expect(
       runEffect(
         service.createDeviceHandover(request(headers), first.id, {
-          ids: ["device-2"],
+          ids: ["dv_device-2"],
           passphrase,
           reason: "Lease returned",
         }),
@@ -756,7 +756,7 @@ describe("device handover archives", () => {
 
     const created = await runEffect(
       service.createDeviceHandover(request(headers), second.id, {
-        ids: ["device-2"],
+        ids: ["dv_device-2"],
         passphrase,
         reason: "Lease returned",
       }),
@@ -777,12 +777,12 @@ describe("device handover archives", () => {
       service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
     );
 
-    db.store.device.push(deviceRow("device-1", tenant.id));
-    await seedSecrets(db, "device-1", tenant.id, { filevault_recovery_key: "fv-key-1234" });
+    db.store.device.push(deviceRow("dv_device-1", tenant.id));
+    await seedSecrets(db, "dv_device-1", tenant.id, { filevault_recovery_key: "fv-key-1234" });
 
     const created = await runEffect(
       service.createDeviceHandover(request(headers), tenant.id, {
-        ids: ["device-1"],
+        ids: ["dv_device-1"],
         passphrase,
         reason: "Lease returned",
       }),
@@ -809,17 +809,17 @@ describe("device handover archives", () => {
     const escrow = await runEffect(service.getAppleFdeEscrowKey(request(headers), tenant.id));
 
     expect(escrow.certificatePem).toContain("BEGIN CERTIFICATE");
-    db.store.device.push(deviceRow("device-1", tenant.id));
+    db.store.device.push(deviceRow("dv_device-1", tenant.id));
     await seedCmsSecret(
       db,
-      "device-1",
+      "dv_device-1",
       tenant.id,
       await cmsWrappedKey(escrow.certificatePem!, "cms-filevault-key"),
     );
 
     const created = await runEffect(
       service.createDeviceHandover(request(headers), tenant.id, {
-        ids: ["device-1"],
+        ids: ["dv_device-1"],
         passphrase,
         reason: "Lease returned",
       }),
@@ -842,19 +842,19 @@ describe("device handover archives", () => {
       service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
     );
 
-    db.store.device.push(deviceRow("device-1", tenant.id));
-    await seedSecrets(db, "device-1", tenant.id, { filevault_recovery_key: "fv-key-1234" });
+    db.store.device.push(deviceRow("dv_device-1", tenant.id));
+    await seedSecrets(db, "dv_device-1", tenant.id, { filevault_recovery_key: "fv-key-1234" });
 
     const first = await runEffect(
       service.createDeviceHandover(request(headers), tenant.id, {
-        ids: ["device-1"],
+        ids: ["dv_device-1"],
         passphrase,
         reason: "First export",
       }),
     );
     const second = await runEffect(
       service.createDeviceHandover(request(headers), tenant.id, {
-        ids: ["device-1"],
+        ids: ["dv_device-1"],
         passphrase,
         reason: "Second export",
       }),
@@ -879,12 +879,12 @@ describe("device handover archives", () => {
     const roleId = addRole(db, tenant.id, ["devices.handover"]);
 
     addMember(db, tenant.id, { customRoleId: roleId });
-    db.store.device.push(deviceRow("device-1", tenant.id));
-    await seedSecrets(db, "device-1", tenant.id, { filevault_recovery_key: "fv-key-1234" });
+    db.store.device.push(deviceRow("dv_device-1", tenant.id));
+    await seedSecrets(db, "dv_device-1", tenant.id, { filevault_recovery_key: "fv-key-1234" });
 
     const created = await runEffect(
       service.createDeviceHandover(request({ cookie: "mattrax_session=member" }), tenant.id, {
-        ids: ["device-1"],
+        ids: ["dv_device-1"],
         passphrase,
         reason: "Lease returned",
       }),
@@ -901,13 +901,13 @@ describe("device handover archives", () => {
     const roleId = addRole(db, tenant.id, ["devices.read", "devices.write"]);
 
     addMember(db, tenant.id, { customRoleId: roleId });
-    db.store.device.push(deviceRow("device-1", tenant.id));
+    db.store.device.push(deviceRow("dv_device-1", tenant.id));
 
     await runEffect(
-      service.deleteDevices(request({ cookie: "mattrax_session=member" }), tenant.id, ["device-1"]),
+      service.deleteDevices(request({ cookie: "mattrax_session=member" }), tenant.id, ["dv_device-1"]),
     );
 
-    expect(db.store.device.some((row: any) => row.id === "device-1")).toBe(false);
+    expect(db.store.device.some((row: any) => row.id === "dv_device-1")).toBe(false);
     const audit = db.store.audit_log.find((entry: any) => entry.action === "device.deleted");
 
     expect(audit).toMatchObject({ metadata: { destroyedSecretKinds: [] } });
@@ -919,12 +919,12 @@ describe("device handover archives", () => {
       service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
     );
 
-    db.store.device.push(deviceRow("device-1", tenant.id));
-    await seedSecrets(db, "device-1", tenant.id, { filevault_recovery_key: "fv-key-1234" });
+    db.store.device.push(deviceRow("dv_device-1", tenant.id));
+    await seedSecrets(db, "dv_device-1", tenant.id, { filevault_recovery_key: "fv-key-1234" });
 
     const created = await runEffect(
       service.createDeviceHandover(request(headers), tenant.id, {
-        ids: ["device-1"],
+        ids: ["dv_device-1"],
         passphrase,
         reason: "Lease returned",
       }),
@@ -963,13 +963,13 @@ describe("device handover archives", () => {
     );
 
     db.store.device.push(
-      deviceRow("device-1", tenant.id, { notes: "x".repeat(8 * 1024 * 1024 + 1) }),
+      deviceRow("dv_device-1", tenant.id, { notes: "x".repeat(8 * 1024 * 1024 + 1) }),
     );
 
     await expect(
       runEffect(
         service.createDeviceHandover(request(headers), tenant.id, {
-          ids: ["device-1"],
+          ids: ["dv_device-1"],
           passphrase,
           reason: "Lease returned",
         }),
@@ -983,12 +983,12 @@ describe("device handover archives", () => {
       service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
     );
 
-    db.store.device.push(deviceRow("device-1", tenant.id));
-    await seedSecrets(db, "device-1", tenant.id, { filevault_recovery_key: "fv-key-1234" });
+    db.store.device.push(deviceRow("dv_device-1", tenant.id));
+    await seedSecrets(db, "dv_device-1", tenant.id, { filevault_recovery_key: "fv-key-1234" });
 
     const created = await runEffect(
       service.createDeviceHandover(request(headers), tenant.id, {
-        ids: ["device-1"],
+        ids: ["dv_device-1"],
         passphrase,
         reason: "Lease returned",
       }),
@@ -1021,8 +1021,8 @@ describe("device handover archives", () => {
       service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
     );
 
-    db.store.device.push(deviceRow("device-1", tenant.id));
-    await seedSecrets(db, "device-1", tenant.id, { filevault_recovery_key: "fv-key-1234" });
+    db.store.device.push(deviceRow("dv_device-1", tenant.id));
+    await seedSecrets(db, "dv_device-1", tenant.id, { filevault_recovery_key: "fv-key-1234" });
 
     const insert = db.insert;
 
@@ -1038,7 +1038,7 @@ describe("device handover archives", () => {
     await expect(
       runEffect(
         service.createDeviceHandover(request(headers), tenant.id, {
-          ids: ["device-1"],
+          ids: ["dv_device-1"],
           passphrase,
           reason: "Lease returned",
         }),

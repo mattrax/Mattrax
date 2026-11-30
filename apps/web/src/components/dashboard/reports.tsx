@@ -1,3 +1,4 @@
+import { AccountId } from "@mattrax/crypto";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { Match, Schema } from "effect";
 import { createMemo, createSignal, For, Show } from "solid-js";
@@ -127,7 +128,7 @@ export default function DashboardReportsPanel(props: { tenantId: string; dashboa
       if (!title) throw new Error("Give the report a name first");
 
       const recipients = {
-        memberAccountIds: memberIds(),
+        memberAccountIds: memberIds().map((id) => AccountId.fromParam(id)),
         // A member without the external-recipient right keeps whatever an
         // owner configured; the API only allows that exact list through.
         emails: mayExternal()

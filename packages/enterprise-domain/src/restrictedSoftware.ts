@@ -1,4 +1,4 @@
-import { DeviceId, RuleId } from "@mattrax/crypto";
+import { DeviceId, GroupId, RestrictedSoftwareId, RuleId, ViolationId } from "@mattrax/crypto";
 import { Schema } from "effect";
 
 /**
@@ -438,7 +438,7 @@ export const restrictedSoftwareScopeApplies = (
 /** Assignment target shape used by the API and handler. */
 export const RestrictedSoftwareAssignmentTarget = Schema.Struct({
   targetType: Schema.Literals(["device", "group"]),
-  targetId: Schema.String,
+  targetId: Schema.Union([DeviceId.schema, GroupId.schema]),
   mode: Schema.optional(Schema.Literals(["include", "exclude"])),
 });
 
@@ -458,7 +458,7 @@ export type RestrictedSoftwareEnforcementState =
   (typeof RESTRICTED_SOFTWARE_ENFORCEMENT_STATES)[number];
 
 export const RestrictedSoftwareRuleInfo = Schema.Struct({
-  id: Schema.String,
+  id: RestrictedSoftwareId.schema,
   name: Schema.String,
   platform: RestrictedSoftwarePlatform,
   matchType: RestrictedSoftwareMatchType,
@@ -517,7 +517,7 @@ export type PatchRestrictedSoftwareRequest = typeof PatchRestrictedSoftwareReque
 
 export const RestrictedSoftwareAssignmentInfo = Schema.Struct({
   targetType: Schema.Literals(["device", "group"]),
-  targetId: Schema.String,
+  targetId: Schema.Union([DeviceId.schema, GroupId.schema]),
   mode: Schema.Literals(["include", "exclude"]),
   /** Device or group display name, resolved for the editor. */
   name: Schema.String,
@@ -541,7 +541,7 @@ export type PatchRestrictedSoftwareAssignmentsRequest =
   typeof PatchRestrictedSoftwareAssignmentsRequest.Type;
 
 export const RestrictedSoftwareViolationInfo = Schema.Struct({
-  id: Schema.String,
+  id: ViolationId.schema,
   ruleId: RuleId.schema,
   ruleName: Schema.String,
   action: RestrictedSoftwareAction,

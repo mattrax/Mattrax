@@ -1,3 +1,4 @@
+import { DeviceId, GroupId, InstallerId } from "@mattrax/crypto";
 import { useParams } from "@solidjs/router";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useNavigate } from "~/lib/navigation";
@@ -209,7 +210,7 @@ const installerFromDraft = (
   ...previous,
   // The server owns installer ids; a draft without one gets a placeholder that
   // the settled invalidation replaces.
-  id: draft.id ?? previous?.id ?? `pending-installer:${index}`,
+  id: InstallerId.fromParam(draft.id ?? previous?.id ?? `pending-installer:${index}`),
   platform: draft.platform,
   source: draft.source,
   bundleId: draft.bundleId || null,
@@ -385,7 +386,10 @@ export default function ApplicationDetailPage() {
     for (const group of row()?.groups ?? [])
       if (!names.has(group.id)) names.set(group.id, group.name);
 
-    return [...groupIds()].map((id) => ({ id, name: names.get(id) ?? id }));
+    return [...groupIds()].map((id) => ({
+      id: GroupId.fromParam(id),
+      name: names.get(GroupId.fromParam(id)) ?? id,
+    }));
   };
 
   /** Directory group relations for the checkboxes, named from the directory. */
@@ -397,7 +401,10 @@ export default function ApplicationDetailPage() {
     for (const group of row()?.userGroups ?? [])
       if (!names.has(group.id)) names.set(group.id, group.name);
 
-    return [...userGroupIds()].map((id) => ({ id, name: names.get(id) ?? id }));
+    return [...userGroupIds()].map((id) => ({
+      id: GroupId.fromParam(id),
+      name: names.get(GroupId.fromParam(id)) ?? id,
+    }));
   };
 
   /** Device relations for the checkboxes, named from the cached device list. */
@@ -411,7 +418,10 @@ export default function ApplicationDetailPage() {
     for (const device of row()?.devices ?? [])
       if (!names.has(device.id)) names.set(device.id, device.name);
 
-    return [...deviceIds()].map((id) => ({ id, name: names.get(id) ?? id }));
+    return [...deviceIds()].map((id) => ({
+      id: DeviceId.fromParam(id),
+      name: names.get(DeviceId.fromParam(id)) ?? id,
+    }));
   };
 
   let savedThisRun = false;

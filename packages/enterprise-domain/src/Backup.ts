@@ -1,4 +1,4 @@
-import { BackupId, GroupId, TenantId } from "@mattrax/crypto";
+import { BackupId, DeviceId, GroupId, TenantId } from "@mattrax/crypto";
 import { DynamicGroupKind } from "./dynamicGroups.js";
 import { DynamicGroupRules } from "./dynamicGroups.js";
 import { Schema } from "effect";
@@ -271,7 +271,7 @@ export type TenantExportQuery = typeof TenantExportQuery.Type;
 
 /** One scheduled or manual tenant backup attempt. */
 export const BackupRunInfo = Schema.Struct({
-  id: Schema.String,
+  id: BackupId.schema,
   status: Schema.Literals(["running", "succeeded", "failed"]),
   trigger: Schema.Literals(["scheduled", "manual"]),
   retention: Schema.Literals(["default", "pinned"]),
@@ -328,7 +328,7 @@ export type BackupRestoreSkipped = typeof BackupRestoreSkipped.Type;
 export const BackupRestoreResponse = Schema.Struct({
   backupId: BackupId.schema,
   /** Pinned snapshot taken immediately before the restore. */
-  preRestoreBackupId: Schema.String,
+  preRestoreBackupId: BackupId.schema,
   restoredAt: Schema.String,
   counts: BackupRestoreCounts,
   skipped: BackupRestoreSkipped,
@@ -339,7 +339,7 @@ export type BackupRestoreResponse = typeof BackupRestoreResponse.Type;
 
 /** A device the teardown could not reach, reported back to the operator. */
 export const TenantDeletionUnreachableDevice = Schema.Struct({
-  id: Schema.String,
+  id: DeviceId.schema,
   name: Schema.String,
   platform: Schema.Literals(["apple", "win", "android"]),
   reason: Schema.String,
@@ -401,7 +401,7 @@ export type BackupUploadRestoreRequest = typeof BackupUploadRestoreRequest.Type;
 
 export const BackupUploadRestoreResponse = Schema.Struct({
   /** Pinned snapshot taken immediately before the restore. */
-  preRestoreBackupId: Schema.String,
+  preRestoreBackupId: BackupId.schema,
   restoredAt: Schema.String,
   counts: BackupRestoreCounts,
   skipped: BackupRestoreSkipped,

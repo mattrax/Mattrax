@@ -1,3 +1,4 @@
+import { GroupId } from "@mattrax/crypto";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import {
@@ -79,7 +80,7 @@ const cohort = (
         name: input.name ?? "Leave Jamf",
         sourceMdm: "jamf",
         platforms: [...(input.platforms ?? ["apple"])],
-        groupId: input.groupId ?? null,
+        groupId: input.groupId ? GroupId.fromParam(input.groupId) : null,
         serials: [...(input.serials ?? ["C02NEW"])],
         stuckAfterDays: input.stuckAfterDays,
       },

@@ -1,3 +1,4 @@
+import { DeviceId, GroupId } from "@mattrax/crypto";
 import { useParams } from "@solidjs/router";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useNavigate } from "~/lib/navigation";
@@ -368,13 +369,13 @@ export default function GroupDetailPage() {
     mutationFn: async () => {
       // Derived rows (dynamic, directory, nested) are not manual membership and
       // must never be sent as an unassign.
-      const oldDevices = [...savedManualDeviceIds()];
+      const oldDevices: string[] = [...savedManualDeviceIds()];
 
-      const oldPolicies = new Map(
+      const oldPolicies = new Map<string, "include" | "exclude">(
         (row()?.policies ?? []).map((policy) => [policy.id, policy.mode ?? "include"]),
       );
 
-      const oldChildGroups = [...savedChildGroupIds()];
+      const oldChildGroups: string[] = [...savedChildGroupIds()];
       const oldExcludedDevices = [...savedExcludedDeviceIds()];
       const oldExcludedUsers = [...savedExcludedUserIds()];
 
@@ -427,8 +428,9 @@ export default function GroupDetailPage() {
 
       const nextPolicies = policyModes();
 
-      const linkedDirectory = directoryGroupId()
-        ? (settledQueryData(directory)?.groups.find((group) => group.id === directoryGroupId()) ??
+      const linkedDirectoryId = directoryGroupId();
+      const linkedDirectory = linkedDirectoryId
+        ? (settledQueryData(directory)?.groups.find((group) => group.id === linkedDirectoryId) ??
           null)
         : null;
 
@@ -437,7 +439,7 @@ export default function GroupDetailPage() {
         notes: notes() || null,
         kind: kind(),
         rules: kind() === "dynamic" ? rules() : null,
-        directoryGroupId: directoryGroupId(),
+        directoryGroupId: linkedDirectoryId ? GroupId.fromParam(linkedDirectoryId) : null,
         directoryGroup: linkedDirectory
           ? { id: linkedDirectory.id, name: linkedDirectory.name }
           : null,
@@ -1464,7 +1466,7 @@ export default function GroupDetailPage() {
                       id: "source",
                       header: "Membership",
                       cell: (device) => {
-                        const membership = membershipByDevice().get(device.id);
+                        const membership = membershipByDevice().get(DeviceId.fromParam(device.id));
                         const source = membership?.source ?? "manual";
 
                         if (source === "nested")

@@ -1,4 +1,4 @@
-import { FleetMigrationId, MigrationEntryId } from "@mattrax/crypto";
+import { DeviceId, ExecutionId, FleetMigrationId, GroupId, MigrationEntryId } from "@mattrax/crypto";
 import { Effect } from "effect";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { schema as s } from "@mattrax/enterprise-core";
@@ -146,11 +146,11 @@ const summary = (
   entries: ReadonlyArray<EntryRow>,
   groupName: string | null,
 ): FleetMigrationSummary => ({
-  id: row.id,
+  id: FleetMigrationId.fromParam(row.id),
   name: row.name,
   sourceMdm: row.sourceMdm,
   platforms: row.platforms.map(platformOf),
-  groupId: row.groupId,
+  groupId: row.groupId ? GroupId.fromParam(row.groupId) : null,
   groupName,
   stuckAfterDays: row.stuckAfterDays,
   counts: fleetMigrationCounts(entries),
@@ -162,14 +162,14 @@ const entryInfo = (row: EntryRow, device: DeviceRow | undefined): FleetMigration
   const status = statusOf(row.status);
 
   return {
-    id: row.id,
+    id: MigrationEntryId.fromParam(row.id),
     migrationId: FleetMigrationId.fromParam(row.migrationId),
     serial: row.serial,
     platform: platformOf(row.platform),
     status,
-    deviceId: row.deviceId,
+    deviceId: row.deviceId ? DeviceId.fromParam(row.deviceId) : null,
     deviceName: device?.name ?? null,
-    executionId: row.executionId,
+    executionId: row.executionId ? ExecutionId.fromParam(row.executionId) : null,
     unenrolIssuedAt: iso(row.unenrolIssuedAt),
     awaitingEnrolmentAt: iso(row.awaitingEnrolmentAt),
     enrolledAt: iso(row.enrolledAt),
@@ -765,7 +765,7 @@ export const issueFleetMigrationUnenrol = (
     const requested = input.entryIds ? new Set(input.entryIds) : null;
 
     const candidates = entries
-      .filter((entry) => !requested || requested.has(entry.id))
+      .filter((entry) => !requested || requested.has(MigrationEntryId.fromParam(entry.id)))
       // A default batch only picks up work that has not been handed off yet.
       // Re-issuing a device that is already `unenrol-issued` is explicit: the
       // operator selects the stragglers (or a stuck device, which is eligible).
@@ -854,7 +854,7 @@ export const issueFleetMigrationUnenrol = (
 
         if (queued.target.skippedReason) {
           results.push({
-            entryId: entry.id,
+            entryId: MigrationEntryId.fromParam(entry.id),
             serial: entry.serial,
             platform,
             status: statusOf(entry.status),
@@ -893,12 +893,12 @@ export const issueFleetMigrationUnenrol = (
           );
 
         results.push({
-          entryId: entry.id,
+          entryId: MigrationEntryId.fromParam(entry.id),
           serial: entry.serial,
           platform,
           status: "unenrol-issued",
           delivery: "script",
-          executionId: queued.target.executionId,
+          executionId: ExecutionId.fromParam(queued.target.executionId),
           instructions: recipe.instructions,
           skippedReason: null,
         });
@@ -931,7 +931,7 @@ export const issueFleetMigrationUnenrol = (
         );
 
       results.push({
-        entryId: entry.id,
+        entryId: MigrationEntryId.fromParam(entry.id),
         serial: entry.serial,
         platform,
         status: "unenrol-issued",

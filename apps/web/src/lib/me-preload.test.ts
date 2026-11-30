@@ -1,3 +1,4 @@
+import { AccountId } from "@mattrax/crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { installGlobal } from "../../../../packages/config/testing/globals.ts";
 import type { MeResponse } from "@mattrax/enterprise-domain/client";
@@ -6,7 +7,7 @@ import { peekMePreloadFor, persistBrowserPreloadedMe, resetMePreload } from "./m
 
 const data = {
   account: {
-    id: "user-1",
+    id: AccountId.fromParam("user-1"),
     name: "Owner",
     email: "owner@example.com",
     emailVerified: true,

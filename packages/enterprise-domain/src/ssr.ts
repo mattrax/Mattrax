@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { AccountId, RoleId, TenantId } from "@mattrax/crypto";
 import { builtInRolePermissions, Permission } from "./rbac.ts";
 
 /**
@@ -81,11 +82,11 @@ const NullableString = Schema.NullOr(Schema.String);
 
 /** The subset of a membership the dashboard shell reads on first paint. */
 export const SsrTokenTenant = Schema.Struct({
-  id: Schema.String,
+  id: TenantId.schema,
   name: Schema.String,
   slug: Schema.String,
   role: Schema.String,
-  roleId: Schema.optional(NullableString),
+  roleId: Schema.optional(Schema.NullOr(RoleId.schema)),
   roleName: Schema.String,
   roleKind: Schema.Literals(["built-in", "custom"]),
   /**
@@ -115,7 +116,7 @@ export const ssrTenantPermissions = (tenant: SsrTokenTenant): ReadonlyArray<Perm
 
 /** The account fields `me` exposes, duplicated here so the client can decode them. */
 export const SsrTokenAccount = Schema.Struct({
-  id: Schema.String,
+  id: AccountId.schema,
   name: Schema.String,
   email: Schema.String,
   emailVerified: Schema.Boolean,
@@ -125,7 +126,7 @@ export const SsrTokenAccount = Schema.Struct({
   passkeyEnabled: Schema.Boolean,
   mfaRequired: Schema.Boolean,
   /** Account-level landing tenant; mirrors the `me` payload. */
-  defaultTenantId: Schema.optional(NullableString),
+  defaultTenantId: Schema.optional(Schema.NullOr(TenantId.schema)),
   /** Effective platform-operator flag; mirrors the `me` payload. */
   superadmin: Schema.optional(Schema.Boolean),
 });

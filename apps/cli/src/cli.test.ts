@@ -5,6 +5,7 @@ import { ConfigProvider, Effect, Layer, Option, Exit } from "effect";
 import { Command } from "effect/cli";
 import { NodeServices } from "@effect/platform-node";
 import { FetchHttpClient } from "effect/http";
+import { PolicyId, TenantId } from "@mattrax/crypto";
 import { describe, expect, it } from "vitest";
 import type { DeviceSearchQuery, PolicyRow, TenantInfo } from "@mattrax/enterprise-domain/client";
 import { cli } from "./cli.ts";
@@ -23,7 +24,7 @@ const settings: ResolvedSettings = {
 };
 
 const tenant: TenantInfo = {
-  id: "tenant-1",
+  id: TenantId.fromParam("tn_tenant-1"),
   name: "Acme",
   slug: "acme",
   role: "owner",
@@ -104,7 +105,7 @@ describe("CLI argument parsing", () => {
       fakeApi({
         searchDevices: (tenantId, value) =>
           Effect.sync(() => {
-            expect(tenantId).toBe("tenant-1");
+            expect(tenantId).toBe("tn_tenant-1");
             query = value;
 
             return { devices: [], total: 0 };
@@ -201,7 +202,7 @@ describe("CLI argument parsing", () => {
     const output = join(directory, "policies.json");
     const capture: Capture = { lines: [], err: [] };
     const policy: PolicyRow = {
-      id: "p1",
+      id: PolicyId.fromParam("pl_p1"),
       name: "Credentials",
       notes: null,
       priority: 10,
@@ -232,7 +233,7 @@ describe("CLI argument parsing", () => {
     const directory = await mkdtemp(join(tmpdir(), "mattrax-cli-policy-data-"));
     const output = join(directory, "policies.json");
     const policy: PolicyRow = {
-      id: "p1",
+      id: PolicyId.fromParam("pl_p1"),
       name: "Web clip",
       notes: null,
       priority: 10,

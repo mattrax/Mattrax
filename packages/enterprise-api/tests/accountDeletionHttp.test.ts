@@ -25,7 +25,7 @@ const preview = {
   canDelete: true,
   blockers: [],
   tenant: {
-    id: "org-1",
+    id: "tn_org-1",
     name: "Acme",
     slug: "acme",
     memberCount: 1,
@@ -53,7 +53,7 @@ const makeHandler = (options: { readonly failure?: Failure; readonly calls?: Arr
 
       return Effect.succeed({
         status: "ok" as const,
-        deletedTenants: [{ id: "org-1", name: "Acme" }],
+        deletedTenants: [{ id: "tn_org-1", name: "Acme" }],
       });
     },
   };
@@ -119,7 +119,7 @@ describe("account deletion HTTP contract", () => {
     expect(calls).toEqual([{ confirmEmail: "owner@example.com" }]);
     await expect(response.json()).resolves.toEqual({
       status: "ok",
-      deletedTenants: [{ id: "org-1", name: "Acme" }],
+      deletedTenants: [{ id: "tn_org-1", name: "Acme" }],
     });
   });
 

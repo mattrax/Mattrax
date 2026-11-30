@@ -1,3 +1,4 @@
+import { AccountId } from "@mattrax/crypto";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import { createEnterpriseService, enterpriseAdminHandlers } from "@mattrax/enterprise-api";
@@ -146,16 +147,16 @@ describe("platform account catalogue", () => {
     expect(result.offset).toBe(0);
     expect([...byId.keys()].sort()).toEqual(["actor", "bob", "carol"]);
 
-    expect(byId.get("actor")).toMatchObject({
+    expect(byId.get(AccountId.fromParam("actor"))).toMatchObject({
       email: "actor@example.com",
       superadmin: true,
       superadminSource: "database",
       memberships: [{ tenantId: "tenant-a", role: "owner", roleName: "Owner" }],
     });
-    expect(byId.get("bob")?.memberships).toEqual([
+    expect(byId.get(AccountId.fromParam("bob"))?.memberships).toEqual([
       expect.objectContaining({ tenantId: "tenant-a", roleName: "Member" }),
     ]);
-    expect(byId.get("carol")).toMatchObject({
+    expect(byId.get(AccountId.fromParam("carol"))).toMatchObject({
       superadmin: true,
       superadminSource: "env",
       memberships: [{ tenantId: "tenant-b", role: "admin" }],

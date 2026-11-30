@@ -1,3 +1,4 @@
+import { AccountId, TenantId } from "@mattrax/crypto";
 import type { SsrRevisionPayload, SsrTokenPayload } from "@mattrax/enterprise-domain/client";
 import { ssrSessionFingerprint } from "@mattrax/enterprise-domain/client";
 import { describe, expect, it } from "vitest";
@@ -49,7 +50,7 @@ const payload = (overrides: Partial<SsrTokenPayload> = {}): SsrTokenPayload => (
   exp: NOW + 300_000,
   ver: "revision-1",
   account: {
-    id: "user-1",
+    id: AccountId.fromParam("user-1"),
     name: "Owner",
     email: "owner@example.com",
     emailVerified: true,
@@ -61,7 +62,7 @@ const payload = (overrides: Partial<SsrTokenPayload> = {}): SsrTokenPayload => (
   },
   tenants: [
     {
-      id: "tenant-1",
+      id: TenantId.fromParam("tn_tenant-1"),
       name: "Acme",
       slug: "acme",
       role: "owner",

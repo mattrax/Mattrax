@@ -1,3 +1,4 @@
+import { DeviceId, GroupId, PolicyId, PreRegistrationId } from "@mattrax/crypto";
 import type { RouteParam, EnterpriseRequestContext } from "./transport";
 import { required, deviceExportPath, endpoint, attributeEndpoint, softwareUpdateEndpoint, osPolicyEndpoint, windowsEndpoint, download } from "./transport";
 import type { UpdateTenantOsPolicyRequest } from "@mattrax/enterprise-domain/client";
@@ -26,12 +27,15 @@ export const createDevicesClient = () => ({
     }),
   get: <E extends Entity>(tenantId: RouteParam, entity: E, id: RouteParam) =>
     endpoint((api) => {
-      const params = { tenantId: required(tenantId, "tenantId"), id: required(id, "id") };
+      const tenantIdValue = required(tenantId, "tenantId");
+      const idValue = required(id, "id");
 
       if (entity === "device")
         // SAFETY: the `"device"` branch selects the device endpoint, so its row
         // is exactly `RowFor<E>` for the caller's entity type parameter.
-        return api.getDevice({ params }) as Effect.Effect<
+        return api.getDevice({
+          params: { tenantId: tenantIdValue, id: DeviceId.fromParam(idValue) },
+        }) as Effect.Effect<
           RowFor<E> | GroupNode,
           Effect.Error<ReturnType<typeof api.getDevice>>,
           never
@@ -40,7 +44,9 @@ export const createDevicesClient = () => ({
       if (entity === "group")
         // SAFETY: the `"group"` branch selects the group endpoint, so its row is
         // exactly `RowFor<E>` for the caller's entity type parameter.
-        return api.getGroup({ params }) as Effect.Effect<
+        return api.getGroup({
+          params: { tenantId: tenantIdValue, id: GroupId.fromParam(idValue) },
+        }) as Effect.Effect<
           RowFor<E> | GroupNode,
           Effect.Error<ReturnType<typeof api.getGroup>>,
           never
@@ -48,7 +54,9 @@ export const createDevicesClient = () => ({
 
       // SAFETY: the remaining branch selects the policy endpoint, so its row is
       // exactly `RowFor<E>` for the caller's entity type parameter.
-      return api.getPolicy({ params }) as Effect.Effect<
+      return api.getPolicy({
+        params: { tenantId: tenantIdValue, id: PolicyId.fromParam(idValue) },
+      }) as Effect.Effect<
         RowFor<E> | GroupNode,
         Effect.Error<ReturnType<typeof api.getPolicy>>,
         never
@@ -57,7 +65,7 @@ export const createDevicesClient = () => ({
   getDeviceEffectivePolicy: (tenantId: RouteParam, id: RouteParam) =>
     endpoint((api) =>
       api.getDeviceEffectivePolicy({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+        params: { tenantId: required(tenantId, "tenantId"), id: DeviceId.fromParam(required(id, "id")) },
       }),
     ),
   patchDevice: (
@@ -73,7 +81,7 @@ export const createDevicesClient = () => ({
   ) =>
     endpoint((api) =>
       api.patchDevice({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+        params: { tenantId: required(tenantId, "tenantId"), id: DeviceId.fromParam(required(id, "id")) },
         payload,
       }),
     ),
@@ -89,7 +97,7 @@ export const createDevicesClient = () => ({
     endpoint((api) =>
       api.deviceHandoverImpact({
         params: { tenantId: required(tenantId, "tenantId") },
-        payload: { ids },
+        payload: { ids: ids.map((id) => DeviceId.fromParam(id)) },
       }),
     ),
   /** Seal every escrowed secret for these devices into a one-time archive. */
@@ -136,7 +144,7 @@ export const createDevicesClient = () => ({
   ) =>
     attributeEndpoint((api) =>
       api.setDeviceAttributes({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+        params: { tenantId: required(tenantId, "tenantId"), id: DeviceId.fromParam(required(id, "id")) },
         payload,
       }),
     ),
@@ -150,7 +158,7 @@ export const createDevicesClient = () => ({
   listDeviceAttributeCollection: (tenantId: RouteParam, id: RouteParam) =>
     attributeEndpoint((api) =>
       api.listDeviceAttributeCollection({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+        params: { tenantId: required(tenantId, "tenantId"), id: DeviceId.fromParam(required(id, "id")) },
       }),
     ),
   collectDeviceAttribute: (tenantId: RouteParam, id: RouteParam, attributeId: RouteParam) =>
@@ -159,7 +167,7 @@ export const createDevicesClient = () => ({
         api.collectDeviceAttribute({
           params: {
             tenantId: required(tenantId, "tenantId"),
-            id: required(id, "id"),
+            id: DeviceId.fromParam(required(id, "id")),
             attributeId: required(attributeId, "attributeId"),
           },
         }),
@@ -183,13 +191,13 @@ export const createDevicesClient = () => ({
   getPolicyScope: (tenantId: RouteParam, id: RouteParam) =>
     attributeEndpoint((api) =>
       api.getPolicyScope({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+        params: { tenantId: required(tenantId, "tenantId"), id: DeviceId.fromParam(required(id, "id")) },
       }),
     ),
   getGroupScope: (tenantId: RouteParam, id: RouteParam) =>
     attributeEndpoint((api) =>
       api.getGroupScope({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+        params: { tenantId: required(tenantId, "tenantId"), id: DeviceId.fromParam(required(id, "id")) },
       }),
     ),
   listDevicePreRegistrations: (tenantId: RouteParam) =>
@@ -209,7 +217,10 @@ export const createDevicesClient = () => ({
   deleteDevicePreRegistration: (tenantId: RouteParam, id: RouteParam) =>
     endpoint((api) =>
       api.deleteDevicePreRegistration({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+        params: {
+          tenantId: required(tenantId, "tenantId"),
+          id: PreRegistrationId.fromParam(required(id, "id")),
+        },
       }),
     ),
   deleteDevicePreRegistrations: (tenantId: RouteParam, ids: string[]) =>
@@ -222,13 +233,13 @@ export const createDevicesClient = () => ({
   listDeviceCommands: (tenantId: RouteParam, id: RouteParam) =>
     endpoint((api) =>
       api.listDeviceCommands({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+        params: { tenantId: required(tenantId, "tenantId"), id: DeviceId.fromParam(required(id, "id")) },
       }),
     ),
   listDeviceDeclarations: (tenantId: RouteParam, id: RouteParam) =>
     endpoint((api) =>
       api.listDeviceDeclarations({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+        params: { tenantId: required(tenantId, "tenantId"), id: DeviceId.fromParam(required(id, "id")) },
       }),
     ),
   deviceAction: (
@@ -283,27 +294,27 @@ export const createDevicesClient = () => ({
   ) =>
     endpoint((api) =>
       api.deviceAction({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+        params: { tenantId: required(tenantId, "tenantId"), id: DeviceId.fromParam(required(id, "id")) },
         payload,
       }),
     ),
   deviceUnenroll: (tenantId: RouteParam, id: RouteParam) =>
     endpoint((api) =>
       api.deviceUnenroll({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+        params: { tenantId: required(tenantId, "tenantId"), id: DeviceId.fromParam(required(id, "id")) },
       }),
     ),
   listDeviceApplications: (tenantId: RouteParam, id: RouteParam) =>
     endpoint((api) =>
       api.listDeviceApplications({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+        params: { tenantId: required(tenantId, "tenantId"), id: DeviceId.fromParam(required(id, "id")) },
       }),
     ),
   getDeviceRecoveryKey: (tenantId: RouteParam, id: RouteParam) =>
     endpoint(
       (api) =>
         api.getDeviceRecoveryKey({
-          params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+          params: { tenantId: required(tenantId, "tenantId"), id: DeviceId.fromParam(required(id, "id")) },
         }),
       { stepUp: "recovery-key-reveal" },
     ),
@@ -311,21 +322,21 @@ export const createDevicesClient = () => ({
     endpoint(
       (api) =>
         api.getDeviceLocalAdmin({
-          params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+          params: { tenantId: required(tenantId, "tenantId"), id: DeviceId.fromParam(required(id, "id")) },
         }),
       { stepUp: "recovery-key-reveal" },
     ),
   getDeviceWindowsSecurity: (tenantId: RouteParam, id: RouteParam) =>
     endpoint((api) =>
       api.getDeviceWindowsSecurity({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+        params: { tenantId: required(tenantId, "tenantId"), id: DeviceId.fromParam(required(id, "id")) },
       }),
     ),
   getDeviceLapsPassword: (tenantId: RouteParam, id: RouteParam, reason: string) =>
     endpoint(
       (api) =>
         api.getDeviceLapsPassword({
-          params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+          params: { tenantId: required(tenantId, "tenantId"), id: DeviceId.fromParam(required(id, "id")) },
           query: { reason },
         }),
       { stepUp: "recovery-key-reveal" },
@@ -334,7 +345,7 @@ export const createDevicesClient = () => ({
     endpoint(
       (api) =>
         api.revealDeviceBitlockerKey({
-          params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id"), keyId },
+          params: { tenantId: required(tenantId, "tenantId"), id: DeviceId.fromParam(required(id, "id")), keyId },
           query: { reason },
         }),
       { stepUp: "recovery-key-reveal" },
@@ -342,14 +353,14 @@ export const createDevicesClient = () => ({
   listDeviceDiagnostics: (tenantId: RouteParam, id: RouteParam) =>
     endpoint((api) =>
       api.listDeviceDiagnostics({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+        params: { tenantId: required(tenantId, "tenantId"), id: DeviceId.fromParam(required(id, "id")) },
       }),
     ),
   getDeviceActivationLockBypassCode: (tenantId: RouteParam, id: RouteParam) =>
     endpoint(
       (api) =>
         api.getDeviceActivationLockBypassCode({
-          params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+          params: { tenantId: required(tenantId, "tenantId"), id: DeviceId.fromParam(required(id, "id")) },
         }),
       { stepUp: "recovery-key-reveal" },
     ),
@@ -385,7 +396,7 @@ export const createDevicesClient = () => ({
   getDeviceHealth: (tenantId: RouteParam, id: RouteParam) =>
     endpoint((api) =>
       api.getDeviceHealth({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+        params: { tenantId: required(tenantId, "tenantId"), id: DeviceId.fromParam(required(id, "id")) },
       }),
     ),
   getDeviceHealthSummary: (tenantId: RouteParam) =>
@@ -424,7 +435,10 @@ export const createDevicesClient = () => ({
     windowsEndpoint((api) =>
       api.listWindowsFailures({
         params: { tenantId: required(tenantId, "tenantId") },
-        query: { deviceId: options.deviceId, limit: options.limit },
+        query: {
+          deviceId: options.deviceId ? DeviceId.fromParam(options.deviceId) : undefined,
+          limit: options.limit,
+        },
       }),
     ),
   getDeviceActivity: (
@@ -434,7 +448,7 @@ export const createDevicesClient = () => ({
   ) =>
     endpoint((api) =>
       api.getDeviceActivity({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+        params: { tenantId: required(tenantId, "tenantId"), id: DeviceId.fromParam(required(id, "id")) },
         query: { limit: options.limit ?? 50, cursor: options.cursor },
       }),
     ),
@@ -445,7 +459,7 @@ export const createDevicesClient = () => ({
   revokeDeviceIdentity: (tenantId: RouteParam, id: RouteParam) =>
     endpoint((api) =>
       api.revokeDeviceIdentity({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+        params: { tenantId: required(tenantId, "tenantId"), id: DeviceId.fromParam(required(id, "id")) },
       }),
     ),
 });

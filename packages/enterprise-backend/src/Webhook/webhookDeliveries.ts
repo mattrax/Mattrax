@@ -1,4 +1,4 @@
-import { EndpointId } from "@mattrax/crypto";
+import { EndpointId, WebhookDeliveryId, WebhookEventId } from "@mattrax/crypto";
 import { Effect, Option, Schema } from "effect";
 import { and, desc, eq, gt, gte, lt, or } from "drizzle-orm";
 import {
@@ -102,10 +102,10 @@ export const webhookDeliveryInfo = (
     | "createdAt"
   >,
 ): WebhookDeliveryInfo => ({
-  id: row.id,
+  id: WebhookDeliveryId.fromParam(row.id),
   endpointId: EndpointId.fromParam(row.endpointId),
   event: row.event,
-  eventId: row.eventId ?? null,
+  eventId: row.eventId ? WebhookEventId.fromParam(row.eventId) : null,
   status: row.status,
   attempt: row.attempt,
   responseStatus: row.responseStatus ?? null,

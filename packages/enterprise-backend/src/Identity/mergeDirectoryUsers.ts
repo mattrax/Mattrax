@@ -1,3 +1,4 @@
+import { UserId } from "@mattrax/crypto";
 import { and, eq, inArray } from "drizzle-orm";
 import { Effect, Option, Schema } from "effect";
 import {
@@ -48,7 +49,7 @@ const addCounts = (target: MutableCounts, source: UserMergeCounts): void => {
 };
 
 const toRef = (row: UserRow, linkedExternalIds: ReadonlySet<string>): DirectoryUserRef => ({
-  id: row.id,
+  id: UserId.fromParam(row.id),
   name: row.name,
   email: row.email,
   externalId: row.externalId,
@@ -747,7 +748,9 @@ export const mergeDirectoryUsers = (
           ? yield* mergedSourceHistory(tx, input.organizationId, input.targetId)
           : { ids: new Set<string>(), emails: new Set<string>(), externalIds: new Set<string>() };
 
-        const alreadyMerged = missingSourceIds.filter((id) => history.ids.has(id));
+        const alreadyMerged = missingSourceIds
+          .filter((id) => history.ids.has(id))
+          .map((id) => UserId.fromParam(id));
         const unknown = missingSourceIds.filter((id) => !history.ids.has(id));
 
         if (unknown.length > 0)

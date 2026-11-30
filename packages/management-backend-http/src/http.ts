@@ -1,3 +1,4 @@
+import { DeviceId, PolicyId } from "@mattrax/crypto";
 import { Schema } from "effect";
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api";
 import {
@@ -227,9 +228,9 @@ export const managementWebhookGroup = HttpApiGroup.make("ManagementWebhook")
   .add(
     HttpApiEndpoint.post("getAppleProfile", "/apple/profile", {
       payload: Schema.Struct({
-        policyId: Schema.String,
+        policyId: PolicyId.schema,
         kind: Schema.String,
-        deviceId: Schema.String,
+        deviceId: DeviceId.schema,
       }),
       success: Schema.NullOr(
         Schema.Struct({

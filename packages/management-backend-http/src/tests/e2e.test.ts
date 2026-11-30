@@ -455,9 +455,9 @@ describe("Management Backend HTTP E2E", () => {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          policyId: "policy-1",
+          policyId: "pl_policy-1",
           kind: "mttx.apple.device",
-          deviceId: "device-1",
+          deviceId: "dv_device-1",
         }),
       }),
     );
@@ -466,7 +466,7 @@ describe("Management Backend HTTP E2E", () => {
     const body = await readJson(res);
     expect(body.contentType).toBe("application/x-apple-aspen-config");
     expect(atob(Schema.decodeUnknownSync(Schema.String)(body.content))).toBe(
-      "policy-1:mttx.apple.device:device-1",
+      "pl_policy-1:mttx.apple.device:dv_device-1",
     );
     await dispose();
   });

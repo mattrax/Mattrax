@@ -1,3 +1,4 @@
+import type { DeviceId, PolicyId } from "@mattrax/crypto";
 import type { Effect } from "effect";
 import { Schema, Context } from "effect";
 import {
@@ -527,9 +528,9 @@ export declare namespace ManagementBackend {
      * this, so this lookup only resolves policy content.
      */
     readonly getAppleProfile?: (
-      policyId: string,
+      policyId: PolicyId,
       kind: string,
-      deviceId: string,
+      deviceId: DeviceId,
     ) => Effect.Effect<
       { content: Uint8Array; contentType: string } | null,
       ManagementError

@@ -1,3 +1,4 @@
+import { ApplicationId, TenantId } from "@mattrax/crypto";
 import type { Schema } from "effect";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
@@ -10,9 +11,9 @@ import { permissionForMethod } from "@mattrax/enterprise-identity";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
 import { makeDb, request, runEffect, schema } from "./helpers.js";
 
-const organizationId = "org-1";
+const organizationId = TenantId.fromParam("tn_org-1");
 
-const otherOrganizationId = "org-2";
+const otherOrganizationId = TenantId.fromParam("tn_org-2");
 
 const jsonResponse = (body: Schema.Json, status = 200) =>
   new Response(JSON.stringify(body), {
@@ -133,12 +134,12 @@ const makeContext = async (overrides: { lookup?: LookupHandler; autoUnlink?: boo
   db.store.user_group_application.push({
     organizationId,
     groupId: "user-group-1",
-    applicationId: "app-1",
+    applicationId: "ap_app-1",
     createdAt: now,
   });
 
   db.store.application.push({
-    id: "app-1",
+    id: "ap_app-1",
     organizationId,
     name: "Example",
     platform: "apple",
@@ -149,8 +150,8 @@ const makeContext = async (overrides: { lookup?: LookupHandler; autoUnlink?: boo
     createdAt: now,
     updatedAt: now,
   });
-  db.store.application_group.push({ groupId: "group-1", applicationId: "app-1" });
-  db.store.application_device.push({ deviceId: "device-1", applicationId: "app-1" });
+  db.store.application_group.push({ groupId: "group-1", applicationId: "ap_app-1" });
+  db.store.application_device.push({ deviceId: "device-1", applicationId: "ap_app-1" });
 
   // Installed-application inventory must survive an unlink untouched.
   db.store.device_application.push({
@@ -204,7 +205,7 @@ describe("application storefronts", () => {
     const { db, service, headers } = await makeContext();
 
     const result = await runEffect(
-      service.patchApplicationStorefronts(request(headers), organizationId, "app-1", {
+      service.patchApplicationStorefronts(request(headers), organizationId, ApplicationId.fromParam("ap_app-1"), {
         storefronts: [
           { region: "us", storeId: "111111" },
           { region: "GB", storeId: "222222", name: "Example UK" },
@@ -221,7 +222,7 @@ describe("application storefronts", () => {
     expect(db.store.application_storefront).toHaveLength(2);
 
     const application = await runEffect(
-      service.getApplication(request(headers), organizationId, "app-1"),
+      service.getApplication(request(headers), organizationId, ApplicationId.fromParam("ap_app-1")),
     );
 
     expect(application.storefronts).toHaveLength(2);
@@ -233,7 +234,7 @@ describe("application storefronts", () => {
 
     await expect(
       runEffect(
-        service.patchApplicationStorefronts(request(headers), organizationId, "app-1", {
+        service.patchApplicationStorefronts(request(headers), organizationId, ApplicationId.fromParam("ap_app-1"), {
           storefronts: [
             { region: "US", storeId: "1" },
             { region: "us", storeId: "2" },
@@ -244,7 +245,7 @@ describe("application storefronts", () => {
 
     await expect(
       runEffect(
-        service.patchApplicationStorefronts(request(headers), organizationId, "app-1", {
+        service.patchApplicationStorefronts(request(headers), organizationId, ApplicationId.fromParam("ap_app-1"), {
           storefronts: [{ region: "US", storeId: null, available: true }],
         }),
       ),
@@ -252,7 +253,7 @@ describe("application storefronts", () => {
 
     await expect(
       runEffect(
-        service.patchApplicationStorefronts(request(headers), organizationId, "app-1", {
+        service.patchApplicationStorefronts(request(headers), organizationId, ApplicationId.fromParam("ap_app-1"), {
           storefronts: [{ region: "USA", storeId: "1" }],
         }),
       ),
@@ -263,13 +264,13 @@ describe("application storefronts", () => {
     const { db, service, headers } = await makeContext();
 
     await runEffect(
-      service.patchApplicationStorefronts(request(headers), organizationId, "app-1", {
+      service.patchApplicationStorefronts(request(headers), organizationId, ApplicationId.fromParam("ap_app-1"), {
         storefronts: [{ region: "US", storeId: "999999" }],
       }),
     );
 
     const installed = await runEffect(
-      service.installApplication(request(headers), organizationId, "app-1"),
+      service.installApplication(request(headers), organizationId, ApplicationId.fromParam("ap_app-1")),
     );
 
     expect(installed).toMatchObject({ status: "ok", queued: 1, skipped: 0 });
@@ -289,7 +290,7 @@ describe("application storefronts", () => {
     });
 
     const first = await runEffect(
-      service.refreshApplicationStorefronts(request(headers), organizationId, "app-1", {
+      service.refreshApplicationStorefronts(request(headers), organizationId, ApplicationId.fromParam("ap_app-1"), {
         regions: ["us"],
       }),
     );
@@ -306,7 +307,7 @@ describe("application storefronts", () => {
     missing = true;
 
     const second = await runEffect(
-      service.refreshApplicationStorefronts(request(headers), organizationId, "app-1", {
+      service.refreshApplicationStorefronts(request(headers), organizationId, ApplicationId.fromParam("ap_app-1"), {
         regions: ["US"],
       }),
     );
@@ -323,7 +324,7 @@ describe("application storefronts", () => {
     expect(second.storefronts[0].lastSeenAt).toBe(seenAt);
 
     const application = await runEffect(
-      service.getApplication(request(headers), organizationId, "app-1"),
+      service.getApplication(request(headers), organizationId, ApplicationId.fromParam("ap_app-1")),
     );
 
     expect(application).toMatchObject({
@@ -334,7 +335,7 @@ describe("application storefronts", () => {
 
     // New installs are refused honestly; the assignment is untouched.
     const installed = await runEffect(
-      service.installApplication(request(headers), organizationId, "app-1"),
+      service.installApplication(request(headers), organizationId, ApplicationId.fromParam("ap_app-1")),
     );
 
     expect(installed).toMatchObject({
@@ -348,7 +349,7 @@ describe("application storefronts", () => {
 
     // Repeating the check is idempotent: one row, same summary.
     const third = await runEffect(
-      service.refreshApplicationStorefronts(request(headers), organizationId, "app-1", {
+      service.refreshApplicationStorefronts(request(headers), organizationId, ApplicationId.fromParam("ap_app-1"), {
         regions: ["US"],
       }),
     );
@@ -369,7 +370,7 @@ describe("application storefronts", () => {
     });
 
     await runEffect(
-      service.refreshApplicationStorefronts(request(headers), organizationId, "app-1", {
+      service.refreshApplicationStorefronts(request(headers), organizationId, ApplicationId.fromParam("ap_app-1"), {
         regions: ["US"],
       }),
     );
@@ -377,7 +378,7 @@ describe("application storefronts", () => {
     fail = true;
 
     const result = await runEffect(
-      service.refreshApplicationStorefronts(request(headers), organizationId, "app-1", {
+      service.refreshApplicationStorefronts(request(headers), organizationId, ApplicationId.fromParam("ap_app-1"), {
         regions: ["US"],
       }),
     );
@@ -391,7 +392,7 @@ describe("application storefronts", () => {
     const { db, service, headers } = await makeContext();
 
     const unlinked = await runEffect(
-      service.unlinkApplicationAssignments(request(headers), organizationId, "app-1", {
+      service.unlinkApplicationAssignments(request(headers), organizationId, ApplicationId.fromParam("ap_app-1"), {
         reason: "Pulled by the vendor",
       }),
     );
@@ -408,7 +409,7 @@ describe("application storefronts", () => {
     expect(db.store.device_application).toHaveLength(1);
     expect(db.store.audit_log.at(-1)).toMatchObject({
       action: "application.assignments_unlinked",
-      targetId: "app-1",
+      targetId: "ap_app-1",
       metadata: expect.objectContaining({
         groups: 1,
         userGroups: 1,
@@ -420,7 +421,7 @@ describe("application storefronts", () => {
 
     // Repeating the action is a no-op and does not duplicate audit entries.
     const again = await runEffect(
-      service.unlinkApplicationAssignments(request(headers), organizationId, "app-1", {}),
+      service.unlinkApplicationAssignments(request(headers), organizationId, ApplicationId.fromParam("ap_app-1"), {}),
     );
 
     expect(again.removed).toEqual({ groups: 0, userGroups: 0, devices: 0 });
@@ -436,7 +437,7 @@ describe("application storefronts", () => {
     });
 
     await runEffect(
-      service.refreshApplicationStorefronts(request(headers), organizationId, "app-1", {
+      service.refreshApplicationStorefronts(request(headers), organizationId, ApplicationId.fromParam("ap_app-1"), {
         regions: ["US"],
       }),
     );
@@ -446,7 +447,7 @@ describe("application storefronts", () => {
     missing = true;
 
     const result = await runEffect(
-      service.refreshApplicationStorefronts(request(headers), organizationId, "app-1", {
+      service.refreshApplicationStorefronts(request(headers), organizationId, ApplicationId.fromParam("ap_app-1"), {
         regions: ["US"],
       }),
     );
@@ -475,7 +476,7 @@ describe("application storefronts", () => {
     });
 
     const result = await runEffect(
-      service.refreshApplicationStorefronts(request(headers), organizationId, "app-1", {
+      service.refreshApplicationStorefronts(request(headers), organizationId, ApplicationId.fromParam("ap_app-1"), {
         regions: ["US"],
       }),
     );
@@ -490,7 +491,7 @@ describe("application storefronts", () => {
 
     await expect(
       runEffect(
-        service.patchApplicationStorefronts(request(headers), otherOrganizationId, "app-1", {
+        service.patchApplicationStorefronts(request(headers), otherOrganizationId, ApplicationId.fromParam("ap_app-1"), {
           storefronts: [{ region: "US", storeId: "1" }],
         }),
       ),
@@ -498,13 +499,13 @@ describe("application storefronts", () => {
 
     await expect(
       runEffect(
-        service.refreshApplicationStorefronts(request(headers), otherOrganizationId, "app-1", {}),
+        service.refreshApplicationStorefronts(request(headers), otherOrganizationId, ApplicationId.fromParam("ap_app-1"), {}),
       ),
     ).rejects.toBeInstanceOf(EnterpriseNotFound);
 
     await expect(
       runEffect(
-        service.unlinkApplicationAssignments(request(headers), otherOrganizationId, "app-1", {}),
+        service.unlinkApplicationAssignments(request(headers), otherOrganizationId, ApplicationId.fromParam("ap_app-1"), {}),
       ),
     ).rejects.toBeInstanceOf(EnterpriseNotFound);
   });
@@ -519,7 +520,7 @@ describe("application storefronts", () => {
 
     await expect(
       runEffect(
-        service.patchApplicationStorefronts(request(headers), organizationId, "app-1", {
+        service.patchApplicationStorefronts(request(headers), organizationId, ApplicationId.fromParam("ap_app-1"), {
           storefronts: [],
         }),
       ),
@@ -527,13 +528,13 @@ describe("application storefronts", () => {
 
     await expect(
       runEffect(
-        service.refreshApplicationStorefronts(request(headers), organizationId, "app-1", {}),
+        service.refreshApplicationStorefronts(request(headers), organizationId, ApplicationId.fromParam("ap_app-1"), {}),
       ),
     ).rejects.toBeInstanceOf(EnterprisePermissionDenied);
 
     await expect(
       runEffect(
-        service.unlinkApplicationAssignments(request(headers), organizationId, "app-1", {}),
+        service.unlinkApplicationAssignments(request(headers), organizationId, ApplicationId.fromParam("ap_app-1"), {}),
       ),
     ).rejects.toBeInstanceOf(EnterprisePermissionDenied);
   });

@@ -1,3 +1,4 @@
+import { AccountId, AuditId, DeviceId } from "@mattrax/crypto";
 import { Schema } from "effect";
 import { NullableString } from "./Errors.js";
 
@@ -41,17 +42,17 @@ export type AuditProtocol = "apple" | "win" | "android";
  * small without dropping any field.
  */
 export type AuditLogEntry = {
-  readonly id: string;
+  readonly id: AuditId;
   readonly action: string;
   readonly category: AuditCategory;
   readonly targetType: string;
   readonly targetId?: string | null;
-  readonly actorAccountId?: string | null;
+  readonly actorAccountId?: AccountId | null;
   readonly actorEmail?: string | null;
   readonly actorType: AuditActorType;
   readonly ip?: string | null;
   readonly userAgent?: string | null;
-  readonly deviceId?: string | null;
+  readonly deviceId?: DeviceId | null;
   readonly deviceCertificateFingerprint?: string | null;
   readonly deviceCertificateSerial?: string | null;
   /** Apple user-channel id when the event belongs to one login on a device. */
@@ -63,26 +64,31 @@ export type AuditLogEntry = {
 
 // SAFETY: `Schema.Struct` for this field set produces exactly the declared
 // shapes (optional nullable strings and an optional JSON/unknown metadata). The
-// annotation exists only to keep the HTTP API group's emitted type small.
-export const AuditLogEntry: Schema.Codec<AuditLogEntry> = Schema.Struct({
-  id: Schema.String,
+// annotation exists only to keep the HTTP API group's emitted type small; the
+// branded id makes the encoded type nominally narrower than `AuditLogEntry`, so
+// the adapter asserts the identity at this one boundary.
+const auditLogEntry = Schema.Struct({
+  id: AuditId.schema,
   action: Schema.String,
   category: AuditCategory,
   targetType: Schema.String,
   targetId: Schema.optional(NullableString),
-  actorAccountId: Schema.optional(NullableString),
+  actorAccountId: Schema.optional(Schema.NullOr(AccountId.schema)),
   actorEmail: Schema.optional(NullableString),
   actorType: AuditActorType,
   ip: Schema.optional(NullableString),
   userAgent: Schema.optional(NullableString),
-  deviceId: Schema.optional(NullableString),
+  deviceId: Schema.optional(Schema.NullOr(DeviceId.schema)),
   deviceCertificateFingerprint: Schema.optional(NullableString),
   deviceCertificateSerial: Schema.optional(NullableString),
   principalId: Schema.optional(NullableString),
   protocol: Schema.optional(Schema.NullOr(AuditProtocol)),
   metadata: Schema.optional(Schema.NullOr(Schema.Unknown)),
   createdAt: Schema.String,
-}) as Schema.Codec<AuditLogEntry>;
+});
+
+// oxlint-disable-next-line quality/no-chained-type-assertions -- The branded id is the same runtime string.
+export const AuditLogEntry = auditLogEntry as unknown as Schema.Codec<AuditLogEntry>;
 
 /**
  * Audit search filters. `cursor` is opaque and may encode a keyset position

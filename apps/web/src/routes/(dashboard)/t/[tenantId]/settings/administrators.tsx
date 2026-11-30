@@ -1,4 +1,4 @@
-import { AccountId } from "@mattrax/crypto";
+import { AccountId, InvitationId, RoleId } from "@mattrax/crypto";
 import { useParams } from "@solidjs/router";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
@@ -61,7 +61,7 @@ type RoleChoice = {
   value: string;
   label: string;
   role?: string;
-  roleId?: string;
+  roleId?: RoleId;
   assignable: boolean;
   blockedReason: string | null;
 };
@@ -405,14 +405,16 @@ export default function AdministratorsSettingsPage() {
     const timestamp = new Date().toISOString();
 
     return {
-      id: `${OPTIMISTIC_ROW_PREFIX}${timestamp}`,
+      id: InvitationId.fromParam(`${OPTIMISTIC_ROW_PREFIX}${timestamp}`),
       email: email().trim(),
       role: choice?.roleId ? "member" : (choice?.role ?? "member"),
       roleId: choice?.roleId ?? null,
       roleName: choice?.label ?? "Member",
       status: "pending",
       isExpired: false,
-      invitedBy: author ? { id: author.id, name: author.name, email: author.email } : undefined,
+      invitedBy: author
+        ? { id: AccountId.fromParam(author.id), name: author.name, email: author.email }
+        : undefined,
       createdAt: timestamp,
       expiresAt: new Date(Date.now() + 7 * 86_400_000).toISOString(),
       lastSentAt: timestamp,
@@ -601,7 +603,11 @@ export default function AdministratorsSettingsPage() {
               id: result.id,
               status: "pending",
               isExpired: false,
-              requestedBy: { id: actor.id, name: actor.name, email: actor.email },
+              requestedBy: {
+                id: AccountId.fromParam(actor.id),
+                name: actor.name,
+                email: actor.email,
+              },
               target: {
                 id: target.accountId,
                 name: target.name,

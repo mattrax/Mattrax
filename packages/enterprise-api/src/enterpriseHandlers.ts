@@ -1,4 +1,5 @@
 import {
+  AccountId,
   ApnsPrivateKeyJwk,
   ApplicationId,
   ApplicationUninstallId,
@@ -16,12 +17,11 @@ import {
   MemberId,
   PolicyId,
   PreRegistrationId,
-  RegistrationId,
   ReportId,
   RequestId,
   RevisionId,
   RoleId,
-  TagId,
+  ScopeTagId,
   TenantId,
   TokenId,
   TransferId,
@@ -4332,7 +4332,7 @@ export const createEnterpriseService = ({
         );
 
         return {
-          id: row.id,
+          id: TenantId.fromParam(row.id),
           name: row.name,
           slug: row.slug,
           logo: row.logo ?? null,
@@ -4340,7 +4340,7 @@ export const createEnterpriseService = ({
           supportEmail: row.supportEmail ?? null,
           brandColor: row.brandColor ?? null,
           role: row.role,
-          roleId: role.roleId,
+          roleId: role.roleId ? RoleId.fromParam(role.roleId) : null,
           roleName: role.roleName,
           roleKind: role.roleKind,
           permissions: [...role.permissions],
@@ -8780,14 +8780,14 @@ export const createEnterpriseService = ({
       // checks.
       const defaultTenantId =
         user.defaultTenantId && tenants.some((tenant) => tenant.id === user.defaultTenantId)
-          ? user.defaultTenantId
+          ? TenantId.fromParam(user.defaultTenantId)
           : null;
 
       const mfaRequired = info.mfaRequired;
 
       const response: MeResponse = {
         account: {
-          id: user.id,
+          id: AccountId.fromParam(user.id),
           name: user.name,
           email: user.email,
           emailVerified: user.emailVerified,
@@ -9964,7 +9964,7 @@ export const createEnterpriseService = ({
       const memberships = yield* adminMembershipsFor(rows.map((row) => row.id));
 
       return rows.map((row): AdminAccountInfo => ({
-        id: row.id,
+        id: AccountId.fromParam(row.id),
         name: row.name,
         email: row.email,
         emailVerified: row.emailVerified,
@@ -10144,7 +10144,7 @@ export const createEnterpriseService = ({
     ctx.credential ? (ctx.credential.type === "api_token" ? "api-token" : "oauth") : "session";
 
   const approvalPolicyInfo = (row: ApprovalPolicyRow): ApprovalPolicy => ({
-    id: row.id,
+    id: PolicyId.fromParam(row.id),
     action: row.action as ApprovalAction,
     scopeType: row.scopeType as ApprovalScopeType,
     scopeId: row.scopeId,
@@ -16040,7 +16040,7 @@ export const createEnterpriseService = ({
             new EnterpriseConflict({ message: "A scope tag with that name already exists" }),
           );
 
-        const tagId = TagId.make();
+        const tagId = ScopeTagId.make();
         const at = now();
 
         yield* db.insert(schema.scopeTag).values({
@@ -21815,7 +21815,11 @@ export const createEnterpriseService = ({
                   ),
                 );
 
-              return { serial, status: "updated" as const, id: existing.id };
+              return {
+                serial,
+                status: "updated" as const,
+                id: PreRegistrationId.fromParam(existing.id),
+              };
             }
 
             if (remainingCapacity <= 0)
@@ -21826,7 +21830,7 @@ export const createEnterpriseService = ({
               };
             remainingCapacity -= 1;
 
-            const registrationId = RegistrationId.make();
+            const registrationId = PreRegistrationId.make();
             yield* db.insert(schema.devicePreRegistration).values({
               id: registrationId,
               organizationId: ctx.organization.id,
@@ -32496,7 +32500,7 @@ export const createEnterpriseService = ({
           frequency?: "daily" | "weekly" | "monthly";
           hourUtc?: number;
           format?: "csv" | "pdf";
-          recipients?: { memberAccountIds: string[]; emails: string[] };
+          recipients?: { memberAccountIds: AccountId[]; emails: string[] };
           enabled?: boolean;
         } = payload;
 
@@ -32588,7 +32592,7 @@ export const createEnterpriseService = ({
           frequency?: "daily" | "weekly" | "monthly";
           hourUtc?: number;
           format?: "csv" | "pdf";
-          recipients?: { memberAccountIds: string[]; emails: string[] };
+          recipients?: { memberAccountIds: AccountId[]; emails: string[] };
           enabled?: boolean;
         } = payload;
 
@@ -32607,7 +32611,7 @@ export const createEnterpriseService = ({
         if (scheduleProblem)
           return yield* Effect.fail(new EnterpriseBadRequest({ message: scheduleProblem }));
 
-        let recipients: { memberAccountIds: string[]; emails: string[] } | undefined;
+        let recipients: { memberAccountIds: AccountId[]; emails: string[] } | undefined;
 
         if (body.recipients) {
           const validated = yield* validateReportRecipients(
@@ -37626,7 +37630,12 @@ export const enterpriseHandlers = (
     )
     .handle("refreshApplicationStorefronts", ({ request, params, payload }) =>
       Effect.flatMap(ApplicationStorefrontService, (service) =>
-        service.refresh(request, params.tenantId, params.id, payload),
+        service.refresh(
+          request,
+          TenantId.fromParam(params.tenantId),
+          ApplicationId.fromParam(params.id),
+          payload,
+        ),
       ),
     )
     .handle("unlinkApplicationAssignments", ({ request, params, payload }) =>

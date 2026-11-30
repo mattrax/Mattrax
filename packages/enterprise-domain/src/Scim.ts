@@ -1,8 +1,9 @@
+import { TokenId } from "@mattrax/crypto";
 import { Schema } from "effect";
 import { NullableString } from "./Errors.js";
 
 export const ScimTokenInfo = Schema.Struct({
-  id: Schema.String,
+  id: TokenId.schema,
   name: Schema.String,
   createdAt: Schema.String,
   lastUsedAt: Schema.optional(NullableString),
@@ -28,7 +29,7 @@ export const CreateScimTokenRequest = Schema.Struct({
 });
 
 export const CreateScimTokenResponse = Schema.Struct({
-  id: Schema.String,
+  id: TokenId.schema,
   name: Schema.String,
   token: Schema.String,
   baseUrl: Schema.String,

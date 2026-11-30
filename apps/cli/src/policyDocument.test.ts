@@ -1,4 +1,5 @@
 import { Effect } from "effect";
+import { PolicyId } from "@mattrax/crypto";
 import { describe, expect, it } from "vitest";
 import type { PolicyRow } from "@mattrax/enterprise-domain/client";
 import {
@@ -9,16 +10,22 @@ import {
   validatePolicyDocuments,
 } from "./policyDocument.ts";
 
-const row = (overrides: Partial<PolicyRow> = {}): PolicyRow => ({
-  id: "p1",
-  name: "Baseline",
-  notes: null,
-  priority: 10,
-  configurations: { passcode: { required: true } },
-  createdAt: "2026-01-01T00:00:00.000Z",
-  updatedAt: "2026-01-01T00:00:00.000Z",
-  ...overrides,
-});
+const row = (
+  overrides: Partial<Omit<PolicyRow, "id">> & { id?: string } = {},
+): PolicyRow => {
+  const { id = "p1", ...rest } = overrides;
+
+  return {
+    id: PolicyId.fromParam(id),
+    name: "Baseline",
+    notes: null,
+    priority: 10,
+    configurations: { passcode: { required: true } },
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    ...rest,
+  };
+};
 
 describe("parsePolicyDocument", () => {
   it("parses YAML and JSON documents", async () => {

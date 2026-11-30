@@ -1,3 +1,4 @@
+import { PolicyId } from "@mattrax/crypto";
 import { Effect, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import type { PolicyRow } from "@mattrax/enterprise-domain/client";
@@ -5,16 +6,22 @@ import { applyPolicyDocuments, parsePolicyDocument } from "./policyDocument.ts";
 import type { PolicyApplyTarget, PolicyDocumentSource, PortablePolicy } from "./policyDocument.ts";
 import { CliFailure } from "./settings.ts";
 
-const row = (overrides: Partial<PolicyRow> = {}): PolicyRow => ({
-  id: "p1",
-  name: "Baseline",
-  notes: null,
-  priority: 10,
-  configurations: { passcode: { required: true } },
-  createdAt: "2026-01-01T00:00:00.000Z",
-  updatedAt: "2026-01-01T00:00:00.000Z",
-  ...overrides,
-});
+const row = (
+  overrides: Partial<Omit<PolicyRow, "id">> & { id?: string } = {},
+): PolicyRow => {
+  const { id = "p1", ...rest } = overrides;
+
+  return {
+    id: PolicyId.fromParam(id),
+    name: "Baseline",
+    notes: null,
+    priority: 10,
+    configurations: { passcode: { required: true } },
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    ...rest,
+  };
+};
 
 const doc = async (policies: ReadonlyArray<PortablePolicy>) =>
   Effect.runPromise(
@@ -194,14 +201,14 @@ describe("applyPolicyDocuments", () => {
   });
 
   it("applies a single document to --id even when the name differs", async () => {
-    const { target, policies } = makeTarget([row({ id: "p9", name: "Old name" })]);
+    const { target, policies } = makeTarget([row({ id: "pl_p9", name: "Old name" })]);
     const source = await documents([{ name: "New name" }]);
 
     const report = await Effect.runPromise(
-      applyPolicyDocuments(target, source, { dryRun: false, id: "p9" }),
+      applyPolicyDocuments(target, source, { dryRun: false, id: "pl_p9" }),
     );
 
-    expect(report.entries[0]?.id).toBe("p9");
+    expect(report.entries[0]?.id).toBe(PolicyId.fromParam("pl_p9"));
     expect(report.entries[0]?.fields).toEqual(["name"]);
     expect(policies[0]?.name).toBe("New name");
   });

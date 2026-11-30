@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Effect } from "effect";
 import { schema } from "@mattrax/enterprise-core";
-import { sealSecret } from "@mattrax/crypto";
+import { DeviceId, PolicyId, sealSecret } from "@mattrax/crypto";
 import { appleAssetTokenExpiresAt, signAppleAssetToken } from "@mattrax/dm-apple";
 import { ManagementBackendEnterpriseLive } from "@mattrax/mdm-apple";
 import { configurationAssetIdentifier } from "@mattrax/mdm-core";
@@ -245,7 +245,13 @@ describe("DDM asset URLs", () => {
       contentType: "application/pem",
     });
     await expect(
-      run(getProfile(policyId, "mttx.apple.device", "device-enrolled")),
+      run(
+        getProfile(
+          PolicyId.fromParam(policyId),
+          "mttx.apple.device",
+          DeviceId.fromParam("device-enrolled"),
+        ),
+      ),
     ).resolves.toMatchObject({ contentType: "application/x-apple-aspen-config" });
 
     // The signed URL stays well-formed and the device stays enrolled; only
@@ -254,7 +260,13 @@ describe("DDM asset URLs", () => {
 
     await expect(run(backend.getAppleAsset(undefined, identifier, token))).resolves.toBeNull();
     await expect(
-      run(getProfile(policyId, "mttx.apple.device", "device-enrolled")),
+      run(
+        getProfile(
+          PolicyId.fromParam(policyId),
+          "mttx.apple.device",
+          DeviceId.fromParam("device-enrolled"),
+        ),
+      ),
     ).resolves.toBeNull();
   });
 });

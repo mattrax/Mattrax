@@ -1,7 +1,12 @@
 import type { RouteParam } from "./transport";
 import { required, endpoint, attributeEndpoint } from "./transport";
-import { DeploymentId } from "@mattrax/crypto";
+import { DeploymentId, DeviceId, GroupId, PolicyId, UserId } from "@mattrax/crypto";
 import { PolicyRow } from "@mattrax/enterprise-domain/client";
+
+type AssignmentRef = string | { id: string; mode?: "include" | "exclude" };
+
+const assignmentRef = <T>(value: AssignmentRef, brand: (id: string) => T) =>
+  typeof value === "string" ? brand(value) : { ...value, id: brand(value.id) };
 
 /** Policies, assignments, deployments and mobileconfig helpers. */
 export const createPoliciesClient = () => ({
@@ -35,7 +40,7 @@ export const createPoliciesClient = () => ({
   ) =>
     endpoint((api) =>
       api.patchPolicy({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+        params: { tenantId: required(tenantId, "tenantId"), id: PolicyId.fromParam(required(id, "id")) },
         payload,
       }),
     ),
@@ -46,7 +51,7 @@ export const createPoliciesClient = () => ({
   ) =>
     endpoint((api) =>
       api.uploadPolicyApplication({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+        params: { tenantId: required(tenantId, "tenantId"), id: PolicyId.fromParam(required(id, "id")) },
         payload,
       }),
     ),
@@ -55,7 +60,7 @@ export const createPoliciesClient = () => ({
       api.downloadPolicyApplication({
         params: {
           tenantId: required(tenantId, "tenantId"),
-          id: required(id, "id"),
+          id: PolicyId.fromParam(required(id, "id")),
           sha256: required(sha256, "sha256"),
         },
       }),
@@ -63,7 +68,7 @@ export const createPoliciesClient = () => ({
   getPolicyAssignments: (tenantId: RouteParam, id: RouteParam) =>
     endpoint((api) =>
       api.getPolicyAssignments({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+        params: { tenantId: required(tenantId, "tenantId"), id: PolicyId.fromParam(required(id, "id")) },
       }),
     ),
   patchPolicyAssignments: (
@@ -80,8 +85,21 @@ export const createPoliciesClient = () => ({
   ) =>
     endpoint((api) =>
       api.patchPolicyAssignments({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
-        payload,
+        params: { tenantId: required(tenantId, "tenantId"), id: PolicyId.fromParam(required(id, "id")) },
+        payload: {
+          assign: payload.assign?.map((ref) => assignmentRef(ref, DeviceId.fromParam)),
+          unassign: payload.unassign?.map((ref) => assignmentRef(ref, DeviceId.fromParam)),
+          assignUsers: payload.assignUsers?.map((ref) => assignmentRef(ref, UserId.fromParam)),
+          unassignUsers: payload.unassignUsers?.map((ref) =>
+            assignmentRef(ref, UserId.fromParam),
+          ),
+          assignUserGroups: payload.assignUserGroups?.map((ref) =>
+            assignmentRef(ref, GroupId.fromParam),
+          ),
+          unassignUserGroups: payload.unassignUserGroups?.map((ref) =>
+            assignmentRef(ref, GroupId.fromParam),
+          ),
+        },
       }),
     ),
   deletePolicies: (tenantId: RouteParam, ids: string[]) =>
@@ -91,14 +109,14 @@ export const createPoliciesClient = () => ({
   duplicatePolicy: (tenantId: RouteParam, id: RouteParam, name?: string) =>
     endpoint((api) =>
       api.duplicatePolicy({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+        params: { tenantId: required(tenantId, "tenantId"), id: PolicyId.fromParam(required(id, "id")) },
         payload: { name },
       }),
     ),
   listPolicyDeployments: (tenantId: RouteParam, id: RouteParam) =>
     endpoint((api) =>
       api.listPolicyDeployments({
-        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+        params: { tenantId: required(tenantId, "tenantId"), id: PolicyId.fromParam(required(id, "id")) },
       }),
     ),
   /** Per-device progress for one version; pass "latest" to follow new saves. */
@@ -112,7 +130,7 @@ export const createPoliciesClient = () => ({
       api.getPolicyDeploymentDevices({
         params: {
           tenantId: required(tenantId, "tenantId"),
-          id: required(id, "id"),
+          id: PolicyId.fromParam(required(id, "id")),
           version: String(version),
         },
         query: { limit: options.limit ?? 50, offset: options.offset ?? 0 },
@@ -123,7 +141,7 @@ export const createPoliciesClient = () => ({
       api.rollbackPolicy({
         params: {
           tenantId: required(tenantId, "tenantId"),
-          id: required(id, "id"),
+          id: PolicyId.fromParam(required(id, "id")),
           deploymentId: DeploymentId.fromParam(deploymentId),
         },
       }),

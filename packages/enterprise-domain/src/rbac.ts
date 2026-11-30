@@ -1,3 +1,4 @@
+import { RoleId } from "@mattrax/crypto";
 import { Schema } from "effect";
 
 /**
@@ -536,7 +537,7 @@ export const permissionLabel = (permission: string): string => {
 };
 
 export const TenantRole = Schema.Struct({
-  id: Schema.String,
+  id: RoleId.schema,
   name: Schema.String,
   description: Schema.optional(Schema.NullOr(Schema.String)),
   permissions: Schema.Array(Permission),
@@ -571,7 +572,7 @@ export type PatchTenantRoleRequest = typeof PatchTenantRoleRequest.Type;
 
 export const RoleAssignment = Schema.Struct({
   /** Present for a custom role. Built-in assignments use `role`. */
-  roleId: Schema.optional(Schema.NullOr(Schema.String)),
+  roleId: Schema.optional(Schema.NullOr(RoleId.schema)),
   role: Schema.optional(Schema.NullOr(Schema.String)),
 });
 

@@ -1,4 +1,4 @@
-import { DashboardId, ReportId } from "@mattrax/crypto";
+import { AccountId, DashboardId, ReportId, WidgetId } from "@mattrax/crypto";
 import { Option, Schema } from "effect";
 import { DeviceQuery } from "./deviceQuery.js";
 
@@ -141,7 +141,7 @@ export type DashboardWidget = {
 };
 
 export const DashboardWidget: Schema.Codec<DashboardWidget> = Schema.Struct({
-  id: Schema.String,
+  id: WidgetId.schema,
   type: DashboardWidgetType,
   title: Schema.String,
   config: DashboardWidgetConfig,
@@ -151,7 +151,7 @@ export const DashboardWidget: Schema.Codec<DashboardWidget> = Schema.Struct({
 });
 
 export const DashboardSummary = Schema.Struct({
-  id: Schema.String,
+  id: DashboardId.schema,
   name: Schema.String,
   description: Schema.optional(Schema.NullOr(Schema.String)),
   isDefault: Schema.Boolean,
@@ -451,7 +451,7 @@ export const DASHBOARD_REPORTS_PER_DASHBOARD = 20;
  * address is stored verbatim and only owners/admins may add one.
  */
 export const DashboardReportRecipients = Schema.Struct({
-  memberAccountIds: Schema.Array(Schema.String).check(
+  memberAccountIds: Schema.Array(AccountId.schema).check(
     Schema.isMaxLength(DASHBOARD_REPORT_MAX_RECIPIENTS),
   ),
   emails: Schema.Array(Schema.String).check(Schema.isMaxLength(DASHBOARD_REPORT_MAX_RECIPIENTS)),
@@ -485,7 +485,7 @@ export const PatchDashboardReportRequest = Schema.Struct({
 export type PatchDashboardReportRequest = typeof PatchDashboardReportRequest.Type;
 
 export const DashboardReport = Schema.Struct({
-  id: Schema.String,
+  id: ReportId.schema,
   dashboardId: DashboardId.schema,
   name: Schema.String,
   frequency: DashboardReportFrequency,
@@ -509,7 +509,7 @@ export const DashboardReportListResponse = Schema.Struct({
 export type DashboardReportListResponse = typeof DashboardReportListResponse.Type;
 
 export const DashboardReportRun = Schema.Struct({
-  id: Schema.String,
+  id: ReportId.schema,
   reportId: ReportId.schema,
   reportName: Schema.String,
   format: DashboardReportFormat,

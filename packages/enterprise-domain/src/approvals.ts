@@ -1,4 +1,4 @@
-import { PolicyId } from "@mattrax/crypto";
+import { AccountId, ApprovalId, PolicyId, RequestId } from "@mattrax/crypto";
 import { Schema } from "effect";
 import { BUILT_IN_TENANT_ROLES } from "./rbac.js";
 import type { BuiltInTenantRole } from "./rbac.js";
@@ -387,7 +387,7 @@ export const approvalEligibilityMessage = (
 };
 
 export const ApprovalPolicy = Schema.Struct({
-  id: Schema.String,
+  id: PolicyId.schema,
   action: ApprovalAction,
   scopeType: ApprovalScopeType,
   scopeId: Schema.optional(Schema.NullOr(Schema.String)),
@@ -428,8 +428,8 @@ export const PatchApprovalPolicyRequest = Schema.Struct({
 export type PatchApprovalPolicyRequest = typeof PatchApprovalPolicyRequest.Type;
 
 export const ApprovalDecisionInfo = Schema.Struct({
-  id: Schema.String,
-  approverAccountId: Schema.optional(Schema.NullOr(Schema.String)),
+  id: ApprovalId.schema,
+  approverAccountId: Schema.optional(Schema.NullOr(AccountId.schema)),
   approverEmail: Schema.optional(Schema.NullOr(Schema.String)),
   approverName: Schema.optional(Schema.NullOr(Schema.String)),
   decision: ApprovalDecision,
@@ -440,14 +440,14 @@ export const ApprovalDecisionInfo = Schema.Struct({
 export type ApprovalDecisionInfo = typeof ApprovalDecisionInfo.Type;
 
 export const ApprovalRequestInfo = Schema.Struct({
-  id: Schema.String,
+  id: RequestId.schema,
   action: ApprovalAction,
   actionLabel: Schema.String,
   status: ApprovalStatus,
-  policyId: Schema.optional(Schema.NullOr(Schema.String)),
+  policyId: Schema.optional(Schema.NullOr(PolicyId.schema)),
   scopeType: ApprovalScopeType,
   scopeId: Schema.optional(Schema.NullOr(Schema.String)),
-  requesterAccountId: Schema.optional(Schema.NullOr(Schema.String)),
+  requesterAccountId: Schema.optional(Schema.NullOr(AccountId.schema)),
   requesterEmail: Schema.optional(Schema.NullOr(Schema.String)),
   requesterName: Schema.optional(Schema.NullOr(Schema.String)),
   approvalsRequired: Schema.Number,
