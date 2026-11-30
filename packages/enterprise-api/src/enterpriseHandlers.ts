@@ -280,7 +280,6 @@ import type {
   DevicePreRegistrationImportRow,
   TenantImportRequest,
   TenantImportResponse,
-  ScopeTagResourceType,
   DashboardQueryBatchRequest,
   StepUpAction,
   ApprovalAction,
@@ -669,6 +668,7 @@ import {
   normalizeAuditSearchQuery,
 } from "@mattrax/enterprise-backend";
 import type { AuditExportEntry, AuditSearchFilters } from "@mattrax/enterprise-backend";
+import type { AuditActorType, AuditCategory, AuditProtocol } from "@mattrax/enterprise-domain";
 import {
   compareInstallerPreference,
   installerSkipReason,
@@ -2094,6 +2094,33 @@ const capabilityText = (value: Schema.Json | undefined): string => {
 };
 
 /** Public audit row shape shared by list, search and export endpoints. */
+/**
+ * The audit row with the literal unions the wire schema declares. The stored
+ * columns are plain strings; unknown historical values fall back to the same
+ * defaults the reader already applied.
+ */
+type AuditEntryResult = Omit<AuditExportEntry, "category" | "actorType" | "protocol"> & {
+  readonly category: AuditCategory;
+  readonly actorType: AuditActorType;
+  readonly protocol: AuditProtocol | null;
+};
+
+const auditCategory = (value: string | undefined): AuditCategory =>
+  value === "mdm" || value === "system" ? value : "account";
+
+const auditProtocol = (value: string | null | undefined): AuditProtocol | null =>
+  value === "apple" || value === "win" || value === "android" ? value : null;
+
+const auditActorType = (
+  value: string | undefined,
+  actorAccountId: string | null | undefined,
+): AuditActorType =>
+  value === "account" || value === "system" || value === "api-token"
+    ? value
+    : actorAccountId
+      ? "account"
+      : "system";
+
 const auditEntry = (entry: {
   id: string;
   action: string;
@@ -2112,22 +2139,22 @@ const auditEntry = (entry: {
   protocol?: string | null;
   metadata?: unknown;
   createdAt: Date;
-}): AuditExportEntry => ({
+}): AuditEntryResult => ({
   id: entry.id,
   action: entry.action,
-  category: entry.category ?? "account",
+  category: auditCategory(entry.category),
   targetType: entry.targetType,
   targetId: entry.targetId,
   actorAccountId: entry.actorAccountId ?? null,
   actorEmail: entry.actorEmail ?? null,
-  actorType: entry.actorType ?? (entry.actorAccountId ? "account" : "system"),
+  actorType: auditActorType(entry.actorType, entry.actorAccountId),
   ip: entry.ip ?? null,
   userAgent: entry.userAgent ?? null,
   deviceId: entry.deviceId ?? null,
   deviceCertificateFingerprint: entry.deviceCertificateFingerprint ?? null,
   deviceCertificateSerial: entry.deviceCertificateSerial ?? null,
   principalId: entry.principalId ?? null,
-  protocol: entry.protocol ?? null,
+  protocol: auditProtocol(entry.protocol),
   // Object keys are not part of an audit read. Redacting here covers rows
   // written before the import/backup writers sanitised their metadata.
   metadata: Option.getOrNull(
@@ -11693,9 +11720,11 @@ const createEnterpriseServiceImpl = ({
             sessionId: session.sessionId,
             subjectId: session.subjectId,
             claims: {
-              name: session.claims.name,
-              email: session.claims.email,
-              emailVerified: session.claims.emailVerified,
+              // The auth session claims are optional/nullable; the bootstrap
+              // schema requires concrete values so the edge snapshot is total.
+              name: session.claims.name ?? "",
+              email: session.claims.email ?? "",
+              emailVerified: session.claims.emailVerified ?? false,
             },
           },
           me,
@@ -16390,11 +16419,7 @@ const createEnterpriseServiceImpl = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
 
-        const body = payload as {
-          resourceType: ScopeTagResourceType;
-          resourceIds: ReadonlyArray<string>;
-          tagIds: ReadonlyArray<string>;
-        };
+        const body = payload;
         const permission = scopeResourceWritePermission[body.resourceType];
 
         if (!hasPermission(ctx.permissions, permission))
@@ -36116,12 +36141,15 @@ export type AssembledEnterpriseService = ReturnType<typeof createEnterpriseServi
 /**
  * Build the enterprise service.
  *
- * The proxy maps every failure to the declared error channel (`mapServiceErrors`
- * re-fails modelled errors as-is and converts everything else to
- * `EnterpriseInternal`), and the factory surface widens branded ids so direct
- * callers (including tests) do not have to brand values they only pass through.
- * The implementation literal above and the tag in `service.ts` are what check
- * the shape, so this is one boundary narrowing, not a per-method cast.
+ * The proxy re-fails modelled tagged errors unchanged and converts every
+ * unmodelled failure to `EnterpriseInternal`; a modelled error that clients
+ * should see must be declared on the endpoint's error schema. The implementation
+ * failure channel is `unknown` (drizzle's effect driver), so the compiler
+ * cannot prove `ErrorOf<Id>` here. The factory surface widens branded ids so
+ * direct callers (including tests) do not have to brand values they only pass
+ * through. The implementation literal above and the tag in `service.ts` are
+ * what check the shape, so this is one boundary narrowing, not a per-method
+ * cast.
  */
 export const createEnterpriseService = (
   config: EnterpriseRuntimeConfig,

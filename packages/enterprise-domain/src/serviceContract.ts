@@ -3,7 +3,7 @@ import type { Effect } from "effect";
 import type { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import type { HttpServerRequest } from "effect/http/HttpServerRequest";
 
-import {
+import type {
   enterpriseAccountApi,
   enterpriseAdminApi,
   enterpriseAdeApi,
@@ -31,7 +31,7 @@ import {
   scriptAgentApi,
   scriptApi,
 } from "./Http/index.js";
-import { AUTH_API_METHODS } from "./Http/index.js";
+import type { AUTH_API_METHODS } from "./Http/index.js";
 import type { EnterpriseApiMethod } from "./Http/index.js";
 import type { CutoverCounts } from "./Cutover.js";
 /** Every group whose endpoint identifiers are literals. The auth contract is excluded. */
@@ -79,8 +79,9 @@ type EndpointOf<Id extends EnterpriseEndpointId> = Extract<
  * keeps the RPC shape without forcing every caller to brand values it does not
  * interpret.
  */
-type Widen<T> =
-  T extends Brand<infer _>
+type Widen<T> = T extends HttpServerRequest | Request
+  ? T
+  : T extends Brand<infer _>
     ? T extends number
       ? number
       : string
@@ -163,6 +164,11 @@ type ServiceSuccessOverrides = {
     readonly counts: CutoverCounts;
   };
 };
+
+type UnexpectedServiceSuccessOverrides = Exclude<
+  keyof ServiceSuccessOverrides,
+  keyof EnterpriseServiceContract<never>
+>;
 
 type ServiceSuccess<Id extends EnterpriseEndpointId> = Id extends keyof ServiceSuccessOverrides
   ? ServiceSuccessOverrides[Id]
@@ -1895,120 +1901,68 @@ export type EnterpriseServiceContract<R> = {
  * results, and the factory boundary narrows them to the wire type.
  */
 const UNCHECKED_SERVICE_RESULT_METHODS = [
-  "acceptInvitation",
-  "acceptTenantOwnershipTransfer",
-  "addSoftwareCatalogueTitle",
-  "approveApprovalRequest",
+  // Auth service results are `Schema.Json`: the auth contract owns their
+  // concrete wire schemas, so the enterprise implementation cannot be checked
+  // against the endpoint schema here.
   "beginStepUpPasskey",
-  "bootstrap",
-  "cancelApprovalRequest",
   "cancelEmailChange",
   "completeStepUpPasskey",
   "createApiToken",
-  "createDashboardWidget",
-  "createWebhookEndpoint",
-  "deleteMe",
-  "deleteTenant",
-  "deviceAction",
-  "deviceHandoverImpact",
-  "downloadDeviceHandover",
-  "downloadTenantBackup",
-  "exportAccountAuditLog",
-  "exportAuditLog",
-  "exportDashboardReport",
-  "exportDevices",
-  "exportFleetMigration",
-  "exportTenant",
-  "exportTenantCutover",
-  "getAccountDeletion",
-  "getApplication",
-  "getApprovalRequest",
-  "getDashboard",
-  "getDevice",
-  "getDeviceEffectivePolicy",
-  "getDeviceHealth",
-  "getDeviceHealthSummary",
-  "getDevicePushHealth",
-  "getDeviceRestrictedSoftware",
-  "getDeviceUsers",
-  "getDeviceWindowsSecurity",
-  "getGroup",
-  "getGroupScope",
-  "getPolicy",
-  "getPolicyAssignments",
-  "getPolicyDeploymentDevices",
-  "getPolicyScope",
-  "getScriptAssignments",
-  "getTenant",
-  "getTenantInvitationOptions",
-  "getTenantOnboarding",
-  "getTenantOwnershipTransfer",
-  "getUser",
-  "importDeviceAttributes",
   "listApiTokens",
-  "listApplications",
-  "listApprovalRequests",
-  "listAuditLog",
-  "listDashboards",
-  "listDeviceAppleUsers",
-  "listDevicePreRegistrations",
-  "listDeviceViews",
-  "listDevices",
-  "listDirectory",
-  "listEnrollmentQuestions",
-  "listGroups",
-  "listLoginAttempts",
   "listMcpConnections",
-  "listPolicies",
-  "listPolicyDeployments",
-  "listScimTokens",
-  "listScopeTagAssignments",
-  "listScopeTags",
-  "listTenantAccounts",
-  "listTenantBackups",
-  "listTenantInvitations",
-  "listTenantRoles",
-  "listUsers",
-  "listVppAssignments",
-  "listWebhookEndpoints",
-  "listWindowsFailures",
-  "patchDashboardWidget",
-  "patchEnrollmentQuestions",
-  "patchWebhookEndpoint",
-  "pinTenantBackup",
-  "previewGroup",
-  "rejectApprovalRequest",
-  "reportScriptAgentResult",
   "requestEmailChange",
   "requestEmailVerification",
-  "requestTenantOwnershipTransfer",
-  "resendTenantInvitation",
-  "restoreTenantBackup",
-  "restoreTenantBackupFromUpload",
   "revokeApiToken",
   "revokeMcpConnection",
-  "runTenantBackup",
-  "search",
-  "searchAccountAuditLog",
-  "searchApplications",
-  "searchAuditLog",
-  "searchDevices",
-  "searchGroups",
-  "searchPolicies",
-  "setDeviceUsers",
   "stepUpTotp",
-  "unpinTenantBackup",
   "verifyEmail",
   "verifyEmailChange",
-] as const;
+  // Dashboard rows/widgets carry internal config and optional fields that the
+  // handler normalises into the wire schema.
+  "createDashboardWidget",
+  "getDashboard",
+  "listDashboards",
+  "patchDashboardWidget",
+  // Webhook rows expose stored strings/optional columns; the handler maps them
+  // onto the endpoint's literal unions.
+  "createWebhookEndpoint",
+  "listWebhookEndpoints",
+  "patchWebhookEndpoint",
+  // Backup rows expose stored status/trigger strings rather than the wire
+  // literal unions.
+  "listTenantBackups",
+  "pinTenantBackup",
+  "runTenantBackup",
+  "unpinTenantBackup",
+  // Internal tenant/device/enrollment reads return rows with branded ids,
+  // joined optional fields, or account-audit rows whose category/actor columns
+  // are stored as strings.
+  "getDeviceEffectivePolicy",
+  "getTenant",
+  "getTenantInvitationOptions",
+  "listLoginAttempts",
+  "listTenantInvitations",
+  "previewGroup",
+  "reportScriptAgentResult",
+  "searchAccountAuditLog",
+] as const satisfies ReadonlyArray<keyof EnterpriseServiceContract<never>>;
 
 type UncheckedServiceResultMethod = (typeof UNCHECKED_SERVICE_RESULT_METHODS)[number];
 
 /**
- * Success-checked view used to type the monolithic implementation. It keeps
- * the endpoint-declared success types (so a handler gets a real result type)
- * without contextually narrowing the failure channel, which the database
- * driver reports as unknown.
+ * Success-checked view used to type the monolithic implementation.
+ *
+ * The result target is the endpoint's success type with branded ids widened,
+ * because the service returns internal rows while the handler encodes the wire
+ * response. Methods whose intermediate value is genuinely different are listed
+ * in `UNCHECKED_SERVICE_RESULT_METHODS`.
+ *
+ * The failure channel is `unknown`: drizzle's effect driver types every query
+ * as `Effect<A, unknown>`, so the compiler cannot prove a method only fails
+ * with `ErrorOf<Id>`. At runtime `mapServiceErrors` re-fails modelled tagged
+ * errors unchanged and converts everything else to `EnterpriseInternal`; a
+ * modelled error that clients should see must therefore be declared on the
+ * endpoint's `error` schema.
  */
 export type EnterpriseServiceResults<R> = {
   [K in keyof EnterpriseServiceContract<R>]: EnterpriseServiceContract<R>[K] extends (
@@ -2016,7 +1970,7 @@ export type EnterpriseServiceResults<R> = {
   ) => Effect.Effect<infer A, unknown, unknown>
     ? (
         ...args: P
-      ) => Effect.Effect<K extends UncheckedServiceResultMethod ? unknown : A, unknown, R>
+      ) => Effect.Effect<K extends UncheckedServiceResultMethod ? unknown : Widen<A>, unknown, R>
     : never;
 };
 
@@ -2043,4 +1997,9 @@ type Expect<T extends true> = T;
 /** The contract and the served method union must name exactly the same methods. */
 export type EnterpriseServiceContractIsExhaustive = Expect<
   Equal<ContractKeys, EnterpriseServiceMethod>
+>;
+
+/** A misspelled success override would silently disable result checking. */
+export type ServiceSuccessOverridesAreValid = Expect<
+  Equal<UnexpectedServiceSuccessOverrides, never>
 >;
