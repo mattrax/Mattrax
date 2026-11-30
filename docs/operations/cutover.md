@@ -27,6 +27,12 @@ keep its name. A tenant on `e.mattrax.app` cannot: moving to a self-hosted
 deployment changes the hostname, so plan a profile refresh (or re-enrollment)
 for the fleet. Run the preflight report to see the exact counts before deciding.
 
+Moving the hosted host from Cloudflare Workers to Railway behind CloudFront is
+a same-hostname move: keep `ORIGIN` and make CloudFront an alias on that exact
+name. The DNS/TLS cutover is manual; see [CloudFront](/operations/cloudfront)
+and [Railway](/operations/railway). Object storage changes from R2 to the
+Railway `/data` volume, so reconcile uploaded objects before rolling back.
+
 ## What the archive contains
 
 The archive is a single encrypted JSON file (`.cutover.json`). It is not a

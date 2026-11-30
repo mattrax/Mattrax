@@ -5,7 +5,9 @@ import { DAILY_CRON, HOURLY_CRON } from "@mattrax/cloud-services";
 import { Cause, Effect, Exit, Scope } from "effect";
 import { createBackgroundTasks } from "./backgroundTasks.js";
 import { runtimeConfigFromEnv } from "./config.js";
+import { createCronLock } from "./cronLock.js";
 import { startCronScheduler } from "./cron.js";
+import { prepareEdgeRequest } from "./edge.js";
 import { migrate } from "./migrate.js";
 import { makeApiHttpHandler } from "./httpBridge.js";
 import type { RuntimeContext } from "./runtimeBundle.js";
@@ -24,7 +26,7 @@ import { SHUTDOWN_DEADLINE_MS, SHUTDOWN_FORCE_EXIT_MS, shutdown } from "./shutdo
 // Validate host and database configuration before importing the API bundle or
 // running migrations. Invalid values fail the container immediately.
 const config = runtimeConfigFromEnv(process.env);
-const { host, port, origin, databaseUrl, skipMigrations } = config;
+const { host, port, origin, databaseUrl, skipMigrations, edge } = config;
 const root = path.resolve(import.meta.dirname, "..");
 
 // The bundle paths come from the staged layout, so the module namespaces are
@@ -60,6 +62,20 @@ const apiHandler = await Effect.runPromise(makeApiHttpHandler(api, context, requ
 const server = createServer((request, response) => {
   const pathname = new URL(request.url ?? "/", origin).pathname;
 
+  // Edge mode authenticates the CloudFront distribution before any routing.
+  // Health is exempt because Railway polls the container over its private
+  // network. Everything else without the origin secret is rejected rather than
+  // handed to the app with untrusted identity headers.
+  if (!prepareEdgeRequest(edge, request.headers, pathname)) {
+    response.writeHead(403, {
+      "content-type": "text/plain; charset=utf-8",
+      "cache-control": "no-store",
+    });
+    response.end("Forbidden");
+
+    return;
+  }
+
   if (!apiPath(pathname)) {
     web.listener(request, response);
 
@@ -74,30 +90,46 @@ if (!skipMigrations)
 
 // The Worker deployment declares the same triggers from these constants, so a
 // schedule change cannot leave the two hosts firing on different minutes.
+//
+// Railway can restart or (mis)scale the service. A MySQL advisory lock makes
+// one process win each tick; the others log a skip and do no work. The lock is
+// held until this tick's waitUntil work finishes, so a slow backup cannot
+// overlap the next instance's copy.
+const cronLock = createCronLock({
+  databaseUrl,
+  origin,
+  log: (message) => console.log(message),
+});
 const stopCron = startCronScheduler({
   expressions: [DAILY_CRON, HOURLY_CRON],
   trigger: (cron) =>
-    Effect.gen(function* () {
-      // Only work registered by this tick may hold the overlap guard. Request
-      // analytics and other process-wide work stay in the shutdown collector.
-      const tickTasks = backgroundTasks.fork();
+    cronLock
+      .run(
+        Effect.gen(function* () {
+          // Only work registered by this tick may hold the overlap guard.
+          // Request analytics and other process-wide work stay in the shutdown
+          // collector.
+          const tickTasks = backgroundTasks.fork();
 
-      yield* Effect.promise(() =>
-        api.scheduled(
-          // SAFETY: `ScheduledController` only requires the cron expression and
-          // schedule time for these handlers; `noRetry` is a no-op in-process.
-          {
-            cron,
-            scheduledTime: Date.now(),
-            noRetry: () => {},
-          },
-          { ...context, waitUntil: tickTasks.waitUntil, signal: tickTasks.signal },
-        ),
-      );
-      // scheduled returns after registering Workers waitUntil work. Keep the
-      // scheduler's running guard set until this tick's jobs actually finish.
-      yield* tickTasks.idle();
-    }),
+          yield* Effect.promise(() =>
+            api.scheduled(
+              // SAFETY: `ScheduledController` only requires the cron expression
+              // and schedule time for these handlers; `noRetry` is a no-op
+              // in-process.
+              {
+                cron,
+                scheduledTime: Date.now(),
+                noRetry: () => {},
+              },
+              { ...context, waitUntil: tickTasks.waitUntil, signal: tickTasks.signal },
+            ),
+          );
+          // scheduled returns after registering Workers waitUntil work. Keep
+          // the scheduler's running guard set until this tick's jobs finish.
+          yield* tickTasks.idle();
+        }),
+      )
+      .pipe(Effect.asVoid),
   log: (message) => console.log(message),
 });
 

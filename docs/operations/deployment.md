@@ -79,7 +79,9 @@ A self-hosted deployment is unaffected: it sends APNs directly and uses
 The Cloudflare API Worker cannot attach a different client certificate to a
 per-tenant `fetch`, so hosted APNs delivery continues through the relay while
 it runs on Workers. The Node host used by Railway builds the same runtime with
-`directApns()` and a process-lifetime background queue:
+`directApns()` and a process-lifetime background queue. See
+[Railway hosting](/operations/railway) and [CloudFront](/operations/cloudfront)
+for the deployment and edge configuration:
 
 1. Point the Railway API at the same MySQL, R2 endpoint and secrets as the
    Worker. Keep `SERVICES_TOKEN` for billing while both hosts run.

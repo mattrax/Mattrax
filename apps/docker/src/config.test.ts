@@ -4,6 +4,10 @@ import { describe, expect, it } from "vitest";
 import { runtimeConfigFromEnv } from "./config.js";
 
 const compose = readFileSync(join(import.meta.dirname, "..", "docker-compose.yml"), "utf8");
+const dockerfile = readFileSync(join(import.meta.dirname, "..", "Dockerfile"), "utf8");
+const packageJson = JSON.parse(
+  readFileSync(join(import.meta.dirname, "..", "package.json"), "utf8"),
+) as { readonly scripts?: { readonly [name: string]: string | undefined } };
 const selfHostingDocs = readFileSync(
   join(import.meta.dirname, "..", "..", "..", "docs", "operations", "self-hosting.md"),
   "utf8",
@@ -64,6 +68,20 @@ const base = {
   DATA_DIR: "/data",
 };
 
+describe("self-hosted image layout", () => {
+  it("runs the prebuilt host bundle instead of TypeScript source", () => {
+    expect(packageJson.scripts?.["build:server"]).toContain("vite.server.config.ts");
+    expect(dockerfile).toContain("pnpm docker build:server");
+    expect(dockerfile).toContain('CMD ["server/server.js"]');
+    expect(dockerfile).not.toContain('CMD ["src/server.ts"]');
+  });
+
+  it("uses the liveness endpoint for the container healthcheck", () => {
+    expect(dockerfile).toContain("/api/health");
+    expect(dockerfile).toContain("HEALTHCHECK");
+  });
+});
+
 describe("self-host runtime configuration", () => {
   it("decodes defaults and validates the database URL", () => {
     expect(runtimeConfigFromEnv(base)).toEqual({
@@ -74,6 +92,7 @@ describe("self-host runtime configuration", () => {
       databaseUrl: base.DATABASE_URL,
       dataDirectory: "/data",
       skipMigrations: false,
+      edge: { mode: "off" },
     });
   });
 
@@ -95,6 +114,32 @@ describe("self-host runtime configuration", () => {
         TRUSTED_DEVICE_IDENTITY_PEERS: "127.0.0.1,::1",
       }).port,
     ).toBe(8080);
+  });
+
+  it("requires a strong origin secret when edge mode is enabled", () => {
+    expect(() => runtimeConfigFromEnv({ ...base, MATTRAX_EDGE: "cloudfront" })).toThrow(
+      /MATTRAX_EDGE_ORIGIN_SECRET/,
+    );
+    expect(() =>
+      runtimeConfigFromEnv({
+        ...base,
+        MATTRAX_EDGE: "cloudfront",
+        MATTRAX_EDGE_ORIGIN_SECRET: "short",
+      }),
+    ).toThrow(/at least 32/);
+    expect(
+      runtimeConfigFromEnv({
+        ...base,
+        MATTRAX_EDGE: "cloudfront",
+        MATTRAX_EDGE_ORIGIN_SECRET: "a".repeat(48),
+      }).edge,
+    ).toEqual({ mode: "cloudfront", originSecret: "a".repeat(48) });
+  });
+
+  it("rejects an unknown edge adapter before startup", () => {
+    expect(() => runtimeConfigFromEnv({ ...base, MATTRAX_EDGE: "cloudflare" })).toThrow(
+      /MATTRAX_EDGE/,
+    );
   });
 
   it.each([

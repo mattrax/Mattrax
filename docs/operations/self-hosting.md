@@ -369,6 +369,8 @@ would ship the files twice. Licences are kept.
 | `TRUST_DEVICE_IDENTITY_HEADERS` | no         | Set to `1` when a TLS proxy forwards verified device certificates.                              |
 | `TRUSTED_DEVICE_IDENTITY_PEERS` | with trust | Comma-separated numeric proxy addresses allowed to supply device identity.                      |
 | `TRUST_PROXY_HEADERS`           | no         | Set to `1` when the proxy overwrites `X-Forwarded-For`; used for rate limits and audit IPs.     |
+| `MATTRAX_EDGE`                  | no         | `cloudfront` opts in to the CloudFront adapter; leave unset for a normal proxy.                 |
+| `MATTRAX_EDGE_ORIGIN_SECRET`    | with edge  | At least 32 characters, matching the CloudFront origin custom header.                           |
 | `MATTRAX_BIND_ADDRESS`          | no         | Compose host bind address; defaults to `127.0.0.1`. Use a private interface for a remote proxy. |
 | `PORT`                          | no         | HTTP port inside the container. Defaults to `8080`.                                             |
 | `DATA_DIR`                      | no         | Object storage and runtime state. Defaults to `/data`.                                          |

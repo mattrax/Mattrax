@@ -32,7 +32,7 @@
     "lint:fix": "effect-tsgo oxlint --fix",
     "bundle:check": "tsx packages/config/scripts/bundle-budget.ts",
     "lighthouse": "pnpm --filter @mattrax/web build:selfhost && lhci autorun --config=packages/config/lighthouserc.cjs",
-    "build:selfhost": "pnpm doc:build && pnpm docker build:api && pnpm --filter @mattrax/web build:selfhost && node apps/docker/scripts/stage.ts . dist-selfhost",
+    "build:selfhost": "pnpm doc:build && pnpm docker build:api && pnpm docker build:server && pnpm --filter @mattrax/web build:selfhost && node apps/docker/scripts/stage.ts . dist-selfhost",
     "license:issue": "pnpm cloud license:issue",
     "cloud": "pnpm --filter @mattrax/cloud --",
     "docker": "pnpm --filter @mattrax/docker --",

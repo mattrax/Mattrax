@@ -191,4 +191,42 @@ describe("services URL environment resolution", () => {
       },
     );
   });
+
+  describe("CloudFront edge adapter", () => {
+    it("stays off unless explicitly enabled", () => {
+      expect(resolveApiEnv(base)).toMatchObject({
+        MATTRAX_EDGE: undefined,
+        MATTRAX_EDGE_ORIGIN_SECRET: undefined,
+      });
+    });
+
+    it("requires the origin secret when CloudFront is enabled", () => {
+      expect(() => resolveApiEnv({ ...base, MATTRAX_EDGE: "cloudfront" })).toThrow(
+        /MATTRAX_EDGE_ORIGIN_SECRET/,
+      );
+    });
+
+    it("rejects an unknown adapter and a short origin secret", () => {
+      expect(() => resolveApiEnv({ ...base, MATTRAX_EDGE: "cloudflare" })).toThrow(/MATTRAX_EDGE/);
+      expect(() =>
+        resolveApiEnv({
+          ...base,
+          MATTRAX_EDGE: "cloudfront",
+          MATTRAX_EDGE_ORIGIN_SECRET: "too-short",
+        }),
+      ).toThrow(/at least 32/);
+    });
+
+    it("normalizes a valid edge configuration", () => {
+      const secret = "a".repeat(48);
+
+      expect(
+        resolveApiEnv({
+          ...base,
+          MATTRAX_EDGE: " CloudFront ",
+          MATTRAX_EDGE_ORIGIN_SECRET: `  ${secret}  `,
+        }),
+      ).toMatchObject({ MATTRAX_EDGE: "cloudfront", MATTRAX_EDGE_ORIGIN_SECRET: secret });
+    });
+  });
 });

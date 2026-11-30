@@ -14,6 +14,8 @@ export type LocalRateLimiterOptions = {
   readonly maxEntries?: number;
   /** Trust a reverse proxy that appends the client address it saw. */
   readonly trustForwarded?: boolean;
+  /** Trust the Node boundary's CloudFront viewer-address marker. */
+  readonly trustEdgeVerified?: boolean;
 };
 
 const DEFAULT_MAX_ENTRIES = 10_000;
@@ -91,5 +93,11 @@ export const localConsumer = ({
  */
 export const RateLimiterLocal = (options: LocalRateLimiterOptions = {}) =>
   Layer.succeed(RateLimiter, {
-    check: checkWith({ trustForwarded: options.trustForwarded ?? false }, localConsumer(options)),
+    check: checkWith(
+      {
+        trustForwarded: options.trustForwarded ?? false,
+        trustEdgeVerified: options.trustEdgeVerified ?? false,
+      },
+      localConsumer(options),
+    ),
   });

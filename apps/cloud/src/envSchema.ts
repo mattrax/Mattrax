@@ -1,4 +1,5 @@
 import { DateTime, Option, Schema } from "effect";
+import { resolveEdgeConfig } from "@mattrax/cloud-services";
 import { parseServicesUrl } from "@mattrax/cloud-services/services";
 import { parseTrustedPeerAddresses } from "./trustedPeer.js";
 
@@ -234,6 +235,14 @@ const ApiEnvSchema = Schema.Struct({
   /** Trust `x-forwarded-for`/`x-real-ip`; set only behind a stripping proxy. */
   TRUST_PROXY_HEADERS: Schema.optional(nonEmptyString),
   /**
+   * Opt in to the CloudFront adapter. `cloudfront` expects the Node boundary
+   * to verify the origin secret and mark the request. Unset keeps the Worker
+   * and self-hosted proxy paths unchanged.
+   */
+  MATTRAX_EDGE: Schema.optional(Schema.Literal("cloudfront")),
+  /** Shared secret CloudFront adds as `x-mattrax-edge-secret` at the origin. */
+  MATTRAX_EDGE_ORIGIN_SECRET: Schema.optional(nonEmptyString),
+  /**
    * How long repeated device check-ins fold into one `mdm.checkin` audit row,
    * in seconds. Defaults to 900 (15 minutes); `0` records every check-in.
    * State changes (enrollment, policy delivery, command results, failures) are
@@ -353,6 +362,8 @@ const RawApiEnvSchema = Schema.Struct({
   TRUST_DEVICE_IDENTITY_HEADERS: optionalString,
   TRUSTED_DEVICE_IDENTITY_PEERS: optionalString,
   TRUST_PROXY_HEADERS: optionalString,
+  MATTRAX_EDGE: optionalString,
+  MATTRAX_EDGE_ORIGIN_SECRET: optionalString,
   MDM_AUDIT_CHECKIN_COALESCE_SECONDS: optionalString,
   SOFA_FEED_URL: optionalString,
   SOFA_FEED_CACHE_SECONDS: optionalString,
@@ -386,6 +397,9 @@ const trimmedStringAsUndefined = (value: string | undefined) => {
 
 export const resolveApiEnv = (source: unknown) => {
   const rawEnv = Schema.decodeUnknownSync(RawApiEnvSchema)(source);
+  // Validate the opt-in edge mode before accepting any traffic. A typo or a
+  // missing origin secret must stop startup, not silently trust caller headers.
+  const edge = resolveEdgeConfig(rawEnv.MATTRAX_EDGE, rawEnv.MATTRAX_EDGE_ORIGIN_SECRET);
 
   // For now this is only used for runtime validation, so transformations aren't safe.
   const env = Schema.decodeUnknownSync(ApiEnvSchema)({
@@ -473,6 +487,8 @@ export const resolveApiEnv = (source: unknown) => {
     TRUST_DEVICE_IDENTITY_HEADERS: emptyStringAsUndefined(rawEnv.TRUST_DEVICE_IDENTITY_HEADERS),
     TRUSTED_DEVICE_IDENTITY_PEERS: trimmedStringAsUndefined(rawEnv.TRUSTED_DEVICE_IDENTITY_PEERS),
     TRUST_PROXY_HEADERS: emptyStringAsUndefined(rawEnv.TRUST_PROXY_HEADERS),
+    MATTRAX_EDGE: edge.mode === "cloudfront" ? "cloudfront" : undefined,
+    MATTRAX_EDGE_ORIGIN_SECRET: edge.mode === "cloudfront" ? edge.originSecret : undefined,
     MDM_AUDIT_CHECKIN_COALESCE_SECONDS: emptyStringAsUndefined(
       rawEnv.MDM_AUDIT_CHECKIN_COALESCE_SECONDS,
     ),

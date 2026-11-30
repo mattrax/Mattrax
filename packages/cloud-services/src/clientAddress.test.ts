@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { boundedClientAddress, clientAddress } from "./clientAddress.js";
+import {
+  boundedClientAddress,
+  clientAddress,
+  cloudFrontViewerAddress,
+  isValidClientAddress,
+} from "./clientAddress.js";
 
 const headers = (record: Record<string, string>) => record;
 
@@ -57,5 +62,45 @@ describe("trusted client address", () => {
     const requestHeaders = new Headers({ "cf-connecting-ip": "203.0.113.5" });
 
     expect(clientAddress(requestHeaders, { cloudflare: true })).toBe("203.0.113.5");
+  });
+});
+
+describe("CloudFront viewer address", () => {
+  it("extracts an IPv4 address from CloudFront's address:port value", () => {
+    expect(cloudFrontViewerAddress("203.0.113.42:51515")).toBe("203.0.113.42");
+    expect(cloudFrontViewerAddress("203.0.113.42")).toBe("203.0.113.42");
+  });
+
+  it("extracts an IPv6 address from brackets and keeps the whole host", () => {
+    expect(cloudFrontViewerAddress("[2001:db8:85a3::8a2e:370:7334]:443")).toBe(
+      "2001:db8:85a3::8a2e:370:7334",
+    );
+    expect(cloudFrontViewerAddress("[::1]:443")).toBe("::1");
+    expect(cloudFrontViewerAddress("2001:db8:85a3::8a2e:370:7334")).toBe(
+      "2001:db8:85a3::8a2e:370:7334",
+    );
+  });
+
+  it("rejects malformed or ambiguous values instead of storing them", () => {
+    for (const value of [
+      undefined,
+      "",
+      "not-an-ip",
+      "203.0.113.42:not-a-port",
+      "203.0.113.42:0",
+      "203.0.113.42:65536",
+      "[2001:db8::1]",
+      "[2001:db8::1]:bad",
+      "[2001:db8::1",
+      "2001:db8::1:extra",
+    ])
+      expect(cloudFrontViewerAddress(value)).toBeNull();
+  });
+
+  it("validates an already-extracted boundary address", () => {
+    expect(isValidClientAddress("203.0.113.42")).toBe(true);
+    expect(isValidClientAddress(" 2001:db8::1 ")).toBe(true);
+    expect(isValidClientAddress("203.0.113.42:443")).toBe(false);
+    expect(isValidClientAddress(undefined)).toBe(false);
   });
 });
