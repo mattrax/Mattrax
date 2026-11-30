@@ -758,9 +758,10 @@ export default function ApprovalsSettingsPage() {
 
             <p class="text-xs leading-5 text-muted-foreground">
               Approvers also need <span class="font-mono">approvals.write</span>. API tokens can
-              request approval but can never approve. Account-wide tokens can only be created by
-              platform administrators, so tenant members always create a token this policy can
-              govern. Requests expire after 24 hours.
+              request approval but can never approve. An account-wide token works in every tenant
+              the account belongs to, so if any of those tenants has an{" "}
+              <span class="font-mono">api-token.create</span> policy, that tenant reviews the
+              request. Requests expire after 24 hours.
             </p>
 
             <ErrorText error={savePolicy.error} />

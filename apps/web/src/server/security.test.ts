@@ -725,7 +725,7 @@ describe("redirect rules", () => {
   });
 
   it("moves legacy dashboard paths", () => {
-    for (const source of ["/app", "/app/*", "/instances", "/instances/*", "/admin"]) {
+    for (const source of ["/app", "/app/*", "/instances", "/instances/*", "/admin", "/admin/*"]) {
       expect(rules).toContainEqual([source, "/dashboard", "308"]);
     }
   });

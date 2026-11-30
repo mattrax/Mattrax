@@ -98,7 +98,7 @@ test.describe("worker security and caching", () => {
   });
 
   test("legacy dashboard paths redirect permanently", async ({ request }) => {
-    for (const pathname of ["/app", "/instances", "/admin"]) {
+    for (const pathname of ["/app", "/instances", "/admin", "/admin/accounts"]) {
       const response = await request.get(pathname, { maxRedirects: 0 });
 
       expect(response.status(), pathname).toBe(308);

@@ -51,7 +51,15 @@ const productionSourceFiles = (): ReadonlyArray<string> => {
       }
 
       if (!/\.[cm]?[jt]sx?$/.test(entry.name)) continue;
-      if (!path.split(sep).includes("src")) continue;
+      if (/\.(test|spec)\.[cm]?[jt]sx?$/.test(entry.name)) continue;
+
+      // Source trees plus the build/deployment configs at a package or app
+      // root, such as `apps/cloud/cloudflare.config.ts`. Those configs declare
+      // the environment surface the scan must cover too.
+      const inSourceTree = path.split(sep).includes("src");
+      const isBuildConfig = /\.config\.[cm]?[jt]s$/.test(entry.name);
+
+      if (!inSourceTree && !isBuildConfig) continue;
 
       files.push(path);
     }
@@ -62,7 +70,17 @@ const productionSourceFiles = (): ReadonlyArray<string> => {
   return files;
 };
 
-const superadminReference = /superadmin/i;
+const superadminReference = /super[\s-]?admin/i;
+
+/**
+ * Google Workspace domain-wide delegation impersonates a Workspace
+ * "super-admin". That is an unrelated Google role, so strip the qualified
+ * phrase before scanning for the removed platform role.
+ */
+const withoutWorkspaceDelegation = (text: string) =>
+  text
+    .replaceAll(/Google Workspace super-admin/gi, "")
+    .replaceAll(/Workspace super-admin/gi, "");
 
 describe("superadmin product removal", () => {
   it("is not referenced by any production module except the dormant schema", () => {
@@ -70,7 +88,7 @@ describe("superadmin product removal", () => {
       .filter(
         (file) =>
           file !== compatibilitySchema &&
-          superadminReference.test(readFileSync(file, "utf8")),
+          superadminReference.test(withoutWorkspaceDelegation(readFileSync(file, "utf8"))),
       )
       .map((file) => relative(repoRoot, file))
       .sort();

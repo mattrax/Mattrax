@@ -1039,8 +1039,6 @@ export function AppShell(props: {
 
     if (path === "/account") return "Account";
 
-    if (path === "/admin/accounts") return "Platform accounts";
-
     if (path === "/tenants/new") return "Create tenant";
 
     if (path === "/dashboard") return "Tenant";
