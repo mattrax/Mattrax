@@ -347,7 +347,7 @@ export const PERMISSION_GROUPS: ReadonlyArray<{
  * This is exported through the browser-safe `/client` surface because the role
  * editor uses the same set to disable controls the API would reject.
  */
-export const OWNER_ONLY_PERMISSIONS: ReadonlySet<string> = new Set([
+export const OWNER_ONLY_PERMISSIONS: ReadonlySet<Permission> = new Set([
   "tenant.delete",
   "tenant.export",
   "backups.read",

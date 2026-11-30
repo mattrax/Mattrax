@@ -1,16 +1,12 @@
-import { createHash } from "node:crypto";
-import { readdir, readFile } from "node:fs/promises";
-import path from "node:path";
 import { Effect } from "effect";
 import mysql from "mysql2/promise";
 import {
   databaseConfigFromUrl,
-  folderMillis,
-  hasErrnoCode,
   mysqlConnectionOptions,
   runMigrations,
 } from "@mattrax/cloud-services";
-import type { Migration, MigrateOptions } from "@mattrax/cloud-services";
+import type { MigrateOptions } from "@mattrax/cloud-services";
+import { readMigrations } from "@mattrax/cloud-services/migrations-node";
 
 /**
  * Drizzle stores one folder per migration and one row per applied folder.
@@ -18,35 +14,7 @@ import type { Migration, MigrateOptions } from "@mattrax/cloud-services";
  * working against a database that was first provisioned by the container.
  */
 
-export const readMigrations = async (directory: string): Promise<Migration[]> => {
-  const entries = await readdir(directory, { withFileTypes: true });
-  const migrations: Migration[] = [];
-
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-
-    const file = path.join(directory, entry.name, "migration.sql");
-
-    try {
-      const sql = await readFile(file, "utf8");
-      migrations.push({
-        name: entry.name,
-        statements: sql
-          .split("--> statement-breakpoint")
-          .map((statement) => statement.trim())
-          .filter(Boolean),
-        hash: createHash("sha256").update(sql).digest("hex"),
-        createdAt: folderMillis(entry.name),
-      });
-    } catch (error) {
-      if (!hasErrnoCode(error, "ENOENT")) throw error;
-    }
-  }
-
-  migrations.sort((left, right) => left.name.localeCompare(right.name));
-
-  return migrations;
-};
+export { readMigrations };
 
 export const migrate = async ({
   databaseUrl,

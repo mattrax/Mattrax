@@ -345,6 +345,10 @@ export type ProvisioningParam = typeof ProvisioningParam.Type;
 /**
  * The recursive shape is private: the exported type below is derived from the
  * schema, so the two cannot describe different fields.
+ *
+ * `Schema.Tree` only models arrays and records of one node, so it cannot carry
+ * the per-field SOAP annotations (`soapAttribute`/`soapElementName`) that this
+ * WAP characteristic needs. Keep the explicit `Schema.suspend` recursion.
  */
 type ProvisioningCharacteristicShape = {
   readonly type: string;

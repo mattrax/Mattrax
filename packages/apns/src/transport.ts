@@ -43,6 +43,17 @@ export const ApnsRelayPushRequest = Schema.Struct({
 
 export type ApnsRelayPushRequest = typeof ApnsRelayPushRequest.Type;
 
+/**
+ * The relay client may omit the certificate fields when the transport has
+ * defaults, so its wire body keeps the same shape with optional credentials.
+ * The relay itself upgrades this to {@link ApnsRelayPushRequest}.
+ */
+const ApnsRelayPushBody = Schema.Struct({
+  ...ApnsRelayPushRequest.fields,
+  certPem: Schema.optional(Schema.String),
+  privateKeyPem: Schema.optional(Schema.String),
+});
+
 export type ApnsPushTransport = {
   readonly name: string;
   /** Whether this deployment can actually deliver pushes. */
@@ -345,13 +356,7 @@ export function RelayPushTransport(options: RelayPushTransportOptions): ApnsPush
     available: Boolean(options.secret || options.token),
     push: (input) =>
       Effect.gen(function* () {
-        const body = JSON.stringify({
-          pushToken: input.pushToken,
-          pushMagic: input.pushMagic,
-          topic: input.topic,
-          certPem: input.certPem,
-          privateKeyPem: input.privateKeyPem,
-        });
+        const body = JSON.stringify(Schema.encodeSync(ApnsRelayPushBody)(input));
 
         const headers: Record<string, string> = {};
 

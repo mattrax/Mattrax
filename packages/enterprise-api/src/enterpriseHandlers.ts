@@ -2951,8 +2951,8 @@ export const createEnterpriseService = ({
         );
 
       if (!isBuiltInOwnerMember(ctx.member)) {
-        const ownerOnly = permissions.filter((permission) =>
-          OWNER_ONLY_PERMISSIONS.has(permission),
+        const ownerOnly = permissions.filter(
+          (permission) => isPermission(permission) && OWNER_ONLY_PERMISSIONS.has(permission),
         );
 
         if (ownerOnly.length)
