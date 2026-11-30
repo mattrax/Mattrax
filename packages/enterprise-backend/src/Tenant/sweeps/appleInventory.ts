@@ -1,4 +1,5 @@
 import { Effect } from "effect";
+import type { HttpClient } from "effect/http";
 import { Db } from "@mattrax/enterprise-core";
 import { refreshAppleLocalAccounts, refreshAppleSecurityInfo } from "@mattrax/mdm-core";
 import { refreshAppleApplicationInventory } from "../../Device/appleInventory.ts";
@@ -46,7 +47,7 @@ export type AppleInventorySweepResult = {
  */
 export const runAppleInventorySweep = (
   options: AppleInventorySweepOptions = {},
-): Effect.Effect<AppleInventorySweepResult, unknown, Db> =>
+): Effect.Effect<AppleInventorySweepResult, unknown, Db | HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const db = yield* Db;
     const now = options.now ?? new Date();

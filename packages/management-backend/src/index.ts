@@ -1,5 +1,6 @@
 import type { Effect } from "effect";
 import { Schema, Context } from "effect";
+import type { HttpClient } from "effect/http";
 import {
   WindowsEnrollmentResult,
   WindowsFailurePhase,
@@ -15,6 +16,12 @@ import {
   WindowsSyncMLSource,
   WindowsSyncMLTarget,
 } from "@mattrax/dm-windows/syncml-schema";
+
+/**
+ * Device-facing management work may emit an audit webhook, so every
+ * implementation can resolve the outbound client from the request context.
+ */
+type ManagementBackendEffect<A, E = never> = Effect.Effect<A, E, HttpClient.HttpClient>;
 
 export class ManagementNotSupported extends Schema.TaggedError<ManagementNotSupported>()(
   "ManagementNotSupported",
@@ -457,10 +464,10 @@ export declare namespace ManagementBackend {
     readonly appleDeviceEvent: (
       scope: CheckinScope,
       event: AppleDeviceEvent,
-    ) => Effect.Effect<void | AppleDeviceEventResult, AppleDeviceEventError>;
+    ) => ManagementBackendEffect<void | AppleDeviceEventResult, AppleDeviceEventError>;
     readonly getAppleBootstrapToken: (
       scope: CheckinScope,
-    ) => Effect.Effect<string | null, ManagementError>;
+    ) => ManagementBackendEffect<string | null, ManagementError>;
     /**
      * Answer Apple's `ReturnToService` check-in. Apple sends this before erasing
      * an ADE device that is configured for return to service; the response
@@ -469,7 +476,7 @@ export declare namespace ManagementBackend {
      */
     readonly appleReturnToServiceConfiguration: (
       scope: CheckinScope,
-    ) => Effect.Effect<
+    ) => ManagementBackendEffect<
       AppleReturnToServiceConfiguration,
       ManagementError
     >;
@@ -477,15 +484,15 @@ export declare namespace ManagementBackend {
     // Regular device checkin: returns what the device should do next (imperative)
     readonly appleManagementCheckin: (
       scope: CheckinScope,
-    ) => Effect.Effect<ManagementManifest, AppleCheckinError>;
+    ) => ManagementBackendEffect<ManagementManifest, AppleCheckinError>;
 
     // DDM sub-endpoint handlers (device-initiated)
     readonly getAppleDeclarationTokens: (
       scope: CheckinScope,
-    ) => Effect.Effect<DdmTokens, ManagementError>;
+    ) => ManagementBackendEffect<DdmTokens, ManagementError>;
     readonly getAppleDeclarationItems: (
       scope: CheckinScope,
-    ) => Effect.Effect<
+    ) => ManagementBackendEffect<
       DdmDeclarationItems,
       ManagementError
     >;
@@ -493,7 +500,7 @@ export declare namespace ManagementBackend {
       scope: CheckinScope,
       type: string,
       identifier: string,
-    ) => Effect.Effect<
+    ) => ManagementBackendEffect<
       Schema.JsonObject | null,
       ManagementError
     >;
@@ -501,7 +508,7 @@ export declare namespace ManagementBackend {
       identityCertificate: string | undefined,
       identifier: string,
       token?: string,
-    ) => Effect.Effect<
+    ) => ManagementBackendEffect<
       { content: Uint8Array; contentType: string } | null,
       ManagementError
     >;
@@ -517,7 +524,7 @@ export declare namespace ManagementBackend {
       identityCertificate: string | undefined,
       identifier: string,
       token?: string,
-    ) => Effect.Effect<
+    ) => ManagementBackendEffect<
       { content: Uint8Array; contentType: string } | null,
       ManagementError
     >;
@@ -530,54 +537,54 @@ export declare namespace ManagementBackend {
       policyId: string,
       kind: string,
       deviceId: string,
-    ) => Effect.Effect<
+    ) => ManagementBackendEffect<
       { content: Uint8Array; contentType: string } | null,
       ManagementError
     >;
 
     readonly windowsDiscovery: (
       request: WindowsDiscoveryRequest,
-    ) => Effect.Effect<
+    ) => ManagementBackendEffect<
       WindowsDiscoveryResponse,
       ManagementError
     >;
     readonly getWindowsEnrollmentPolicy: (
       authToken: string,
       context?: WindowsEnrollmentContext,
-    ) => Effect.Effect<
+    ) => ManagementBackendEffect<
       WindowsEnrollmentPolicy,
       ManagementError
     >;
     readonly windowsEnroll: (
       request: WindowsEnrollmentRequest,
-    ) => Effect.Effect<
+    ) => ManagementBackendEffect<
       WindowsEnrollmentResult,
       ManagementError
     >;
     readonly windowsManagementCheckin: (
       scope: WindowsManagementScope,
       request: WindowsManagementRequest,
-    ) => Effect.Effect<
+    ) => ManagementBackendEffect<
       WindowsManagementResponse,
       ManagementError
     >;
     readonly windowsDeviceEvent: (
       scope: WindowsManagementScope,
       event: WindowsDeviceEvent,
-    ) => Effect.Effect<void, ManagementError>;
+    ) => ManagementBackendEffect<void, ManagementError>;
     /**
      * Persist an Apple check-in failure the protocol layer detected (an
      * unparseable payload, a bad signature or an invalid DDM report). Optional
      * so protocol adapters without a database (the compliance harness) keep
      * working; the 400 the device receives is never affected.
      */
-    readonly appleRecordFailure?: (report: AppleFailureReport) => Effect.Effect<void>;
+    readonly appleRecordFailure?: (report: AppleFailureReport) => ManagementBackendEffect<void>;
     /**
      * Persist a fault that never reached the Windows backend (bad SOAP/SyncML).
      * Optional so protocol adapters without a database (the compliance harness)
      * keep working; the fault response is never affected.
      */
-    readonly windowsRecordFailure?: (report: WindowsFailureReport) => Effect.Effect<void>;
+    readonly windowsRecordFailure?: (report: WindowsFailureReport) => ManagementBackendEffect<void>;
   };
 }
 

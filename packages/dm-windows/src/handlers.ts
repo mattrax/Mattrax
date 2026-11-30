@@ -1,5 +1,5 @@
 import { Cause, Effect, Layer, Schema } from "effect";
-import type { HttpServerRequest } from "effect/http";
+import type { HttpClient, HttpServerRequest } from "effect/http";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import { WindowsMdmError, WindowsMdmService } from "./service.js";
 import type { WindowsMdmRequestContext } from "./service.js";
@@ -44,7 +44,7 @@ const fallbackFaultEnvelope = (message: string) =>
 function encodeFault(
   service: WindowsMdmService.Service,
   message: string,
-): Effect.Effect<string, never> {
+): Effect.Effect<string, never, HttpClient.HttpClient> {
   return service.fault(message).pipe(
     Effect.catchCause((cause) =>
       Cause.hasInterrupts(cause)
@@ -95,7 +95,7 @@ function soapHandler(
     service: WindowsMdmService.Service,
     body: string,
     context: WindowsMdmRequestContext,
-  ) => Effect.Effect<string, unknown>,
+  ) => Effect.Effect<string, unknown, HttpClient.HttpClient>,
 ) {
   return (request: HttpServerRequest.HttpServerRequest) =>
     Effect.gen(function* () {

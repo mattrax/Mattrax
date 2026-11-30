@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Effect, Layer } from "effect";
-import { HttpRouter } from "effect/http";
+import { FetchHttpClient, HttpRouter } from "effect/http";
 import {
   AppleMdmConfig,
   AppleMdmServicesLive,
@@ -114,7 +114,10 @@ const makeHandler = (observedFingerprints: Array<string | undefined>) => {
       ),
     ),
   );
-  const appLayer = appleMdmRoutesWith().pipe(Layer.provideMerge(serviceLayer));
+  const appLayer = appleMdmRoutesWith().pipe(
+    Layer.provideMerge(serviceLayer),
+    Layer.provideMerge(FetchHttpClient.layer),
+  );
 
   return HttpRouter.toWebHandler(appLayer);
 };

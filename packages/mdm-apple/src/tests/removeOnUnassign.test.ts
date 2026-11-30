@@ -1,4 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { HttpClientTest } from "./httpClient.js";
+
+const runTest = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.runPromise(effect.pipe(Effect.provide(HttpClientTest)) as Effect.Effect<A, E, never>);
 import { Effect } from "effect";
 import { schema } from "@mattrax/enterprise-core";
 import { MdmOrigin } from "@mattrax/management-backend";
@@ -127,7 +131,7 @@ describe("remove on unassign at check-in", () => {
   it("queues RemoveApplication when group membership removal left the app installed", async () => {
     const { db, backend } = setup();
 
-    await Effect.runPromise(backend.appleManagementCheckin(scope));
+    await runTest(backend.appleManagementCheckin(scope));
 
     const command = db.store.device_command?.find((row) => row.requestType === "RemoveApplication");
 
@@ -145,7 +149,7 @@ describe("remove on unassign at check-in", () => {
   it("keeps an app that a policy still delivers", async () => {
     const { db, backend } = setup({ withPolicy: true });
 
-    await Effect.runPromise(backend.appleManagementCheckin(scope));
+    await runTest(backend.appleManagementCheckin(scope));
 
     expect(
       (db.store.device_command ?? []).some((row) => row.requestType === "RemoveApplication"),
@@ -156,7 +160,7 @@ describe("remove on unassign at check-in", () => {
   it("does not remove an app Mattrax has no install provenance for", async () => {
     const { db, backend } = setup({ withProvenance: false });
 
-    await Effect.runPromise(backend.appleManagementCheckin(scope));
+    await runTest(backend.appleManagementCheckin(scope));
 
     expect(
       (db.store.device_command ?? []).some((row) => row.requestType === "RemoveApplication"),

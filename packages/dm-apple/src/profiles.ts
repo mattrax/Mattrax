@@ -1,4 +1,5 @@
 import { Context, Effect, Layer, Schema } from "effect";
+import type { HttpClient } from "effect/http";
 import { ManagementBackend } from "@mattrax/management-backend";
 import { PlistValue, serializePlist } from "@mattrax/plist";
 import { AppleMdmConfig } from "./config.js";
@@ -30,7 +31,11 @@ export class AppleProfiles extends Context.Service<AppleProfiles, AppleProfiles.
       token: string | undefined,
       deviceId: string | undefined,
       expiresAt: number | undefined,
-    ): Effect.Effect<{ content: Uint8Array; contentType: string } | null, MdmError> =>
+    ): Effect.Effect<
+      { content: Uint8Array; contentType: string } | null,
+      MdmError,
+      HttpClient.HttpClient
+    > =>
       Effect.gen(function* () {
         const secret = profileSecret();
 
@@ -90,7 +95,11 @@ export declare namespace AppleProfiles {
       token: string | undefined,
       deviceId: string | undefined,
       expiresAt: number | undefined,
-    ) => Effect.Effect<{ content: Uint8Array; contentType: string } | null, MdmError>;
+    ) => Effect.Effect<
+      { content: Uint8Array; contentType: string } | null,
+      MdmError,
+      HttpClient.HttpClient
+    >;
   };
 }
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Effect, Schema } from "effect";
+import { HttpClient } from "effect/http";
 import {
   MdmOrigin,
   ManagementBackend,
@@ -7,6 +8,19 @@ import {
   UnknownDevice,
 } from "./index.js";
 import { makeWindowsCheckinPort } from "./windowsCheckinPort.js";
+
+const httpClient = HttpClient.make(() =>
+  Effect.die(new Error("unexpected HTTP request in Windows port test")),
+);
+
+const runTest = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.runPromise(
+    effect.pipe(Effect.provideService(HttpClient.HttpClient, httpClient)) as Effect.Effect<
+      A,
+      E,
+      never
+    >,
+  );
 
 type Backend = ManagementBackend.Service;
 
@@ -99,7 +113,7 @@ describe("WindowsCheckinPort from ManagementBackend", () => {
       }),
     );
 
-    const result = await Effect.runPromise(
+    const result = await runTest(
       port.discovery({
         emailAddress: "user@example.com",
         requestVersion: "5.0",
@@ -148,7 +162,7 @@ describe("WindowsCheckinPort from ManagementBackend", () => {
       }),
     );
 
-    const result = await Effect.runPromise(
+    const result = await runTest(
       port.policy({
         authToken: "policy-token",
         tenantToken: "tenant-token",
@@ -187,7 +201,7 @@ describe("WindowsCheckinPort from ManagementBackend", () => {
       }),
     );
 
-    await Effect.runPromise(port.enroll(enrollment));
+    await runTest(port.enroll(enrollment));
 
     expect(received).toMatchObject(identity);
     expect(received?.mdmOrigin).toBeInstanceOf(MdmOrigin);
@@ -214,7 +228,7 @@ describe("WindowsCheckinPort from ManagementBackend", () => {
       }),
     );
 
-    const response = await Effect.runPromise(port.checkin(checkin));
+    const response = await runTest(port.checkin(checkin));
 
     expect(received?.scope).toMatchObject({
       deviceId: "device-1",
@@ -241,7 +255,7 @@ describe("WindowsCheckinPort from ManagementBackend", () => {
       }),
     );
 
-    await Effect.runPromise(port.checkin(checkin));
+    await runTest(port.checkin(checkin));
 
     expect(events).toEqual([{ _tag: "ManagementCheckin", deviceId: "device-1" }]);
   });
@@ -258,7 +272,7 @@ describe("WindowsCheckinPort from ManagementBackend", () => {
       }),
     );
 
-    const result = await Effect.runPromise(port.checkin(checkin).pipe(Effect.flip));
+    const result = await runTest(port.checkin(checkin).pipe(Effect.flip));
 
     expect(result).toMatchObject({ kind: "unknown_device" });
     expect(events).toEqual([]);
@@ -272,13 +286,13 @@ describe("WindowsCheckinPort from ManagementBackend", () => {
       }),
     );
 
-    const response = await Effect.runPromise(port.checkin(checkin));
+    const response = await runTest(port.checkin(checkin));
 
     expect(response.commands).toEqual([]);
   });
 
   it("reduces backend failures to the protocol decisions on every operation", async () => {
-    const discoveryFailure = await Effect.runPromise(
+    const discoveryFailure = await runTest(
       makeWindowsCheckinPort(
         backend({ windowsDiscovery: () => Effect.fail(new UnknownDevice()) }),
       )
@@ -292,7 +306,7 @@ describe("WindowsCheckinPort from ManagementBackend", () => {
         })
         .pipe(Effect.flip),
     );
-    const recordedFailure = await Effect.runPromise(
+    const recordedFailure = await runTest(
       makeWindowsCheckinPort(
         backend({ windowsDiscovery: () => Effect.fail(new UnknownDevice({ recorded: true })) }),
       )
@@ -306,21 +320,21 @@ describe("WindowsCheckinPort from ManagementBackend", () => {
         })
         .pipe(Effect.flip),
     );
-    const policyFailure = await Effect.runPromise(
+    const policyFailure = await runTest(
       makeWindowsCheckinPort(
         backend({ getWindowsEnrollmentPolicy: () => Effect.fail(new InternalServerError()) }),
       )
         .policy({ authToken: "token" })
         .pipe(Effect.flip),
     );
-    const enrollFailure = await Effect.runPromise(
+    const enrollFailure = await runTest(
       makeWindowsCheckinPort(
         backend({ windowsEnroll: () => Effect.fail(new UnknownDevice()) }),
       )
         .enroll(enrollment)
         .pipe(Effect.flip),
     );
-    const checkinFailure = await Effect.runPromise(
+    const checkinFailure = await runTest(
       makeWindowsCheckinPort(
         backend({ windowsManagementCheckin: () => Effect.fail(new UnknownDevice()) }),
       )
@@ -346,7 +360,7 @@ describe("WindowsCheckinPort from ManagementBackend", () => {
       }),
     );
 
-    await Effect.runPromise(
+    await runTest(
       port.recordFailure!({
         phase: "policy",
         code: "missing_token",
@@ -366,7 +380,7 @@ describe("WindowsCheckinPort from ManagementBackend", () => {
     const port = makeWindowsCheckinPort(backend({ windowsRecordFailure: undefined }));
 
     await expect(
-      Effect.runPromise(
+      runTest(
         port.recordFailure!({
           phase: "command",
           code: "invalid_syncml",

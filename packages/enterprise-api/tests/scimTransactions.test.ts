@@ -1,4 +1,5 @@
 import { Effect, Exit } from "effect";
+import type { HttpClient } from "effect/http";
 import { HttpServerResponse } from "effect/http";
 import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vitest";
@@ -12,6 +13,13 @@ import {
 } from "@mattrax/enterprise-api";
 import type { ScimCreateUserInput } from "@mattrax/enterprise-api";
 import { makeDb, runEffect } from "./helpers.js";
+import { HttpClientTest } from "./httpClient.js";
+
+const runTest = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.runPromise(effect.pipe(Effect.provide(HttpClientTest)) as Effect.Effect<A, E, never>);
+
+const runExitTest = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.runPromiseExit(effect.pipe(Effect.provide(HttpClientTest)) as Effect.Effect<A, E, never>);
 
 const tenantId = "tenant-acme";
 const token = "directory-token";
@@ -47,19 +55,23 @@ const makeScimDb = async (expiresAt: Date | null = null) => {
 const operations = (db: ReturnType<typeof makeDb>) => makeScimOperations(db);
 
 const runOperation = <A, E>(
-  effect: Effect.Effect<A, E>,
+  effect: Effect.Effect<A, E, HttpClient.HttpClient>,
   notifier?: ScimMembershipNotifier["Service"],
 ) =>
   runEffect(
-    notifier ? effect.pipe(Effect.provideService(ScimMembershipNotifier, notifier)) : effect,
+    (notifier ? effect.pipe(Effect.provideService(ScimMembershipNotifier, notifier)) : effect).pipe(
+      Effect.provide(HttpClientTest),
+    ),
   );
 
 const exitOperation = <A, E>(
-  effect: Effect.Effect<A, E>,
+  effect: Effect.Effect<A, E, HttpClient.HttpClient>,
   notifier?: ScimMembershipNotifier["Service"],
 ) =>
-  Effect.runPromiseExit(
-    notifier ? effect.pipe(Effect.provideService(ScimMembershipNotifier, notifier)) : effect,
+  runExitTest(
+    (notifier ? effect.pipe(Effect.provideService(ScimMembershipNotifier, notifier)) : effect).pipe(
+      Effect.provide(HttpClientTest),
+    ),
   );
 
 const createUser = async (
@@ -129,7 +141,7 @@ describe("SCIM transport boundaries", () => {
   it("preserves interruption while reading a request body", async () => {
     const db = await makeScimDb();
     const interrupted = { ...request({ method: "POST" }), json: Effect.interrupt };
-    const exit = await Effect.runPromiseExit(
+    const exit = await runExitTest(
       scimHandler(interrupted).pipe(
         Effect.provideService(Db, db),
         Effect.provideService(ScimOperations, operations(db)),
@@ -142,7 +154,7 @@ describe("SCIM transport boundaries", () => {
   it("uses the Effect clock for token expiry", async () => {
     const db = await makeScimDb(new Date(1_000));
 
-    await Effect.runPromise(
+    await runTest(
       Effect.gen(function* () {
         const before = yield* scimHandler(request({}));
         yield* TestClock.setTime(1_000);

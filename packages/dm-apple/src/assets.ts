@@ -1,4 +1,5 @@
 import { Context, Effect, Layer } from "effect";
+import type { HttpClient } from "effect/http";
 import { ManagementBackend } from "@mattrax/management-backend";
 import { toMdmError } from "./errors.js";
 import { MdmError } from "./schema.js";
@@ -18,7 +19,11 @@ export class AppleAssets extends Context.Service<AppleAssets, AppleAssets.Servic
       identityCertificate: string | undefined,
       identifier: string,
       token?: string,
-    ): Effect.Effect<{ content: Uint8Array; contentType: string } | null, MdmError> =>
+    ): Effect.Effect<
+      { content: Uint8Array; contentType: string } | null,
+      MdmError,
+      HttpClient.HttpClient
+    > =>
       backend.getAppleAsset(identityCertificate, identifier, token).pipe(
         Effect.catchTag("ManagementNotSupported", () => Effect.succeed(null)),
         Effect.catchTag("UnknownDevice", () => Effect.succeed(null)),
@@ -29,7 +34,11 @@ export class AppleAssets extends Context.Service<AppleAssets, AppleAssets.Servic
       identityCertificate: string | undefined,
       identifier: string,
       token?: string,
-    ): Effect.Effect<{ content: Uint8Array; contentType: string } | null, MdmError> =>
+    ): Effect.Effect<
+      { content: Uint8Array; contentType: string } | null,
+      MdmError,
+      HttpClient.HttpClient
+    > =>
       Effect.gen(function* () {
         if (!backend.getAppleManifest) return null;
 
@@ -59,11 +68,19 @@ export declare namespace AppleAssets {
       identityCertificate: string | undefined,
       identifier: string,
       token?: string,
-    ) => Effect.Effect<{ content: Uint8Array; contentType: string } | null, MdmError>;
+    ) => Effect.Effect<
+      { content: Uint8Array; contentType: string } | null,
+      MdmError,
+      HttpClient.HttpClient
+    >;
     readonly handleManifest: (
       identityCertificate: string | undefined,
       identifier: string,
       token?: string,
-    ) => Effect.Effect<{ content: Uint8Array; contentType: string } | null, MdmError>;
+    ) => Effect.Effect<
+      { content: Uint8Array; contentType: string } | null,
+      MdmError,
+      HttpClient.HttpClient
+    >;
   };
 }

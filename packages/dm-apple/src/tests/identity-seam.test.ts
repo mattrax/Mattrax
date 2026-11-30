@@ -13,6 +13,7 @@ import { AppleMdmServicesLive } from "../service.js";
 import { CLIENT_AUTH_EKU_OID, verifyMdmSignature } from "../signature.js";
 import { AppleMdmTopic } from "../topic.js";
 import { AppleMdmTrust } from "../trust.js";
+import { HttpClientTest } from "./httpClient.js";
 import { buildAuthenticatePlist, mockManagementBackend } from "./helpers.js";
 
 const origin = "https://test.mattrax.app";
@@ -226,7 +227,9 @@ const makeHandler = (options: {
     ),
   );
 
-  return HttpRouter.toWebHandler(appleMdmRoutes.pipe(Layer.provideMerge(serviceLayer))).handler;
+  return HttpRouter.toWebHandler(
+    appleMdmRoutes.pipe(Layer.provideMerge(serviceLayer), Layer.provideMerge(HttpClientTest)),
+  ).handler;
 };
 
 const send = async (

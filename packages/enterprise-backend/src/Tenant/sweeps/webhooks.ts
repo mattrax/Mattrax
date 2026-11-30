@@ -1,4 +1,5 @@
 import { Effect } from "effect";
+import type { HttpClient } from "effect/http";
 import { Db } from "@mattrax/enterprise-core";
 import { pruneWebhookDeliveries, retryFailedWebhookDeliveries } from "@mattrax/mdm-core";
 
@@ -33,7 +34,7 @@ export type WebhookSweepResult = {
  */
 export const runWebhookSweep = (
   options: WebhookSweepOptions = {},
-): Effect.Effect<WebhookSweepResult, unknown, Db> =>
+): Effect.Effect<WebhookSweepResult, unknown, Db | HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const db = yield* Db;
     const now = options.now ?? new Date();

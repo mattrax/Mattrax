@@ -1,6 +1,7 @@
 import { GroupId, UserId } from "@mattrax/crypto";
 import { and, eq, inArray } from "drizzle-orm";
 import { Context, Data, DateTime, Effect, Layer, Option } from "effect";
+import type { HttpClient } from "effect/http";
 import { Db, schema } from "@mattrax/enterprise-core";
 import type { EnterpriseDb } from "@mattrax/enterprise-core";
 import { syncDirectoryGroupsForTenant } from "@mattrax/mdm-core";
@@ -16,7 +17,7 @@ export type ScimMembershipNotifierHandler = (
   userIds: ReadonlyArray<string>,
   /** Devices linked to a user that was deleted before the notifier ran. */
   deviceIds?: ReadonlyArray<string>,
-) => Effect.Effect<void, unknown, never>;
+) => Effect.Effect<void, unknown, HttpClient.HttpClient>;
 
 export class ScimMembershipNotifier extends Context.Service<
   ScimMembershipNotifier,
@@ -122,42 +123,42 @@ const failure = (
 export type ScimOperationsService = {
   readonly listUsers: (input: {
     readonly organizationId: string;
-  }) => Effect.Effect<ReadonlyArray<ScimUser>, ScimOperationFailure>;
+  }) => Effect.Effect<ReadonlyArray<ScimUser>, ScimOperationFailure, HttpClient.HttpClient>;
   readonly getUser: (input: {
     readonly organizationId: string;
     readonly userId: string;
-  }) => Effect.Effect<ScimUser | null, ScimOperationFailure>;
+  }) => Effect.Effect<ScimUser | null, ScimOperationFailure, HttpClient.HttpClient>;
   readonly createUser: (
     input: ScimCreateUserInput,
-  ) => Effect.Effect<ScimCreateUserResult, ScimOperationFailure>;
+  ) => Effect.Effect<ScimCreateUserResult, ScimOperationFailure, HttpClient.HttpClient>;
   readonly patchUser: (input: {
     readonly organizationId: string;
     readonly userId: string;
     readonly operations: ReadonlyArray<ScimUserPatchInstruction>;
-  }) => Effect.Effect<ScimUser, ScimOperationFailure>;
+  }) => Effect.Effect<ScimUser, ScimOperationFailure, HttpClient.HttpClient>;
   readonly deleteUser: (input: {
     readonly organizationId: string;
     readonly userId: string;
-  }) => Effect.Effect<void, ScimOperationFailure>;
+  }) => Effect.Effect<void, ScimOperationFailure, HttpClient.HttpClient>;
   readonly listGroups: (input: {
     readonly organizationId: string;
-  }) => Effect.Effect<ReadonlyArray<ScimGroupView>, ScimOperationFailure>;
+  }) => Effect.Effect<ReadonlyArray<ScimGroupView>, ScimOperationFailure, HttpClient.HttpClient>;
   readonly getGroup: (input: {
     readonly organizationId: string;
     readonly groupId: string;
-  }) => Effect.Effect<ScimGroupView | null, ScimOperationFailure>;
+  }) => Effect.Effect<ScimGroupView | null, ScimOperationFailure, HttpClient.HttpClient>;
   readonly createGroup: (
     input: ScimCreateGroupInput,
-  ) => Effect.Effect<ScimGroupView, ScimOperationFailure>;
+  ) => Effect.Effect<ScimGroupView, ScimOperationFailure, HttpClient.HttpClient>;
   readonly patchGroup: (input: {
     readonly organizationId: string;
     readonly groupId: string;
     readonly operations: ReadonlyArray<ScimGroupMembershipOperation>;
-  }) => Effect.Effect<ScimGroupView, ScimOperationFailure>;
+  }) => Effect.Effect<ScimGroupView, ScimOperationFailure, HttpClient.HttpClient>;
   readonly deleteGroup: (input: {
     readonly organizationId: string;
     readonly groupId: string;
-  }) => Effect.Effect<void, ScimOperationFailure>;
+  }) => Effect.Effect<void, ScimOperationFailure, HttpClient.HttpClient>;
 };
 
 /**
@@ -195,8 +196,8 @@ const mutation = <A>(
  * generic 500 response.
  */
 const scimOperation = <A, E>(
-  effect: Effect.Effect<A, E>,
-): Effect.Effect<A, ScimOperationFailure> =>
+  effect: Effect.Effect<A, E, HttpClient.HttpClient>,
+): Effect.Effect<A, ScimOperationFailure, HttpClient.HttpClient> =>
   Effect.catch(effect, (error) =>
     Effect.fail<ScimOperationFailure>(
       error instanceof ScimOperationError ? error : new ScimInfrastructureError({ cause: error }),

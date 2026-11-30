@@ -477,6 +477,7 @@ export const createAndroidHarness = async (): Promise<AndroidHarness> => {
       }).pipe(
         Effect.provideService(AndroidManagement, androidService),
         Effect.provide(verifierLayer),
+        Effect.provide(jwksClient),
       ),
     );
 
@@ -488,7 +489,10 @@ export const createAndroidHarness = async (): Promise<AndroidHarness> => {
         authSecret: "compliance-auth-secret",
         origin: "https://mdm.example.test",
         organization,
-      }).pipe(Effect.provideService(AndroidManagement, androidService)),
+      }).pipe(
+        Effect.provideService(AndroidManagement, androidService),
+        Effect.provide(jwksClient),
+      ),
     );
 
   const routeLayer = androidRoutes({
@@ -499,6 +503,9 @@ export const createAndroidHarness = async (): Promise<AndroidHarness> => {
   }).pipe(
     Layer.provideMerge(Layer.succeed(Db, enterpriseDb(db))),
     Layer.provideMerge(Layer.succeed(AndroidManagement, androidService)),
+    // Keep the route's client on the test JWKS transport instead of replacing
+    // it with a plain Fetch client.
+    Layer.provideMerge(jwksClient),
   );
 
   const { handler: routeHandler } = HttpRouter.toWebHandler(routeLayer, { disableLogger: true });

@@ -1,4 +1,5 @@
 import { Context, Data, Effect, Schema } from "effect";
+import type { HttpClient } from "effect/http";
 import type {
   WindowsManagementRequest,
   WindowsManagementResponse,
@@ -187,22 +188,28 @@ export class WindowsCheckinError extends Data.TaggedError("WindowsCheckinError")
 export interface WindowsCheckinPortContract {
   readonly discovery: (
     request: WindowsDiscoveryRequest,
-  ) => Effect.Effect<WindowsDiscoveryResult, WindowsCheckinError>;
+  ) => Effect.Effect<WindowsDiscoveryResult, WindowsCheckinError, HttpClient.HttpClient>;
   readonly policy: (
     request: WindowsPolicyRequest,
-  ) => Effect.Effect<WindowsEnrollmentPolicy, WindowsCheckinError>;
+  ) => Effect.Effect<
+    WindowsEnrollmentPolicy,
+    WindowsCheckinError,
+    HttpClient.HttpClient
+  >;
   readonly enroll: (
     request: WindowsEnrollmentRequest,
-  ) => Effect.Effect<WindowsEnrollmentResult, WindowsCheckinError>;
+  ) => Effect.Effect<WindowsEnrollmentResult, WindowsCheckinError, HttpClient.HttpClient>;
   readonly checkin: (
     checkin: WindowsManagementCheckin,
-  ) => Effect.Effect<WindowsManagementResponse, WindowsCheckinError>;
+  ) => Effect.Effect<WindowsManagementResponse, WindowsCheckinError, HttpClient.HttpClient>;
   /**
    * Persist a fault that never reached the backend. Optional so a protocol
    * adapter without persistence keeps working; the fault response is never
    * affected.
    */
-  readonly recordFailure?: (report: WindowsFailureReport) => Effect.Effect<void>;
+  readonly recordFailure?: (
+    report: WindowsFailureReport,
+  ) => Effect.Effect<void, never, HttpClient.HttpClient>;
 }
 
 export class WindowsCheckinPort extends Context.Service<

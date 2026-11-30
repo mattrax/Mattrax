@@ -1,4 +1,5 @@
 import type { Effect } from "effect";
+import type { HttpClient } from "effect/http";
 import type { Db } from "@mattrax/enterprise-core";
 import type { ServerCertificateInfo } from "@mattrax/enterprise-domain";
 import type {
@@ -170,5 +171,5 @@ export type MaintenanceSweepDefinition = {
   readonly run: (
     options: MaintenanceOptions,
     context: MaintenanceSweepContext,
-  ) => Effect.Effect<Partial<MaintenanceResult>, unknown, Db>;
+  ) => Effect.Effect<Partial<MaintenanceResult>, unknown, Db | HttpClient.HttpClient>;
 };

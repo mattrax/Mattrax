@@ -3,6 +3,7 @@ import type { Effect } from "effect";
 import type { Schema } from "effect";
 import type { StepUpAction } from "./stepUp.js";
 import type { EnterpriseApplicationError } from "./Errors.js";
+import type { HttpClient } from "effect/http";
 import type { HeaderRecord } from "./Common.js";
 import type { HttpServerRequest } from "effect/http/HttpServerRequest";
 import type {
@@ -79,7 +80,11 @@ export class ApplicationStorefrontService extends Context.Service<
       tenantId: string,
       applicationId: string,
       payload: RefreshApplicationStorefrontsRequest,
-    ): Effect.Effect<ApplicationStorefrontRefreshResult, EnterpriseApplicationError>;
+    ): Effect.Effect<
+      ApplicationStorefrontRefreshResult,
+      EnterpriseApplicationError,
+      HttpClient.HttpClient
+    >;
   }
 >()("@mattrax/enterprise-domain/ApplicationStorefrontService") {}
 

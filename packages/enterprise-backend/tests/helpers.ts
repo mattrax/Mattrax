@@ -1,4 +1,5 @@
 import { Effect, Schema } from "effect";
+import { HttpClientTest } from "./httpClient.js";
 import type { HttpServerRequest } from "effect/http";
 import { MySqlTable } from "drizzle-orm/mysql-core";
 import { createEnterpriseSchema } from "../src/schema.ts";
@@ -754,7 +755,10 @@ export const makeDb = (
 // remain at the boundary; `any` keeps the call sites free of layer plumbing.
 export const runEffect = async <A, E>(
   effect: Effect.Effect<A, E, any> | Promise<Effect.Effect<A, E, any>>,
-) => Effect.runPromise((await effect) as Effect.Effect<A, E, never>);
+) =>
+  Effect.runPromise(
+    (await effect).pipe(Effect.provide(HttpClientTest)) as Effect.Effect<A, E, never>,
+  );
 
 export const request = (
   headers: Record<string, string> = {},

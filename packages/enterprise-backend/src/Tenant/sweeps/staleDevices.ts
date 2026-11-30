@@ -1,5 +1,6 @@
 import { and, asc, eq, inArray, lt } from "drizzle-orm";
 import { Effect, Schema } from "effect";
+import type { HttpClient } from "effect/http";
 import { Db } from "@mattrax/enterprise-core";
 import { dispatchWebhookEvent } from "@mattrax/mdm-core";
 import type { WebhookDeliveryOptions } from "@mattrax/mdm-core";
@@ -30,7 +31,7 @@ export type StaleDeviceSweepResult = {
  */
 export const runStaleDeviceSweep = (
   options: StaleDeviceSweepOptions = {},
-): Effect.Effect<StaleDeviceSweepResult, unknown, Db> =>
+): Effect.Effect<StaleDeviceSweepResult, unknown, Db | HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const db = yield* Db;
     const now = options.now ?? new Date();

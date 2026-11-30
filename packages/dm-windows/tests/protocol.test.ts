@@ -6,6 +6,10 @@ import type {
 } from "../src/port.js";
 import { WindowsMdmService, WindowsMdmServiceLive } from "../src/service.js";
 import { mockWindowsCheckinPort } from "./helpers.js";
+import { HttpClientTest } from "./httpClient.js";
+
+const runTest = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.runPromise(effect.pipe(Effect.provide(HttpClientTest)) as Effect.Effect<A, E, never>);
 
 const config = { origin: "https://test.mattrax.app", providerId: "Mattrax" };
 
@@ -33,7 +37,7 @@ const service = (overrides?: Parameters<typeof mockWindowsCheckinPort>[0]) =>
 describe("Windows SOAP protocol boundaries", () => {
   const expectHeaderRejected = async (route: "policy" | "enroll") => {
     let portCalls = 0;
-    const implementation = await Effect.runPromise(
+    const implementation = await runTest(
       service({
         policy: () => {
           portCalls++;
@@ -61,7 +65,7 @@ describe("Windows SOAP protocol boundaries", () => {
     );
     const security = Array.from({ length: 5_000 }, () => "<wsse:BinarySecurityToken/>").join("");
     const started = performance.now();
-    const result = await Effect.runPromise(
+    const result = await runTest(
       implementation[route](envelope(route === "policy" ? policyBody : enrollBody, security)).pipe(
         Effect.result,
       ),
@@ -89,7 +93,7 @@ describe("Windows SOAP protocol boundaries", () => {
 
   const expectBodyRejected = async (route: "policy" | "enroll") => {
     let portCalls = 0;
-    const implementation = await Effect.runPromise(
+    const implementation = await runTest(
       service({
         policy: () => {
           portCalls++;
@@ -103,7 +107,7 @@ describe("Windows SOAP protocol boundaries", () => {
         },
       }),
     );
-    const result = await Effect.runPromise(
+    const result = await runTest(
       implementation[route](envelope(`<Payload>${"x".repeat(1024 * 1024 + 1)}</Payload>`, "")).pipe(
         Effect.result,
       ),
@@ -126,7 +130,7 @@ describe("Windows SOAP protocol boundaries", () => {
 
   it("reads exactly one direct WS-Security token and strips XML whitespace", async () => {
     let token: string | undefined;
-    const implementation = await Effect.runPromise(
+    const implementation = await runTest(
       service({
         policy: (request) => {
           token = request.authToken;
@@ -141,7 +145,7 @@ describe("Windows SOAP protocol boundaries", () => {
       }),
     );
 
-    await Effect.runPromise(
+    await runTest(
       implementation.policy(
         envelope(policyBody, "<wsse:BinarySecurityToken>  token-123\n </wsse:BinarySecurityToken>"),
       ),
@@ -159,7 +163,7 @@ describe("Windows SOAP protocol boundaries", () => {
     type CapturedEnrollment = Pick<WindowsEnrollmentRequest, "tenantToken" | "context"> &
       typeof EnrollmentProof.Type;
     const requests: CapturedEnrollment[] = [];
-    const implementation = await Effect.runPromise(
+    const implementation = await runTest(
       service({
         enroll: (request: WindowsEnrollmentRequest) => {
           requests.push({
@@ -182,7 +186,7 @@ describe("Windows SOAP protocol boundaries", () => {
     const body =
       '<wst:RequestSecurityToken xmlns:wst="http://docs.oasis-open.org/ws-sx/ws-trust/200512"><TokenType>token</TokenType><RequestType>issue</RequestType><BinarySecurityToken ValueType="pkcs10" EncodingType="base64">csr</BinarySecurityToken><ac:AdditionalContext xmlns:ac="http://schemas.xmlsoap.org/ws/2006/12/authorization"><ContextItem Name="DeviceID"><Value>device-1</Value></ContextItem><ContextItem Name="identityCertificateSerial"><Value>spoofed-serial</Value></ContextItem><ContextItem Name="identityCertificateDerBase64"><Value>spoofed-der</Value></ContextItem></ac:AdditionalContext></wst:RequestSecurityToken>';
 
-    await Effect.runPromise(
+    await runTest(
       implementation.enroll(
         envelope(body, "<wsse:BinarySecurityToken>token</wsse:BinarySecurityToken>"),
         {
@@ -193,7 +197,7 @@ describe("Windows SOAP protocol boundaries", () => {
         },
       ),
     );
-    await Effect.runPromise(
+    await runTest(
       implementation.enroll(
         envelope(body, "<wsse:BinarySecurityToken>token</wsse:BinarySecurityToken>"),
       ),
@@ -216,7 +220,7 @@ describe("Windows SOAP protocol boundaries", () => {
 
   it("passes a protocol-local scope and decoded SyncML request to the port", async () => {
     let received: WindowsManagementCheckin | undefined;
-    const implementation = await Effect.runPromise(
+    const implementation = await runTest(
       service({
         checkin: (checkin: WindowsManagementCheckin) => {
           received = checkin;
@@ -226,7 +230,7 @@ describe("Windows SOAP protocol boundaries", () => {
       }),
     );
 
-    await Effect.runPromise(
+    await runTest(
       implementation.management(
         '<SyncML xmlns="SYNCML:SYNCML1.2"><SyncHdr><VerDTD>1.2</VerDTD><VerProto>DM/1.2</VerProto><SessionID>1</SessionID><MsgID>1</MsgID><Target><LocURI>server</LocURI></Target><Source><LocURI>device-1</LocURI></Source></SyncHdr><SyncBody><Final/></SyncBody></SyncML>',
         {
@@ -262,7 +266,7 @@ describe("Windows SOAP protocol boundaries", () => {
   });
 
   it("ignores tokens in the wrong namespace, nested tokens, and ambiguous duplicates", async () => {
-    const implementation = await Effect.runPromise(service());
+    const implementation = await runTest(service());
     const securities = [
       '<wrong:BinarySecurityToken xmlns:wrong="urn:wrong">token</wrong:BinarySecurityToken>',
       "<wrapper><wsse:BinarySecurityToken>token</wsse:BinarySecurityToken></wrapper>",
@@ -270,7 +274,7 @@ describe("Windows SOAP protocol boundaries", () => {
     ];
 
     for (const security of securities) {
-      const result = await Effect.runPromise(
+      const result = await runTest(
         implementation.policy(envelope(policyBody, security)).pipe(Effect.result),
       );
 
@@ -282,7 +286,7 @@ describe("Windows SOAP protocol boundaries", () => {
   });
 
   it("returns malformed envelopes through the typed error channel", async () => {
-    const result = await Effect.runPromise(
+    const result = await runTest(
       service().pipe(
         Effect.flatMap((implementation) => implementation.policy("<invalid")),
         Effect.result,

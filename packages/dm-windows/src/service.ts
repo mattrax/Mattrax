@@ -1,4 +1,5 @@
 import { Context, Data, Effect, Exit, Layer } from "effect";
+import type { HttpClient } from "effect/http";
 import { WindowsCheckinPort } from "./port.js";
 import type {
   WindowsCheckinContext,
@@ -29,20 +30,23 @@ export interface WindowsMdmServiceContract {
   readonly discovery: (
     xml: string,
     context?: WindowsMdmRequestContext,
-  ) => Effect.Effect<string, WindowsMdmError>;
+  ) => Effect.Effect<string, WindowsMdmError, HttpClient.HttpClient>;
   readonly policy: (
     xml: string,
     context?: WindowsMdmRequestContext,
-  ) => Effect.Effect<string, WindowsMdmError>;
+  ) => Effect.Effect<string, WindowsMdmError, HttpClient.HttpClient>;
   readonly enroll: (
     xml: string,
     context?: WindowsMdmRequestContext,
-  ) => Effect.Effect<string, WindowsMdmError>;
+  ) => Effect.Effect<string, WindowsMdmError, HttpClient.HttpClient>;
   readonly management: (
     xml: string,
     context?: WindowsMdmRequestContext,
-  ) => Effect.Effect<string, WindowsMdmError>;
-  readonly fault: (message: string, relatesTo?: string) => Effect.Effect<string, WindowsMdmError>;
+  ) => Effect.Effect<string, WindowsMdmError, HttpClient.HttpClient>;
+  readonly fault: (
+    message: string,
+    relatesTo?: string,
+  ) => Effect.Effect<string, WindowsMdmError, HttpClient.HttpClient>;
 }
 
 export class WindowsMdmService extends Context.Service<
@@ -91,7 +95,8 @@ export const retryingLazyImport = <A>(
  * it. Each method delegates to a single lazily-built implementation per layer.
  *
  * Only `WindowsCheckinPort` is required: the protocol does not depend on the
- * full management backend.
+ * full management backend. Methods hold the audit webhook client in their
+ * requirement channel so a raw device route cannot silently skip delivery.
  */
 export const WindowsMdmServiceLive = (config: { origin: string; providerId?: string }) =>
   Layer.effect(
@@ -110,7 +115,9 @@ export const WindowsMdmServiceLive = (config: { origin: string; providerId?: str
       // SOAP fault instead of a defect. The cached run is detached and joined
       // by each request; once every waiter is cancelled the shared load is
       // interrupted too.
-      const delegate = <E>(run: (service: WindowsMdmServiceContract) => Effect.Effect<string, E>) =>
+      const delegate = <E>(
+        run: (service: WindowsMdmServiceContract) => Effect.Effect<string, E, HttpClient.HttpClient>,
+      ): Effect.Effect<string, E | WindowsMdmError, HttpClient.HttpClient> =>
         load.pipe(
           Effect.mapError(
             (cause) =>

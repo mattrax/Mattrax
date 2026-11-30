@@ -1546,7 +1546,7 @@ describe("maintenance Apps and Books client", () => {
             typeof entry === "string" ? entry : JSON.stringify(entry),
           ),
         };
-      }).pipe(Effect.provide(TestConsole.layer)),
+      }).pipe(Effect.provide(Layer.merge(TestConsole.layer, FetchHttpClient.layer))),
     );
 
     // The sweep was skipped, the run still finished, and nothing died.

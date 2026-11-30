@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { HttpClientTest } from "./httpClient.js";
 import { Effect, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { exportPrivateKeyJwk, generateCaKeyPair, sealSecret } from "@mattrax/crypto";
@@ -25,7 +26,8 @@ const mdmOrigin = new MdmOrigin({ url: origin });
 
 const now = new Date("2026-11-11T10:00:00.000Z");
 
-const run = <A, E>(effect: Effect.Effect<A, E, never>) => Effect.runPromise(effect);
+const run = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.runPromise(effect.pipe(Effect.provide(HttpClientTest)) as Effect.Effect<A, E, never>);
 
 const organization = (id: string, slug: string) => ({
   id,
@@ -546,7 +548,10 @@ describe("scoped background delivery", () => {
       apns,
       authSecret,
       deliveryQueue: { concurrency: 1, shutdownTimeoutMs: 1_000 },
-    }).pipe(Layer.provideMerge(Layer.succeed(Db, db as never)));
+    }).pipe(
+      Layer.provideMerge(Layer.succeed(Db, db as never)),
+      Layer.provideMerge(HttpClientTest),
+    );
 
     await Effect.runPromise(
       Effect.scoped(

@@ -1,4 +1,5 @@
 import { Context, Effect, Layer, Predicate, Schema } from "effect";
+import type { HttpClient } from "effect/http";
 import { Crypto } from "@mattrax/crypto";
 import {
   AppleDeviceEvent,
@@ -68,7 +69,7 @@ const [
 ] = AppleDeviceEvent.members;
 
 /** Request identity is resolved at the HTTP boundary, not threaded per call. */
-type RequestScope = AppleRequestIdentity | AppleMdmOrigin;
+type RequestScope = AppleRequestIdentity | AppleMdmOrigin | HttpClient.HttpClient;
 
 /**
  * Device check-ins and the command-result transaction.
@@ -87,7 +88,7 @@ export class AppleCheckin extends Context.Service<AppleCheckin, AppleCheckin.Ser
 
     const handleAuthenticate = (
       auth: AuthenticatePlist,
-    ): Effect.Effect<AppleDeviceEventResult | void, MdmError, RequestScope> =>
+    ): Effect.Effect<AppleDeviceEventResult | void, MdmError, RequestScope | HttpClient.HttpClient> =>
       Effect.gen(function* () {
         const scope = yield* channelScope(resolveCheckinChannel(auth));
 
@@ -124,7 +125,7 @@ export class AppleCheckin extends Context.Service<AppleCheckin, AppleCheckin.Ser
     ): Effect.Effect<
       { readonly digestChallenge?: string; readonly authToken?: string } | null,
       MdmError,
-      RequestScope
+      RequestScope | HttpClient.HttpClient
     > =>
       Effect.gen(function* () {
         // Mattrax never asks for a password: the first transaction answers with
@@ -156,7 +157,7 @@ export class AppleCheckin extends Context.Service<AppleCheckin, AppleCheckin.Ser
 
     const handleTokenUpdate = (
       update: TokenUpdatePlist,
-    ): Effect.Effect<void, MdmError, RequestScope> =>
+    ): Effect.Effect<void, MdmError, RequestScope | HttpClient.HttpClient> =>
       Effect.gen(function* () {
         const channel = resolveCheckinChannel(update);
 
@@ -207,7 +208,7 @@ export class AppleCheckin extends Context.Service<AppleCheckin, AppleCheckin.Ser
 
     const handleCheckOut = (
       checkout: CheckOutPlist,
-    ): Effect.Effect<void, MdmError, RequestScope> =>
+    ): Effect.Effect<void, MdmError, RequestScope | HttpClient.HttpClient> =>
       Effect.gen(function* () {
         const channel = resolveCheckinChannel(checkout);
 
@@ -248,7 +249,7 @@ export class AppleCheckin extends Context.Service<AppleCheckin, AppleCheckin.Ser
 
     const handleCommandResult = (
       result: CommandResultPlist,
-    ): Effect.Effect<void, MdmError, RequestScope> =>
+    ): Effect.Effect<void, MdmError, RequestScope | HttpClient.HttpClient> =>
       Effect.gen(function* () {
         const channel = resolveCheckinChannel(result);
 
@@ -370,7 +371,8 @@ export class AppleCheckin extends Context.Service<AppleCheckin, AppleCheckin.Ser
       scope: CheckinScope,
     ): Effect.Effect<
       { commandUUID: string; requestType: string; payload: PlistValue } | null,
-      MdmError | DeviceUnenrolled
+      MdmError | DeviceUnenrolled,
+      HttpClient.HttpClient
     > =>
       Effect.gen(function* () {
         const manifest = yield* backend.appleManagementCheckin(scope).pipe(
@@ -419,7 +421,7 @@ export class AppleCheckin extends Context.Service<AppleCheckin, AppleCheckin.Ser
     const handleSetBootstrapToken = (
       token: string,
       udid?: string,
-    ): Effect.Effect<void, MdmError, RequestScope> =>
+    ): Effect.Effect<void, MdmError, RequestScope | HttpClient.HttpClient> =>
       Effect.gen(function* () {
         if (!udid) return yield* new MdmError({ message: "Bootstrap token has no UDID" });
 
@@ -437,7 +439,7 @@ export class AppleCheckin extends Context.Service<AppleCheckin, AppleCheckin.Ser
 
     const handleGetBootstrapToken = (
       udid?: string,
-    ): Effect.Effect<string | null, MdmError, RequestScope> =>
+    ): Effect.Effect<string | null, MdmError, RequestScope | HttpClient.HttpClient> =>
       Effect.gen(function* () {
         if (!udid) return null;
 
@@ -454,7 +456,7 @@ export class AppleCheckin extends Context.Service<AppleCheckin, AppleCheckin.Ser
 
     const handleReturnToService = (
       scope: CheckinScope,
-    ): Effect.Effect<AppleReturnToServiceConfiguration, MdmError> =>
+    ): Effect.Effect<AppleReturnToServiceConfiguration, MdmError, HttpClient.HttpClient> =>
       backend.appleReturnToServiceConfiguration(scope).pipe(
         Effect.catchTag("ManagementNotSupported", () =>
           Effect.succeed({ enabled: false, reason: "Return to service is not supported" }),
@@ -468,7 +470,7 @@ export class AppleCheckin extends Context.Service<AppleCheckin, AppleCheckin.Ser
     const handleStatusReport = (
       scope: CheckinScope,
       report: DDMStatusReport,
-    ): Effect.Effect<void, MdmError> =>
+    ): Effect.Effect<void, MdmError, HttpClient.HttpClient> =>
       backend
         .appleDeviceEvent(
           scope,
@@ -521,7 +523,7 @@ export declare namespace AppleCheckin {
     ) => Effect.Effect<
       AppleDeviceEventResult | void,
       MdmError,
-      AppleRequestIdentity | AppleMdmOrigin
+      AppleRequestIdentity | AppleMdmOrigin | HttpClient.HttpClient
     >;
     /**
      * Handle macOS's two-transaction user-channel authentication.
@@ -535,36 +537,37 @@ export declare namespace AppleCheckin {
     ) => Effect.Effect<
       { readonly digestChallenge?: string; readonly authToken?: string } | null,
       MdmError,
-      AppleRequestIdentity | AppleMdmOrigin
+      AppleRequestIdentity | AppleMdmOrigin | HttpClient.HttpClient
     >;
     readonly handleTokenUpdate: (
       update: TokenUpdatePlist,
-    ) => Effect.Effect<void, MdmError, AppleRequestIdentity | AppleMdmOrigin>;
+    ) => Effect.Effect<void, MdmError, AppleRequestIdentity | AppleMdmOrigin | HttpClient.HttpClient>;
     readonly handleCheckOut: (
       checkout: CheckOutPlist,
-    ) => Effect.Effect<void, MdmError, AppleRequestIdentity | AppleMdmOrigin>;
+    ) => Effect.Effect<void, MdmError, AppleRequestIdentity | AppleMdmOrigin | HttpClient.HttpClient>;
     readonly handleCommandResult: (
       result: CommandResultPlist,
-    ) => Effect.Effect<void, MdmError, AppleRequestIdentity | AppleMdmOrigin>;
+    ) => Effect.Effect<void, MdmError, AppleRequestIdentity | AppleMdmOrigin | HttpClient.HttpClient>;
     readonly handleSetBootstrapToken: (
       token: string,
       udid?: string,
-    ) => Effect.Effect<void, MdmError, AppleRequestIdentity | AppleMdmOrigin>;
+    ) => Effect.Effect<void, MdmError, AppleRequestIdentity | AppleMdmOrigin | HttpClient.HttpClient>;
     readonly handleGetBootstrapToken: (
       udid?: string,
-    ) => Effect.Effect<string | null, MdmError, AppleRequestIdentity | AppleMdmOrigin>;
+    ) => Effect.Effect<string | null, MdmError, AppleRequestIdentity | AppleMdmOrigin | HttpClient.HttpClient>;
     readonly handleReturnToService: (
       scope: CheckinScope,
-    ) => Effect.Effect<AppleReturnToServiceConfiguration, MdmError>;
+    ) => Effect.Effect<AppleReturnToServiceConfiguration, MdmError, HttpClient.HttpClient>;
     readonly handleStatusReport: (
       scope: CheckinScope,
       report: DDMStatusReport,
-    ) => Effect.Effect<void, MdmError>;
+    ) => Effect.Effect<void, MdmError, HttpClient.HttpClient>;
     readonly handleCheckin: (
       scope: CheckinScope,
     ) => Effect.Effect<
       { commandUUID: string; requestType: string; payload: PlistValue } | null,
-      MdmError | DeviceUnenrolled
+      MdmError | DeviceUnenrolled,
+      HttpClient.HttpClient
     >;
   };
 }
