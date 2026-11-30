@@ -1,5 +1,6 @@
 import { Result } from "effect";
 import { NetAddress } from "effect/net";
+import type { HeaderRecord } from "@mattrax/enterprise-domain";
 
 /**
  * Client address extraction with one trust policy for the whole server.
@@ -20,7 +21,7 @@ import { NetAddress } from "effect/net";
  */
 
 /** A header record, or the `Headers` object a fetch-style request exposes. */
-export type HeaderSource = Headers | Readonly<Record<string, string | string[] | undefined>>;
+export type HeaderSource = Headers | HeaderRecord;
 
 export type ClientAddressOptions = {
   /**

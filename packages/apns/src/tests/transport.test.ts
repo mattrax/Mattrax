@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { Effect, Fiber } from "effect";
+import { Effect, Fiber, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { createHmac } from "node:crypto";
 import { EventEmitter } from "node:events";
 import {
   ApnsError,
+  ApnsRelayPushRequest,
   MtlsPushTransport,
   NoopPushTransport,
   NodePushTransport,
@@ -73,6 +74,25 @@ describe("APNs push request", () => {
 
     expect(error).toBeInstanceOf(ApnsError);
     expect(error.message).toContain("400");
+  });
+});
+
+describe("APNs relay request body", () => {
+  const input = {
+    pushToken: "abcd1234",
+    pushMagic: "magic-1",
+    topic: "com.apple.mgmt.External.tenant",
+  };
+
+  it("requires the tenant certificate and private key", () => {
+    expect(Schema.is(ApnsRelayPushRequest)(input)).toBe(false);
+    expect(
+      Schema.is(ApnsRelayPushRequest)({
+        ...input,
+        certPem: "certificate",
+        privateKeyPem: "private-key",
+      }),
+    ).toBe(true);
   });
 });
 

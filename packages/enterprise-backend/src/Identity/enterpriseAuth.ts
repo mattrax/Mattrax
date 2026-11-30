@@ -26,6 +26,7 @@ import {
 } from "@mattrax/enterprise-domain";
 import type {
   EnterpriseAuthFailure,
+  HeaderRecord,
   Permission,
   StepUpAction,
   StepUpMethod,
@@ -65,7 +66,7 @@ import {
 import { captureSessionContext } from "../Account/sessions.ts";
 import { signToken, verifyToken } from "@mattrax/enterprise-tokens";
 
-type HeadersRecord = Record<string, string | string[] | undefined>;
+type HeadersRecord = HeaderRecord;
 
 const SessionReference = Schema.Struct({ sessionId: Schema.optional(Schema.String) });
 

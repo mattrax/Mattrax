@@ -62,6 +62,20 @@ export class WebhookUnauthorized extends Schema.TaggedError<WebhookUnauthorized>
 ) {}
 
 /**
+ * Verified request metadata recorded in the audit log. It is never part of the
+ * device payload: the deployment boundary derives both fields, and a device
+ * cannot assert either.
+ */
+export const AuditContext = Schema.Struct({
+  /** Verified client address, after the deployment's trusted-proxy policy. */
+  clientIp: Schema.optional(Schema.String),
+  /** Bounded request `User-Agent`; audit only. */
+  userAgent: Schema.optional(Schema.String),
+});
+
+export type AuditContext = typeof AuditContext.Type;
+
+/**
  * This backend has no webhook secret configured, so it cannot authenticate any
  * request. That is a deployment fault rather than an outage of the backend's
  * dependencies, so it is sent as HTTP 503 and named separately from
@@ -135,9 +149,7 @@ export const CheckinScope = Schema.Union([
      * with the deployment's trusted-proxy policy. Never taken from a device
      * payload and never echoed back to the device.
      */
-    clientIp: Schema.optional(Schema.String),
-    /** Bounded request `User-Agent` (audit only; not part of MDM protocol). */
-    userAgent: Schema.optional(Schema.String),
+    ...AuditContext.fields,
     mdmOrigin: MdmOrigin,
   }),
   Schema.TaggedStruct("user", {
@@ -145,8 +157,7 @@ export const CheckinScope = Schema.Union([
     identityCertificate: Schema.optional(Schema.String),
     identityCertificateFingerprintSha256: Schema.optional(Schema.String),
     identityCertificateSerial: Schema.optional(Schema.String),
-    clientIp: Schema.optional(Schema.String),
-    userAgent: Schema.optional(Schema.String),
+    ...AuditContext.fields,
     userId: Schema.String,
     userShortName: Schema.optional(Schema.String),
     /**
@@ -318,10 +329,7 @@ export const WindowsDiscoveryRequest = Schema.Struct({
    * identity, so this is how a request is routed to the right organization.
    */
   tenantToken: Schema.optional(Schema.String),
-  /** Verified client address for the audit log (never sent to the device). */
-  clientIp: Schema.optional(Schema.String),
-  /** Bounded request `User-Agent` (audit only). */
-  userAgent: Schema.optional(Schema.String),
+  ...AuditContext.fields,
 });
 
 export type WindowsDiscoveryRequest = typeof WindowsDiscoveryRequest.Type;
@@ -345,10 +353,7 @@ export const WindowsManagementScope = Schema.Struct({
   identityCertificateDerBase64: Schema.optional(Schema.String),
   /** Tenant token preserved on the management URL, if the device kept it. */
   tenantToken: Schema.optional(Schema.String),
-  /** Verified client address for the audit log (never sent to the device). */
-  clientIp: Schema.optional(Schema.String),
-  /** Bounded request `User-Agent` (audit only). */
-  userAgent: Schema.optional(Schema.String),
+  ...AuditContext.fields,
   mdmOrigin: MdmOrigin,
 });
 
@@ -364,12 +369,8 @@ export const WindowsEnrollmentPolicy = Schema.Struct({
 export type WindowsEnrollmentPolicy = typeof WindowsEnrollmentPolicy.Type;
 
 /** Request-scoped tenant identity for the WSTEP policy endpoint. */
-export type WindowsEnrollmentContext = {
+export type WindowsEnrollmentContext = AuditContext & {
   readonly tenantToken?: string;
-  /** Verified client address for the audit log (never sent to the device). */
-  readonly clientIp?: string;
-  /** Bounded request `User-Agent` (audit only). */
-  readonly userAgent?: string;
 };
 
 export const WindowsEnrollmentRequest = Schema.Struct({
@@ -382,10 +383,7 @@ export const WindowsEnrollmentRequest = Schema.Struct({
   mdmOrigin: MdmOrigin,
   /** Tenant token from the enrollment URL (or provisioning context). */
   tenantToken: Schema.optional(Schema.String),
-  /** Verified client address for the audit log (never sent to the device). */
-  clientIp: Schema.optional(Schema.String),
-  /** Bounded request `User-Agent` (audit only). */
-  userAgent: Schema.optional(Schema.String),
+  ...AuditContext.fields,
   /** Subject from the edge-verified mTLS handshake, when presented. */
   identityCertificate: Schema.optional(Schema.String),
   /** Serial from the edge-verified mTLS handshake, when presented. */
@@ -448,8 +446,7 @@ export const AppleFailureReport = Schema.Struct({
   identityCertificate: Schema.optional(Schema.String),
   identityCertificateFingerprintSha256: Schema.optional(Schema.String),
   identityCertificateSerial: Schema.optional(Schema.String),
-  clientIp: Schema.optional(Schema.String),
-  userAgent: Schema.optional(Schema.String),
+  ...AuditContext.fields,
 });
 
 export type AppleFailureReport = typeof AppleFailureReport.Type;

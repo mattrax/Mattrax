@@ -6,6 +6,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./migrations-node": "./src/migrationsNode.ts",
     "./analytics": "./src/analytics.ts",
     "./crons": "./src/crons.ts",
     "./services": "./src/services.ts",

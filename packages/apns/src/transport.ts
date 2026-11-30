@@ -1,5 +1,5 @@
 import http2 from "node:http2";
-import { Data, Effect, identity, Layer, Option } from "effect";
+import { Data, Effect, identity, Layer, Option, Schema } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
 export class ApnsError extends Data.TaggedError("ApnsError")<{
@@ -17,16 +17,42 @@ export const APNS_REQUEST_TIMEOUT_MS = 10_000;
 /** The relay is our own service, so the same deadline applies. */
 export const APNS_RELAY_TIMEOUT_MS = 10_000;
 
-export type ApnsPushRequest = {
+export const ApnsPushRequest = Schema.Struct({
   /** Hex encoded device push token. */
-  readonly pushToken: string;
-  readonly pushMagic: string;
-  readonly topic: string;
+  pushToken: Schema.String,
+  pushMagic: Schema.String,
+  topic: Schema.String,
   /** PEM certificate. Required by transports that attach it directly. */
-  readonly certPem?: string;
+  certPem: Schema.optional(Schema.String),
   /** PEM private key. Required by transports that attach it directly. */
-  readonly privateKeyPem?: string;
-};
+  privateKeyPem: Schema.optional(Schema.String),
+});
+
+export type ApnsPushRequest = typeof ApnsPushRequest.Type;
+
+/**
+ * A relay request always carries the tenant's certificate and key: the relay
+ * has no other credential to sign the push with. The direct transports accept
+ * the same fields as optional defaults instead.
+ */
+export const ApnsRelayPushRequest = Schema.Struct({
+  ...ApnsPushRequest.fields,
+  certPem: Schema.String,
+  privateKeyPem: Schema.String,
+});
+
+export type ApnsRelayPushRequest = typeof ApnsRelayPushRequest.Type;
+
+/**
+ * The relay client may omit the certificate fields when the transport has
+ * defaults, so its wire body keeps the same shape with optional credentials.
+ * The relay itself upgrades this to {@link ApnsRelayPushRequest}.
+ */
+const ApnsRelayPushBody = Schema.Struct({
+  ...ApnsRelayPushRequest.fields,
+  certPem: Schema.optional(Schema.String),
+  privateKeyPem: Schema.optional(Schema.String),
+});
 
 export type ApnsPushTransport = {
   readonly name: string;
@@ -330,13 +356,7 @@ export function RelayPushTransport(options: RelayPushTransportOptions): ApnsPush
     available: Boolean(options.secret || options.token),
     push: (input) =>
       Effect.gen(function* () {
-        const body = JSON.stringify({
-          pushToken: input.pushToken,
-          pushMagic: input.pushMagic,
-          topic: input.topic,
-          certPem: input.certPem,
-          privateKeyPem: input.privateKeyPem,
-        });
+        const body = JSON.stringify(Schema.encodeSync(ApnsRelayPushBody)(input));
 
         const headers: Record<string, string> = {};
 
