@@ -11,7 +11,7 @@ authentication, SSO for the dashboard and Autopilot deployment profiles.
 | Enrollment | Tenant-scoped discovery URL, WSTEP policy and certificate         |
 | Identity   | Device certificate, 365-day validity, 180-day renewal             |
 | Policy     | OMA-URI `Replace`/`Delete` SyncML commands with applied state     |
-| Commands   | Wipe, restart, unenroll, Fresh Start and diagnostic collection     |
+| Commands   | Wipe, restart, unenroll, Fresh Start and diagnostic collection    |
 | Zero-touch | Autopilot hardware-hash import and deployment profiles            |
 | Directory  | Entra ID SSO, directory sync, SCIM                                |
 | Push       | None; devices poll on their SyncML schedule                       |
@@ -168,19 +168,35 @@ The device page marks the list stale after seven days without a report.
 
 ## Application delivery
 
-A Windows application catalogue entry installs an MSI through the native MDM channel.
-`bundleId` must be the MSI ProductCode (GUID) and `manifestUrl` the HTTPS URL of the signed
-`.msi`. The install endpoint queues a SyncML `Exec` on:
+A Windows application entry can use three native MDM channels:
 
-```text
-./Device/Vendor/MSFT/EnterpriseDesktopAppManagement/MSI/{ProductCode}/DownloadInstall
-```
+- **MSI** — `bundleId` is the ProductCode and `manifestUrl` the signed `.msi`. The install
+  queues a SyncML `Exec` on:
 
-The `Data` is an `MsiInstallJob` document with the download URL, SHA-256 digest and
-`/quiet /norestart` enforcement. The command result carries the msiexec HRESULT; the daily
-`EnterpriseDesktopAppManagement/MSI` inventory reports the product, its status and managed
-state. An `.exe`/`.intunewin` (Intune Management Extension) or a Store/MSIX package is
-reported as unsupported rather than queued. See
+  ```text
+  ./Device/Vendor/MSFT/EnterpriseDesktopAppManagement/MSI/{ProductCode}/DownloadInstall
+  ```
+
+  The `Data` is an `MsiInstallJob` with the download URL, SHA-256 digest and
+  `/quiet /norestart` enforcement.
+
+- **MSIX/AppX** — `bundleId` is the Package Family Name. The install adds
+  `EnterpriseModernAppManagement/AppInstallation/{PackageFamilyName}` and Execs its
+  `HostedInstall` node with an `Application` XML body and optional `Dependencies`
+  framework packages. `installContext: user` switches to the `./User` tree.
+- **Microsoft Store** — `bundleId` is the Package Family Name (the numeric Store product id
+  is metadata only). The install Execs the `StoreInstall` node; Windows downloads and
+  installs the app asynchronously.
+
+Uninstall deletes the MSI `Uninstall` node, or `AppManagement/nonStore/{PFN}` /
+`AppManagement/AppStore/{PFN}` for packaged apps. Packaged apps are not part of
+`Win32AppInventory`, so their removal is confirmed by the CSP command result
+(`verification: command`) rather than a later inventory.
+
+An `.exe`/`.intunewin` is a Win32 package. Its install/uninstall commands, detection rules,
+context and success exit codes are stored on the installer, but Windows MDM has no CSP that
+runs them: the install endpoint reports that they need the `mattraxd` management extension
+(the Intune Management Extension equivalent) instead of queueing a command. See
 [Applications](/manage/applications#windows).
 
 Autopilot metadata is separate and still available from the Autopilot pages.
@@ -223,15 +239,15 @@ rules.
 
 ## Commands
 
-| Action                       | OMA-DM command                                                                 |
-| ---------------------------- | ------------------------------------------------------------------------------ |
-| `wipe`                       | `./Device/Vendor/MSFT/RemoteWipe/doWipeProtected`                              |
-| `restart`                    | `./Device/Vendor/MSFT/Reboot/RebootNow`                                        |
-| `fresh-start`                | `./Device/Vendor/MSFT/CleanPC/CleanPCRetainingUserData` or `CleanPCWithoutRetainingUserData` (Exec, `1`) |
-| `collect-diagnostics`        | `./Vendor/MSFT/DiagnosticLog/DiagnosticArchive/ArchiveDefinition` (Exec, Collection XML) |
-| `rotate-bitlocker-key`       | `./Device/Vendor/MSFT/BitLocker/RotateRecoveryPasswords` (Exec, request id)    |
-| `rotate-local-admin-password` | `./Device/Vendor/MSFT/LAPS/Actions/ResetPassword` (Exec)                      |
-| `unenroll`                   | `./Vendor/MSFT/DMClient/Provider/Mattrax/Unenroll` (Exec, provider id data)    |
+| Action                        | OMA-DM command                                                                                           |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `wipe`                        | `./Device/Vendor/MSFT/RemoteWipe/doWipeProtected`                                                        |
+| `restart`                     | `./Device/Vendor/MSFT/Reboot/RebootNow`                                                                  |
+| `fresh-start`                 | `./Device/Vendor/MSFT/CleanPC/CleanPCRetainingUserData` or `CleanPCWithoutRetainingUserData` (Exec, `1`) |
+| `collect-diagnostics`         | `./Vendor/MSFT/DiagnosticLog/DiagnosticArchive/ArchiveDefinition` (Exec, Collection XML)                 |
+| `rotate-bitlocker-key`        | `./Device/Vendor/MSFT/BitLocker/RotateRecoveryPasswords` (Exec, request id)                              |
+| `rotate-local-admin-password` | `./Device/Vendor/MSFT/LAPS/Actions/ResetPassword` (Exec)                                                 |
+| `unenroll`                    | `./Vendor/MSFT/DMClient/Provider/Mattrax/Unenroll` (Exec, provider id data)                              |
 
 Other actions are rejected. In particular `sync` is not offered for Windows: there is no
 push channel, so a command or policy change is delivered the next time the device polls.
@@ -455,28 +471,28 @@ the API for support rather than being shown as an unexplained integer.
 
 ## API endpoints
 
-| Method      | Path                                             |
-| ----------- | ------------------------------------------------ |
-| `POST`      | `/mdm/windows/discovery`                         |
-| `POST`      | `/mdm/windows/policy`                            |
-| `POST`      | `/mdm/windows/enroll`                            |
-| `POST`      | `/mdm/windows/management`                        |
-| `GET/PATCH` | `/api/v1/tenants/:tenantId/enrollment`           |
-| `POST`      | `/api/v1/tenants/:tenantId/devices/:id/action`   |
-| `POST`      | `/api/v1/tenants/:tenantId/devices/:id/unenroll` |
-| `GET`       | `/api/v1/tenants/:tenantId/devices/:id/commands` |
-| `GET`       | `/api/v1/tenants/:tenantId/devices/:id/health`   |
-| `POST`      | `/api/v1/windows-agent/activation`               |
-| `PUT/POST`  | `/api/v1/windows-diagnostics/upload`             |
-| `GET`       | `/api/v1/tenants/:tenantId/devices/:id/windows-security` |
-| `GET`       | `/api/v1/tenants/:tenantId/devices/:id/laps-password` |
-| `GET`       | `/api/v1/tenants/:tenantId/devices/:id/bitlocker-keys/:keyId/reveal` |
-| `GET`       | `/api/v1/tenants/:tenantId/devices/:id/diagnostics` |
+| Method      | Path                                                                    |
+| ----------- | ----------------------------------------------------------------------- |
+| `POST`      | `/mdm/windows/discovery`                                                |
+| `POST`      | `/mdm/windows/policy`                                                   |
+| `POST`      | `/mdm/windows/enroll`                                                   |
+| `POST`      | `/mdm/windows/management`                                               |
+| `GET/PATCH` | `/api/v1/tenants/:tenantId/enrollment`                                  |
+| `POST`      | `/api/v1/tenants/:tenantId/devices/:id/action`                          |
+| `POST`      | `/api/v1/tenants/:tenantId/devices/:id/unenroll`                        |
+| `GET`       | `/api/v1/tenants/:tenantId/devices/:id/commands`                        |
+| `GET`       | `/api/v1/tenants/:tenantId/devices/:id/health`                          |
+| `POST`      | `/api/v1/windows-agent/activation`                                      |
+| `PUT/POST`  | `/api/v1/windows-diagnostics/upload`                                    |
+| `GET`       | `/api/v1/tenants/:tenantId/devices/:id/windows-security`                |
+| `GET`       | `/api/v1/tenants/:tenantId/devices/:id/laps-password`                   |
+| `GET`       | `/api/v1/tenants/:tenantId/devices/:id/bitlocker-keys/:keyId/reveal`    |
+| `GET`       | `/api/v1/tenants/:tenantId/devices/:id/diagnostics`                     |
 | `GET`       | `/api/v1/tenants/:tenantId/devices/:id/diagnostics/:archiveId/download` |
-| `GET/POST`  | `/api/v1/tenants/:tenantId/autopilot`            |
-| `POST`      | `/api/v1/tenants/:tenantId/autopilot/import`     |
-| `POST`      | `/api/v1/tenants/:tenantId/autopilot/sync`       |
-| `GET/POST`  | `/api/v1/tenants/:tenantId/autopilot/profiles`   |
+| `GET/POST`  | `/api/v1/tenants/:tenantId/autopilot`                                   |
+| `POST`      | `/api/v1/tenants/:tenantId/autopilot/import`                            |
+| `POST`      | `/api/v1/tenants/:tenantId/autopilot/sync`                              |
+| `GET/POST`  | `/api/v1/tenants/:tenantId/autopilot/profiles`                          |
 
 ## Next
 

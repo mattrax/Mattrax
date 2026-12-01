@@ -6,7 +6,7 @@ platform has a real delivery path:
 | Platform | Delivery                                                                                                          |
 | -------- | ----------------------------------------------------------------------------------------------------------------- |
 | Apple    | `InstallApplication` (manifest, App Store or uploaded `.ipa`) or `InstallEnterpriseApplication` (uploaded `.pkg`) |
-| Windows  | `EnterpriseDesktopAppManagement` MSI install over SyncML                                                          |
+| Windows  | `EnterpriseDesktopAppManagement` MSI, or `EnterpriseModernAppManagement` MSIX/AppX/Store over SyncML              |
 | Android  | Assigned apps are merged into the Managed Google Play policy                                                      |
 
 Apps can also be attached to a policy (`mttx.apple.application.<id>`), which installs them
@@ -19,16 +19,16 @@ school and consumer titles with vendor, identifiers, supported platforms and dep
 Adding a title creates ordinary application entries with the right source for each platform; it
 does not introduce a second installer. Catalogue-created Apple entries also record their OS target,
 so a macOS App Store title is not queued on an iPhone or vice versa. See [Software catalogue](/manage/software-catalogue) for
-the platform matrix, the data contract and the limits (notably #568 for Windows Win32/MSIX/Store
-and #589 for versioned vendor feeds).
+the platform matrix, the data contract and the limits (notably Win32 execution and #589 for
+versioned vendor feeds).
 
 ## Sources
 
-| Source     | Required fields                | Install behaviour                                                        |
-| ---------- | ------------------------------ | ------------------------------------------------------------------------ |
-| `manifest` | `manifestUrl`                  | Apple `InstallApplication`; Windows `.msi` URL; Android package metadata |
-| `store`    | Numeric `storeId` (Apple only) | Apple `InstallApplication` with the iTunes Store id, VPP when configured |
-| `upload`   | A file uploaded to the entry   | Apple `.pkg` on macOS, `.ipa` on iOS/iPadOS; stored for other platforms  |
+| Source     | Required fields                                                | Install behaviour                                                                                |
+| ---------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `manifest` | `manifestUrl`                                                  | Apple `InstallApplication`; Windows MSI/MSIX/AppX URL; Android package metadata                  |
+| `store`    | Numeric `storeId` (Apple), package family name (Windows Store) | Apple `InstallApplication` with the iTunes Store id, VPP when configured; Windows `StoreInstall` |
+| `upload`   | A file uploaded to the entry                                   | Apple `.pkg` on macOS, `.ipa` on iOS/iPadOS; Windows MSI/MSIX/AppX/Win32 package                 |
 
 Create an entry:
 
@@ -53,8 +53,17 @@ Platform-specific identity:
   `bundleId`, `version` and a signed artefact. Mattrax does not re-sign an upload: the
   `.ipa` must carry a valid enterprise or ad-hoc provisioning profile, and the catalogue
   shows its expiry when it can be read from the file.
-- **Windows** — `bundleId` is the MSI **ProductCode** (a GUID). `manifestUrl` is the HTTPS
-  URL of the signed `.msi`.
+- **Windows** — the identifier depends on the package type:
+  - MSI: `bundleId` is the MSI **ProductCode** (a GUID), and `manifestUrl` is the HTTPS URL
+    of the signed `.msi` (or the file is uploaded to the entry).
+  - MSIX/AppX: `bundleId` is the **Package Family Name**, for example
+    `Contoso.App_8wekyb3d8bbwe`. `manifestUrl` points at the package, or upload it.
+    Dependencies (framework packages) are additional HTTPS package URLs.
+  - Microsoft Store: `bundleId` is the **Package Family Name**, not the numeric Store
+    product id. Windows MDM addresses Store installs by family name.
+  - Win32: `bundleId` is a stable identifier, and the entry carries install/uninstall
+    commands, detection rules, an install context and success exit codes. Uploading the
+    `.intunewin`/`.exe` records the payload; Windows MDM itself cannot run it.
 - **Android** — `bundleId` is the Managed Google Play package name (for example
   `com.google.android.gm`). `manifestUrl` is not used for delivery.
 
@@ -189,21 +198,52 @@ that is not in the catalogue simply expires after its deadline instead.
 
 ### Windows
 
-The entry must be an MSI (`.msi` file name, MSI content type, or an `.msi` installer URL)
-with the ProductCode in `bundleId`. The install endpoint queues a SyncML `Exec` against:
+Windows package types are selected per installer and validated before the app is saved:
+
+| Type            | Delivered by                                                        |
+| --------------- | ------------------------------------------------------------------- |
+| `msi`           | `EnterpriseDesktopAppManagement`                                    |
+| `msix` / `appx` | `EnterpriseModernAppManagement/AppInstallation/{PFN}/HostedInstall` |
+| `store`         | `EnterpriseModernAppManagement/AppInstallation/{PFN}/StoreInstall`  |
+| `win32`         | **Not over OMA-DM** — needs the mattraxd management extension       |
+
+**MSI.** The entry must be an MSI (`.msi` file name, MSI content type, or an `.msi`
+installer URL) with the ProductCode in `bundleId`. The install endpoint queues a SyncML
+`Exec` against:
 
 ```text
 ./Device/Vendor/MSFT/EnterpriseDesktopAppManagement/MSI/{ProductCode}/DownloadInstall
 ```
 
 The data is an `MsiInstallJob` XML document containing the content URL, the SHA-256 digest
-(so the device validates the download) and `/quiet /norestart` enforcement. The command
-result reports the msiexec HRESULT; the daily
-`EnterpriseDesktopAppManagement/MSI?list=StructData` inventory then reports the product and
-its managed state, which appears in the device's application inventory.
+(so the device validates the download) and `/quiet /norestart` enforcement. An uploaded
+`.msi` is served from tenant storage through the same signed, device-bound asset URL Apple
+uploads use.
 
-An `.exe` or `.intunewin` cannot be installed over OMA-DM (that needs the Intune Management
-Extension); the endpoint reports that instead of queueing a command that can never succeed.
+**MSIX/AppX.** The install queues an `Add` of
+`./Device/Vendor/MSFT/EnterpriseModernAppManagement/AppInstallation/{PackageFamilyName}`
+followed by an `Exec` on its `HostedInstall` node (or the `./User` tree when the installer's
+context is `user`). The data is an `Application` XML document with the package URI and any
+`Dependencies` framework packages. The Add is what lets Windows remove the package at
+unenrollment. Uploaded MSIX/AppX files use a signed, device-bound URL; vendor HTTPS URLs are
+allowed and are not hash-pinned.
+
+**Microsoft Store.** Windows MDM does not accept the numeric Store product id
+(`9N0DX20HK701`); the `StoreInstall` node is keyed by Package Family Name. The entry must
+therefore carry the family name in `bundleId` (the product id may stay in `storeId` as
+metadata). The endpoint queues an `Exec` against the StoreInstall node. The Store install
+runs asynchronously on the device.
+
+**Win32.** An `.exe` or `.intunewin` cannot be installed over OMA-DM. The entry records the
+install/uninstall command, success exit codes (default `0, 3010`), install context and
+detection rules so it can be delivered by `mattraxd`. Until that application channel
+exists, the install endpoint reports the limitation explicitly instead of queueing a command
+that can never succeed. Microsoft's own equivalent is the Intune Management Extension.
+
+The command result is visible in device command history. MSI installs are reconciled with the
+daily `EnterpriseDesktopAppManagement/MSI?list=StructData` inventory. Packaged (MSIX/Store)
+apps are not part of `Win32AppInventory`; their deployment state is the CSP command result,
+which is what the device page reports.
 
 ### Android
 
@@ -254,11 +294,15 @@ Per platform:
   apps, which is why the recorded-install check exists. There is no keep-user-data option:
   the managed app container is removed with the app. A VPP licence is returned **after** a
   later inventory confirms the app is gone, not when the command is queued.
-- **Windows** — queues an `Exec` against
+- **Windows** — MSI queues an `Exec` against
   `EnterpriseDesktopAppManagement/MSI/{ProductCode}/Uninstall` with `/quiet /norestart`.
-  An installer without an MSI ProductCode (a Store app or an `.exe`) is reported `failed`
-  with that explanation instead of queueing a command that cannot run. An MSI that does not
-  implement a silent uninstall is reported failed by the device result.
+  MSIX/AppX deletes `AppManagement/nonStore/{PackageFamilyName}` and Store deletes
+  `AppManagement/AppStore/{PackageFamilyName}` (device or user context as configured).
+  A Win32 entry is reported `failed` because its uninstall command needs `mattraxd`.
+  Packaged-app removals are confirmed by the CSP command result, because Windows does not
+  include MSIX/Store packages in the application inventory; the uninstall row records
+  `verification: command` and the result detail says so. An MSI that does not implement a
+  silent uninstall is reported failed by the device result or the inventory.
 - **Android** — Google removes force-installed apps by taking them out of the compiled
   policy. An explicit uninstall while the app is still assigned is refused with that
   explanation; unassign it (or enable the option below) and the next policy sync removes it.
@@ -283,8 +327,9 @@ an assignment is saved or unlinked, and Apple devices also apply the rule on eve
 so group membership changes and group/device removal converge without a separate action. The
 app is not reported gone until the next inventory; a device that was offline keeps the old
 app until it checks in again. Android devices receive the removal through the policy sync.
-Windows removals are queued when the assignment change is saved. Off by default: removing an
-assignment otherwise only stops future installs.
+Windows removals are queued when the assignment change is saved; MSIX/Store removals are
+confirmed by the CSP command result because those packages are not inventoried. Off by
+default: removing an assignment otherwise only stops future installs.
 
 ## Applications in a policy
 
@@ -411,9 +456,15 @@ arrived and whether it is stale. `publisher` is reported by Windows inventory.
   catalogue shows the profile expiry when it can be read.
 - Apple User Enrollment (BYOD) devices cannot install a managed `.ipa` or have a managed app
   removed; Mattrax refuses those requests instead of queueing a command Apple ignores.
-- A Windows `.exe`/`.intunewin` needs the Intune Management Extension; only MSI installs
-  run over OMA-DM.
-- Windows Store (MSIX) apps and Android APK uploads are not delivered by this flow.
+- A Windows `.exe`/`.intunewin` needs the mattraxd management extension (or Intune's IME).
+  Windows MDM has no CSP that runs an installer, so the Win32 fields are stored but not
+  delivered yet.
+- Microsoft Store packaging is addressed by Package Family Name, not the numeric Store
+  product id. The catalogue records the product id; add the family name when creating the
+  application.
+- Windows does not include MSIX/Store packages in `Win32AppInventory`. Their deployment
+  and uninstall state come from the CSP command result, not from the application inventory.
+- Android APK uploads are not delivered by this flow.
 - Releasing a VPP licence does not uninstall the app. An uninstall returns the licence
   automatically only after inventory confirms the app is gone.
 - A store app attached to a policy is not installed while Apps & Books is configured:

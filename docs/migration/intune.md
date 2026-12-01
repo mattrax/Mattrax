@@ -97,9 +97,12 @@ use a third-party signal.
 
 ## Apps
 
-- Intune Win32/MSI deployment is not implemented.
-- Store apps can be catalogued but not installed on Windows.
-- Use your existing software distribution tool for Windows apps.
+- MSI installs use `EnterpriseDesktopAppManagement`; MSIX/AppX and Microsoft Store
+  packages use `EnterpriseModernAppManagement` (HostedInstall and StoreInstall).
+- Win32 `.exe`/`.intunewin` packages (Intune's IME apps) are recorded with their commands
+  and detection rules but cannot be installed by Windows MDM. They need the `mattraxd`
+  management extension, so keep Intune or another distribution tool for those.
+- Store deployments need the app's Package Family Name; a Store product id is not enough.
 
 ## BitLocker
 
