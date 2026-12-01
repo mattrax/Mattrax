@@ -83,6 +83,20 @@ describe("dashboard shell chrome", () => {
     expect(html).not.toContain("client child");
   });
 
+  it("renders page children once hydrated", () => {
+    const Page = () => "hydrated child";
+    const html = renderToString(() =>
+      createComponent(DashboardContentGate, {
+        server: false,
+        hydrated: true,
+        children: createComponent(Page, {}),
+      }),
+    );
+
+    expect(html).toContain("hydrated child");
+    expect(html).not.toContain("Loading page…");
+  });
+
   it("uses the shared identity row for the account menu header", () => {
     const dropdown = source("user-dropdown.tsx");
 
