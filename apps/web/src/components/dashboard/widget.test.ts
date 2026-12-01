@@ -18,6 +18,7 @@ import type {
 } from "@mattrax/enterprise-domain/client";
 import { asFake, recorder } from "../../../../../packages/config/testing/recorder.ts";
 import {
+  WIDGET_TABLE_ROW_HEIGHT,
   createDashboardWidgetConfigResolver,
   DashboardWidgetBatchProvider,
   DashboardWidgetServicesProvider,
@@ -27,6 +28,7 @@ import {
   dashboardWidgetRequestChunks,
   useDashboardWidgetBatch,
 } from "./widget";
+import { TABLE_HEADER_HEIGHT } from "~/components/mdm/table-render-window";
 import type { DashboardWidgetServices } from "./widget";
 
 type CapturedQuery = {
@@ -267,6 +269,40 @@ describe("dashboard widget config decoding", () => {
     expect(html).toContain('aria-rowcount="201"');
     expect(text).toContain("200 of 200 rows");
     expect(accesses).toEqual(probe.accesses);
+  });
+
+  it("keeps the row window aligned when the header scrolls away", () => {
+    const container = document.createElement("div");
+
+    document.body.append(container);
+    cleanups.push(
+      render(
+        () =>
+          withServices(() =>
+            createComponent(DashboardWidgetView, {
+              widget: widget(),
+              tenantId: "tenant-1",
+              batch,
+            }),
+          ),
+        container,
+      ),
+    );
+    flush();
+
+    const viewport = container.querySelector<HTMLElement>("[data-widget-table-viewport]");
+    expect(viewport).toBeTruthy();
+
+    // Scroll past the header and five rows. The window must start at row 1
+    // (five visible minus overscan), not row 2: the scroll offset includes the
+    // header but the row offsets do not.
+    viewport!.scrollTop = TABLE_HEADER_HEIGHT + WIDGET_TABLE_ROW_HEIGHT * 5;
+    viewport!.dispatchEvent(new Event("scroll"));
+    flush();
+
+    const first = container.querySelector("tbody tr[aria-rowindex]");
+
+    expect(Number(first?.getAttribute("aria-rowindex"))).toBe(3);
   });
 
   it("keeps every row mounted below the virtualization threshold", () => {

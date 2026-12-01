@@ -19,12 +19,13 @@ import {
   createContext,
   createMemo,
   createSignal,
+  onCleanup,
   onSettled,
   useContext,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { isServer } from "@solidjs/web";
-import { getTableRenderWindow } from "~/components/mdm/table-render-window";
+import { TABLE_HEADER_HEIGHT, getTableRenderWindow } from "~/components/mdm/table-render-window";
 import TimeHoverCard from "~/components/time-hover-card";
 import Markdown from "~/components/dashboard/markdown";
 import { useEnterprise } from "~/lib/enterprise/context";
@@ -590,8 +591,8 @@ export function DashboardWidgetView(props: {
   );
 }
 
-/** Widget rows are one line of `text-xs`; offsets stay a cheap prefix sum. */
-const WIDGET_TABLE_ROW_HEIGHT = 24;
+/** Fallback row height until the card's rows have been measured. */
+export const WIDGET_TABLE_ROW_HEIGHT = 28;
 
 /** Cards are small, so the window starts here until the card measures itself. */
 const WIDGET_TABLE_DEFAULT_VIEWPORT = 240;
@@ -619,25 +620,90 @@ function WidgetTable(props: {
 }) {
   const [scrollTop, setScrollTop] = createSignal(0);
   const [viewportHeight, setViewportHeight] = createSignal(WIDGET_TABLE_DEFAULT_VIEWPORT);
+  const [rowHeights, setRowHeights] = createSignal<Record<string, number>>({});
   let viewportRef: HTMLDivElement | undefined;
+  let rowResizeObserver: ResizeObserver | undefined;
 
   const virtualized = () => props.rows.length > WIDGET_TABLE_VIRTUALIZE_THRESHOLD;
-  const offsets = createMemo(() =>
-    Array.from({ length: props.rows.length + 1 }, (_, index) => index * WIDGET_TABLE_ROW_HEIGHT),
-  );
+
+  /** Prefix sums over measured row heights, like the fleet table. */
+  const rowOffsets = createMemo(() => {
+    const heights = rowHeights();
+    const offsets = new Array<number>(props.rows.length + 1);
+    offsets[0] = 0;
+
+    for (let index = 0; index < props.rows.length; index++)
+      offsets[index + 1] =
+        offsets[index]! + (heights[props.rows[index]!.id] ?? WIDGET_TABLE_ROW_HEIGHT);
+
+    return offsets;
+  });
+
   const renderWindow = createMemo(() =>
     virtualized()
       ? getTableRenderWindow({
           rowCount: props.rows.length,
-          offsets: offsets(),
-          scrollTop: scrollTop(),
-          viewportHeight: viewportHeight(),
+          offsets: rowOffsets(),
+          // The scroll container includes the sticky header. Row offsets start
+          // at the first body row, so both ends of the viewport shed it.
+          scrollTop: Math.max(0, scrollTop() - TABLE_HEADER_HEIGHT),
+          viewportHeight: Math.max(1, viewportHeight() - TABLE_HEADER_HEIGHT),
           overscan: 4,
           maxRows: WIDGET_TABLE_MAX_RENDERED_ROWS,
         })
       : { start: 0, end: props.rows.length, top: 0, bottom: 0 },
   );
   const rendered = createMemo(() => props.rows.slice(renderWindow().start, renderWindow().end));
+
+  /**
+   * Measure rendered rows so a wrapped cell does not desynchronise the window
+   * from the scroll offset. Only mounted rows are observed; the observer is
+   * created lazily and disconnected with the card.
+   */
+  const observeRow = () => {
+    let element: HTMLTableRowElement | undefined;
+
+    // Registered in the row factory (the For item owner), not in the ref
+    // callback: Solid 2 does not allow cleanup registration from a ref.
+    onCleanup(() => {
+      if (element) rowResizeObserver?.unobserve(element);
+    });
+
+    return (next: HTMLTableRowElement) => {
+      element = next;
+
+      if (typeof ResizeObserver === "undefined") return;
+
+      rowResizeObserver ??= new ResizeObserver((entries) => {
+        const updates: Record<string, number> = {};
+
+        for (const entry of entries) {
+          const id = (entry.target as HTMLElement).dataset.widgetRowId;
+          const height = Math.max(WIDGET_TABLE_ROW_HEIGHT, Math.ceil(entry.contentRect.height));
+
+          if (id && height > 0) updates[id] = height;
+        }
+
+        if (Object.keys(updates).length === 0) return;
+
+        setRowHeights((previous) => {
+          let changed = false;
+          const next = { ...previous };
+
+          for (const [id, height] of Object.entries(updates)) {
+            if (next[id] === height) continue;
+
+            next[id] = height;
+            changed = true;
+          }
+
+          return changed ? next : previous;
+        });
+      });
+
+      rowResizeObserver.observe(next);
+    };
+  };
 
   onSettled(() => {
     const element = viewportRef;
@@ -650,13 +716,18 @@ function WidgetTable(props: {
 
     observer.observe(element);
 
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      rowResizeObserver?.disconnect();
+      rowResizeObserver = undefined;
+    };
   });
 
   return (
     <div class="flex h-full min-h-0 flex-col">
       <div
         ref={viewportRef}
+        data-widget-table-viewport=""
         class="min-h-0 flex-1 overflow-auto overscroll-contain"
         aria-busy={props.pending ? "true" : undefined}
         onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
@@ -687,9 +758,10 @@ function WidgetTable(props: {
             <For each={rendered()}>
               {(row, index) => (
                 <tr
+                  ref={observeRow()}
+                  data-widget-row-id={row.id}
                   aria-rowindex={renderWindow().start + index() + 2}
-                  class="h-(--widget-table-row) transition-colors duration-150 ease-swift hover:bg-hover"
-                  style={{ "--widget-table-row": `${WIDGET_TABLE_ROW_HEIGHT}px` }}
+                  class="transition-colors duration-150 ease-swift hover:bg-hover"
                 >
                   <For each={props.columns}>
                     {(column) => (
