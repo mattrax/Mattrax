@@ -66,7 +66,7 @@ import {
   User,
   UsersRound,
 } from "~/components/ui/app-icons";
-import { enterpriseQueries, meQueryOptions } from "~/lib/enterprise";
+import { enterpriseQueries, meQueryOptions } from "~/lib/enterprise/queries";
 import {
   EMPTY_SIDEBAR_PREFERENCE,
   applySidebarDrag,
@@ -89,7 +89,8 @@ import { routes } from "~/lib/routes";
 import { supportUrl } from "~/lib/support-config-store";
 import { resolveLandingTenant } from "~/lib/tenant";
 import { announce, announcementText, Toaster } from "~/components/toast";
-import { firstReadableSettingsTab, tenantRoleName, useCan } from "~/lib/permissions";
+import { firstReadableSettingsTab } from "~/lib/settings-permissions";
+import { tenantRoleName, useCan } from "~/lib/permissions";
 import { settingsTabById } from "~/components/settings/settings-tabs";
 import { cn } from "~/lib/utils";
 import { isHydrated } from "~/lib/query-client";
@@ -175,8 +176,6 @@ export function rememberTenant(id: string | undefined) {
  * `announce` and the visible toast surface live in `~/components/toast`; the
  * re-export keeps the original import path working.
  */
-export { announce } from "~/components/toast";
-
 function TenantSwitcher(props: {
   activeId: string | undefined;
   userId: string | undefined;

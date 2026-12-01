@@ -5,7 +5,9 @@ import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { authClient } from "~/lib/auth";
 import { Badge } from "@mattrax/ui";
 import { BookOpen, Check, ChevronRight, Sparkles, X } from "~/components/ui/app-icons";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
 import {
   deriveOnboardingSteps,
   markOnboardingDismissed,

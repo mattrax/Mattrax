@@ -455,6 +455,7 @@ snapshots:
 				"@mattrax/azure-oidc": "workspace:*",
 				"@mattrax/cloud-services": "workspace:*",
 				"@mattrax/crypto": "workspace:*",
+				"@mattrax/dm-android": "workspace:*",
 				"@mattrax/dm-apple": "workspace:*",
 				"@mattrax/dm-windows": "workspace:*",
 				"@mattrax/enterprise-api": "workspace:*",
@@ -573,6 +574,7 @@ snapshots:
 				"@kobalte/core": "catalog:",
 				"@mattrax/crypto": "workspace:*",
 				"@mattrax/enterprise-domain": "workspace:*",
+				"@mattrax/software": "workspace:*",
 				"@mattrax/ui": "workspace:*",
 				"@shikijs/core": "catalog:",
 				"@shikijs/engine-javascript": "catalog:",
@@ -603,7 +605,6 @@ snapshots:
 			},
 			"devDependencies": {
 				"@cloudflare/vite-plugin": "catalog:",
-				"@mattrax/software": "workspace:*",
 				"@rolldown/perf-kit": "catalog:",
 				"@solidjs/vite-plugin": "catalog:",
 				"@types/d3-geo": "catalog:",

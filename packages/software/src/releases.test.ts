@@ -1,8 +1,8 @@
+import { CATALOGUE_RELEASE_FEED } from "./releases.generated.js";
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import {
   CATALOGUE_RELEASE_CURATION,
-  CATALOGUE_RELEASE_FEED,
   CATALOGUE_TITLES,
   CatalogueRelease,
   CatalogueReleaseFeed,

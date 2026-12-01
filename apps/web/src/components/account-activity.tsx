@@ -8,8 +8,9 @@ import { Badge, Button, Input } from "@mattrax/ui";
 import { ErrorText, Panel } from "~/components/mdm/common";
 import TimeHoverCard from "~/components/time-hover-card";
 import { Search } from "~/components/ui/app-icons";
-import { enterprise, enterpriseQueries } from "~/lib/enterprise";
-import type { AccountAuditEntry, AuditSearchQuery } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
+import type { AccountAuditEntry, AuditSearchQuery } from "@mattrax/enterprise-domain/client";
 import {
   FAILED_SIGN_IN_ACTION,
   SIGN_IN_ACTION,

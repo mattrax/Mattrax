@@ -1,10 +1,9 @@
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
+import { AppleDeviceUsersResponse, AppleUserActionRequest } from "./Device.js";
+import { EnterpriseInternal } from "./Errors.js";
+import { UpdateMeRequest } from "./Account.js";
 import {
-  AppleDeviceUsersResponse,
-  AppleUserActionRequest,
-  EnterpriseInternal,
-  UpdateMeRequest,
   enterpriseAccountApi,
   enterpriseApi,
   enterpriseApplicationApi,
@@ -16,9 +15,9 @@ import {
   enterpriseUserApi,
   enterpriseSoftwareUpdateApi,
   enterpriseOsPolicyApi,
-} from "./enterprise.ts";
+} from "./Http/index.js";
 import { EnterpriseNotConfigured, EnterpriseUpstreamError } from "./Errors.js";
-import { Registration } from "./auth.js";
+import { Registration } from "./registration.js";
 import { StepUpRequired } from "./stepUp.js";
 
 const endpoints = {

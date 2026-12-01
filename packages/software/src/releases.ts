@@ -31,7 +31,6 @@ import { Schema } from "effect";
  * provenance are visible, but the add flow refuses them.
  */
 
-export { CATALOGUE_RELEASE_FEED } from "./releases.generated.js";
 
 export const CATALOGUE_RELEASE_SOURCES = ["homebrew-cask", "installomator"] as const;
 

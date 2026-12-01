@@ -25,6 +25,12 @@ export default {
         new URL("./packages/config/design-system/plugin.ts", import.meta.url),
       ),
     },
+    {
+      name: "architecture",
+      specifier: fileURLToPath(
+        new URL("./packages/config/architecture/plugin.ts", import.meta.url),
+      ),
+    },
   ],
   settings: {
     "design-system": { primitives: "packages/ui/src" },
@@ -32,6 +38,31 @@ export default {
   },
   rules: {
     ...config.rules,
+    // A re-export hides where a symbol is defined. Only a package's declared
+    // public entry points may publish a surface; every other module exports
+    // what it defines and consumers import from the defining module.
+    "architecture/no-reexports": [
+      "error",
+      {
+        allow: [
+          // The "." export of every package: its public API barrel.
+          "packages/*/src/index.ts",
+          // Declared subpath exports whose job is to publish a curated surface.
+          "packages/enterprise-domain/src/client.ts", // "./client"
+          "packages/enterprise-domain/src/admx/index.ts", // "./admx"
+          "packages/enterprise-domain/src/Http/index.ts", // "./http"
+          "apps/cloud/src/app.ts", // "@mattrax/cloud/runtime"
+          // The ambient type entry for `@mattrax/scripts`: its `types` export is
+          // this declaration file, and a .d.ts cannot own runtime bindings.
+          "packages/scripts/global.d.ts",
+          // The docs API generator's only job is to publish these SDKs.
+          "packages/docs-api/sdk.ts",
+          // Rspress requires the theme entry to republish the default theme and
+          // override two components; there is no narrower module for it.
+          "docs/.config/theme/index.tsx",
+        ],
+      },
+    ],
     "design-system/classname-passthrough": "error",
     "design-system/closed-variants": "error",
     "design-system/complete-composition": "error",
@@ -106,4 +137,6 @@ export default {
   },
 };
 
-export { lintConfig } from "./packages/config/oxlint.config.ts";
+import { lintConfig } from "./packages/config/oxlint.config.ts";
+
+export { lintConfig };

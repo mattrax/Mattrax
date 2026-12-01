@@ -23,8 +23,14 @@ import {
   UsersRound,
 } from "~/components/ui/app-icons";
 import { Card, CardContent } from "@mattrax/ui";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
-import type { UserDetail, UserPolicyAssignment, UserGroupRef } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
+import type {
+  UserDetail,
+  UserPolicyAssignment,
+  UserGroupRef,
+} from "@mattrax/enterprise-domain/client";
 import { initials } from "~/lib/names";
 import { preloadPageWithPermissions } from "~/lib/route-preload";
 import { useCan } from "~/lib/permissions";
@@ -525,11 +531,7 @@ export default function UserDetailPage() {
                           {(assignment) => (
                             <li class="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5">
                               <a
-                                href={
-                                  routes
-                                    .tenant(params.tenantId)
-                                    .applications()
-                                }
+                                href={routes.tenant(params.tenantId).applications()}
                                 class="min-w-0 flex-1 truncate text-xs font-medium text-foreground hover:underline"
                               >
                                 {assignment.applicationName ?? `App ${assignment.adamId}`}
@@ -538,12 +540,16 @@ export default function UserDetailPage() {
                               <span class="truncate text-xs text-muted-foreground">
                                 {assignment.clientUserId}
                               </span>
-                              <Show when={can("management.write") && assignment.state === "assigned"}>
+                              <Show
+                                when={can("management.write") && assignment.state === "assigned"}
+                              >
                                 <Button
                                   variant="ghost"
                                   size="sm"
                                   disabled={releaseLicence.isPending}
-                                  onClick={() => releaseLicence.mutate({ adamId: assignment.adamId })}
+                                  onClick={() =>
+                                    releaseLicence.mutate({ adamId: assignment.adamId })
+                                  }
                                 >
                                   Release
                                 </Button>

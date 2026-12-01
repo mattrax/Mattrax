@@ -13,7 +13,7 @@ import StepUpDialog from "~/components/step-up-dialog";
 import { authClient } from "~/lib/auth";
 import { queryClient } from "~/lib/query-client";
 import { broadcastCacheReset, setCrossTabTenant } from "~/lib/cross-tab-sync";
-import { meQueryOptions } from "~/lib/enterprise";
+import { meQueryOptions } from "~/lib/enterprise/queries";
 import { emailVerificationGate } from "~/lib/me-query";
 import { errorTag, raisedFailure } from "~/lib/errors";
 import { clearMeCache } from "~/lib/me-cache";
@@ -42,9 +42,7 @@ function DashboardBootScreen() {
  * settles: its global shortcuts (Cmd/Ctrl+K, `g d`, …) belong to the shell, so
  * leaving it unmounted until the first keypress would break keyboard users.
  */
-const LazyCommandPalette = lazy(() =>
-  import("~/components/command-palette"),
-);
+const LazyCommandPalette = lazy(() => import("~/components/command-palette"));
 
 const loadCommandPalette = () => import("~/components/command-palette");
 

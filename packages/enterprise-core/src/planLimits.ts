@@ -5,14 +5,6 @@ import { device, organization } from "./schema.ts";
 import { DEFAULT_PLAN_NAME, planLimitsFor } from "./planLimitsConfig.ts";
 import type { PlanLimit, PlanLimitsConfig } from "./planLimitsConfig.ts";
 
-export {
-  DEFAULT_PLAN_NAME,
-  parsePlanLimits,
-  planLimitsFor,
-  UNLIMITED_PLAN_LIMITS,
-} from "./planLimitsConfig.ts";
-export type { PlanLimit, PlanLimits, PlanLimitsConfig } from "./planLimitsConfig.ts";
-
 /** Subscription states that no longer grant their stored plan. */
 const DOWNGRADED_SUBSCRIPTION_STATUSES = new Set(["canceled", "incomplete_expired", "unpaid"]);
 

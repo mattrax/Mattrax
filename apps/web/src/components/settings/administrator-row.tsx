@@ -3,7 +3,7 @@ import { For, Show } from "solid-js";
 import EntityHoverCard from "~/components/entity-hover-card";
 import Chip from "~/components/settings/status-chip";
 import { isBuiltInOwnerUser } from "~/lib/administrator-permissions";
-import type { TenantAccount } from "~/lib/enterprise";
+import type { TenantAccount } from "@mattrax/enterprise-domain/client";
 import type { AdministratorRoleChoice } from "~/lib/role-choice";
 import { initials } from "~/lib/names";
 import { cn } from "~/lib/utils";

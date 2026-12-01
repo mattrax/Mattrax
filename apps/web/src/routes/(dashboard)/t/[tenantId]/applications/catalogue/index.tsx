@@ -16,8 +16,8 @@ import { Button } from "@mattrax/ui";
 import { Input, NativeSelect } from "@mattrax/ui";
 import { ArrowRightLeft, Package, Search, X } from "~/components/ui/app-icons";
 import { formatCatalogueVerifiedAt } from "~/lib/catalogue-date";
-import { enterpriseQueries } from "~/lib/enterprise";
-import type { CatalogueTitle } from "~/lib/enterprise";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
+import type { CatalogueTitle } from "@mattrax/software";
 import { useCan } from "~/lib/permissions";
 import { preloadPageWithPermissions } from "~/lib/route-preload";
 import { queryClient } from "~/lib/query-client";
@@ -146,7 +146,9 @@ export default function SoftwareCataloguePage() {
               <span class="text-muted-foreground/40" aria-hidden="true">
                 ·
               </span>
-              <span>Catalogue checked {formatCatalogueVerifiedAt(catalogue.data?.pages[0]?.verifiedAt)}</span>
+              <span>
+                Catalogue checked {formatCatalogueVerifiedAt(catalogue.data?.pages[0]?.verifiedAt)}
+              </span>
             </Show>
             <Show when={catalogue.data?.pages[0]?.releaseFeed?.checkedAt}>
               <span class="text-muted-foreground/40" aria-hidden="true">
@@ -226,9 +228,7 @@ export default function SoftwareCataloguePage() {
               </NativeSelect>
             </label>
             <label class="space-y-1">
-              <span class="block text-xs font-medium text-muted-foreground">
-                Deployable with
-              </span>
+              <span class="block text-xs font-medium text-muted-foreground">Deployable with</span>
               <NativeSelect
                 value={mdmPlatform()}
                 onChange={(event) => setMdmPlatform(event.currentTarget.value)}
@@ -302,9 +302,7 @@ export default function SoftwareCataloguePage() {
                       <h2 class="truncate text-sm font-semibold tracking-normal text-foreground">
                         {title.name}
                       </h2>
-                      <p class="mt-0.5 truncate text-xs text-muted-foreground">
-                        {title.vendor}
-                      </p>
+                      <p class="mt-0.5 truncate text-xs text-muted-foreground">{title.vendor}</p>
                     </div>
                     <Show when={added > 0}>
                       <Badge variant="secondary" class="shrink-0">
@@ -319,16 +317,10 @@ export default function SoftwareCataloguePage() {
 
                   <div class="mt-3 flex flex-wrap gap-1">
                     <For each={platforms.visible}>
-                      {(value) => (
-                        <Badge variant="outline">
-                          {label(PLATFORM_LABELS, value)}
-                        </Badge>
-                      )}
+                      {(value) => <Badge variant="outline">{label(PLATFORM_LABELS, value)}</Badge>}
                     </For>
                     <Show when={platforms.hidden > 0}>
-                      <Badge variant="outline">
-                        +{platforms.hidden}
-                      </Badge>
+                      <Badge variant="outline">+{platforms.hidden}</Badge>
                     </Show>
                   </div>
 
@@ -348,11 +340,7 @@ export default function SoftwareCataloguePage() {
         </div>
 
         <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-3.5 py-2 shadow-card">
-          <span
-            role="status"
-            aria-live="polite"
-            class="text-xs tabular-nums text-muted-foreground"
-          >
+          <span role="status" aria-live="polite" class="text-xs tabular-nums text-muted-foreground">
             {rows().length} of {total()} title{total() === 1 ? "" : "s"} loaded
           </span>
           <Show

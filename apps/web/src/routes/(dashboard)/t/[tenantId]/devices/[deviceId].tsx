@@ -9,7 +9,10 @@ import {
   normalizeDeviceCommandStatus,
 } from "@mattrax/enterprise-domain/client";
 import type { DeviceActionName, AttributeDefinitionRow } from "@mattrax/enterprise-domain/client";
-import { APPLE_WATCH_MANAGEMENT_LIMITATIONS, isAppleWatchDevice } from "@mattrax/enterprise-domain/client";
+import {
+  APPLE_WATCH_MANAGEMENT_LIMITATIONS,
+  isAppleWatchDevice,
+} from "@mattrax/enterprise-domain/client";
 import { Option, Schema } from "effect";
 import { createEffect, createSignal, Errored, For, Loading, Show } from "solid-js";
 import { Badge } from "@mattrax/ui";
@@ -34,7 +37,9 @@ import {
   Settings as SettingsIcon,
   Smartphone,
 } from "~/components/ui/app-icons";
-import { enterpriseKeys, enterpriseQueries, entitySummaryPlaceholder } from "~/lib/enterprise";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
+import { entitySummaryPlaceholder } from "~/lib/enterprise/entity-cache";
 import { routes } from "~/lib/routes";
 import { preloadPageWithPermissions } from "~/lib/route-preload";
 import { queryClient } from "~/lib/query-client";
@@ -47,11 +52,8 @@ import {
 import { reportRenderFailure } from "~/components/error-boundary";
 import TimeHoverCard from "~/components/time-hover-card";
 import { raisedFailure } from "~/lib/errors";
-import {
-  decodeSoftwareUpdate,
-  isMacOsUpdateTracked,
-  softwareUpdateReason,
-} from "~/lib/software-updates";
+import { decodeSoftwareUpdate, isMacOsUpdateTracked } from "~/lib/software-updates";
+import { softwareUpdateReason } from "@mattrax/enterprise-domain/client";
 import { decodeOsCompliance } from "~/lib/os-compliance";
 import { useDevicePageDeps } from "./device-page-deps";
 import AbmPanel from "./detail/panels/abm-panel";
@@ -2204,8 +2206,7 @@ function DeviceDetailContent() {
                         </Show>
                         <Show
                           when={
-                            !isAppleWatchDevice(row()!) &&
-                            (row()!.pairedWatches ?? []).length === 0
+                            !isAppleWatchDevice(row()!) && (row()!.pairedWatches ?? []).length === 0
                           }
                         >
                           <p class="text-xs leading-relaxed text-muted-foreground">

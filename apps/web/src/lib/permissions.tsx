@@ -9,7 +9,8 @@ import type { Permission, TenantDetail, TenantInfo } from "@mattrax/enterprise-d
 import { createMemo, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { authClient } from "~/lib/auth";
-import { meQueryOptions, resolveActiveTenant } from "~/lib/enterprise";
+import { meQueryOptions } from "~/lib/enterprise/queries";
+import { resolveActiveTenant } from "~/lib/enterprise/tenant-access";
 import { cn } from "~/lib/utils";
 
 /**
@@ -180,15 +181,3 @@ export function AccessDenied(props: { title?: string; message?: string; action?:
     </div>
   );
 }
-
-export {
-  MIGRATION_ACCESS_PERMISSIONS,
-  MIGRATION_MOVE_PERMISSIONS,
-  firstReadableSettingsTab,
-  firstReadableTenantSection,
-  permissionForTenantPath,
-  settingsTabPermission,
-  settingsTabPermissions,
-  tenantSectionPermission,
-} from "~/lib/settings-permissions";
-

@@ -11,8 +11,6 @@ import { CatalogueUsageSummary } from "./catalogueState.js";
 import { ApplicationPlatform, ApplicationSource } from "./Application.js";
 import { NullableString } from "./Errors.js";
 
-export type { CatalogueDeployment, CatalogueTitle } from "@mattrax/software";
-
 /**
  * The tenant-facing surface over the curated software catalogue.
  *

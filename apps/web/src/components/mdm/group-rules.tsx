@@ -1,5 +1,5 @@
 import { DeviceQueryBuilder } from "~/components/dashboard/query-builder";
-import type { DeviceQuery, DynamicGroupRules } from "~/lib/enterprise";
+import type { DeviceQuery, DynamicGroupRules } from "@mattrax/enterprise-domain/client";
 
 /**
  * Dynamic groups use the same query language and builder as dashboards and

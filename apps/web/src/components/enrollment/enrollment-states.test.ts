@@ -1,7 +1,7 @@
 import { createComponent } from "solid-js";
 import { renderToString } from "@solidjs/web";
 import { describe, expect, it } from "vitest";
-import type { EnrollmentResponse } from "~/lib/enterprise";
+import type { EnrollmentResponse } from "@mattrax/enterprise-domain/client";
 import EnrollmentDetails from "./enrollment-details";
 import {
   EnrollmentDeviceLimitNotice,

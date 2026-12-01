@@ -4,8 +4,8 @@ import {
   matchesEntityQuery,
   parseEntityQuery,
   splitEntityValues,
-} from "./entity-query-engine";
-import type { EntityCondition, EntityField } from "./entity-query-engine";
+} from "@mattrax/enterprise-domain/client";
+import type { EntityCondition, EntityField } from "@mattrax/enterprise-domain/client";
 
 type Row = {
   id: string;

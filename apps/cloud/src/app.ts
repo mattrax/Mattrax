@@ -169,9 +169,9 @@ import {
   hostedBackgroundDeliveryRuntime,
   loginAttemptBackground,
 } from "./runtimeWiring.js";
-import type { CloudflareExecutionContext, RuntimeExecutionContext } from "./runtimeWiring.js";
+import type { CloudflareExecutionContext, RuntimeExecutionContext } from "@mattrax/cloud-services";
 
-export type { CloudflareExecutionContext, RuntimeExecutionContext } from "./runtimeWiring.js";
+export type { CloudflareExecutionContext, RuntimeExecutionContext } from "@mattrax/cloud-services";
 
 /**
  * Compile-time proof that the shared platform-context type is exactly the two
@@ -1436,9 +1436,7 @@ const makeAppLayer = (
     }).pipe(Layer.provide(HttpServer.layerServices)),
     // Authenticated, tenant-scoped SSE invalidation. Mounted as a raw route so
     // it can return a bounded streaming body instead of an HttpApi JSON value.
-    realtimeRoutes({ authSecret: env.AUTH_SECRET }).pipe(
-      Layer.provide(HttpServer.layerServices),
-    ),
+    realtimeRoutes({ authSecret: env.AUTH_SECRET }).pipe(Layer.provide(HttpServer.layerServices)),
   );
 
   const scimNotifierLayer = Layer.succeed(
@@ -1508,9 +1506,7 @@ const makeAppLayer = (
     // Raw MDM/audit paths (Windows check-ins in particular) dispatch webhooks
     // outside the API service graph, so the resolver must be in the request
     // fibre's context rather than only in layer construction.
-    Layer.provideMerge(
-      Layer.succeed(WebhookDestinationPolicy, webhookDestination),
-    ),
+    Layer.provideMerge(Layer.succeed(WebhookDestinationPolicy, webhookDestination)),
     Layer.provideMerge(telemetryLayer),
   );
 };

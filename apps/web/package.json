@@ -17,6 +17,7 @@
     "@kobalte/core": "catalog:",
     "@mattrax/crypto": "workspace:*",
     "@mattrax/enterprise-domain": "workspace:*",
+    "@mattrax/software": "workspace:*",
     "@mattrax/ui": "workspace:*",
     "@shikijs/core": "catalog:",
     "@shikijs/engine-javascript": "catalog:",

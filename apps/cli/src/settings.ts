@@ -3,9 +3,6 @@ import { Config, Effect, FileSystem, Option, Path, Schema } from "effect";
 import { CliSecureFileStore } from "./secureFileStore.ts";
 import { CliFailure } from "./failure.ts";
 
-export { CliFailure } from "./failure.ts";
-export { redactSecrets, redactToken } from "./redact.ts";
-
 export const DEFAULT_ORIGIN = "https://e.mattrax.app";
 
 export const StoredSettings = Schema.Struct({

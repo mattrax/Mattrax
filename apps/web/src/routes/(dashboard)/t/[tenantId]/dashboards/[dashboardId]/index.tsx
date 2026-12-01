@@ -33,8 +33,10 @@ import {
 } from "@mattrax/ui";
 import { BookOpen, GripVertical, Plus, Star, X } from "~/components/ui/app-icons";
 import { Input } from "@mattrax/ui";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
-import type { DashboardWidget } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
+import type { DashboardWidget } from "@mattrax/enterprise-domain/client";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import { optimisticUpdate } from "~/lib/optimistic";
 import { preloadPageWithPermissions } from "~/lib/route-preload";
