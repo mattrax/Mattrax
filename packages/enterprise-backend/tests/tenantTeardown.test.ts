@@ -288,7 +288,7 @@ describe("tenant teardown", () => {
     ).toBe(true);
 
     // A different authorised operator completes the retry.
-    await runWithBucket(
+    const second = await runWithBucket(
       teardownTenant(db, {
         organizationId: "org-1",
         actor: { id: "owner-b", email: "owner-b@example.test" },
@@ -298,18 +298,26 @@ describe("tenant teardown", () => {
       storage,
     );
 
+    expect(second.objectsDeleted).toBe(1);
+
     const journal = db.store.tenant_deletion.at(0)!;
-    // Origin attribution is immutable; the retry actor appears per step.
+    // Origin attribution is immutable; every attempt keeps its own actor.
     expect(journal).toMatchObject({
       status: "completed",
       attempts: 2,
       requestedByAccountId: "owner-a",
       requestedByEmail: "owner-a@example.test",
     });
-    expect(recordedSteps(journal).length).toBeGreaterThan(0);
+
+    const actors = recordedSteps(journal).map((step) => step.actorAccountId);
+    expect(actors).toContain("owner-a");
+    expect(actors).toContain("owner-b");
     expect(
-      recordedSteps(journal).every(
-        (step) => step.actorAccountId === "owner-b" && step.actorEmail === "owner-b@example.test",
+      recordedSteps(journal).some(
+        (step) =>
+          step.step === "storage" &&
+          step.status === "failed" &&
+          step.actorAccountId === "owner-a",
       ),
     ).toBe(true);
   });

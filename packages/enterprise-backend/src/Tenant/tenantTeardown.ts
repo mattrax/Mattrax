@@ -23,6 +23,13 @@ export const TENANT_TEARDOWN_MAX_OBJECTS = 100_000;
 
 const DELETE_BATCH_SIZE = 500;
 
+/**
+ * Journal entries kept across attempts. Each attempt appends one entry per
+ * step, so this retains several attempts of attribution while bounding the
+ * JSON row a stuck tenant can accumulate.
+ */
+export const TENANT_TEARDOWN_MAX_JOURNAL_STEPS = 40;
+
 export type TenantObjectDeletion = {
   readonly deleted: number;
   /** False when the object cap was hit; a retry continues from what remains. */
@@ -158,9 +165,11 @@ const isDuplicateJobError = (cause: unknown): boolean =>
 type MutableStep = { -readonly [Key in keyof TenantDeletionStep]: TenantDeletionStep[Key] };
 
 const summaryFromSteps = (steps: ReadonlyArray<TenantDeletionStep>): TenantTeardownResult => {
-  const devices = steps.find((step) => step.step === "devices");
-  const storage = steps.find((step) => step.step === "storage");
-  const subscription = steps.find((step) => step.step === "subscription");
+  // The journal keeps earlier attempts for attribution, so the outcome of a
+  // step is the one its latest entry recorded.
+  const devices = steps.findLast((step) => step.step === "devices");
+  const storage = steps.findLast((step) => step.step === "storage");
+  const subscription = steps.findLast((step) => step.step === "subscription");
   const total = devices?.count ?? 0;
 
   const recovered = Match.value(subscription?.result).pipe(
@@ -215,7 +224,13 @@ export const teardownTenant = (
         retryAfterSeconds: Math.max(1, Math.ceil(retryAfterSeconds)),
       });
 
-    const steps: TenantDeletionStep[] = [];
+    // A retry continues the journal instead of replacing it: earlier attempts
+    // keep their steps and actor, which is the only record of who performed a
+    // failed attempt. The history is bounded so a stuck tenant cannot grow the
+    // JSON row without limit.
+    const steps: TenantDeletionStep[] = existing
+      ? existing.steps.slice(-TENANT_TEARDOWN_MAX_JOURNAL_STEPS)
+      : [];
     const timestamp = () => now().toISOString();
 
     let jobId: string;
@@ -340,6 +355,9 @@ export const teardownTenant = (
         if (options.result !== undefined) entry.result = options.result;
 
         steps.push(entry);
+
+        if (steps.length > TENANT_TEARDOWN_MAX_JOURNAL_STEPS)
+          steps.splice(0, steps.length - TENANT_TEARDOWN_MAX_JOURNAL_STEPS);
       });
 
     const organization = yield* db.query.organization.findFirst({
