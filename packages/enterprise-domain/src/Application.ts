@@ -229,7 +229,17 @@ export const PatchApplicationStorefrontsRequest = Schema.Struct({
 
 export type PatchApplicationStorefrontsRequest = typeof PatchApplicationStorefrontsRequest.Type;
 
-/** Regions to check; omitted means the storefronts already recorded for the app. */
+/**
+ * Upper bound on regions per refresh. Each lookup has its own deadline, so an
+ * uncapped list lets one request multiply the timeout by the region count.
+ */
+export const APP_STORE_REFRESH_MAX_REGIONS = 10;
+
+/**
+ * Regions to check; omitted means the storefronts already recorded for the app.
+ * Explicit lists are capped by the service so the friendly error names the
+ * limit; an implicit refresh chunks however many storefronts already exist.
+ */
 export const RefreshApplicationStorefrontsRequest = Schema.Struct({
   regions: Schema.optional(Schema.Array(Schema.String)),
 });

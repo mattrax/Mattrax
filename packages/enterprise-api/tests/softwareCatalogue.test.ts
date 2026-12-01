@@ -427,6 +427,55 @@ describe("software catalogue API", () => {
     });
   });
 
+it("queues a large install in batched statements and dedupes a repeat", async () => {
+    const { db, service, headers } = makeContext();
+    const added = await runEffect(
+      service.addSoftwareCatalogueTitle(request(headers), organizationId, "microsoft-edge", {
+        methods: [
+          { methodId: "windows-msi", productCode: "8A69F5D9-4B3D-4F7E-9C5A-1B2C3D4E5F60" },
+        ],
+      }),
+    );
+    const applicationId = added.applications[0]!.id;
+    const template = db.store.device.find((row: any) => row.id === "windows-1");
+    const deviceIds = Array.from({ length: 12 }, (_, index) => `bulk-win-${index}`);
+
+    for (const deviceId of deviceIds) {
+      db.store.device.push({ ...template, id: deviceId, serial: deviceId.toUpperCase() });
+      db.store.application_device.push({ deviceId, applicationId });
+    }
+
+    let commandInserts = 0;
+    let provenanceInserts = 0;
+    const insert = db.insert.bind(db);
+
+    (db as any).insert = (table: any) => {
+      if (table === schema.deviceCommand) commandInserts++;
+      if (table === schema.applicationInstall) provenanceInserts++;
+
+      return insert(table);
+    };
+
+    const first = await runEffect(
+      service.installApplication(request(headers), organizationId, applicationId),
+    );
+
+    expect(first).toMatchObject({ queued: 12, skipped: 0 });
+    expect(commandInserts).toBe(1);
+    expect(provenanceInserts).toBe(1);
+    expect(db.store.device_command).toHaveLength(12);
+    expect(db.store.application_install).toHaveLength(12);
+
+    const second = await runEffect(
+      service.installApplication(request(headers), organizationId, applicationId),
+    );
+
+    expect(second).toMatchObject({ queued: 12, skipped: 0 });
+    // A duplicate install extends the queue instead of inserting again.
+    expect(commandInserts).toBe(1);
+    expect(db.store.device_command).toHaveLength(12);
+  });
+
   it("rejects a deployment path the pipeline cannot deliver", async () => {
     const { db, service, headers } = makeContext();
 

@@ -49,6 +49,7 @@ const COMMAND_STATUS_OUTCOME = new Map<string | undefined, "succeeded" | "failed
 import {
   ACTIVE_COMMAND_STATUSES,
   assignedApplicationIdsForDevice,
+  claimEnrollmentAnswers,
   commandDedupeKeyEffect,
   commandIsExpired,
   deviceCommandExpiresAt,
@@ -1270,7 +1271,7 @@ const upsertAndroidDevice = (input: {
   readonly enterpriseName: string;
   readonly resource: AndroidDeviceResource;
   readonly planLimits?: PlanLimitsConfig;
-}): Effect.Effect<UpsertAndroidDeviceResult, unknown> =>
+}): Effect.Effect<UpsertAndroidDeviceResult, unknown, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const existingMapping = yield* input.db.query.androidDevice.findFirst({
       where: { organizationId: input.organizationId, deviceName: input.resource.name },
@@ -1394,6 +1395,23 @@ const upsertAndroidDevice = (input: {
         ...infoPatch,
       });
     }
+
+    // Apply answers for this serial on every device write (one indexed
+    // select), after the android_device mapping exists. Re-running makes a
+    // transient claim failure self-heal on the next notification instead of
+    // stranding the answers, and the claim never aborts the device sync.
+    const claimedSerial = serial ?? existingDevice?.serial ?? null;
+
+    if (claimedSerial)
+      yield* claimEnrollmentAnswers(input.db, input.organizationId, [
+        { id: deviceId, serial: claimedSerial },
+      ]).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning(
+            `Could not apply enrollment answers for ${deviceId}: ${String(cause)}`,
+          ),
+        ),
+      );
 
     // Google only sends `applicationReports` when the applied policy enables
     // status reporting, so an absent list means "not reported", not "no apps".

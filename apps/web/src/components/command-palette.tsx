@@ -33,7 +33,12 @@ import {
   shortcutLabel,
 } from "~/lib/commands";
 import type { Command, CommandShortcut } from "~/lib/commands";
-import { groupRank, matchesSearchTerm, searchRowCommand } from "~/lib/command-palette-search";
+import {
+  groupRank,
+  indexCommands,
+  matchesSearchTerm,
+  searchRowCommand,
+} from "~/lib/command-palette-search";
 import { enterprise, enterpriseKeys } from "~/lib/enterprise";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import { reportGlobalError } from "~/lib/global-errors";
@@ -683,6 +688,9 @@ export default function CommandPalette(props: { initialOpen?: boolean } = {}) {
    */
   const visible = createMemo(() => grouped().flatMap(([, groupItems]) => groupItems));
 
+  /** O(1) lookups for the three index reads every option row makes. */
+  const visibleIndex = createMemo(() => indexCommands(visible()));
+
   const remember = (item: Command) => {
     if (!item.href || item.group === "Actions") return;
 
@@ -1150,7 +1158,7 @@ export default function CommandPalette(props: { initialOpen?: boolean } = {}) {
                         </p>
                         <For each={groupItems}>
                           {(item) => {
-                            const index = () => visible().indexOf(item);
+                            const index = () => visibleIndex().get(item) ?? -1;
 
                             return (
                               <a

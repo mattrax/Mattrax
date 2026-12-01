@@ -706,10 +706,6 @@ export const route = {
           ),
       },
       {
-        permission: "members.read",
-        load: () => queryClient.ensureQueryData(enterpriseQueries.directory(tenantId)),
-      },
-      {
         permission: "devices.read",
         load: () =>
           queryClient.ensureQueryData(enterpriseQueries.deviceAppleUsers(tenantId, deviceId)),

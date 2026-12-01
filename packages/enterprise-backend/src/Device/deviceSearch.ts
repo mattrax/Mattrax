@@ -1,6 +1,7 @@
 import { Match, Option, Schema } from "effect";
 import type { DeviceProtocol, DeviceStatus } from "@mattrax/enterprise-domain";
 import {
+  DEVICE_SEARCH_MAX_OFFSET,
   EnterpriseBadRequest,
   deviceQueryProblem,
   parseDeviceQueryText,
@@ -84,6 +85,17 @@ const integer = (value: number | string | undefined, fallback: number) => {
 
 const clamp = (value: number, minimum: number, maximum: number) =>
   Math.min(Math.max(value, minimum), maximum);
+
+const boundedOffset = (value: number | string | undefined) => {
+  const offset = Math.max(integer(value, 0), 0);
+
+  if (offset > DEVICE_SEARCH_MAX_OFFSET)
+    throw new EnterpriseBadRequest({
+      message: `offset must be at most ${DEVICE_SEARCH_MAX_OFFSET}`,
+    });
+
+  return offset;
+};
 
 const optionalText = (value: string | undefined) => {
   const text = value?.trim();
@@ -174,7 +186,7 @@ export const normalizeDeviceSearchQuery = (
     activation: query.activation,
     attributes: attributes && Object.keys(attributes).length ? attributes : undefined,
     limit: clamp(integer(query.limit, DEVICE_SEARCH_DEFAULT_LIMIT), 1, DEVICE_SEARCH_MAX_LIMIT),
-    offset: Math.max(integer(query.offset, 0), 0),
+    offset: boundedOffset(query.offset),
     sort: query.sort ?? "name",
     direction: query.direction ?? "asc",
   };

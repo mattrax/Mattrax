@@ -47,6 +47,53 @@ const SessionRecord = Schema.Struct({
  */
 export const SESSION_CONTEXT_REFRESH_MILLIS = 5 * 60 * 1000;
 
+/**
+ * How many sessions one isolate remembers as recently captured. A warm session
+ * only needs its last-used time refreshed once per window, so the read that
+ * decides whether to write can be skipped entirely for the rest.
+ */
+const SESSION_CONTEXT_CACHE_LIMIT = 4096;
+
+/**
+ * Captured sessions, with the instant they were recorded.
+ *
+ * This is module state on purpose: the Cloudflare entry rebuilds the service
+ * graph (and its database handle) on every request, so keying on the handle
+ * would never hit there. Module scope is per isolate and survives requests, and
+ * a long-lived Node host shares the same map for its process. Entries older
+ * than the refresh window are ignored and the map is bounded, so it can only
+ * suppress refresh work the five-minute floor already skips.
+ */
+const capturedSessions = new Map<string, number>();
+
+const capturedKey = (accountId: string, sessionId: string) => `${accountId}\u0000${sessionId}`;
+
+const recentlyCaptured = (sessionId: string, accountId: string, atMillis: number) => {
+  const capturedAt = capturedSessions.get(capturedKey(accountId, sessionId));
+
+  return capturedAt !== undefined && atMillis - capturedAt < SESSION_CONTEXT_REFRESH_MILLIS;
+};
+
+const rememberCaptured = (sessionId: string, accountId: string, atMillis: number) => {
+  const key = capturedKey(accountId, sessionId);
+
+  // Refresh insertion order so the oldest idle session is evicted first.
+  capturedSessions.delete(key);
+  capturedSessions.set(key, atMillis);
+
+  if (capturedSessions.size <= SESSION_CONTEXT_CACHE_LIMIT) return;
+
+  const oldest = capturedSessions.keys().next().value;
+
+  if (oldest !== undefined) capturedSessions.delete(oldest);
+};
+
+/**
+ * Drop the in-isolate capture cache. Entries only suppress redundant refresh
+ * work, so this is safe at any time; tests call it to keep fixtures isolated.
+ */
+export const resetSessionContextCache = () => capturedSessions.clear();
+
 const asMillis: (value: bigint | number) => number = Number;
 
 const asDate = (value: Date | string | number | null | undefined): Date | undefined => {
@@ -94,6 +141,11 @@ export const captureSessionContext = (
   Effect.gen(function* () {
     const now = input.now ?? new Date();
 
+    // A session captured within the window has nothing to do: the only write
+    // it could cause is a refresh the floor already excludes, so skip the read
+    // that would have to prove it.
+    if (recentlyCaptured(input.sessionId, input.accountId, now.getTime())) return { created: false };
+
     const existing = yield* db.query.accountSessionContext.findFirst({
       where: { sessionId: input.sessionId },
     });
@@ -110,6 +162,8 @@ export const captureSessionContext = (
         lastUsedAt: now,
       });
 
+      rememberCaptured(input.sessionId, input.accountId, now.getTime());
+
       return { created: true };
     }
 
@@ -122,11 +176,18 @@ export const captureSessionContext = (
     if (
       lastUsedAt === undefined ||
       now.getTime() - lastUsedAt.getTime() >= SESSION_CONTEXT_REFRESH_MILLIS
-    )
+    ) {
       yield* db
         .update(schema.accountSessionContext)
         .set({ lastUsedAt: now })
         .where(eq(schema.accountSessionContext.sessionId, input.sessionId));
+
+      rememberCaptured(input.sessionId, input.accountId, now.getTime());
+    } else {
+      // Align the cache with the stored timestamp so the refresh happens when
+      // the database would have decided it was due.
+      rememberCaptured(input.sessionId, input.accountId, lastUsedAt.getTime());
+    }
 
     return { created: false };
   });

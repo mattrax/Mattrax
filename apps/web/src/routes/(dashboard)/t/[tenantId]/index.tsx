@@ -33,7 +33,11 @@ import { Star } from "~/components/ui/app-icons";
 import { cn } from "~/lib/utils";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
 import type { DashboardSummary, DashboardWidget } from "~/lib/enterprise";
-import { overviewListState, overviewSummary } from "~/components/dashboard/overview-state";
+import {
+  overviewDashboard,
+  overviewListState,
+  overviewSummary,
+} from "~/components/dashboard/overview-state";
 import { useCan } from "~/lib/permissions";
 import { routes } from "~/lib/routes";
 import { preloadPageWithPermissions } from "~/lib/route-preload";
@@ -248,11 +252,25 @@ function OverviewHeader(props: {
 function LoadedOverview(props: {
   tenantId: string;
   summary: DashboardSummary;
+  /** When the list response that carried the widgets was fetched. */
+  dataUpdatedAt?: number;
   create: () => void;
   creating: boolean;
   error?: unknown;
 }) {
-  const dashboard = useQuery(() => enterpriseQueries.dashboard(props.tenantId, props.summary.id));
+  // The list response already carries this dashboard's widgets, so the grid
+  // and its batched widget queries can start immediately instead of waiting
+  // for a detail request. Dashboards without that payload still fetch detail.
+  const dashboard = useQuery(() => {
+    const options = enterpriseQueries.dashboard(props.tenantId, props.summary.id);
+    const initial = overviewDashboard(props.summary);
+
+    // Stamp the seed with the list's fetch time: a stale list must start the
+    // normal stale window instead of being treated as a fresh detail read.
+    return initial
+      ? { ...options, initialData: initial, initialDataUpdatedAt: props.dataUpdatedAt }
+      : options;
+  });
   const { can } = useCan();
 
   // Reading a pending query's data suspends the page, which would hide the
@@ -476,6 +494,7 @@ export default function TenantOverviewPage() {
             <LoadedOverview
               tenantId={tenantId()}
               summary={summary()}
+              dataUpdatedAt={dashboards.dataUpdatedAt}
               create={() => create.mutate()}
               creating={create.isPending}
               error={create.error}

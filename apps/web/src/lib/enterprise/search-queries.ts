@@ -5,6 +5,7 @@ import { enterpriseQueryOptions } from "./query-options";
 import { infiniteQueryOptions, keepPreviousData } from "@tanstack/solid-query";
 import type { InfiniteData } from "@tanstack/solid-query";
 import { isServer } from "@solidjs/web";
+import { DEVICE_SEARCH_MAX_OFFSET } from "@mattrax/enterprise-domain/client";
 import type { ApplicationSearchQuery, ApplicationSearchResponse, CatalogueSearchQuery, CatalogueSearchResponse, DeviceSearchQuery, DeviceSearchResponse, Entity, GroupSearchQuery, GroupSearchResponse, PolicySearchQuery, PolicySearchResponse } from "@mattrax/enterprise-domain/client";
 
 import type { Enterprise } from "./clients";
@@ -87,8 +88,14 @@ export const createSearchQueries = (api: Enterprise) => {
       getNextPageParam: (lastPage, _pages, lastPageParam) => {
         const next = lastPageParam + lastPage.devices.length;
 
-        // An empty page would otherwise keep requesting the same offset.
-        return next > lastPageParam && next < lastPage.total ? next : undefined;
+        // An empty page would otherwise keep requesting the same offset. The
+        // server rejects offsets beyond the cap, so stop before that instead
+        // of surfacing an error on a large fleet.
+        return next > lastPageParam &&
+          next < lastPage.total &&
+          next <= DEVICE_SEARCH_MAX_OFFSET
+          ? next
+          : undefined;
       },
       placeholderData: keepPreviousData,
       enabled: Boolean(tenantId) && !isServer,

@@ -45,7 +45,9 @@ const location: Location = {
   key: "",
 };
 
-const preloadArgs = (intent: "initial" | "navigate" = "navigate"): RoutePreloadFuncArgs => ({
+const preloadArgs = (
+  intent: RoutePreloadFuncArgs["intent"] = "navigate",
+): RoutePreloadFuncArgs => ({
   intent,
   params: { tenantId: "tenant-1" },
   location,

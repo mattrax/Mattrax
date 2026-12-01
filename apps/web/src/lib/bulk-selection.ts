@@ -1,3 +1,5 @@
+import { DEVICE_SEARCH_MAX_OFFSET } from "@mattrax/enterprise-domain/client";
+
 /** The API's device search caps a page at 200 rows. */
 export const BULK_SELECTION_PAGE_SIZE = 200;
 
@@ -5,8 +7,12 @@ export const BULK_SELECTION_PAGE_SIZE = 200;
  * A bulk action still fans out one request per row, so an unbounded "select all
  * matching" on a huge fleet would tie up the dashboard for minutes. The cap is
  * an explicit error rather than a silent partial selection.
+ *
+ * It is exactly the device-search offset ceiling: `collectAllMatching` walks
+ * that endpoint, so a larger selection could never be fetched over the same
+ * filters (and a smaller one would leave supported rows unreachable).
  */
-export const BULK_SELECTION_MAX = 10_000;
+export const BULK_SELECTION_MAX = DEVICE_SEARCH_MAX_OFFSET;
 
 export class BulkSelectionTooLargeError extends Error {
   readonly count: number;

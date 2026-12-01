@@ -37,7 +37,7 @@ export const enrollmentLinkProblemCopy = (status: EnrollmentLinkProblemStatus) =
       message:
         "Expired links cannot be used to enroll. Request a fresh link, then open it on this device.",
       action: "contact" as const,
-      actionLabel: "Contact administrator",
+      actionLabel: "Contact your admin",
       tone: "warning" as const,
     };
 
@@ -46,7 +46,7 @@ export const enrollmentLinkProblemCopy = (status: EnrollmentLinkProblemStatus) =
     title: "Ask your administrator for a new link",
     message: "It may have been reset or replaced. Open the current link on this device.",
     action: "contact" as const,
-    actionLabel: "Contact administrator",
+    actionLabel: "Contact your admin",
     tone: "warning" as const,
   };
 };
@@ -102,28 +102,28 @@ export const enrollmentPlatformUnavailableCopy = (
     return {
       title: "This organization can't enroll another device",
       message:
-        "The device allowance for this organization has been reached. Ask your administrator to raise the limit, or remove a device before enrolling another one.",
+        "The device allowance for this organization has been reached. Contact your admin to raise the limit, or remove a device before enrolling another one.",
       tone: "warning" as const,
     };
 
   if (/disabled/i.test(error ?? ""))
     return {
       title: `${label} enrollment is unavailable`,
-      message: `${label} enrollment is turned off, or this organization has reached its device limit. Ask your administrator to check, then reload this page.`,
+      message: `${label} enrollment is turned off, or this organization has reached its device limit. Contact your admin to check, then reload this page.`,
       tone: "warning" as const,
     };
 
   if (/not configured/i.test(error ?? ""))
     return {
       title: `${label} enrollment isn't set up yet`,
-      message: `${detail}. Ask your administrator to finish setting it up, then reload this page.`,
+      message: `${detail}. Contact your admin to finish setting it up, then reload this page.`,
       tone: "warning" as const,
     };
 
   if (/not connected/i.test(error ?? ""))
     return {
       title: `${label} enrollment isn't connected yet`,
-      message: `${detail}. Ask your administrator to connect ${label} before enrolling this device.`,
+      message: `${detail}. Contact your admin to connect ${label} before enrolling this device.`,
       tone: "warning" as const,
     };
 
@@ -131,7 +131,7 @@ export const enrollmentPlatformUnavailableCopy = (
     return {
       title: `${label} is temporarily unavailable`,
       message:
-        "Try again in a moment. If this keeps happening, ask your administrator to check the enrollment service.",
+        "Try again in a moment. If this keeps happening, contact your admin to check the enrollment service.",
       tone: "danger" as const,
     };
 
@@ -139,15 +139,15 @@ export const enrollmentPlatformUnavailableCopy = (
     return {
       title: "Android enrollment isn't connected yet",
       message:
-        "Your administrator needs to connect Android Enterprise before you can enroll this device.",
+        "Contact your admin to connect Android Enterprise before you can enroll this device.",
       tone: "warning" as const,
     };
 
   return {
     title: `${label} enrollment isn't available`,
     message: detail
-      ? `${detail}. Ask your administrator to check the ${label} enrollment setup.`
-      : `Ask your administrator to check the ${label} enrollment setup, then reload this page.`,
+      ? `${detail}. Contact your admin to check the ${label} enrollment setup.`
+      : `Contact your admin to check the ${label} enrollment setup, then reload this page.`,
     tone: "warning" as const,
   };
 };

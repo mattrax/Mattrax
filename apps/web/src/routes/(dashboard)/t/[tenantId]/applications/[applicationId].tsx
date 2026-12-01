@@ -4,7 +4,10 @@ import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useNavigate } from "~/lib/navigation";
 import { Match, Option, Schema } from "effect";
 import { ApplicationNode } from "@mattrax/enterprise-domain/client";
-import type { PatchApplicationAssignmentsRequest } from "@mattrax/enterprise-domain/client";
+import type {
+  PatchApplicationAssignmentsRequest,
+  PatchApplicationRequest,
+} from "@mattrax/enterprise-domain/client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { Checkbox } from "@mattrax/ui";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
@@ -21,10 +24,11 @@ import {
   QueryError,
 } from "~/components/mdm/common";
 import TimeHoverCard from "~/components/time-hover-card";
+import VirtualSelectionList from "~/components/mdm/virtual-selection-list";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
-import { Input } from "@mattrax/ui";
+import { Input, NativeSelect } from "@mattrax/ui";
 import { CircleAlert } from "~/components/ui/app-icons";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
 import type { ApplicationRow, DeviceRow, GroupRow } from "~/lib/enterprise";
@@ -55,18 +59,6 @@ export const route = {
           queryClient.ensureQueryData(enterpriseQueries.application(tenantId, applicationId)),
       },
       {
-        permission: "groups.read",
-        load: () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "group")),
-      },
-      {
-        permission: "members.read",
-        load: () => queryClient.ensureQueryData(enterpriseQueries.directory(tenantId)),
-      },
-      {
-        permission: "devices.read",
-        load: () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "device")),
-      },
-      {
         // The install action and licence card read the tenant's VPP pool.
         permission: "management.read",
         load: () => queryClient.ensureQueryData(enterpriseQueries.vpp(tenantId)),
@@ -81,9 +73,6 @@ export const route = {
 
 const textareaClass =
   "min-h-24 w-full rounded-lg border border-input bg-transparent px-2.5 py-2 text-sm text-foreground outline-none transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 dark:bg-input/30";
-
-const selectClass =
-  "h-9 w-full rounded-lg border border-input bg-transparent px-2.5 text-xs text-foreground outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 dark:bg-input/30";
 
 type StorefrontDraft = {
   region: string;
@@ -164,7 +153,72 @@ type ApplicationSaveDraft = {
   groups: ApplicationNode["groups"];
   userGroups: ApplicationNode["userGroups"];
   devices: ApplicationNode["devices"];
+  /** Omitted when the save only changes assignments. */
+  metadataPatch?: PatchApplicationRequest;
   assignmentPatch?: ApplicationAssignmentPatch;
+};
+
+/** Comparable form of an installer draft; empty text is the same as absent. */
+const installerDraftSignature = (installer: InstallerDraft) =>
+  JSON.stringify([
+    installer.id ?? null,
+    installer.platform,
+    installer.source,
+    installer.bundleId.trim(),
+    installer.version.trim(),
+    installer.manifestUrl.trim(),
+    installer.storeId.trim(),
+    installer.minOsVersion.trim(),
+    installer.requiredCapability.trim(),
+    Number(installer.priority) || 0,
+  ]);
+
+const installerDraftsChanged = (
+  current: ApplicationNode["installers"],
+  next: ReadonlyArray<InstallerDraft>,
+) =>
+  current.length !== next.length ||
+  current.some(
+    (installer, index) =>
+      installerDraftSignature(installerDraft(installer)) !== installerDraftSignature(next[index]!),
+  );
+
+const installerDraftPayload = (installer: InstallerDraft) => ({
+  id: installer.id ? InstallerId.fromParam(installer.id) : undefined,
+  platform: installer.platform,
+  source: installer.source,
+  bundleId: installer.bundleId || null,
+  version: installer.version || null,
+  manifestUrl: installer.manifestUrl || null,
+  storeId: installer.storeId || null,
+  minOsVersion: installer.minOsVersion || null,
+  requiredCapability: installer.requiredCapability || null,
+  priority: Number(installer.priority) || 0,
+});
+
+/**
+ * Build the metadata/installer patch, or nothing when only assignments moved.
+ * The dashboard always holds the full record, so comparing against the loaded
+ * row is what keeps an assignment-only save from rewriting metadata first.
+ */
+const applicationMetadataPatch = (
+  current: ApplicationNode | undefined,
+  draft: Pick<ApplicationSaveDraft, "name" | "notes" | "removeOnUnassign" | "installers">,
+): PatchApplicationRequest | undefined => {
+  if (!current) return undefined;
+
+  const patch = {
+    ...(draft.name !== current.name ? { name: draft.name } : {}),
+    ...((draft.notes ?? "") !== (current.notes ?? "") ? { notes: draft.notes } : {}),
+    ...(draft.removeOnUnassign !== (current.removeOnUnassign ?? false)
+      ? { removeOnUnassign: draft.removeOnUnassign }
+      : {}),
+    ...(installerDraftsChanged(current.installers, draft.installers)
+      ? { installers: draft.installers.map(installerDraftPayload) }
+      : {}),
+  } satisfies PatchApplicationRequest;
+
+  return Object.keys(patch).length > 0 ? patch : undefined;
 };
 
 const installerDraft = (value: ApplicationNode["installers"][number]): InstallerDraft => ({
@@ -282,7 +336,14 @@ export default function ApplicationDetailPage() {
 
   const directory = useQuery(() => enterpriseQueries.directory(params.tenantId));
 
-  const devices = useQuery(() => enterpriseQueries.list(params.tenantId, "device"));
+  // The device picker is collapsed until opened: the fleet collection is not
+  // needed to render the application, and hovering or navigating here must not
+  // download every device.
+  const [devicePickerOpen, setDevicePickerOpen] = createSignal(false);
+  const devices = useQuery(() => ({
+    ...enterpriseQueries.list(params.tenantId, "device"),
+    enabled: devicePickerOpen(),
+  }));
 
   const vpp = useQuery(() => enterpriseQueries.vpp(params.tenantId));
   const vppAssets = useQuery(() => enterpriseQueries.vppAssets(params.tenantId));
@@ -414,24 +475,14 @@ export default function ApplicationDetailPage() {
   const save = useMutation(() => ({
     meta: { inlineError: true },
     mutationFn: async (draft: ApplicationSaveDraft) => {
-      await enterprise.patchApplication(params.tenantId, params.applicationId, {
-        name: draft.name,
-        notes: draft.notes,
-        removeOnUnassign: draft.removeOnUnassign,
-        expectedUpdatedAt: draft.expectedUpdatedAt,
-        installers: draft.installers.map((installer) => ({
-          id: installer.id ? InstallerId.fromParam(installer.id) : undefined,
-          platform: installer.platform,
-          source: installer.source,
-          bundleId: installer.bundleId || null,
-          version: installer.version || null,
-          manifestUrl: installer.manifestUrl || null,
-          storeId: installer.storeId || null,
-          minOsVersion: installer.minOsVersion || null,
-          requiredCapability: installer.requiredCapability || null,
-          priority: Number(installer.priority) || 0,
-        })),
-      });
+      // Skip the metadata request entirely when the save only moved
+      // assignments: an unchanged write would burn a second round trip and a
+      // stale precondition could reject an otherwise valid assignment change.
+      if (draft.metadataPatch)
+        await enterprise.patchApplication(params.tenantId, params.applicationId, {
+          ...draft.metadataPatch,
+          expectedUpdatedAt: draft.expectedUpdatedAt,
+        });
 
       if (draft.assignmentPatch)
         await enterprise.patchApplicationAssignments(
@@ -519,7 +570,7 @@ export default function ApplicationDetailPage() {
 
     if (!current) return;
 
-    save.mutate({
+    const draft = {
       name: name(),
       notes: notes() || null,
       removeOnUnassign: removeOnUnassign(),
@@ -528,6 +579,11 @@ export default function ApplicationDetailPage() {
       groups: optimisticGroups(),
       userGroups: optimisticUserGroups(),
       devices: optimisticDevices(),
+    };
+
+    save.mutate({
+      ...draft,
+      metadataPatch: applicationMetadataPatch(current, draft),
       assignmentPatch: applicationAssignmentDiff(current, {
         groups: groupIds(),
         userGroups: userGroupIds(),
@@ -1050,8 +1106,7 @@ export default function ApplicationDetailPage() {
                             </div>
                             <div class="grid gap-3 sm:grid-cols-2">
                               <Field label="Platform">
-                                <select
-                                  class={selectClass}
+                                <NativeSelect
                                   disabled={!writable()}
                                   value={installer.platform}
                                   onChange={(event) =>
@@ -1073,11 +1128,10 @@ export default function ApplicationDetailPage() {
                                   <option value="apple">Apple</option>
                                   <option value="win">Windows</option>
                                   <option value="android">Android</option>
-                                </select>
+                                </NativeSelect>
                               </Field>
                               <Field label="Source">
-                                <select
-                                  class={selectClass}
+                                <NativeSelect
                                   disabled={!writable()}
                                   value={installer.source}
                                   onChange={(event) =>
@@ -1099,7 +1153,7 @@ export default function ApplicationDetailPage() {
                                   <option value="manifest">Manifest / native</option>
                                   <option value="store">Store</option>
                                   <option value="upload">Uploaded file</option>
-                                </select>
+                                </NativeSelect>
                               </Field>
                               <Field label={identityFieldLabel(installer.platform)}>
                                 <Input
@@ -1437,29 +1491,51 @@ export default function ApplicationDetailPage() {
                       <span class="tabular-nums">{deviceIds().size}</span>
                     </p>
                     <Show
-                      when={(settledQueryData(devices)?.rows.length ?? 0) > 0}
+                      when={devicePickerOpen()}
                       fallback={
-                        <p class="text-xs text-muted-foreground">No devices enrolled yet.</p>
+                        <div class="flex items-center justify-between gap-3 rounded-lg border border-dashed border-border px-3 py-2.5">
+                          <p class="text-xs text-muted-foreground">
+                            Load the device list to change direct assignments.
+                          </p>
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            onClick={() => setDevicePickerOpen(true)}
+                          >
+                            Load devices
+                          </Button>
+                        </div>
                       }
                     >
-                      <div class="max-h-48 divide-y divide-border/60 overflow-auto rounded-lg border border-border">
-                        <For each={settledQueryData(devices)?.rows ?? []}>
-                          {(device: DeviceRow) => (
-                            <label class="flex items-center gap-2 px-2.5 py-1.5 text-xs transition-colors duration-150 ease-swift hover:bg-muted/30">
-                              <Checkbox
-                                class="size-3.5"
-                                checked={deviceIds().has(device.id)}
-                                disabled={!writable()}
-                                onCheckedChange={() => toggle(deviceIds, setDeviceIds, device.id)}
-                              />
-                              <span class="min-w-0 flex-1 truncate">{device.name}</span>
-                              <span class="shrink-0 text-xs uppercase tracking-wide text-muted-foreground">
-                                {device.proto}
-                              </span>
-                            </label>
-                          )}
-                        </For>
-                      </div>
+                      <Show
+                        when={(settledQueryData(devices)?.rows.length ?? 0) > 0}
+                        fallback={
+                          <p class="text-xs text-muted-foreground">No devices enrolled yet.</p>
+                        }
+                      >
+                        <div class="rounded-lg border border-border">
+                          <VirtualSelectionList
+                            items={settledQueryData(devices)?.rows ?? []}
+                            viewportHeight={192}
+                            rowHeight={32}
+                          >
+                            {(device: DeviceRow) => (
+                              <label class="flex items-center gap-2 px-2.5 text-xs transition-colors duration-150 ease-swift hover:bg-muted/30">
+                                <Checkbox
+                                  class="size-3.5"
+                                  checked={deviceIds().has(device.id)}
+                                  disabled={!writable()}
+                                  onCheckedChange={() => toggle(deviceIds, setDeviceIds, device.id)}
+                                />
+                                <span class="min-w-0 flex-1 truncate">{device.name}</span>
+                                <span class="shrink-0 text-xs uppercase tracking-wide text-muted-foreground">
+                                  {device.proto}
+                                </span>
+                              </label>
+                            )}
+                          </VirtualSelectionList>
+                        </div>
+                      </Show>
                     </Show>
                   </div>
                   <p class="text-xs leading-relaxed text-muted-foreground">

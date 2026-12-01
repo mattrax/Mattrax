@@ -158,6 +158,32 @@ const makeFakeVppStore = () => {
           ? { id: deviceId, serial: state.devices.get(deviceId)! }
           : undefined,
       ),
+    findDevices: (_organizationId, deviceIds) =>
+      Effect.succeed(
+        deviceIds.flatMap((deviceId) =>
+          state.devices.has(deviceId)
+            ? [{ id: deviceId, serial: state.devices.get(deviceId)! }]
+            : [],
+        ),
+      ),
+    listAssignments: (_organizationId, adamId) =>
+      Effect.succeed(state.assignments.filter((assignment) => assignment.adamId === adamId)),
+    insertAssignments: (organizationId, assignments) =>
+      Effect.sync(() => {
+        for (const assignment of assignments)
+          state.assignments.push({
+            organizationId,
+            deviceId: assignment.deviceId,
+            adamId: assignment.adamId,
+            serial: assignment.serial ?? "",
+            pricingParam: assignment.pricingParam ?? null,
+            state: assignment.state ?? "assigned",
+            eventId: assignment.eventId ?? null,
+            lastError: assignment.lastError ?? null,
+            createdAt: assignment.createdAt,
+            updatedAt: assignment.updatedAt ?? assignment.createdAt,
+          });
+      }),
     findAssignment: (_organizationId, deviceId, adamId) =>
       Effect.succeed(
         state.assignments.find(

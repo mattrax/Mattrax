@@ -78,6 +78,12 @@ import { setCrossTabTenant } from "~/lib/cross-tab-sync";
 import BrandLogo from "~/components/brand-logo";
 import { ErrorPanel } from "~/components/error-boundary";
 import { IndeterminateBar, LoadingState, Skeleton } from "@mattrax/ui";
+import {
+  edgeSwipeAxis,
+  edgeSwipeOpensSidebar,
+  isEdgeSwipeBlockedTarget,
+  isEdgeSwipeStart,
+} from "~/lib/edge-swipe";
 
 type NavGroup = "tenant" | "pinned";
 
@@ -777,11 +783,7 @@ function SidebarPanel(props: {
             </nav>
           )}
         </Show>
-        <UserMenu
-          user={props.user}
-          onSignOut={props.onSignOut}
-          collapsed={props.collapsed}
-        />
+        <UserMenu user={props.user} onSignOut={props.onSignOut} collapsed={props.collapsed} />
       </div>
     </div>
   );
@@ -798,6 +800,28 @@ function PageContentLoading() {
     <div class="flex flex-1 items-center justify-center py-24">
       <LoadingState label="Loading page…" size={18} />
     </div>
+  );
+}
+
+/**
+ * The hydration gate for dashboard page content.
+ *
+ * Page markup is data-independent, but the client resolves queries before
+ * claiming it, so hydration would silently detach controls (column pickers,
+ * filters, sort buttons). Rendering the page once hydration finishes keeps
+ * every control live on cold loads. The loading frame itself is server-rendered
+ * so a cold visit shows content-shaped chrome before the bundle and hydration
+ * finish, instead of an empty main region.
+ */
+export function DashboardContentGate(props: {
+  readonly server: boolean;
+  readonly hydrated: boolean;
+  readonly children: JSX.Element;
+}) {
+  return (
+    <Show when={!props.server && props.hydrated} fallback={<PageContentLoading />}>
+      <Loading fallback={<PageContentLoading />}>{props.children}</Loading>
+    </Show>
   );
 }
 
@@ -846,6 +870,77 @@ export function AppShell(props: {
   const me = useQuery(() => meQueryOptions(props.user?.id));
   const [lastTenant, setLastTenant] = createSignal<string | undefined>();
   const [mobileNavOpen, setMobileNavOpen] = createSignal(false);
+
+  /**
+   * Swiping right from the left edge opens the navigation sheet on touch
+   * layouts. It starts only in a narrow edge strip and commits only once the
+   * movement is clearly horizontal, so vertical scrolling and horizontal
+   * scrollers keep their own gestures.
+   */
+  let shell: HTMLDivElement | undefined;
+
+  onSettled(() => {
+    let start: { x: number; y: number } | undefined;
+    const desktop = () => window.matchMedia?.("(min-width: 1024px)").matches === true;
+    const anotherDialogOpen = () => document.querySelector('[data-slot="dialog-content"]') !== null;
+
+    const begin = (event: TouchEvent) => {
+      start = undefined;
+
+      if (mobileNavOpen() || desktop() || anotherDialogOpen()) return;
+      if (event.touches.length !== 1) return;
+
+      const target = event.target instanceof Element ? event.target : null;
+
+      if (isEdgeSwipeBlockedTarget(target)) return;
+
+      const touch = event.touches[0];
+
+      if (!touch || !isEdgeSwipeStart(touch.clientX)) return;
+
+      start = { x: touch.clientX, y: touch.clientY };
+    };
+
+    const move = (event: TouchEvent) => {
+      if (!start) return;
+
+      const touch = event.touches[0];
+
+      if (!touch) return;
+
+      const deltaX = touch.clientX - start.x;
+      const deltaY = touch.clientY - start.y;
+
+      const axis = edgeSwipeAxis(deltaX, deltaY);
+
+      if (axis === "vertical" || axis === "cancelled") {
+        start = undefined;
+
+        return;
+      }
+
+      if (edgeSwipeOpensSidebar(deltaX, deltaY)) {
+        start = undefined;
+        setMobileNavOpen(true);
+      }
+    };
+
+    const end = () => {
+      start = undefined;
+    };
+
+    shell?.addEventListener("touchstart", begin, { passive: true });
+    shell?.addEventListener("touchmove", move, { passive: true });
+    shell?.addEventListener("touchend", end, { passive: true });
+    shell?.addEventListener("touchcancel", end, { passive: true });
+
+    return () => {
+      shell?.removeEventListener("touchstart", begin);
+      shell?.removeEventListener("touchmove", move);
+      shell?.removeEventListener("touchend", end);
+      shell?.removeEventListener("touchcancel", end);
+    };
+  });
 
   // A tenant switch is a document navigation; the destination shell takes
   // focus from this one-shot flag, matching the SPA focus behaviour.
@@ -1179,6 +1274,7 @@ export function AppShell(props: {
 
   return (
     <div
+      ref={shell}
       data-slot="app-shell"
       class="flex h-dvh overflow-hidden bg-background text-foreground selection:bg-brand/30 selection:text-foreground"
     >
@@ -1267,11 +1363,7 @@ export function AppShell(props: {
                   aria-hidden="true"
                 />
                 <span class="lg:hidden">
-                  <UserMenu
-                    user={props.user}
-                    onSignOut={props.onSignOut}
-                    variant="bar"
-                  />
+                  <UserMenu user={props.user} onSignOut={props.onSignOut} variant="bar" />
                 </span>
               </div>
             </div>
@@ -1300,14 +1392,9 @@ export function AppShell(props: {
                 <ErrorPanel boundary="dashboard" error={error()} reset={reset} label="Dashboard" />
               )}
             >
-              {/* Page content mounts after the shell is hydrated. Server-rendered
-                page markup is data-independent, but the client resolves queries
-                before claiming it, so hydration would silently detach controls
-                (column pickers, filters, sort buttons). Rendering the page once
-                hydration finishes keeps every control live on cold loads. */}
-              <Show when={!isServer && isHydrated()}>
-                <Loading fallback={<PageContentLoading />}>{props.children}</Loading>
-              </Show>
+              <DashboardContentGate server={isServer} hydrated={isHydrated()}>
+                {props.children}
+              </DashboardContentGate>
             </Errored>
           </main>
         </div>

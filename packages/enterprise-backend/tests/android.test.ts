@@ -659,6 +659,91 @@ describe("Android Enterprise delivery", () => {
     expect(calls.policies).toHaveLength(1);
   });
 
+  it("applies an enrollment answer when the reported serial changes", async () => {
+    const db = makeDb({
+      organization: [organizationRow(organizationId, "Acme")],
+      android_enterprise: [activeEnterpriseRow()],
+      device: [
+        {
+          id: "device-1",
+          organizationId,
+          proto: "android",
+          status: "enrolled",
+          name: "Pixel",
+          serial: "OLD-SER",
+          dmIdentifier: deviceName,
+          enrolledAt: new Date("2026-10-01T00:00:00Z"),
+          lastSeenAt: new Date("2026-10-01T00:00:00Z"),
+        },
+      ],
+      attribute_definition: [
+        {
+          id: "attr-1",
+          organizationId,
+          key: "cost_centre",
+          label: "Cost centre",
+          type: "text",
+          options: null,
+          required: false,
+          visibility: "visible",
+          source: "manual",
+          scriptId: null,
+          scriptOutputKey: null,
+          sortOrder: 0,
+          createdAt: new Date("2026-10-01T00:00:00Z"),
+          updatedAt: new Date("2026-10-01T00:00:00Z"),
+        },
+      ],
+      enrollment_answer: [
+        {
+          id: "answer-1",
+          organizationId,
+          enrollmentId: "enrollment-1",
+          serial: "SER-1",
+          attributeId: "attr-1",
+          value: "EMEA",
+          createdAt: new Date("2026-10-01T00:00:00Z"),
+        },
+      ],
+    });
+
+    const { service } = makeAndroid();
+    const token = await sign();
+
+    await provideAndroid(
+      handleAndroidPubSub({
+        db,
+        config,
+        authSecret: "test-secret",
+        origin: "https://mattrax.test",
+        authorization: `Bearer ${token}`,
+        body: pushBody(
+          {
+            name: deviceName,
+            state: "ACTIVE",
+            hardwareInfo: { model: "Pixel 9", manufacturer: "Google", serialNumber: "SER-1" },
+            softwareInfo: { androidVersion: "15" },
+            enrollmentTime: "2026-11-11T00:00:00Z",
+            lastStatusReportTime: "2026-11-11T00:05:00Z",
+          },
+          "ENROLLMENT",
+        ),
+      }),
+      service,
+    );
+
+    expect(db.store.device!.find((row) => row.id === "device-1")!.serial).toBe("SER-1");
+    expect(db.store.enrollment_answer).toEqual([]);
+    expect(db.store.device_attribute).toEqual([
+      expect.objectContaining({
+        deviceId: "device-1",
+        attributeId: "attr-1",
+        organizationId,
+        value: "EMEA",
+      }),
+    ]);
+  });
+
   it("shares one scoped JWKS cache across Pub/Sub deliveries", async () => {
     const db = makeDb({
       organization: [organizationRow(organizationId, "Acme")],

@@ -65,7 +65,7 @@ describe("enrollment platform readiness", () => {
     ).toEqual({
       title: "Apple enrollment is unavailable",
       message:
-        "Apple enrollment is turned off, or this organization has reached its device limit. Ask your administrator to check, then reload this page.",
+        "Apple enrollment is turned off, or this organization has reached its device limit. Contact your admin to check, then reload this page.",
       tone: "warning",
     });
     expect(

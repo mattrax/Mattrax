@@ -1,6 +1,9 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { createComponent } from "solid-js";
+import { renderToString } from "@solidjs/web";
 import { describe, expect, it } from "vitest";
+import { DashboardContentGate } from "./app-shell";
 
 const source = (file: string) => readFileSync(join(import.meta.dirname, file), "utf8");
 
@@ -44,6 +47,54 @@ describe("dashboard shell chrome", () => {
     // Every footer row shares the rail's 10px container + 8px row inset.
     expect(shell).toContain('"shrink-0 px-2.5 py-2"');
     expect(shell).toContain('"group mb-1 flex items-center rounded-md px-2 text-left"');
+  });
+
+  it("server-renders a loading frame before page content mounts", () => {
+    const Page = () => "server child";
+
+    for (const hydrated of [false, true]) {
+      const html = renderToString(() =>
+        createComponent(DashboardContentGate, {
+          server: true,
+          hydrated,
+          children: createComponent(Page, {}),
+        }),
+      );
+
+      // The shell gates page children on hydration to protect their controls,
+      // so the fallback must reach the SSR document; otherwise main is empty
+      // until the bundle hydrates.
+      expect(html).toContain("Loading page…");
+      expect(html).not.toContain("server child");
+    }
+  });
+
+  it("renders the loading frame until hydration finishes", () => {
+    const Page = () => "client child";
+    const html = renderToString(() =>
+      createComponent(DashboardContentGate, {
+        server: false,
+        hydrated: false,
+        children: createComponent(Page, {}),
+      }),
+    );
+
+    expect(html).toContain("Loading page…");
+    expect(html).not.toContain("client child");
+  });
+
+  it("renders page children once hydrated", () => {
+    const Page = () => "hydrated child";
+    const html = renderToString(() =>
+      createComponent(DashboardContentGate, {
+        server: false,
+        hydrated: true,
+        children: createComponent(Page, {}),
+      }),
+    );
+
+    expect(html).toContain("hydrated child");
+    expect(html).not.toContain("Loading page…");
   });
 
   it("uses the shared identity row for the account menu header", () => {

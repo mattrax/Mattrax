@@ -595,6 +595,8 @@ export type {
   ScheduledGoogleSyncResult,
 } from "@mattrax/google-workspace";
 
+export { claimEnrollmentAnswers } from "@mattrax/mdm-core";
+
 export { syncDirectoryGroup, syncDirectoryGroupsForTenant } from "@mattrax/mdm-core";
 
 export type { DirectoryGroupSyncOptions, DirectoryGroupSyncResult } from "@mattrax/mdm-core";
@@ -679,7 +681,6 @@ export {
   attributeCsvHeaders,
   attributeDefinitionRow,
   attributeValuesProblem,
-  claimEnrollmentAnswers,
   collectScriptAttributeValues,
   definitionInputProblem,
   listAttributeDefinitions,
@@ -721,6 +722,7 @@ export {
 } from "./Policy/dashboardQuery.ts";
 
 export {
+  deviceQueryNeedsApplications,
   loadDeviceSnapshots,
   rowDeviceHealth,
   runDashboardQuery,

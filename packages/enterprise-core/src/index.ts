@@ -42,6 +42,7 @@ export {
   deviceApplicationIds,
   reconcileApplicationUninstalls,
   recordApplicationInstall,
+  recordApplicationInstalls,
   replaceDeviceApplications,
   type DeviceApplicationRecord,
 } from "./deviceApplications.ts";

@@ -1,4 +1,8 @@
-import type { DashboardListResponse, DashboardSummary } from "@mattrax/enterprise-domain/client";
+import type {
+  Dashboard,
+  DashboardListResponse,
+  DashboardSummary,
+} from "@mattrax/enterprise-domain/client";
 
 /** The dashboards list as the overview page needs to render it. */
 export type OverviewListState = "pending" | "error" | "empty" | "ready";
@@ -38,4 +42,17 @@ export function overviewSummary(
   dashboards: ReadonlyArray<DashboardSummary>,
 ): DashboardSummary | undefined {
   return dashboards.find((dashboard) => dashboard.isDefault) ?? dashboards[0];
+}
+
+/**
+ * Detail data included with the list response. When the overview's dashboard
+ * arrives with its widgets, seeding the detail query from it removes the
+ * list -> detail round trip that delayed the grid and its widget batch.
+ */
+export function overviewDashboard(summary: DashboardSummary | undefined): Dashboard | undefined {
+  const widgets = summary?.widgets;
+
+  if (!summary || !widgets) return undefined;
+
+  return { ...summary, widgets };
 }
