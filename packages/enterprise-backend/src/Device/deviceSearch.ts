@@ -45,8 +45,19 @@ export type DeviceLostModeFilter = "active" | "inactive";
 /** macOS local-account risk filters. */
 export type DeviceLocalAccountFilter = "without-secure-token" | "not-seen-30-days";
 
+/**
+ * How a free-text query is matched.
+ *
+ * `substring` is the historical behaviour and stays the default: it searches
+ * every column the table shows. `prefix` only searches the B-tree-backed
+ * columns (name, serial, dmIdentifier, status) so a tenant lookup stays an
+ * index range instead of a scan. Clients choose the trade-off explicitly.
+ */
+export type DeviceSearchMatch = "substring" | "prefix";
+
 export type DeviceSearchFilters = {
   readonly q?: string;
+  readonly match?: DeviceSearchMatch;
   readonly status?: DeviceStatusValue;
   readonly proto?: DeviceProtocolValue;
   readonly groupId?: string;
@@ -174,6 +185,7 @@ export const normalizeDeviceSearchQuery = (
 
   const filters: DeviceSearchFilters = {
     q: optionalText(query.q),
+    match: query.match,
     status: query.status,
     proto: query.proto,
     groupId: optionalText(query.groupId),
@@ -266,6 +278,25 @@ export const deviceSearchStatuses = (text: string): DeviceStatusValue[] => {
 
   return DEVICE_SEARCH_STATUSES.filter((status) => status.includes(needle));
 };
+
+/**
+ * Statuses whose stored value starts with the query text.
+ *
+ * Prefix mode keeps the status branch on `device_organization_status_idx`;
+ * `includes` would turn "roll" into "enrolled" and force a scan.
+ */
+export const deviceSearchPrefixStatuses = (text: string): DeviceStatusValue[] => {
+  const needle = text.trim().toLowerCase();
+
+  if (!needle) return [];
+
+  return DEVICE_SEARCH_STATUSES.filter((status) => status.startsWith(needle));
+};
+
+/** The match mode a filter set asks for; substring keeps older clients valid. */
+export const deviceSearchMatchMode = (filters: {
+  readonly match?: DeviceSearchMatch;
+}): DeviceSearchMatch => filters.match ?? "substring";
 
 const MONTH_WORDS = [
   "january",

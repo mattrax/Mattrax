@@ -639,7 +639,9 @@ import {
 import type { GoogleWorkspaceCredentials } from "@mattrax/google-workspace";
 import {
   DEVICE_EXPORT_MAX_ROWS,
+  deviceSearchMatchMode,
   deviceSearchPlatforms,
+  deviceSearchPrefixStatuses,
   deviceSearchStatuses,
   deviceSearchTimestampFormats,
   normalizeDeviceSearchQuery,
@@ -9061,17 +9063,23 @@ const createEnterpriseServiceImpl = ({
 
       if (filters.q) {
         const query = filters.q;
-        const pattern = `%${escapeLike(query)}%`;
+        const match = deviceSearchMatchMode(filters);
+        // A prefix pattern has no leading wildcard, so MySQL can turn it into a
+        // range on the tenant-leading B-tree indexes. The substring pattern
+        // keeps the historical coverage but can only scan the tenant's rows.
+        const pattern = match === "prefix" ? `${escapeLike(query)}%` : `%${escapeLike(query)}%`;
 
         // Every branch is a plain predicate or a set-based subquery, so the
         // caller keeps one `WHERE` (search and CSV export share it).
-        const search: SQL[] = [
+        const indexedColumns = [
           like(schema.device.name, pattern),
-          like(schema.device.physicalName, pattern),
           like(schema.device.serial, pattern),
+          like(schema.device.dmIdentifier, pattern),
+        ];
+        const unindexedColumns = [
+          like(schema.device.physicalName, pattern),
           like(schema.device.model, pattern),
           like(schema.device.modelIdentifier, pattern),
-          like(schema.device.dmIdentifier, pattern),
           like(schema.device.assetTag, pattern),
           like(schema.device.notes, pattern),
           like(schema.device.osVersion, pattern),
@@ -9079,84 +9087,98 @@ const createEnterpriseServiceImpl = ({
           like(schema.device.osBuild, pattern),
         ];
 
-        // The platform column stores `apple`/`win`/`android` while the table
-        // renders `Apple`/`Windows`/`Android`, so "windows" can only match by
-        // label. Status values are stored verbatim, where the table shows them.
-        const platforms = deviceSearchPlatforms(query);
-        const statuses = deviceSearchStatuses(query);
+        const search: SQL[] =
+          match === "prefix" ? [...indexedColumns] : [...indexedColumns, ...unindexedColumns];
 
-        if (platforms.length > 0) search.push(inArray(schema.device.proto, platforms));
+        if (match === "prefix") {
+          // Prefix mode deliberately stays inside the indexed columns: the
+          // platform label, groups, attributes, local accounts and formatted
+          // timestamps have no tenant-leading prefix index and would turn the
+          // OR into the same scan as substring mode. Status values are stored
+          // verbatim and are covered by `device_organization_status_idx`.
+          const statuses = deviceSearchPrefixStatuses(query);
 
-        if (statuses.length > 0) search.push(inArray(schema.device.status, statuses));
+          if (statuses.length > 0) search.push(inArray(schema.device.status, statuses));
+        } else {
+          // The platform column stores `apple`/`win`/`android` while the table
+          // renders `Apple`/`Windows`/`Android`, so "windows" can only match by
+          // label. Status values are stored verbatim, where the table shows them.
+          const platforms = deviceSearchPlatforms(query);
+          const statuses = deviceSearchStatuses(query);
 
-        // Group names are a column the table shows. The subquery keeps the
-        // membership lookup in SQL and tenant-scoped by the group row it joins.
-        search.push(
-          inArray(
-            schema.device.id,
-            db
-              .select({ deviceId: schema.groupDevice.deviceId })
-              .from(schema.groupDevice)
-              .innerJoin(
-                schema.enterpriseGroup,
-                eq(schema.groupDevice.groupId, schema.enterpriseGroup.id),
-              )
-              .where(
-                and(
-                  eq(schema.enterpriseGroup.organizationId, organizationId),
-                  like(schema.enterpriseGroup.name, pattern),
+          if (platforms.length > 0) search.push(inArray(schema.device.proto, platforms));
+
+          if (statuses.length > 0) search.push(inArray(schema.device.status, statuses));
+
+          // Group names are a column the table shows. The subquery keeps the
+          // membership lookup in SQL and tenant-scoped by the group row it joins.
+          search.push(
+            inArray(
+              schema.device.id,
+              db
+                .select({ deviceId: schema.groupDevice.deviceId })
+                .from(schema.groupDevice)
+                .innerJoin(
+                  schema.enterpriseGroup,
+                  eq(schema.groupDevice.groupId, schema.enterpriseGroup.id),
+                )
+                .where(
+                  and(
+                    eq(schema.enterpriseGroup.organizationId, organizationId),
+                    like(schema.enterpriseGroup.name, pattern),
+                  ),
                 ),
-              ),
-          ),
-        );
-
-        // Attribute values are visible as extra table columns, and local account
-        // names let an operator find the Mac that owns a shared or unexpected
-        // account.
-        // oxlint-disable-next-line unicorn/prefer-single-call -- one subquery per searchable column.
-        search.push(
-          inArray(
-            schema.device.id,
-            db
-              .select({ deviceId: schema.deviceAttribute.deviceId })
-              .from(schema.deviceAttribute)
-              .where(
-                and(
-                  eq(schema.deviceAttribute.organizationId, organizationId),
-                  like(schema.deviceAttribute.value, pattern),
-                ),
-              ),
-          ),
-          inArray(
-            schema.device.id,
-            db
-              .select({ deviceId: schema.deviceLocalAccount.deviceId })
-              .from(schema.deviceLocalAccount)
-              .where(
-                and(
-                  eq(schema.deviceLocalAccount.organizationId, organizationId),
-                  like(schema.deviceLocalAccount.username, pattern),
-                ),
-              ),
-          ),
-        );
-
-        // Timestamps are stored in UTC. Matching them through `date_format`
-        // keeps the search set-based; the helper only returns formats for
-        // date-shaped queries, so name/serial searches never touch the column.
-        const timestampFormats = deviceSearchTimestampFormats(query);
-
-        if (timestampFormats.length > 0) {
-          const timestamps = or(
-            ...timestampFormats.flatMap((format) => {
-              const patternFor = (column: AnyColumn) =>
-                like(sql`date_format(${column}, ${sql.raw(`'${format}'`)})`, pattern);
-
-              return [patternFor(schema.device.lastSeenAt), patternFor(schema.device.enrolledAt)];
-            }),
+            ),
           );
 
-          if (timestamps) search.push(timestamps);
+          // Attribute values are visible as extra table columns, and local
+          // account names let an operator find the Mac that owns a shared or
+          // unexpected account.
+          // oxlint-disable-next-line unicorn/prefer-single-call -- one subquery per searchable column.
+          search.push(
+            inArray(
+              schema.device.id,
+              db
+                .select({ deviceId: schema.deviceAttribute.deviceId })
+                .from(schema.deviceAttribute)
+                .where(
+                  and(
+                    eq(schema.deviceAttribute.organizationId, organizationId),
+                    like(schema.deviceAttribute.value, pattern),
+                  ),
+                ),
+            ),
+            inArray(
+              schema.device.id,
+              db
+                .select({ deviceId: schema.deviceLocalAccount.deviceId })
+                .from(schema.deviceLocalAccount)
+                .where(
+                  and(
+                    eq(schema.deviceLocalAccount.organizationId, organizationId),
+                    like(schema.deviceLocalAccount.username, pattern),
+                  ),
+                ),
+            ),
+          );
+
+          // Timestamps are stored in UTC. Matching them through `date_format`
+          // keeps the search set-based; the helper only returns formats for
+          // date-shaped queries, so name/serial searches never touch the column.
+          const timestampFormats = deviceSearchTimestampFormats(query);
+
+          if (timestampFormats.length > 0) {
+            const timestamps = or(
+              ...timestampFormats.flatMap((format) => {
+                const patternFor = (column: AnyColumn) =>
+                  like(sql`date_format(${column}, ${sql.raw(`'${format}'`)})`, pattern);
+
+                return [patternFor(schema.device.lastSeenAt), patternFor(schema.device.enrolledAt)];
+              }),
+            );
+
+            if (timestamps) search.push(timestamps);
+          }
         }
 
         const condition = or(...search);

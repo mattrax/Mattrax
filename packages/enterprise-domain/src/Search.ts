@@ -250,6 +250,16 @@ export const DeviceSearchQuery = Schema.Struct({
    * four-digit year.
    */
   q: Schema.optional(Schema.String),
+  /**
+   * How `q` is matched.
+   *
+   * `substring` (the default) keeps the historical `LIKE '%text%'` coverage
+   * across every searchable column, but it cannot use a B-tree index.
+   * `prefix` matches `LIKE 'text%'` against the tenant-leading indexes on
+   * name, serial and dmIdentifier, plus the status label; use it for
+   * interactive lookups on large fleets. See `docs/manage/devices.md`.
+   */
+  match: Schema.optional(Schema.Literals(["substring", "prefix"])),
   /** Shareable structured filter encoded by `formatDeviceQueryText`. */
   query: Schema.optional(Schema.String),
   status: Schema.optional(DeviceStatus),
