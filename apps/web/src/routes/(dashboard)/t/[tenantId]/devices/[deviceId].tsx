@@ -132,7 +132,7 @@ function WindowsSecurityCard(props: {
 }) {
   // Test seam: lookups and presentational helpers come from the page context.
   const deps = useDevicePageDeps();
-  const { enterprise } = deps;
+  const { enterprise, enterpriseQueries } = deps;
   const { ErrorText, QueryError, SkeletonRows } = deps.common;
   const queryClient = useQueryClient();
   const [revealed, setRevealed] = createSignal<string | null>(null);

@@ -46,15 +46,23 @@ const jsonResponse = (body: unknown, status = 200) =>
     headers: { "content-type": "application/json" },
   });
 
-const makeFetch = (options: { assets?: Array<Schema.JsonObject>; eventStatus?: string } = {}) => {
+const makeFetch = (options: {
+  assets?: Array<Schema.JsonObject>;
+  eventStatus?: string;
+  eventStatuses?: ReadonlyArray<string>;
+} = {}) => {
+  let statusIndex = 0;
   const calls: Array<{ url: string; init?: RequestInit }> = [];
 
   const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     calls.push({ url, init });
 
-    if (url.includes("/v2/status"))
-      return jsonResponse({ eventStatus: options.eventStatus ?? "COMPLETED" });
+    if (url.includes("/v2/status")) {
+      const statuses = options.eventStatuses ?? [options.eventStatus ?? "COMPLETED"];
+      const status = statuses[Math.min(statusIndex++, statuses.length - 1)];
+      return jsonResponse({ eventStatus: status, numCompleted: status === "COMPLETED" ? 1 : 0 });
+    }
 
     if (url.includes("/v2/assets/associate")) return jsonResponse({ eventId: "associate-1" });
 
@@ -248,6 +256,24 @@ const makeFakeVppStore = () => {
             state.users.find((user) => user.id === assignment.userId)?.disabled === true,
         ),
       ),
+    reserveUserAsset: (_organizationId, adamId, count) =>
+      Effect.sync(() => {
+        const index = state.assets.findIndex((entry) => entry.adamId === adamId);
+        const asset = state.assets[index];
+
+        if (!asset || asset.availableLicenses < count) return false;
+
+        state.assets[index] = { ...asset, availableLicenses: asset.availableLicenses - count };
+        return true;
+      }),
+    releaseUserAsset: (_organizationId, adamId, count) =>
+      Effect.sync(() => {
+        const index = state.assets.findIndex((entry) => entry.adamId === adamId);
+        const asset = state.assets[index];
+
+        if (asset)
+          state.assets[index] = { ...asset, availableLicenses: asset.availableLicenses + count };
+      }),
     insertUserAssignment: (organizationId, assignment) =>
       Effect.sync(() => {
         state.userAssignments.push({
@@ -670,6 +696,98 @@ describe("Apps and Books service with a fake store", () => {
     expect(state.userAssignments.every((row) => row.clientUserId === null)).toBe(true);
   });
 
+  it("polls a pending event until it completes", async () => {
+    const { store, state } = makeFakeVppStore();
+    const { fetchImpl, calls } = makeFetch({
+      assets: [
+        {
+          adamId: "361309726",
+          totalCount: 1,
+          availableCount: 1,
+          assignedCount: 0,
+          retiredCount: 0,
+          revocable: true,
+          deviceAssignable: true,
+        },
+      ],
+      eventStatuses: ["PENDING", "COMPLETED"],
+    });
+
+    state.users.push({ id: "user-1", email: "alice@example.com", name: "Alice", disabled: false });
+
+    await Effect.runPromise(
+      saveVppToken({
+        store,
+        organizationId,
+        authSecret,
+        upload: { content: contentToken() },
+        config: { fetch: fetchImpl },
+      }),
+    );
+    await Effect.runPromise(syncVppAssets({ store, organizationId, authSecret, config: { fetch: fetchImpl } }));
+
+    const result = await Effect.runPromise(
+      assignVppUserLicences({
+        store,
+        organizationId,
+        userIds: ["user-1"],
+        adamId: "361309726",
+        authSecret,
+        config: { fetch: fetchImpl },
+      }),
+    );
+
+    expect(result.assigned).toHaveLength(1);
+    expect(calls.filter((call) => call.url.includes("/v2/status"))).toHaveLength(2);
+  });
+
+  it("does not consume a seat on an unrecognised event status", async () => {
+    const { store, state } = makeFakeVppStore();
+    const { fetchImpl } = makeFetch({
+      assets: [
+        {
+          adamId: "361309726",
+          totalCount: 1,
+          availableCount: 1,
+          assignedCount: 0,
+          retiredCount: 0,
+          revocable: true,
+          deviceAssignable: true,
+        },
+      ],
+      eventStatus: "SOMETHING_NEW",
+    });
+
+    state.users.push({ id: "user-1", email: "alice@example.com", name: "Alice", disabled: false });
+
+    await Effect.runPromise(
+      saveVppToken({
+        store,
+        organizationId,
+        authSecret,
+        upload: { content: contentToken() },
+        config: { fetch: fetchImpl },
+      }),
+    );
+    await Effect.runPromise(syncVppAssets({ store, organizationId, authSecret, config: { fetch: fetchImpl } }));
+
+    const result = await Effect.runPromise(
+      assignVppUserLicences({
+        store,
+        organizationId,
+        userIds: ["user-1"],
+        adamId: "361309726",
+        authSecret,
+        config: { fetch: fetchImpl },
+      }),
+    );
+
+    expect(result.assigned).toHaveLength(0);
+    expect(result.failed[0]?.message).toMatch(/unrecognised status/);
+    expect(state.userAssignments[0]).toMatchObject({ state: "failed" });
+    expect(state.assets[0]).toMatchObject({ availableLicenses: 1, assignedLicenses: 0 });
+  });
+
   it("does not record an assignment when Apple's event status reports failure", async () => {
     const { store, state } = makeFakeVppStore();
     const { fetchImpl } = makeFetch({
@@ -715,6 +833,67 @@ describe("Apps and Books service with a fake store", () => {
     expect(result.failed[0]).toMatchObject({ message: expect.stringMatching(/rejected/) });
     expect(state.userAssignments[0]).toMatchObject({ state: "failed" });
     expect(state.assets[0]).toMatchObject({ availableLicenses: 1, assignedLicenses: 0 });
+  });
+
+  it("serialises a concurrent user assign through an atomic reservation", async () => {
+    const { store, state } = makeFakeVppStore();
+    const { fetchImpl, calls } = makeFetch({
+      assets: [
+        {
+          adamId: "361309726",
+          totalCount: 1,
+          availableCount: 1,
+          assignedCount: 0,
+          retiredCount: 0,
+          revocable: true,
+          deviceAssignable: true,
+        },
+      ],
+    });
+
+    state.users.push(
+      { id: "user-1", email: "alice@example.com", name: "Alice", disabled: false },
+      { id: "user-2", email: "bob@example.com", name: "Bob", disabled: false },
+    );
+
+    await Effect.runPromise(
+      saveVppToken({
+        store,
+        organizationId,
+        authSecret,
+        upload: { content: contentToken() },
+        config: { fetch: fetchImpl },
+      }),
+    );
+    await Effect.runPromise(syncVppAssets({ store, organizationId, authSecret, config: { fetch: fetchImpl } }));
+
+    const [first, second] = await Promise.all([
+      Effect.runPromise(
+        assignVppUserLicences({
+          store,
+          organizationId,
+          userIds: ["user-1"],
+          adamId: "361309726",
+          authSecret,
+          config: { fetch: fetchImpl },
+        }),
+      ),
+      Effect.runPromise(
+        assignVppUserLicences({
+          store,
+          organizationId,
+          userIds: ["user-2"],
+          adamId: "361309726",
+          authSecret,
+          config: { fetch: fetchImpl },
+        }),
+      ),
+    ]);
+
+    expect([...first.assigned, ...second.assigned]).toHaveLength(1);
+    expect([...first.failed, ...second.failed]).toHaveLength(1);
+    expect(calls.filter((call) => call.url.includes("/v2/assets/associate"))).toHaveLength(1);
+    expect(state.assets[0]).toMatchObject({ availableLicenses: 0, assignedLicenses: 1 });
   });
 
   it("refuses a user licence when the pool is empty", async () => {

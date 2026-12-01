@@ -308,7 +308,20 @@ export type VppClient = {
   readonly getEventStatus: (
     contentToken: string,
     eventId: string,
-  ) => Effect.Effect<{ readonly eventStatus?: string; readonly eventType?: string }, VppError>;
+  ) => Effect.Effect<
+    {
+      readonly eventStatus?: string;
+      readonly eventType?: string;
+      readonly numCompleted?: number;
+      readonly failures?: ReadonlyArray<{
+        readonly clientUserId?: string;
+        readonly serialNumber?: string;
+        readonly errorMessage?: string;
+        readonly errorNumber?: number;
+      }>;
+    },
+    VppError
+  >;
 };
 
 export type VppApiConfig = {
@@ -357,9 +370,18 @@ const VppEventResponseSchema = Schema.Struct({
   eventId: Schema.optional(Schema.NonEmptyString),
 });
 
+const VppEventFailureSchema = Schema.Struct({
+  clientUserId: Schema.optional(Schema.String),
+  serialNumber: Schema.optional(Schema.String),
+  errorMessage: Schema.optional(Schema.String),
+  errorNumber: Schema.optional(Schema.Number),
+});
+
 const VppEventStatusSchema = Schema.Struct({
   eventStatus: Schema.optional(Schema.String),
   eventType: Schema.optional(Schema.String),
+  numCompleted: Schema.optional(Schema.Number),
+  failures: Schema.optional(Schema.Array(VppEventFailureSchema)),
 });
 
 const VppErrorResponseSchema = Schema.Struct({
@@ -660,7 +682,20 @@ export const makeVppClient = (config: VppApiConfig = {}): VppClient => {
   const getEventStatus = (
     contentToken: string,
     eventId: string,
-  ): Effect.Effect<{ readonly eventStatus?: string; readonly eventType?: string }, VppError> =>
+  ): Effect.Effect<
+    {
+      readonly eventStatus?: string;
+      readonly eventType?: string;
+      readonly numCompleted?: number;
+      readonly failures?: ReadonlyArray<{
+        readonly clientUserId?: string;
+        readonly serialNumber?: string;
+        readonly errorMessage?: string;
+        readonly errorNumber?: number;
+      }>;
+    },
+    VppError
+  > =>
     Effect.gen(function* () {
       const response = yield* request(
         VppEventStatusSchema,
@@ -671,6 +706,8 @@ export const makeVppClient = (config: VppApiConfig = {}): VppClient => {
       return {
         eventStatus: response?.eventStatus,
         eventType: response?.eventType,
+        numCompleted: response?.numCompleted,
+        failures: response?.failures,
       };
     }).pipe(Effect.provide(clientLayer));
 

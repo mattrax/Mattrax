@@ -1,4 +1,4 @@
-import { Effect, Option, Predicate } from "effect";
+import { Effect, Predicate } from "effect";
 import { describeAppleError } from "./appleBusinessManager.js";
 import {
   makeVppClient,
@@ -689,6 +689,12 @@ export const assignVppLicences = (input: {
         if (Predicate.isTagged(associated, "Failure")) {
           const message = describeAppleError(associated.failure.message);
 
+          yield* input.store.releaseUserAsset(
+            input.organizationId,
+            assetId,
+            batch.length,
+          );
+
           for (const entry of batch) {
             failedMessages.set(entry.device.id, message);
             result.failed.push({ deviceId: entry.device.id, serial: entry.serial, message });
@@ -927,7 +933,6 @@ export const assignVppUserLicences = (input: {
     }> = [];
     const pending: Array<{ user: VppUserRecord; clientUserId: string }> = [];
     const seenAccounts = new Set<string>();
-    let available = asset.availableLicenses;
 
     for (const userId of requested) {
       const user = userById.get(userId);
@@ -1005,14 +1010,6 @@ export const assignVppUserLicences = (input: {
         continue;
       }
 
-      if (available <= 0) {
-        const message = "No VPP licences are available for this app.";
-        failedMessages.set(user.id, message);
-        result.failed.push({ userId: user.id, clientUserId, message });
-        continue;
-      }
-
-      available -= 1;
       seenAccounts.add(clientUserId);
       pending.push({ user, clientUserId });
     }
@@ -1024,8 +1021,30 @@ export const assignVppUserLicences = (input: {
         return yield* Effect.fail(fail("expired", "The Apps and Books token has expired."));
 
       const client = makeVppClient(input.config);
+      const reservedPending: typeof pending = [];
 
-      for (const batch of chunk(pending, VPP_USER_ASSOCIATE_BATCH_SIZE)) {
+      for (const entry of pending) {
+        const reserved = yield* input.store.reserveUserAsset(
+          input.organizationId,
+          assetId,
+          1,
+        ).pipe(Effect.result);
+
+        if (Predicate.isTagged(reserved, "Failure") || !reserved.success) {
+          const message = "No VPP licences are available for this app.";
+          failedMessages.set(entry.user.id, message);
+          result.failed.push({
+            userId: entry.user.id,
+            clientUserId: entry.clientUserId,
+            message,
+          });
+          continue;
+        }
+
+        reservedPending.push(entry);
+      }
+
+      for (const batch of chunk(reservedPending, VPP_USER_ASSOCIATE_BATCH_SIZE)) {
         const associated = yield* client
           .associateAssets(token.contentToken, {
             adamId: assetId,
@@ -1049,23 +1068,68 @@ export const assignVppUserLicences = (input: {
           continue;
         }
 
-        // Apple processes associations asynchronously. An explicit failure
-        // event must not be recorded as an assigned seat: the local pool would
-        // show the licence consumed while the account never received it.
+        // Apple processes associations asynchronously. Poll a small, bounded
+        // number of times; never record an assigned seat on PENDING, an unknown
+        // status or a failed status request.
         let eventFailure: string | null = null;
 
         if (associated.success.eventId) {
-          const status = yield* client
-            .getEventStatus(token.contentToken, associated.success.eventId)
-            .pipe(Effect.option);
-          const eventStatus = Option.getOrUndefined(status)?.eventStatus;
-          const normalised = eventStatus?.trim().toLowerCase() ?? "";
+          const eventId = associated.success.eventId;
+          let settled = false;
 
-          if (normalised && /fail|error|invalid|cancel|reject/.test(normalised))
-            eventFailure = `Apple rejected the user association (${eventStatus}).`;
+          for (let attempt = 0; attempt < 5 && !settled; attempt++) {
+            const outcome = yield* client
+              .getEventStatus(token.contentToken, eventId)
+              .pipe(Effect.result);
+
+            if (Predicate.isTagged(outcome, "Failure")) {
+              eventFailure = `Apple did not confirm the user association: ${describeAppleError(outcome.failure.message)}`;
+              break;
+            }
+
+            const status = outcome.success;
+            const eventStatus = status.eventStatus?.trim() ?? "";
+            const normalised = eventStatus.toLowerCase();
+            const reportedFailure = status.failures?.find(
+              (failure) => failure.errorMessage,
+            )?.errorMessage;
+
+            if (reportedFailure) {
+              eventFailure = `Apple rejected the user association: ${describeAppleError(reportedFailure)}`;
+              break;
+            }
+
+            if (/fail|error|invalid|cancel|reject/.test(normalised)) {
+              eventFailure = `Apple rejected the user association (${eventStatus}).`;
+              break;
+            }
+
+            if (/completed|succeeded|success/.test(normalised)) {
+              settled = true;
+              break;
+            }
+
+            if (!/pending|in.progress|processing|queued/.test(normalised)) {
+              eventFailure = normalised
+                ? `Apple returned an unrecognised status for the user association (${eventStatus}).`
+                : "Apple returned no status for the user association.";
+              break;
+            }
+
+            if (attempt < 4) yield* Effect.sleep("200 millis");
+          }
+
+          if (!settled && !eventFailure)
+            eventFailure = "Apple is still processing the user association. Retry after the next Apps & Books sync.";
         }
 
         if (eventFailure) {
+          yield* input.store.releaseUserAsset(
+            input.organizationId,
+            assetId,
+            batch.length,
+          );
+
           for (const entry of batch) {
             failedMessages.set(entry.user.id, eventFailure);
             result.failed.push({
@@ -1161,8 +1225,8 @@ export const assignVppUserLicences = (input: {
     ).length;
 
     if (consumed > 0)
+      // Reservation already reduced availableLicenses atomically.
       yield* input.store.updateAsset(input.organizationId, assetId, {
-        availableLicenses: Math.max(0, asset.availableLicenses - consumed),
         assignedLicenses: asset.assignedLicenses + consumed,
         updatedAt: timestamp,
       });

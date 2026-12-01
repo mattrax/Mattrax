@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, gte, inArray, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { ApplicationId } from "@mattrax/crypto";
 import { schema } from "@mattrax/enterprise-core";
@@ -333,6 +333,39 @@ export const makeVppStore = (db: EnterpriseDb): VppStore => ({
           ),
         );
     }),
+
+  reserveUserAsset: (organizationId, adamId, count) =>
+    Effect.map(
+      db
+        .update(schema.vppAsset)
+        .set({
+          availableLicenses: sql`${schema.vppAsset.availableLicenses} - ${count}`,
+        })
+        .where(
+          and(
+            eq(schema.vppAsset.organizationId, organizationId),
+            eq(schema.vppAsset.adamId, adamId),
+            gte(schema.vppAsset.availableLicenses, count),
+          ),
+        ),
+      (result) => Number(result.affectedRows) > 0,
+    ),
+
+  releaseUserAsset: (organizationId, adamId, count) =>
+    Effect.map(
+      db
+        .update(schema.vppAsset)
+        .set({
+          availableLicenses: sql`${schema.vppAsset.availableLicenses} + ${count}`,
+        })
+        .where(
+          and(
+            eq(schema.vppAsset.organizationId, organizationId),
+            eq(schema.vppAsset.adamId, adamId),
+          ),
+        ),
+      () => undefined,
+    ),
 
   insertUserAssignment: (organizationId, assignment) =>
     Effect.gen(function* () {

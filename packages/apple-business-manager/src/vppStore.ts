@@ -331,6 +331,23 @@ export interface VppStore {
     organizationId: string,
   ) => Effect.Effect<ReadonlyArray<VppUserAssignmentRecord>, unknown>;
 
+  /**
+   * Atomically reduce a user-assignable pool. The service reserves before it
+   * calls Apple so two concurrent assigns cannot both spend the last seat.
+   */
+  readonly reserveUserAsset: (
+    organizationId: string,
+    adamId: string,
+    count: number,
+  ) => Effect.Effect<boolean, unknown>;
+
+  /** Return reservations that Apple did not convert into an assignment. */
+  readonly releaseUserAsset: (
+    organizationId: string,
+    adamId: string,
+    count: number,
+  ) => Effect.Effect<void, unknown>;
+
   readonly insertUserAssignment: (
     organizationId: string,
     assignment: VppUserAssignmentInsert,
