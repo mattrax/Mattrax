@@ -67,6 +67,7 @@ import type {
   scriptApi,
 } from "@mattrax/enterprise-domain";
 import {
+  Common,
   enterpriseDeviceHandoverApi,
   MOBILECONFIG_REQUEST_MAX_BYTES,
   MobileconfigRequest,
