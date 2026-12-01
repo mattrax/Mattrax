@@ -240,6 +240,15 @@ describe("Entra compliance reporting", () => {
     expect(outcome).toMatchObject({ status: "ok", skipped: 1, reported: 0 });
     expect(patches).toEqual([]);
     expect(db.store.entra_compliance_device).toEqual([]);
+
+    // Repeating a no-channel, no-transition state must not create a row or
+    // call Graph again; this is the idempotent path for unsupported states.
+    const again = await run(
+      syncTenantEntraCompliance({ db, organizationId: "org-1", graph, now }),
+    );
+    expect(again).toMatchObject({ status: "ok", skipped: 1, reported: 0 });
+    expect(patches).toEqual([]);
+    expect(db.store.entra_compliance_device).toEqual([]);
   });
 
   it("records a failed delivery and backs off before retrying", async () => {

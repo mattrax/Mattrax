@@ -495,7 +495,9 @@ export const deriveEntraCompliance = (input: DeriveEntraComplianceInput): EntraC
         `health.${input.health.level}`,
         input.health.level === "unknown"
           ? "Mattrax has not received enough evidence to evaluate this device."
-          : `Device health is ${input.health.level}.`,
+          : input.health.level === "healthy"
+            ? "The tenant does not treat healthy devices as compliant."
+            : `Device health is ${input.health.level}.`,
         "health",
         input.health.level === "unknown"
           ? input.config.unknownIsNonCompliant
