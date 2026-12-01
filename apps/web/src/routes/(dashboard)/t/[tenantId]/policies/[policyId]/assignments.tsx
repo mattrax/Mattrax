@@ -2,7 +2,7 @@ import { useParams } from "@solidjs/router";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { PolicyRow } from "@mattrax/enterprise-domain/client";
 import { Option, Schema } from "effect";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import {
   ErrorText,
@@ -14,18 +14,18 @@ import {
   QueryError,
 } from "~/components/mdm/common";
 import PolicyViewTabs from "~/components/mdm/policy-view-tabs";
-import VirtualSelectionList from "~/components/mdm/virtual-selection-list";
+import PagedPicker, {
+  createDebouncedSignal,
+  createPickerOptionIndex,
+  mergePickerOptions,
+} from "~/components/mdm/paged-picker";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
-import { Input } from "@mattrax/ui";
-import { Search } from "~/components/ui/app-icons";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
-import type { DeviceRow } from "~/lib/enterprise";
 import { isPolicyEnabled, policyStatePresentation } from "~/lib/policy-delivery";
 import { preloadPageWithPermissions } from "~/lib/route-preload";
 import { queryClient } from "~/lib/query-client";
 import { ReadOnlyNotice, useCan } from "~/lib/permissions";
-import { settledQueryData } from "~/lib/settled-query-data";
 
 const precedence = [
   "A direct device exclude removes the policy, including group and user assignments.",
@@ -68,20 +68,120 @@ export default function PolicyAssignmentsPage() {
     enterpriseQueries.policyAssignments(params.tenantId, params.policyId),
   );
 
-  // Device and directory collections are opened on demand; the page itself
-  // only needs the policy and its saved assignments.
+  // Each picker loads one bounded, searchable page when it opens. The page
+  // itself only needs the policy and its saved assignments.
   const [devicePickerOpen, setDevicePickerOpen] = createSignal(false);
-  const [directoryOpen, setDirectoryOpen] = createSignal(false);
+  const [userPickerOpen, setUserPickerOpen] = createSignal(false);
+  const [userGroupPickerOpen, setUserGroupPickerOpen] = createSignal(false);
 
-  const devices = useQuery(() => ({
-    ...enterpriseQueries.list(params.tenantId, "device"),
+  const [deviceSearch, setDeviceSearch] = createSignal("");
+  const [userSearch, setUserSearch] = createSignal("");
+  const [userGroupSearch, setUserGroupSearch] = createSignal("");
+  const deviceTerm = createDebouncedSignal(deviceSearch);
+  const userTerm = createDebouncedSignal(userSearch);
+  const userGroupTerm = createDebouncedSignal(userGroupSearch);
+
+  const devices = useInfiniteQuery(() => ({
+    ...enterpriseQueries.searchDevices(params.tenantId, {
+      q: deviceTerm(),
+      view: "options",
+      limit: 50,
+    }),
     enabled: devicePickerOpen(),
   }));
 
-  const directory = useQuery(() => ({
-    ...enterpriseQueries.directory(params.tenantId),
-    enabled: directoryOpen(),
+  const users = useInfiniteQuery(() => ({
+    ...enterpriseQueries.searchUsers(params.tenantId, { q: userTerm(), limit: 50 }),
+    enabled: userPickerOpen(),
   }));
+
+  const userGroups = useInfiniteQuery(() => ({
+    ...enterpriseQueries.searchDirectoryGroups(params.tenantId, {
+      q: userGroupTerm(),
+      limit: 50,
+    }),
+    enabled: userGroupPickerOpen(),
+  }));
+
+  const memberDetail = (count: number) => `${count} member${count === 1 ? "" : "s"}`;
+
+  const deviceOptions = createMemo(() =>
+    (devices.isSuccess ? devices.data.pages : []).flatMap((page) =>
+      page.devices.map((device) => ({
+        id: device.id,
+        name: device.name,
+        detail: device.serial ?? undefined,
+        badge: device.proto,
+      })),
+    ),
+  );
+
+  const userOptions = createMemo(() =>
+    (users.isSuccess ? users.data.pages : []).flatMap((page) =>
+      page.users
+        .filter((user) => !user.disabled)
+        .map((user) => ({
+          id: user.id,
+          name: user.name,
+          detail: user.email,
+          badge: user.source,
+        })),
+    ),
+  );
+
+  const userGroupOptions = createMemo(() =>
+    (userGroups.isSuccess ? userGroups.data.pages : []).flatMap((page) =>
+      page.groups.map((group) => ({
+        id: group.id,
+        name: group.name,
+        detail: memberDetail(group.memberCount),
+        badge: group.source,
+      })),
+    ),
+  );
+
+  const deviceIndex = createPickerOptionIndex();
+  const userIndex = createPickerOptionIndex();
+  const userGroupIndex = createPickerOptionIndex();
+
+  createEffect(
+    () => deviceOptions(),
+    (options) => {
+      deviceIndex.remember(options);
+    },
+  );
+  createEffect(
+    () => userOptions(),
+    (options) => {
+      userIndex.remember(options);
+    },
+  );
+  createEffect(
+    () => userGroupOptions(),
+    (options) => {
+      userGroupIndex.remember(options);
+    },
+  );
+
+  // Assigned rows come from the detail payload so they stay visible (and
+  // editable) even when the current page or search no longer includes them.
+  createEffect(
+    () => assignments.data,
+    (data) => {
+      if (!data) return;
+      deviceIndex.remember(data.devices.map((device) => ({ id: device.id, name: device.name })));
+      userIndex.remember(
+        data.users.map((user) => ({ id: user.id, name: user.name, detail: user.email })),
+      );
+      userGroupIndex.remember(
+        data.userGroups.map((group) => ({
+          id: group.id,
+          name: group.name,
+          detail: memberDetail(group.memberCount),
+        })),
+      );
+    },
+  );
 
   const [modes, setModes] = createSignal<Map<string, "include" | "exclude">>(new Map());
   const [userModes, setUserModes] = createSignal<Map<string, "include" | "exclude">>(new Map());
@@ -90,8 +190,21 @@ export default function PolicyAssignmentsPage() {
     new Map(),
   );
 
+  const devicePickerOptions = createMemo(() =>
+    mergePickerOptions(deviceOptions(), new Set(modes().keys()), deviceIndex.known()),
+  );
+  const userPickerOptions = createMemo(() =>
+    mergePickerOptions(userOptions(), new Set(userModes().keys()), userIndex.known()),
+  );
+  const userGroupPickerOptions = createMemo(() =>
+    mergePickerOptions(
+      userGroupOptions(),
+      new Set(userGroupModes().keys()),
+      userGroupIndex.known(),
+    ),
+  );
+
   const [message, setMessage] = createSignal<string | null>(null);
-  const [filter, setFilter] = createSignal("");
   const [dirty, setDirty] = createSignal(false);
   let seededPolicyId: string | undefined;
   createEffect(
@@ -179,27 +292,6 @@ export default function PolicyAssignmentsPage() {
   const setUserGroupMode = (id: string, mode: "include" | "exclude" | "") =>
     setMode(setUserGroupModes, userGroupModes(), id, mode);
 
-  const assignableUsers = createMemo(() => {
-    const users = (settledQueryData(directory)?.users ?? []).filter((user) => !user.disabled);
-    const known = new Set(users.map((user) => user.id));
-
-    // Keep assigned users visible even when they are no longer in the
-    // directory, otherwise the assignment can only be changed through the API.
-    const stale = (assignments.data?.users ?? [])
-      .filter((user) => !known.has(user.id))
-      .map((user) => ({
-        id: user.id,
-        name: user.name,
-        email: user.email,
-        source: "inactive" as const,
-        disabled: false,
-      }));
-
-    return [...users, ...stale];
-  });
-
-  const assignableUserGroups = createMemo(() => settledQueryData(directory)?.groups ?? []);
-
   const includedCount = () => [...modes().values()].filter((mode) => mode === "include").length;
   const excludedCount = () => [...modes().values()].filter((mode) => mode === "exclude").length;
 
@@ -226,15 +318,6 @@ export default function PolicyAssignmentsPage() {
 
     return userScoped.size === 0 || configurations.some((kind) => !userScoped.has(kind));
   };
-
-  const deviceRows = createMemo(() => {
-    const term = filter().trim().toLowerCase();
-    const rows = settledQueryData(devices)?.rows ?? [];
-
-    if (!term) return rows;
-
-    return rows.filter((device) => device.name.toLowerCase().includes(term));
-  });
 
   return (
     <Page>
@@ -372,72 +455,64 @@ export default function PolicyAssignmentsPage() {
                     </div>
                   }
                 >
-                  <Show
-                    when={(settledQueryData(devices)?.rows.length ?? 0) > 0}
-                    fallback={
-                      <Show
-                        when={devices.isError}
-                        fallback={
-                          <p class="text-xs text-muted-foreground">No devices enrolled yet.</p>
-                        }
-                      >
-                        <QueryError error={devices.error} onRetry={() => void devices.refetch()} />
-                      </Show>
+                  <PagedPicker
+                    options={devicePickerOptions()}
+                    total={devices.data?.pages.at(-1)?.total}
+                    search={deviceSearch()}
+                    onSearch={setDeviceSearch}
+                    label="Search devices"
+                    placeholder="Search devices…"
+                    loading={devices.isPending}
+                    fetching={devices.isFetching}
+                    error={deviceOptions().length === 0 ? devices.error : undefined}
+                    onRetry={() => void devices.refetch()}
+                    hasMore={devices.hasNextPage}
+                    loadingMore={devices.isFetchingNextPage}
+                    loadMoreError={devices.isFetchNextPageError}
+                    onLoadMore={() => {
+                      if (
+                        devices.hasNextPage &&
+                        !devices.isFetchingNextPage &&
+                        !devices.isFetchNextPageError
+                      )
+                        void devices.fetchNextPage().catch(() => {});
+                    }}
+                    viewportHeight={384}
+                    rowHeight={34}
+                    empty={
+                      <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                        No devices match that search.
+                      </p>
                     }
                   >
-                    <div class="relative max-w-xs">
-                      <Search class="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2" />
-                      <div class="pl-8">
-                        <Input
-                          value={filter()}
-                          onInput={(event) => setFilter(event.currentTarget.value)}
-                          placeholder="Filter devices…"
-                          aria-label="Filter devices"
-                          class="h-8"
-                        />
-                      </div>
-                    </div>
-                    <div class="rounded-lg border border-border">
-                      <VirtualSelectionList
-                        items={deviceRows()}
-                        viewportHeight={384}
-                        rowHeight={34}
-                        empty={
-                          <p class="px-2.5 py-3 text-xs text-muted-foreground">
-                            No devices match that filter.
-                          </p>
-                        }
-                      >
-                        {(device: DeviceRow) => (
-                          <label class="flex items-center gap-2 px-2.5 text-xs transition-colors duration-140 ease-swift hover:bg-muted/30">
-                            <span class="min-w-0 flex-1 truncate">{device.name}</span>
-                            <span class="shrink-0 text-xs uppercase tracking-widest text-muted-foreground">
-                              {device.proto}
-                            </span>
-                            <select
-                              class="h-7 shrink-0 rounded-lg px-2 text-xs"
-                              disabled={!writable()}
-                              value={modes().get(device.id) ?? ""}
-                              onChange={(event) =>
-                                setDeviceMode(
-                                  device.id,
-                                  Option.getOrUndefined(
-                                    Schema.decodeUnknownOption(
-                                      Schema.Literals(["include", "exclude"]),
-                                    )(event.currentTarget.value),
-                                  ) ?? "",
-                                )
-                              }
-                            >
-                              <option value="">Not assigned</option>
-                              <option value="include">Include</option>
-                              <option value="exclude">Exclude</option>
-                            </select>
-                          </label>
-                        )}
-                      </VirtualSelectionList>
-                    </div>
-                  </Show>
+                    {(option) => (
+                      <label class="flex items-center gap-2 px-2.5 text-xs transition-colors duration-140 ease-swift hover:bg-muted/30">
+                        <span class="min-w-0 flex-1 truncate">{option.name}</span>
+                        <span class="shrink-0 text-xs uppercase tracking-widest text-muted-foreground">
+                          {option.badge}
+                        </span>
+                        <select
+                          class="h-7 shrink-0 rounded-lg px-2 text-xs"
+                          disabled={!writable()}
+                          value={modes().get(option.id) ?? ""}
+                          onChange={(event) =>
+                            setDeviceMode(
+                              option.id,
+                              Option.getOrUndefined(
+                                Schema.decodeUnknownOption(Schema.Literals(["include", "exclude"]))(
+                                  event.currentTarget.value,
+                                ),
+                              ) ?? "",
+                            )
+                          }
+                        >
+                          <option value="">Not assigned</option>
+                          <option value="include">Include</option>
+                          <option value="exclude">Exclude</option>
+                        </select>
+                      </label>
+                    )}
+                  </PagedPicker>
                 </Show>
                 <ErrorText error={save.error} />
                 <Show when={message()}>
@@ -496,82 +571,83 @@ export default function PolicyAssignmentsPage() {
                   </p>
                 </Show>
                 <Show
-                  when={settledQueryData(directory)}
+                  when={userPickerOpen()}
                   fallback={
-                    <Show
-                      when={directoryOpen()}
-                      fallback={
-                        <div class="flex items-center justify-between gap-3 rounded-lg border border-dashed border-border px-3 py-2.5">
-                          <p class="text-xs text-muted-foreground">
-                            Load the directory to change user assignments.
-                          </p>
-                          <Button
-                            size="xs"
-                            variant="outline"
-                            onClick={() => setDirectoryOpen(true)}
-                          >
-                            Load people
-                          </Button>
-                        </div>
-                      }
-                    >
-                      <Show
-                        when={directory.isError}
-                        fallback={<div class="h-20 animate-pulse rounded-lg bg-muted/40" />}
-                      >
-                        <QueryError
-                          error={directory.error}
-                          onRetry={() => void directory.refetch()}
-                        />
-                      </Show>
-                    </Show>
+                    <div class="flex items-center justify-between gap-3 rounded-lg border border-dashed border-border px-3 py-2.5">
+                      <p class="text-xs text-muted-foreground">
+                        Load the directory to change user assignments.
+                      </p>
+                      <Button size="xs" variant="outline" onClick={() => setUserPickerOpen(true)}>
+                        Load people
+                      </Button>
+                    </div>
                   }
                 >
-                  <Show
-                    when={assignableUsers().length > 0}
-                    fallback={
-                      <p class="text-xs text-muted-foreground">
-                        No directory users yet. Sync a directory provider to add people.
+                  <PagedPicker
+                    options={userPickerOptions()}
+                    total={users.data?.pages.at(-1)?.total}
+                    search={userSearch()}
+                    onSearch={setUserSearch}
+                    label="Search directory people"
+                    placeholder="Search people by name or email…"
+                    loading={users.isPending}
+                    fetching={users.isFetching}
+                    error={userOptions().length === 0 ? users.error : undefined}
+                    onRetry={() => void users.refetch()}
+                    hasMore={users.hasNextPage}
+                    loadingMore={users.isFetchingNextPage}
+                    loadMoreError={users.isFetchNextPageError}
+                    onLoadMore={() => {
+                      if (
+                        users.hasNextPage &&
+                        !users.isFetchingNextPage &&
+                        !users.isFetchNextPageError
+                      )
+                        void users.fetchNextPage().catch(() => {});
+                    }}
+                    viewportHeight={320}
+                    rowHeight={40}
+                    empty={
+                      <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                        No directory users match that search.
                       </p>
                     }
                   >
-                    <div class="max-h-80 divide-y divide-border/60 overflow-auto rounded-lg border border-border">
-                      <For each={assignableUsers()}>
-                        {(user) => (
-                          <label class="flex items-center gap-3 px-2.5 py-1.5 text-xs transition-colors duration-140 ease-swift hover:bg-muted/30">
-                            <span class="min-w-0 flex-1">
-                              <span class="block truncate text-foreground">{user.name}</span>
-                              <span class="block truncate text-xs text-muted-foreground">
-                                {user.email}
-                              </span>
-                            </span>
-                            <Badge variant="outline" class="shrink-0">
-                              {user.source}
-                            </Badge>
-                            <select
-                              class="h-7 shrink-0 rounded-lg px-2 text-xs"
-                              disabled={!writable()}
-                              value={userModes().get(user.id) ?? ""}
-                              onChange={(event) =>
-                                setUserMode(
-                                  user.id,
-                                  Option.getOrUndefined(
-                                    Schema.decodeUnknownOption(
-                                      Schema.Literals(["include", "exclude"]),
-                                    )(event.currentTarget.value),
-                                  ) ?? "",
-                                )
-                              }
-                            >
-                              <option value="">Not assigned</option>
-                              <option value="include">Include</option>
-                              <option value="exclude">Exclude</option>
-                            </select>
-                          </label>
-                        )}
-                      </For>
-                    </div>
-                  </Show>
+                    {(option) => (
+                      <label class="flex items-center gap-3 px-2.5 text-xs transition-colors duration-140 ease-swift hover:bg-muted/30">
+                        <span class="min-w-0 flex-1">
+                          <span class="block truncate text-foreground">{option.name}</span>
+                          <span class="block truncate text-xs text-muted-foreground">
+                            {option.detail}
+                          </span>
+                        </span>
+                        <Show when={option.badge}>
+                          <Badge variant="outline" class="shrink-0">
+                            {option.badge}
+                          </Badge>
+                        </Show>
+                        <select
+                          class="h-7 shrink-0 rounded-lg px-2 text-xs"
+                          disabled={!writable()}
+                          value={userModes().get(option.id) ?? ""}
+                          onChange={(event) =>
+                            setUserMode(
+                              option.id,
+                              Option.getOrUndefined(
+                                Schema.decodeUnknownOption(Schema.Literals(["include", "exclude"]))(
+                                  event.currentTarget.value,
+                                ),
+                              ) ?? "",
+                            )
+                          }
+                        >
+                          <option value="">Not assigned</option>
+                          <option value="include">Include</option>
+                          <option value="exclude">Exclude</option>
+                        </select>
+                      </label>
+                    )}
+                  </PagedPicker>
                 </Show>
               </div>
             </Panel>
@@ -582,73 +658,78 @@ export default function PolicyAssignmentsPage() {
               actions={<Badge variant="secondary">{userGroupModes().size}</Badge>}
             >
               <Show
-                when={settledQueryData(directory)}
+                when={userGroupPickerOpen()}
                 fallback={
-                  <Show
-                    when={directoryOpen()}
-                    fallback={
-                      <div class="flex items-center justify-between gap-3 rounded-lg border border-dashed border-border px-3 py-2.5">
-                        <p class="text-xs text-muted-foreground">
-                          Load the directory to change group assignments.
-                        </p>
-                        <Button size="xs" variant="outline" onClick={() => setDirectoryOpen(true)}>
-                          Load groups
-                        </Button>
-                      </div>
-                    }
-                  >
-                    <Show
-                      when={directory.isError}
-                      fallback={<div class="h-20 animate-pulse rounded-lg bg-muted/40" />}
+                  <div class="flex items-center justify-between gap-3 rounded-lg border border-dashed border-border px-3 py-2.5">
+                    <p class="text-xs text-muted-foreground">
+                      Load the directory to change group assignments.
+                    </p>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={() => setUserGroupPickerOpen(true)}
                     >
-                      <QueryError
-                        error={directory.error}
-                        onRetry={() => void directory.refetch()}
-                      />
-                    </Show>
-                  </Show>
+                      Load groups
+                    </Button>
+                  </div>
                 }
               >
-                <Show
-                  when={assignableUserGroups().length > 0}
-                  fallback={
-                    <p class="text-xs text-muted-foreground">
-                      No directory groups yet. Sync a directory provider to import groups.
+                <PagedPicker
+                  options={userGroupPickerOptions()}
+                  total={userGroups.data?.pages.at(-1)?.total}
+                  search={userGroupSearch()}
+                  onSearch={setUserGroupSearch}
+                  label="Search directory groups"
+                  placeholder="Search directory groups…"
+                  loading={userGroups.isPending}
+                  fetching={userGroups.isFetching}
+                  error={userGroupOptions().length === 0 ? userGroups.error : undefined}
+                  onRetry={() => void userGroups.refetch()}
+                  hasMore={userGroups.hasNextPage}
+                  loadingMore={userGroups.isFetchingNextPage}
+                  loadMoreError={userGroups.isFetchNextPageError}
+                  onLoadMore={() => {
+                    if (
+                      userGroups.hasNextPage &&
+                      !userGroups.isFetchingNextPage &&
+                      !userGroups.isFetchNextPageError
+                    )
+                      void userGroups.fetchNextPage().catch(() => {});
+                  }}
+                  viewportHeight={320}
+                  rowHeight={34}
+                  empty={
+                    <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                      No directory groups match that search.
                     </p>
                   }
                 >
-                  <div class="max-h-80 divide-y divide-border/60 overflow-auto rounded-lg border border-border">
-                    <For each={assignableUserGroups()}>
-                      {(group) => (
-                        <label class="flex items-center gap-3 px-2.5 py-1.5 text-xs transition-colors duration-140 ease-swift hover:bg-muted/30">
-                          <span class="min-w-0 flex-1 truncate">{group.name}</span>
-                          <span class="shrink-0 text-xs text-muted-foreground">
-                            {group.memberCount} members
-                          </span>
-                          <select
-                            class="h-7 shrink-0 rounded-lg px-2 text-xs"
-                            disabled={!writable()}
-                            value={userGroupModes().get(group.id) ?? ""}
-                            onChange={(event) =>
-                              setUserGroupMode(
-                                group.id,
-                                Option.getOrUndefined(
-                                  Schema.decodeUnknownOption(
-                                    Schema.Literals(["include", "exclude"]),
-                                  )(event.currentTarget.value),
-                                ) ?? "",
-                              )
-                            }
-                          >
-                            <option value="">Not assigned</option>
-                            <option value="include">Include</option>
-                            <option value="exclude">Exclude</option>
-                          </select>
-                        </label>
-                      )}
-                    </For>
-                  </div>
-                </Show>
+                  {(option) => (
+                    <label class="flex items-center gap-3 px-2.5 text-xs transition-colors duration-140 ease-swift hover:bg-muted/30">
+                      <span class="min-w-0 flex-1 truncate">{option.name}</span>
+                      <span class="shrink-0 text-xs text-muted-foreground">{option.detail}</span>
+                      <select
+                        class="h-7 shrink-0 rounded-lg px-2 text-xs"
+                        disabled={!writable()}
+                        value={userGroupModes().get(option.id) ?? ""}
+                        onChange={(event) =>
+                          setUserGroupMode(
+                            option.id,
+                            Option.getOrUndefined(
+                              Schema.decodeUnknownOption(Schema.Literals(["include", "exclude"]))(
+                                event.currentTarget.value,
+                              ),
+                            ) ?? "",
+                          )
+                        }
+                      >
+                        <option value="">Not assigned</option>
+                        <option value="include">Include</option>
+                        <option value="exclude">Exclude</option>
+                      </select>
+                    </label>
+                  )}
+                </PagedPicker>
               </Show>
             </Panel>
           </div>

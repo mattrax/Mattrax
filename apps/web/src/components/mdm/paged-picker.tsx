@@ -1,0 +1,197 @@
+import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
+import type { Accessor } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { Button, Input } from "@mattrax/ui";
+import { Search } from "~/components/ui/app-icons";
+import { QueryError } from "./common";
+import VirtualSelectionList from "./virtual-selection-list";
+
+/** How long a search box waits before the query key changes. */
+export const PICKER_SEARCH_DEBOUNCE_MS = 250;
+
+/**
+ * Debounce a picker search term so typing one name issues one request.
+ *
+ * The initial value is available immediately; only later changes wait for the
+ * debounce window, so opening a picker never pauses on the timer.
+ */
+export function createDebouncedSignal(source: Accessor<string>, delay = PICKER_SEARCH_DEBOUNCE_MS) {
+  const [value, setValue] = createSignal<string>(source());
+
+  createEffect(
+    () => source(),
+    (next) => {
+      const timer = setTimeout(() => setValue(() => next), delay);
+
+      onCleanup(() => clearTimeout(timer));
+    },
+  );
+
+  return value;
+}
+
+/**
+ * One row a picker renders. Every surface maps its own search row to this
+ * shape so the paging, search and selection chrome stays identical.
+ */
+export type PickerOption = {
+  readonly id: string;
+  readonly name: string;
+  /** Secondary text such as an email address or serial number. */
+  readonly detail?: string;
+  /** A short trailing label such as a platform or source. */
+  readonly badge?: string;
+};
+
+export type PickerOptionIndex = ReturnType<typeof createPickerOptionIndex>;
+
+/**
+ * Remembers the display fields of rows the operator has seen or that the
+ * detail payload already assigned. Pagination drops earlier pages from the
+ * infinite query, so a selected id with no cached row would otherwise have to
+ * render as a bare id.
+ */
+export function createPickerOptionIndex() {
+  const [known, setKnown] = createSignal<ReadonlyMap<string, PickerOption>>(new Map());
+
+  const remember = (options: ReadonlyArray<PickerOption>) =>
+    setKnown((current) => {
+      let next: Map<string, PickerOption> | undefined;
+
+      for (const option of options) {
+        if (current.get(option.id) === option) continue;
+        next ??= new Map(current);
+        next.set(option.id, option);
+      }
+
+      return next ?? current;
+    });
+
+  return { known, remember };
+}
+
+/**
+ * Put already-assigned rows back at the top of the current page.
+ *
+ * A selection is keyed by id and survives paging and searching; the assigned
+ * detail payload supplies the names, so an off-page selection is still shown
+ * (and can be unselected) without another request.
+ */
+export const mergePickerOptions = (
+  options: ReadonlyArray<PickerOption>,
+  selectedIds: ReadonlySet<string>,
+  known: ReadonlyMap<string, PickerOption>,
+): PickerOption[] => {
+  const present = new Set(options.map((option) => option.id));
+  const selected: PickerOption[] = [];
+
+  for (const id of selectedIds) {
+    if (present.has(id)) continue;
+    const option = known.get(id);
+
+    selected.push({ id, name: option?.name ?? id, detail: option?.detail, badge: option?.badge });
+  }
+
+  selected.sort((left, right) => left.name.localeCompare(right.name));
+
+  return [...selected, ...options];
+};
+
+/**
+ * A bounded, searchable selection list.
+ *
+ * The parent owns the query and the selection state; this component owns the
+ * search box, the load-more affordance and the empty/loading/error states so
+ * every picker behaves the same. `VirtualSelectionList` keeps the DOM bounded
+ * once the loaded page set grows.
+ */
+export default function PagedPicker(props: {
+  readonly options: ReadonlyArray<PickerOption>;
+  readonly total?: number;
+  readonly search: string;
+  readonly onSearch: (value: string) => void;
+  readonly label: string;
+  readonly placeholder?: string;
+  readonly loading?: boolean;
+  readonly fetching?: boolean;
+  readonly error?: unknown;
+  readonly onRetry?: () => void;
+  readonly hasMore?: boolean;
+  readonly loadingMore?: boolean;
+  readonly loadMoreError?: boolean;
+  readonly onLoadMore?: () => void;
+  readonly empty?: JSX.Element;
+  readonly viewportHeight?: number;
+  readonly rowHeight?: number;
+  readonly footer?: JSX.Element;
+  readonly children: (option: PickerOption) => JSX.Element;
+}) {
+  const shown = createMemo(() => props.options.length);
+  const total = createMemo(() => Math.max(props.total ?? 0, props.options.length));
+  const filtered = createMemo(() => props.search.trim().length > 0);
+
+  return (
+    <div class="space-y-2">
+      <div class="relative">
+        <Search class="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2" />
+        <div class="pl-8">
+          <Input
+            value={props.search}
+            onInput={(event) => props.onSearch(event.currentTarget.value)}
+            placeholder={props.placeholder ?? "Search…"}
+            aria-label={props.label}
+            class="h-8"
+          />
+        </div>
+      </div>
+
+      <Show when={props.error}>
+        <QueryError error={props.error} onRetry={props.onRetry} />
+      </Show>
+
+      <Show
+        when={!props.loading || shown() > 0}
+        fallback={<div class="h-24 animate-pulse rounded-lg bg-muted/40" />}
+      >
+        <div class="rounded-lg border border-border">
+          <VirtualSelectionList
+            items={props.options}
+            viewportHeight={props.viewportHeight}
+            rowHeight={props.rowHeight}
+            empty={
+              props.empty ?? (
+                <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                  {filtered() ? "No matches for that search." : "Nothing to choose from yet."}
+                </p>
+              )
+            }
+          >
+            {props.children}
+          </VirtualSelectionList>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+          <span aria-live="polite">
+            {shown() === total() ? `${total()} shown` : `${shown()} of ${total()} shown`}
+            <Show when={props.fetching && !props.loadingMore}>
+              <span class="ml-1.5">Searching…</span>
+            </Show>
+          </span>
+          <Show when={props.hasMore}>
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={props.loadingMore}
+              onClick={() => props.onLoadMore?.()}
+            >
+              {props.loadingMore ? "Loading…" : "Load more"}
+            </Button>
+          </Show>
+        </div>
+        <Show when={props.loadMoreError}>
+          <p class="text-xs text-destructive">Could not load more rows. Try again.</p>
+        </Show>
+        {props.footer}
+      </Show>
+    </div>
+  );
+}
