@@ -41,6 +41,7 @@ import {
   Stream,
 } from "effect";
 import type { HttpApiBuilder } from "effect/http-api";
+import { authenticationRequirement } from "@mattrax/enterprise-domain";
 import { HttpServerResponse } from "effect/http";
 import { HttpApiSchema } from "effect/http-api";
 import { catchCausePreservingInterrupts } from "./errorBoundary.js";
@@ -8657,7 +8658,7 @@ const createEnterpriseServiceImpl = ({
   const rowEnrollment = (row: EnterpriseEnrollment) => ({
     id: EnrollmentId.fromParam(row.id),
     code: row.code,
-    enrollmentAccess: row.enrollmentAccess ?? "open",
+    enrollmentAccess: row.enrollmentAccess ?? "account",
     directoryEnrollmentEnabled: row.directoryEnrollmentEnabled ?? true,
     enabledApple: row.enabledApple,
     enabledWindows: row.enabledWindows,
@@ -8706,7 +8707,7 @@ const createEnterpriseServiceImpl = ({
         })) ?? {
           ...enrollment,
           code: null,
-          enrollmentAccess: "open" as const,
+          enrollmentAccess: "account" as const,
           directoryEnrollmentEnabled: true,
           enabledApple: true,
           enabledWindows: true,
@@ -8726,6 +8727,49 @@ const createEnterpriseServiceImpl = ({
    * `directory` records whether the account is linked to this tenant's
    * configured identity provider, which is what the stricter policy requires.
    */
+  /**
+   * The subset of a verified session needed to decide whether the person
+   * completed the assurance its account requires. An API token has no session
+   * and therefore can never satisfy an enrollment gate.
+   */
+  const EnrollmentSessionAssurance = Schema.Struct({
+    assurance: Schema.Struct({
+      factors: Schema.Array(Schema.String),
+      evidence: Schema.optional(
+        Schema.Array(
+          Schema.Struct({
+            factors: Schema.Array(Schema.String),
+            userVerified: Schema.Boolean,
+            phishingResistant: Schema.Boolean,
+          }),
+        ),
+      ),
+    }),
+  });
+
+  const sessionSatisfiesAccountRequirement = (
+    user: { readonly totpEnabled: boolean | null },
+    session: unknown,
+  ): boolean => {
+    const decoded = Schema.decodeUnknownOption(EnrollmentSessionAssurance)(session);
+
+    if (Option.isNone(decoded)) return false;
+    const assurance = decoded.value.assurance;
+    const evidence = assurance.evidence ?? [];
+    const requirement = authenticationRequirement(user.totpEnabled === true);
+
+    return requirement.alternatives.some(
+      (alternative) =>
+        alternative.factors.every((factor) => assurance.factors.includes(factor)) &&
+        evidence.length >= alternative.minimumCredentials &&
+        evidence.some(
+          (proof) =>
+            (!alternative.userVerified || proof.userVerified) &&
+            (!alternative.phishingResistant || proof.phishingResistant),
+        ),
+    );
+  };
+
   const resolveEnrollmentIdentity = (
     inputHeaders: Readonly<Record<string, string | undefined>> | undefined,
     organizationId: string,
@@ -8745,6 +8789,15 @@ const createEnterpriseServiceImpl = ({
       const resolved = yield* auth.requireUser({ headers }).pipe(Effect.option);
 
       if (Option.isNone(resolved)) return null;
+
+      // Enrollment is an interactive, browser-bound action. Bearer/API/OAuth
+      // credentials and a session that has not satisfied the account's current
+      // assurance requirement (for example an MFA-pending or downgraded
+      // session) must not authorise it.
+      if (!resolved.value.session || resolved.value.apiToken || resolved.value.oauth) return null;
+
+      if (!sessionSatisfiesAccountRequirement(resolved.value.user, resolved.value.session))
+        return null;
       const accountId = resolved.value.user.id;
       const member = yield* db.query.member.findFirst({
         where: { organizationId, accountId },
@@ -8770,7 +8823,7 @@ const createEnterpriseServiceImpl = ({
    */
   const enrollmentAccessRequirement = (enrollment: EnterpriseEnrollment) =>
     Effect.gen(function* () {
-      const configuredAccess = enrollment.enrollmentAccess ?? "open";
+      const configuredAccess = enrollment.enrollmentAccess ?? "account";
       let directoryProviderConfigured = false;
       let requiredAccess: "open" | "account" | "directory" = configuredAccess;
 
@@ -14095,6 +14148,10 @@ const createEnterpriseServiceImpl = ({
               id: EnrollmentId.make(),
               organizationId: tenantId,
               code: enrollment?.code?.trim() || null,
+              // A legacy bundle predates the access policy; use the legacy
+              // open behaviour rather than the new authenticated default.
+              enrollmentAccess: enrollment?.enrollmentAccess ?? "open",
+              directoryEnrollmentEnabled: enrollment?.directoryEnrollmentEnabled ?? true,
               enabledApple: enrollment?.enabledApple,
               enabledWindows: enrollment?.enabledWindows,
               enabledAndroid: enrollment?.enabledAndroid,
@@ -15662,6 +15719,14 @@ const createEnterpriseServiceImpl = ({
                 eq(schema.ssoDomain.source, "entra"),
               ),
             );
+
+          // An SSO link binds a Mattrax account to an object in the previous
+          // Entra tenant. Keeping it after the link changes would let that
+          // stale identity satisfy directory enrollment (and sign-in checks)
+          // for the new provider.
+          yield* db
+            .delete(schema.ssoIdentity)
+            .where(eq(schema.ssoIdentity.organizationId, ctx.organization.id));
         }
 
         if (existing) {
@@ -19101,7 +19166,8 @@ const createEnterpriseServiceImpl = ({
         // artifact. A session is only a candidate until membership (and, for
         // directory mode, the SSO link) is confirmed here.
         // A row created before the access policy existed (or a fixture that
-        // omits the column) keeps the historical open behaviour.
+        // omits the column) requires authentication rather than reopening the
+        // public link.
         const { requiredAccess, directoryProviderConfigured } =
           yield* enrollmentAccessRequirement(enrollment);
 
@@ -19122,12 +19188,16 @@ const createEnterpriseServiceImpl = ({
                 : "Enrollment requires a signed-in Mattrax account",
             );
 
+            const returnTo = code
+              ? `/enroll/${enrollment.id}?code=${encodeURIComponent(code)}`
+              : `/enroll/${enrollment.id}`;
+
             return {
               name: organization.name,
               branding,
               authenticated: false as const,
               accessRequired: requiredAccess,
-              signInUrl: `/login?returnTo=${encodeURIComponent(`/enroll/${enrollment.id}`)}`,
+              signInUrl: `/login?returnTo=${encodeURIComponent(returnTo)}`,
             };
           }
         }
@@ -19857,8 +19927,13 @@ const createEnterpriseServiceImpl = ({
           androidRow?.status === "active" &&
           Boolean(androidRow.enterpriseName);
 
+        const sso = yield* db.query.ssoConfig.findFirst({
+          where: { organizationId: ctx.organization.id },
+        });
+
         return {
           ...rowEnrollment(enrollment),
+          directoryProviderConfigured: Boolean(sso?.enabled && sso.azureTenantId),
           androidAvailable,
           androidEnterpriseName: androidRow?.enterpriseName ?? null,
           windowsDiscoveryUrl: windowsToken

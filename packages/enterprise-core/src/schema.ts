@@ -2357,12 +2357,17 @@ export const enterpriseEnrollment = mysqlTable("enterprise_enrollment", {
   code: shortText("code"),
   /**
    * Who may start an enrollment: open self-service, a signed-in tenant member,
-   * or a member linked to the tenant's directory provider. `open` is the
-   * historical behaviour and the migration default.
+   * or a member linked to the tenant's directory provider. New tenants require
+   * an authenticated member by default; `open` is an explicit opt-in. The
+   * migration keeps existing rows on `open` so an upgrade does not break a
+   * running deployment's enrollment link.
    */
-  enrollmentAccess: varchar("enrollment_access", { length: 16, enum: ["open", "account", "directory"] })
+  enrollmentAccess: varchar("enrollment_access", {
+    length: 16,
+    enum: ["open", "account", "directory"],
+  })
     .notNull()
-    .default("open"),
+    .default("account"),
   /** Admins can withdraw directory sign-in even while directory sync is on. */
   directoryEnrollmentEnabled: boolean("directory_enrollment_enabled").notNull().default(true),
   enabledApple: boolean("enabled_apple").notNull().default(true),

@@ -61,16 +61,48 @@ const makeContext = () => {
     updatedAt: now,
   });
 
+  const session = (subjectId: string, proofs = 1) => ({
+    sessionId: "session-1",
+    subjectId,
+    assurance: {
+      method: "passkey",
+      factors: ["possession"],
+      evidence: Array.from({ length: proofs }, () => ({
+        factors: ["possession"],
+        userVerified: true,
+        phishingResistant: true,
+      })),
+    },
+  });
+
   const auth = {
     requireUser: (input: any) => {
       const requestHeaders =
         input instanceof Request ? Object.fromEntries(input.headers) : input.headers;
 
       if (requestHeaders.cookie === headers.cookie)
-        return Effect.succeed({ user: db.store.account[0], apiToken: undefined });
+        return Effect.succeed({ user: db.store.account[0], session: session("user-1") });
 
       if (requestHeaders.cookie === outsiderHeaders.cookie)
-        return Effect.succeed({ user: db.store.account[1], apiToken: undefined });
+        return Effect.succeed({ user: db.store.account[1], session: session("user-2") });
+
+      if (requestHeaders.cookie === "mattrax_session=api-token")
+        return Effect.succeed({
+          user: db.store.account[0],
+          apiToken: { id: "token-1", accountId: "user-1" },
+        });
+
+      if (requestHeaders.cookie === "mattrax_session=mfa-one")
+        return Effect.succeed({
+          user: { ...db.store.account[0], totpEnabled: true },
+          session: session("user-1", 1),
+        });
+
+      if (requestHeaders.cookie === "mattrax_session=mfa-two")
+        return Effect.succeed({
+          user: { ...db.store.account[0], totpEnabled: true },
+          session: session("user-1", 2),
+        });
 
       return Effect.fail(new EnterpriseUnauthorized({ message: "Unauthenticated" }));
     },
@@ -132,9 +164,27 @@ const lookup = (
 const attempts = (db: ReturnType<typeof makeDb>) => db.store.enrollment_attempt;
 
 describe("enrollment access policy", () => {
-  it("defaults to open self-service and preserves the existing link", async () => {
+  it("requires a signed-in account by default", async () => {
     const { service } = makeContext();
     const id = await enrollmentId(service);
+
+    const enrollment = await lookup(service, id);
+
+    expect(enrollment).toMatchObject({ authenticated: false, accessRequired: "account" });
+    await expect(lookup(service, id, { headers })).resolves.toMatchObject({
+      authenticated: true,
+    });
+
+    // A password already entered survives the sign-in round trip.
+    await expect(lookup(service, id, { code: "shared-code" })).resolves.toMatchObject({
+      signInUrl: `/login?returnTo=${encodeURIComponent(`/enroll/${id}?code=shared-code`)}`,
+    });
+  });
+
+  it("keeps open self-service as an explicit opt-in", async () => {
+    const { service } = makeContext();
+    const id = await enrollmentId(service);
+    await patchAccess(service, { enrollmentAccess: "open" });
 
     const enrollment = await lookup(service, id);
 
@@ -182,6 +232,26 @@ describe("enrollment access policy", () => {
     expect("accessRequired" in allowed).toBe(false);
   });
 
+  it("rejects an API token and an MFA-incomplete session", async () => {
+    const { service } = makeContext();
+    const id = await enrollmentId(service);
+    await patchAccess(service, { enrollmentAccess: "account" });
+
+    await expect(
+      lookup(service, id, {
+        headers: { cookie: "mattrax_session=api-token", authorization: "Bearer token" },
+      }),
+    ).resolves.toMatchObject({ authenticated: false, accessRequired: "account" });
+
+    await expect(
+      lookup(service, id, { headers: { cookie: "mattrax_session=mfa-one" } }),
+    ).resolves.toMatchObject({ authenticated: false, accessRequired: "account" });
+
+    await expect(
+      lookup(service, id, { headers: { cookie: "mattrax_session=mfa-two" } }),
+    ).resolves.toMatchObject({ authenticated: true });
+  });
+
   it("still requires the password after the account check", async () => {
     const { db, service } = makeContext();
     const id = await enrollmentId(service);
@@ -208,6 +278,12 @@ describe("enrollment access policy", () => {
       updatedAt: now,
     });
     await patchAccess(service, { enrollmentAccess: "directory" });
+
+    // The settings page reads this from the enrollment response rather than a
+    // separate identity query, so a role without identity.read still works.
+    await expect(
+      runEffect(service.getTenantEnrollment(request(headers), "org-1")),
+    ).resolves.toMatchObject({ directoryProviderConfigured: true });
 
     // A member who signed in with a password is not a directory identity.
     const memberOnly = await lookup(service, id, { headers });

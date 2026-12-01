@@ -1,2 +1,0 @@
-ALTER TABLE `enterprise_enrollment` ADD `enrollment_access` varchar(16) DEFAULT 'open' NOT NULL;--> statement-breakpoint
-ALTER TABLE `enterprise_enrollment` ADD `directory_enrollment_enabled` boolean DEFAULT true NOT NULL;

@@ -470,6 +470,7 @@ describe("webhook event emission", () => {
       id: "enr-1",
       organizationId: "org-1",
       code: "right-code",
+      enrollmentAccess: "open",
       enabledApple: true,
       enabledWindows: true,
       enabledAndroid: false,

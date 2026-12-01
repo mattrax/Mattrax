@@ -618,6 +618,8 @@ export const buildTenantExport = (
     const exportedEnrollment: TenantExportEnrollment | undefined = enrollment
       ? {
           code: enrollment.code,
+          enrollmentAccess: enrollment.enrollmentAccess ?? "account",
+          directoryEnrollmentEnabled: enrollment.directoryEnrollmentEnabled ?? true,
           enabledApple: enrollment.enabledApple ?? true,
           enabledWindows: enrollment.enabledWindows ?? true,
           enabledAndroid: enrollment.enabledAndroid ?? false,

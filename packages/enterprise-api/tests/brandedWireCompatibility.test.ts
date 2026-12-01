@@ -116,6 +116,7 @@ const response = {
     code: null,
     enrollmentAccess: "open" as const,
     directoryEnrollmentEnabled: true,
+    directoryProviderConfigured: false,
     enabledApple: true,
     enabledWindows: true,
     enabledAndroid: false,

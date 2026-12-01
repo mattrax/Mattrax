@@ -126,6 +126,8 @@ const seedTenant = async (context: ReturnType<typeof makeContext>) => {
   await runEffect(
     service.patchTenantEnrollment(request(headers), tenant.id, {
       code: "enroll-acme",
+      enrollmentAccess: "directory",
+      directoryEnrollmentEnabled: false,
       enabledAssetTag: true,
       maxDevices: 42,
     }),
@@ -249,6 +251,8 @@ describe("tenant export", () => {
     });
     expect(bundle.enrollment).toMatchObject({
       code: "enroll-acme",
+      enrollmentAccess: "directory",
+      directoryEnrollmentEnabled: false,
       enabledApple: true,
       enabledAssetTag: true,
       maxDevices: 42,
@@ -461,6 +465,8 @@ describe("tenant import", () => {
     expect(importedEnrollment).toMatchObject({
       id: expect.stringMatching(/^en_/),
       code: "enroll-acme",
+      enrollmentAccess: "directory",
+      directoryEnrollmentEnabled: false,
       enabledAssetTag: true,
       maxDevices: 42,
     });

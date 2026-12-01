@@ -147,6 +147,8 @@ export const TenantEnrollmentInfo = Schema.Struct({
   enrollmentAccess: EnrollmentAccess,
   /** False when directory sign-in may not authorize an enrollment. */
   directoryEnrollmentEnabled: Schema.Boolean,
+  /** True when the tenant has an enabled Entra IdP configured. */
+  directoryProviderConfigured: Schema.Boolean,
   enabledApple: Schema.Boolean,
   enabledWindows: Schema.Boolean,
   enabledAndroid: Schema.Boolean,

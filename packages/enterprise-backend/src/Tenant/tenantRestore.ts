@@ -140,6 +140,8 @@ type ParsedBundle = {
   metadata: string | null;
   enrollment?: {
     code: string | null;
+    enrollmentAccess?: "open" | "account" | "directory";
+    directoryEnrollmentEnabled?: boolean;
     enabledApple?: boolean;
     enabledWindows?: boolean;
     enabledAndroid?: boolean;
@@ -713,6 +715,8 @@ export const parseTenantRestoreBundle = (
     if (enrollment)
       parsed.enrollment = {
         code: enrollment.code?.trim() || null,
+        enrollmentAccess: enrollment.enrollmentAccess,
+        directoryEnrollmentEnabled: enrollment.directoryEnrollmentEnabled,
         enabledApple: enrollment.enabledApple,
         enabledWindows: enrollment.enabledWindows,
         enabledAndroid: enrollment.enabledAndroid,
@@ -1511,6 +1515,10 @@ export const applyTenantBundle = (
       if (bundle.enrollment) {
         const value = {
           code: bundle.enrollment.code,
+          // A legacy bundle predates the access policy and was captured while
+          // enrollment was open, so restore preserves that explicit behaviour.
+          enrollmentAccess: bundle.enrollment.enrollmentAccess ?? "open",
+          directoryEnrollmentEnabled: bundle.enrollment.directoryEnrollmentEnabled ?? true,
           enabledApple: bundle.enrollment.enabledApple,
           enabledWindows: bundle.enrollment.enabledWindows,
           enabledAndroid: bundle.enrollment.enabledAndroid,

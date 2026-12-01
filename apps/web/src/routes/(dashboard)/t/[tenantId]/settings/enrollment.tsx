@@ -84,10 +84,6 @@ export default function EnrollmentSettingsPage() {
 
   const enrollment = useQuery(() => enterpriseQueries.enrollment(params.tenantId));
 
-  // Whether a directory identity provider is configured decides whether the
-  // directory access option can authorize an enrollment at all.
-  const sso = useQuery(() => enterpriseQueries.sso(params.tenantId));
-
   const apns = useQuery(() => enterpriseQueries.apns(params.tenantId));
 
   const scepCa = useQuery(() => enterpriseQueries.scepCa(params.tenantId));
@@ -227,7 +223,7 @@ export default function EnrollmentSettingsPage() {
     });
 
   /** Directory sign-in needs both an enabled IdP and the admin's permission. */
-  const directoryConfigured = () => sso.data?.enabled === true && Boolean(sso.data.azureTenantId);
+  const directoryConfigured = () => enrollment.data?.directoryProviderConfigured === true;
   const directoryAvailable = () => directoryConfigured() && directoryEnabled();
 
   const accessOptions = [
@@ -247,7 +243,7 @@ export default function EnrollmentSettingsPage() {
       value: "directory",
       title: "Directory account",
       description:
-        "The person must be signed in through this organization's configured directory provider.",
+        "The person must be signed in to an account linked to this organization's directory.",
     },
   ] as const;
 
@@ -551,27 +547,37 @@ export default function EnrollmentSettingsPage() {
                 );
               }}
             </For>
+
+            <div class="divide-y divide-border rounded-lg border border-border bg-surface px-3">
+              <ToggleRow
+                checked={directoryEnabled()}
+                onChange={(value) => {
+                  setDirectoryEnabled(value);
+
+                  // Turning the provider off must not leave a tenant on a mode
+                  // that can no longer be satisfied. The API also falls back to
+                  // requiring a Mattrax account, so a stale row stays closed.
+                  if (!value && access() === "directory") setAccess("account");
+                }}
+                title="Allow directory provider enrollment"
+                description={
+                  directoryConfigured()
+                    ? "Accounts linked to this organization's directory may enroll. Turn this off to require a Mattrax account member instead."
+                    : "Requires an enabled Entra identity provider. Without one, directory enrollment is unavailable."
+                }
+              />
+            </div>
           </fieldset>
 
-          <div class="mt-3 divide-y divide-border rounded-lg border border-border bg-surface px-3">
-            <ToggleRow
-              checked={directoryEnabled()}
-              onChange={(value) => {
-                setDirectoryEnabled(value);
-
-                // Turning the provider off must not leave a tenant on a mode
-                // that can no longer be satisfied. The API also falls back to
-                // requiring a Mattrax account, so a stale row stays closed.
-                if (!value && access() === "directory") setAccess("account");
-              }}
-              title="Allow directory provider enrollment"
-              description={
-                directoryConfigured()
-                  ? "Directory users linked to this tenant may enroll. Turn this off to require a Mattrax account instead."
-                  : "Requires an enabled Entra identity provider. Without one, directory enrollment is unavailable."
-              }
-            />
-          </div>
+          <Show when={access() === "account"}>
+            <p class="mt-3 flex items-start gap-2 rounded-lg border border-border bg-surface p-3 text-xs leading-relaxed text-muted-foreground">
+              <Info class="mt-px size-3.5 shrink-0" />
+              <span>
+                Enrollment requires a signed-in account by default. Confirm this is right for this
+                organization, or choose open self-service or directory accounts above.
+              </span>
+            </p>
+          </Show>
 
           <Show when={access() === "open"}>
             <p class="mt-3 flex items-start gap-2 rounded-lg border border-border bg-surface p-3 text-xs leading-relaxed text-muted-foreground">
@@ -595,7 +601,7 @@ export default function EnrollmentSettingsPage() {
         <div class="mt-4 grid gap-4 sm:grid-cols-2">
           <Field
             label="Enrollment password"
-            hint="At least 8 characters. Leave blank to allow open enrollment."
+            hint="At least 8 characters. Leave blank for no additional shared password."
           >
             <PasswordInput
               value={code()}

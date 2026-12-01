@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "mysql",
-  "id": "88f1d279-f075-4560-af38-3ed6cffa13f2",
+  "id": "d1294f8f-724d-4de0-9c9c-49c1e4193d20",
   "prevIds": [
     "43c8875f-b208-4e83-ad7e-78db6933958b",
     "49ba395a-6797-4f41-bd23-e443dc9cb4f9",
@@ -12854,7 +12854,7 @@
       "type": "varchar(16)",
       "notNull": true,
       "autoIncrement": false,
-      "default": "'open'",
+      "default": "'account'",
       "onUpdateNow": false,
       "onUpdateNowFsp": null,
       "charSet": null,
