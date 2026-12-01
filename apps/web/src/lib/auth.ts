@@ -26,7 +26,7 @@ import type { PreloadedSession as Session } from "~/lib/session-store";
 import { capturePostHog } from "~/lib/posthog";
 import { clearMeCache } from "~/lib/me-cache";
 import { resetMePreload } from "~/lib/me-preload";
-import { clearSessionPresence } from "~/lib/session-presence";
+import { clearSessionPresence, readSessionPresence } from "~/lib/session-presence";
 import { clearBrowserTenantDirectory, rememberTenants } from "~/lib/tenant";
 import {
   passkeyAuthenticationFailure,
@@ -593,7 +593,7 @@ type SessionStore = {
   ensureLoaded: () => void;
 };
 
-function createSessionStore(initial: Session | null | undefined): SessionStore {
+export function createSessionStore(initial: Session | null | undefined): SessionStore {
   const [data, setData] = createSignal<Session | null | undefined>(initial);
   const [pending, setPending] = createSignal(initial === undefined);
   let started = false;
@@ -653,7 +653,25 @@ function createSessionStore(initial: Session | null | undefined): SessionStore {
 
       // A preloaded answer (including a signed-out one) already matches the
       // server render. Only ask the API when the server could not preload.
-      if (data() === undefined) void load();
+      if (data() !== undefined) return;
+
+      // Cacheable public pages skip the server preload, so the first client
+      // document load has no answer. The presence cookie is a non-authoritative
+      // mirror of the HttpOnly session cookie's lifetime: when it is missing or
+      // expired this browser has no session to resolve, so settle signed out
+      // locally instead of paying an avoidable auth round trip. A present
+      // shadow still fetches, so a revoked session is detected.
+      if (typeof document !== "undefined" && readSessionPresence().state !== "active") {
+        setData(null);
+        setPending(false);
+        clearMeCache();
+        resetMePreload();
+        clearBrowserTenantDirectory();
+
+        return;
+      }
+
+      void load();
     },
   };
 }
