@@ -183,6 +183,7 @@ import {
   EnterpriseErrorDiagnostics,
   makeEnterpriseErrorDiagnostics,
   evaluateDeviceQuery,
+  catalogueUsageSummary,
   compareVersionStrings,
   normalizeDeviceCommandStatus,
   DeviceActionName,
@@ -382,6 +383,7 @@ import {
 import type { PlanLimitsConfig, WindowsFailureRow } from "@mattrax/enterprise-core";
 import { HttpClient } from "effect/http";
 import type { SoftwareUpdateCache } from "@mattrax/enterprise-backend";
+import { loadCatalogueReleases, selectCatalogueRelease } from "@mattrax/enterprise-backend";
 import {
   and,
   asc,
@@ -432,9 +434,11 @@ import {
   extendedCommandDeadline,
   generateLocalAdminPassword,
   generateWebhookSecret,
+  groupCatalogueReleaseStates,
   groupHierarchyProblem,
   groupIdsWithAncestors,
   installCommandTargetsApplication,
+  loadCatalogueReleaseStates,
   isApplicationKind,
   issueScepChallenge,
   loadGroupHierarchyEdges,
@@ -8212,6 +8216,8 @@ const createEnterpriseServiceImpl = ({
     manifestUrl?: string | null;
     storeId?: string | null;
     minOsVersion?: string | null;
+    /** Only the catalogue feed sets this; the public installer body does not. */
+    sha256?: string | null;
     requiredCapability?: string | null;
     priority?: number;
   };
@@ -8273,6 +8279,19 @@ const createEnterpriseServiceImpl = ({
       const storeId = input.storeId?.trim() || null;
       const bundleId = input.bundleId?.trim() || null;
       const minOsVersion = input.minOsVersion?.trim() || null;
+      const sha256 = input.sha256?.trim().toLowerCase() || null;
+
+      if (sha256 && !/^[0-9a-f]{64}$/.test(sha256))
+        return yield* Effect.fail(
+          new EnterpriseBadRequest({ message: "Installer SHA-256 must be 64 hexadecimal characters" }),
+        );
+
+      if (sha256 && !(input.platform === "apple" && source === "manifest"))
+        return yield* Effect.fail(
+          new EnterpriseBadRequest({
+            message: "Only a vendor manifest installer can carry a SHA-256",
+          }),
+        );
 
       if (minOsVersion && !/^\d+(\.\d+)*$/.test(minOsVersion))
         return yield* Effect.fail(
@@ -8319,6 +8338,9 @@ const createEnterpriseServiceImpl = ({
         manifestUrl,
         storeId,
         minOsVersion,
+        // Omitted rather than null so editing an uploaded installer through the
+        // generic path cannot erase the digest the upload recorded.
+        ...(sha256 ? { sha256 } : {}),
         requiredCapability: input.requiredCapability?.trim() || null,
         priority: Number.isFinite(input.priority) ? Math.trunc(input.priority!) : 0,
       };
@@ -8401,6 +8423,7 @@ const createEnterpriseServiceImpl = ({
     name: row.name,
     platform: row.platform,
     source: row.source,
+    version: row.version,
     createdAt: iso(row.createdAt),
   });
 
@@ -8422,7 +8445,32 @@ const createEnterpriseServiceImpl = ({
               ),
             )
             .orderBy(asc(schema.application.name), asc(schema.application.id)),
-        ).pipe(Effect.map((rows) => rows.map(rowCatalogueAddition)));
+        ).pipe(
+          Effect.flatMap((rows) =>
+            Effect.gen(function* () {
+              if (rows.length === 0) return [];
+
+              const states = yield* loadCatalogueReleaseStates(db, {
+                organizationId,
+                applicationIds: rows.map((row) => row.id),
+              });
+              const byApplication = new Map(
+                groupCatalogueReleaseStates(states).map((state) => [state.applicationId, state]),
+              );
+
+              return rows.map((row) => {
+                const state = byApplication.get(row.id);
+
+                return {
+                  ...rowCatalogueAddition(row),
+                  targetVersion: state?.targetVersion ?? row.version,
+                  deviceCount: state?.counts.total ?? 0,
+                  behindCount: state?.counts.behind ?? 0,
+                };
+              });
+            }),
+          ),
+        );
 
   /**
    * Insert or update one storefront row. The composite primary key is
@@ -8939,6 +8987,8 @@ const createEnterpriseServiceImpl = ({
     availabilityReason: row.availabilityReason ?? null,
     lastSeenAt: row.lastSeenAt ? iso(row.lastSeenAt) : null,
     removeOnUnassign: row.removeOnUnassign ?? false,
+    catalogueTitleId: row.catalogueTitleId ?? null,
+    catalogueMethodId: row.catalogueMethodId ?? null,
     createdAt: iso(row.createdAt),
     updatedAt: iso(row.updatedAt),
   });
@@ -31362,8 +31412,18 @@ const createEnterpriseServiceImpl = ({
           ctx.organization.id,
           result.items.map((title) => title.id),
         );
+        const releaseFeed = (yield* loadCatalogueReleases({ db })).feed;
+        const catalogueUsage = catalogueUsageSummary(
+          yield* loadCatalogueReleaseStates(db, { organizationId: ctx.organization.id }),
+        );
 
-        return { ...result, additions, verifiedAt: CATALOGUE_VERIFIED_AT };
+        return {
+          ...result,
+          additions,
+          verifiedAt: CATALOGUE_VERIFIED_AT,
+          releaseFeed,
+          catalogueUsage,
+        };
       }),
     getSoftwareCatalogueTitle: (request, tenantId, titleId: string) =>
       Effect.gen(function* () {
@@ -31377,8 +31437,19 @@ const createEnterpriseServiceImpl = ({
           );
 
         const additions = yield* catalogueAdditionsFor(ctx.organization.id, [title.id]);
+        const releaseLoad = yield* loadCatalogueReleases({ db, titleId: title.id });
 
-        return { title, additions, verifiedAt: CATALOGUE_VERIFIED_AT };
+        return {
+          title,
+          additions,
+          verifiedAt: CATALOGUE_VERIFIED_AT,
+          releases: releaseLoad.releases.filter(
+            (release) =>
+              release.titleId === title.id &&
+              title.deployments.some((method) => method.id === release.methodId),
+          ),
+          releaseFeed: releaseLoad.feed,
+        };
       }),
     addSoftwareCatalogueTitle: (request, tenantId, titleId, payload) =>
       Effect.gen(function* () {
@@ -31391,13 +31462,86 @@ const createEnterpriseServiceImpl = ({
             new EnterpriseNotFound({ message: "Software catalogue title not found" }),
           );
 
-        const plan = planCatalogueAddition({
-          titleId: title.id,
-          methods: payload.methods.map((method) => ({
+        const releaseLoad = yield* loadCatalogueReleases({ db, titleId: title.id });
+        const selections: Array<{
+          methodId: string;
+          productCode?: string;
+          version?: string;
+          release?: {
+            id: string;
+            version: string;
+            downloadUrl: string;
+            sha256: string | null;
+            minOsVersion: string | null;
+          };
+        }> = [];
+
+        for (const method of payload.methods) {
+          const deployment = title.deployments.find(
+            (candidate) => candidate.id === method.methodId,
+          );
+          const releaseId = method.releaseId?.trim() || "";
+
+          if (method.channel === "pinned" && !releaseId)
+            return yield* Effect.fail(
+              new EnterpriseBadRequest({
+                message: "A pinned release needs a releaseId",
+              }),
+            );
+
+          if (method.channel === "latest" && releaseId)
+            return yield* Effect.fail(
+              new EnterpriseBadRequest({
+                message: "Choose a pinned release or the latest channel, not both",
+              }),
+            );
+
+          const wantsRelease =
+            Boolean(releaseId) ||
+            method.channel === "latest" ||
+            Boolean(deployment?.requiresRelease && !deployment.url);
+
+          if (wantsRelease && deployment) {
+            const selected = selectCatalogueRelease({
+              releases: releaseLoad.releases,
+              titleId: title.id,
+              methodId: deployment.id,
+              releaseId: releaseId || null,
+              channel: method.channel ?? null,
+            });
+
+            if (!selected.ok)
+              return yield* Effect.fail(
+                new EnterpriseBadRequest({
+                  message: deployment.id + ": " + selected.problem,
+                }),
+              );
+
+            selections.push({
+              methodId: method.methodId,
+              productCode: method.productCode ?? undefined,
+              version: method.version ?? undefined,
+              release: {
+                id: selected.release.id,
+                version: selected.release.version,
+                downloadUrl: selected.release.downloadUrl,
+                sha256: selected.release.sha256,
+                minOsVersion: selected.release.minOsVersion,
+              },
+            });
+            continue;
+          }
+
+          selections.push({
             methodId: method.methodId,
             productCode: method.productCode ?? undefined,
             version: method.version ?? undefined,
-          })),
+          });
+        }
+
+        const plan = planCatalogueAddition({
+          titleId: title.id,
+          methods: selections,
         });
 
         if (!plan.ok)
@@ -31428,12 +31572,42 @@ const createEnterpriseServiceImpl = ({
           methodId: string;
           target: string;
           created: boolean;
+          releaseId?: string | null;
+          version?: string | null;
         }> = [];
 
         for (const planned of plan.applications) {
           const already = existingByMethod.get(planned.methodId);
 
           if (already) {
+            // Re-adding with a selected feed release is the rollback/advance
+            // path: it updates the existing application's installer instead of
+            // creating a second catalogue application. A static method with no
+            // selected release keeps its old idempotent, no-op behaviour.
+            if (planned.releaseId) {
+              const installers = yield* applicationInstallers(ctx.organization.id, already.id);
+              const primary = installers[0];
+
+              if (primary)
+                yield* replaceApplicationInstallers({
+                  organizationId: ctx.organization.id,
+                  applicationId: already.id,
+                  installers: [
+                    {
+                      id: primary.id,
+                      platform: planned.platform,
+                      source: planned.source,
+                      bundleId: planned.bundleId,
+                      manifestUrl: planned.manifestUrl,
+                      storeId: planned.storeId,
+                      version: planned.version,
+                      sha256: planned.sha256,
+                      minOsVersion: planned.minOsVersion,
+                    },
+                  ],
+                });
+            }
+
             applications.push({
               id: already.id,
               name: already.name,
@@ -31441,6 +31615,8 @@ const createEnterpriseServiceImpl = ({
               methodId: planned.methodId,
               target: planned.target,
               created: false,
+              releaseId: planned.releaseId,
+              version: planned.releaseId ? planned.version : already.version,
             });
             continue;
           }
@@ -31517,6 +31693,7 @@ const createEnterpriseServiceImpl = ({
               methodId: planned.methodId,
               target: planned.target,
               created: false,
+              version: winner.version,
             });
             continue;
           }
@@ -31529,6 +31706,7 @@ const createEnterpriseServiceImpl = ({
               methodId: planned.methodId,
               target: planned.target,
               created: false,
+              version: created.success.existing.version,
             });
             continue;
           }
@@ -31544,6 +31722,8 @@ const createEnterpriseServiceImpl = ({
                 manifestUrl: planned.manifestUrl,
                 storeId: planned.storeId,
                 version: planned.version,
+                sha256: planned.sha256,
+                minOsVersion: planned.minOsVersion,
               },
             ],
           });
@@ -31555,12 +31735,21 @@ const createEnterpriseServiceImpl = ({
             methodId: planned.methodId,
             target: planned.target,
             created: true,
+            releaseId: planned.releaseId,
+            version: planned.version,
           });
         }
 
         yield* audit(ctx, "application.catalogue_added", "software_catalogue", title.id, {
           title: title.name,
           methods: applications.map((application) => application.methodId),
+          releases: plan.applications
+            .filter((application) => application.releaseId)
+            .map((application) => ({
+              methodId: application.methodId,
+              releaseId: application.releaseId,
+              version: application.version,
+            })),
           created: applications.filter((application) => application.created).length,
           existing: applications.filter((application) => !application.created).length,
         });
@@ -31660,6 +31849,15 @@ const createEnterpriseServiceImpl = ({
           { concurrency: "unbounded" },
         );
 
+        const catalogue = app.catalogueTitleId
+          ? groupCatalogueReleaseStates(
+              yield* loadCatalogueReleaseStates(db, {
+                organizationId: ctx.organization.id,
+                applicationIds: [app.id],
+              }),
+            )[0]
+          : undefined;
+
         return {
           ...rowApplication(app, groups.length, devices.length, installers.map(rowInstaller)),
           groups,
@@ -31667,6 +31865,9 @@ const createEnterpriseServiceImpl = ({
           userGroups,
           resolvedDevicesCount: resolvedDevices.length,
           storefronts: storefronts.map(rowStorefront),
+          catalogueDevices: catalogue?.devices ?? [],
+          catalogueSummary: catalogue?.counts,
+          catalogueTargetVersion: catalogue?.targetVersion ?? app.version,
         };
       }),
     createApplication: (request, tenantId, payload) =>
@@ -35720,12 +35921,18 @@ const createEnterpriseServiceImpl = ({
             ),
           );
 
+        const catalogue = yield* loadCatalogueReleaseStates(db, {
+          organizationId: ctx.organization.id,
+          deviceId: device.id,
+        });
+
         return {
           applications: applications
             .map(rowDeviceApplication)
             .sort((left, right) =>
               (left.name ?? left.bundleId).localeCompare(right.name ?? right.bundleId),
             ),
+          catalogue,
         };
       }),
     getDeviceWindowsSecurity: (request, tenantId, deviceId) =>
