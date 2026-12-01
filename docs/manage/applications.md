@@ -404,6 +404,12 @@ Inventory is collected from every platform without an administrator pressing any
 Each refresh replaces the device's rows, and the device page shows when the last report
 arrived and whether it is stale. `publisher` is reported by Windows inventory.
 
+Installed inventory is not usage. The **Usage & licences** tab compares what is
+installed with aggregate foreground time from the endpoint agent and with the
+seats the tenant owns. See [Application usage and software
+licences](/manage/software-licences) for the report contract, privacy rules and
+platform limits.
+
 ## Limitations
 
 - An uploaded `.ipa` is installed as-is: Mattrax does not re-sign it, so an expired or

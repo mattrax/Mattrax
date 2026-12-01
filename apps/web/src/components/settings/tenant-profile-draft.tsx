@@ -23,6 +23,8 @@ type Profile = {
   brandColor: string;
   appStoreRegion: string;
   autoUnlink: boolean;
+  applicationUsageEnabled: boolean;
+  applicationUsageRetentionDays: number;
 };
 
 export type TenantProfileDraft = {
@@ -44,6 +46,10 @@ export type TenantProfileDraft = {
   readonly setAppStoreRegion: Setter<string>;
   readonly autoUnlink: Accessor<boolean>;
   readonly setAutoUnlink: Setter<boolean>;
+  readonly applicationUsageEnabled: Accessor<boolean>;
+  readonly setApplicationUsageEnabled: Setter<boolean>;
+  readonly applicationUsageRetentionDays: Accessor<number>;
+  readonly setApplicationUsageRetentionDays: Setter<number>;
   readonly brandingErrors: Accessor<ReturnType<typeof validateTenantBranding>>;
   readonly hasBrandingErrors: Accessor<boolean>;
   readonly validationProblem: Accessor<string | null>;
@@ -92,6 +98,8 @@ export function createTenantProfileDraft(tenantId: string): TenantProfileDraft {
   const [brandColor, setBrandColor] = createSignal("");
   const [appStoreRegion, setAppStoreRegion] = createSignal("");
   const [autoUnlink, setAutoUnlink] = createSignal(false);
+  const [applicationUsageEnabled, setApplicationUsageEnabled] = createSignal(true);
+  const [applicationUsageRetentionDays, setApplicationUsageRetentionDays] = createSignal(365);
   const [baseline, setBaseline] = createSignal<Profile | null>(null);
   const [seeded, setSeeded] = createSignal(false);
   const [saved, setSaved] = createSignal(false);
@@ -106,6 +114,8 @@ export function createTenantProfileDraft(tenantId: string): TenantProfileDraft {
     brandColor: brandColor(),
     appStoreRegion: appStoreRegion().trim().toUpperCase(),
     autoUnlink: autoUnlink(),
+    applicationUsageEnabled: applicationUsageEnabled(),
+    applicationUsageRetentionDays: applicationUsageRetentionDays(),
   });
 
   createEffect(
@@ -122,6 +132,8 @@ export function createTenantProfileDraft(tenantId: string): TenantProfileDraft {
       setBrandColor(data.brandColor ?? "");
       setAppStoreRegion(data.appStoreRegion ?? "");
       setAutoUnlink(data.autoUnlinkUnavailableApplications ?? false);
+      setApplicationUsageEnabled(data.applicationUsageEnabled ?? true);
+      setApplicationUsageRetentionDays(data.applicationUsageRetentionDays ?? 365);
       // Build the baseline from the row rather than reading the signals that
       // were just written: this keeps the seed independent of effect scheduling.
       setBaseline({
@@ -133,6 +145,8 @@ export function createTenantProfileDraft(tenantId: string): TenantProfileDraft {
         brandColor: data.brandColor ?? "",
         appStoreRegion: data.appStoreRegion ?? "",
         autoUnlink: data.autoUnlinkUnavailableApplications ?? false,
+        applicationUsageEnabled: data.applicationUsageEnabled ?? true,
+        applicationUsageRetentionDays: data.applicationUsageRetentionDays ?? 365,
       });
       setSeeded(true);
     },
@@ -171,7 +185,9 @@ export function createTenantProfileDraft(tenantId: string): TenantProfileDraft {
       supportEmail() !== (current.supportEmail ?? "") ||
       brandColor() !== (current.brandColor ?? "") ||
       appStoreRegion().trim().toUpperCase() !== (current.appStoreRegion ?? "") ||
-      autoUnlink() !== savedAutoUnlink(current)
+      autoUnlink() !== savedAutoUnlink(current) ||
+      applicationUsageEnabled() !== (current.applicationUsageEnabled ?? true) ||
+      applicationUsageRetentionDays() !== (current.applicationUsageRetentionDays ?? 365)
     );
   };
 
@@ -193,6 +209,8 @@ export function createTenantProfileDraft(tenantId: string): TenantProfileDraft {
         brandColor: brandColor() || null,
         appStoreRegion: appStoreRegion().trim().toUpperCase() || null,
         autoUnlinkUnavailableApplications: autoUnlink(),
+        applicationUsageEnabled: applicationUsageEnabled(),
+        applicationUsageRetentionDays: applicationUsageRetentionDays(),
       }),
     onMutate: async () => {
       const patch = {
@@ -204,8 +222,17 @@ export function createTenantProfileDraft(tenantId: string): TenantProfileDraft {
         brandColor: brandColor() || null,
         appStoreRegion: appStoreRegion().trim().toUpperCase() || null,
         autoUnlinkUnavailableApplications: autoUnlink(),
+        applicationUsageEnabled: applicationUsageEnabled(),
+        applicationUsageRetentionDays: applicationUsageRetentionDays(),
       };
       const organizationId = tenantQuery.data?.id;
+      // The membership row in `me` carries branding, not tenant telemetry
+      // settings; keep the optimistic patch within each type's fields.
+      const {
+        applicationUsageEnabled: _usageEnabled,
+        applicationUsageRetentionDays: _usageRetention,
+        ...membershipPatch
+      } = patch;
 
       const restores = await Promise.all([
         optimisticUpdate<TenantDetail>(qc, enterpriseKeys.tenant(tenantId), (current) => ({
@@ -216,7 +243,7 @@ export function createTenantProfileDraft(tenantId: string): TenantProfileDraft {
         optimisticUpdate<MeResponse>(qc, enterpriseKeys.me(), (current) => ({
           ...current,
           tenants: current.tenants.map((membership) =>
-            membership.id === organizationId ? { ...membership, ...patch } : membership,
+            membership.id === organizationId ? { ...membership, ...membershipPatch } : membership,
           ),
         })),
       ]);
@@ -275,6 +302,8 @@ export function createTenantProfileDraft(tenantId: string): TenantProfileDraft {
     setBrandColor(current.brandColor ?? "");
     setAppStoreRegion(current.appStoreRegion ?? "");
     setAutoUnlink(savedAutoUnlink(current));
+    setApplicationUsageEnabled(current.applicationUsageEnabled ?? true);
+    setApplicationUsageRetentionDays(current.applicationUsageRetentionDays ?? 365);
     setSaved(false);
     setSlugConfirmOpen(false);
   };
@@ -298,6 +327,10 @@ export function createTenantProfileDraft(tenantId: string): TenantProfileDraft {
     setAppStoreRegion,
     autoUnlink,
     setAutoUnlink,
+    applicationUsageEnabled,
+    setApplicationUsageEnabled,
+    applicationUsageRetentionDays,
+    setApplicationUsageRetentionDays,
     brandingErrors,
     hasBrandingErrors,
     validationProblem,

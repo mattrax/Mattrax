@@ -43,6 +43,8 @@ export const enterpriseKeys = {
   deviceHealthSummary: (tenantId: RouteParam) =>
     ["enterprise", "device-health-summary", keyTenant(tenantId)] as const,
   osPolicy: (tenantId: RouteParam) => ["enterprise", "os-policy", keyTenant(tenantId)] as const,
+  windowsUpdatePolicy: (tenantId: RouteParam) =>
+    ["enterprise", "windows-update-policy", keyTenant(tenantId)] as const,
   osFleet: (tenantId: RouteParam) => ["enterprise", "os-fleet", keyTenant(tenantId)] as const,
   devicePushHealth: (tenantId: RouteParam) =>
     ["enterprise", "device-push-health", keyTenant(tenantId)] as const,
@@ -161,6 +163,8 @@ export const enterpriseKeys = {
     ["enterprise", "software-catalogue", keyTenant(tenantId), "title", titleId ?? ""] as const,
   softwareCataloguePrefix: (tenantId: RouteParam) =>
     ["enterprise", "software-catalogue", keyTenant(tenantId)] as const,
+  softwareCompliance: (tenantId: RouteParam) =>
+    ["enterprise", "software-compliance", keyTenant(tenantId)] as const,
   applicationInventory: (tenantId: RouteParam, query: ApplicationInventoryQuery = {}) =>
     ["enterprise", "application-inventory", keyTenant(tenantId), query] as const,
   deviceApplications: (tenantId: RouteParam, id: RouteParam) =>

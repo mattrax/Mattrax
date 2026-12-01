@@ -30,6 +30,10 @@ import { enterpriseWindowsApi } from "./WindowsApi.js";
 import { fleetMigrationApi } from "./MigrationApi.js";
 import { restrictedSoftwareAgentApi, restrictedSoftwareApi } from "./RestrictedSoftwareApi.js";
 import { scriptAgentApi, scriptApi } from "./ScriptApi.js";
+import {
+  applicationUsageAgentApi,
+  softwareComplianceApi,
+} from "./SoftwareComplianceApi.js";
 
 export * from "./AccountApi.js";
 
@@ -73,6 +77,8 @@ export * from "./ScriptApi.js";
 
 export * from "./RestrictedSoftwareApi.js";
 
+export * from "./SoftwareComplianceApi.js";
+
 export * from "./MigrationApi.js";
 
 export * from "./ApprovalApi.js";
@@ -98,6 +104,7 @@ export const enterpriseHttpApi: HttpApi.HttpApi<
   | typeof enterpriseSoftwareCatalogueApi
   | typeof enterpriseWindowsApi
   | typeof enterpriseApprovalApi
+  | typeof softwareComplianceApi
 > = HttpApi.make("MattraxEnterprise")
   .add(enterpriseAccountApi)
   .add(enterpriseApi)
@@ -117,7 +124,8 @@ export const enterpriseHttpApi: HttpApi.HttpApi<
   .add(enterpriseListApi)
   .add(enterpriseSoftwareCatalogueApi)
   .add(enterpriseWindowsApi)
-  .add(enterpriseApprovalApi);
+  .add(enterpriseApprovalApi)
+  .add(softwareComplianceApi);
 
 const authHttpGroup = AuthContract.httpGroup(AuthApi);
 
@@ -143,6 +151,7 @@ export const enterpriseApiRoot: HttpApi.HttpApi<
   | typeof scriptAgentApi
   | typeof restrictedSoftwareApi
   | typeof restrictedSoftwareAgentApi
+  | typeof applicationUsageAgentApi
   | typeof authHttpGroup
 > = HttpApi.make("Mattrax")
   .addHttpApi(enterpriseHttpApi)
@@ -152,6 +161,7 @@ export const enterpriseApiRoot: HttpApi.HttpApi<
     scriptAgentApi,
     restrictedSoftwareApi,
     restrictedSoftwareAgentApi,
+    applicationUsageAgentApi,
   )
   .add(authHttpGroup);
 
@@ -239,7 +249,8 @@ export type EnterpriseClient = HttpApiClient.Client<typeof enterpriseAccountApi>
   HttpApiClient.Client<typeof enterpriseListApi> &
   HttpApiClient.Client<typeof enterpriseSoftwareCatalogueApi> &
   HttpApiClient.Client<typeof enterpriseWindowsApi> &
-  HttpApiClient.Client<typeof enterpriseApprovalApi>;
+  HttpApiClient.Client<typeof enterpriseApprovalApi> &
+  HttpApiClient.Client<typeof softwareComplianceApi>;
 
 export type EnterpriseClientOptions = NonNullable<Parameters<typeof HttpApiClient.make>[1]>;
 

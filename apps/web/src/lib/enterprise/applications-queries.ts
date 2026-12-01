@@ -14,6 +14,12 @@ export const createApplicationsQueries = (api: Enterprise) => {
       queryFn: () => api.listApplications(tenantId),
       enabled: Boolean(tenantId) && !isServer,
     }),
+  softwareCompliance: (tenantId: RouteParam) =>
+    enterpriseQueryOptions({
+      queryKey: enterpriseKeys.softwareCompliance(tenantId),
+      queryFn: () => api.getSoftwareCompliance(tenantId),
+      enabled: Boolean(tenantId) && !isServer,
+    }),
   application: (tenantId: RouteParam, id: RouteParam) =>
     enterpriseQueryOptions({
       queryKey: enterpriseKeys.application(tenantId, id),

@@ -28,6 +28,8 @@ export const makeOrganization = (
     localAdminRotationDays: null,
     appStoreRegion: null,
     autoUnlinkUnavailableApplications: false,
+    applicationUsageEnabled: true,
+    applicationUsageRetentionDays: 365,
     billingPlan: null,
     billingStatus: null,
     billingEntitlementRevision: 0,

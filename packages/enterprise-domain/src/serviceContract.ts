@@ -23,6 +23,8 @@ import type {
   enterpriseSoftwareUpdateApi,
   enterpriseUserApi,
   enterpriseWindowsApi,
+  softwareComplianceApi,
+  applicationUsageAgentApi,
   fleetMigrationApi,
   restrictedSoftwareAgentApi,
   restrictedSoftwareApi,
@@ -53,6 +55,8 @@ type EnterpriseEndpointGroup =
   | typeof enterpriseSoftwareUpdateApi
   | typeof enterpriseUserApi
   | typeof enterpriseWindowsApi
+  | typeof softwareComplianceApi
+  | typeof applicationUsageAgentApi
   | typeof fleetMigrationApi
   | typeof restrictedSoftwareAgentApi
   | typeof restrictedSoftwareApi
@@ -376,6 +380,11 @@ export type EnterpriseServiceContract<R> = {
     tenantId: ParamOf<"createDeviceView", "tenantId">,
     payload: PayloadOf<"createDeviceView">,
   ) => ServiceEffect<"createDeviceView", R>;
+  createLicensedSoftware: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"createLicensedSoftware", "tenantId">,
+    payload: PayloadOf<"createLicensedSoftware">,
+  ) => ServiceEffect<"createLicensedSoftware", R>;
   createFleetMigration: (
     request: HttpServerRequest,
     tenantId: ParamOf<"createFleetMigration", "tenantId">,
@@ -481,6 +490,11 @@ export type EnterpriseServiceContract<R> = {
     tenantId: ParamOf<"deleteDevices", "tenantId">,
     payload: PayloadOf<"deleteDevices">,
   ) => ServiceEffect<"deleteDevices", R>;
+  deleteLicensedSoftware: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"deleteLicensedSoftware", "tenantId">,
+    id: ParamOf<"deleteLicensedSoftware", "id">,
+  ) => ServiceEffect<"deleteLicensedSoftware", R>;
   deleteFleetMigration: (
     request: HttpServerRequest,
     tenantId: ParamOf<"deleteFleetMigration", "tenantId">,
@@ -631,6 +645,10 @@ export type EnterpriseServiceContract<R> = {
     dashboardId: ParamOf<"exportDashboardReport", "dashboardId">,
     query: QueryOf<"exportDashboardReport">,
   ) => ServiceEffect<"exportDashboardReport", R>;
+  exportSoftwareCompliance: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"exportSoftwareCompliance", "tenantId">,
+  ) => ServiceEffect<"exportSoftwareCompliance", R>;
   exportDevices: (
     request: HttpServerRequest,
     tenantId: ParamOf<"exportDevices", "tenantId">,
@@ -933,10 +951,18 @@ export type EnterpriseServiceContract<R> = {
     request: HttpServerRequest,
     tenantId: ParamOf<"getTenantOnboarding", "tenantId">,
   ) => ServiceEffect<"getTenantOnboarding", R>;
+  getSoftwareCompliance: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"getSoftwareCompliance", "tenantId">,
+  ) => ServiceEffect<"getSoftwareCompliance", R>;
   getTenantOsPolicy: (
     request: HttpServerRequest,
     tenantId: ParamOf<"getTenantOsPolicy", "tenantId">,
   ) => ServiceEffect<"getTenantOsPolicy", R>;
+  getWindowsUpdatePolicy: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"getWindowsUpdatePolicy", "tenantId">,
+  ) => ServiceEffect<"getWindowsUpdatePolicy", R>;
   getTenantOverview: (
     request: HttpServerRequest,
     tenantId: ParamOf<"getTenantOverview", "tenantId">,
@@ -1402,11 +1428,22 @@ export type EnterpriseServiceContract<R> = {
     tenantId: ParamOf<"patchTenantOnboarding", "tenantId">,
     payload: PayloadOf<"patchTenantOnboarding">,
   ) => ServiceEffect<"patchTenantOnboarding", R>;
+  patchLicensedSoftware: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"patchLicensedSoftware", "tenantId">,
+    id: ParamOf<"patchLicensedSoftware", "id">,
+    payload: PayloadOf<"patchLicensedSoftware">,
+  ) => ServiceEffect<"patchLicensedSoftware", R>;
   patchTenantOsPolicy: (
     request: HttpServerRequest,
     tenantId: ParamOf<"patchTenantOsPolicy", "tenantId">,
     payload: PayloadOf<"patchTenantOsPolicy">,
   ) => ServiceEffect<"patchTenantOsPolicy", R>;
+  patchWindowsUpdatePolicy: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"patchWindowsUpdatePolicy", "tenantId">,
+    payload: PayloadOf<"patchWindowsUpdatePolicy">,
+  ) => ServiceEffect<"patchWindowsUpdatePolicy", R>;
   patchTenantRole: (
     request: HttpServerRequest,
     tenantId: ParamOf<"patchTenantRole", "tenantId">,
@@ -1522,6 +1559,10 @@ export type EnterpriseServiceContract<R> = {
     request: HttpServerRequest,
     payload: PayloadOf<"reportRestrictedSoftwareAgentResult">,
   ) => ServiceEffect<"reportRestrictedSoftwareAgentResult", R>;
+  reportApplicationUsage: (
+    request: HttpServerRequest,
+    payload: PayloadOf<"reportApplicationUsage">,
+  ) => ServiceEffect<"reportApplicationUsage", R>;
   reportScriptAgentResult: (
     request: HttpServerRequest,
     payload: PayloadOf<"reportScriptAgentResult">,

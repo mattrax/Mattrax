@@ -1,6 +1,7 @@
 import type {
   ApplicationInstallerInput,
   CreateApplicationRequest,
+  LicensedSoftwareInput,
   PatchApplicationAssignmentsRequest,
   PatchApplicationStorefrontsRequest,
   RefreshApplicationStorefrontsRequest,
@@ -9,7 +10,7 @@ import type {
 } from "@mattrax/enterprise-domain/client";
 import { InstallerId } from "@mattrax/crypto";
 import type { RouteParam } from "./transport";
-import { required, endpoint } from "./transport";
+import { required, endpoint, softwareComplianceEndpoint } from "./transport";
 import { ApplicationId, DeviceId, GroupId } from "@mattrax/crypto";
 
 /** Applications, their installers, assignments and storefronts. */
@@ -43,6 +44,30 @@ const assignmentPayloads = (assignments: PatchApplicationAssignmentsRequest) => 
 });
 
 export const createApplicationsClient = () => ({
+  getSoftwareCompliance: (tenantId: RouteParam) =>
+    softwareComplianceEndpoint((api) =>
+      api.getSoftwareCompliance({ params: { tenantId: required(tenantId, "tenantId") } }),
+    ),
+  createLicensedSoftware: (tenantId: RouteParam, payload: LicensedSoftwareInput) =>
+    softwareComplianceEndpoint((api) =>
+      api.createLicensedSoftware({
+        params: { tenantId: required(tenantId, "tenantId") },
+        payload,
+      }),
+    ),
+  patchLicensedSoftware: (tenantId: RouteParam, id: string, payload: LicensedSoftwareInput) =>
+    softwareComplianceEndpoint((api) =>
+      api.patchLicensedSoftware({
+        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+        payload,
+      }),
+    ),
+  deleteLicensedSoftware: (tenantId: RouteParam, id: string) =>
+    softwareComplianceEndpoint((api) =>
+      api.deleteLicensedSoftware({
+        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+      }),
+    ),
   listApplications: (tenantId: RouteParam) =>
     endpoint((api) =>
       api.listApplications({ params: { tenantId: required(tenantId, "tenantId") } }),

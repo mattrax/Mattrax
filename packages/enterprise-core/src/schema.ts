@@ -879,6 +879,20 @@ export const organization = mysqlTable(
       .notNull()
       .default(false),
     /**
+     * Tenant opt-out for per-application usage telemetry. Off rejects new
+     * usage reports and hides usage figures; installed inventory is unaffected
+     * because it is MDM data, not agent telemetry.
+     */
+    applicationUsageEnabled: boolean("application_usage_enabled").notNull().default(true),
+    /**
+     * Days per-application usage rows are kept. `0` keeps them indefinitely;
+     * values are clamped to 30–730 by the product. Retention is published on
+     * the licence report so an operator can answer a privacy question.
+     */
+    applicationUsageRetentionDays: int("application_usage_retention_days")
+      .notNull()
+      .default(365),
+    /**
      * Cached billing entitlement pushed by the services deployment. The
      * billing database is the authority; these columns exist only so device
      * and tenant limits can be enforced without a network call per request.
@@ -2485,6 +2499,59 @@ export const tenantOsPolicy = mysqlTable(
   (table) => [primaryKey({ columns: [table.organizationId, table.platform] })],
 );
 
+/**
+ * Windows Update for Business policy, separate from the tenant minimum-version
+ * rule in `tenant_os_policy`.
+ *
+ * The minimum is a compliance signal; this row says what Windows Update
+ * actually does: the quality ring, a feature-update target, driver handling and
+ * an optional expedited quality-update window. It is tenant-wide because
+ * Mattrax has no Windows update-policy assignment model yet; group targeting
+ * would arrive as a per-policy table, not as more columns on the tenant rule.
+ *
+ * Timestamps are optional because a setting can be switched off without
+ * forgetting when it was last configured.
+ */
+export const windowsUpdatePolicy = mysqlTable("windows_update_policy", {
+  organizationId: id("organization_id")
+    .primaryKey()
+    .references(() => organization.id, { onDelete: "cascade" }),
+  /** Quality-update deferral in days, 0-30. */
+  qualityDeferralDays: int("quality_deferral_days").notNull().default(0),
+  /** Quality-update deadline in days, 0-30. Zero means install immediately. */
+  qualityDeadlineDays: int("quality_deadline_days").notNull().default(0),
+  /** Pause quality updates until this instant (at most 35 days from now). */
+  qualityPauseUntil: timestamp("quality_pause_until"),
+  /** Feature-update target release marker, for example `24H2`. */
+  featureTargetVersion: shortText("feature_target_version"),
+  /** Feature-update target product, for example `Windows 11`. */
+  featureTargetProduct: shortText("feature_target_product"),
+  /** Feature-update deferral in days, 0-365. */
+  featureDeferralDays: int("feature_deferral_days").notNull().default(0),
+  /** Feature-update deadline in days, 0-30. */
+  featureDeadlineDays: int("feature_deadline_days").notNull().default(0),
+  /** Hold feature updates until this instant, then let the target apply. */
+  featureRolloutStartAt: timestamp("feature_rollout_start_at"),
+  /** Pause feature updates until this instant (at most 60 days from now). */
+  featurePauseUntil: timestamp("feature_pause_until"),
+  /**
+   * Driver handling. `automatic` includes drivers in quality updates;
+   * `defer` excludes them. Manual approval needs the Windows Update for
+   * Business deployment service, which Mattrax does not integrate.
+   */
+  driverMode: varchar("driver_mode", { length: 16, enum: ["automatic", "defer"] })
+    .notNull()
+    .default("automatic"),
+  /** KB id recorded for the expedited window; Windows MDM cannot target one KB. */
+  expediteKbId: shortText("expedite_kb_id"),
+  expediteStartsAt: timestamp("expedite_starts_at"),
+  expediteEndsAt: timestamp("expedite_ends_at"),
+  /** Quality deadline during the expedited window, 0-30 days. */
+  expediteDeadlineDays: int("expedite_deadline_days"),
+  createdAt: timestamp("created_at").notNull(),
+  updatedAt: timestamp("updated_at").notNull(),
+});
+
 export const device = mysqlTable(
   "device",
   {
@@ -3615,6 +3682,96 @@ export const deviceApplication = mysqlTable(
       table.bundleId,
       table.lastReportedAt,
     ),
+  ],
+);
+
+/**
+ * Per-application foreground time, aggregated by device and UTC day.
+ *
+ * The endpoint agent reports active seconds only. It never sends window
+ * titles, document names, URLs or per-session samples, and the server caps a
+ * day at 86,400 seconds. A retry for the same day replaces the row rather than
+ * adding to it, so a re-sent report cannot double-count usage.
+ */
+export const applicationUsageDaily = mysqlTable(
+  "application_usage_daily",
+  {
+    deviceId: id("device_id")
+      .notNull()
+      .references(() => device.id, { onDelete: "cascade" }),
+    organizationId: id("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    /** Apple bundle id, Windows ProductCode or Android package name. */
+    bundleId: shortText("bundle_id").notNull(),
+    name: shortText("name"),
+    /** UTC calendar day, `YYYY-MM-DD`. */
+    day: varchar("day", { length: 10 }).notNull(),
+    activeSeconds: int("active_seconds").notNull().default(0),
+    lastReportedAt: timestamp("last_reported_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.deviceId, table.bundleId, table.day] }),
+    // The report aggregates one tenant over a 30/90-day window by bundle.
+    index("application_usage_org_day_bundle_idx").on(
+      table.organizationId,
+      table.day,
+      table.bundleId,
+    ),
+    // Retention deletes by tenant and day; the first index already serves the
+    // prefix, so no extra index is needed.
+  ],
+);
+
+/**
+ * A software licence the tenant owns, for comparing entitlement with actual
+ * installation and use.
+ *
+ * `identifier` is optional because a title may not be catalogued by an id yet;
+ * the report then matches a display name. Per-user and per-seat metrics are
+ * compared with installed devices and marked `countBasis: device` because
+ * Mattrax has no entitled-user link.
+ */
+export const licensedSoftware = mysqlTable(
+  "licensed_software",
+  {
+    id: id().primaryKey(),
+    organizationId: id("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    name: shortText("name").notNull(),
+    vendor: shortText("vendor"),
+    platform: varchar("platform", { length: 16, enum: ["apple", "win", "android"] }).notNull(),
+    /** Bundle id, MSI ProductCode or Android package; null matches by name. */
+    identifier: shortText("identifier"),
+    licenseMetric: varchar("license_metric", {
+      length: 16,
+      enum: ["per-device", "per-user", "per-seat"],
+    })
+      .notNull()
+      .default("per-device"),
+    seatsOwned: int("seats_owned").notNull().default(0),
+    renewalAt: timestamp("renewal_at"),
+    annualCostCents: int("annual_cost_cents"),
+    currency: varchar("currency", { length: 3 }),
+    notes: text("notes"),
+    createdByAccountId: id("created_by_account_id").references(() => account.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (table) => [
+    // One licence record per title identifier in a tenant. Null identifiers are
+    // allowed more than once because MySQL treats NULLs as distinct.
+    uniqueIndex("licensed_software_tenant_title_unique").on(
+      table.organizationId,
+      table.platform,
+      table.identifier,
+    ),
+    index("licensed_software_tenant_idx").on(table.organizationId, table.name),
+    // MySQL requires a leading index for the account foreign key.
+    index("licensed_software_created_by_idx").on(table.createdByAccountId),
   ],
 );
 
