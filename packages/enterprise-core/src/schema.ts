@@ -5549,9 +5549,23 @@ export const script = mysqlTable(
       .references(() => organization.id, { onDelete: "cascade" }),
     name: shortText("name").notNull(),
     description: text("description"),
-    /** Interpreter the agent invokes. `pwsh` is the Windows agent's shell. */
-    language: varchar("language", { length: 8, enum: ["bash", "zsh", "sh", "pwsh"] }).notNull(),
+    /**
+     * Interpreter the agent invokes. `pwsh` is the Windows agent's shell;
+     * `typescript` is compiled to JavaScript at save time and run by the
+     * agent's embedded runtime.
+     */
+    language: varchar("language", {
+      length: 16,
+      enum: ["bash", "zsh", "sh", "pwsh", "typescript"],
+    }).notNull(),
+    /** The body an operator wrote and edits. */
     body: text("body").notNull(),
+    /**
+     * Compiled JavaScript for `typescript` scripts, produced and validated at
+     * save time. Null for shell languages. Delivery sends this instead of the
+     * original body, so the agent never needs a TypeScript parser.
+     */
+    compiledBody: text("compiled_body"),
     /** `root` runs elevated; `user` runs as the logged-in console user. */
     runAs: varchar("run_as", { length: 8, enum: ["root", "user"] })
       .notNull()
