@@ -722,4 +722,31 @@ describe("Apps and Books asset sync and licences", () => {
     expect(db.store.vpp_asset[0]).toMatchObject({ totalLicenses: 0, availableLicenses: 0 });
     expect(db.store.vpp_asset[1]).toMatchObject({ totalLicenses: 4, availableLicenses: 4 });
   });
+
+  it("does not rewrite an asset an earlier sync already zeroed", async () => {
+    const db = makeDbWithTenant();
+    const store = makeVppStore(db);
+    const updatedAt = new Date("2026-01-01T00:00:00.000Z");
+
+    await runEffect(store.insertTenant(organizationId, { encryptedToken: "sealed" }));
+
+    db.store.vpp_asset.push({
+      organizationId,
+      adamId: "111",
+      name: "Pages",
+      totalLicenses: 0,
+      availableLicenses: 0,
+      assignedLicenses: 0,
+      retiredLicenses: 0,
+      lastSyncedAt: null,
+      createdAt: updatedAt,
+      updatedAt,
+    });
+
+    await runEffect(store.markAssetsUnavailable(organizationId, ["111"]));
+
+    // Repeated syncs of a removed asset are no-ops, matching how ABM leaves an
+    // already-removed device untouched.
+    expect(db.store.vpp_asset[0]!.updatedAt).toEqual(updatedAt);
+  });
 });

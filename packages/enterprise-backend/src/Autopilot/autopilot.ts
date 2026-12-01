@@ -573,17 +573,21 @@ export const syncAutopilotDevices = (options: {
     const checkpoint = checkpointRow ?? undefined;
 
     let link: string | undefined = checkpoint?.nextLink;
-    let pages = 0;
-    let linked = 0;
-    let synced = 0;
+    // Counters continue from the interrupted run so the reported totals
+    // describe the whole inventory rather than only the resumed tail.
+    let pages = checkpoint?.pages ?? 0;
+    let linked = checkpoint?.linked ?? 0;
+    let synced = checkpoint?.synced ?? 0;
     let resumed = Boolean(link);
 
     const fetchPage = (next: string | undefined) =>
       graph.listAutopilotDevices(azureTenantId, next).pipe(Effect.mapError(graphFailure));
 
     while (pages < maxPages) {
-      let outcome: Result.Result<GraphPage<GraphAutopilotDevice>, AutopilotError> =
-        yield* fetchPage(link).pipe(Effect.result);
+      let outcome: Result.Result<
+        GraphPage<GraphAutopilotDevice>,
+        AutopilotError
+      > = yield* fetchPage(link).pipe(Effect.result);
 
       if (outcome._tag === "Failure" && resumed) {
         // The stored link is only a hint. Drop it and start over.
@@ -592,6 +596,11 @@ export const syncAutopilotDevices = (options: {
           .delete(schema.autopilotSync)
           .where(eq(schema.autopilotSync.organizationId, organizationId));
 
+        // Starting over re-applies every page, so the resumed counters no
+        // longer describe what this run is doing.
+        pages = 0;
+        linked = 0;
+        synced = 0;
         outcome = yield* fetchPage(undefined).pipe(Effect.result);
       }
 
@@ -605,37 +614,37 @@ export const syncAutopilotDevices = (options: {
 
       const values: Array<typeof schema.autopilotDevice.$inferInsert> = page.items.flatMap(
         (device: GraphAutopilotDevice) => {
-        const serial = device.serialNumber ? normalizeAutopilotSerial(device.serialNumber) : "";
+          const serial = device.serialNumber ? normalizeAutopilotSerial(device.serialNumber) : "";
 
-        if (!serial) return [];
+          if (!serial) return [];
 
-        const existing = cachedBySerial.get(serial);
-        const matchedDeviceId = deviceBySerial.get(serial) ?? null;
+          const existing = cachedBySerial.get(serial);
+          const matchedDeviceId = deviceBySerial.get(serial) ?? null;
 
-        if (matchedDeviceId) linked++;
+          if (matchedDeviceId) linked++;
 
-        const deviceId = matchedDeviceId ?? existing?.deviceId ?? null;
+          const deviceId = matchedDeviceId ?? existing?.deviceId ?? null;
 
-        return [
-          {
-            organizationId,
-            serial,
-            hardwareHash: device.hardwareHash ?? existing?.hardwareHash ?? null,
-            graphId: device.id || existing?.graphId || null,
-            azureAdDeviceId: device.azureAdDeviceId ?? existing?.azureAdDeviceId ?? null,
-            groupTag: device.groupTag ?? existing?.groupTag ?? null,
-            model: device.model ?? existing?.model ?? null,
-            manufacturer: device.manufacturer ?? existing?.manufacturer ?? null,
-            profileStatus: device.profileStatus,
-            enrollmentState: device.enrollmentState,
-            profileId: existing?.profileId ?? null,
-            deviceId,
-            lastSyncedAt: timestamp,
-            raw: rawMetadata(device),
-            createdAt: existing?.createdAt ?? timestamp,
-            updatedAt: timestamp,
-          },
-        ];
+          return [
+            {
+              organizationId,
+              serial,
+              hardwareHash: device.hardwareHash ?? existing?.hardwareHash ?? null,
+              graphId: device.id || existing?.graphId || null,
+              azureAdDeviceId: device.azureAdDeviceId ?? existing?.azureAdDeviceId ?? null,
+              groupTag: device.groupTag ?? existing?.groupTag ?? null,
+              model: device.model ?? existing?.model ?? null,
+              manufacturer: device.manufacturer ?? existing?.manufacturer ?? null,
+              profileStatus: device.profileStatus,
+              enrollmentState: device.enrollmentState,
+              profileId: existing?.profileId ?? null,
+              deviceId,
+              lastSyncedAt: timestamp,
+              raw: rawMetadata(device),
+              createdAt: existing?.createdAt ?? timestamp,
+              updatedAt: timestamp,
+            },
+          ];
         },
       );
 
@@ -662,6 +671,9 @@ export const syncAutopilotDevices = (options: {
               nextLink,
               startedAt: checkpoint?.startedAt ?? timestamp,
               updatedAt: checkedAt,
+              synced,
+              linked,
+              pages,
             });
         }),
       );

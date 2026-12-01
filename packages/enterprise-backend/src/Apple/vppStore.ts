@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, or, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { ApplicationId } from "@mattrax/crypto";
 import { schema } from "@mattrax/enterprise-core";
@@ -251,6 +251,14 @@ export const makeVppStore = (db: EnterpriseDb): VppStore => ({
             and(
               eq(schema.vppAsset.organizationId, organizationId),
               inArray(schema.vppAsset.adamId, batch),
+              // An asset that was already zeroed by an earlier sync is left
+              // untouched, matching how ABM skips already-removed devices.
+              or(
+                gt(schema.vppAsset.totalLicenses, 0),
+                gt(schema.vppAsset.availableLicenses, 0),
+                gt(schema.vppAsset.assignedLicenses, 0),
+                gt(schema.vppAsset.retiredLicenses, 0),
+              ),
             ),
           );
       }

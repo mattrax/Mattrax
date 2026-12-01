@@ -191,17 +191,29 @@ export const makeAbmStore = (db: EnterpriseDb): AbmStore => ({
 
   deviceIdsBySerial: (organizationId, serials) =>
     Effect.gen(function* () {
-      const rows = yield* db
-        .select()
-        .from(schema.device)
-        .where(eq(schema.device.organizationId, organizationId));
+      const requested = [...new Set(serials)];
+      const bySerial = new Map<string, string>();
 
-      const bySerial = new Map(
-        rows.flatMap((row) => (row.serial ? ([[row.serial, row.id]] as const) : [])),
-      );
+      // Read only the requested serials; a tenant's whole device table is not
+      // needed to link one inventory page.
+      for (let index = 0; index < requested.length; index += REMOVED_CHUNK_SIZE) {
+        const batch = requested.slice(index, index + REMOVED_CHUNK_SIZE);
+
+        const rows = yield* db
+          .select({ serial: schema.device.serial, id: schema.device.id })
+          .from(schema.device)
+          .where(
+            and(
+              eq(schema.device.organizationId, organizationId),
+              inArray(schema.device.serial, batch),
+            ),
+          );
+
+        for (const row of rows) if (row.serial) bySerial.set(row.serial, row.id);
+      }
 
       return new Map(
-        serials.flatMap((serial) => {
+        requested.flatMap((serial) => {
           const deviceId = bySerial.get(serial);
 
           return deviceId ? ([[serial, deviceId]] as const) : [];

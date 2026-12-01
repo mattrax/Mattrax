@@ -4037,6 +4037,14 @@ export const autopilotSync = mysqlTable("autopilot_sync", {
   /** When the interrupted run started, for diagnostics. */
   startedAt: timestamp("started_at").notNull(),
   updatedAt: timestamp("updated_at").notNull(),
+  /**
+   * Devices, linked devices and pages the interrupted run had already applied.
+   * A resumed run adds these back to its own counters so the reported totals
+   * describe the whole inventory, not just the resumed tail.
+   */
+  synced: int("synced").notNull().default(0),
+  linked: int("linked").notNull().default(0),
+  pages: int("pages").notNull().default(0),
 });
 
 /** Volume Purchase Program content token and sync state for one tenant. */

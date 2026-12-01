@@ -293,6 +293,9 @@ describe("Autopilot Graph mirroring", () => {
           nextLink: "https://graph.test/next?page=1",
           startedAt: new Date("2026-01-01T00:00:00Z"),
           updatedAt: new Date("2026-01-01T00:00:00Z"),
+          synced: 1,
+          linked: 0,
+          pages: 1,
         },
       ],
     });
@@ -306,8 +309,9 @@ describe("Autopilot Graph mirroring", () => {
 
     const result = await run(syncAutopilotDevices({ db, graph, organizationId, azureTenantId }));
 
-    // Only the page after the checkpoint is fetched and applied.
-    expect(result).toEqual({ synced: 1, linked: 0, pages: 1 });
+    // Only the page after the checkpoint is fetched and applied, and its
+    // counters include the page the interrupted run already wrote.
+    expect(result).toEqual({ synced: 2, linked: 0, pages: 2 });
     expect(calls.lists).toEqual([azureTenantId]);
     expect((db.store["autopilot_device"] ?? []).map((row) => row.serial)).toEqual(["DEF456"]);
     expect(db.store["autopilot_sync"] ?? []).toHaveLength(0);
@@ -321,6 +325,9 @@ describe("Autopilot Graph mirroring", () => {
           nextLink: "https://graph.test/expired?page=9",
           startedAt: new Date("2026-01-01T00:00:00Z"),
           updatedAt: new Date("2026-01-01T00:00:00Z"),
+          synced: 7,
+          linked: 2,
+          pages: 3,
         },
       ],
     });
@@ -344,6 +351,8 @@ describe("Autopilot Graph mirroring", () => {
 
     const result = await run(syncAutopilotDevices({ db, graph, organizationId, azureTenantId }));
 
+    // Restarting from the first page discards the resumed counters instead of
+    // reporting them alongside the pages this run re-applied.
     expect(result).toEqual({ synced: 1, linked: 0, pages: 1 });
     expect(lists).toEqual([storedLink, undefined]);
     expect((db.store["autopilot_device"] ?? []).map((row) => row.serial)).toEqual(["ABC123"]);

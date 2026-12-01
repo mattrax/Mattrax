@@ -246,7 +246,8 @@ export interface VppStore {
 
   /**
    * Zero the availability of assets Apple no longer reports, in one statement.
-   * The rows stay so assignment history and device records keep their names.
+   * The rows stay so assignment history and device records keep their names,
+   * and a row already zeroed by an earlier sync is not rewritten.
    */
   readonly markAssetsUnavailable: (
     organizationId: string,
