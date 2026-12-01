@@ -1,6 +1,7 @@
 import { Effect, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import { R2 } from "@mattrax/enterprise-core";
+import { StorageUsageCache } from "@mattrax/enterprise-backend";
 import type { R2Bucket } from "@mattrax/enterprise-core";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
 import { makeDb, request, runEffect, schema, makeTestEnterpriseConfig } from "./helpers.js";
@@ -86,9 +87,15 @@ const makeTrackingBucket = () => {
   return { bucket, objects, puts, gets, deletes, lists };
 };
 
-const makeContext = () => {
-  const db = makeDb();
-  const storage = makeTrackingBucket();
+const makeContext = (
+  options: {
+    db?: ReturnType<typeof makeDb>;
+    storage?: ReturnType<typeof makeTrackingBucket>;
+    usageCache?: StorageUsageCache;
+  } = {},
+) => {
+  const db = options.db ?? makeDb();
+  const storage = options.storage ?? makeTrackingBucket();
   const at = new Date();
 
   db.store.account.push({
@@ -124,6 +131,7 @@ const makeContext = () => {
       schema,
       origin,
       r2: R2.make(storage.bucket),
+      usageCache: options.usageCache,
       // SAFETY: the fake implements only the auth methods these tests exercise.
       auth: auth as any,
       authSecret,
@@ -156,7 +164,7 @@ describe("injected R2 service", () => {
     const tenant = await createTenant(context);
     const run = await runEffect(context.service.runTenantBackup(request(headers), tenant.id));
 
-    const usage = await runEffect(context.service.storageUsage(request(headers), tenant.id));
+    const usage = await runEffect(context.service.storageUsage(request(headers), tenant.id, {}));
 
     expect(context.storage.lists.length).toBeGreaterThan(0);
     expect(usage.objectCount).toBe(1);
@@ -165,7 +173,7 @@ describe("injected R2 service", () => {
     // Reopening storage settings serves the recent scan instead of listing the
     // whole tenant prefix again; the response still names the scan time.
     const listCalls = context.storage.lists.length;
-    const cached = await runEffect(context.service.storageUsage(request(headers), tenant.id));
+    const cached = await runEffect(context.service.storageUsage(request(headers), tenant.id, {}));
 
     expect(context.storage.lists).toHaveLength(listCalls);
     expect(cached.computedAt).toBe(usage.computedAt);
@@ -177,6 +185,36 @@ describe("injected R2 service", () => {
     expect(context.storage.lists.length).toBeGreaterThan(1);
     expect(context.storage.deletes.length).toBeGreaterThan(deletesBefore);
     expect(context.storage.objects.has(run.r2Key!)).toBe(false);
+  });
+
+  it("shares an injected scan cache across service instances and refreshes past it", async () => {
+    const cache = new StorageUsageCache();
+    const first = makeContext({ usageCache: cache });
+    const tenant = await createTenant(first);
+
+    await runEffect(first.service.runTenantBackup(request(headers), tenant.id));
+
+    const usage = await runEffect(first.service.storageUsage(request(headers), tenant.id, {}));
+    const listCalls = first.storage.lists.length;
+
+    // A Worker builds a new service graph per request. The module-level cache
+    // supplied by the host must still serve the previous scan.
+    const second = makeContext({
+      db: first.db,
+      storage: first.storage,
+      usageCache: cache,
+    });
+    const cached = await runEffect(second.service.storageUsage(request(headers), tenant.id, {}));
+
+    expect(second.storage.lists).toHaveLength(listCalls);
+    expect(cached.computedAt).toBe(usage.computedAt);
+
+    const refreshed = await runEffect(
+      second.service.storageUsage(request(headers), tenant.id, { refresh: true }),
+    );
+
+    expect(second.storage.lists.length).toBeGreaterThan(listCalls);
+    expect(refreshed.objectCount).toBe(usage.objectCount);
   });
 
   it("is used by policy application upload and download", async () => {

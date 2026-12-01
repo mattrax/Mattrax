@@ -38,6 +38,8 @@ export * from "./archiveRetention.ts";
 export * from "./dashboardReports.ts";
 export * from "./emailOutbox.ts";
 export * from "./billing.ts";
+
+export * from "./entraConsent.ts";
 export * from "./types.ts";
 
 /**

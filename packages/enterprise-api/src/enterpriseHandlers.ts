@@ -407,6 +407,7 @@ import {
   resolveEffectivePolicyForDevice,
   resolveGroupScope,
   resolvePolicyScope,
+  BackgroundDeliveryKeepAlive,
   ScepRepositoryLive,
   sendTestWebhook,
   setAutoAdminPasswordPayload,
@@ -900,6 +901,13 @@ export type EnterpriseDeploymentConfig = {
 export type EnterpriseDatabaseConfig = {
   readonly db: EnterpriseDb;
   readonly schema: EnterpriseSchema;
+  /**
+   * Whether the database can execute the set-based policy summary aggregate.
+   * Production MySQL sets this explicitly; the in-memory test store does not
+   * implement raw SQL, so its `execute` throws and the handler keeps the
+   * resolver path.
+   */
+  readonly supportsSetBasedPolicySummary?: boolean;
 };
 
 export type EnterpriseAuthConfig =
@@ -916,6 +924,12 @@ export type EnterpriseAuthConfig =
 
 export type EnterpriseStorageConfig = {
   readonly r2: R2["Service"];
+  /**
+   * Process-lifetime storage scan cache. A Worker builds a fresh service graph
+   * per request, so the production wiring supplies this from module scope; omit
+   * it to give the service its own cache (tests).
+   */
+  readonly usageCache?: StorageUsageCache;
 };
 
 export type EnterpriseBillingConfig = {
@@ -2476,10 +2490,10 @@ const securityInfoIsStale = (updatedAt: Date | null, at: Date): boolean =>
   at.getTime() - updatedAt.getTime() > DEVICE_SECURITY_INFO_STALE_AFTER_DAYS * 24 * 60 * 60 * 1000;
 
 const createEnterpriseServiceImpl = ({
-  database: { db, schema },
+  database: { db, schema, supportsSetBasedPolicySummary = false },
   deployment: { mode, origin },
   auth: authGroup,
-  storage: { r2 },
+  storage: { r2, usageCache: configuredStorageUsageCache },
   billing: { operations: providedBilling, planLimits } = {},
   apple: {
     cloudAppleVendorCert,
@@ -2538,7 +2552,7 @@ const createEnterpriseServiceImpl = ({
    * list calls for a tenant whose bucket has not changed. The response carries
    * the scan time, so the dashboard can show how old the snapshot is.
    */
-  const storageUsageCache = new StorageUsageCache();
+  const storageUsageCache = configuredStorageUsageCache ?? new StorageUsageCache();
 
   const entraConsentRevocationTimeoutMs = configuredEntraConsentRevocationTimeoutMs ?? 20_000;
 
@@ -4359,11 +4373,12 @@ const createEnterpriseServiceImpl = ({
    * Run best-effort work without holding the response open.
    *
    * A cached host supplies a process-lifetime queue, so a mutation returns
-   * after the local commit and the queue drains the provider call. Without a
-   * queue (tests, or a Worker that rebuilds its graph per request) the work is
-   * detached on the current runtime; every caller already swallows its own
-   * failures, so this cannot delay or fail the mutation. Durable convergence
-   * comes from the nightly billing sweep and the queued audit entry.
+   * after the local commit and the queue drains the provider call. A host that
+   * rebuilds its graph per request (Worker) still supplies
+   * `BackgroundDeliveryKeepAlive`; registering the detached promise with
+   * `waitUntil` keeps the isolate alive until it settles. Without either, the
+   * work runs detached on the current runtime. Every caller swallows its own
+   * failures, so this cannot delay or fail the mutation.
    */
   const runInBackground = <E, R>(
     name: string,
@@ -4371,28 +4386,41 @@ const createEnterpriseServiceImpl = ({
     work: Effect.Effect<void, E, R>,
   ) =>
     Effect.gen(function* () {
+      // A queued job outlives this request, so close over the services it
+      // needs (for example the HTTP client audit uses) instead of leaving
+      // them as requirements the queue cannot satisfy.
+      const context = yield* Effect.context<R>();
+      const detached = work.pipe(Effect.provideContext(context));
+
       if (backgroundDelivery) {
-        // A queued job outlives this request, so close over the services it
-        // needs (for example the HTTP client audit uses) instead of leaving
-        // them as requirements the queue cannot satisfy.
-        const context = yield* Effect.context<R>();
-        const accepted = yield* backgroundDelivery.enqueue(
-          name,
-          work.pipe(Effect.provideContext(context)),
-          { organizationId },
-        );
+        const accepted = yield* backgroundDelivery.enqueue(name, detached, { organizationId });
 
         if (accepted) return;
+
+        // The queue is full or closing. Keep the mutation responsive but make
+        // the drop visible instead of silently losing provider cleanup.
+        yield* Effect.logWarning(
+          `Background job ${name} was dropped by the delivery queue for tenant ${organizationId}`,
+        );
       }
 
-      yield* Effect.forkDetach(work);
+      const keepAlive = yield* Effect.serviceOption(BackgroundDeliveryKeepAlive);
+
+      if (Option.isSome(keepAlive)) {
+        keepAlive.value.track(Effect.runPromise(detached));
+
+        return;
+      }
+
+      yield* Effect.forkDetach(detached);
     });
 
   /**
    * A seat snapshot is idempotent (it reports current counts), so it is safe
    * to report it after the local device write has been committed and the
    * response has been sent. A billing outage no longer adds its deadline to
-   * delete or unenroll latency; the nightly sweep retries the same snapshot.
+   * delete or unenroll latency; the nightly billing sweep reports a fresh
+   * snapshot regardless.
    */
   const reportSeatsInBackground = (organizationId: string, accountId: string) =>
     runInBackground("billing.usage-report", organizationId, reportSeats(organizationId, accountId));
@@ -9937,7 +9965,6 @@ const createEnterpriseServiceImpl = ({
           hash: configuration.hash,
           hasVariables: Number(configuration.hasVariables) === 1,
           legacy: isLegacyKind(configuration.kind),
-          ordinal: list.length,
         });
         configurationsByPolicy.set(configuration.policyId, list);
       }
@@ -9961,9 +9988,6 @@ const createEnterpriseServiceImpl = ({
         aggregates: aggregateRows.map(policyAggregateRow),
       });
     });
-
-  const supportsPolicyAggregates = () =>
-    typeof (db as { readonly execute?: unknown }).execute === "function";
 
   const groupRowsFor = (organizationId: string, rows: EnterpriseGroup[]) =>
     Effect.gen(function* () {
@@ -34104,7 +34128,7 @@ const createEnterpriseServiceImpl = ({
           // The real database computes one grouped row per policy; the
           // in-memory test store has no joins, so it keeps using the resolver,
           // which is also the source of truth for the aggregate parity tests.
-          policies: supportsPolicyAggregates()
+          policies: supportsSetBasedPolicySummary
             ? yield* policyRowsAggregated(ctx.organization.id, rows)
             : yield* policyRowsFor(ctx.organization.id, rows),
           total: Number(total?.value ?? 0),
@@ -34160,11 +34184,21 @@ const createEnterpriseServiceImpl = ({
           resolveGroupScope(input, groupId, { apple: applePolicySupport }),
         );
       }),
-    storageUsage: (request, tenantId) =>
+    storageUsage: (request, tenantId, query) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
+        const scannedAt = now();
+        const usage = yield* collectTenantStorageUsage(
+          ctx.organization.id,
+          scannedAt,
+          query.refresh === true ? undefined : storageUsageCache,
+        );
 
-        return yield* collectTenantStorageUsage(ctx.organization.id, now(), storageUsageCache);
+        // A manual refresh bypasses the cached snapshot but seeds the next
+        // settings visit with the value it just produced.
+        if (query.refresh === true) storageUsageCache.set(ctx.organization.id, usage, scannedAt);
+
+        return usage;
       }),
     billing: (request, tenantId) =>
       Effect.gen(function* () {
@@ -36679,9 +36713,9 @@ export const enterpriseHandlers = (
         service.duplicatePolicy(request, params.tenantId, params.id, payload),
       ),
     )
-    .handle("storageUsage", ({ request, params }) =>
+    .handle("storageUsage", ({ request, params, query }) =>
       Effect.flatMap(EnterpriseService, (service) =>
-        service.storageUsage(request, params.tenantId),
+        service.storageUsage(request, params.tenantId, query),
       ),
     )
     .handle("billing", ({ request, params }) =>

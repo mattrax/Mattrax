@@ -63,6 +63,7 @@ import {
   DEFAULT_ONBOARDING_REPLY_TO,
   ONBOARDING_SUPPORT_EMAIL,
   ALL_MAINTENANCE_SWEEPS,
+  runEntraConsentCleanupSweep,
   runMaintenanceSweeps,
   runOnboardingEmails,
   runScheduledBackups,
@@ -636,6 +637,60 @@ const entraSyncEffect = (
     }),
   );
 };
+
+/**
+ * Build the provider call used by the Entra consent reconciliation pass. The
+ * request path queues revocation; this is the durable retry when the isolate
+ * froze, the process died or the queue dropped the job.
+ */
+const entraConsentRevoker = (env: Env) =>
+  env.AZURE_CLIENT_ID && env.AZURE_CLIENT_SECRET
+    ? (input: { readonly azureTenantId: string }) =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const context = yield* Layer.build(
+              AzureGraphLive({
+                clientId: env.AZURE_CLIENT_ID!,
+                clientSecret: env.AZURE_CLIENT_SECRET!,
+                origin: env.ORIGIN,
+              }),
+            );
+            const graph = Context.get(context, AzureGraph);
+
+            return yield* Effect.suspend(() =>
+              graph.revokeDelegatedConsent(input.azureTenantId),
+            ).pipe(
+              Effect.map((revocation) => ({
+                status: "revoked" as const,
+                grantsRemoved: revocation.grantsRemoved,
+              })),
+              Effect.catchCause((cause) => {
+                const error = Cause.squash(cause);
+                const reason = (error instanceof Error ? error.message : String(error)).slice(
+                  0,
+                  200,
+                );
+                const grantsRemoved = Schema.is(Schema.Struct({ grantsRemoved: Schema.Number }))(
+                  error,
+                )
+                  ? error.grantsRemoved
+                  : 0;
+
+                return Effect.succeed({ status: "failed" as const, reason, grantsRemoved });
+              }),
+              Effect.timeoutOrElse({
+                duration: "20 seconds",
+                orElse: () =>
+                  Effect.succeed({
+                    status: "failed" as const,
+                    reason: "Microsoft Graph did not respond in time.",
+                    grantsRemoved: 0,
+                  }),
+              }),
+            );
+          }),
+        )
+    : undefined;
 
 /**
  * Windows enrollment/management failure diagnostics are kept for the same
@@ -2224,6 +2279,17 @@ export const createApiRuntime = (
         if (Exit.isFailure(maintenance))
           console.error("Scheduled maintenance failed", maintenance.cause);
         else console.log("Scheduled maintenance complete", maintenance.value);
+
+        // A queued consent revocation is the durable journal for a provider
+        // call that outlived its request. Retry any entry with no terminal
+        // audit row; a Graph outage is recorded as a terminal failure and the
+        // operator can retry by unlinking again.
+        const consentCleanup = yield* Effect.exit(
+          runEntraConsentCleanupSweep({ revokeEntraConsent: entraConsentRevoker(env) }),
+        );
+
+        if (Exit.isFailure(consentCleanup))
+          console.error("Entra consent reconciliation failed", consentCleanup.cause);
 
         // Onboarding email runs after maintenance. The welcome sweep is a
         // bounded backstop for a lost verification hook; the one-week follow-up

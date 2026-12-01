@@ -816,6 +816,11 @@ export const makeDb = (
     update: (table: any) => new UpdateBuilder(store, tableName(table)),
     delete: (table: any) => new DeleteBuilder(store, tableName(table)),
     select: (fields?: any) => new SelectBuilder(store, fields),
+    // The fake cannot execute arbitrary SQL. A caller that wants the set-based
+    // policy aggregate must opt in explicitly; otherwise it uses the resolver.
+    execute: () => {
+      throw new Error("raw SQL not supported by the in-memory test store");
+    },
     // The production Db wraps this work in one transaction. The fake runs it
     // eagerly but restores the previous rows if it fails, so rollback paths are
     // observable without a database.

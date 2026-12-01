@@ -5,6 +5,7 @@ import type { PolicySummaryConfiguration } from "@mattrax/enterprise-api";
 import {
   buildPolicySummaryQuery,
   derivePolicyDelivery,
+  isDeclarableAppleKind,
   emptyPolicyAggregate,
   policyAggregateRow,
   policyDeliveryFromAggregate,
@@ -70,7 +71,7 @@ describe("policyDeliveryFromAggregate", () => {
     const aggregate = policyDeliveryFromAggregate({
       version: input.version,
       declarableConfigurations: effectiveConfigurations.filter((row) =>
-        row.kind.startsWith("mttx.apple."),
+        isDeclarableAppleKind(row.kind),
       ).length,
       hasUserScopedConfigurations: input.hasUserScopedConfigurations ?? false,
       aggregate: aggregateOf(resolver),
@@ -250,7 +251,6 @@ describe("buildPolicySummaryQuery", () => {
       hash: "hash-1",
       hasVariables: false,
       legacy: false,
-      ordinal: 0,
     },
     {
       policyId: "policy-1",
@@ -258,7 +258,6 @@ describe("buildPolicySummaryQuery", () => {
       hash: "hash-2",
       hasVariables: true,
       legacy: true,
-      ordinal: 1,
     },
   ];
 
@@ -292,5 +291,19 @@ describe("buildPolicySummaryQuery", () => {
 
     expect(compiled.sql).toContain("WHERE 1 = 0");
     expect(compiled.sql).toContain("FROM page_policies p");
+  });
+
+  it("renders an empty id list as NULL instead of an empty IN clause", () => {
+    const compiled = new MySqlDialect().sqlToQuery(
+      buildPolicySummaryQuery({
+        organizationId: "org-1",
+        policyIds: [],
+        configurations: [],
+      }),
+    );
+
+    expect(compiled.sql).toContain("IN (NULL)");
+    expect(compiled.sql).not.toContain("IN ()");
+    expect(compiled.sql).toContain("WHERE 1 = 0");
   });
 });

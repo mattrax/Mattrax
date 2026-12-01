@@ -27,8 +27,6 @@ export type PolicySummaryConfiguration = {
   readonly hasVariables: boolean;
   /** Legacy device/custom profiles compare by status, not by token. */
   readonly legacy: boolean;
-  /** Position in the policy's configuration list, for deterministic kind lists. */
-  readonly ordinal: number;
 };
 
 /** One row returned by {@link buildPolicySummaryQuery}. */
@@ -45,10 +43,12 @@ export type PolicyAggregateRow = {
 };
 
 const ids = (values: ReadonlyArray<string>) =>
-  sql.join(
-    values.map((value) => sql`${value}`),
-    sql`, `,
-  );
+  values.length === 0
+    ? sql`NULL`
+    : sql.join(
+        values.map((value) => sql`${value}`),
+        sql`, `,
+      );
 
 const policyRows = (policyIds: ReadonlyArray<string>): SQL =>
   policyIds.length === 0
@@ -60,12 +60,12 @@ const policyRows = (policyIds: ReadonlyArray<string>): SQL =>
 
 const configurationRows = (configurations: ReadonlyArray<PolicySummaryConfiguration>): SQL => {
   if (configurations.length === 0)
-    return sql`SELECT NULL AS policy_id, NULL AS kind, NULL AS hash, 0 AS is_legacy, 0 AS has_variables, 0 AS ordinal WHERE 1 = 0`;
+    return sql`SELECT NULL AS policy_id, NULL AS kind, NULL AS hash, 0 AS is_legacy, 0 AS has_variables WHERE 1 = 0`;
 
   return sql.join(
     configurations.map(
       (configuration) =>
-        sql`SELECT ${configuration.policyId} AS policy_id, ${configuration.kind} AS kind, ${configuration.hash} AS hash, ${configuration.legacy ? 1 : 0} AS is_legacy, ${configuration.hasVariables ? 1 : 0} AS has_variables, ${configuration.ordinal} AS ordinal`,
+        sql`SELECT ${configuration.policyId} AS policy_id, ${configuration.kind} AS kind, ${configuration.hash} AS hash, ${configuration.legacy ? 1 : 0} AS is_legacy, ${configuration.hasVariables ? 1 : 0} AS has_variables`,
     ),
     sql` UNION ALL `,
   );
@@ -122,12 +122,9 @@ user_group_members AS (
   SELECT ugm.group_id, ugm.user_id
   FROM user_group_member ugm
   JOIN active_users au ON au.user_id = ugm.user_id
-  WHERE NOT EXISTS (
-    SELECT 1 FROM group_exclusion ge
-    WHERE ge.group_id = ugm.group_id
-      AND ge.target = 'user'
-      AND ge.target_id = ugm.user_id
-  )
+  -- group_exclusion references enterprise_group, not user_group. The resolver
+  -- does not apply device-group user exclusions to directory user groups, so
+  -- joining those ids here would be a dead predicate.
 ),
 direct_device_includes AS (
   SELECT dp.policy_id, dp.device_id
@@ -266,23 +263,23 @@ configurations AS (
   ${configurationRows(input.configurations)}
 ),
 kind_status AS (
-  SELECT sad.policy_id, sad.device_id, c.kind, c.ordinal,
+  SELECT sad.policy_id, sad.device_id, c.kind,
     CASE
       WHEN decl.identifier IS NULL THEN
         CASE WHEN EXISTS (
           SELECT 1 FROM device_declaration other
           WHERE other.device_id = sad.device_id
-            AND CASE
+            AND BINARY CASE
               WHEN LOCATE(':', other.identifier) = 0 THEN ''
               ELSE SUBSTRING(other.identifier, LOCATE(':', other.identifier) + 1)
-            END = c.kind
-            AND SUBSTRING_INDEX(other.identifier, ':', 1) <> sad.policy_id
+            END = BINARY c.kind
+            AND BINARY SUBSTRING_INDEX(other.identifier, ':', 1) <> BINARY sad.policy_id
         ) THEN 'overridden' ELSE 'unreported' END
       WHEN (c.is_legacy = 1
         OR c.has_variables = 1
         OR decl.server_token IS NULL
         OR decl.server_token = ''
-        OR decl.server_token = c.hash) = 0 THEN
+        OR BINARY decl.server_token = BINARY c.hash) = 0 THEN
         CASE WHEN LOWER(TRIM(decl.valid)) IN ('invalid', 'failed', 'error')
           THEN 'ignored' ELSE 'unreported' END
       WHEN LOWER(TRIM(decl.valid)) IN ('invalid', 'failed', 'error') THEN 'failed'
@@ -292,9 +289,12 @@ kind_status AS (
     END AS outcome
   FROM scoped_apple_devices sad
   JOIN configurations c ON c.policy_id = sad.policy_id
+  -- Identifier and token comparisons are forced binary: the resolver compares
+  -- JavaScript strings exactly, while a case-insensitive database collation
+  -- would otherwise treat two identifiers or hashes as equal.
   LEFT JOIN device_declaration decl
     ON decl.device_id = sad.device_id
-    AND decl.identifier = CONCAT(sad.policy_id, ':', c.kind)
+    AND BINARY decl.identifier = BINARY CONCAT(sad.policy_id, ':', c.kind)
 ),
 device_delivery AS (
   SELECT policy_id, device_id,

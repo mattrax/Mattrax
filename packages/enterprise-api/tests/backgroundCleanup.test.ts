@@ -1,6 +1,7 @@
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import type { BillingOperations, BillingUsage } from "@mattrax/enterprise-billing";
+import { BackgroundDeliveryKeepAlive } from "@mattrax/mdm-core";
 import type { BackgroundDeliveryService } from "@mattrax/mdm-core";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
 import {
@@ -133,6 +134,36 @@ describe("seat reporting after device mutations", () => {
       status: "ok",
     });
     expect(queue.jobs).toHaveLength(1);
+  });
+
+  it("registers detached work with the host keep-alive when no queue exists", async () => {
+    const tracked: Array<Promise<unknown>> = [];
+    let reported = 0;
+    const { service } = makeContext({
+      reportUsage: () =>
+        Effect.sync(() => {
+          reported += 1;
+        }),
+    });
+
+    await expect(
+      runEffect(
+        service.deleteDevices(request(headers), "org-1", []).pipe(
+          Effect.provideService(
+            BackgroundDeliveryKeepAlive,
+            BackgroundDeliveryKeepAlive.of({
+              track: (work) => {
+                tracked.push(work);
+              },
+            }),
+          ),
+        ),
+      ),
+    ).resolves.toEqual({ status: "ok" });
+
+    expect(tracked).toHaveLength(1);
+    await tracked[0];
+    expect(reported).toBe(1);
   });
 
   it("detaches usage work when no background queue is configured", async () => {

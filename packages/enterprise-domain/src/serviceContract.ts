@@ -1705,6 +1705,7 @@ export type EnterpriseServiceContract<R> = {
   storageUsage: (
     request: HttpServerRequest,
     tenantId: ParamOf<"storageUsage", "tenantId">,
+    query: QueryOf<"storageUsage">,
   ) => ServiceEffect<"storageUsage", R>;
   submitEnrollmentAnswers: (
     id: ParamOf<"submitEnrollmentAnswers", "id">,
