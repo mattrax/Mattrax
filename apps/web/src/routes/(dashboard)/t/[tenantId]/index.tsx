@@ -33,7 +33,11 @@ import { Star } from "~/components/ui/app-icons";
 import { cn } from "~/lib/utils";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
 import type { DashboardSummary, DashboardWidget } from "~/lib/enterprise";
-import { overviewListState, overviewSummary } from "~/components/dashboard/overview-state";
+import {
+  overviewDashboard,
+  overviewListState,
+  overviewSummary,
+} from "~/components/dashboard/overview-state";
 import { useCan } from "~/lib/permissions";
 import { routes } from "~/lib/routes";
 import { preloadPageWithPermissions } from "~/lib/route-preload";
@@ -252,7 +256,15 @@ function LoadedOverview(props: {
   creating: boolean;
   error?: unknown;
 }) {
-  const dashboard = useQuery(() => enterpriseQueries.dashboard(props.tenantId, props.summary.id));
+  // The list response already carries this dashboard's widgets, so the grid
+  // and its batched widget queries can start immediately instead of waiting
+  // for a detail request. Dashboards without that payload still fetch detail.
+  const dashboard = useQuery(() => {
+    const options = enterpriseQueries.dashboard(props.tenantId, props.summary.id);
+    const initial = overviewDashboard(props.summary);
+
+    return initial ? { ...options, initialData: initial } : options;
+  });
   const { can } = useCan();
 
   // Reading a pending query's data suspends the page, which would hide the

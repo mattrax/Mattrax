@@ -1,7 +1,7 @@
-import { DashboardId } from "@mattrax/crypto";
+import { DashboardId, WidgetId } from "@mattrax/crypto";
 import { describe, expect, it } from "vitest";
-import type { DashboardSummary } from "@mattrax/enterprise-domain/client";
-import { overviewListState, overviewSummary } from "./overview-state";
+import type { DashboardSummary, DashboardWidget } from "@mattrax/enterprise-domain/client";
+import { overviewDashboard, overviewListState, overviewSummary } from "./overview-state";
 
 const summary = (
   overrides: Partial<Omit<DashboardSummary, "id">> & { id?: string } = {},
@@ -19,6 +19,34 @@ const summary = (
     ...rest,
   };
 };
+
+const widget = (overrides: Partial<Omit<DashboardWidget, "id">> = {}): DashboardWidget => ({
+  id: WidgetId.make(),
+  type: "stat",
+  title: "Devices",
+  config: { dataset: "devices", label: "Devices" },
+  x: 0,
+  y: 0,
+  w: 2,
+  h: 2,
+  createdAt: "2026-01-01T00:00:00.000Z",
+  updatedAt: "2026-01-01T00:00:00.000Z",
+  ...overrides,
+});
+
+describe("overview dashboard detail", () => {
+  it("seeds the detail query only when the list carried widgets", () => {
+    expect(overviewDashboard(undefined)).toBeUndefined();
+    expect(overviewDashboard(summary())).toBeUndefined();
+
+    const withWidgets = summary({ widgetCount: 1, widgets: [widget()] });
+
+    expect(overviewDashboard(withWidgets)).toEqual({
+      ...withWidgets,
+      widgets: withWidgets.widgets,
+    });
+  });
+});
 
 describe("overview list state", () => {
   it("stays pending while the dashboards query is in flight", () => {

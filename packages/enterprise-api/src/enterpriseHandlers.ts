@@ -8751,6 +8751,7 @@ const createEnterpriseServiceImpl = ({
     row: typeof schema.dashboard.$inferSelect,
     widgetCount: number,
     previewWidgets: ReadonlyArray<Effect.Success<ReturnType<typeof dashboardWidgetRow>>> = [],
+    widgets?: ReadonlyArray<Effect.Success<ReturnType<typeof dashboardWidgetRow>>>,
   ) => ({
     id: row.id,
     name: row.name,
@@ -8758,6 +8759,9 @@ const createEnterpriseServiceImpl = ({
     isDefault: row.isDefault,
     widgetCount,
     previewWidgets,
+    // Only the overview's dashboard carries the full list; omitting the field
+    // elsewhere keeps the gallery response small.
+    ...(widgets ? { widgets } : {}),
     createdAt: iso(row.createdAt),
     updatedAt: iso(row.updatedAt),
   });
@@ -30928,32 +30932,38 @@ const createEnterpriseServiceImpl = ({
             asc(schema.dashboardWidget.x),
           );
 
-        const countByDashboard = new Map<string, number>();
-        const previewsByDashboard = new Map<
-          string,
-          Array<Effect.Success<ReturnType<typeof dashboardWidgetRow>>>
-        >();
+        const widgetsByDashboard = new Map<string, Array<(typeof widgets)[number]>>();
 
         for (const widget of widgets) {
-          countByDashboard.set(
-            widget.dashboardId,
-            (countByDashboard.get(widget.dashboardId) ?? 0) + 1,
-          );
-          const previews = previewsByDashboard.get(widget.dashboardId) ?? [];
-
-          // Three widgets are enough for the gallery composition; the fourth
-          // would be too small to read at card scale.
-          if (previews.length < 3) previews.push(yield* dashboardWidgetRow(widget));
-          previewsByDashboard.set(widget.dashboardId, previews);
+          const own = widgetsByDashboard.get(widget.dashboardId) ?? [];
+          own.push(widget);
+          widgetsByDashboard.set(widget.dashboardId, own);
         }
 
+        // The overview opens the default dashboard, or the first one in this
+        // order when no dashboard is marked default.
+        const overviewDashboardId = rows.find((row) => row.isDefault)?.id ?? rows[0]?.id;
+
         return {
-          dashboards: rows.map((row) =>
-            dashboardSummaryRow(
-              row,
-              countByDashboard.get(row.id) ?? 0,
-              previewsByDashboard.get(row.id) ?? [],
-            ),
+          dashboards: yield* Effect.forEach(
+            rows,
+            (row) =>
+              Effect.gen(function* () {
+                const own = widgetsByDashboard.get(row.id) ?? [];
+                const full =
+                  row.id === overviewDashboardId
+                    ? yield* Effect.forEach(own, dashboardWidgetRow)
+                    : undefined;
+
+                // Three widgets are enough for the gallery composition; the
+                // fourth would be too small to read at card scale.
+                const previewWidgets = full
+                  ? full.slice(0, 3)
+                  : yield* Effect.forEach(own.slice(0, 3), dashboardWidgetRow);
+
+                return dashboardSummaryRow(row, own.length, previewWidgets, full);
+              }),
+            { concurrency: "unbounded" },
           ),
         };
       }),
