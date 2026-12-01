@@ -292,10 +292,18 @@ const cellValue = (row: DashboardQueryRow, column: string, dataset: string | und
     );
 
   if (column === "usedLast30Days")
-    return isNumber(row.usedLast30Days) ? row.usedLast30Days : "—";
+    return row.usageReported === false
+      ? "—"
+      : isNumber(row.usedLast30Days)
+        ? row.usedLast30Days
+        : "—";
 
   if (column === "usedLast90Days")
-    return isNumber(row.usedLast90Days) ? row.usedLast90Days : "—";
+    return row.usageReported === false
+      ? "—"
+      : isNumber(row.usedLast90Days)
+        ? row.usedLast90Days
+        : "—";
 
   if (column === "licenceStatus")
     return (
@@ -310,7 +318,11 @@ const cellValue = (row: DashboardQueryRow, column: string, dataset: string | und
     return isNumber(row.seatsAvailable) ? row.seatsAvailable : "—";
 
   if (column === "lastUsedAt")
-    return isString(row.lastUsedAt) ? row.lastUsedAt.slice(0, 10) : "—";
+    return row.usageReported === false
+      ? "—"
+      : isString(row.lastUsedAt)
+        ? row.lastUsedAt.slice(0, 10)
+        : "—";
 
   if (column === "renewalAt")
     return isString(row.renewalAt) ? row.renewalAt.slice(0, 10) : "—";
