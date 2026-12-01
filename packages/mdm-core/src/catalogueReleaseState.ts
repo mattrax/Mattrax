@@ -37,7 +37,7 @@ type DeviceRow = Pick<
 
 export type LoadCatalogueReleaseStatesInput = {
   readonly organizationId: string;
-  /** Limit the result to one application (the application page). */
+  /** Limit the result to these applications (the application page passes one). */
   readonly applicationIds?: ReadonlyArray<string>;
   /** Limit the result to one device (the device page). */
   readonly deviceId?: string;

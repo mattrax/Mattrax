@@ -474,7 +474,7 @@ export const compileScriptBody = (source: string): ScriptCompileResult => {
  */
 export const SCRIPT_COMPILER_VERSION = 1;
 
-/** Whether a script language is compiled before delivery. */
+/** The only script language compiled before delivery. */
 export const SCRIPT_COMPILED_LANGUAGE = "typescript";
 
 export const scriptLanguageNeedsCompilation = (language: string): boolean =>

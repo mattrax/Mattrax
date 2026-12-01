@@ -175,7 +175,6 @@ export function ApplePushDeliveryPanel() {
   );
 }
 
-/** Windows enrollment and management failures, shown with Windows settings. */
 export function WindowsDeliveryPanel() {
   const params = useParams();
   const tenantId = () => params.tenantId!;

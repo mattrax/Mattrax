@@ -2,6 +2,7 @@ import { Match, Option, Schema } from "effect";
 import type { DeviceProtocol, DeviceStatus } from "@mattrax/enterprise-domain";
 import {
   DEVICE_SEARCH_MAX_OFFSET,
+  DEVICE_STATUSES,
   EnterpriseBadRequest,
   deviceQueryProblem,
   parseDeviceQueryText,
@@ -246,16 +247,7 @@ export const platformLabel = (proto: DeviceProtocolValue) =>
 
 const DEVICE_PROTOCOLS: ReadonlyArray<DeviceProtocolValue> = ["apple", "win", "android"];
 
-/**
- * Statuses the table renders. Kept in the same order as the `device.status`
- * column enum in the schema.
- */
-const DEVICE_SEARCH_STATUSES: ReadonlyArray<DeviceStatusValue> = [
-  "enrolling",
-  "enrolled",
-  "unenrolling",
-  "unenrolled",
-];
+const DEVICE_SEARCH_STATUSES: ReadonlyArray<DeviceStatusValue> = DEVICE_STATUSES;
 
 /**
  * Protos whose human-readable platform label matches the query text.

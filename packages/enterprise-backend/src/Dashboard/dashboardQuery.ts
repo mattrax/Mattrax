@@ -275,7 +275,6 @@ const groupBucketOrder = (groupBy: string | undefined): ReadonlyArray<string> | 
   }
 };
 
-/** Whether any clause of a dashboard query needs installed-application data. */
 export const deviceQueryNeedsApplications = (query: DeviceQuery): boolean =>
   (query.all ?? [])
     .concat(query.any ?? [], query.none ?? [])

@@ -609,7 +609,7 @@ const WIDGET_TABLE_VIRTUALIZE_THRESHOLD = 20;
  * A table widget may request up to 500 rows, while the card only shows a
  * handful. Mounting every cell made a dashboard with several tables spend most
  * of its render time on rows nobody can see. Rows outside the measured window
- * are replaced with one spacer row, matching the fleet table's approach.
+ * are replaced with spacer rows, matching the fleet table's approach.
  */
 function WidgetTable(props: {
   rows: ReadonlyArray<DashboardQueryRow>;

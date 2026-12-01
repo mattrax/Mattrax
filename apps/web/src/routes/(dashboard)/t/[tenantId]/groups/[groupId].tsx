@@ -58,10 +58,6 @@ const decodeGroupNode = Schema.decodeUnknownOption(GroupNode);
 export const groupMembershipMode = (directoryMode: boolean, kind: DynamicGroupKind) =>
   directoryMode ? ("directory" as const) : kind;
 
-/**
- * The header field that links this group to a directory group, or an empty
- * patch when the link did not change. A null value clears the link.
- */
 /** Prefer the operator's choice, then the saved link, then the first page. */
 export const preferredDirectoryGroupId = (
   current: string | null,
@@ -69,6 +65,10 @@ export const preferredDirectoryGroupId = (
   first: string | undefined,
 ) => current ?? saved ?? first ?? null;
 
+/**
+ * The header field that links this group to a directory group, or an empty
+ * patch when the link did not change. A null value clears the link.
+ */
 export const directoryLinkPatch = (
   currentId: string | null | undefined,
   directoryMode: boolean,

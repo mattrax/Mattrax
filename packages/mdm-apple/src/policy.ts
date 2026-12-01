@@ -1417,7 +1417,6 @@ const stableUuid = async (value: string): Promise<string> => {
 /** Reverse-DNS prefix of the per-device lock screen profile. */
 export const APPLE_LOCK_SCREEN_PROFILE_IDENTIFIER_PREFIX = "app.mattrax.lockscreen.";
 
-/** Stable profile identifier for one device's lock screen message. */
 export const appleLockScreenProfileIdentifier = (deviceId: string) =>
   `${APPLE_LOCK_SCREEN_PROFILE_IDENTIFIER_PREFIX}${deviceId}`;
 

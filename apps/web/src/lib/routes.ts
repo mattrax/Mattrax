@@ -88,7 +88,7 @@ export const DeviceSearchParams = Schema.Struct({
   sort: Schema.optional(Schema.Literals(DEVICE_SORT_FIELDS)),
   direction: Schema.optional(Schema.Literals(SORT_DIRECTIONS)),
   q: Schema.optional(Schema.String),
-  /** Free-text match mode; the table defaults to prefix when absent. */
+  /** Free-text match mode; the API defaults to substring when absent. */
   match: Schema.optional(Schema.Literals(["substring", "prefix"])),
   groupId: Schema.optional(Schema.String),
   attributeKey: Schema.optional(Schema.String),

@@ -1196,7 +1196,6 @@ export default function ApplicationDetailPage() {
                                           ? {
                                               ...item,
                                               // SAFETY: the <select> only offers the three
-                                              // InstallerDraft platform values.
                                               platform: event.currentTarget
                                                 .value as InstallerDraft["platform"],
                                             }
