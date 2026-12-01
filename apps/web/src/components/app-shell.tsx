@@ -783,11 +783,7 @@ function SidebarPanel(props: {
             </nav>
           )}
         </Show>
-        <UserMenu
-          user={props.user}
-          onSignOut={props.onSignOut}
-          collapsed={props.collapsed}
-        />
+        <UserMenu user={props.user} onSignOut={props.onSignOut} collapsed={props.collapsed} />
       </div>
     </div>
   );
@@ -804,6 +800,28 @@ function PageContentLoading() {
     <div class="flex flex-1 items-center justify-center py-24">
       <LoadingState label="Loading page…" size={18} />
     </div>
+  );
+}
+
+/**
+ * The hydration gate for dashboard page content.
+ *
+ * Page markup is data-independent, but the client resolves queries before
+ * claiming it, so hydration would silently detach controls (column pickers,
+ * filters, sort buttons). Rendering the page once hydration finishes keeps
+ * every control live on cold loads. The loading frame itself is server-rendered
+ * so a cold visit shows content-shaped chrome before the bundle and hydration
+ * finish, instead of an empty main region.
+ */
+export function DashboardContentGate(props: {
+  readonly server: boolean;
+  readonly hydrated: boolean;
+  readonly children: JSX.Element;
+}) {
+  return (
+    <Show when={!props.server && props.hydrated} fallback={<PageContentLoading />}>
+      <Loading fallback={<PageContentLoading />}>{props.children}</Loading>
+    </Show>
   );
 }
 
@@ -1345,11 +1363,7 @@ export function AppShell(props: {
                   aria-hidden="true"
                 />
                 <span class="lg:hidden">
-                  <UserMenu
-                    user={props.user}
-                    onSignOut={props.onSignOut}
-                    variant="bar"
-                  />
+                  <UserMenu user={props.user} onSignOut={props.onSignOut} variant="bar" />
                 </span>
               </div>
             </div>
@@ -1378,14 +1392,9 @@ export function AppShell(props: {
                 <ErrorPanel boundary="dashboard" error={error()} reset={reset} label="Dashboard" />
               )}
             >
-              {/* Page content mounts after the shell is hydrated. Server-rendered
-                page markup is data-independent, but the client resolves queries
-                before claiming it, so hydration would silently detach controls
-                (column pickers, filters, sort buttons). Rendering the page once
-                hydration finishes keeps every control live on cold loads. */}
-              <Show when={!isServer && isHydrated()}>
-                <Loading fallback={<PageContentLoading />}>{props.children}</Loading>
-              </Show>
+              <DashboardContentGate server={isServer} hydrated={isHydrated()}>
+                {props.children}
+              </DashboardContentGate>
             </Errored>
           </main>
         </div>

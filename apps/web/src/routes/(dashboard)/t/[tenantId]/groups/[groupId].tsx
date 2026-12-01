@@ -66,14 +66,6 @@ export const route = {
         load: () => queryClient.ensureQueryData(enterpriseQueries.item(tenantId, "group", groupId)),
       },
       {
-        permission: "policies.read",
-        load: () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "policy")),
-      },
-      {
-        permission: "members.read",
-        load: () => queryClient.ensureQueryData(enterpriseQueries.directory(tenantId)),
-      },
-      {
         permission: "groups.read",
         load: () =>
           queryClient.ensureQueryData({

@@ -117,10 +117,6 @@ export const route = {
           ),
       },
       {
-        permission: "groups.read",
-        load: () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "group")),
-      },
-      {
         permission: "devices.read",
         load: () => queryClient.ensureQueryData(enterpriseQueries.attributes(tenantId)),
       },
