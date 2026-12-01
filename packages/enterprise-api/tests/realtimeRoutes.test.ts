@@ -1,15 +1,20 @@
-import { Effect, Stream } from "effect";
+import { Effect, Layer, Stream } from "effect";
+import { HttpRouter, HttpServer } from "effect/http";
 import { describe, expect, it } from "vitest";
-import { EnterpriseUnauthorized } from "@mattrax/enterprise-domain";
-import type { EnterpriseAuth } from "@mattrax/enterprise-domain";
+import { Db } from "@mattrax/enterprise-core";
+import {
+  EnterpriseAuth,
+  EnterpriseUnauthorized,
+  encodeRealtimeTokenFrame,
+} from "@mattrax/enterprise-domain";
 import {
   REALTIME_STREAM_TOKEN_TTL_MS,
   authorizeRealtimeStreamToken,
   authorizeRealtimeTenant,
-  encodeRealtimeTokenFrame,
   latestRealtimeSeq,
   readRealtimeBatch,
   realtimeEventStream,
+  realtimeRoutes,
   signRealtimeStreamToken,
   verifyRealtimeStreamToken,
 } from "../src/realtimeRoutes.js";
@@ -63,6 +68,19 @@ const organization = (id: string, requireMfa = false) => ({
   updatedAt: now,
 });
 
+const addSession = (db: ReturnType<typeof makeDb>, accountId: string) => {
+  db.store.auth_sessions.push({
+    sessionId: "session-1",
+    subjectId: accountId,
+    digest: "digest-1",
+    securityRevision: "revision-1",
+    issuedAt: now.getTime(),
+    expiresAt: now.getTime() + 60 * 60 * 1000,
+    absoluteExpiresAt: now.getTime() + 24 * 60 * 60 * 1000,
+    record: "{}",
+  });
+};
+
 const member = (
   accountId: string,
   organizationId: string,
@@ -111,6 +129,7 @@ const seedTenant = (
   db.store.account.push(user);
   db.store.organization.push(organization("tenant-1", options.requireMfa ?? false));
   db.store.member.push(member(user.id, "tenant-1", options.role ?? "owner"));
+  addSession(db, user.id);
 
   return user;
 };
@@ -241,6 +260,7 @@ const signStream = (overrides: {
       accountId: "account-1",
       tenantId: overrides.tenantId ?? "tenant-1",
       authRevision: overrides.authRevision ?? "revision-1",
+      sessionId: "session-1",
       now: overrides.now ?? now.getTime(),
     }),
   );
@@ -257,6 +277,7 @@ describe("realtime stream tokens", () => {
       accountId: "account-1",
       tenantId: "tenant-1",
       authRevision: "revision-1",
+      sessionId: "session-1",
       expiresAt: signed.expiresAt,
     });
 
@@ -296,9 +317,9 @@ describe("realtime stream tokens", () => {
   });
 
   it("delivers the token through a named SSE frame", () => {
-    const frame = new TextDecoder().decode(encodeRealtimeTokenFrame("signed-stream-token"));
-
-    expect(frame).toBe("event: realtime-token\ndata: signed-stream-token\n\n");
+    expect(encodeRealtimeTokenFrame("signed-stream-token")).toBe(
+      "event: realtime-token\ndata: signed-stream-token\n\n",
+    );
   });
 
   it("authorizes a reconnect and enforces revocation", async () => {
@@ -339,6 +360,56 @@ describe("realtime stream tokens", () => {
       allowed: false,
       status: 404,
     });
+
+    // Re-adding the membership but revoking the bound session also refuses it,
+    // even though authRevision did not change.
+    seedTenant(db);
+    db.store.account[0]!.authRevision = "revision-1";
+    db.store.auth_sessions.length = 0;
+
+    await expect(authorizeToken()).resolves.toMatchObject({
+      allowed: false,
+      status: 401,
+    });
+  });
+
+  it("rechecks tenant MFA and role permission on reconnect", async () => {
+    const db = makeDb();
+    const user = seedTenant(db, { requireMfa: true });
+
+    const signed = await signStream();
+    const authorizeToken = () =>
+      Effect.runPromise(
+        authorizeRealtimeStreamToken({
+          db,
+          secret: streamSecret,
+          tenantId: "tenant-1",
+          token: signed.token,
+          now: now.getTime(),
+        }),
+      );
+
+    await expect(authorizeToken()).resolves.toMatchObject({ allowed: false, status: 403 });
+
+    // Enrolling a factor lets the same token through without re-minting.
+    db.store.account[0]!.totpEnabled = true;
+    await expect(authorizeToken()).resolves.toMatchObject({ allowed: true });
+
+    // A demoted role is enforced on the next reconnect.
+    db.store.member[0]!.customRoleId = "role-read";
+    db.store.tenant_role.push({
+      id: "role-read",
+      organizationId: "tenant-1",
+      name: "Read only",
+      description: null,
+      permissions: ["tenant.read"],
+      createdByAccountId: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await expect(authorizeToken()).resolves.toMatchObject({ allowed: false, status: 403 });
+    expect(user.id).toBe("account-1");
   });
 
   it("refuses a token after the account is disabled", async () => {
@@ -359,6 +430,178 @@ describe("realtime stream tokens", () => {
         }),
       ),
     ).resolves.toMatchObject({ allowed: false, status: 401 });
+  });
+});
+
+const origin = "https://enterprise.test";
+
+const sessionAuth = (
+  user: TestAccount,
+  credential: "session" | "api-token" = "session",
+): EnterpriseAuth["Service"] => {
+  // SAFETY: these boundary tests drive only requireUser; the route never calls
+  // the remaining auth methods.
+  // oxlint-disable-next-line quality/no-chained-type-assertions -- Only requireUser is exercised.
+  return {
+    requireUser: () =>
+      Effect.succeed(
+        credential === "session"
+          ? {
+              user,
+              session: { sessionId: "session-1", subjectId: user.id, claims: {} },
+            }
+          : {
+              user,
+              apiToken: {
+                id: "token-1",
+                accountId: user.id,
+                name: "Test token",
+                scopes: null,
+                tenantId: "tenant-1",
+              },
+            },
+      ),
+  } as unknown as EnterpriseAuth["Service"];
+};
+
+const makeRealtimeHttpHandler = (
+  db: ReturnType<typeof makeDb>,
+  auth: EnterpriseAuth["Service"],
+) =>
+  HttpRouter.toWebHandler(
+    realtimeRoutes({
+      authSecret: streamSecret,
+      // End the stream immediately; the token frame is still the first chunk.
+      maxConnectionMs: 0,
+      pollIntervalMs: 0,
+    }).pipe(
+      Layer.provideMerge(Layer.succeed(Db, db as never)),
+      Layer.provideMerge(Layer.succeed(EnterpriseAuth, auth)),
+      Layer.provide(HttpServer.layerServices),
+    ) as never,
+    { disableLogger: true },
+  ).handler;
+
+const realtimeRequest = (tenantId: string, query = "") =>
+  new Request(`${origin}/api/v1/tenants/${tenantId}/realtime${query}`, {
+    headers: { cookie: "__Host-mattrax_session=test" },
+  });
+
+const tokenFromBody = (body: string): string | undefined =>
+  /event: realtime-token\ndata: ([^\n]+)\n\n/.exec(body)?.[1];
+
+describe("realtime route token flow", () => {
+  it("refuses a forged token without bypassing authentication", async () => {
+    const db = makeDb();
+    const user = seedTenant(db);
+    const handler = makeRealtimeHttpHandler(
+      db,
+      authFor(undefined, new EnterpriseUnauthorized({ message: "no session" })),
+    );
+
+    const response = await handler(
+      realtimeRequest("tenant-1", "?token=forged.signature"),
+    );
+
+    expect(response.status).toBe(401);
+    expect(user.id).toBe("account-1");
+  });
+
+  it("mints a token only after a session credential authenticates", async () => {
+    const db = makeDb();
+    const user = seedTenant(db);
+    const handler = makeRealtimeHttpHandler(db, sessionAuth(user));
+
+    const response = await handler(realtimeRequest("tenant-1"));
+    const body = await response.text();
+    const token = tokenFromBody(body);
+
+    expect(response.status).toBe(200);
+    expect(token).toBeDefined();
+    await expect(
+      Effect.runPromise(
+        verifyRealtimeStreamToken(streamSecret, token!, "tenant-1", Date.now()),
+      ),
+    ).resolves.toMatchObject({ accountId: user.id, sessionId: "session-1" });
+  });
+
+  it("does not mint for an API-token credential", async () => {
+    const db = makeDb();
+    const user = seedTenant(db);
+    const handler = makeRealtimeHttpHandler(db, sessionAuth(user, "api-token"));
+
+    const response = await handler(realtimeRequest("tenant-1"));
+    const body = await response.text();
+
+    expect(response.status).toBe(200);
+    expect(tokenFromBody(body)).toBeUndefined();
+  });
+
+  it("falls back to a valid cookie when the token is expired", async () => {
+    const db = makeDb();
+    const user = seedTenant(db);
+    const handler = makeRealtimeHttpHandler(db, sessionAuth(user));
+
+    const expired = await Effect.runPromise(
+      signRealtimeStreamToken({
+        secret: streamSecret,
+        accountId: user.id,
+        tenantId: "tenant-1",
+        authRevision: user.authRevision,
+        sessionId: "session-1",
+        now: Date.now() - REALTIME_STREAM_TOKEN_TTL_MS - 1_000,
+      }),
+    );
+
+    const response = await handler(
+      realtimeRequest("tenant-1", `?token=${encodeURIComponent(expired.token)}`),
+    );
+    const body = await response.text();
+    const fresh = tokenFromBody(body);
+
+    expect(response.status).toBe(200);
+    expect(fresh).toBeDefined();
+    expect(fresh).not.toBe(expired.token);
+  });
+
+  it("falls back when a tenant-A token is used on tenant B", async () => {
+    const db = makeDb();
+    const user = seedTenant(db);
+
+    // The caller is also a member of tenant B, so the fallback authentication
+    // succeeds — but it must mint a token for B, never reuse A's.
+    db.store.organization.push(organization("tenant-2"));
+    db.store.member.push(member(user.id, "tenant-2"));
+
+    const handler = makeRealtimeHttpHandler(db, sessionAuth(user));
+    const forA = await Effect.runPromise(
+      signRealtimeStreamToken({
+        secret: streamSecret,
+        accountId: user.id,
+        tenantId: "tenant-1",
+        authRevision: user.authRevision,
+        sessionId: "session-1",
+      }),
+    );
+
+    const response = await handler(
+      realtimeRequest("tenant-2", `?token=${encodeURIComponent(forA.token)}`),
+    );
+    const body = await response.text();
+    const forB = tokenFromBody(body);
+
+    expect(response.status).toBe(200);
+    expect(forB).toBeDefined();
+    await expect(
+      Effect.runPromise(
+        verifyRealtimeStreamToken(streamSecret, forB!, "tenant-2", Date.now()),
+      ),
+    ).resolves.toMatchObject({ tenantId: "tenant-2" });
+    await expect(
+      Effect.runPromise(
+        verifyRealtimeStreamToken(streamSecret, forB!, "tenant-1", Date.now()),
+      ),
+    ).resolves.toBeUndefined();
   });
 });
 

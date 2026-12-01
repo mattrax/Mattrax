@@ -12,6 +12,7 @@ import {
   Scope,
 } from "effect";
 import {
+  REALTIME_TOKEN_EVENT,
   RealtimeEvent as RealtimeEventSchema,
   invalidationScopesForKind,
   realtimeEventsPath,
@@ -369,11 +370,6 @@ type EventSourceLike = {
   addEventListener?: (type: string, listener: (event: { readonly data: string }) => void) => void;
 };
 
-/**
- * Event that carries a short-lived credential for reconnects. Presenting it
- * avoids repeating full session/tenant/RBAC resolution every 25 seconds.
- */
-export const REALTIME_TOKEN_EVENT = "realtime-token";
 
 /** Browser EventSource is only a callback adapter; Effect owns its lifetime. */
 class BrowserEventSource implements EventSourceLike {

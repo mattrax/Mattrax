@@ -1,11 +1,11 @@
 import { Effect, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vitest";
+import { REALTIME_TOKEN_EVENT } from "@mattrax/enterprise-domain/client";
 import type { RealtimeEvent } from "@mattrax/enterprise-domain/client";
 import { enterpriseKeys } from "~/lib/enterprise";
 import {
   REALTIME_MAX_DEVICES_PER_FLUSH,
-  REALTIME_TOKEN_EVENT,
   REALTIME_RETRY_MAX_MS,
   collectRealtimeTargets,
   RealtimeInvalidatorService,

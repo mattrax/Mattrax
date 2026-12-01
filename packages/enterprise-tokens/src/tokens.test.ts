@@ -150,6 +150,7 @@ const realtimeStream: TokenPayloadFor<"realtime-stream"> = {
   purpose: "realtime-stream",
   tenantId: "tenant-1",
   ver: "revision-1",
+  sid: "session-1",
 };
 
 const samples = {

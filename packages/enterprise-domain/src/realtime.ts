@@ -283,6 +283,17 @@ export const realtimeEventsPath = (tenantId: string): string =>
 
 export const REALTIME_SSE_CONTENT_TYPE = "text/event-stream; charset=utf-8";
 
+/**
+ * Named SSE event that delivers a short-lived stream token.
+ *
+ * The token arrives inside the stream so it never appears in the first request
+ * URL; reconnects present it as `?token=` because EventSource cannot set headers.
+ */
+export const REALTIME_TOKEN_EVENT = "realtime-token";
+
+export const encodeRealtimeTokenFrame = (token: string): string =>
+  `event: ${REALTIME_TOKEN_EVENT}\ndata: ${token}\n\n`;
+
 /** A comment frame keeps proxies and the browser from treating the stream as idle. */
 export const REALTIME_SSE_HEARTBEAT = ": keep-alive\n\n";
 

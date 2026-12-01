@@ -3,17 +3,20 @@ import { Effect, Stream } from "effect";
 import type { HttpServerRequest } from "effect/http";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import { asc, and, desc, eq, gt } from "drizzle-orm";
-import { Db, schema as s } from "@mattrax/enterprise-core";
+import { Db, hasMfaFactor, schema as s } from "@mattrax/enterprise-core";
 import type { EnterpriseDb } from "@mattrax/enterprise-core";
 import {
   EnterpriseAuth,
   REALTIME_SSE_CONTENT_TYPE,
   REALTIME_SSE_HEARTBEAT,
   encodeRealtimeSseEvent,
+  encodeRealtimeTokenFrame,
   realtimeCursorFrom,
   realtimeEventFromRow,
 } from "@mattrax/enterprise-domain";
+import { hasPermission } from "@mattrax/enterprise-domain";
 import type { HeaderRecord, RealtimeEvent } from "@mattrax/enterprise-domain";
+import { loadTenantAccess } from "@mattrax/enterprise-identity";
 import { signToken, verifyToken } from "@mattrax/enterprise-tokens";
 import { catchCausePreservingInterrupts } from "./errorBoundary.js";
 import { authorizeTenantPermission } from "./tenantAuthorization.js";
@@ -73,14 +76,12 @@ export const REALTIME_POLL_INTERVAL_MS = 2_500;
  *
  * A connection lives at most 25 seconds, so a five-minute token serves about
  * twelve reconnects before the client falls back to full authentication once.
- * That trade keeps revocation responsive: an account revision change or a
- * removed membership invalidates the token on the very next reconnect, and no
+ * Every reconnect still re-checks the session row, role permission, tenant-wide
+ * MFA requirement and account revision, so a revoked session, removed
+ * membership, demoted role or disabled account takes effect immediately. No
  * token outlives this window.
  */
 export const REALTIME_STREAM_TOKEN_TTL_MS = 5 * 60_000;
-
-/** Named SSE event that delivers a freshly minted stream token. */
-export const REALTIME_TOKEN_EVENT = "realtime-token";
 
 /** A little under Cloudflare's practical patience for an idle response. */
 export const REALTIME_MAX_CONNECTION_MS = 25_000;
@@ -137,6 +138,7 @@ export type RealtimeStreamToken = {
   readonly accountId: string;
   readonly tenantId: string;
   readonly authRevision: string;
+  readonly sessionId: string;
   readonly expiresAt: number;
 };
 
@@ -152,6 +154,7 @@ export const signRealtimeStreamToken = (input: {
   readonly accountId: string;
   readonly tenantId: string;
   readonly authRevision: string;
+  readonly sessionId: string;
   readonly now?: number;
   readonly ttlMs?: number;
 }): Effect.Effect<{ readonly token: string; readonly expiresAt: number }, unknown> =>
@@ -167,6 +170,7 @@ export const signRealtimeStreamToken = (input: {
       exp: expiresAt,
       tenantId: input.tenantId,
       ver: input.authRevision,
+      sid: input.sessionId,
     });
 
     return { token, expiresAt };
@@ -192,6 +196,7 @@ export const verifyRealtimeStreamToken = (
             accountId: payload.sub,
             tenantId: payload.tenantId,
             authRevision: payload.ver,
+            sessionId: payload.sid,
             expiresAt: payload.exp,
           }
         : undefined,
@@ -229,28 +234,33 @@ export const authorizeRealtimeStreamToken = (input: {
         message: "Sign in to receive live updates.",
       } as const;
 
+    const at = input.now ?? Date.now();
+
     const accounts = yield* input.db
       .select({
         disabled: s.account.disabled,
         emailVerified: s.account.emailVerified,
         authRevision: s.account.authRevision,
+        totpEnabled: s.account.totpEnabled,
+        passkeyEnabled: s.account.passkeyEnabled,
       })
       .from(s.account)
       .where(eq(s.account.id, verified.accountId))
       .limit(1);
 
-    const memberships = yield* input.db
-      .select({ id: s.member.id })
-      .from(s.member)
+    const sessions = yield* input.db
+      .select({ expiresAt: s.authSessions.expiresAt })
+      .from(s.authSessions)
       .where(
         and(
-          eq(s.member.accountId, verified.accountId),
-          eq(s.member.organizationId, verified.tenantId),
+          eq(s.authSessions.sessionId, verified.sessionId),
+          eq(s.authSessions.subjectId, verified.accountId),
         ),
       )
       .limit(1);
 
     const account = accounts[0];
+    const session = sessions[0];
 
     if (!account || account.disabled || !account.emailVerified)
       return {
@@ -266,14 +276,40 @@ export const authorizeRealtimeStreamToken = (input: {
         message: "Your session changed. Reconnect to continue.",
       } as const;
 
-    if (memberships.length === 0)
+    // Binding to the session id honours an explicit single-session revoke,
+    // which does not bump authRevision.
+    if (!session || Number(session.expiresAt) <= at)
+      return {
+        allowed: false,
+        status: 401,
+        message: "Sign in to receive live updates.",
+      } as const;
+
+    const tenantAccess = yield* loadTenantAccess(input.db, verified.accountId, verified.tenantId);
+
+    if (!tenantAccess)
       return { allowed: false, status: 404, message: "Tenant not found" } as const;
+
+    if (tenantAccess.organization.requireMfa && !hasMfaFactor(account))
+      return {
+        allowed: false,
+        status: 403,
+        message:
+          "This tenant requires multi-factor authentication. Add a passkey or authenticator app to your account first.",
+      } as const;
+
+    if (!hasPermission(tenantAccess.role.permissions, "devices.read"))
+      return {
+        allowed: false,
+        status: 403,
+        message: "Your role does not include the devices.read permission.",
+      } as const;
 
     return {
       allowed: true,
       accountId: verified.accountId,
       authRevision: verified.authRevision,
-      sessionId: null,
+      sessionId: verified.sessionId,
       credential: "stream-token",
     } as const;
   }).pipe(
@@ -285,10 +321,6 @@ export const authorizeRealtimeStreamToken = (input: {
       } as const),
     ),
   );
-
-/** One SSE frame that delivers a minted token to the browser subscriber. */
-export const encodeRealtimeTokenFrame = (token: string) =>
-  encoder.encode(`event: ${REALTIME_TOKEN_EVENT}\ndata: ${token}\n\n`);
 
 export type RealtimeBatch = {
   readonly events: ReadonlyArray<RealtimeEvent>;
@@ -414,14 +446,14 @@ export const realtimeEventStream = (
 };
 
 export type RealtimeRoutesOptions = Omit<RealtimeStreamOptions, "db" | "tenantId" | "after"> & {
-    /**
-     * Signs short-lived stream tokens so reconnects skip full RBAC resolution.
-     * Without a secret the route keeps requiring full authorization per
-     * connection, which is the safe behaviour for tests and self-host setups
-     * that have not configured one.
-     */
-    readonly authSecret?: string;
-  };
+  /**
+   * Signs short-lived stream tokens so reconnects skip session and credential
+   * resolution. Without a secret the route keeps requiring full authorization
+   * per connection, which is the safe behaviour for tests and self-host setups
+   * that have not configured one.
+   */
+  readonly authSecret?: string;
+};
 
 /**
  * `GET /api/v1/tenants/:tenantId/realtime`
@@ -477,26 +509,29 @@ export const realtimeHandler =
 
       // Only a cookie session can receive a token; API/OAuth callers cannot
       // open an EventSource, and a token reconnect must not mint another one.
+      const sessionId = authorization.sessionId;
       const minted =
-        options.authSecret && authorization.credential === "session"
+        options.authSecret && authorization.credential === "session" && sessionId
           ? yield* signRealtimeStreamToken({
               secret: options.authSecret,
               accountId: authorization.accountId,
               tenantId,
               authRevision: authorization.authRevision,
+              sessionId,
             })
           : undefined;
 
       const after =
         cursor.kind === "valid" ? cursor.cursor : yield* latestRealtimeSeq(db, tenantId);
 
-      const stream = realtimeEventStream({ ...options, db, tenantId, after });
+      const { authSecret: _authSecret, ...streamOptions } = options;
+      const stream = realtimeEventStream({ ...streamOptions, db, tenantId, after });
 
       // The token is delivered inside the stream, never in the first request's
       // URL. Reconnects present it as a query parameter, which is the only
       // place an EventSource can carry it.
       const body = minted
-        ? Stream.concat(Stream.make(encodeRealtimeTokenFrame(minted.token)), stream)
+        ? Stream.concat(Stream.make(encoder.encode(encodeRealtimeTokenFrame(minted.token))), stream)
         : stream;
 
       return HttpServerResponse.stream(body, {

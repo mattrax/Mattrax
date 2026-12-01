@@ -113,6 +113,7 @@ export const TokenSchemas = {
   "realtime-stream": tokenSchema("realtime-stream", {
     tenantId: Schema.String,
     ver: Schema.String,
+    sid: Schema.String,
   }),
 } as const;
 
