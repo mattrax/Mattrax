@@ -517,6 +517,71 @@ describe("enterprise service tenant flow", () => {
     expect(afterDelete.dashboards[0].isDefault).toBe(true);
   });
 
+  it("writes a multi-widget layout in one change set and rejects oversized ones", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    const created = await runEffect(
+      service.createDashboard(request(headers), tenant.id, {
+        name: "Grid",
+        template: "overview",
+      }),
+    );
+
+    const dashboard = await runEffect(
+      service.getDashboard(request(headers), tenant.id, created.id),
+    );
+
+    const widgets = dashboard.widgets.slice(0, 4);
+    expect(widgets.length).toBeGreaterThan(1);
+
+    // One widget UPDATE plus the dashboard timestamp, however many widgets
+    // the drag displaced. The fake resolves the CASE per row.
+    const update = db.update.bind(db);
+    let statements = 0;
+    db.update = (...args: Parameters<typeof update>) => {
+      statements += 1;
+
+      return update(...args);
+    };
+
+    await runEffect(
+      service.patchDashboardLayout(request(headers), tenant.id, created.id, {
+        widgets: widgets.map((widget: { id: string }, index: number) => ({
+          id: widget.id,
+          x: index,
+          y: index + 2,
+        })),
+      }),
+    );
+
+    expect(statements).toBe(2);
+
+    const afterLayout = await runEffect(
+      service.getDashboard(request(headers), tenant.id, created.id),
+    );
+
+    for (const [index, widget] of widgets.entries()) {
+      const moved = afterLayout.widgets.find((item: { id: string }) => item.id === widget.id)!;
+
+      expect(moved).toMatchObject({ x: index, y: index + 2 });
+    }
+
+    await expect(
+      runEffect(
+        service.patchDashboardLayout(request(headers), tenant.id, created.id, {
+          widgets: Array.from({ length: 201 }, () => ({ id: widgets[0]!.id, x: 1 })),
+        }),
+      ),
+    ).rejects.toMatchObject({
+      _tag: "EnterpriseBadRequest",
+      message: "A layout save can change at most 200 widgets",
+    });
+  });
+
   it("rejects an unsupported widget type as a typed bad request", async () => {
     const { service, headers } = await makeContext();
 

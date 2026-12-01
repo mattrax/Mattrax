@@ -148,6 +148,7 @@ import {
   defaultOverviewWidgets,
   DirectorySyncCounts,
   DASHBOARD_REPORTS_PER_DASHBOARD,
+  DASHBOARD_LAYOUT_MAX_CHANGES,
   defaultErrorCode,
   applicationsInventoryStale,
   containsPolicyVariables,
@@ -31323,10 +31324,26 @@ const createEnterpriseServiceImpl = ({
           widgets?: ReadonlyArray<{ id: string; x?: number; y?: number; w?: number; h?: number }>;
         } = payload;
 
+        const requested = body.widgets ?? [];
+
+        if (requested.length > DASHBOARD_LAYOUT_MAX_CHANGES)
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message: `A layout save can change at most ${DASHBOARD_LAYOUT_MAX_CHANGES} widgets`,
+            }),
+          );
+
         const current = yield* loadDashboardWidgets(dashboardRow.id);
         const byId = new Map(current.map((widget) => [widget.id, widget]));
 
-        for (const change of body.widgets ?? []) {
+        // The last entry for an id wins, and ids outside this dashboard are
+        // ignored rather than becoming a cross-tenant write.
+        const next = new Map<
+          string,
+          { id: string; x: number; y: number; w: number; h: number }
+        >();
+
+        for (const change of requested) {
           const existing = byId.get(change.id);
 
           if (!existing) continue;
@@ -31341,10 +31358,40 @@ const createEnterpriseServiceImpl = ({
             { x: existing.x, y: existing.y, w: existing.w, h: existing.h },
           );
 
+          next.set(existing.id, { id: existing.id, ...layout });
+        }
+
+        const updates = [...next.values()];
+
+        if (updates.length > 0) {
+          const layoutCase = (column: "x" | "y" | "w" | "h") =>
+            sql`case ${schema.dashboardWidget.id} ${sql.join(
+              updates.map((update) => sql`when ${update.id} then ${update[column]}`),
+              sql` `,
+            )} else ${schema.dashboardWidget[column]} end`;
+
+          const timestamp = now();
+
+          // One statement for the whole change set: a drag that displaces many
+          // widgets costs the same round trips as a single move.
           yield* db
             .update(schema.dashboardWidget)
-            .set({ ...layout, updatedAt: now() })
-            .where(eq(schema.dashboardWidget.id, existing.id));
+            .set({
+              x: layoutCase("x"),
+              y: layoutCase("y"),
+              w: layoutCase("w"),
+              h: layoutCase("h"),
+              updatedAt: timestamp,
+            })
+            .where(
+              and(
+                eq(schema.dashboardWidget.dashboardId, dashboardRow.id),
+                inArray(
+                  schema.dashboardWidget.id,
+                  updates.map((update) => update.id),
+                ),
+              ),
+            );
         }
 
         yield* touchDashboard(dashboardRow.id);

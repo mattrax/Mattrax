@@ -276,6 +276,40 @@ const sameValue = (left: RowValue | undefined, right: RowValue): boolean => {
   return a === b;
 };
 
+/**
+ * Evaluate a bulk `CASE <column> WHEN $n THEN $m ... ELSE <column> END`
+ * assignment against one row. The dashboard layout endpoint writes every
+ * changed widget in one statement; the fake needs the same per-row result a
+ * database would produce. Unknown SQL assignments keep their previous
+ * behaviour (stored as-is) so no other test changes shape.
+ */
+const caseAssignment = (
+  assignment: any,
+  row: Row,
+): { readonly found: false } | { readonly found: true; readonly value: RowValue | undefined } => {
+  const query = queryFor(assignment);
+
+  if (!query) return { found: false };
+
+  const text = query.sql.trim();
+  const shape = /^case\s+"([^"]+)"\."([^"]+)"\s+([\s\S]+)\s+else\s+"([^"]+)"\."([^"]+)"\s+end$/i.exec(
+    text,
+  );
+
+  if (!shape) return { found: false };
+
+  const subject = rowValue(row, shape[1], shape[2]);
+
+  for (const branch of shape[3]!.matchAll(/when\s+\$(\d+)\s+then\s+\$(\d+)/gi)) {
+    const expected = query.params[Number(branch[1]) - 1] as RowValue;
+
+    if (sameValue(subject, expected))
+      return { found: true, value: query.params[Number(branch[2]) - 1] as RowValue };
+  }
+
+  return { found: true, value: rowValue(row, shape[4]!, shape[5]!) };
+};
+
 /** Values the fake orders and compares: everything normalises to one of these. */
 type Comparable = number | string;
 
@@ -1028,11 +1062,14 @@ class UpdateBuilder {
           for (const [key, value] of Object.entries(this.patch)) {
             if (value === undefined) continue;
 
-            if (!sameValue(row[key], value)) changed = true;
+            const conditional = caseAssignment(value, row);
+            const assigned = conditional.found ? (conditional.value ?? null) : value;
+
+            if (!sameValue(row[key], assigned)) changed = true;
 
             // Store the assigned value even for a NULL no-op so fake rows
             // match the column state a real MySQL row would have.
-            row[key] = value;
+            row[key] = assigned;
           }
 
           // MySQL reports changed rows, not matched rows, unless the driver

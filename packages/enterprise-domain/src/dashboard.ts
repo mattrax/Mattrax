@@ -229,6 +229,13 @@ export const PatchDashboardWidgetRequest = Schema.Struct({
 
 export type PatchDashboardWidgetRequest = typeof PatchDashboardWidgetRequest.Type;
 
+/**
+ * A single drag can displace many widgets. The change set is bounded so one
+ * request cannot carry an unbounded list; the handler writes it in one
+ * statement regardless of how many entries arrive.
+ */
+export const DASHBOARD_LAYOUT_MAX_CHANGES = 200;
+
 export const DashboardLayoutRequest = Schema.Struct({
   widgets: Schema.Array(
     Schema.Struct({
@@ -238,7 +245,7 @@ export const DashboardLayoutRequest = Schema.Struct({
       w: Schema.optional(Schema.Number),
       h: Schema.optional(Schema.Number),
     }),
-  ),
+  ).check(Schema.isMaxLength(DASHBOARD_LAYOUT_MAX_CHANGES)),
 });
 
 export type DashboardLayoutRequest = typeof DashboardLayoutRequest.Type;
