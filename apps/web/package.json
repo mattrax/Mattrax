@@ -42,6 +42,7 @@
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "catalog:",
+    "@mattrax/software": "workspace:*",
     "@rolldown/perf-kit": "catalog:",
     "@solidjs/vite-plugin": "catalog:",
     "@types/d3-geo": "catalog:",
