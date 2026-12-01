@@ -23,9 +23,9 @@ mounted window.
 
 ### What search matches
 
-Search is case-insensitive. The fleet table searches by **prefix** by default; the
-**Starts with / Contains** control beside the search box switches to the substring
-mode listed below.
+Search is case-insensitive and substring-based by default, across the columns
+below. The **Contains / Starts with** control beside the search box switches to
+the index-backed prefix mode described after the table.
 
 | Column            | Examples                                     |
 | ----------------- | -------------------------------------------- |
