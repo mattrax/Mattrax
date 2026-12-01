@@ -343,6 +343,14 @@ export const DashboardWidgetServicesProvider = createContext<DashboardWidgetServ
 export function DashboardWidgetBatchProvider(props: {
   widgets: ReadonlyArray<DashboardWidget>;
   tenantId: string;
+  /**
+   * Widget results the caller already fetched (the overview endpoint returns
+   * them with its dashboard). They seed the full-mode batch so the first
+   * render has data without issuing the request that would duplicate it.
+   * Preview mode uses different limits and is never seeded.
+   */
+  initialData?: DashboardQueryBatchResponse;
+  initialDataUpdatedAt?: number;
   children?: JSX.Element;
 }) {
   // Consumers register their rendering mode during component setup. Solid v2
@@ -366,12 +374,35 @@ export function DashboardWidgetBatchProvider(props: {
     ...(previewRequested() ? groupsFor("preview", { preview: true }) : []),
   ]);
 
+  const initialBatch = (group: {
+    readonly mode: DashboardWidgetBatchMode;
+    readonly chunk: number;
+    readonly queries: ReadonlyArray<DashboardQueryRequest>;
+  }) => {
+    if (group.mode !== "full" || !props.initialData) return undefined;
+
+    const start = group.chunk * DASHBOARD_BATCH_LIMIT;
+    const results = props.initialData.results.slice(start, start + group.queries.length);
+
+    // A short response cannot describe this chunk (for example a dashboard
+    // edited between the overview read and this render), so let the normal
+    // batch load it instead of rendering results against the wrong widgets.
+    return results.length === group.queries.length ? { results } : undefined;
+  };
+
   const services = useDashboardWidgetServices();
   const batches = services.useQueries(() => ({
-    queries: activeGroups().map(({ queries }) => ({
-      queryKey: enterpriseKeys.dashboardQueryBatch(props.tenantId, queries),
-      queryFn: () => services.queryDashboardBatch(props.tenantId, queries),
-    })),
+    queries: activeGroups().map((group) => {
+      const initial = initialBatch(group);
+
+      return {
+        queryKey: enterpriseKeys.dashboardQueryBatch(props.tenantId, group.queries),
+        queryFn: () => services.queryDashboardBatch(props.tenantId, group.queries),
+        ...(initial
+          ? { initialData: initial, initialDataUpdatedAt: props.initialDataUpdatedAt }
+          : {}),
+      };
+    }),
   }));
 
   const activeGroupIndex = createMemo(

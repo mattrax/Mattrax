@@ -11,6 +11,7 @@ import {
   DashboardReportRunListResponse,
   PatchDashboardReportRequest,
 } from "../dashboard.js";
+import { TenantOverviewResponse } from "../overview.js";
 import { EnterpriseTenantReadErrors, EnterpriseTenantWriteErrors } from "../Errors.js";
 
 const OkResponse = Schema.Struct({ status: Schema.Literal("ok") });
@@ -34,6 +35,13 @@ export const enterpriseDashboardApi = HttpApiGroup.make("EnterpriseDashboard")
       params: TenantParam,
       payload: DashboardQueryBatchRequest,
       success: DashboardQueryBatchResponse,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.get("getTenantOverview", "/v1/tenants/:tenantId/overview", {
+      error: EnterpriseTenantReadErrors,
+      params: TenantParam,
+      success: TenantOverviewResponse,
     }),
   )
   .add(

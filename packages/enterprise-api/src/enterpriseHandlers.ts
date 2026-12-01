@@ -145,6 +145,8 @@ import {
   isConfirmedMacOsDevice,
   DEVICE_SECURITY_INFO_STALE_AFTER_DAYS,
   defaultOverviewWidgets,
+  dashboardQueryForWidget,
+  DashboardWidgetConfig,
   DirectorySyncCounts,
   DASHBOARD_REPORTS_PER_DASHBOARD,
   DASHBOARD_LAYOUT_MAX_CHANGES,
@@ -319,6 +321,16 @@ import {
   policySummariesFromAggregate,
 } from "./policySummary.js";
 import { resolvePolicyDeployment } from "./policyDeployment.js";
+import {
+  buildPolicyDeploymentCountsQuery,
+  buildPolicyDeploymentDevicesQuery,
+  buildPolicyDeploymentFailedKindsQuery,
+  policyDeploymentAggregate,
+  policyDeploymentDeviceFromRow,
+  policyDeploymentFailedKindsByDevice,
+  policyDeploymentStateFromAggregate,
+} from "./policyDeploymentSql.js";
+import type { RawDeploymentRow } from "./policyDeploymentSql.js";
 import {
   assertTenantOwnsIds,
   authCredentials,
@@ -905,10 +917,10 @@ export type EnterpriseDatabaseConfig = {
   readonly db: EnterpriseDb;
   readonly schema: EnterpriseSchema;
   /**
-   * Whether the database can execute the set-based policy summary aggregate.
-   * Production MySQL sets this explicitly; the in-memory test store does not
-   * implement raw SQL, so its `execute` throws and the handler keeps the
-   * resolver path.
+   * Whether the database can execute set-based policy aggregates (the policy
+   * list summary and the deployment-device page). Production MySQL sets this
+   * explicitly; the in-memory test store does not implement raw SQL, so its
+   * `execute` throws and the handlers keep the resolver path.
    */
   readonly supportsSetBasedPolicySummary?: boolean;
 };
@@ -6967,6 +6979,58 @@ const createEnterpriseServiceImpl = ({
   };
 
   /**
+   * The overview health and software rollups over one already-loaded fleet.
+   *
+   * Both the standalone health endpoint and the overview endpoint call this so
+   * their counts cannot drift, and the overview derives widgets from the same
+   * snapshot instead of scanning the tenant again.
+   */
+  const deviceHealthSummaryFor = (
+    snapshots: ReadonlyArray<DeviceDashboardSnapshot>,
+    softwareUpdates: Effect.Success<ReturnType<typeof loadSoftwareUpdates>>,
+  ) => {
+    const summaries = snapshots.map((snapshot) => snapshot.health);
+
+    const levelRank = {
+      critical: 0,
+      missing: 1,
+      attention: 2,
+      unknown: 3,
+      healthy: 4,
+    } as const;
+
+    const attention = snapshots
+      .flatMap((snapshot) =>
+        snapshot.health.level === "healthy"
+          ? []
+          : [{ device: snapshot.row, summary: snapshot.health }],
+      )
+      .sort(
+        (left, right) =>
+          levelRank[left.summary.level] - levelRank[right.summary.level] ||
+          (right.summary.lastSeenAt ?? "").localeCompare(left.summary.lastSeenAt ?? ""),
+      )
+      .slice(0, 6)
+      .map(({ device, summary }) => ({
+        id: device.id,
+        name: device.name,
+        level: summary.level,
+        reasons: [...summary.reasons],
+        lastSeenAt: summary.lastSeenAt,
+      }));
+
+    return {
+      counts: countDeviceHealth(summaries),
+      reasons: groupDeviceHealthReasons(summaries),
+      devices: attention,
+      software: softwareUpdateSummaryFor(
+        snapshots.map((snapshot) => snapshot.row),
+        softwareUpdates,
+      ),
+    };
+  };
+
+  /**
    * Every persisted platform rule for one tenant. A missing platform is simply
    * absent from the result; callers use `completeOsPolicy` to add defaults.
    */
@@ -9779,7 +9843,12 @@ const createEnterpriseServiceImpl = ({
         id: row.id,
         type,
         title: row.title,
-        config: row.config,
+        // Stored configs are normalised on write; decode here so every caller
+        // (list previews, detail, overview) returns the contract type.
+        config: Option.getOrElse(
+          Schema.decodeUnknownOption(DashboardWidgetConfig)(row.config),
+          () => ({}),
+        ),
         x: row.x,
         y: row.y,
         w: row.w,
@@ -9790,7 +9859,10 @@ const createEnterpriseServiceImpl = ({
     });
 
   const dashboardSummaryRow = (
-    row: typeof schema.dashboard.$inferSelect,
+    row: Pick<
+      typeof schema.dashboard.$inferSelect,
+      "id" | "name" | "description" | "isDefault" | "createdAt" | "updatedAt"
+    >,
     widgetCount: number,
     previewWidgets: ReadonlyArray<Effect.Success<ReturnType<typeof dashboardWidgetRow>>> = [],
     widgets?: ReadonlyArray<Effect.Success<ReturnType<typeof dashboardWidgetRow>>>,
@@ -25774,42 +25846,7 @@ const createEnterpriseServiceImpl = ({
           { concurrency: "unbounded" },
         );
 
-        const summaries = snapshots.map((snapshot) => snapshot.health);
-
-        const levelRank = {
-          critical: 0,
-          missing: 1,
-          attention: 2,
-          unknown: 3,
-          healthy: 4,
-        } as const;
-
-        const attention = snapshots
-          .map((snapshot) => ({ device: snapshot.row, summary: snapshot.health }))
-          .filter((row) => row.summary.level !== "healthy")
-          .sort(
-            (left, right) =>
-              levelRank[left.summary.level] - levelRank[right.summary.level] ||
-              (right.summary.lastSeenAt ?? "").localeCompare(left.summary.lastSeenAt ?? ""),
-          )
-          .slice(0, 6)
-          .map(({ device, summary }) => ({
-            id: device.id,
-            name: device.name,
-            level: summary.level,
-            reasons: [...summary.reasons],
-            lastSeenAt: summary.lastSeenAt,
-          }));
-
-        return {
-          counts: countDeviceHealth(summaries),
-          reasons: groupDeviceHealthReasons(summaries),
-          devices: attention,
-          software: softwareUpdateSummaryFor(
-            snapshots.map((snapshot) => snapshot.row),
-            softwareUpdates,
-          ),
-        };
+        return deviceHealthSummaryFor(snapshots, softwareUpdates);
       }),
     getSoftwareUpdateSummary: (request, tenantId) =>
       Effect.gen(function* () {
@@ -27920,6 +27957,145 @@ const createEnterpriseServiceImpl = ({
             new EnterpriseNotFound({ message: "Policy deployment not found" }),
           );
 
+        // The snapshot is authoritative for the version, not the policy's
+        // current configuration: a later save must not make an old version
+        // appear delivered.
+        // SAFETY: an empty record has no values to mistype, so it is a valid
+        // record of `Schema.Json` values when the stored snapshot does not decode.
+        const snapshot = Option.getOrElse(
+          Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Json))(
+            deployment.snapshot,
+          ),
+          () => ({}) as Record<string, Schema.Json>,
+        );
+
+        // SAFETY: an empty record has no values to mistype, so it is a valid
+        // record of device/user scopes; lookups below default to device.
+        const snapshotScopes = Option.getOrElse(
+          Schema.decodeUnknownOption(
+            Schema.Record(Schema.String, Schema.Literals(["device", "user"])),
+          )(snapshot[POLICY_SNAPSHOT_SCOPES_KEY]),
+          () => ({}) as Record<string, Schema.Json>,
+        );
+
+        const entries = Object.entries(snapshot).filter(
+          ([kind]) => kind !== POLICY_SNAPSHOT_SCOPES_KEY && kind !== POLICY_SNAPSHOT_ENABLED_KEY,
+        );
+
+        const configurations: Array<{
+          kind: string;
+          hash: string;
+          hasVariables: boolean;
+        }> = [];
+
+        let hasUserScopedConfigurations = false;
+
+        for (const [kind, data] of entries) {
+          if (snapshotScopes[kind] === "user") {
+            hasUserScopedConfigurations = true;
+            continue;
+          }
+
+          configurations.push({
+            kind,
+            hash: yield* hashJson(data),
+            hasVariables: containsPolicyVariables(data),
+          });
+        }
+
+        const integer = (value: number | undefined, fallback: number) =>
+          value !== undefined && Number.isSafeInteger(value) ? value : fallback;
+
+        const limit = Math.min(Math.max(integer(query.limit, 50), 1), 200);
+        const offset = Math.max(integer(query.offset, 0), 0);
+
+        if (supportsSetBasedPolicySummary) {
+          // Production MySQL evaluates the page and its totals in one set-based
+          // query: the application only transfers the requested rows, not the
+          // reachable fleet, declarations and command history.
+          const declarable = configurations.filter((row) =>
+            isDeclarableAppleKind(row.kind),
+          );
+          const input = {
+            organizationId: ctx.organization.id,
+            policyId,
+            configurations: declarable.map((row) => ({
+              ...row,
+              legacy: isLegacyKind(row.kind),
+            })),
+            limit,
+            offset,
+          };
+
+          const rows = yield* db.execute<RawDeploymentRow>(
+            buildPolicyDeploymentDevicesQuery(input),
+            "objects",
+          );
+
+          // Window aggregates are attached to every page row. An offset past
+          // the end has no row, so the totals come from the same CTE instead.
+          const aggregateRow =
+            rows[0] ??
+            (
+              yield* db.execute<RawDeploymentRow>(
+                buildPolicyDeploymentCountsQuery(input),
+                "objects",
+              )
+            )[0];
+
+          if (!aggregateRow)
+            return yield* Effect.fail(
+              new EnterpriseInternal({ message: "Policy deployment totals were not returned" }),
+            );
+
+          const aggregate = policyDeploymentAggregate(aggregateRow);
+
+          // Only a failed page needs its failing kinds, and only for the page's
+          // devices. Keeping them out of the aggregate avoids GROUP_CONCAT's
+          // silent `group_concat_max_len` truncation.
+          const failedKinds =
+            rows.some((row) => String(row.status) === "failed")
+              ? policyDeploymentFailedKindsByDevice(
+                  yield* db.execute<RawDeploymentRow>(
+                    buildPolicyDeploymentFailedKindsQuery(
+                      input,
+                      rows.map((row) => String(row.deviceId)),
+                    ),
+                    "objects",
+                  ),
+                )
+              : undefined;
+
+          const devices = rows.map((row) =>
+            policyDeploymentDeviceFromRow(row, {
+              declarableConfigurations: declarable.length,
+              deviceConfigurationCount: configurations.length,
+              hasUserScopedConfigurations,
+              failedKinds: failedKinds?.get(String(row.deviceId)),
+            }),
+          );
+
+          return {
+            policyId,
+            version: deployment.version,
+            createdAt: iso(deployment.createdAt),
+            createdByAccountId: deployment.createdByAccountId ?? null,
+            state: policyDeploymentStateFromAggregate({
+              declarableConfigurations: declarable.length,
+              hasUserScopedConfigurations,
+              counts: aggregate.counts,
+              tracked: aggregate.tracked,
+            }),
+            counts: aggregate.counts,
+            devices,
+            offset,
+            nextOffset:
+              offset + devices.length < aggregate.counts.total
+                ? offset + devices.length
+                : null,
+          };
+        }
+
         // The assignment graph this policy can reach, loaded once. Scope
         // arithmetic is shared with the policy list, so the device set and the
         // counts here describe exactly the devices the policy targets.
@@ -28111,52 +28287,6 @@ const createEnterpriseServiceImpl = ({
           return device ? [device] : [];
         });
 
-        // The snapshot is authoritative for the version, not the policy's
-        // current configuration: a later save must not make an old version
-        // appear delivered.
-        // SAFETY: an empty record has no values to mistype, so it is a valid
-        // record of `Schema.Json` values when the stored snapshot does not decode.
-        const snapshot = Option.getOrElse(
-          Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Json))(
-            deployment.snapshot,
-          ),
-          () => ({}) as Record<string, Schema.Json>,
-        );
-
-        // SAFETY: an empty record has no values to mistype, so it is a valid
-        // record of device/user scopes; lookups below default to device.
-        const snapshotScopes = Option.getOrElse(
-          Schema.decodeUnknownOption(
-            Schema.Record(Schema.String, Schema.Literals(["device", "user"])),
-          )(snapshot[POLICY_SNAPSHOT_SCOPES_KEY]),
-          () => ({}) as Record<string, Schema.Json>,
-        );
-
-        const entries = Object.entries(snapshot).filter(
-          ([kind]) => kind !== POLICY_SNAPSHOT_SCOPES_KEY && kind !== POLICY_SNAPSHOT_ENABLED_KEY,
-        );
-
-        const configurations: Array<{
-          kind: string;
-          hash: string;
-          hasVariables: boolean;
-        }> = [];
-
-        let hasUserScopedConfigurations = false;
-
-        for (const [kind, data] of entries) {
-          if (snapshotScopes[kind] === "user") {
-            hasUserScopedConfigurations = true;
-            continue;
-          }
-
-          configurations.push({
-            kind,
-            hash: yield* hashJson(data),
-            hasVariables: containsPolicyVariables(data),
-          });
-        }
-
         // Declarations are loaded for every Apple device the assignment graph
         // reaches, not only the scoped set: another policy's report for the
         // same kind is how an overridden kind is recognised, and a device that
@@ -28222,11 +28352,6 @@ const createEnterpriseServiceImpl = ({
           })),
         });
 
-        const integer = (value: number | undefined, fallback: number) =>
-          value !== undefined && Number.isSafeInteger(value) ? value : fallback;
-
-        const limit = Math.min(Math.max(integer(query.limit, 50), 1), 200);
-        const offset = Math.max(integer(query.offset, 0), 0);
         const page = resolution.devices.slice(offset, offset + limit);
 
         return {
@@ -32922,6 +33047,91 @@ const createEnterpriseServiceImpl = ({
 
         return yield* runDashboardQueryBatch(db, ctx.organization.id, payload.queries);
       }),
+    getTenantOverview: (request, tenantId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+
+        // The overview opens the default dashboard, or the first one by name.
+        // This is the same selection the dashboards list used to make, so the
+        // gallery and the overview cannot disagree about which is default.
+        const rows = yield* db
+          .select({
+            id: schema.dashboard.id,
+            name: schema.dashboard.name,
+            description: schema.dashboard.description,
+            isDefault: schema.dashboard.isDefault,
+            createdAt: schema.dashboard.createdAt,
+            updatedAt: schema.dashboard.updatedAt,
+          })
+          .from(schema.dashboard)
+          .where(eq(schema.dashboard.organizationId, ctx.organization.id))
+          .orderBy(asc(schema.dashboard.name));
+
+        const selected = rows.find((row) => row.isDefault) ?? rows[0];
+        const widgetRows = selected
+          ? yield* Effect.all(
+              (yield* loadDashboardWidgets(selected.id)).map((widget) =>
+                dashboardWidgetRow(widget),
+              ),
+            )
+          : [];
+
+        // The preview is rendered with the built-in layout when the tenant has
+        // no dashboard. Evaluating it here keeps the first visit to one
+        // request instead of sending the preview widgets through the batch
+        // endpoint straight after this response.
+        const queries = (
+          selected ? widgetRows : defaultOverviewWidgets()
+        ).flatMap((widget) =>
+          widget.type === "markdown" ? [] : [dashboardQueryForWidget(widget)],
+        );
+
+        // One fleet snapshot feeds the health summary, the software rollup and
+        // every widget. Applications are loaded only when a widget filter
+        // actually reads them.
+        const includeApplications = queries.some(
+          (query) =>
+            query.dataset === "devices" && deviceQueryNeedsApplications(query.query),
+        );
+
+        const canReadDevices = hasPermission(ctx.permissions, "devices.read");
+        const needsSoftwareFeed =
+          canReadDevices || queries.some((query) => query.dataset === "software");
+
+        const [snapshots, softwareUpdates] = yield* Effect.all(
+          [
+            loadDeviceSnapshots(db, ctx.organization.id, undefined, {
+              includeApplications,
+            }),
+            needsSoftwareFeed ? loadSoftwareUpdates() : Effect.succeed(null),
+          ],
+          { concurrency: "unbounded" },
+        );
+
+        const results = yield* runDashboardQueryBatch(
+          db,
+          ctx.organization.id,
+          queries,
+          snapshots,
+        );
+
+        return {
+          // A dashboards-only role still gets the dashboard and its widgets;
+          // the health banners were hidden for that role before this endpoint
+          // existed, so they stay hidden.
+          health:
+            canReadDevices && softwareUpdates
+              ? deviceHealthSummaryFor(snapshots, softwareUpdates)
+              : null,
+          dashboard: selected
+            ? {
+                ...dashboardSummaryRow(selected, widgetRows.length, widgetRows.slice(0, 3)),
+                widgets: widgetRows,
+              }
+            : null,
+          widgets: results,
+        };
+      }),
     listDashboardReports: (request, tenantId, dashboardId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
@@ -36667,6 +36877,11 @@ export const enterpriseDashboardHandlers = (
     .handle("queryDashboardBatch", ({ request, params, payload }) =>
       Effect.flatMap(EnterpriseService, (service) =>
         service.queryDashboardBatch(request, params.tenantId, payload),
+      ),
+    )
+    .handle("getTenantOverview", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getTenantOverview(request, params.tenantId),
       ),
     )
     .handle("listDashboardReports", ({ request, params }) =>

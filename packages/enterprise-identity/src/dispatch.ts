@@ -164,6 +164,7 @@ export const DISPATCH_DESCRIPTORS = {
   // dashboards.read -----------------------------------------------
   exportDashboardReport: tenant("dashboards.read"),
   getDashboard: tenant("dashboards.read"),
+  getTenantOverview: tenant("dashboards.read"),
   listDashboardReportRuns: tenant("dashboards.read"),
   listDashboardReports: tenant("dashboards.read"),
   listDashboards: tenant("dashboards.read"),

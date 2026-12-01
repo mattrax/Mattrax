@@ -1,109 +1,55 @@
-import { DashboardId, WidgetId } from "@mattrax/crypto";
+import { DashboardId } from "@mattrax/crypto";
 import { describe, expect, it } from "vitest";
-import type { DashboardSummary, DashboardWidget } from "@mattrax/enterprise-domain/client";
-import { overviewDashboard, overviewListState, overviewSummary } from "./overview-state";
+import type { Dashboard, TenantOverviewResponse } from "@mattrax/enterprise-domain/client";
+import { overviewState } from "./overview-state";
 
-const summary = (
-  overrides: Partial<Omit<DashboardSummary, "id">> & { id?: string } = {},
-): DashboardSummary => {
-  const { id = "dashboard-1", ...rest } = overrides;
-
-  return {
-    id: DashboardId.fromParam(id),
-    name: "Overview",
-    description: null,
-    isDefault: false,
-    widgetCount: 0,
-    createdAt: "2026-01-01T00:00:00.000Z",
-    updatedAt: "2026-01-01T00:00:00.000Z",
-    ...rest,
-  };
-};
-
-const widget = (overrides: Partial<Omit<DashboardWidget, "id">> = {}): DashboardWidget => ({
-  id: WidgetId.make(),
-  type: "stat",
-  title: "Devices",
-  config: { dataset: "devices", label: "Devices" },
-  x: 0,
-  y: 0,
-  w: 2,
-  h: 2,
+const dashboard = (): Dashboard => ({
+  id: DashboardId.fromParam("dashboard-1"),
+  name: "Overview",
+  description: null,
+  isDefault: true,
+  widgetCount: 0,
+  widgets: [],
   createdAt: "2026-01-01T00:00:00.000Z",
   updatedAt: "2026-01-01T00:00:00.000Z",
-  ...overrides,
 });
 
-describe("overview dashboard detail", () => {
-  it("seeds the detail query only when the list carried widgets", () => {
-    expect(overviewDashboard(undefined)).toBeUndefined();
-    expect(overviewDashboard(summary())).toBeUndefined();
-
-    const withWidgets = summary({ widgetCount: 1, widgets: [widget()] });
-
-    expect(overviewDashboard(withWidgets)).toEqual({
-      ...withWidgets,
-      widgets: withWidgets.widgets,
-    });
-  });
+const response = (value: Dashboard | null): TenantOverviewResponse => ({
+  health: null,
+  dashboard: value,
+  widgets: { results: [] },
 });
 
-describe("overview list state", () => {
-  it("stays pending while the dashboards query is in flight", () => {
-    expect(overviewListState({ data: undefined, isPending: true, error: undefined })).toBe(
-      "pending",
-    );
+describe("overview response state", () => {
+  it("stays pending while the overview request is in flight", () => {
+    expect(overviewState({ data: undefined, isPending: true, error: undefined })).toBe("pending");
   });
 
-  it("does not fall back to the preview on a failed query", () => {
+  it("does not fall back to the preview on a failed request", () => {
     expect(
-      overviewListState({ data: undefined, isPending: false, error: new Error("offline") }),
+      overviewState({ data: undefined, isPending: false, error: new Error("offline") }),
     ).toBe("error");
   });
 
-  it("keeps stale data visible when a refetch fails", () => {
+  it("keeps the dashboard visible when a refetch fails", () => {
     expect(
-      overviewListState({
-        data: { dashboards: [summary()] },
+      overviewState({
+        data: response(dashboard()),
         isPending: false,
         error: new Error("offline"),
       }),
     ).toBe("ready");
   });
 
-  it("only previews a settled list that has no dashboards", () => {
-    expect(
-      overviewListState({ data: { dashboards: [] }, isPending: false, error: undefined }),
-    ).toBe("empty");
+  it("only previews a settled response with no dashboard", () => {
+    expect(overviewState({ data: response(null), isPending: false, error: undefined })).toBe(
+      "empty",
+    );
   });
 
-  it("is ready once the list has a dashboard", () => {
+  it("is ready once the response carries a dashboard", () => {
     expect(
-      overviewListState({
-        data: { dashboards: [summary()] },
-        isPending: false,
-        error: undefined,
-      }),
+      overviewState({ data: response(dashboard()), isPending: false, error: undefined }),
     ).toBe("ready");
-  });
-});
-
-describe("overview summary selection", () => {
-  it("prefers the default dashboard over the first in the list", () => {
-    const custom = summary({ id: "custom", name: "Custom" });
-    const fallback = summary({ id: "default", name: "Default", isDefault: true });
-
-    expect(overviewSummary([custom, fallback])?.id).toBe(DashboardId.fromParam("default"));
-  });
-
-  it("uses the first dashboard when none is the default", () => {
-    const first = summary({ id: "first" });
-    const second = summary({ id: "second" });
-
-    expect(overviewSummary([first, second])?.id).toBe(DashboardId.fromParam("first"));
-  });
-
-  it("returns undefined for an empty list", () => {
-    expect(overviewSummary([])).toBeUndefined();
   });
 });

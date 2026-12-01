@@ -357,6 +357,7 @@ export default function DashboardPage() {
         queryKey: enterpriseKeys.dashboard(params.tenantId, params.dashboardId),
       }),
       queryClient.invalidateQueries({ queryKey: enterpriseKeys.dashboards(params.tenantId) }),
+      queryClient.invalidateQueries({ queryKey: enterpriseKeys.overview(params.tenantId) }),
     ]);
   };
 
@@ -447,6 +448,7 @@ export default function DashboardPage() {
     onSuccess: () => {
       setRemoveDashboardError(null);
       void queryClient.invalidateQueries({ queryKey: enterpriseKeys.dashboards(params.tenantId) });
+      void queryClient.invalidateQueries({ queryKey: enterpriseKeys.overview(params.tenantId) });
     },
     onError: (cause, _payload, context) => {
       context?.restore();

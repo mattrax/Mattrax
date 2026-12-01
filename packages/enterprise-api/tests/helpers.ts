@@ -59,6 +59,8 @@ export const makeTestR2 = (bucket: R2Bucket = makeTestR2Bucket()): R2["Service"]
 export type FlatEnterpriseTestConfig = {
   readonly db: EnterpriseDb;
   readonly schema: EnterpriseSchema;
+  /** Opt into the real-MySQL set-based policy queries. */
+  readonly supportsSetBasedPolicySummary?: boolean;
   readonly origin: string;
   readonly r2: R2["Service"];
   readonly usageCache?: StorageUsageCache;
@@ -107,7 +109,11 @@ export const makeTestEnterpriseConfig = (
   input: FlatEnterpriseTestConfig,
 ): EnterpriseRuntimeConfig => ({
   deployment: { mode: "test", origin: input.origin },
-  database: { db: input.db, schema: input.schema },
+  database: {
+    db: input.db,
+    schema: input.schema,
+    supportsSetBasedPolicySummary: input.supportsSetBasedPolicySummary,
+  },
   auth: {
     mode: "test",
     service: input.auth,

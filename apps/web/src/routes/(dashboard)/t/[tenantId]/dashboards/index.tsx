@@ -134,7 +134,12 @@ export default function DashboardsPage() {
   );
 
   const invalidate = () =>
-    queryClient.invalidateQueries({ queryKey: enterpriseKeys.dashboards(params.tenantId) });
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: enterpriseKeys.dashboards(params.tenantId) }),
+      // The overview renders the default dashboard and its widgets from its
+      // own response, so a create/default/delete must refresh it too.
+      queryClient.invalidateQueries({ queryKey: enterpriseKeys.overview(params.tenantId) }),
+    ]);
 
   const create = useMutation(() => ({
     meta: { inlineError: true },

@@ -182,6 +182,7 @@ export const PREVIOUS_METHOD_PERMISSIONS = {
   getTenantInvitationOptions: "members.read",
   getTenantOnboarding: "tenant.read",
   getTenantOsPolicy: "devices.read",
+  getTenantOverview: "dashboards.read",
   getTenantOwnershipTransfer: "members.read",
   getTenantScepCa: "enrollment.read",
   getTenantSecurity: "tenant.read",

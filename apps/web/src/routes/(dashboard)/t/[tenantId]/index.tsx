@@ -6,6 +6,11 @@ import { Option, Schema } from "effect";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { createMemo, For, Match, Show, Switch } from "solid-js";
 import { defaultOverviewWidgets } from "@mattrax/enterprise-domain/client";
+import type {
+  DashboardQueryBatchResponse,
+  DashboardWidget,
+  TenantOverviewResponse,
+} from "@mattrax/enterprise-domain/client";
 import {
   EmptyState as UIEmptyState,
   Page,
@@ -27,17 +32,13 @@ import {
   DashboardWidgetView,
   useDashboardWidgetBatch,
 } from "~/components/dashboard/widget";
+import { OverviewHealthProvider } from "~/components/dashboard/overview-health";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
 import { Star } from "~/components/ui/app-icons";
 import { cn } from "~/lib/utils";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
-import type { DashboardSummary, DashboardWidget } from "~/lib/enterprise";
-import {
-  overviewDashboard,
-  overviewListState,
-  overviewSummary,
-} from "~/components/dashboard/overview-state";
+import { overviewState } from "~/components/dashboard/overview-state";
 import { useCan } from "~/lib/permissions";
 import { routes } from "~/lib/routes";
 import { preloadPageWithPermissions } from "~/lib/route-preload";
@@ -106,9 +107,20 @@ const chartRamp = {
   "--chart-5": "var(--border)",
 };
 
-function WidgetGrid(props: { widgets: ReadonlyArray<DashboardWidget>; tenantId: string }) {
+function WidgetGrid(props: {
+  widgets: ReadonlyArray<DashboardWidget>;
+  tenantId: string;
+  /** Widget results the overview response already carries. */
+  initialData?: DashboardQueryBatchResponse;
+  initialDataUpdatedAt?: number;
+}) {
   return (
-    <DashboardWidgetBatchProvider widgets={props.widgets} tenantId={props.tenantId}>
+    <DashboardWidgetBatchProvider
+      widgets={props.widgets}
+      tenantId={props.tenantId}
+      initialData={props.initialData}
+      initialDataUpdatedAt={props.initialDataUpdatedAt}
+    >
       <div class="dashboard-grid" style={chartRamp}>
         <For each={props.widgets}>
           {(widget) => {
@@ -249,94 +261,83 @@ function OverviewHeader(props: {
   );
 }
 
-function LoadedOverview(props: {
-  tenantId: string;
-  summary: DashboardSummary;
-  /** When the list response that carried the widgets was fetched. */
-  dataUpdatedAt?: number;
-  create: () => void;
-  creating: boolean;
-  error?: unknown;
-}) {
-  // The list response already carries this dashboard's widgets, so the grid
-  // and its batched widget queries can start immediately instead of waiting
-  // for a detail request. Dashboards without that payload still fetch detail.
-  const dashboard = useQuery(() => {
-    const options = enterpriseQueries.dashboard(props.tenantId, props.summary.id);
-    const initial = overviewDashboard(props.summary);
-
-    // Stamp the seed with the list's fetch time: a stale list must start the
-    // normal stale window instead of being treated as a fresh detail read.
-    return initial
-      ? { ...options, initialData: initial, initialDataUpdatedAt: props.dataUpdatedAt }
-      : options;
-  });
-  const { can } = useCan();
-
-  // Reading a pending query's data suspends the page, which would hide the
-  // grid skeleton while the selected dashboard is still loading.
-  const settled = () => (dashboard.isSuccess ? dashboard.data : undefined);
-
+function OverviewBanners(props: { tenantId: string }) {
   return (
-    <Page class="dashboard-reveal gap-5">
-      <OverviewHeader
-        name={settled()?.name ?? props.summary.name}
-        description={settled()?.description ?? props.summary.description}
-        isDefault={settled()?.isDefault ?? props.summary.isDefault}
-        dashboardId={props.summary.id}
-        tenantId={props.tenantId}
-        create={props.create}
-        creating={props.creating}
-        error={props.error}
-      />
+    <>
       <MigrationBanner tenantId={props.tenantId} />
       <MissingDevicesBanner tenantId={props.tenantId} />
       <SoftwareUpdatesBanner tenantId={props.tenantId} />
       <OnboardingChecklist tenantId={props.tenantId} />
       <OsComplianceSummary tenantId={props.tenantId} />
-      <QueryError error={dashboard.error} onRetry={() => void dashboard.refetch()} />
-      <Show
-        when={dashboard.isPending}
-        fallback={
-          <Show when={settled()}>
-            {(current) => (
-              <Show
-                when={current().widgets.length > 0}
-                fallback={
-                  <UIEmptyState
-                    class="my-10"
-                    title="This dashboard is empty"
-                    description="Add widgets from the dashboard editor to share tables, charts and notes."
-                    action={
-                      <Show when={can("dashboards.write")}>
-                        <Button
-                          as="a"
-                          href={routes
-                            .tenant(props.tenantId)
-                            .dashboard(props.summary.id, { edit: "1" })}
-                          size="sm"
-                        >
-                          Edit dashboard
-                        </Button>
-                      </Show>
-                    }
-                  />
-                }
-              >
-                <WidgetGrid widgets={current().widgets} tenantId={props.tenantId} />
-              </Show>
-            )}
-          </Show>
-        }
-      >
-        <OverviewWidgetsSkeleton />
-      </Show>
-    </Page>
+    </>
+  );
+}
+
+function LoadedOverview(props: {
+  tenantId: string;
+  overview: TenantOverviewResponse;
+  /** When the overview response was fetched, used to age its widget seed. */
+  dataUpdatedAt?: number;
+  create: () => void;
+  creating: boolean;
+  error?: unknown;
+}) {
+  const dashboard = () => props.overview.dashboard!;
+  const { can } = useCan();
+
+  return (
+    <OverviewHealthProvider health={props.overview.health}>
+      <Page class="dashboard-reveal gap-5">
+        <OverviewHeader
+          name={dashboard().name}
+          description={dashboard().description}
+          isDefault={dashboard().isDefault}
+          dashboardId={dashboard().id}
+          tenantId={props.tenantId}
+          create={props.create}
+          creating={props.creating}
+          error={props.error}
+        />
+        <OverviewBanners tenantId={props.tenantId} />
+        <Show
+          when={dashboard().widgets.length > 0}
+          fallback={
+            <UIEmptyState
+              class="my-10"
+              title="This dashboard is empty"
+              description="Add widgets from the dashboard editor to share tables, charts and notes."
+              action={
+                <Show when={can("dashboards.write")}>
+                  <Button
+                    as="a"
+                    href={routes
+                      .tenant(props.tenantId)
+                      .dashboard(dashboard().id, { edit: "1" })}
+                    size="sm"
+                  >
+                    Edit dashboard
+                  </Button>
+                </Show>
+              }
+            />
+          }
+        >
+          <WidgetGrid
+            widgets={dashboard().widgets}
+            tenantId={props.tenantId}
+            initialData={props.overview.widgets}
+            initialDataUpdatedAt={props.dataUpdatedAt}
+          />
+        </Show>
+      </Page>
+    </OverviewHealthProvider>
   );
 }
 
 function PreviewOverview(props: {
   tenantId: string;
+  overview: TenantOverviewResponse;
+  dataUpdatedAt?: number;
   create: () => void;
   creating: boolean;
   error?: unknown;
@@ -345,33 +346,36 @@ function PreviewOverview(props: {
   const { can } = useCan();
 
   return (
-    <Page class="dashboard-reveal gap-5">
-      <OverviewHeader
-        name="Fleet overview"
-        preview
-        tenantId={props.tenantId}
-        create={props.create}
-        creating={props.creating}
-        error={props.error}
-      />
-      <MigrationBanner tenantId={props.tenantId} />
-      <MissingDevicesBanner tenantId={props.tenantId} />
-      <SoftwareUpdatesBanner tenantId={props.tenantId} />
-      <OnboardingChecklist tenantId={props.tenantId} />
-      <OsComplianceSummary tenantId={props.tenantId} />
-      <WidgetGrid widgets={widgets()} tenantId={props.tenantId} />
-      <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-border-strong bg-card px-3.5 py-3">
-        <p class="text-xs text-muted-foreground">
-          This is the built-in overview. Create a dashboard to add widgets, write team notes and
-          share a layout with everyone.
-        </p>
-        <Show when={can("dashboards.write")}>
-          <Button size="sm" disabled={props.creating} onClick={props.create}>
-            {props.creating ? "Creating…" : "Create from this layout"}
-          </Button>
-        </Show>
-      </div>
-    </Page>
+    <OverviewHealthProvider health={props.overview.health}>
+      <Page class="dashboard-reveal gap-5">
+        <OverviewHeader
+          name="Fleet overview"
+          preview
+          tenantId={props.tenantId}
+          create={props.create}
+          creating={props.creating}
+          error={props.error}
+        />
+        <OverviewBanners tenantId={props.tenantId} />
+        <WidgetGrid
+          widgets={widgets()}
+          tenantId={props.tenantId}
+          initialData={props.overview.widgets}
+          initialDataUpdatedAt={props.dataUpdatedAt}
+        />
+        <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-border-strong bg-card px-3.5 py-3">
+          <p class="text-xs text-muted-foreground">
+            This is the built-in overview. Create a dashboard to add widgets, write team notes and
+            share a layout with everyone.
+          </p>
+          <Show when={can("dashboards.write")}>
+            <Button size="sm" disabled={props.creating} onClick={props.create}>
+              {props.creating ? "Creating…" : "Create from this layout"}
+            </Button>
+          </Show>
+        </div>
+      </Page>
+    </OverviewHealthProvider>
   );
 }
 
@@ -401,22 +405,6 @@ function OverviewSkeleton() {
   );
 }
 
-/** The widget grid's shape while the selected dashboard's detail is loading. */
-function OverviewWidgetsSkeleton() {
-  return (
-    <div aria-busy="true">
-      <p role="status" class="sr-only">
-        Loading dashboard
-      </p>
-      <div class="grid gap-3 sm:grid-cols-2">
-        <Skeleton class="h-28 rounded-xl" />
-        <Skeleton class="h-28 rounded-xl" />
-        <Skeleton class="h-56 rounded-xl sm:col-span-2" />
-      </div>
-    </div>
-  );
-}
-
 export const route = {
   preload: (args: RoutePreloadFuncArgs) => {
     const tenantId = args.params.tenantId;
@@ -426,11 +414,7 @@ export const route = {
     return preloadPageWithPermissions(args, [
       {
         permission: "dashboards.read",
-        load: () => queryClient.ensureQueryData(enterpriseQueries.dashboards(tenantId)),
-      },
-      {
-        permission: "devices.read",
-        load: () => queryClient.ensureQueryData(enterpriseQueries.deviceHealthSummary(tenantId)),
+        load: () => queryClient.ensureQueryData(enterpriseQueries.overview(tenantId)),
       },
       {
         permission: "devices.read",
@@ -449,7 +433,7 @@ export default function TenantOverviewPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const tenantId = () => tenant()!;
-  const dashboards = useQuery(() => enterpriseQueries.dashboards(tenantId()));
+  const overview = useQuery(() => enterpriseQueries.overview(tenantId()));
 
   const create = useMutation(() => ({
     meta: { inlineError: true },
@@ -458,13 +442,13 @@ export default function TenantOverviewPage() {
     onSuccess: (result) => {
       // Navigate before the refresh settles: awaiting the invalidation keeps
       // the mutation pending and the route never changes.
+      void queryClient.invalidateQueries({ queryKey: enterpriseKeys.overview(tenantId()) });
       void queryClient.invalidateQueries({ queryKey: enterpriseKeys.dashboards(tenantId()) });
       navigate(routes.tenant(tenantId()).dashboard(result.id, { edit: "1" }));
     },
   }));
 
-  const state = () => overviewListState(dashboards);
-  const selected = () => overviewSummary(dashboards.data?.dashboards ?? []);
+  const state = () => overviewState(overview);
 
   return (
     <Switch>
@@ -473,24 +457,30 @@ export default function TenantOverviewPage() {
       </Match>
       <Match when={state() === "error"}>
         <Page>
-          <QueryError error={dashboards.error} onRetry={() => void dashboards.refetch()} />
+          <QueryError error={overview.error} onRetry={() => void overview.refetch()} />
         </Page>
       </Match>
       <Match when={state() === "empty"}>
-        <PreviewOverview
-          tenantId={tenantId()}
-          create={() => create.mutate()}
-          creating={create.isPending}
-          error={create.error}
-        />
+        <Show when={overview.data}>
+          {(data) => (
+            <PreviewOverview
+              tenantId={tenantId()}
+              overview={data()}
+              dataUpdatedAt={overview.dataUpdatedAt}
+              create={() => create.mutate()}
+              creating={create.isPending}
+              error={create.error}
+            />
+          )}
+        </Show>
       </Match>
       <Match when={state() === "ready"}>
-        <Show when={selected()}>
-          {(summary) => (
+        <Show when={overview.data}>
+          {(data) => (
             <LoadedOverview
               tenantId={tenantId()}
-              summary={summary()}
-              dataUpdatedAt={dashboards.dataUpdatedAt}
+              overview={data()}
+              dataUpdatedAt={overview.dataUpdatedAt}
               create={() => create.mutate()}
               creating={create.isPending}
               error={create.error}
