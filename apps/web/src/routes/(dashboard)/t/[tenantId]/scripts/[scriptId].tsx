@@ -59,16 +59,6 @@ export const route = {
             enterpriseQueries.scriptExecutions(tenantId, scriptId, undefined),
           ),
       },
-      {
-        permission: "groups.read",
-        skipOnHover: true,
-        load: () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "group")),
-      },
-      {
-        permission: "devices.read",
-        skipOnHover: true,
-        load: () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "device")),
-      },
     ]);
   },
 };

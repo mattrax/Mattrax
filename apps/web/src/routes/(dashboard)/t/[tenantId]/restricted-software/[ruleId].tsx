@@ -87,8 +87,9 @@ export const route = {
 
     if (!tenantId || !ruleId) return;
 
-    return preloadPageWithPermissions(args, [
-      ...(ruleId === "new"
+    return preloadPageWithPermissions(
+      args,
+      ruleId === "new"
         ? []
         : [
             {
@@ -98,20 +99,8 @@ export const route = {
                   enterpriseQueries.restrictedSoftwareRule(tenantId, ruleId),
                 ),
             },
-          ]),
-      {
-        // The scope pickers load the tenant's device and group lists.
-        allPermissions: [
-          "restricted_software.read",
-          "restricted_software.write",
-          "devices.read",
-          "groups.read",
-        ],
-        skipOnHover: true,
-        load: () =>
-          queryClient.ensureQueryData(enterpriseQueries.restrictedSoftwareTargets(tenantId)),
-      },
-    ]);
+          ],
+    );
   },
 };
 
@@ -151,10 +140,14 @@ function RestrictedSoftwareEditor() {
       enabled: options.enabled && queryAccess().detail && Boolean(params.ruleId),
     };
   });
+  const [targetPickerOpen, setTargetPickerOpen] = createSignal(false);
   const targets = useQuery(() => {
     const options = enterpriseQueries.restrictedSoftwareTargets(params.tenantId);
 
-    return { ...options, enabled: options.enabled && queryAccess().targets };
+    return {
+      ...options,
+      enabled: options.enabled && queryAccess().targets && targetPickerOpen(),
+    };
   });
 
   const [draft, setDraft] = createSignal<Draft>(emptyDraft());
@@ -655,48 +648,62 @@ function RestrictedSoftwareEditor() {
               </Show>
 
               <Show when={writable()}>
-                <div class="mt-4 flex flex-col gap-2 sm:flex-row sm:items-center">
-                  <div class="sm:w-32">
-                    <select
-                      class={selectClass}
-                      value={targetType()}
-                      onChange={(event) => {
-                        setTargetType(event.currentTarget.value as "device" | "group");
-                        setTargetId("");
-                      }}
-                    >
-                      <option value="device">Device</option>
-                      <option value="group">Group</option>
-                    </select>
+                <Show
+                  when={targetPickerOpen()}
+                  fallback={
+                    <div class="mt-4 flex items-center justify-between gap-3 rounded-lg border border-dashed border-border px-3 py-2.5">
+                      <p class="text-xs text-muted-foreground">
+                        Load the device and group lists to add scope targets.
+                      </p>
+                      <Button size="xs" variant="outline" onClick={() => setTargetPickerOpen(true)}>
+                        Load targets
+                      </Button>
+                    </div>
+                  }
+                >
+                  <div class="mt-4 flex flex-col gap-2 sm:flex-row sm:items-center">
+                    <div class="sm:w-32">
+                      <select
+                        class={selectClass}
+                        value={targetType()}
+                        onChange={(event) => {
+                          setTargetType(event.currentTarget.value as "device" | "group");
+                          setTargetId("");
+                        }}
+                      >
+                        <option value="device">Device</option>
+                        <option value="group">Group</option>
+                      </select>
+                    </div>
+                    <div class="min-w-0 sm:flex-1">
+                      <select
+                        class={selectClass}
+                        value={targetId()}
+                        onChange={(event) => setTargetId(event.currentTarget.value)}
+                      >
+                        <option value="">Select a {targetType()}…</option>
+                        <For each={targetOptions()}>
+                          {(option) => <option value={option.id}>{option.name}</option>}
+                        </For>
+                      </select>
+                    </div>
+                    <div class="sm:w-30">
+                      <select
+                        class={selectClass}
+                        value={targetMode()}
+                        onChange={(event) =>
+                          setTargetMode(event.currentTarget.value as "include" | "exclude")
+                        }
+                      >
+                        <option value="include">Include</option>
+                        <option value="exclude">Exclude</option>
+                      </select>
+                    </div>
+                    <Button variant="outline" onClick={addTarget} disabled={!targetId()}>
+                      Add
+                    </Button>
                   </div>
-                  <div class="min-w-0 sm:flex-1">
-                    <select
-                      class={selectClass}
-                      value={targetId()}
-                      onChange={(event) => setTargetId(event.currentTarget.value)}
-                    >
-                      <option value="">Select a {targetType()}…</option>
-                      <For each={targetOptions()}>
-                        {(option) => <option value={option.id}>{option.name}</option>}
-                      </For>
-                    </select>
-                  </div>
-                  <div class="sm:w-30">
-                    <select
-                      class={selectClass}
-                      value={targetMode()}
-                      onChange={(event) =>
-                        setTargetMode(event.currentTarget.value as "include" | "exclude")
-                      }
-                    >
-                      <option value="include">Include</option>
-                      <option value="exclude">Exclude</option>
-                    </select>
-                  </div>
-                  <Button variant="outline" onClick={addTarget} disabled={!targetId()}>
-                    Add
-                  </Button>
-                </div>
+                </Show>
               </Show>
             </Panel>
 

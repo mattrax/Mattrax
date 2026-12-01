@@ -56,21 +56,6 @@ export const route = {
           queryClient.ensureQueryData(enterpriseQueries.application(tenantId, applicationId)),
       },
       {
-        permission: "groups.read",
-        skipOnHover: true,
-        load: () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "group")),
-      },
-      {
-        permission: "members.read",
-        skipOnHover: true,
-        load: () => queryClient.ensureQueryData(enterpriseQueries.directory(tenantId)),
-      },
-      {
-        permission: "devices.read",
-        skipOnHover: true,
-        load: () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "device")),
-      },
-      {
         // The install action and licence card read the tenant's VPP pool.
         permission: "management.read",
         load: () => queryClient.ensureQueryData(enterpriseQueries.vpp(tenantId)),
@@ -286,7 +271,14 @@ export default function ApplicationDetailPage() {
 
   const directory = useQuery(() => enterpriseQueries.directory(params.tenantId));
 
-  const devices = useQuery(() => enterpriseQueries.list(params.tenantId, "device"));
+  // The device picker is collapsed until opened: the fleet collection is not
+  // needed to render the application, and hovering or navigating here must not
+  // download every device.
+  const [devicePickerOpen, setDevicePickerOpen] = createSignal(false);
+  const devices = useQuery(() => ({
+    ...enterpriseQueries.list(params.tenantId, "device"),
+    enabled: devicePickerOpen(),
+  }));
 
   const vpp = useQuery(() => enterpriseQueries.vpp(params.tenantId));
   const vppAssets = useQuery(() => enterpriseQueries.vppAssets(params.tenantId));
@@ -1441,33 +1433,51 @@ export default function ApplicationDetailPage() {
                       <span class="tabular-nums">{deviceIds().size}</span>
                     </p>
                     <Show
-                      when={(settledQueryData(devices)?.rows.length ?? 0) > 0}
+                      when={devicePickerOpen()}
                       fallback={
-                        <p class="text-xs text-muted-foreground">No devices enrolled yet.</p>
+                        <div class="flex items-center justify-between gap-3 rounded-lg border border-dashed border-border px-3 py-2.5">
+                          <p class="text-xs text-muted-foreground">
+                            Load the device list to change direct assignments.
+                          </p>
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            onClick={() => setDevicePickerOpen(true)}
+                          >
+                            Load devices
+                          </Button>
+                        </div>
                       }
                     >
-                      <div class="rounded-lg border border-border">
-                        <VirtualSelectionList
-                          items={settledQueryData(devices)?.rows ?? []}
-                          viewportHeight={192}
-                          rowHeight={32}
-                        >
-                          {(device: DeviceRow) => (
-                            <label class="flex items-center gap-2 px-2.5 text-xs transition-colors duration-150 ease-swift hover:bg-muted/30">
-                              <Checkbox
-                                class="size-3.5"
-                                checked={deviceIds().has(device.id)}
-                                disabled={!writable()}
-                                onCheckedChange={() => toggle(deviceIds, setDeviceIds, device.id)}
-                              />
-                              <span class="min-w-0 flex-1 truncate">{device.name}</span>
-                              <span class="shrink-0 text-xs uppercase tracking-wide text-muted-foreground">
-                                {device.proto}
-                              </span>
-                            </label>
-                          )}
-                        </VirtualSelectionList>
-                      </div>
+                      <Show
+                        when={(settledQueryData(devices)?.rows.length ?? 0) > 0}
+                        fallback={
+                          <p class="text-xs text-muted-foreground">No devices enrolled yet.</p>
+                        }
+                      >
+                        <div class="rounded-lg border border-border">
+                          <VirtualSelectionList
+                            items={settledQueryData(devices)?.rows ?? []}
+                            viewportHeight={192}
+                            rowHeight={32}
+                          >
+                            {(device: DeviceRow) => (
+                              <label class="flex items-center gap-2 px-2.5 text-xs transition-colors duration-150 ease-swift hover:bg-muted/30">
+                                <Checkbox
+                                  class="size-3.5"
+                                  checked={deviceIds().has(device.id)}
+                                  disabled={!writable()}
+                                  onCheckedChange={() => toggle(deviceIds, setDeviceIds, device.id)}
+                                />
+                                <span class="min-w-0 flex-1 truncate">{device.name}</span>
+                                <span class="shrink-0 text-xs uppercase tracking-wide text-muted-foreground">
+                                  {device.proto}
+                                </span>
+                              </label>
+                            )}
+                          </VirtualSelectionList>
+                        </div>
+                      </Show>
                     </Show>
                   </div>
                   <p class="text-xs leading-relaxed text-muted-foreground">

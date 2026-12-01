@@ -1,5 +1,4 @@
 import { useParams } from "@solidjs/router";
-import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useNavigate } from "~/lib/navigation";
 import { Option, Schema } from "effect";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
@@ -12,38 +11,7 @@ import { Button } from "@mattrax/ui";
 import { Input } from "@mattrax/ui";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
 import type { DynamicGroupKind, DynamicGroupRules } from "~/lib/enterprise";
-import { preloadPageWithPermissions } from "~/lib/route-preload";
 import { AccessDenied, useCan } from "~/lib/permissions";
-import { queryClient } from "~/lib/query-client";
-
-export const route = {
-  preload: (args: RoutePreloadFuncArgs) => {
-    const { tenantId } = args.params;
-
-    return preloadPageWithPermissions(args, [
-      {
-        permission: "devices.read",
-        skipOnHover: true,
-        load: () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "device")),
-      },
-      {
-        permission: "policies.read",
-        skipOnHover: true,
-        load: () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "policy")),
-      },
-      {
-        permission: "groups.read",
-        skipOnHover: true,
-        load: () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "group")),
-      },
-      {
-        permission: "members.read",
-        skipOnHover: true,
-        load: () => queryClient.ensureQueryData(enterpriseQueries.directory(tenantId)),
-      },
-    ]);
-  },
-};
 
 export default function NewGroupPage() {
   const params = useParams();
@@ -58,15 +26,33 @@ export default function NewGroupPage() {
   const [devices, setDevices] = createSignal<Set<string>>(new Set());
   const [policies, setPolicies] = createSignal<Set<string>>(new Set());
 
-  const deviceList = useQuery(() => enterpriseQueries.list(params.tenantId, "device"));
+  // Collections load when the control that needs them opens, not when the
+  // page mounts. Device and policy pickers are explicit; the criterion picker
+  // and directory selector follow the selected membership mode.
+  const [devicePickerOpen, setDevicePickerOpen] = createSignal(false);
+  const [policyPickerOpen, setPolicyPickerOpen] = createSignal(false);
 
-  const policyList = useQuery(() => enterpriseQueries.list(params.tenantId, "policy"));
+  const deviceList = useQuery(() => ({
+    ...enterpriseQueries.list(params.tenantId, "device"),
+    enabled: devicePickerOpen(),
+  }));
+
+  const policyList = useQuery(() => ({
+    ...enterpriseQueries.list(params.tenantId, "policy"),
+    enabled: policyPickerOpen(),
+  }));
 
   // Offered by the group criterion picker. A new group has no id yet, so there
   // is nothing to exclude from the list.
-  const groupList = useQuery(() => enterpriseQueries.list(params.tenantId, "group"));
+  const groupList = useQuery(() => ({
+    ...enterpriseQueries.list(params.tenantId, "group"),
+    enabled: kind() === "dynamic",
+  }));
 
-  const directory = useQuery(() => enterpriseQueries.directory(params.tenantId));
+  const directory = useQuery(() => ({
+    ...enterpriseQueries.directory(params.tenantId),
+    enabled: Boolean(directoryGroupId()),
+  }));
 
   const membershipMode = () => (directoryGroupId() ? "directory" : kind());
 
@@ -252,41 +238,55 @@ export default function NewGroupPage() {
                 }
               >
                 <Show
-                  when={(deviceList.data?.rows.length ?? 0) > 0}
+                  when={devicePickerOpen()}
                   fallback={
-                    <Show
-                      when={deviceList.isError}
-                      fallback={
-                        <p class="px-4 py-4 text-xs text-muted-foreground sm:px-5">
-                          No devices enrolled yet.
-                        </p>
-                      }
-                    >
-                      <div class="p-4 sm:p-5">
-                        <QueryError
-                          error={deviceList.error}
-                          onRetry={() => void deviceList.refetch()}
-                        />
-                      </div>
-                    </Show>
+                    <div class="flex items-center justify-between gap-3 px-4 py-4 sm:px-5">
+                      <p class="text-xs text-muted-foreground">
+                        Load the device list to choose manual members.
+                      </p>
+                      <Button size="xs" variant="outline" onClick={() => setDevicePickerOpen(true)}>
+                        Load devices
+                      </Button>
+                    </div>
                   }
                 >
-                  <VirtualSelectionList items={deviceList.data?.rows ?? []}>
-                    {(device) => (
-                      <label class="flex cursor-pointer items-center gap-2.5 accent-brand-solid px-4 text-xs transition-colors duration-150 ease-swift hover:bg-hover sm:px-5">
-                        <Input
-                          type="checkbox"
-                          class="size-3.5 shrink-0"
-                          checked={devices().has(device.id)}
-                          onChange={() => toggle(devices, setDevices, device.id)}
-                        />
-                        <span class="min-w-0 flex-1 truncate">{device.name}</span>
-                        <span class="shrink-0 font-mono text-xs text-muted-foreground">
-                          {device.serial ?? ""}
-                        </span>
-                      </label>
-                    )}
-                  </VirtualSelectionList>
+                  <Show
+                    when={(deviceList.data?.rows.length ?? 0) > 0}
+                    fallback={
+                      <Show
+                        when={deviceList.isError}
+                        fallback={
+                          <p class="px-4 py-4 text-xs text-muted-foreground sm:px-5">
+                            No devices enrolled yet.
+                          </p>
+                        }
+                      >
+                        <div class="p-4 sm:p-5">
+                          <QueryError
+                            error={deviceList.error}
+                            onRetry={() => void deviceList.refetch()}
+                          />
+                        </div>
+                      </Show>
+                    }
+                  >
+                    <VirtualSelectionList items={deviceList.data?.rows ?? []}>
+                      {(device) => (
+                        <label class="flex cursor-pointer items-center gap-2.5 accent-brand-solid px-4 text-xs transition-colors duration-150 ease-swift hover:bg-hover sm:px-5">
+                          <Input
+                            type="checkbox"
+                            class="size-3.5 shrink-0"
+                            checked={devices().has(device.id)}
+                            onChange={() => toggle(devices, setDevices, device.id)}
+                          />
+                          <span class="min-w-0 flex-1 truncate">{device.name}</span>
+                          <span class="shrink-0 font-mono text-xs text-muted-foreground">
+                            {device.serial ?? ""}
+                          </span>
+                        </label>
+                      )}
+                    </VirtualSelectionList>
+                  </Show>
                 </Show>
               </Show>
             </Panel>
@@ -301,43 +301,57 @@ export default function NewGroupPage() {
               }
             >
               <Show
-                when={(policyList.data?.rows.length ?? 0) > 0}
+                when={policyPickerOpen()}
                 fallback={
-                  <Show
-                    when={policyList.isError}
-                    fallback={
-                      <p class="px-4 py-4 text-xs text-muted-foreground sm:px-5">
-                        No policies yet.
-                      </p>
-                    }
-                  >
-                    <div class="p-4 sm:p-5">
-                      <QueryError
-                        error={policyList.error}
-                        onRetry={() => void policyList.refetch()}
-                      />
-                    </div>
-                  </Show>
+                  <div class="flex items-center justify-between gap-3 px-4 py-4 sm:px-5">
+                    <p class="text-xs text-muted-foreground">
+                      Load the policy list to attach policies.
+                    </p>
+                    <Button size="xs" variant="outline" onClick={() => setPolicyPickerOpen(true)}>
+                      Load policies
+                    </Button>
+                  </div>
                 }
               >
-                <div class="max-h-64 divide-y divide-border overflow-auto">
-                  <For each={policyList.data?.rows ?? []}>
-                    {(policy) => (
-                      <label class="flex cursor-pointer items-center gap-2.5 accent-brand-solid px-4 py-2 text-xs transition-colors duration-150 ease-swift hover:bg-hover sm:px-5">
-                        <Input
-                          type="checkbox"
-                          class="size-3.5 shrink-0"
-                          checked={policies().has(policy.id)}
-                          onChange={() => toggle(policies, setPolicies, policy.id)}
+                <Show
+                  when={(policyList.data?.rows.length ?? 0) > 0}
+                  fallback={
+                    <Show
+                      when={policyList.isError}
+                      fallback={
+                        <p class="px-4 py-4 text-xs text-muted-foreground sm:px-5">
+                          No policies yet.
+                        </p>
+                      }
+                    >
+                      <div class="p-4 sm:p-5">
+                        <QueryError
+                          error={policyList.error}
+                          onRetry={() => void policyList.refetch()}
                         />
-                        <span class="min-w-0 flex-1 truncate">{policy.name}</span>
-                        <span class="shrink-0 text-xs tabular-nums text-muted-foreground">
-                          priority {policy.priority}
-                        </span>
-                      </label>
-                    )}
-                  </For>
-                </div>
+                      </div>
+                    </Show>
+                  }
+                >
+                  <div class="max-h-64 divide-y divide-border overflow-auto">
+                    <For each={policyList.data?.rows ?? []}>
+                      {(policy) => (
+                        <label class="flex cursor-pointer items-center gap-2.5 accent-brand-solid px-4 py-2 text-xs transition-colors duration-150 ease-swift hover:bg-hover sm:px-5">
+                          <Input
+                            type="checkbox"
+                            class="size-3.5 shrink-0"
+                            checked={policies().has(policy.id)}
+                            onChange={() => toggle(policies, setPolicies, policy.id)}
+                          />
+                          <span class="min-w-0 flex-1 truncate">{policy.name}</span>
+                          <span class="shrink-0 text-xs tabular-nums text-muted-foreground">
+                            priority {policy.priority}
+                          </span>
+                        </label>
+                      )}
+                    </For>
+                  </div>
+                </Show>
               </Show>
             </Panel>
           </div>
