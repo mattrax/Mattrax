@@ -78,7 +78,7 @@ import {
   isAppleMailKind,
   loadCertificateMaterials,
 } from "@mattrax/mdm-core";
-import { ApnsPrivateKeyJwk } from "./apnsKey.js";
+import { ApnsPrivateKeyJwk } from "@mattrax/crypto";
 import { parseManagedCertificates } from "./managedCertificates.js";
 import {
   planAppleRestrictedSoftwareCandidates,
@@ -137,11 +137,7 @@ import { certificateDeviceIdsFor, createWindowsBackend } from "@mattrax/mdm-wind
 import { assignedApplicationIdsForDevice } from "@mattrax/mdm-core";
 import { normalizeIssuedCertificateSerial } from "@mattrax/mdm-core";
 import { isPlistObject } from "@mattrax/mdm-core";
-import type {
-  PlistInput,
-  PlistObject,
-  WebhookDestinationPolicyService,
-} from "@mattrax/mdm-core";
+import type { PlistInput, PlistObject, WebhookDestinationPolicyService } from "@mattrax/mdm-core";
 import { parseDeviceInventory } from "@mattrax/mdm-core";
 import {
   APPLE_MANAGED_LOCAL_ADMIN_USERNAME,
@@ -1022,9 +1018,7 @@ const declarationTokensForItems = (
   items: DdmDeclarationItems,
 ): Effect.Effect<DdmTokens, AppleDeclarationTokenError> => {
   const categoryToken = (category: keyof DdmDeclarationItems) =>
-    hashTokenEffect(
-      items[category].map((item) => `${item.identifier}_MTTX_${item.serverToken}`),
-    );
+    hashTokenEffect(items[category].map((item) => `${item.identifier}_MTTX_${item.serverToken}`));
 
   return Effect.all(
     {
@@ -2761,20 +2755,22 @@ const newestSuccessfulProfileCommandId = (
 ): Effect.Effect<string | null, unknown, Db> =>
   Effect.gen(function* () {
     const db = yield* Db;
-    const [row] = yield* db
-      .select({ id: s.deviceCommand.id })
-      .from(s.deviceCommand)
-      .where(
-        and(
-          eq(s.deviceCommand.deviceId, deviceId),
-          inArray(s.deviceCommand.requestType, ["InstallProfile", "RemoveProfile"]),
-          eq(s.deviceCommand.status, "succeeded"),
-        ),
-      )
-      // Tie-break on the id so two commands written in the same millisecond
-      // still resolve deterministically.
-      .orderBy(desc(s.deviceCommand.createdAt), desc(s.deviceCommand.id))
-      .limit(1);
+    const [row] = yield* (
+      db
+        .select({ id: s.deviceCommand.id })
+        .from(s.deviceCommand)
+        .where(
+          and(
+            eq(s.deviceCommand.deviceId, deviceId),
+            inArray(s.deviceCommand.requestType, ["InstallProfile", "RemoveProfile"]),
+            eq(s.deviceCommand.status, "succeeded"),
+          ),
+        )
+        // Tie-break on the id so two commands written in the same millisecond
+        // still resolve deterministically.
+        .orderBy(desc(s.deviceCommand.createdAt), desc(s.deviceCommand.id))
+        .limit(1)
+    );
 
     return row?.id ?? null;
   });
@@ -5268,11 +5264,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
                 // for another phone's watch pairing token.
                 const phone = yield* findDeviceByScope(scope, true);
 
-                if (
-                  !phone ||
-                  phone.status !== "enrolled" ||
-                  phone.dmIdentifier !== event.phoneUdid
-                )
+                if (!phone || phone.status !== "enrolled" || phone.dmIdentifier !== event.phoneUdid)
                   return yield* Effect.fail(new UnknownDevice());
 
                 // A User Enrollment (BYOD) phone is not supervised, so Apple's
@@ -7167,9 +7159,12 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
             ).pipe(Effect.mapError(internal));
 
             const token = yield* hashTokenEffect(
-              [...items.activations, ...items.configurations, ...items.assets, ...items.management].map(
-                (item) => `${item.identifier}_MTTX_${item.serverToken}`,
-              ),
+              [
+                ...items.activations,
+                ...items.configurations,
+                ...items.assets,
+                ...items.management,
+              ].map((item) => `${item.identifier}_MTTX_${item.serverToken}`),
             );
 
             if (device.ddmDeclarationsToken === token) return { _tag: "Idle" as const };
@@ -7315,7 +7310,11 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
 
       getAppleDeclarationItems: (
         scope: CheckinScope,
-      ): Effect.Effect<DdmDeclarationItems, UnknownDevice | InternalServerError, HttpClient.HttpClient> =>
+      ): Effect.Effect<
+        DdmDeclarationItems,
+        UnknownDevice | InternalServerError,
+        HttpClient.HttpClient
+      > =>
         provideDb(
           Effect.gen(function* () {
             const device = yield* requireDevice(scope);
@@ -7399,9 +7398,12 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
             ).pipe(Effect.mapError(internal));
 
             const token = yield* hashTokenEffect(
-              [...items.activations, ...items.configurations, ...items.assets, ...items.management].map(
-                (item) => `${item.identifier}_MTTX_${item.serverToken}`,
-              ),
+              [
+                ...items.activations,
+                ...items.configurations,
+                ...items.assets,
+                ...items.management,
+              ].map((item) => `${item.identifier}_MTTX_${item.serverToken}`),
             );
 
             if (device.ddmDeclarationsToken !== token)

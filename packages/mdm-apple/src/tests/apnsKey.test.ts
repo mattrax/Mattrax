@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Schema } from "effect";
-import { ApnsPrivateKeyJwk } from "../apnsKey.js";
+import { ApnsPrivateKeyJwk } from "@mattrax/crypto";
 
 const privateKey = {
   kty: "RSA",
