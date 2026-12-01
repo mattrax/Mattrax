@@ -83,6 +83,8 @@ const KNOWN_ACTIONS = [
   "member.removed",
   "entra.sync_completed",
   "entra.sync_failed",
+  "google.sync_completed",
+  "google.sync_failed",
   "sso.updated",
   "scim.token_created",
   "scim.token_revoked",

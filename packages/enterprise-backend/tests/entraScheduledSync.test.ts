@@ -346,6 +346,32 @@ describe("runScheduledEntraSync", () => {
     expect(db.store.entra_directory_sync[0]).toMatchObject({ status: "error" });
   });
 
+  it("keeps a scheduled run successful when the audit write defects", async () => {
+    const db = makeDb({
+      sso_config: [ssoRow("org-1", "entra-1")],
+      entra_directory_sync: [tenantRow()],
+    });
+
+    // A synchronous throw is a defect, not a typed failure.
+    (db as any).insert = () => {
+      throw new Error("audit insert failed");
+    };
+
+    const outcome = await Effect.runPromise(
+      runEntraDirectorySyncForTenant({
+        db,
+        graph: makeGraph({ calls: [] }),
+        organizationId: "org-1",
+        trigger: "scheduled",
+        now,
+      }),
+    );
+
+    expect(outcome).toMatchObject({ status: "ok" });
+    expect(db.store.entra_directory_sync[0]).toMatchObject({ status: "idle", lastError: null });
+    expect(db.store.audit_log).toEqual([]);
+  });
+
   it("does not duplicate a manual run's account-attributed audit event", async () => {
     const db = makeDb({
       sso_config: [ssoRow("org-1", "entra-1")],

@@ -654,6 +654,14 @@ describe("Google Workspace directory sync", () => {
     );
 
     expect(result).toMatchObject({ due: 1, succeeded: 1 });
+
+    // The same run reconciled access: the omitted person is disabled and the
+    // omitted provider group is deleted, with one audit row describing it.
+    expect(db.store.user.find((row: any) => row.id === "dir-1")).toMatchObject({
+      disabled: true,
+    });
+    expect(db.store.user_group.find((row: any) => row.id === "group-1")).toBeUndefined();
+
     expect(db.store.audit_log).toHaveLength(1);
     expect(db.store.audit_log[0]).toMatchObject({
       organizationId: "org-1",

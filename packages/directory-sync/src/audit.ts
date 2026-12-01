@@ -11,6 +11,11 @@ import type { EnterpriseDb } from "@mattrax/enterprise-core";
  * has already committed the access change, and failing the sweep because the
  * audit insert failed would leave the sync state reporting a run that did
  * happen as an error. The warning still leaves a trace in structured logs.
+ *
+ * Deliberately narrow rather than importing `writeSystemAudit` from
+ * `@mattrax/mdm-core`: that package carries the device protocol stack and is
+ * not a directory-sync dependency. Keep the actor fields in step with
+ * `writeSystemAudit` in `packages/mdm-core/src/audit.ts`.
  */
 export const recordDirectorySyncAudit = (input: {
   readonly db: EnterpriseDb;
@@ -36,7 +41,9 @@ export const recordDirectorySyncAudit = (input: {
       createdAt: input.at,
     });
   }).pipe(
-    Effect.catch((error) =>
-      Effect.logWarning("Failed to write directory sync audit entry", input.action, error),
+    // `Effect.catch` would only cover typed failures; an insert defect must
+    // not turn a completed reconciliation into a failed sweep either.
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Failed to write directory sync audit entry", input.action, cause),
     ),
   );
