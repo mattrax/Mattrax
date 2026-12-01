@@ -127,6 +127,7 @@ describe("TypeScript script compiler", () => {
       /parameter properties/,
     );
     expect(problem("@sealed class A {}")).toMatch(/decorators/);
+    expect(problem("class A { accessor value: number = 1 }")).toMatch(/accessor fields/);
   });
 
   it("rejects top-level await and explicit this parameters", () => {

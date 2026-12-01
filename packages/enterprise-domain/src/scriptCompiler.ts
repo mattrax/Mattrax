@@ -213,6 +213,10 @@ const visit = (
       fail("index signatures are not supported in scripts");
       return;
 
+    case "ClassAccessorProperty":
+      fail("accessor fields are not supported in scripts");
+      return;
+
     case "Decorator":
       fail("decorators are not supported in scripts");
       return;
@@ -382,7 +386,7 @@ export const compileScriptBody = (source: string): ScriptCompileResult => {
   try {
     const parsed = parse(source, {
       sourceType: "module",
-      plugins: ["typescript"],
+      plugins: ["typescript", "decoratorAutoAccessors"],
       allowAwaitOutsideFunction: false,
       allowReturnOutsideFunction: false,
       errorRecovery: false,
