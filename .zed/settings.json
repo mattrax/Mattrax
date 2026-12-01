@@ -1,5 +1,11 @@
 {
   "lsp": {
+    "typescript-ls": {
+      "binary": {
+        "path": "node_modules/.bin/effect-tsgo",
+        "arguments": ["tsc", "--lsp", "--stdio"]
+      }
+    },
     "oxlint": {
       "initialization_options": {
         "settings": {
@@ -76,6 +82,7 @@
     },
     "JavaScript": {
       "format_on_save": "on",
+      "language_servers": ["typescript-ls", "vtsls"],
       "prettier": {
         "allowed": false
       },
@@ -90,6 +97,7 @@
     },
     "JSX": {
       "format_on_save": "on",
+      "language_servers": ["typescript-ls", "vtsls"],
       "prettier": {
         "allowed": false
       },
@@ -194,6 +202,7 @@
     },
     "TypeScript": {
       "format_on_save": "on",
+      "language_servers": ["typescript-ls", "vtsls"],
       "prettier": {
         "allowed": false
       },
@@ -207,6 +216,7 @@
     },
     "TSX": {
       "format_on_save": "on",
+      "language_servers": ["typescript-ls", "vtsls"],
       "prettier": {
         "allowed": false
       },
