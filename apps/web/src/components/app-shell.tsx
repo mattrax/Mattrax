@@ -1045,7 +1045,7 @@ function SidebarPanel(props: {
               props.collapsed && "mx-auto size-8 justify-center px-0",
             )}
             aria-pressed={props.editing ? "true" : "false"}
-            aria-label={props.editing ? "Finish editing the sidebar" : "Edit the sidebar"}
+            aria-label={props.editing ? "Done editing the sidebar" : "Edit sidebar"}
             title={props.editing ? "Finish editing" : "Edit sidebar"}
             onClick={props.onToggleEditing}
           >
