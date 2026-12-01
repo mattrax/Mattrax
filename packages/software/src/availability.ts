@@ -105,24 +105,36 @@ export const catalogueMethodAvailability = (
             reason: "The catalogue entry is missing its package name.",
           };
     case "windows-store":
-      return {
-        status: "unsupported",
-        label: CATALOGUE_DEPLOYMENT_KIND_LABELS[method.kind],
-        reason:
-          "Windows Store delivery is not wired into the Windows management backend yet (#568).",
-      };
+      return method.packageFamilyName
+        ? { status: "ready", label: "Microsoft Store (StoreInstall)" }
+        : {
+            status: "unsupported",
+            label: CATALOGUE_DEPLOYMENT_KIND_LABELS[method.kind],
+            reason:
+              "The Microsoft Store product id is not a package family name. Add the app's Package Family Name (for example Microsoft.WindowsCalculator_8wekyb3d8bbwe) to deploy it with StoreInstall.",
+          };
     case "windows-msix":
-      return {
-        status: "unsupported",
-        label: CATALOGUE_DEPLOYMENT_KIND_LABELS[method.kind],
-        reason: "MSIX delivery is not wired into the Windows management backend yet (#568).",
-      };
+      if (!method.url)
+        return {
+          status: "unsupported",
+          label: CATALOGUE_DEPLOYMENT_KIND_LABELS[method.kind],
+          reason: "The catalogue entry has no stable MSIX URL.",
+        };
+
+      return method.packageFamilyName
+        ? { status: "ready", label: "MSIX (HostedInstall)" }
+        : {
+            status: "unsupported",
+            label: CATALOGUE_DEPLOYMENT_KIND_LABELS[method.kind],
+            reason:
+              "MSIX installs are keyed by Package Family Name. Add the package family name to the catalogue entry, or upload the MSIX and enter it on the application.",
+          };
     case "windows-exe":
       return {
         status: "unsupported",
         label: CATALOGUE_DEPLOYMENT_KIND_LABELS[method.kind],
         reason:
-          "EXE and Win32 installers need the mattraxd app path (#568); OMA-DM only installs MSIs.",
+          "An EXE or .intunewin needs per-app install/uninstall commands and detection rules, which the catalogue cannot infer from a vendor URL. Add a Win32 installer on the application and assign it; Windows MDM itself cannot run it without mattraxd.",
       };
     case "vendor-download":
       return {

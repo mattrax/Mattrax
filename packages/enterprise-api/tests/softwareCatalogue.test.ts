@@ -427,13 +427,11 @@ describe("software catalogue API", () => {
     });
   });
 
-it("queues a large install in batched statements and dedupes a repeat", async () => {
+  it("queues a large install in batched statements and dedupes a repeat", async () => {
     const { db, service, headers } = makeContext();
     const added = await runEffect(
       service.addSoftwareCatalogueTitle(request(headers), organizationId, "microsoft-edge", {
-        methods: [
-          { methodId: "windows-msi", productCode: "8A69F5D9-4B3D-4F7E-9C5A-1B2C3D4E5F60" },
-        ],
+        methods: [{ methodId: "windows-msi", productCode: "8A69F5D9-4B3D-4F7E-9C5A-1B2C3D4E5F60" }],
       }),
     );
     const applicationId = added.applications[0]!.id;
@@ -488,6 +486,29 @@ it("queues a large install in batched statements and dedupes a repeat", async ()
     ).rejects.toBeInstanceOf(EnterpriseBadRequest);
 
     expect(db.store.application).toHaveLength(0);
+  });
+
+  it("adds a Microsoft Store title when its Package Family Name is supplied", async () => {
+    const { db, service, headers } = makeContext();
+
+    const created = await runEffect(
+      service.addSoftwareCatalogueTitle(request(headers), organizationId, "windows-terminal", {
+        methods: [
+          {
+            methodId: "windows-store",
+            packageFamilyName: "Microsoft.WindowsTerminal_8wekyb3d8bbwe",
+          },
+        ],
+      }),
+    );
+
+    expect(created.applications).toHaveLength(1);
+    expect(db.store.application[0]).toMatchObject({
+      platform: "win",
+      source: "store",
+      bundleId: "Microsoft.WindowsTerminal_8wekyb3d8bbwe",
+      storeId: "9N0DX20HK701",
+    });
   });
 
   it("requires a ProductCode for a Windows MSI", async () => {

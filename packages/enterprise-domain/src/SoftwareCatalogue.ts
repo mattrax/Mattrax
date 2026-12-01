@@ -91,6 +91,11 @@ export const AddCatalogueTitleRequest = Schema.Struct({
       methodId: Schema.String,
       /** Required for a Windows MSI whose ProductCode the vendor rotates. */
       productCode: Schema.optional(NullableString),
+      /**
+       * Required for Microsoft Store and MSIX methods. The catalogue stores a
+       * Store product id, but the MDM nodes are keyed by Package Family Name.
+       */
+      packageFamilyName: Schema.optional(NullableString),
       /** Optional installer version; Windows MSI defaults to 1.0.0. */
       version: Schema.optional(NullableString),
     }),

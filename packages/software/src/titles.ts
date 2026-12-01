@@ -75,7 +75,7 @@ const windowsStore = (microsoftStoreId: string, note?: string): CatalogueDeploym
   microsoftStoreId,
   note:
     note ??
-    "Microsoft Store/MSIX delivery is not wired into the Windows MDM path yet (#568). The listing is recorded so the title can be added without re-research.",
+    "Microsoft Store installs use EnterpriseModernAppManagement StoreInstall, which is keyed by Package Family Name. Enter that family name when adding the title; the Store product id is metadata.",
 });
 
 const windowsExe = (url: string, note?: string): CatalogueDeployment => ({
@@ -86,7 +86,7 @@ const windowsExe = (url: string, note?: string): CatalogueDeployment => ({
   url,
   note:
     note ??
-    "The vendor ships an EXE, which needs the Win32 app path (mattraxd install commands) tracked in #568. It cannot be installed over OMA-DM.",
+    "The vendor ships an EXE. Windows MDM cannot run it; add a Win32 installer with install/uninstall commands and detection rules once the mattraxd application channel is available.",
 });
 
 const windowsMsix = (url: string, note?: string): CatalogueDeployment => ({
@@ -97,7 +97,7 @@ const windowsMsix = (url: string, note?: string): CatalogueDeployment => ({
   url,
   note:
     note ??
-    "MSIX delivery through EnterpriseModernAppManagement is tracked in #568; the file is recorded so packaging work does not start from scratch.",
+    "MSIX installs through EnterpriseModernAppManagement HostedInstall. Enter the package's Package Family Name, or upload the MSIX on the application and add it there.",
 });
 
 const vendorDownload = (
@@ -283,7 +283,7 @@ export const CATALOGUE_TITLES: ReadonlyArray<CatalogueTitle> = [
       windowsStore("XP8BT8DW290MPQ"),
       windowsMsix(
         "https://go.microsoft.com/fwlink/?linkid=2196106",
-        "Microsoft ships Teams as an MSIX bootstrapper. MSIX delivery is part of #568.",
+        "Microsoft ships Teams as an MSIX bootstrapper. MSIX delivery needs the package's family name and an MSIX package URL.",
       ),
       ...iosPlay("1113153706", "com.microsoft.skype.teams", "com.microsoft.teams"),
     ],
@@ -722,7 +722,7 @@ export const CATALOGUE_TITLES: ReadonlyArray<CatalogueTitle> = [
     name: "Windows Terminal",
     vendor: "Microsoft",
     description:
-      "Microsoft's tabbed terminal for Windows. Distributed through the Microsoft Store/MSIX, which needs the Windows Store path (#568).",
+      "Microsoft's tabbed terminal for Windows. Distributed through the Microsoft Store/MSIX; add its Package Family Name to deploy it.",
     category: "developer",
     aliases: ["terminal", "windows terminal", "wt"],
     website: "https://aka.ms/terminal",

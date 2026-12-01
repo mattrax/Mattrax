@@ -24,6 +24,11 @@ export type CatalogueMethodSelection = {
   readonly methodId: string;
   /** Required when the method reports `needs-product-code`. */
   readonly productCode?: string;
+  /**
+   * Required for Store/MSIX delivery. The catalogue carries a Store product
+   * id, but the MDM nodes are keyed by package family name.
+   */
+  readonly packageFamilyName?: string;
   /** Optional installer version, particularly for a Windows MSI. */
   readonly version?: string;
 };
@@ -108,13 +113,19 @@ export const planCatalogueAddition = (input: {
 
     seen.add(selection.methodId);
 
-    const method = title.deployments.find((candidate) => candidate.id === selection.methodId);
+    const found = title.deployments.find((candidate) => candidate.id === selection.methodId);
 
-    if (!method)
+    if (!found)
       return {
         ok: false,
         problem: '"' + title.name + '" has no deployment method "' + selection.methodId + '"',
       };
+
+    const suppliedFamilyName = selection.packageFamilyName?.trim();
+    const method: CatalogueDeployment =
+      suppliedFamilyName && (found.kind === "windows-store" || found.kind === "windows-msix")
+        ? { ...found, packageFamilyName: suppliedFamilyName }
+        : found;
 
     const availability = catalogueMethodAvailability(method);
 
@@ -205,6 +216,60 @@ export const planCatalogueAddition = (input: {
           notes: provenanceNotes(title, method),
         });
         break;
+      case "windows-store":
+        if (!method.packageFamilyName)
+          return {
+            ok: false,
+            problem:
+              methodName(method) +
+              " needs a Package Family Name; the Microsoft Store product id cannot be installed over MDM",
+          };
+
+        applications.push({
+          methodId: method.id,
+          kind: method.kind,
+          platform: "win",
+          target: method.target,
+          name: applicationName(title, method),
+          source: "store",
+          // The CSP node is keyed by PFN; keep the product id alongside it.
+          bundleId: method.packageFamilyName,
+          manifestUrl: null,
+          storeId: method.microsoftStoreId ?? null,
+          version,
+          notes: provenanceNotes(title, method),
+        });
+        break;
+      case "windows-msix":
+        if (!method.packageFamilyName)
+          return {
+            ok: false,
+            problem:
+              methodName(method) +
+              " needs a Package Family Name so Windows can address the HostedInstall node",
+          };
+
+        applications.push({
+          methodId: method.id,
+          kind: method.kind,
+          platform: "win",
+          target: method.target,
+          name: applicationName(title, method),
+          source: "manifest",
+          bundleId: method.packageFamilyName,
+          manifestUrl: method.url!,
+          storeId: null,
+          version,
+          notes: provenanceNotes(title, method),
+        });
+        break;
+      case "windows-exe":
+        return {
+          ok: false,
+          problem:
+            methodName(method) +
+            " needs install/uninstall commands and detection rules. Add a Win32 installer on the application instead of adding this catalogue method directly.",
+        };
       case "android-play":
         applications.push({
           methodId: method.id,

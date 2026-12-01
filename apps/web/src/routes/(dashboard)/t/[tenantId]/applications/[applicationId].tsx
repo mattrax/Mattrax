@@ -112,6 +112,18 @@ const installerFromDraft = (
   storeId: draft.storeId || null,
   minOsVersion: draft.minOsVersion || null,
   requiredCapability: draft.requiredCapability || null,
+  windowsKind: draft.windowsKind || null,
+  installCommand: draft.installCommand || null,
+  uninstallCommand: draft.uninstallCommand || null,
+  installContext: draft.platform === "win" ? draft.installContext : null,
+  detectionRules: previous?.detectionRules ?? null,
+  dependencies: draft.dependencies
+    ? draft.dependencies
+        .split("\n")
+        .map((value) => value.trim())
+        .filter(Boolean)
+    : null,
+  successReturnCodes: previous?.successReturnCodes ?? null,
   priority: Number(draft.priority) || 0,
 });
 
@@ -137,7 +149,7 @@ const identityFieldLabel = (platform: "apple" | "win" | "android" | undefined): 
     case "android":
       return "Managed Google Play package";
     case "win":
-      return "MSI ProductCode";
+      return "ProductCode / Package family name";
     default:
       return "Bundle / package ID";
   }
@@ -146,7 +158,7 @@ const identityFieldLabel = (platform: "apple" | "win" | "android" | undefined): 
 const installMechanismLabel = (platform: "apple" | "win" | "android" | undefined): string => {
   switch (platform) {
     case "win":
-      return "EnterpriseDesktopAppManagement (MSI)";
+      return "EnterpriseDesktopAppManagement (MSI) or EnterpriseModernAppManagement (MSIX, Store)";
     case "android":
       return "Managed Google Play policy";
     default:
@@ -1013,6 +1025,13 @@ export default function ApplicationDetailPage() {
                                 storeId: "",
                                 minOsVersion: "",
                                 requiredCapability: "",
+                                windowsKind: "",
+                                installCommand: "",
+                                uninstallCommand: "",
+                                installContext: "system",
+                                detectionRules: "",
+                                dependencies: "",
+                                successReturnCodes: "0, 3010",
                                 priority: "0",
                               },
                             ])
@@ -1211,6 +1230,159 @@ export default function ApplicationDetailPage() {
                                   }
                                 />
                               </Field>
+                              <Show when={installer.platform === "win"}>
+                                <Field
+                                  label="Windows package"
+                                  hint="MSI, MSIX/AppX, Microsoft Store, or Win32"
+                                >
+                                  <NativeSelect
+                                    disabled={!writable()}
+                                    value={installer.windowsKind}
+                                    onChange={(event) =>
+                                      setInstallers((current) =>
+                                        current.map((item, itemIndex) =>
+                                          itemIndex === index()
+                                            ? {
+                                                ...item,
+                                                windowsKind: event.currentTarget
+                                                  .value as InstallerDraft["windowsKind"],
+                                              }
+                                            : item,
+                                        ),
+                                      )
+                                    }
+                                  >
+                                    <option value="">Infer from source / file</option>
+                                    <option value="msi">MSI (OMA-DM)</option>
+                                    <option value="msix">MSIX (HostedInstall)</option>
+                                    <option value="appx">AppX (HostedInstall)</option>
+                                    <option value="store">Microsoft Store (StoreInstall)</option>
+                                    <option value="win32">Win32 / .intunewin (mattraxd)</option>
+                                  </NativeSelect>
+                                </Field>
+                                <Field label="Install context">
+                                  <NativeSelect
+                                    disabled={!writable()}
+                                    value={installer.installContext}
+                                    onChange={(event) =>
+                                      setInstallers((current) =>
+                                        current.map((item, itemIndex) =>
+                                          itemIndex === index()
+                                            ? {
+                                                ...item,
+                                                installContext: event.currentTarget
+                                                  .value as InstallerDraft["installContext"],
+                                              }
+                                            : item,
+                                        ),
+                                      )
+                                    }
+                                  >
+                                    <option value="system">Device (system)</option>
+                                    <option value="user">User</option>
+                                  </NativeSelect>
+                                </Field>
+                                <Field
+                                  label="Dependencies"
+                                  hint="One HTTPS MSIX framework URL per line"
+                                >
+                                  <textarea
+                                    class="min-h-16 w-full rounded-md border border-border bg-background px-2.5 py-2 font-mono text-xs"
+                                    disabled={!writable()}
+                                    value={installer.dependencies}
+                                    onInput={(event) =>
+                                      setInstallers((current) =>
+                                        current.map((item, itemIndex) =>
+                                          itemIndex === index()
+                                            ? { ...item, dependencies: event.currentTarget.value }
+                                            : item,
+                                        ),
+                                      )
+                                    }
+                                  />
+                                </Field>
+                                <Field
+                                  label="Install command"
+                                  hint="Win32 only; run by the on-device executor"
+                                >
+                                  <Input
+                                    disabled={!writable()}
+                                    value={installer.installCommand}
+                                    onInput={(event) =>
+                                      setInstallers((current) =>
+                                        current.map((item, itemIndex) =>
+                                          itemIndex === index()
+                                            ? { ...item, installCommand: event.currentTarget.value }
+                                            : item,
+                                        ),
+                                      )
+                                    }
+                                  />
+                                </Field>
+                                <Field label="Uninstall command" hint="Win32 only">
+                                  <Input
+                                    disabled={!writable()}
+                                    value={installer.uninstallCommand}
+                                    onInput={(event) =>
+                                      setInstallers((current) =>
+                                        current.map((item, itemIndex) =>
+                                          itemIndex === index()
+                                            ? {
+                                                ...item,
+                                                uninstallCommand: event.currentTarget.value,
+                                              }
+                                            : item,
+                                        ),
+                                      )
+                                    }
+                                  />
+                                </Field>
+                                <Field
+                                  label="Success exit codes"
+                                  hint="Comma-separated; Win32 defaults to 0 and 3010"
+                                >
+                                  <Input
+                                    disabled={!writable()}
+                                    value={installer.successReturnCodes}
+                                    onInput={(event) =>
+                                      setInstallers((current) =>
+                                        current.map((item, itemIndex) =>
+                                          itemIndex === index()
+                                            ? {
+                                                ...item,
+                                                successReturnCodes: event.currentTarget.value,
+                                              }
+                                            : item,
+                                        ),
+                                      )
+                                    }
+                                  />
+                                </Field>
+                                <div class="sm:col-span-2">
+                                  <Field
+                                    label="Detection rules"
+                                    hint='One JSON object per line, e.g. {"type":"file","path":"C:\\Program Files\\App\\app.exe"}'
+                                  >
+                                    <textarea
+                                      class="min-h-20 w-full rounded-md border border-border bg-background px-2.5 py-2 font-mono text-xs"
+                                      disabled={!writable()}
+                                      value={installer.detectionRules}
+                                      onInput={(event) =>
+                                        setInstallers((current) =>
+                                          current.map((item, itemIndex) =>
+                                            itemIndex === index()
+                                              ? {
+                                                  ...item,
+                                                  detectionRules: event.currentTarget.value,
+                                                }
+                                              : item,
+                                          ),
+                                        )
+                                      }
+                                    />
+                                  </Field>
+                                </div>
+                              </Show>
                             </div>
                             <Show when={installer.source === "upload"}>
                               <div class="flex flex-wrap items-center gap-2">

@@ -66,6 +66,7 @@ const vendorUrlCaveat = (kind: string) =>
 type Availability =
   | { status: "ready"; label: string }
   | { status: "needs-product-code"; label: string }
+  | { status: "needs-family-name"; label: string }
   | { status: "needs-upload"; label: string }
   | { status: "unsupported"; label: string; reason: string };
 
@@ -91,23 +92,19 @@ const availability = (method: CatalogueDeployment): Availability => {
     case "android-play":
       return { status: "ready", label: "Managed Google Play" };
     case "windows-store":
-      return {
-        status: "unsupported",
-        label: "Microsoft Store",
-        reason:
-          "Windows Store delivery is not wired into the Windows management backend yet (issue 568).",
-      };
+      return method.packageFamilyName
+        ? { status: "ready", label: "Microsoft Store (StoreInstall)" }
+        : { status: "needs-family-name", label: "Microsoft Store (StoreInstall)" };
     case "windows-msix":
-      return {
-        status: "unsupported",
-        label: "MSIX package",
-        reason: "MSIX delivery is not wired into the Windows management backend yet (issue 568).",
-      };
+      return method.packageFamilyName
+        ? { status: "ready", label: "MSIX (HostedInstall)" }
+        : { status: "needs-family-name", label: "MSIX (HostedInstall)" };
     case "windows-exe":
       return {
         status: "unsupported",
         label: "Vendor EXE",
-        reason: "EXE and Win32 installers need the mattraxd app path (issue 568).",
+        reason:
+          "An EXE needs per-app install/uninstall commands and detection rules. Add a Win32 installer on the application; Windows MDM cannot run it without mattraxd.",
       };
     default:
       return {
@@ -125,6 +122,8 @@ const statusBadge = (value: Availability) => {
       return <Badge variant="outline">Ready</Badge>;
     case "needs-product-code":
       return <Badge variant="secondary">ProductCode needed</Badge>;
+    case "needs-family-name":
+      return <Badge variant="secondary">Family name needed</Badge>;
     case "needs-upload":
       return <Badge variant="secondary">Upload needed</Badge>;
     default:
@@ -155,9 +154,7 @@ export const route = {
       {
         permission: "applications.read",
         load: () =>
-          queryClient.ensureQueryData(
-            enterpriseQueries.softwareCatalogueTitle(tenantId, titleId),
-          ),
+          queryClient.ensureQueryData(enterpriseQueries.softwareCatalogueTitle(tenantId, titleId)),
       },
     ]);
   },
@@ -173,6 +170,7 @@ export default function SoftwareCatalogueTitlePage() {
 
   const [selected, setSelected] = createSignal<ReadonlyArray<string>>([]);
   const [productCodes, setProductCodes] = createSignal<Record<string, string>>({});
+  const [familyNames, setFamilyNames] = createSignal<Record<string, string>>({});
   const [versions, setVersions] = createSignal<Record<string, string>>({});
 
   const title = () => detail.data?.title;
@@ -195,9 +193,16 @@ export default function SoftwareCatalogueTitlePage() {
       const method = title()?.deployments.find((deployment) => deployment.id === methodId);
 
       if (!method) return false;
-      if (availability(method).status !== "needs-product-code") return true;
 
-      return (productCodes()[methodId] ?? "").trim().length > 0;
+      const state = availability(method);
+
+      if (state.status === "needs-product-code")
+        return (productCodes()[methodId] ?? "").trim().length > 0;
+
+      if (state.status === "needs-family-name")
+        return (familyNames()[methodId] ?? "").trim().length > 0;
+
+      return true;
     });
   };
 
@@ -246,6 +251,7 @@ export default function SoftwareCatalogueTitlePage() {
         methods: selected().map((methodId) => ({
           methodId,
           productCode: productCodes()[methodId]?.trim() || null,
+          packageFamilyName: familyNames()[methodId]?.trim() || null,
           version: versions()[methodId]?.trim() || null,
         })),
       }),
@@ -342,7 +348,9 @@ export default function SoftwareCatalogueTitlePage() {
                         <span class="text-muted-foreground/40" aria-hidden="true">
                           ·
                         </span>
-                        <span>Catalogue checked {formatCatalogueVerifiedAt(detail.data?.verifiedAt)}</span>
+                        <span>
+                          Catalogue checked {formatCatalogueVerifiedAt(detail.data?.verifiedAt)}
+                        </span>
                       </Show>
                     </>
                   }
@@ -446,13 +454,8 @@ export default function SoftwareCatalogueTitlePage() {
                     <Show when={current().notes}>
                       <Panel title="Notes and limits">
                         <div class="flex gap-2.5 text-muted-foreground">
-                          <Info
-                            class="mt-0.5 size-4 shrink-0"
-                            aria-hidden="true"
-                          />
-                          <p class="text-xs leading-5 text-muted-foreground">
-                            {current().notes}
-                          </p>
+                          <Info class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                          <p class="text-xs leading-5 text-muted-foreground">{current().notes}</p>
                         </div>
                       </Panel>
                     </Show>
@@ -468,10 +471,7 @@ export default function SoftwareCatalogueTitlePage() {
                           when={current().deployments.some((method) => selectable(method))}
                           fallback={
                             <div class="flex gap-2.5 rounded-lg border border-border bg-surface px-3 py-2.5 text-muted-foreground">
-                              <CircleAlert
-                                class="mt-0.5 size-4 shrink-0"
-                                aria-hidden="true"
-                              />
+                              <CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
                               <p class="text-xs leading-5 text-muted-foreground">
                                 No method for this title can be deployed by Mattrax yet. The vendor
                                 links and identifiers are recorded for when the delivery path lands
@@ -515,6 +515,33 @@ export default function SoftwareCatalogueTitlePage() {
                                         </span>
                                       </span>
                                     </label>
+                                    <Show when={state.status === "needs-family-name" && checked()}>
+                                      <div class="space-y-2 px-3 pb-3 pl-10">
+                                        <div>
+                                          <label
+                                            for={"family-name-" + method.id}
+                                            class="mb-1 block text-xs font-medium text-muted-foreground"
+                                          >
+                                            Package Family Name
+                                          </label>
+                                          <Input
+                                            id={"family-name-" + method.id}
+                                            value={familyNames()[method.id] ?? ""}
+                                            placeholder="Microsoft.WindowsCalculator_8wekyb3d8bbwe"
+                                            onInput={(event) =>
+                                              setFamilyNames((current) => ({
+                                                ...current,
+                                                [method.id]: event.currentTarget.value,
+                                              }))
+                                            }
+                                          />
+                                          <p class="mt-1 text-xs text-muted-foreground">
+                                            Windows MDM nodes are keyed by this name, not the Store
+                                            product id.
+                                          </p>
+                                        </div>
+                                      </div>
+                                    </Show>
                                     <Show when={state.status === "needs-product-code" && checked()}>
                                       <div class="space-y-2 px-3 pb-3 pl-10">
                                         <div>

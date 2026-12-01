@@ -186,7 +186,50 @@ describe("catalogue add plan", () => {
     });
 
     expect(result).toMatchObject({ ok: false });
-    if (!result.ok) expect(result.problem).toContain("#568");
+    if (!result.ok) expect(result.problem).toContain("Package Family Name");
+  });
+
+  it("plans a Windows Store install from a package family name", () => {
+    const result = planCatalogueAddition({
+      titleId: "windows-terminal",
+      methods: [
+        {
+          methodId: "windows-store",
+          packageFamilyName: "Microsoft.WindowsTerminal_8wekyb3d8bbwe",
+        },
+      ],
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    expect(result.applications[0]).toMatchObject({
+      platform: "win",
+      source: "store",
+      bundleId: "Microsoft.WindowsTerminal_8wekyb3d8bbwe",
+      storeId: "9N0DX20HK701",
+    });
+  });
+
+  it("plans an MSIX HostedInstall from a package family name", () => {
+    const result = planCatalogueAddition({
+      titleId: "microsoft-teams",
+      methods: [
+        {
+          methodId: "windows-msix",
+          packageFamilyName: "MSTeams_8wekyb3d8bbwe",
+        },
+      ],
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    expect(result.applications[0]).toMatchObject({
+      platform: "win",
+      source: "manifest",
+      bundleId: "MSTeams_8wekyb3d8bbwe",
+    });
   });
 
   it("rejects empty, duplicate and unknown selections", () => {

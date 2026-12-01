@@ -3,6 +3,7 @@ import type {
   ApplicationNode,
   PatchApplicationAssignmentsRequest,
   SaveApplicationRequest,
+  WindowsDetectionRule,
 } from "@mattrax/enterprise-domain/client";
 
 /** The editor's installer row, with blank text for absent optional values. */
@@ -16,7 +17,45 @@ export type InstallerDraft = {
   storeId: string;
   minOsVersion: string;
   requiredCapability: string;
+  /** Windows delivery mechanism; empty means infer from the source/file. */
+  windowsKind: "" | "msi" | "msix" | "appx" | "store" | "win32";
+  installCommand: string;
+  uninstallCommand: string;
+  installContext: "system" | "user";
+  /** One JSON detection rule per line; see the Win32 fields in the dashboard. */
+  detectionRules: string;
+  /** One HTTPS dependency URL per line (MSIX framework packages). */
+  dependencies: string;
+  /** Comma-separated Win32 exit codes treated as success. */
+  successReturnCodes: string;
   priority: string;
+};
+
+const parseDetectionRules = (value: string): WindowsDetectionRule[] | null => {
+  const lines = value
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  if (lines.length === 0) return null;
+
+  try {
+    return lines.map((line) => JSON.parse(line) as WindowsDetectionRule);
+  } catch {
+    return null;
+  }
+};
+
+const parseSuccessReturnCodes = (value: string) => {
+  const codes = value
+    .split(",")
+    .map((code) => code.trim())
+    .filter(Boolean)
+    .map(Number);
+
+  return codes.length > 0 && codes.every((code) => Number.isSafeInteger(code) && code >= 0)
+    ? codes
+    : null;
 };
 
 export type ApplicationAssignmentPatch = PatchApplicationAssignmentsRequest;
@@ -97,6 +136,13 @@ const installerDraftSignature = (installer: InstallerDraft) =>
     installer.storeId.trim(),
     installer.minOsVersion.trim(),
     installer.requiredCapability.trim(),
+    installer.windowsKind,
+    installer.installCommand.trim(),
+    installer.uninstallCommand.trim(),
+    installer.installContext,
+    installer.detectionRules.trim(),
+    installer.dependencies.trim(),
+    installer.successReturnCodes.trim(),
     Number(installer.priority) || 0,
   ]);
 
@@ -120,6 +166,18 @@ const installerDraftPayload = (installer: InstallerDraft) => ({
   storeId: installer.storeId || null,
   minOsVersion: installer.minOsVersion || null,
   requiredCapability: installer.requiredCapability || null,
+  windowsKind: installer.windowsKind || null,
+  installCommand: installer.installCommand || null,
+  uninstallCommand: installer.uninstallCommand || null,
+  installContext: installer.platform === "win" ? installer.installContext : null,
+  detectionRules: parseDetectionRules(installer.detectionRules),
+  dependencies:
+    installer.dependencies
+      .split("\n")
+      .map((value) => value.trim())
+      .filter(Boolean)
+      .map((value) => value) || null,
+  successReturnCodes: parseSuccessReturnCodes(installer.successReturnCodes),
   priority: Number(installer.priority) || 0,
 });
 
@@ -158,6 +216,13 @@ export const installerDraft = (value: ApplicationNode["installers"][number]): In
   storeId: value.storeId ?? "",
   minOsVersion: value.minOsVersion ?? "",
   requiredCapability: value.requiredCapability ?? "",
+  windowsKind: value.windowsKind ?? "",
+  installCommand: value.installCommand ?? "",
+  uninstallCommand: value.uninstallCommand ?? "",
+  installContext: value.installContext ?? "system",
+  detectionRules: (value.detectionRules ?? []).map((rule) => JSON.stringify(rule)).join("\n"),
+  dependencies: (value.dependencies ?? []).join("\n"),
+  successReturnCodes: (value.successReturnCodes ?? [0, 3010]).join(", "),
   priority: String(value.priority),
 });
 
