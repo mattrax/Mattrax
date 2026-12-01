@@ -71,6 +71,21 @@ const exportMetadata = (
   }
 };
 
+/** Drizzle builders are yieldable, but `Effect.all` needs real Effects. */
+const queryEffect = <A, E, R>(builder: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+  Effect.gen(function* () {
+    return yield* builder;
+  });
+
+/** Run independent reads with bounded concurrency and keep the object keys. */
+const readAll = <T extends Record<string, Effect.Effect<unknown, unknown, unknown>>>(reads: T) =>
+  Effect.all(
+    Object.fromEntries(Object.entries(reads).map(([key, value]) => [key, queryEffect(value)])) as {
+      [K in keyof T]: T[K];
+    },
+    { concurrency: 6 },
+  );
+
 /**
  * Build the versioned tenant bundle shared by the download endpoint and the
  * scheduled/manual backup job. The shape is deliberately unchanged from the
@@ -84,34 +99,186 @@ export const buildTenantExport = (
   Effect.gen(function* () {
     const organizationId = organization.id;
 
-    const members = yield* db
-      .select()
-      .from(schema.member)
-      .where(eq(schema.member.organizationId, organizationId));
+    // Independent reads run together in waves. The bundle shape is unchanged;
+    // only the wall-clock cost for a large tenant changes.
+    const {
+      members,
+      directoryUserRows,
+      groups,
+      policies,
+      applications,
+      enrollment,
+      preRegistrations,
+      certificates,
+      auditRows,
+    } = yield* readAll({
+      members: db
+        .select()
+        .from(schema.member)
+        .where(eq(schema.member.organizationId, organizationId)),
+      directoryUserRows: db
+        .select({
+          id: schema.user.id,
+          email: schema.user.email,
+          name: schema.user.name,
+          externalId: schema.user.externalId,
+          source: schema.user.source,
+          disabled: schema.user.disabled,
+        })
+        .from(schema.user)
+        .where(eq(schema.user.organizationId, organizationId))
+        .orderBy(asc(schema.user.email), asc(schema.user.id)),
+      groups: db
+        .select()
+        .from(schema.enterpriseGroup)
+        .where(eq(schema.enterpriseGroup.organizationId, organizationId)),
+      policies: db
+        .select()
+        .from(schema.policy)
+        .where(eq(schema.policy.organizationId, organizationId)),
+      applications: db
+        .select()
+        .from(schema.application)
+        .where(eq(schema.application.organizationId, organizationId)),
+      enrollment: db.query.enterpriseEnrollment.findFirst({
+        where: { organizationId },
+      }),
+      preRegistrations: db
+        .select()
+        .from(schema.devicePreRegistration)
+        .where(eq(schema.devicePreRegistration.organizationId, organizationId)),
+      certificates: db
+        .select()
+        .from(schema.scepIssuedCertificate)
+        .where(eq(schema.scepIssuedCertificate.organizationId, organizationId)),
+      auditRows: options.includeAudit
+        ? db
+            .select()
+            .from(schema.auditLog)
+            .where(eq(schema.auditLog.organizationId, organizationId))
+            .orderBy(desc(schema.auditLog.createdAt))
+            .limit(TENANT_EXPORT_MAX_ROWS + 1)
+        : Effect.succeed<ReadonlyArray<typeof schema.auditLog.$inferSelect>>([]),
+    });
 
     const userIds = [...new Set(members.map((member) => member.accountId))];
+    const groupIds = groups.map((group) => group.id);
+    const policyIds = policies.map((policy) => policy.id);
+    const applicationIds = applications.map((application) => application.id);
+    const applicationIdSet = new Set(applicationIds);
 
-    const users = userIds.length
-      ? yield* db
-          .select({ id: schema.account.id, name: schema.account.name, email: schema.account.email })
-          .from(schema.account)
-          .where(inArray(schema.account.id, userIds))
-      : [];
+    const {
+      users,
+      userPolicyRows,
+      userGroupPolicyRows,
+      installers,
+      groupDevices,
+      groupChildren,
+      groupExclusions,
+      devicePolicies,
+      applicationDevices,
+      applicationUserGroups,
+      groupPolicies,
+      configurations,
+      applicationGroups,
+    } = yield* readAll({
+      users: userIds.length
+        ? db
+            .select({
+              id: schema.account.id,
+              name: schema.account.name,
+              email: schema.account.email,
+            })
+            .from(schema.account)
+            .where(inArray(schema.account.id, userIds))
+        : Effect.succeed([]),
+      userPolicyRows: policyIds.length
+        ? db
+            .select()
+            .from(schema.userPolicy)
+            .where(
+              and(
+                eq(schema.userPolicy.organizationId, organizationId),
+                inArray(schema.userPolicy.policyId, policyIds),
+              ),
+            )
+        : Effect.succeed([]),
+      userGroupPolicyRows: policyIds.length
+        ? db
+            .select()
+            .from(schema.userGroupPolicy)
+            .where(
+              and(
+                eq(schema.userGroupPolicy.organizationId, organizationId),
+                inArray(schema.userGroupPolicy.policyId, policyIds),
+              ),
+            )
+        : Effect.succeed([]),
+      installers: applicationIds.length
+        ? db
+            .select()
+            .from(schema.applicationInstaller)
+            .where(inArray(schema.applicationInstaller.applicationId, applicationIds))
+        : Effect.succeed([]),
+      groupDevices: groupIds.length
+        ? db.select().from(schema.groupDevice).where(inArray(schema.groupDevice.groupId, groupIds))
+        : Effect.succeed([]),
+      groupChildren: groupIds.length
+        ? db
+            .select()
+            .from(schema.groupGroup)
+            .where(inArray(schema.groupGroup.parentGroupId, groupIds))
+        : Effect.succeed([]),
+      groupExclusions: groupIds.length
+        ? db
+            .select()
+            .from(schema.groupExclusion)
+            .where(inArray(schema.groupExclusion.groupId, groupIds))
+        : Effect.succeed([]),
+      devicePolicies: policyIds.length
+        ? db
+            .select()
+            .from(schema.devicePolicy)
+            .where(inArray(schema.devicePolicy.policyId, policyIds))
+        : Effect.succeed([]),
+      applicationDevices: applicationIds.length
+        ? db
+            .select()
+            .from(schema.applicationDevice)
+            .where(inArray(schema.applicationDevice.applicationId, applicationIds))
+        : Effect.succeed([]),
+      applicationUserGroups: applicationIds.length
+        ? db
+            .select({
+              applicationId: schema.userGroupApplication.applicationId,
+              groupId: schema.userGroupApplication.groupId,
+            })
+            .from(schema.userGroupApplication)
+            .where(
+              and(
+                eq(schema.userGroupApplication.organizationId, organizationId),
+                inArray(schema.userGroupApplication.applicationId, applicationIds),
+              ),
+            )
+        : Effect.succeed([]),
+      groupPolicies: groupIds.length
+        ? db.select().from(schema.groupPolicy).where(inArray(schema.groupPolicy.groupId, groupIds))
+        : Effect.succeed([]),
+      configurations: policyIds.length
+        ? db
+            .select()
+            .from(schema.configuration)
+            .where(inArray(schema.configuration.policyId, policyIds))
+        : Effect.succeed([]),
+      applicationGroups: applicationIds.length
+        ? db
+            .select()
+            .from(schema.applicationGroup)
+            .where(inArray(schema.applicationGroup.applicationId, applicationIds))
+        : Effect.succeed([]),
+    });
 
     const usersById = new Map(users.map((user) => [user.id, user]));
-
-    const directoryUserRows = yield* db
-      .select({
-        id: schema.user.id,
-        email: schema.user.email,
-        name: schema.user.name,
-        externalId: schema.user.externalId,
-        source: schema.user.source,
-        disabled: schema.user.disabled,
-      })
-      .from(schema.user)
-      .where(eq(schema.user.organizationId, organizationId))
-      .orderBy(asc(schema.user.email), asc(schema.user.id));
 
     const directoryUsers: TenantExportDirectoryUser[] = directoryUserRows.map(
       ({ email, name, externalId, source, disabled }) => ({
@@ -127,59 +294,6 @@ export const buildTenantExport = (
       directoryUserRows.map((user) => [user.id, { id: user.id, email: user.email }]),
     );
 
-    const groups = yield* db
-      .select()
-      .from(schema.enterpriseGroup)
-      .where(eq(schema.enterpriseGroup.organizationId, organizationId));
-
-    const groupIds = groups.map((group) => group.id);
-
-    const policies = yield* db
-      .select()
-      .from(schema.policy)
-      .where(eq(schema.policy.organizationId, organizationId));
-
-    const policyIds = policies.map((policy) => policy.id);
-
-    const userPolicyRows = policyIds.length
-      ? yield* db
-          .select()
-          .from(schema.userPolicy)
-          .where(
-            and(
-              eq(schema.userPolicy.organizationId, organizationId),
-              inArray(schema.userPolicy.policyId, policyIds),
-            ),
-          )
-      : [];
-
-    const userGroupPolicyRows = policyIds.length
-      ? yield* db
-          .select()
-          .from(schema.userGroupPolicy)
-          .where(
-            and(
-              eq(schema.userGroupPolicy.organizationId, organizationId),
-              inArray(schema.userGroupPolicy.policyId, policyIds),
-            ),
-          )
-      : [];
-
-    const applications = yield* db
-      .select()
-      .from(schema.application)
-      .where(eq(schema.application.organizationId, organizationId));
-
-    const applicationIds = applications.map((application) => application.id);
-    const applicationIdSet = new Set(applicationIds);
-
-    const installers = applicationIds.length
-      ? yield* db
-          .select()
-          .from(schema.applicationInstaller)
-          .where(inArray(schema.applicationInstaller.applicationId, applicationIds))
-      : [];
-
     const installersByApplication = new Map<string, typeof installers>();
 
     for (const installer of installers) {
@@ -189,59 +303,9 @@ export const buildTenantExport = (
       installersByApplication.set(installer.applicationId, current);
     }
 
-    const groupDevices = groupIds.length
-      ? yield* db
-          .select()
-          .from(schema.groupDevice)
-          .where(inArray(schema.groupDevice.groupId, groupIds))
-      : [];
-
-    const groupChildren = groupIds.length
-      ? yield* db
-          .select()
-          .from(schema.groupGroup)
-          .where(inArray(schema.groupGroup.parentGroupId, groupIds))
-      : [];
-
-    const groupExclusions = groupIds.length
-      ? yield* db
-          .select()
-          .from(schema.groupExclusion)
-          .where(inArray(schema.groupExclusion.groupId, groupIds))
-      : [];
-
     // Direct device assignments are not derived from group membership, so they
     // need their own reads. Their devices are exported too, so a restore can
     // re-link them (or fall back to the serial when ids changed).
-    const devicePolicies = policyIds.length
-      ? yield* db
-          .select()
-          .from(schema.devicePolicy)
-          .where(inArray(schema.devicePolicy.policyId, policyIds))
-      : [];
-
-    const applicationDevices = applicationIds.length
-      ? yield* db
-          .select()
-          .from(schema.applicationDevice)
-          .where(inArray(schema.applicationDevice.applicationId, applicationIds))
-      : [];
-
-    const applicationUserGroups = applicationIds.length
-      ? yield* db
-          .select({
-            applicationId: schema.userGroupApplication.applicationId,
-            groupId: schema.userGroupApplication.groupId,
-          })
-          .from(schema.userGroupApplication)
-          .where(
-            and(
-              eq(schema.userGroupApplication.organizationId, organizationId),
-              inArray(schema.userGroupApplication.applicationId, applicationIds),
-            ),
-          )
-      : [];
-
     const deviceIds = [
       ...new Set([
         // Inherited rows are re-derived from the child edges on restore.
@@ -272,13 +336,6 @@ export const buildTenantExport = (
 
     const devicesById = new Map(devices.map((device) => [device.id, device]));
 
-    const groupPolicies = groupIds.length
-      ? yield* db
-          .select()
-          .from(schema.groupPolicy)
-          .where(inArray(schema.groupPolicy.groupId, groupIds))
-      : [];
-
     const policyKeys = new Set(policyIds);
     const groupPolicyKeys = new Map<string, string[]>();
 
@@ -289,13 +346,6 @@ export const buildTenantExport = (
         link.policyId,
       ]);
     }
-
-    const configurations = policyIds.length
-      ? yield* db
-          .select()
-          .from(schema.configuration)
-          .where(inArray(schema.configuration.policyId, policyIds))
-      : [];
 
     const policyConfigurations = new Map<string, Record<string, Schema.Json>>();
     const policyConfigurationScopes = new Map<string, Record<string, "device" | "user">>();
@@ -311,13 +361,6 @@ export const buildTenantExport = (
         policyConfigurationScopes.set(configuration.policyId, scopes);
       }
     }
-
-    const applicationGroups = applicationIds.length
-      ? yield* db
-          .select()
-          .from(schema.applicationGroup)
-          .where(inArray(schema.applicationGroup.applicationId, applicationIds))
-      : [];
 
     const groupKeys = new Set(groupIds);
     const applicationGroupKeys = new Map<string, string[]>();
@@ -339,43 +382,21 @@ export const buildTenantExport = (
       ]);
     }
 
-    const enrollment = yield* db.query.enterpriseEnrollment.findFirst({
-      where: { organizationId },
-    });
-
-    const preRegistrations = yield* db
-      .select()
-      .from(schema.devicePreRegistration)
-      .where(eq(schema.devicePreRegistration.organizationId, organizationId));
-
-    const certificates = yield* db
-      .select()
-      .from(schema.scepIssuedCertificate)
-      .where(eq(schema.scepIssuedCertificate.organizationId, organizationId));
-
-    let auditLog: TenantExportAuditEntry[] | undefined;
-    let auditTruncated: boolean | undefined;
-
-    if (options.includeAudit) {
-      const rows = yield* db
-        .select()
-        .from(schema.auditLog)
-        .where(eq(schema.auditLog.organizationId, organizationId))
-        .orderBy(desc(schema.auditLog.createdAt))
-        .limit(TENANT_EXPORT_MAX_ROWS + 1);
-
-      auditTruncated = rows.length > TENANT_EXPORT_MAX_ROWS;
-      auditLog = rows.slice(0, TENANT_EXPORT_MAX_ROWS).map((entry) => ({
-        action: entry.action,
-        targetType: entry.targetType,
-        targetId: entry.targetId,
-        actorEmail: entry.actorEmail,
-        // The archive leaves the deployment, so strip object keys here even
-        // though every read path already redacts them.
-        metadata: redactAuditObjectKeys(entry.metadata),
-        createdAt: iso(entry.createdAt),
-      }));
-    }
+    const auditTruncated = options.includeAudit
+      ? auditRows.length > TENANT_EXPORT_MAX_ROWS
+      : undefined;
+    const auditLog: TenantExportAuditEntry[] | undefined = options.includeAudit
+      ? auditRows.slice(0, TENANT_EXPORT_MAX_ROWS).map((entry) => ({
+          action: entry.action,
+          targetType: entry.targetType,
+          targetId: entry.targetId,
+          actorEmail: entry.actorEmail,
+          // The archive leaves the deployment, so strip object keys here even
+          // though every read path already redacts them.
+          metadata: redactAuditObjectKeys(entry.metadata),
+          createdAt: iso(entry.createdAt),
+        }))
+      : undefined;
 
     const profile: TenantExportProfile = {
       name: organization.name,

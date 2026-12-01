@@ -52,6 +52,15 @@ const decodeGroupNode = Schema.decodeUnknownOption(GroupNode);
 
 const decodeAssignmentMode = Schema.decodeUnknownOption(Schema.Literals(["include", "exclude"]));
 
+/** Header fields a save sends, limited to the ones that actually changed. */
+type GroupHeaderPatch = Partial<{
+  name: string;
+  notes: string | null;
+  kind: DynamicGroupKind;
+  rules: DynamicGroupRules | null;
+  directoryGroupId: string | null;
+}>;
+
 const GROUP_DEVICE_PAGE_SIZE = 50;
 
 export const route = {
@@ -365,19 +374,24 @@ export default function GroupDetailPage() {
       const nextExcludedDevices = [...excludedDeviceIds()];
       const nextExcludedUsers = [...excludedUserIds()];
 
-      if (
-        name() !== row()?.name ||
-        notes() !== (row()?.notes ?? "") ||
-        kindChanged() ||
-        directoryChanged() ||
-        rulesChanged()
-      )
+      // Send only the header fields that changed. A notes-only save is
+      // metadata, so it must not carry kind/rules/directory and make the
+      // server re-derive this group's membership.
+      const header: GroupHeaderPatch = {};
+
+      if (name() !== row()?.name) header.name = name();
+      if (notes() !== (row()?.notes ?? "")) header.notes = notes() || null;
+      if (kindChanged()) {
+        header.kind = kind();
+        header.rules = kind() === "dynamic" ? rules() : null;
+      } else if (rulesChanged()) {
+        header.rules = kind() === "dynamic" ? rules() : null;
+      }
+      if (directoryChanged()) header.directoryGroupId = directoryGroupId();
+
+      if (Object.keys(header).length > 0)
         await enterprise.patchGroup(params.tenantId, params.groupId, {
-          name: name(),
-          notes: notes() || null,
-          kind: kind(),
-          rules: kind() === "dynamic" ? rules() : null,
-          directoryGroupId: directoryGroupId(),
+          ...header,
           expectedUpdatedAt: guard.expectedUpdatedAt(),
         });
       const membershipPatch = {

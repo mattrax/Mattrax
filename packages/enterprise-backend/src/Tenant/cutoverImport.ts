@@ -1,4 +1,13 @@
-import { AuditId, DeviceId, InvitationId, MemberId, ScepCaId, TenantId, newId, sealSecret } from "@mattrax/crypto";
+import {
+  AuditId,
+  DeviceId,
+  InvitationId,
+  MemberId,
+  ScepCaId,
+  TenantId,
+  newId,
+  sealSecret,
+} from "@mattrax/crypto";
 import { Effect } from "effect";
 import { eq, inArray } from "drizzle-orm";
 import { schema } from "@mattrax/enterprise-core";
@@ -21,6 +30,7 @@ import {
   redactAuditObjectKeys,
 } from "./tenantRestore.ts";
 import type { TenantRestoreTransaction } from "./tenantRestore.ts";
+import { chunk } from "../bounded.ts";
 import { TenantCutoverError } from "./cutover.ts";
 import type { EnterpriseDb, EnterpriseOrganization } from "../schema.ts";
 
@@ -50,9 +60,11 @@ export type CutoverImportOptions = {
   readonly now?: Date;
 };
 
+/** Rows per INSERT so a large cutover stays under the placeholder limit. */
+const CUTOVER_INSERT_CHUNK_SIZE = 200;
+
 const fail = (reason: TenantCutoverError["reason"], message: string) =>
   new TenantCutoverError({ reason, message });
-
 
 type BuiltInRole = "owner" | "admin" | "member" | "auditor";
 
@@ -687,6 +699,30 @@ export const importTenantCutover = (
           let secretsImported = 0;
           let secretsSkipped = 0;
 
+          // Random device ids are only a collision risk with another tenant.
+          // Resolve every candidate in one read instead of one SELECT per
+          // device inside the import loop.
+          const candidateKeys = [
+            ...new Set(
+              (payload.devices ?? []).flatMap((device) =>
+                targetIds.has(device.key) ? [] : [device.key],
+              ),
+            ),
+          ];
+
+          const claimedIds = new Set<string>();
+
+          // Chunk the lookup too: the archive can carry thousands of devices,
+          // and one `IN (...)` would approach MySQL's placeholder limit.
+          for (const batch of chunk(candidateKeys, CUTOVER_INSERT_CHUNK_SIZE)) {
+            const rows = yield* tx
+              .select({ id: schema.device.id })
+              .from(schema.device)
+              .where(inArray(schema.device.id, batch));
+
+            for (const row of rows) claimedIds.add(row.id);
+          }
+
           for (const device of payload.devices ?? []) {
             const serial = device.serial?.trim() || null;
             const bySerial = serial ? targetSerials.get(serial.toLowerCase()) : undefined;
@@ -716,17 +752,7 @@ export const importTenantCutover = (
 
             if (!bySerial && idTaken) deviceId = DeviceId.make();
 
-            // Ids are random, but a collision with another tenant would make
-            // the primary key fail after expensive work. Check it cheaply.
-            if (!bySerial && !idTaken) {
-              const [elsewhere] = yield* tx
-                .select({ id: schema.device.id })
-                .from(schema.device)
-                .where(eq(schema.device.id, deviceId))
-                .limit(1);
-
-              if (elsewhere) deviceId = DeviceId.make();
-            }
+            if (!bySerial && !idTaken && claimedIds.has(deviceId)) deviceId = DeviceId.make();
 
             deviceIdByKey.set(device.key, deviceId);
 
@@ -895,8 +921,22 @@ export const importTenantCutover = (
             });
 
           // Full device membership/assignment set, including devices that the
-          // configuration bundle did not reference.
+          // configuration bundle did not reference. Collect first, then write
+          // in chunks: one statement per membership made a large cutover
+          // spend most of its transaction on round trips.
           let groupMemberships = 0;
+
+          const groupDeviceValues: Array<{
+            groupId: string;
+            deviceId: string;
+            source: "manual";
+          }> = [];
+          const devicePolicyValues: Array<{
+            deviceId: string;
+            policyId: string;
+            mode: "include" | "exclude";
+          }> = [];
+          const applicationDeviceValues: Array<{ deviceId: string; applicationId: string }> = [];
 
           for (const device of payload.devices ?? []) {
             const deviceId = deviceIdByKey.get(device.key);
@@ -908,44 +948,37 @@ export const importTenantCutover = (
 
               if (!groupId) continue;
 
-              yield* tx
-                .insert(schema.groupDevice)
-                .ignore()
-                .values({ groupId, deviceId, source: "manual" });
-
+              groupDeviceValues.push({ groupId, deviceId, source: "manual" });
               groupMemberships++;
             }
 
             for (const policyKey of device.policyKeys ?? []) {
               const policyId = applied.ids.policies.get(policyKey);
 
-              if (policyId)
-                yield* tx
-                  .insert(schema.devicePolicy)
-                  .ignore()
-                  .values({ deviceId, policyId, mode: "include" });
+              if (policyId) devicePolicyValues.push({ deviceId, policyId, mode: "include" });
             }
 
             for (const policyKey of device.excludedPolicyKeys ?? []) {
               const policyId = applied.ids.policies.get(policyKey);
 
-              if (policyId)
-                yield* tx
-                  .insert(schema.devicePolicy)
-                  .ignore()
-                  .values({ deviceId, policyId, mode: "exclude" });
+              if (policyId) devicePolicyValues.push({ deviceId, policyId, mode: "exclude" });
             }
 
             for (const applicationKey of device.applicationKeys ?? []) {
               const applicationId = applied.ids.applications.get(applicationKey);
 
-              if (applicationId)
-                yield* tx
-                  .insert(schema.applicationDevice)
-                  .ignore()
-                  .values({ deviceId, applicationId });
+              if (applicationId) applicationDeviceValues.push({ deviceId, applicationId });
             }
           }
+
+          for (const batch of chunk(groupDeviceValues, CUTOVER_INSERT_CHUNK_SIZE))
+            yield* tx.insert(schema.groupDevice).ignore().values(batch);
+
+          for (const batch of chunk(devicePolicyValues, CUTOVER_INSERT_CHUNK_SIZE))
+            yield* tx.insert(schema.devicePolicy).ignore().values(batch);
+
+          for (const batch of chunk(applicationDeviceValues, CUTOVER_INSERT_CHUNK_SIZE))
+            yield* tx.insert(schema.applicationDevice).ignore().values(batch);
 
           // ─── SCEP CA, trust anchors and issued identities ───────
           const [existingCa] = yield* tx

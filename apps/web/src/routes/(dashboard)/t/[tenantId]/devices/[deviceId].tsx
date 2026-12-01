@@ -89,6 +89,7 @@ import {
   windowsFailureTone,
 } from "./detail/device-detail-ui";
 import { settledQueryData } from "~/lib/settled-query-data";
+import { createQueryVersion, memoizeByVersion } from "~/lib/decode-memo";
 import type { ChipTone } from "./detail/device-detail-ui";
 
 const ACTIVITY_PAGE_SIZE = 50;
@@ -97,8 +98,6 @@ const ACTIVITY_PAGE_SIZE = 50;
 const COMMAND_FETCH_LIMIT = 200;
 
 const COMMAND_PAGE_SIZE = 20;
-
-const decodeDeviceRow = Schema.decodeUnknownOption(DeviceRow);
 
 const isString = Schema.is(Schema.String);
 
@@ -846,26 +845,49 @@ function DeviceDetailContent() {
   const canCommand = () => can("devices.command") && authoritativeLoaded();
   /** The server derives the legal action set from platform, status and reported capabilities. */
   const supports = (action: DeviceActionName) =>
-    (
-      Option.getOrUndefined(Schema.decodeUnknownOption(DeviceActionNameList)(row()?.actions)) ?? []
-    ).includes(action);
+    (decodeActions(row()?.actions) ?? []).includes(action);
   const canRevealKey = () => can("devices.recovery_key") && authoritativeLoaded();
   const canHandover = () => can("devices.handover") && authoritativeLoaded();
 
+  const deviceKey = enterpriseKeys.item(params.tenantId, "device", params.deviceId);
   const device = useQuery(() => ({
-    queryKey: enterpriseKeys.item(params.tenantId, "device", params.deviceId),
+    queryKey: deviceKey,
     queryFn: () => enterprise.get(params.tenantId, "device", params.deviceId),
     placeholderData: () =>
       entitySummaryPlaceholder(queryClient, params.tenantId, "device", params.deviceId),
   }));
   const authoritativeLoaded = () => device.dataUpdatedAt > 0 && !device.isPlaceholderData;
 
-  const row = () => Option.getOrUndefined(decodeDeviceRow(device.data));
+  // TanStack's Solid adapter reconciles responses into a projection store, so
+  // the data proxy keeps its identity while its contents update. Cache decodes
+  // by the query version instead of identity, and keep them per component so
+  // two detail views cannot share a stale result.
+  const decodeVersion = createQueryVersion(queryClient, deviceKey);
+  const decodeRow = memoizeByVersion(decodeVersion, (data: unknown) => deps.decodeDeviceRow(data));
+  const decodeSnapshot = memoizeByVersion(decodeVersion, (data: unknown) =>
+    deps.decodeDeviceRow(data),
+  );
+  const decodeApple = memoizeByVersion(decodeVersion, (value: unknown) =>
+    Option.getOrUndefined(Schema.decodeUnknownOption(DeviceAppleState)(value)),
+  );
+  const decodeAccounts = memoizeByVersion(decodeVersion, (value: unknown) =>
+    Option.getOrUndefined(Schema.decodeUnknownOption(Schema.Array(DeviceLocalAccount))(value)),
+  );
+  const decodeActions = memoizeByVersion(decodeVersion, (value: unknown) =>
+    Option.getOrUndefined(Schema.decodeUnknownOption(DeviceActionNameList)(value)),
+  );
+  const decodeUpdate = memoizeByVersion(decodeVersion, (value: Schema.Json | undefined) =>
+    decodeSoftwareUpdate(value),
+  );
+  const decodeComplianceInfo = memoizeByVersion(decodeVersion, (value: Schema.Json | undefined) =>
+    decodeOsCompliance(value),
+  );
+
+  // One decode per response version, not per accessor.
+  const row = () => decodeRow(device.data);
   const rowSnapshot = () =>
-    Option.getOrUndefined(
-      decodeDeviceRow(
-        queryClient.getQueryData(enterpriseKeys.item(params.tenantId, "device", params.deviceId)),
-      ),
+    decodeSnapshot(
+      queryClient.getQueryData(enterpriseKeys.item(params.tenantId, "device", params.deviceId)),
     );
   // useQuery snapshots options untracked. Derive enabling predicates from
   // settled cache snapshots and metadata, never from pending query data.
@@ -881,8 +903,7 @@ function DeviceDetailContent() {
 
   // The list payload keeps these nested objects opaque so the shared device
   // schema stays small; the detail page decodes them here.
-  const appleState = () =>
-    Option.getOrUndefined(Schema.decodeUnknownOption(DeviceAppleState)(row()?.apple));
+  const appleState = () => decodeApple(row()?.apple);
 
   const lostMode = () => appleState()?.lostMode ?? null;
 
@@ -892,10 +913,7 @@ function DeviceDetailContent() {
     lostMode,
   });
 
-  const localAccounts = () =>
-    Option.getOrUndefined(
-      Schema.decodeUnknownOption(Schema.Array(DeviceLocalAccount))(appleState()?.localAccounts),
-    ) ?? [];
+  const localAccounts = () => decodeAccounts(appleState()?.localAccounts) ?? [];
   const {
     directory,
     selectedUsers,
@@ -1160,9 +1178,9 @@ function DeviceDetailContent() {
   });
 
   /** macOS update status carried on the device row; `undefined` on other platforms. */
-  const osUpdate = () => decodeSoftwareUpdate(row()?.osUpdate);
+  const osUpdate = () => decodeUpdate(row()?.osUpdate);
 
-  const osCompliance = () => decodeOsCompliance(row()?.osCompliance);
+  const osCompliance = () => decodeComplianceInfo(row()?.osCompliance);
 
   /**
    * DDM software-update state for iOS/iPadOS.

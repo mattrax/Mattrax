@@ -9,8 +9,9 @@ import {
   queryOptions,
 } from "@tanstack/solid-query";
 import { flush } from "solid-js";
+import { Option, Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DeviceRow } from "@mattrax/enterprise-domain/client";
+import { DeviceRow } from "@mattrax/enterprise-domain/client";
 import {
   enterprise as realEnterprise,
   enterpriseKeys,
@@ -257,6 +258,8 @@ const makeDeps = (): DevicePageDeps =>
       getDeviceRestrictedSoftware: api.getDeviceRestrictedSoftware,
       patchGroupMembers: api.patchGroupMembers,
     },
+    decodeDeviceRow: (data: unknown) =>
+      Option.getOrUndefined(Schema.decodeUnknownOption(DeviceRow)(data)),
     enterpriseQueries: {
       ...realEnterpriseQueries,
       searchDevices: (
@@ -376,7 +379,7 @@ const makeClient = () =>
 
 const cleanups: Array<() => void> = [];
 
-const mount = (node: () => JSX.Element, client: QueryClient) => {
+const mount = (node: () => JSX.Element, client: QueryClient, deps: DevicePageDeps = makeDeps()) => {
   cleanups.push(() => {
     dispose();
     client.clear();
@@ -387,7 +390,7 @@ const mount = (node: () => JSX.Element, client: QueryClient) => {
   const dispose = render(
     () => (
       <QueryClientProvider client={client}>
-        <DevicePageDepsProvider value={makeDeps()}>{node()}</DevicePageDepsProvider>
+        <DevicePageDepsProvider value={deps}>{node()}</DevicePageDepsProvider>
       </QueryClientProvider>
     ),
     host,
@@ -689,6 +692,107 @@ describe("device detail async boundary", () => {
       expect(host.querySelector('a[href$="/groups/gr_group-existing"]')).not.toBeNull();
     });
     expect(optimisticBeforeRequest).toBe(true);
+  });
+
+  it("decodes the device row once per query version", async () => {
+    params.deviceId = "dv_decode-count";
+    const device: DeviceRow = {
+      id: DeviceId.fromParam(params.deviceId),
+      proto: "apple",
+      name: "Decode counter",
+      serial: "DECODE-COUNT",
+      status: "enrolled",
+      enrolledAt: at,
+      lastSeenAt: at,
+      actions: ["sync"],
+    };
+
+    api.getDevice.mockResolvedValue(device);
+    const client = makeClient();
+    let decodes = 0;
+    const deps: DevicePageDeps = {
+      ...makeDeps(),
+      decodeDeviceRow: (data: unknown) => {
+        decodes += 1;
+
+        return Option.getOrUndefined(Schema.decodeUnknownOption(DeviceRow)(data));
+      },
+    };
+    const { host } = mount(() => <DeviceDetailPage />, client, deps);
+
+    await vi.waitFor(() => {
+      expect(host.querySelector("h1")?.textContent).toBe(device.name);
+    });
+    flush();
+    const afterSettle = decodes;
+    expect(afterSettle).toBeGreaterThan(0);
+
+    // Re-rendering the page reads the memoised row: no new decode.
+    textButton(host, "Scope")!.click();
+    flush();
+    await vi.waitFor(() => expect(host.textContent).toContain("Effective policy"));
+    expect(decodes).toBe(afterSettle);
+
+    // A cache write is a new query version, so the row decodes again once.
+    client.setQueryData(enterpriseKeys.item(params.tenantId, "device", params.deviceId), {
+      ...device,
+      name: "Decode counter v2",
+    });
+    flush();
+    await vi.waitFor(() => {
+      expect(host.querySelector("h1")?.textContent).toBe("Decode counter v2");
+    });
+
+    const afterUpdate = decodes;
+    expect(afterUpdate).toBeGreaterThan(afterSettle);
+    flush();
+    expect(decodes).toBe(afterUpdate);
+  });
+
+  it("re-renders nested apple state when the query store updates in place", async () => {
+    params.deviceId = "dv_apple-nested";
+    const localAccount = (username: string, isManaged: boolean) => ({
+      username,
+      fullName: username === "alice" ? "Alice" : "Bob",
+      isManaged,
+      isAdmin: !isManaged,
+      lastSeenAt: at,
+      reportedAt: at,
+    });
+    const appleState = (username: string, isManaged: boolean) => ({
+      localAccounts: [localAccount(username, isManaged)],
+      localAccountsUpdatedAt: at,
+    });
+    const device: DeviceRow = {
+      id: DeviceId.fromParam(params.deviceId),
+      proto: "apple",
+      name: "Nested Apple Mac",
+      serial: "NESTED-APPLE",
+      status: "enrolled",
+      enrolledAt: at,
+      lastSeenAt: at,
+      actions: ["sync", "refresh-local-accounts"],
+      apple: appleState("alice", true),
+    };
+
+    api.getDevice.mockResolvedValue(device);
+    const client = makeClient();
+    const { host } = mount(() => <DeviceDetailPage />, client);
+
+    await vi.waitFor(() => expect(host.textContent).toContain("alice"));
+
+    // TanStack reconciles this write into the existing projection proxies: the
+    // root and nested identities stay the same while the contents change.
+    client.setQueryData(enterpriseKeys.item(params.tenantId, "device", params.deviceId), {
+      ...device,
+      apple: appleState("bob", false),
+    });
+    flush();
+
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("bob");
+      expect(host.textContent).not.toContain("alice");
+    });
   });
 
   const platforms = [

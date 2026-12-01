@@ -28,6 +28,7 @@ import {
   EnterpriseUnauthorized,
   EnterpriseUpstreamError,
   StepUpRequired,
+  DASHBOARD_LAYOUT_MAX_CHANGES,
   dashboardQueryForWidget,
   defaultOverviewWidgets,
   enterpriseErrorStatus,
@@ -510,6 +511,108 @@ describe("enterprise service tenant flow", () => {
     const afterDelete = await runEffect(service.listDashboards(request(headers), tenant.id));
     expect(afterDelete.dashboards).toHaveLength(1);
     expect(afterDelete.dashboards[0].isDefault).toBe(true);
+  });
+
+  it("writes a multi-widget layout in one change set and rejects oversized ones", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    const created = await runEffect(
+      service.createDashboard(request(headers), tenant.id, {
+        name: "Grid",
+        template: "overview",
+      }),
+    );
+
+    const dashboard = await runEffect(
+      service.getDashboard(request(headers), tenant.id, created.id),
+    );
+
+    const widgets = dashboard.widgets.slice(0, 4);
+    expect(widgets.length).toBeGreaterThan(1);
+
+    // One widget UPDATE plus the dashboard timestamp, however many widgets
+    // the drag displaced. The fake resolves the CASE per row.
+    const update = db.update.bind(db);
+    let statements = 0;
+    db.update = (...args: Parameters<typeof update>) => {
+      statements += 1;
+
+      return update(...args);
+    };
+
+    await runEffect(
+      service.patchDashboardLayout(request(headers), tenant.id, created.id, {
+        widgets: widgets.map((widget: { id: string }, index: number) => ({
+          id: widget.id,
+          x: index,
+          y: index + 2,
+        })),
+      }),
+    );
+
+    expect(statements).toBe(2);
+
+    const afterLayout = await runEffect(
+      service.getDashboard(request(headers), tenant.id, created.id),
+    );
+
+    for (const [index, widget] of widgets.entries()) {
+      const moved = afterLayout.widgets.find((item: { id: string }) => item.id === widget.id)!;
+
+      expect(moved).toMatchObject({ x: index, y: index + 2 });
+    }
+
+    // The last entry for an id wins, and ids from another dashboard are
+    // ignored instead of failing the save.
+    await runEffect(
+      service.patchDashboardLayout(request(headers), tenant.id, created.id, {
+        widgets: [
+          { id: widgets[0]!.id, x: 5 },
+          { id: "widget-from-another-dashboard", x: 1 },
+          { id: widgets[0]!.id, x: 6 },
+        ],
+      }),
+    );
+
+    const afterDedupe = await runEffect(
+      service.getDashboard(request(headers), tenant.id, created.id),
+    );
+    expect(
+      afterDedupe.widgets.find((item: { id: string }) => item.id === widgets[0]!.id),
+    ).toMatchObject({ x: 6 });
+
+    // Exactly the limit is accepted (and dedupes to one widget write).
+    await runEffect(
+      service.patchDashboardLayout(request(headers), tenant.id, created.id, {
+        widgets: Array.from({ length: DASHBOARD_LAYOUT_MAX_CHANGES }, (_value, index) => ({
+          id: widgets[0]!.id,
+          x: index % 12,
+        })),
+      }),
+    );
+
+    const atLimit = await runEffect(service.getDashboard(request(headers), tenant.id, created.id));
+    expect(
+      atLimit.widgets.find((item: { id: string }) => item.id === widgets[0]!.id),
+    ).toMatchObject({ x: (DASHBOARD_LAYOUT_MAX_CHANGES - 1) % 12 });
+
+    await expect(
+      runEffect(
+        service.patchDashboardLayout(request(headers), tenant.id, created.id, {
+          widgets: Array.from({ length: DASHBOARD_LAYOUT_MAX_CHANGES + 1 }, () => ({
+            id: widgets[0]!.id,
+            x: 1,
+          })),
+        }),
+      ),
+    ).rejects.toMatchObject({
+      _tag: "EnterpriseBadRequest",
+      message: "A layout save can change at most 200 widgets",
+    });
   });
 
   it("returns full widgets only for the overview dashboard in the list", async () => {
@@ -5235,6 +5338,154 @@ describe("enterprise service APNs", () => {
     const beforeDelete = pushes.length;
     await runEffect(service.deleteGroups(request(headers), tenant.id, [group.id]));
     expect(pushes.length).toBe(beforeDelete + 2);
+  });
+
+  /** Count write builders so a test can prove a path skipped recomputation. */
+  const countWrites = (db: any) => {
+    const counts = { insert: 0, update: 0, delete: 0 };
+
+    for (const operation of ["insert", "update", "delete"] as const) {
+      const original = db[operation].bind(db);
+      db[operation] = (...args: any[]) => {
+        counts[operation] += 1;
+
+        return original(...args);
+      };
+    }
+
+    return counts;
+  };
+
+  it("does not snapshot or wake devices for a policy metadata edit", async () => {
+    const { apns, pushes } = makeFakeApns();
+    const { db, service, headers } = await makeContext({ apns });
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    await seedCertificate(db, tenant.id);
+    await seedDevice(db, tenant.id, "device-1");
+
+    const policy = await runEffect(
+      service.createPolicy(request(headers), tenant.id, { name: "Baseline" }),
+    );
+
+    await runEffect(
+      service.createGroup(request(headers), tenant.id, {
+        name: "Engineering",
+        devices: ["device-1"],
+        policies: [policy.id],
+      }),
+    );
+
+    const deployments = db.store.policy_deployment.length;
+    const pushed = pushes.length;
+
+    const loaded = await runEffect(service.getPolicy(request(headers), tenant.id, policy.id));
+
+    await runEffect(
+      service.patchPolicy(request(headers), tenant.id, policy.id, {
+        name: "Baseline (renamed)",
+        notes: "Renewal notes",
+        expectedUpdatedAt: loaded.updatedAt,
+      }),
+    );
+
+    // Labels are not executable configuration: no deployment version and no
+    // device wake-up.
+    expect(pushes).toHaveLength(pushed);
+    expect(db.store.policy_deployment).toHaveLength(deployments);
+
+    const reloaded = await runEffect(service.getPolicy(request(headers), tenant.id, policy.id));
+
+    // A scope map without configuration data writes no scope, so it is still a
+    // metadata-only patch even though the map differs from the stored scope.
+    await runEffect(
+      service.patchPolicy(request(headers), tenant.id, policy.id, {
+        configurationScopes: { "mttx.apple.device": "user" },
+        expectedUpdatedAt: reloaded.updatedAt,
+      }),
+    );
+
+    expect(pushes).toHaveLength(pushed);
+    expect(db.store.policy_deployment).toHaveLength(deployments);
+
+    const beforeConfiguration = await runEffect(
+      service.getPolicy(request(headers), tenant.id, policy.id),
+    );
+
+    await runEffect(
+      service.patchPolicy(request(headers), tenant.id, policy.id, {
+        configurations: { "mttx.apple.device": { camera: true } },
+        expectedUpdatedAt: beforeConfiguration.updatedAt,
+      }),
+    );
+
+    // A real configuration change still snapshots and delivers.
+    expect(db.store.policy_deployment).toHaveLength(deployments + 1);
+    expect(pushes).toHaveLength(pushed + 1);
+  });
+
+  it("does not recompute membership for group metadata or empty member patches", async () => {
+    const { apns, pushes } = makeFakeApns();
+    const { db, service, headers } = await makeContext({ apns });
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    await seedCertificate(db, tenant.id);
+    await seedDevice(db, tenant.id, "device-1");
+
+    const policy = await runEffect(
+      service.createPolicy(request(headers), tenant.id, { name: "Baseline" }),
+    );
+
+    const group = await runEffect(
+      service.createGroup(request(headers), tenant.id, {
+        name: "Engineering",
+        devices: ["device-1"],
+        policies: [policy.id],
+      }),
+    );
+
+    const pushed = pushes.length;
+    const memberships = db.store.group_device.length;
+
+    const loaded = await runEffect(service.getGroup(request(headers), tenant.id, group.id));
+    const writes = countWrites(db);
+
+    await runEffect(
+      service.patchGroup(request(headers), tenant.id, group.id, {
+        name: "Platform",
+        notes: "Owned by IT",
+        expectedUpdatedAt: loaded.updatedAt,
+      }),
+    );
+
+    // The group row and its audit entry are the only writes; the inheritance
+    // refresh would otherwise delete (or re-add) every inherited row.
+    expect(writes.delete).toBe(0);
+    expect(pushes).toHaveLength(pushed);
+    expect(db.store.group_device).toHaveLength(memberships);
+
+    const afterMetadata = { ...writes };
+
+    await runEffect(
+      service.patchGroupMembers(request(headers), tenant.id, group.id, {
+        assign: { devices: [], policies: [], childGroups: [] },
+        unassign: { devices: [], policies: [], childGroups: [] },
+        exclude: { devices: [], users: [] },
+        unexclude: { devices: [], users: [] },
+      }),
+    );
+
+    // An empty membership patch settles before the propagation tail.
+    expect(writes.insert).toBe(afterMetadata.insert);
+    expect(writes.update).toBe(afterMetadata.update);
+    expect(writes.delete).toBe(afterMetadata.delete);
+    expect(pushes).toHaveLength(pushed);
   });
 
   it("records APNs outcomes, classifies invalid tokens and resets failures", async () => {

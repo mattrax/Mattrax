@@ -45,6 +45,7 @@ import { ReadOnlyNotice, useCan } from "~/lib/permissions";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import { createStaleWriteGuard } from "~/lib/stale-write";
 import { handleStaleWriteWithToast } from "~/lib/stale-write-toast";
+import { createQueryVersion, memoizeByVersion } from "~/lib/decode-memo";
 
 export const route = {
   preload: (args: RoutePreloadFuncArgs) => {
@@ -348,8 +349,17 @@ export default function ApplicationDetailPage() {
   const vpp = useQuery(() => enterpriseQueries.vpp(params.tenantId));
   const vppAssets = useQuery(() => enterpriseQueries.vppAssets(params.tenantId));
 
-  const row = () =>
-    Option.getOrUndefined(Schema.decodeUnknownOption(ApplicationNode)(settledQueryData(app)));
+  // The query's data proxy keeps its identity across responses, so decode by
+  // the query's update counter rather than identity. Kept per component so
+  // another application page cannot reuse a stale decode.
+  const decodeApplication = memoizeByVersion(
+    createQueryVersion(
+      queryClient,
+      enterpriseKeys.application(params.tenantId, params.applicationId),
+    ),
+    (data: unknown) => Option.getOrUndefined(Schema.decodeUnknownOption(ApplicationNode)(data)),
+  );
+  const row = () => decodeApplication(settledQueryData(app));
   const guard = createStaleWriteGuard(() => row()?.updatedAt);
   /** Bumped after our own save and by "Reload latest" to reseed the form. */
   const [seedEpoch, setSeedEpoch] = createSignal(0);
@@ -418,6 +428,8 @@ export default function ApplicationDetailPage() {
       queryKey: enterpriseKeys.entitySearchPrefix(params.tenantId, "application"),
     });
 
+    // A one-off snapshot decode, outside the version cache: the reactive row
+    // may not have seen the cache write that just landed.
     return Option.getOrUndefined(Schema.decodeUnknownOption(ApplicationNode)(latest))?.updatedAt;
   };
 

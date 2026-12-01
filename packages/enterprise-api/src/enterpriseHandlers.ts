@@ -148,6 +148,7 @@ import {
   defaultOverviewWidgets,
   DirectorySyncCounts,
   DASHBOARD_REPORTS_PER_DASHBOARD,
+  DASHBOARD_LAYOUT_MAX_CHANGES,
   defaultErrorCode,
   applicationsInventoryStale,
   containsPolicyVariables,
@@ -26430,14 +26431,35 @@ const createEnterpriseServiceImpl = ({
         const wasDynamic = existing.kind === "dynamic";
         const wasLinked = Boolean(existing.directoryGroupId);
 
+        const existingRules =
+          Option.getOrUndefined(
+            Schema.decodeUnknownOption(Schema.NullOr(DynamicGroupRules))(existing.rules),
+          ) ?? null;
+
+        // Only kind, rules and the directory link derive membership. Name and
+        // notes are labels, so a metadata save must not recompute the graph or
+        // wake devices. That also means a metadata-only save deliberately does
+        // not repair stale derived rows: membership is expected to be correct
+        // already, and a repair belongs to a mode/rule/link change or a sync.
+        // Rule objects are compared structurally; a false positive only repeats
+        // the work, while a false negative would leave membership stale.
+        const membershipChanged =
+          kind !== (existing.kind ?? "manual") ||
+          nextDirectoryGroupId !== (existing.directoryGroupId ?? null) ||
+          (kind === "dynamic" && JSON.stringify(rules) !== JSON.stringify(existingRules));
+
         // Enclosing groups inherit this group's devices, so a mode change can
         // move a parent's membership without touching the parent itself.
-        const affectedIds = yield* affectedGroupIds(ctx.organization.id, groupId);
+        const affectedIds = membershipChanged
+          ? yield* affectedGroupIds(ctx.organization.id, groupId)
+          : [];
 
         // Capture the old membership so devices that lose the group are woken
         // too. A linked group can gain or lose every member here without any
         // device check-in.
-        const beforeDevices = yield* applePush.deviceIdsInGroups([...affectedIds]);
+        const beforeDevices = membershipChanged
+          ? yield* applePush.deviceIdsInGroups([...affectedIds])
+          : [];
 
         // Lock the row, compare the loaded version, then write. The lock makes
         // the check and the UPDATE one atomic step, and the comparison handles
@@ -26508,46 +26530,48 @@ const createEnterpriseServiceImpl = ({
             }),
           );
 
-        if (kind === "dynamic") {
-          // A group that was linked kept derived rows; dynamic recomputes must
-          // start from an explicit/manual baseline only.
-          if (wasLinked)
+        if (membershipChanged) {
+          if (kind === "dynamic") {
+            // A group that was linked kept derived rows; dynamic recomputes must
+            // start from an explicit/manual baseline only.
+            if (wasLinked)
+              yield* db
+                .delete(schema.groupDevice)
+                .where(
+                  and(
+                    eq(schema.groupDevice.groupId, groupId),
+                    eq(schema.groupDevice.source, "directory"),
+                  ),
+                );
+
+            yield* syncDynamicGroup(db, ctx.organization.id, groupId, { now: now() });
+          } else if (nextDirectoryGroupId) {
+            yield* syncDirectoryGroup(db, ctx.organization.id, groupId, { now: now() });
+          } else if (wasDynamic || wasLinked) {
+            // Switching to manual keeps administrator rows but drops derived ones.
             yield* db
               .delete(schema.groupDevice)
               .where(
                 and(
                   eq(schema.groupDevice.groupId, groupId),
-                  eq(schema.groupDevice.source, "directory"),
+                  inArray(schema.groupDevice.source, ["dynamic", "directory"]),
                 ),
               );
+            yield* db
+              .update(schema.enterpriseGroup)
+              .set({ lastEvaluatedAt: null })
+              .where(eq(schema.enterpriseGroup.id, groupId));
+          }
 
-          yield* syncDynamicGroup(db, ctx.organization.id, groupId, { now: now() });
-        } else if (nextDirectoryGroupId) {
-          yield* syncDirectoryGroup(db, ctx.organization.id, groupId, { now: now() });
-        } else if (wasDynamic || wasLinked) {
-          // Switching to manual keeps administrator rows but drops derived ones.
-          yield* db
-            .delete(schema.groupDevice)
-            .where(
-              and(
-                eq(schema.groupDevice.groupId, groupId),
-                inArray(schema.groupDevice.source, ["dynamic", "directory"]),
-              ),
-            );
-          yield* db
-            .update(schema.enterpriseGroup)
-            .set({ lastEvaluatedAt: null })
-            .where(eq(schema.enterpriseGroup.id, groupId));
+          // Refresh nested rows: the group's own membership may have just
+          // changed, and that is what its parents read.
+          yield* syncGroupInheritance(db, ctx.organization.id, groupId);
+
+          // A manual mode change moves membership without a rule recompute, so
+          // repeat the propagation the dynamic/directory branches already did.
+          if (kind !== "dynamic" && !nextDirectoryGroupId)
+            yield* syncDynamicGroupDependents(db, ctx.organization.id, groupId, { now: now() });
         }
-
-        // Always refresh nested rows: the group's own membership may have just
-        // changed, and that is what its parents read.
-        yield* syncGroupInheritance(db, ctx.organization.id, groupId);
-
-        // A manual mode change moves membership without a rule recompute, so
-        // repeat the propagation the dynamic/directory branches already did.
-        if (kind !== "dynamic" && !nextDirectoryGroupId)
-          yield* syncDynamicGroupDependents(db, ctx.organization.id, groupId, { now: now() });
 
         yield* audit(ctx, "group.updated", "group", groupId, {
           fields: Object.keys(body).filter((field) => field !== "expectedUpdatedAt"),
@@ -26557,9 +26581,10 @@ const createEnterpriseServiceImpl = ({
         // change which devices the group reaches. Wake the union of the old and
         // new members so policies are delivered and withdrawn immediately.
         if (
-          body.kind !== undefined ||
-          body.directoryGroupId !== undefined ||
-          body.rules !== undefined
+          membershipChanged &&
+          (body.kind !== undefined ||
+            body.directoryGroupId !== undefined ||
+            body.rules !== undefined)
         ) {
           const afterDevices = yield* applePush.deviceIdsInGroups([...affectedIds]);
           const affected = [...new Set([...beforeDevices, ...afterDevices])];
@@ -26578,6 +26603,24 @@ const createEnterpriseServiceImpl = ({
         const group = yield* assertTenantGroup(ctx.organization.id, groupId);
 
         const body = payload;
+
+        // A metadata-only save can still send an empty membership patch. It
+        // has nothing to write, but the propagation tail below would recompute
+        // every enclosing group and wake their devices, so settle it here.
+        const membershipLists = [
+          body.assign?.devices,
+          body.assign?.policies,
+          body.assign?.childGroups,
+          body.unassign?.devices,
+          body.unassign?.policies,
+          body.unassign?.childGroups,
+          body.exclude?.devices,
+          body.exclude?.users,
+          body.unexclude?.devices,
+          body.unexclude?.users,
+        ];
+
+        if (membershipLists.every((list) => (list?.length ?? 0) === 0)) return ok;
 
         if (
           (group.kind === "dynamic" || group.directoryGroupId) &&
@@ -27209,6 +27252,26 @@ const createEnterpriseServiceImpl = ({
             ? (existingScopes.get(kind) ?? "device")
             : (body.configurationScopes[kind] ?? "device");
 
+        // Name and notes are labels, not executable configuration. They must
+        // not create a deployment snapshot or wake the fleet, so the delivery
+        // tail is skipped unless something a device executes changed.
+        // Only a scope carried alongside configuration data is written by this
+        // patch; a scope-only entry for an unchanged kind is a no-op and must
+        // not snapshot or wake the fleet.
+        const scopeChanged =
+          body.configurationScopes !== undefined &&
+          configurations.some(
+            ([kind, data]) =>
+              data !== null &&
+              body.configurationScopes![kind] !== undefined &&
+              (existingScopes.get(kind) ?? "device") !== body.configurationScopes![kind],
+          );
+        const deliveryChanged =
+          configurations.length > 0 ||
+          scopeChanged ||
+          (body.enabled !== undefined && body.enabled !== (policy.enabled ?? true)) ||
+          (body.priority !== undefined && body.priority !== (policy.priority ?? 0));
+
         const prepared = yield* preparePolicyConfigurations({
           policyId,
           entries: configurations.flatMap(([kind, data]) =>
@@ -27257,7 +27320,7 @@ const createEnterpriseServiceImpl = ({
             ),
           );
 
-        for (const mail of existingMailConfigurations) {
+        for (const mail of configurations.length > 0 ? existingMailConfigurations : []) {
           if (preparedKinds.has(mail.kind)) continue;
           const configuration = Option.getOrUndefined(
             Schema.decodeUnknownOption(Schema.Json)(mail.data),
@@ -27422,9 +27485,12 @@ const createEnterpriseServiceImpl = ({
           );
         }
 
-        const affectedDevices = yield* applePush.deviceIdsInPolicies([policyId]);
-        yield* pushPolicyDevices(ctx.organization.id, { policyId }, affectedDevices);
-        yield* syncAndroidDevices(ctx.organization.id, affectedDevices);
+        if (deliveryChanged) {
+          const affectedDevices = yield* applePush.deviceIdsInPolicies([policyId]);
+          yield* pushPolicyDevices(ctx.organization.id, { policyId }, affectedDevices);
+          yield* syncAndroidDevices(ctx.organization.id, affectedDevices);
+        }
+
         for (const entry of prepared) {
           if (!entry.material) continue;
 
@@ -27444,7 +27510,10 @@ const createEnterpriseServiceImpl = ({
             .filter(([, scope]) => scope === "user")
             .map(([kind]) => kind),
         });
-        yield* snapshotPolicy(ctx, policyId);
+        // A deployment version only describes executable configuration, so a
+        // metadata-only save keeps the current version instead of creating a
+        // snapshot every device would need to report against.
+        if (deliveryChanged) yield* snapshotPolicy(ctx, policyId);
 
         return ok;
       }),
@@ -29027,11 +29096,7 @@ const createEnterpriseServiceImpl = ({
         const apps = yield* db
           .select()
           .from(schema.application)
-          .where(
-            and(
-              eq(schema.application.organizationId, ctx.organization.id),
-            ),
-          )
+          .where(and(eq(schema.application.organizationId, ctx.organization.id)))
           .orderBy(asc(schema.application.name), asc(schema.application.id));
 
         return { applications: yield* applicationRowsFor(ctx.organization.id, apps) };
@@ -31494,11 +31559,7 @@ const createEnterpriseServiceImpl = ({
         const rows = yield* db
           .select()
           .from(schema.device)
-          .where(
-            and(
-              eq(schema.device.organizationId, ctx.organization.id),
-            ),
-          );
+          .where(and(eq(schema.device.organizationId, ctx.organization.id)));
 
         const ids = rows.map((row) => row.id);
 
@@ -31532,9 +31593,7 @@ const createEnterpriseServiceImpl = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
         const filters = normalizeDeviceSearchQuery(query);
-        const where = and(
-          yield* deviceSearchWhere(ctx.organization, filters),
-        );
+        const where = and(yield* deviceSearchWhere(ctx.organization, filters));
 
         if (filters.query) {
           // Structured filters use the same evaluator as dynamic groups and
@@ -31987,11 +32046,7 @@ const createEnterpriseServiceImpl = ({
         const rows = yield* db
           .select()
           .from(schema.dashboard)
-          .where(
-            and(
-              eq(schema.dashboard.organizationId, ctx.organization.id),
-            ),
-          )
+          .where(and(eq(schema.dashboard.organizationId, ctx.organization.id)))
           .orderBy(asc(schema.dashboard.name));
 
         const widgets = yield* db
@@ -32345,10 +32400,25 @@ const createEnterpriseServiceImpl = ({
           widgets?: ReadonlyArray<{ id: string; x?: number; y?: number; w?: number; h?: number }>;
         } = payload;
 
+        const requested = body.widgets ?? [];
+
+        // The cap applies to the request, before duplicate ids are collapsed.
+        // Clients must not rely on dedupe to fit an oversized change set.
+        if (requested.length > DASHBOARD_LAYOUT_MAX_CHANGES)
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message: `A layout save can change at most ${DASHBOARD_LAYOUT_MAX_CHANGES} widgets`,
+            }),
+          );
+
         const current = yield* loadDashboardWidgets(dashboardRow.id);
         const byId = new Map(current.map((widget) => [widget.id, widget]));
 
-        for (const change of body.widgets ?? []) {
+        // The last entry for an id wins, and ids outside this dashboard are
+        // ignored rather than becoming a cross-tenant write.
+        const next = new Map<string, { id: string; x: number; y: number; w: number; h: number }>();
+
+        for (const change of requested) {
           const existing = byId.get(change.id);
 
           if (!existing) continue;
@@ -32363,10 +32433,40 @@ const createEnterpriseServiceImpl = ({
             { x: existing.x, y: existing.y, w: existing.w, h: existing.h },
           );
 
+          next.set(existing.id, { id: existing.id, ...layout });
+        }
+
+        const updates = [...next.values()];
+
+        if (updates.length > 0) {
+          const layoutCase = (column: "x" | "y" | "w" | "h") =>
+            sql`case ${schema.dashboardWidget.id} ${sql.join(
+              updates.map((update) => sql`when ${update.id} then ${update[column]}`),
+              sql` `,
+            )} else ${schema.dashboardWidget[column]} end`;
+
+          const timestamp = now();
+
+          // One statement for the whole change set: a drag that displaces many
+          // widgets costs the same round trips as a single move.
           yield* db
             .update(schema.dashboardWidget)
-            .set({ ...layout, updatedAt: now() })
-            .where(eq(schema.dashboardWidget.id, existing.id));
+            .set({
+              x: layoutCase("x"),
+              y: layoutCase("y"),
+              w: layoutCase("w"),
+              h: layoutCase("h"),
+              updatedAt: timestamp,
+            })
+            .where(
+              and(
+                eq(schema.dashboardWidget.dashboardId, dashboardRow.id),
+                inArray(
+                  schema.dashboardWidget.id,
+                  updates.map((update) => update.id),
+                ),
+              ),
+            );
         }
 
         yield* touchDashboard(dashboardRow.id);
@@ -32675,9 +32775,7 @@ const createEnterpriseServiceImpl = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
         const filters = normalizeDeviceSearchQuery(query);
-        const where = and(
-          yield* deviceSearchWhere(ctx.organization, filters),
-        );
+        const where = and(yield* deviceSearchWhere(ctx.organization, filters));
         // Fetch one extra row so truncation is detected without a second count
         // query; the extra row is never written to the CSV.
         let rows: Array<typeof schema.device.$inferSelect>;
@@ -34691,11 +34789,7 @@ const createEnterpriseServiceImpl = ({
         const rows = yield* db
           .select()
           .from(schema.enterpriseGroup)
-          .where(
-            and(
-              eq(schema.enterpriseGroup.organizationId, ctx.organization.id),
-            ),
-          )
+          .where(and(eq(schema.enterpriseGroup.organizationId, ctx.organization.id)))
           .orderBy(asc(schema.enterpriseGroup.name), asc(schema.enterpriseGroup.id));
 
         return { rows: yield* groupRowsFor(ctx.organization.id, rows) };
@@ -35020,11 +35114,7 @@ const createEnterpriseServiceImpl = ({
         const rows = yield* db
           .select()
           .from(schema.policy)
-          .where(
-            and(
-              eq(schema.policy.organizationId, ctx.organization.id),
-            ),
-          )
+          .where(and(eq(schema.policy.organizationId, ctx.organization.id)))
           .orderBy(asc(schema.policy.name), asc(schema.policy.id));
 
         return { rows: yield* policyRowsFor(ctx.organization.id, rows) };

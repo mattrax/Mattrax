@@ -36,9 +36,7 @@ export const schema = createEnterpriseSchema();
  */
 export const makeTestR2Bucket = (): R2Bucket => {
   const unexpected = (operation: string): never => {
-    throw new Error(
-      `Unexpected R2 ${operation} in a test that did not inject a storage fake.`,
-    );
+    throw new Error(`Unexpected R2 ${operation} in a test that did not inject a storage fake.`);
   };
 
   return {
@@ -279,6 +277,54 @@ const sameValue = (left: RowValue | undefined, right: RowValue): boolean => {
     return JSON.stringify(a) === JSON.stringify(b);
 
   return a === b;
+};
+
+/**
+ * Evaluate a bulk `CASE <column> WHEN $n THEN $m ... ELSE <column> END`
+ * assignment against one row. The dashboard layout endpoint writes every
+ * changed widget in one statement; the fake needs the same per-row result a
+ * database would produce. Unknown SQL assignments keep their previous
+ * behaviour (stored as-is) so no other test changes shape.
+ */
+const caseAssignment = (
+  assignment: any,
+  row: Row,
+): { readonly found: false } | { readonly found: true; readonly value: RowValue | undefined } => {
+  const query = queryFor(assignment);
+
+  if (!query) return { found: false };
+
+  const text = query.sql.trim();
+  const shape =
+    /^case\s+"([^"]+)"\."([^"]+)"\s+([\s\S]+)\s+else\s+"([^"]+)"\."([^"]+)"\s+end$/i.exec(text);
+
+  if (!shape) {
+    // A CASE the fake cannot evaluate must fail loudly: silently storing the
+    // SQL object would make a new bulk write look correct while never applying
+    // its per-row values.
+    if (/^case\b/i.test(text))
+      throw new Error(`Unsupported CASE assignment in the test database fake: ${text}`);
+
+    return { found: false };
+  }
+
+  const subject = rowValue(row, shape[1], shape[2]);
+
+  for (const branch of shape[3]!.matchAll(/when\s+\$(\d+)\s+then\s+\$(\d+)/gi)) {
+    const expected = query.params[Number(branch[1]) - 1] as RowValue;
+
+    if (sameValue(subject, expected))
+      return { found: true, value: query.params[Number(branch[2]) - 1] as RowValue };
+  }
+
+  return { found: true, value: rowValue(row, shape[4]!, shape[5]!) };
+};
+
+/** Resolve one SET assignment for a row, interpreting the supported bulk CASE. */
+const resolveAssignment = (assignment: any, row: Row): RowValue => {
+  const conditional = caseAssignment(assignment, row);
+
+  return conditional.found ? (conditional.value ?? null) : assignment;
 };
 
 /** Values the fake orders and compares: everything normalises to one of these. */
@@ -1283,11 +1329,13 @@ class UpdateBuilder {
           for (const [key, value] of Object.entries(this.patch)) {
             if (value === undefined) continue;
 
-            if (!sameValue(row[key], value)) changed = true;
+            const assigned = resolveAssignment(value, row);
+
+            if (!sameValue(row[key], assigned)) changed = true;
 
             // Store the assigned value even for a NULL no-op so fake rows
             // match the column state a real MySQL row would have.
-            row[key] = value;
+            row[key] = assigned;
           }
 
           // MySQL reports changed rows, not matched rows, unless the driver
