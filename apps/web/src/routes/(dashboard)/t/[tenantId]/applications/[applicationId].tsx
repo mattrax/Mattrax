@@ -4,7 +4,10 @@ import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useNavigate } from "~/lib/navigation";
 import { Match, Option, Schema } from "effect";
 import { ApplicationNode } from "@mattrax/enterprise-domain/client";
-import type { PatchApplicationAssignmentsRequest } from "@mattrax/enterprise-domain/client";
+import type {
+  PatchApplicationAssignmentsRequest,
+  PatchApplicationRequest,
+} from "@mattrax/enterprise-domain/client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { Checkbox } from "@mattrax/ui";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
@@ -161,7 +164,72 @@ type ApplicationSaveDraft = {
   groups: ApplicationNode["groups"];
   userGroups: ApplicationNode["userGroups"];
   devices: ApplicationNode["devices"];
+  /** Omitted when the save only changes assignments. */
+  metadataPatch?: PatchApplicationRequest;
   assignmentPatch?: ApplicationAssignmentPatch;
+};
+
+/** Comparable form of an installer draft; empty text is the same as absent. */
+const installerDraftSignature = (installer: InstallerDraft) =>
+  JSON.stringify([
+    installer.id ?? null,
+    installer.platform,
+    installer.source,
+    installer.bundleId.trim(),
+    installer.version.trim(),
+    installer.manifestUrl.trim(),
+    installer.storeId.trim(),
+    installer.minOsVersion.trim(),
+    installer.requiredCapability.trim(),
+    Number(installer.priority) || 0,
+  ]);
+
+const installerDraftsChanged = (
+  current: ApplicationNode["installers"],
+  next: ReadonlyArray<InstallerDraft>,
+) =>
+  current.length !== next.length ||
+  current.some(
+    (installer, index) =>
+      installerDraftSignature(installerDraft(installer)) !== installerDraftSignature(next[index]!),
+  );
+
+const installerDraftPayload = (installer: InstallerDraft) => ({
+  id: installer.id ? InstallerId.fromParam(installer.id) : undefined,
+  platform: installer.platform,
+  source: installer.source,
+  bundleId: installer.bundleId || null,
+  version: installer.version || null,
+  manifestUrl: installer.manifestUrl || null,
+  storeId: installer.storeId || null,
+  minOsVersion: installer.minOsVersion || null,
+  requiredCapability: installer.requiredCapability || null,
+  priority: Number(installer.priority) || 0,
+});
+
+/**
+ * Build the metadata/installer patch, or nothing when only assignments moved.
+ * The dashboard always holds the full record, so comparing against the loaded
+ * row is what keeps an assignment-only save from rewriting metadata first.
+ */
+const applicationMetadataPatch = (
+  current: ApplicationNode | undefined,
+  draft: Pick<ApplicationSaveDraft, "name" | "notes" | "removeOnUnassign" | "installers">,
+): PatchApplicationRequest | undefined => {
+  if (!current) return undefined;
+
+  const patch = {
+    ...(draft.name !== current.name ? { name: draft.name } : {}),
+    ...((draft.notes ?? "") !== (current.notes ?? "") ? { notes: draft.notes } : {}),
+    ...(draft.removeOnUnassign !== (current.removeOnUnassign ?? false)
+      ? { removeOnUnassign: draft.removeOnUnassign }
+      : {}),
+    ...(installerDraftsChanged(current.installers, draft.installers)
+      ? { installers: draft.installers.map(installerDraftPayload) }
+      : {}),
+  } satisfies PatchApplicationRequest;
+
+  return Object.keys(patch).length > 0 ? patch : undefined;
 };
 
 const installerDraft = (value: ApplicationNode["installers"][number]): InstallerDraft => ({
@@ -411,24 +479,14 @@ export default function ApplicationDetailPage() {
   const save = useMutation(() => ({
     meta: { inlineError: true },
     mutationFn: async (draft: ApplicationSaveDraft) => {
-      await enterprise.patchApplication(params.tenantId, params.applicationId, {
-        name: draft.name,
-        notes: draft.notes,
-        removeOnUnassign: draft.removeOnUnassign,
-        expectedUpdatedAt: draft.expectedUpdatedAt,
-        installers: draft.installers.map((installer) => ({
-          id: installer.id ? InstallerId.fromParam(installer.id) : undefined,
-          platform: installer.platform,
-          source: installer.source,
-          bundleId: installer.bundleId || null,
-          version: installer.version || null,
-          manifestUrl: installer.manifestUrl || null,
-          storeId: installer.storeId || null,
-          minOsVersion: installer.minOsVersion || null,
-          requiredCapability: installer.requiredCapability || null,
-          priority: Number(installer.priority) || 0,
-        })),
-      });
+      // Skip the metadata request entirely when the save only moved
+      // assignments: an unchanged write would burn a second round trip and a
+      // stale precondition could reject an otherwise valid assignment change.
+      if (draft.metadataPatch)
+        await enterprise.patchApplication(params.tenantId, params.applicationId, {
+          ...draft.metadataPatch,
+          expectedUpdatedAt: draft.expectedUpdatedAt,
+        });
 
       if (draft.assignmentPatch)
         await enterprise.patchApplicationAssignments(
@@ -516,7 +574,7 @@ export default function ApplicationDetailPage() {
 
     if (!current) return;
 
-    save.mutate({
+    const draft = {
       name: name(),
       notes: notes() || null,
       removeOnUnassign: removeOnUnassign(),
@@ -525,6 +583,11 @@ export default function ApplicationDetailPage() {
       groups: optimisticGroups(),
       userGroups: optimisticUserGroups(),
       devices: optimisticDevices(),
+    };
+
+    save.mutate({
+      ...draft,
+      metadataPatch: applicationMetadataPatch(current, draft),
       assignmentPatch: applicationAssignmentDiff(current, {
         groups: groupIds(),
         userGroups: userGroupIds(),
