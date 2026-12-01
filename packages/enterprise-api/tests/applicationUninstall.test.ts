@@ -5,7 +5,14 @@ import { permissionForMethod } from "@mattrax/enterprise-identity";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
 import { sweepDeviceCommands } from "@mattrax/mdm-core";
 import { reconcileApplicationUninstalls } from "@mattrax/enterprise-core";
-import { makeDb, request, runEffect, schema } from "./helpers.js";
+import {
+  makeDb,
+  request,
+  runEffect,
+  schema,
+  makeTestR2,
+  makeTestEnterpriseConfig,
+} from "./helpers.js";
 
 const authSecret = "application-uninstall-test-secret";
 
@@ -116,18 +123,20 @@ const makeContext = (options: { readonly removeOnUnassign?: boolean } = {}) => {
     verifyEmailChange: () => Effect.succeed({ status: "ok" }),
   };
 
-  const service = createEnterpriseService({
-    // SAFETY: the in-memory fake implements the query/insert/update surface the
-    // service uses at runtime, but not the full `Db` service type.
-    db,
-    schema,
-    origin: "https://enterprise.test",
-    // SAFETY: this test never reaches R2.
-    storage: {} as any,
-    // SAFETY: the fake only implements the auth methods this test exercises.
-    auth: auth as any,
-    authSecret,
-  });
+  const service = createEnterpriseService(
+    makeTestEnterpriseConfig({
+      // SAFETY: the in-memory fake implements the query/insert/update surface the
+      // service uses at runtime, but not the full `Db` service type.
+      db,
+      schema,
+      origin: "https://enterprise.test",
+      // SAFETY: this test never reaches R2.
+      r2: makeTestR2(),
+      // SAFETY: the fake only implements the auth methods this test exercises.
+      auth: auth as any,
+      authSecret,
+    }),
+  );
 
   return { db, service, headers: { cookie: "mattrax_session=test" } };
 };

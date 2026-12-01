@@ -8,7 +8,14 @@ import {
   TenantImportRequest,
 } from "@mattrax/enterprise-domain";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
-import { makeDb, request, runEffect, schema } from "./helpers.js";
+import {
+  makeDb,
+  request,
+  runEffect,
+  schema,
+  makeTestR2,
+  makeTestEnterpriseConfig,
+} from "./helpers.js";
 
 const origin = "https://enterprise.test";
 
@@ -47,16 +54,18 @@ const makeContext = () => {
     verifyEmailChange: () => Effect.succeed({ status: "ok" }),
   };
 
-  const service = createEnterpriseService({
-    db,
-    schema,
-    origin,
-    // SAFETY: this test never reaches R2; the service only stores the binding.
-    storage: {} as any,
-    // SAFETY: the fake only implements the auth methods these tests exercise.
-    auth: auth as any,
-    authSecret: "tenant-export-test-secret",
-  });
+  const service = createEnterpriseService(
+    makeTestEnterpriseConfig({
+      db,
+      schema,
+      origin,
+      // SAFETY: this test never reaches R2; the service only stores the binding.
+      r2: makeTestR2(),
+      // SAFETY: the fake only implements the auth methods these tests exercise.
+      auth: auth as any,
+      authSecret: "tenant-export-test-secret",
+    }),
+  );
 
   return { db, service, user };
 };
@@ -448,11 +457,12 @@ describe("tenant import", () => {
     )!;
 
     expect(importedEnrollment).toMatchObject({
-      id: result.tenantId,
+      id: expect.stringMatching(/^en_/),
       code: "enroll-acme",
       enabledAssetTag: true,
       maxDevices: 42,
     });
+    expect(importedEnrollment.id).not.toBe(result.tenantId);
 
     const importedPreRegistration = context.db.store.device_pre_registration.find(
       (row: any) => row.organizationId === result.tenantId,

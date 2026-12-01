@@ -1,8 +1,10 @@
+import { WidgetId } from "@mattrax/crypto";
+import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useTenantParam } from "~/lib/route-params";
 import { useNavigate } from "~/lib/navigation";
 import { Option, Schema } from "effect";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
-import { createMemo, For, Show } from "solid-js";
+import { createMemo, For, Match, Show, Switch } from "solid-js";
 import { defaultOverviewWidgets } from "@mattrax/enterprise-domain/client";
 import {
   EmptyState as UIEmptyState,
@@ -12,6 +14,7 @@ import {
   PageHeader,
   PageHeaderBody,
   PageTitle,
+  Skeleton,
 } from "@mattrax/ui";
 import { ErrorText, QueryError } from "~/components/mdm/common";
 import MigrationBanner from "~/components/migration-banner";
@@ -24,15 +27,17 @@ import {
   DashboardWidgetView,
   useDashboardWidgetBatch,
 } from "~/components/dashboard/widget";
-import { Badge } from "~/components/ui/badge";
-import { Button } from "~/components/ui/button";
-import { Star } from "~/components/ui/icons";
+import { Badge } from "@mattrax/ui";
+import { Button } from "@mattrax/ui";
+import { Star } from "~/components/ui/app-icons";
 import { cn } from "~/lib/utils";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
 import type { DashboardSummary, DashboardWidget } from "~/lib/enterprise";
+import { overviewListState, overviewSummary } from "~/components/dashboard/overview-state";
 import { useCan } from "~/lib/permissions";
 import { routes } from "~/lib/routes";
-import { preloadPage } from "~/lib/page-data";
+import { preloadPageWithPermissions } from "~/lib/route-preload";
+import { ONBOARDING_WRITE_PERMISSIONS } from "~/lib/onboarding-query";
 import { queryClient } from "~/lib/query-client";
 
 /** Preview widgets share the built-in layout, but stat, chart, table and note
@@ -47,9 +52,20 @@ function previewHeight(type: string): number | undefined {
   return undefined;
 }
 
+/**
+ * Preview ids are minted on first render, not at module load: Workers forbid
+ * `crypto.randomUUID()` in the global scope, and a module-level call crashes
+ * the isolate before any request can be served.
+ */
+let previewWidgetIds: ReadonlyArray<ReturnType<typeof WidgetId.make>> | undefined;
+const getPreviewWidgetIds = (): ReadonlyArray<ReturnType<typeof WidgetId.make>> =>
+  (previewWidgetIds ??= defaultOverviewWidgets().map(() => WidgetId.make()));
+
 const previewWidgets = (): DashboardWidget[] => {
+  const previewIds = getPreviewWidgetIds();
+
   const widgets = defaultOverviewWidgets().map((widget, index) => ({
-    id: `preview-${index}`,
+    id: previewIds[index]!,
     type: widget.type,
     title: widget.title,
     config: widget.config,
@@ -239,12 +255,16 @@ function LoadedOverview(props: {
   const dashboard = useQuery(() => enterpriseQueries.dashboard(props.tenantId, props.summary.id));
   const { can } = useCan();
 
+  // Reading a pending query's data suspends the page, which would hide the
+  // grid skeleton while the selected dashboard is still loading.
+  const settled = () => (dashboard.isSuccess ? dashboard.data : undefined);
+
   return (
-    <Page>
+    <Page class="dashboard-reveal gap-5">
       <OverviewHeader
-        name={dashboard.data?.name ?? props.summary.name}
-        description={dashboard.data?.description ?? props.summary.description}
-        isDefault={dashboard.data?.isDefault ?? props.summary.isDefault}
+        name={settled()?.name ?? props.summary.name}
+        description={settled()?.description ?? props.summary.description}
+        isDefault={settled()?.isDefault ?? props.summary.isDefault}
         dashboardId={props.summary.id}
         tenantId={props.tenantId}
         create={props.create}
@@ -258,27 +278,40 @@ function LoadedOverview(props: {
       <OsComplianceSummary tenantId={props.tenantId} />
       <QueryError error={dashboard.error} onRetry={() => void dashboard.refetch()} />
       <Show
-        when={(dashboard.data?.widgets.length ?? 0) > 0}
+        when={dashboard.isPending}
         fallback={
-          <UIEmptyState
-            class="my-10"
-            title="This dashboard is empty"
-            description="Add widgets from the dashboard editor to share tables, charts and notes."
-            action={
-              <Show when={can("dashboards.write")}>
-                <Button
-                  as="a"
-                  href={routes.tenant(props.tenantId).dashboard(props.summary.id, { edit: "1" })}
-                  size="sm"
-                >
-                  Edit dashboard
-                </Button>
+          <Show when={settled()}>
+            {(current) => (
+              <Show
+                when={current().widgets.length > 0}
+                fallback={
+                  <UIEmptyState
+                    class="my-10"
+                    title="This dashboard is empty"
+                    description="Add widgets from the dashboard editor to share tables, charts and notes."
+                    action={
+                      <Show when={can("dashboards.write")}>
+                        <Button
+                          as="a"
+                          href={routes
+                            .tenant(props.tenantId)
+                            .dashboard(props.summary.id, { edit: "1" })}
+                          size="sm"
+                        >
+                          Edit dashboard
+                        </Button>
+                      </Show>
+                    }
+                  />
+                }
+              >
+                <WidgetGrid widgets={current().widgets} tenantId={props.tenantId} />
               </Show>
-            }
-          />
+            )}
+          </Show>
         }
       >
-        <WidgetGrid widgets={dashboard.data?.widgets ?? []} tenantId={props.tenantId} />
+        <OverviewWidgetsSkeleton />
       </Show>
     </Page>
   );
@@ -294,7 +327,7 @@ function PreviewOverview(props: {
   const { can } = useCan();
 
   return (
-    <Page>
+    <Page class="dashboard-reveal gap-5">
       <OverviewHeader
         name="Fleet overview"
         preview
@@ -324,13 +357,76 @@ function PreviewOverview(props: {
   );
 }
 
+/** The cold-load shell: the overview's shape with none of its content or actions. */
+function OverviewSkeleton() {
+  return (
+    <Page aria-busy="true">
+      <p role="status" class="sr-only">
+        Loading overview
+      </p>
+      <PageHeader>
+        <PageHeaderBody>
+          <Skeleton class="mb-2 h-2.5 w-16" />
+          <Skeleton class="h-6 w-52" />
+          <Skeleton class="mt-2 h-3 w-full max-w-xl" />
+        </PageHeaderBody>
+      </PageHeader>
+      <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <For each={[0, 1, 2, 3]}>{() => <Skeleton class="h-24 rounded-xl" />}</For>
+      </div>
+      <div class="grid gap-3 xl:grid-cols-3">
+        <Skeleton class="h-56 rounded-xl xl:col-span-2" />
+        <Skeleton class="h-56 rounded-xl" />
+      </div>
+      <Skeleton class="h-48 rounded-xl" />
+    </Page>
+  );
+}
+
+/** The widget grid's shape while the selected dashboard's detail is loading. */
+function OverviewWidgetsSkeleton() {
+  return (
+    <div aria-busy="true">
+      <p role="status" class="sr-only">
+        Loading dashboard
+      </p>
+      <div class="grid gap-3 sm:grid-cols-2">
+        <Skeleton class="h-28 rounded-xl" />
+        <Skeleton class="h-28 rounded-xl" />
+        <Skeleton class="h-56 rounded-xl sm:col-span-2" />
+      </div>
+    </div>
+  );
+}
+
 export const route = {
-  preload: ({ params, intent }: { params: { tenantId?: string }; intent: string }) => {
-    const tenantId = params.tenantId;
+  preload: (args: RoutePreloadFuncArgs) => {
+    const tenantId = args.params.tenantId;
 
-    if (intent === "initial" || !tenantId) return;
+    if (!tenantId) return;
 
-    return preloadPage([() => queryClient.ensureQueryData(enterpriseQueries.dashboards(tenantId))]);
+    return preloadPageWithPermissions(args, [
+      {
+        permission: "dashboards.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.dashboards(tenantId)),
+      },
+      {
+        permission: "devices.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.deviceHealthSummary(tenantId)),
+      },
+      {
+        permission: "devices.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.softwareUpdates(tenantId)),
+      },
+      {
+        permission: "devices.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.osFleet(tenantId)),
+      },
+      {
+        anyPermission: ONBOARDING_WRITE_PERMISSIONS,
+        load: () => queryClient.ensureQueryData(enterpriseQueries.onboarding(tenantId)),
+      },
+    ]);
   },
 };
 
@@ -353,52 +449,40 @@ export default function TenantOverviewPage() {
     },
   }));
 
-  const selected = () =>
-    dashboards.data?.dashboards.find((dashboard) => dashboard.isDefault) ??
-    dashboards.data?.dashboards[0];
+  const state = () => overviewListState(dashboards);
+  const selected = () => overviewSummary(dashboards.data?.dashboards ?? []);
 
   return (
-    <Show
-      when={dashboards.data}
-      fallback={
-        <Show
-          when={!dashboards.error}
-          fallback={
-            <Page>
-              <QueryError error={dashboards.error} onRetry={() => void dashboards.refetch()} />
-            </Page>
-          }
-        >
-          <PreviewOverview
-            tenantId={tenantId()}
-            create={() => create.mutate()}
-            creating={create.isPending}
-            error={create.error}
-          />
+    <Switch>
+      <Match when={state() === "pending"}>
+        <OverviewSkeleton />
+      </Match>
+      <Match when={state() === "error"}>
+        <Page>
+          <QueryError error={dashboards.error} onRetry={() => void dashboards.refetch()} />
+        </Page>
+      </Match>
+      <Match when={state() === "empty"}>
+        <PreviewOverview
+          tenantId={tenantId()}
+          create={() => create.mutate()}
+          creating={create.isPending}
+          error={create.error}
+        />
+      </Match>
+      <Match when={state() === "ready"}>
+        <Show when={selected()}>
+          {(summary) => (
+            <LoadedOverview
+              tenantId={tenantId()}
+              summary={summary()}
+              create={() => create.mutate()}
+              creating={create.isPending}
+              error={create.error}
+            />
+          )}
         </Show>
-      }
-    >
-      <Show
-        when={selected()}
-        fallback={
-          <PreviewOverview
-            tenantId={tenantId()}
-            create={() => create.mutate()}
-            creating={create.isPending}
-            error={create.error}
-          />
-        }
-      >
-        {(summary) => (
-          <LoadedOverview
-            tenantId={tenantId()}
-            summary={summary()}
-            create={() => create.mutate()}
-            creating={create.isPending}
-            error={create.error}
-          />
-        )}
-      </Show>
-    </Show>
+      </Match>
+    </Switch>
   );
 }

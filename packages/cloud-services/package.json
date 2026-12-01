@@ -6,12 +6,16 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./migrations-node": "./src/migrationsNode.ts",
     "./analytics": "./src/analytics.ts",
+    "./d1-http": "./src/d1Http.ts",
+    "./crons": "./src/crons.ts",
     "./services": "./src/services.ts",
     "./package.json": "./package.json"
   },
   "dependencies": {
     "@mattrax/azure-oidc": "workspace:*",
+    "@mattrax/crypto": "workspace:*",
     "@mattrax/dm-android": "workspace:*",
     "@mattrax/email": "workspace:*",
     "@mattrax/enterprise-backend": "workspace:*",

@@ -6,12 +6,12 @@ import {
   DropdownMenuContent,
   DropdownMenuGroup,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
+  IdentityRow,
   Skeleton,
 } from "@mattrax/ui";
-import { LogOut } from "~/components/ui/icons";
+import { LogOut } from "~/components/ui/app-icons";
 
 type DropdownUser = {
   name?: string | null;
@@ -40,10 +40,7 @@ function getInitials(name: string) {
 
 export default function UserDropdown(props: UserDropdownProps) {
   return (
-    <Show
-      when={!props.pending}
-      fallback={<Skeleton class={props.placeholderClass ?? "size-7"} />}
-    >
+    <Show when={!props.pending} fallback={<Skeleton class={props.placeholderClass ?? "size-7"} />}>
       <Show
         when={props.user}
         fallback={
@@ -58,8 +55,7 @@ export default function UserDropdown(props: UserDropdownProps) {
           <DropdownMenu placement="bottom-end">
             <DropdownMenuTrigger
               class={
-                props.triggerClass ??
-                "flex size-7 items-center justify-center overflow-hidden "
+                props.triggerClass ?? "flex size-7 items-center justify-center overflow-hidden "
               }
               aria-label={
                 user().image ? "Account menu" : `${getInitials(user().name ?? "?")}, account menu`
@@ -75,21 +71,23 @@ export default function UserDropdown(props: UserDropdownProps) {
 
             <DropdownMenuContent class={props.contentClass ?? "w-62"}>
               <DropdownMenuGroup>
-                <div class="flex items-center gap-2.5 px-2 py-2">
-                  <Avatar size="sm" class="size-6">
-                    <Show
-                      when={user().image}
-                      fallback={<span aria-hidden="true">{getInitials(user().name ?? "?")}</span>}
-                    >
-                      <img src={user().image!} alt="" class="size-full object-cover" />
-                    </Show>
-                  </Avatar>
-                  <div class="min-w-0">
-                    <DropdownMenuLabel class="block h-auto">
-                      {user().name}
-                    </DropdownMenuLabel>
-                    <p class="mt-0.5 truncate text-xs text-muted-foreground">{user().email}</p>
-                  </div>
+                <div class="px-2 py-2">
+                  <IdentityRow
+                    media={
+                      <Avatar size="sm" class="size-6">
+                        <Show
+                          when={user().image}
+                          fallback={
+                            <span aria-hidden="true">{getInitials(user().name ?? "?")}</span>
+                          }
+                        >
+                          <img src={user().image!} alt="" class="size-full object-cover" />
+                        </Show>
+                      </Avatar>
+                    }
+                    label={user().name ?? "Account"}
+                    subtitle={user().email ?? undefined}
+                  />
                 </div>
               </DropdownMenuGroup>
 

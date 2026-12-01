@@ -1,4 +1,4 @@
-import { Effect, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 import type { HttpApiBuilder } from "effect/http-api";
 import { HttpServerResponse } from "effect/http";
 import type { HttpServerRequest } from "effect/http/HttpServerRequest";
@@ -6,7 +6,10 @@ import {
   AppleDeviceEvent,
   CheckinScope,
   InternalServerError,
+  MalformedWebhookPayload,
   ManagementBackend,
+  WebhookNotConfigured,
+  WebhookUnauthorized,
 } from "@mattrax/management-backend";
 import type { managementWebhookGroup } from "./http.ts";
 
@@ -49,39 +52,120 @@ const timingSafeEqual = (left: string, right: string) => {
   return difference === 0;
 };
 
-const verifySignature = <Payload>(
+/**
+ * Check everything that does not depend on the body: configuration, header
+ * presence and shape, and timestamp freshness.
+ *
+ * The HMAC itself needs the decoded body because the signature covers the
+ * canonical JSON, so a caller with a well-shaped signature still reaches
+ * payload parsing. Everything cheap is rejected first, so a caller without
+ * real credentials normally learns nothing about the payload schema, and each
+ * failure maps to its own typed error and HTTP status instead of one
+ * indistinguishable 500. Nothing here logs or returns a header value or the
+ * secret.
+ */
+type Envelope = {
+  readonly timestamp: string;
+  readonly signature: string;
+  readonly secret: string;
+};
+
+const verifyEnvelope = (
   request: HttpServerRequest,
   operation: string,
-  payload: Payload,
   secret: string | undefined,
-): Effect.Effect<void, InternalServerError> =>
+): Effect.Effect<Envelope, WebhookUnauthorized | WebhookNotConfigured> =>
   Effect.gen(function* () {
     // Authentication must fail closed. A deployment that forgets to configure
     // `WEBHOOK_SECRET` must not accept anonymous management traffic, so every
     // request errors with a logged configuration failure instead.
     if (!secret) {
-      console.error(
+      yield* Effect.logError(
         "Management webhook rejected: WEBHOOK_SECRET is not configured. Set the same secret on the gateway and this backend.",
+        { operation },
       );
 
-      return yield* Effect.fail(new InternalServerError());
+      return yield* Effect.fail(new WebhookNotConfigured());
     }
 
     const timestamp = request.headers["x-mattrax-timestamp"];
     const signature = request.headers["x-mattrax-signature"];
 
-    if (!timestamp || !signature || Math.abs(Date.now() / 1000 - Number(timestamp)) > 300)
-      return yield* Effect.fail(new InternalServerError());
-    const digest = yield* sha256(JSON.stringify(payload ?? null));
-    const expected = yield* hmac(secret, `${operation}.${timestamp}.${digest}`);
+    if (!timestamp || !signature) {
+      yield* Effect.logWarning("Management webhook rejected", {
+        operation,
+        reason: "missing-credentials",
+      });
 
-    if (!timingSafeEqual(expected, signature)) return yield* Effect.fail(new InternalServerError());
+      return yield* Effect.fail(new WebhookUnauthorized({ reason: "missing-credentials" }));
+    }
+
+    const issuedAt = Number(timestamp);
+
+    if (!Number.isFinite(issuedAt) || Math.abs(Date.now() / 1000 - issuedAt) > 300) {
+      yield* Effect.logWarning("Management webhook rejected", {
+        operation,
+        reason: "stale-timestamp",
+      });
+
+      return yield* Effect.fail(new WebhookUnauthorized({ reason: "stale-timestamp" }));
+    }
+
+    // The scheme fixes the shape (lowercase hex SHA-256), so reject garbage
+    // before it can reach body parsing.
+    if (!/^[0-9a-f]{64}$/.test(signature)) {
+      yield* Effect.logWarning("Management webhook rejected", {
+        operation,
+        reason: "invalid-signature",
+      });
+
+      return yield* Effect.fail(new WebhookUnauthorized({ reason: "invalid-signature" }));
+    }
+
+    return { timestamp, signature, secret };
   });
+
+/** Verify the HMAC once the body is decoded and canonicalised. */
+const verifyHmac = <Payload>(
+  envelope: Envelope,
+  operation: string,
+  payload: Payload,
+): Effect.Effect<void, WebhookUnauthorized> =>
+  Effect.gen(function* () {
+    const digest = yield* sha256(JSON.stringify(payload ?? null));
+
+    const expected = yield* hmac(
+      envelope.secret,
+      `${operation}.${envelope.timestamp}.${digest}`,
+    );
+
+    if (!timingSafeEqual(expected, envelope.signature)) {
+      // Log that a signature was rejected, never the signature or expected
+      // value: both would let a reader forge a valid request.
+      yield* Effect.logWarning("Management webhook rejected", {
+        operation,
+        reason: "invalid-signature",
+      });
+
+      return yield* Effect.fail(new WebhookUnauthorized({ reason: "invalid-signature" }));
+    }
+  });
+
+const verifySignature = <Payload>(
+  request: HttpServerRequest,
+  operation: string,
+  payload: Payload,
+  secret: string | undefined,
+): Effect.Effect<void, WebhookUnauthorized | WebhookNotConfigured> =>
+  verifyEnvelope(request, operation, secret).pipe(
+    Effect.flatMap((envelope) => verifyHmac(envelope, operation, payload)),
+  );
 
 export type ManagementWebhookOptions = {
   /**
    * Shared HMAC secret. Required: when unset every webhook request is rejected
-   * with `InternalServerError` so authentication can never fail open.
+   * with the typed `WebhookNotConfigured` error (HTTP 503) so authentication
+   * can never fail open.
    */
   readonly secret?: string;
 };
@@ -93,21 +177,35 @@ export const managementWebhookHandlers = (
   handlers
     .handleRaw("appleDeviceEvent", ({ request }) =>
       Effect.gen(function* () {
+        // Reject a malformed envelope before reading or parsing the body so a
+        // caller without real credentials is reported as 401 rather than
+        // getting a payload-shape answer. A well-shaped signature still reaches
+        // parsing; that is unavoidable because the HMAC covers the decoded
+        // body.
+        const envelope = yield* verifyEnvelope(request, "appleDeviceEvent", options.secret);
+
         const body = yield* request.arrayBuffer.pipe(
           Effect.mapError(() => new InternalServerError()),
         );
 
-        let payload: { readonly scope: CheckinScope; readonly event: AppleDeviceEvent };
+        let json: unknown;
 
         try {
-          payload = Schema.decodeUnknownSync(
-            Schema.Struct({ scope: CheckinScope, event: AppleDeviceEvent }),
-          )(JSON.parse(new TextDecoder().decode(body)));
+          json = JSON.parse(new TextDecoder().decode(body));
         } catch {
-          return HttpServerResponse.empty({ status: 400 });
+          return yield* Effect.fail(new MalformedWebhookPayload({ reason: "invalid-json" }));
         }
 
-        yield* verifySignature(request, "appleDeviceEvent", payload, options.secret);
+        const payload = Option.getOrUndefined(
+          Schema.decodeUnknownOption(Schema.Struct({ scope: CheckinScope, event: AppleDeviceEvent }))(
+            json,
+          ),
+        );
+
+        if (!payload)
+          return yield* Effect.fail(new MalformedWebhookPayload({ reason: "invalid-payload" }));
+
+        yield* verifyHmac(envelope, "appleDeviceEvent", payload);
         const backend = yield* ManagementBackend;
 
         const result = yield* backend.appleDeviceEvent(payload.scope, payload.event);

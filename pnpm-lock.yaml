@@ -179,19 +179,21 @@ snapshots:
 				},
 				"@cloudflare/oxlint-config": "0.1.0",
 				"@cloudflare/vite-plugin": "2.0.0-rc.1",
+				"@cloudflare/workers-types": {
+					"specifier": "^5.20261129.1",
+					"version": "5.20261129.1",
+				},
 				"@effect/platform-node": {
 					"specifier": "^4.1.5",
 					"version": "4.1.5",
 				},
+				"@effect/sql-d1": "4.1.5",
 				"@effect/sql-mysql2": {
 					"specifier": "^4.1.5",
 					"version": "4.1.5",
 				},
+				"@effect/sql-sqlite-node": "4.1.5",
 				"@effect/tsgo": "0.73.2",
-				"@fontsource-variable/geist": {
-					"specifier": "^5.3.0",
-					"version": "5.3.0",
-				},
 				"@kobalte/core": "2.0.0-alpha.4",
 				"@lhci/cli": {
 					"specifier": "^0.16.1",
@@ -200,10 +202,6 @@ snapshots:
 				"@mbakereth/ldapjs-dn": {
 					"specifier": "^1.1.2",
 					"version": "1.1.2",
-				},
-				"@paralleldrive/cuid2": {
-					"specifier": "^3.3.0",
-					"version": "3.3.0",
 				},
 				"@playwright/test": "1.65.1",
 				"@rolldown/perf-kit": {
@@ -222,6 +220,10 @@ snapshots:
 					"specifier": "^0.2.5",
 					"version": "0.2.5",
 				},
+				"@shikijs/core": "4.6.0",
+				"@shikijs/engine-javascript": "4.6.0",
+				"@shikijs/langs": "4.6.0",
+				"@shikijs/themes": "4.6.0",
 				"@simplewebauthn/browser": {
 					"specifier": "^14.0.0",
 					"version": "14.0.0",
@@ -238,7 +240,7 @@ snapshots:
 					"specifier": "^4.3.5",
 					"version": "4.3.5",
 				},
-				"@tanstack/solid-query": "6.0.0-rc.5",
+				"@tanstack/solid-query": "6.0.0-rc.6",
 				"@types/d3-geo": {
 					"specifier": "^3.1.1",
 					"version": "3.1.1",
@@ -333,10 +335,6 @@ snapshots:
 					"version": "4.23.0",
 				},
 				"solid-js": "2.0.0",
-				"stripe": {
-					"specifier": "^23.1.0",
-					"version": "23.1.0",
-				},
 				"tailwind-merge": {
 					"specifier": "^3.7.0",
 					"version": "3.7.0",
@@ -385,7 +383,6 @@ snapshots:
 			"vite": "npm:@voidzero-dev/vite-plus-core@^8.3.8000",
 		},
 		"patchedDependencies": {
-			"@tanstack/solid-query@6.0.0-rc.5": "19df8b3c8d5de48347d4fbe7632795c7bb18c7d3a3c816c65a53cb9dfc936e82",
 			"@yielded/auth-persistence-drizzle@0.1.0-beta.47": "a1799976a7c271cc71a923d663f77816fbbdfb3d8de775589c3cdb264a78cc94",
 			"@yielded/auth-persistence@0.1.0-beta.47": "ce2858c59fda56d8f8bb8227a6be1d8cea280ccbf209fdc2e4af48045a9d462f",
 		},
@@ -395,18 +392,14 @@ snapshots:
 		".": {
 			"devDependencies": {
 				"@axe-core/playwright": "catalog:",
-				"@cloudflare/oxlint-config": "catalog:",
 				"@effect/tsgo": "catalog:",
-				"@fontsource-variable/geist": "catalog:",
 				"@lhci/cli": "catalog:",
 				"@playwright/test": "catalog:",
 				"@rspress/core": "catalog:",
 				"@rspress/plugin-llms": "catalog:",
 				"@types/node": "catalog:",
 				"@types/react": "catalog:",
-				"effect": "catalog:",
 				"jsqr": "catalog:",
-				"mysql2": "catalog:",
 				"oxlint": "catalog:",
 				"oxlint-tsgolint": "catalog:",
 				"react": "catalog:",
@@ -442,9 +435,9 @@ snapshots:
 				"@mattrax/azure-graph": "workspace:*",
 				"@mattrax/azure-oidc": "workspace:*",
 				"@mattrax/cloud-services": "workspace:*",
+				"@mattrax/crypto": "workspace:*",
 				"@mattrax/dm-apple": "workspace:*",
 				"@mattrax/dm-windows": "workspace:*",
-				"@mattrax/effect-stripe": "workspace:*",
 				"@mattrax/enterprise-api": "workspace:*",
 				"@mattrax/enterprise-backend": "workspace:*",
 				"@mattrax/enterprise-billing": "workspace:*",
@@ -480,6 +473,7 @@ snapshots:
 		"apps/docker": {
 			"dependencies": {
 				"@effect/platform-node": "catalog:",
+				"@mattrax/apns": "workspace:*",
 				"@mattrax/cloud-services": "workspace:*",
 				"effect": "catalog:",
 				"mysql2": "catalog:",
@@ -527,31 +521,43 @@ snapshots:
 		"apps/services": {
 			"dependencies": {
 				"@effect/platform-node": "catalog:",
-				"@effect/sql-mysql2": "catalog:",
 				"@mattrax/apns": "workspace:*",
 				"@mattrax/cloud-services": "workspace:*",
+				"@mattrax/crypto": "workspace:*",
 				"@mattrax/effect-stripe": "workspace:*",
 				"@mattrax/enterprise-billing": "workspace:*",
 				"@mattrax/enterprise-core": "workspace:*",
+				"@mattrax/enterprise-domain": "workspace:*",
 				"effect": "catalog:",
 				"mysql2": "catalog:",
 			},
 			"devDependencies": {
+				"@cloudflare/vite-plugin": "catalog:",
 				"@types/node": "catalog:",
+				"cf": "catalog:",
 				"drizzle-kit": "catalog:",
+				"drizzle-orm": "catalog:",
 				"tsx": "catalog:",
 				"typescript": "catalog:",
+				"vite": {
+					"specifier": "npm:@voidzero-dev/vite-plus-core@^8.3.8000",
+					"version": "@voidzero-dev/vite-plus-core@8.3.8000",
+				},
+				"vite-plus": "catalog:",
 				"vitest": "catalog:",
 			},
 		},
 
 		"apps/web": {
 			"dependencies": {
-				"@fontsource-variable/geist": "catalog:",
 				"@kobalte/core": "catalog:",
+				"@mattrax/crypto": "workspace:*",
 				"@mattrax/enterprise-domain": "workspace:*",
 				"@mattrax/ui": "workspace:*",
-				"@paralleldrive/cuid2": "catalog:",
+				"@shikijs/core": "catalog:",
+				"@shikijs/engine-javascript": "catalog:",
+				"@shikijs/langs": "catalog:",
+				"@shikijs/themes": "catalog:",
 				"@simplewebauthn/browser": "catalog:",
 				"@solidjs/meta": "catalog:",
 				"@solidjs/router": "catalog:",
@@ -559,7 +565,6 @@ snapshots:
 				"@tailwindcss/vite": "catalog:",
 				"@tanstack/solid-query": "catalog:",
 				"@yielded/auth": "catalog:",
-				"class-variance-authority": "catalog:",
 				"clsx": "catalog:",
 				"d3-geo": "catalog:",
 				"effect": "catalog:",
@@ -609,11 +614,9 @@ snapshots:
 			"name": "@mattrax/apple-business-manager",
 			"dependencies": {
 				"@mattrax/crypto": "workspace:*",
-				"@mattrax/enterprise-core": "workspace:*",
 				"@mattrax/enterprise-tokens": "workspace:*",
 				"@mattrax/plist": "workspace:*",
 				"asn1js": "catalog:",
-				"drizzle-orm": "catalog:",
 				"effect": "catalog:",
 				"pkijs": "catalog:",
 			},
@@ -648,6 +651,7 @@ snapshots:
 			"name": "@mattrax/cloud-services",
 			"dependencies": {
 				"@mattrax/azure-oidc": "workspace:*",
+				"@mattrax/crypto": "workspace:*",
 				"@mattrax/dm-android": "workspace:*",
 				"@mattrax/email": "workspace:*",
 				"@mattrax/enterprise-backend": "workspace:*",
@@ -697,6 +701,7 @@ snapshots:
 		"packages/directory-sync": {
 			"name": "@mattrax/directory-sync",
 			"dependencies": {
+				"@mattrax/crypto": "workspace:*",
 				"@mattrax/enterprise-core": "workspace:*",
 				"drizzle-orm": "catalog:",
 				"effect": "catalog:",
@@ -741,7 +746,6 @@ snapshots:
 			"name": "@mattrax/dm-windows",
 			"dependencies": {
 				"@mattrax/crypto": "workspace:*",
-				"@mattrax/management-backend": "workspace:*",
 				"@mattrax/soap": "workspace:*",
 				"effect": "catalog:",
 			},
@@ -770,7 +774,6 @@ snapshots:
 			"name": "@mattrax/effect-stripe",
 			"dependencies": {
 				"effect": "catalog:",
-				"stripe": "catalog:",
 			},
 		},
 
@@ -802,7 +805,6 @@ snapshots:
 				"@mattrax/enterprise-core": "workspace:*",
 				"@mattrax/enterprise-domain": "workspace:*",
 				"@mattrax/enterprise-identity": "workspace:*",
-				"@mattrax/enterprise-tokens": "workspace:*",
 				"@mattrax/entra-id": "workspace:*",
 				"@mattrax/google-workspace": "workspace:*",
 				"@mattrax/mdm-apple": "workspace:*",
@@ -834,8 +836,6 @@ snapshots:
 				"@mattrax/crypto": "workspace:*",
 				"@mattrax/directory-sync": "workspace:*",
 				"@mattrax/dm-android": "workspace:*",
-				"@mattrax/dm-apple": "workspace:*",
-				"@mattrax/effect-stripe": "workspace:*",
 				"@mattrax/email": "workspace:*",
 				"@mattrax/enterprise-billing": "workspace:*",
 				"@mattrax/enterprise-core": "workspace:*",
@@ -869,6 +869,8 @@ snapshots:
 		"packages/enterprise-billing": {
 			"name": "@mattrax/enterprise-billing",
 			"dependencies": {
+				"@effect/sql-d1": "catalog:",
+				"@mattrax/crypto": "workspace:*",
 				"@mattrax/effect-stripe": "workspace:*",
 				"@mattrax/enterprise-core": "workspace:*",
 				"@mattrax/enterprise-domain": "workspace:*",
@@ -876,6 +878,8 @@ snapshots:
 				"effect": "catalog:",
 			},
 			"devDependencies": {
+				"@cloudflare/workers-types": "catalog:",
+				"@effect/sql-sqlite-node": "catalog:",
 				"@types/node": "catalog:",
 				"typescript": "catalog:",
 				"vitest": "catalog:",
@@ -886,9 +890,11 @@ snapshots:
 			"name": "@mattrax/enterprise-core",
 			"dependencies": {
 				"@effect/sql-mysql2": "catalog:",
+				"@mattrax/crypto": "workspace:*",
 				"@mattrax/enterprise-domain": "workspace:*",
 				"@mattrax/management-backend": "workspace:*",
 				"@yielded/auth": "catalog:",
+				"@yielded/auth-persistence": "catalog:",
 				"@yielded/auth-persistence-drizzle": "catalog:",
 				"drizzle-orm": "catalog:",
 				"effect": "catalog:",
@@ -946,7 +952,6 @@ snapshots:
 				"@mattrax/azure-graph": "workspace:*",
 				"@mattrax/directory-sync": "workspace:*",
 				"@mattrax/enterprise-core": "workspace:*",
-				"@mattrax/enterprise-identity": "workspace:*",
 				"drizzle-orm": "catalog:",
 				"effect": "catalog:",
 			},
@@ -976,6 +981,8 @@ snapshots:
 		"packages/management-backend": {
 			"name": "@mattrax/management-backend",
 			"dependencies": {
+				"@mattrax/crypto": "workspace:*",
+				"@mattrax/dm-windows": "workspace:*",
 				"effect": "catalog:",
 			},
 			"devDependencies": {
@@ -986,6 +993,7 @@ snapshots:
 		"packages/management-backend-http": {
 			"name": "@mattrax/management-backend-http",
 			"dependencies": {
+				"@mattrax/crypto": "workspace:*",
 				"@mattrax/management-backend": "workspace:*",
 				"effect": "catalog:",
 			},
@@ -1020,11 +1028,9 @@ snapshots:
 		"packages/mdm-core": {
 			"name": "@mattrax/mdm-core",
 			"dependencies": {
-				"@mattrax/apns": "workspace:*",
 				"@mattrax/crypto": "workspace:*",
 				"@mattrax/enterprise-core": "workspace:*",
 				"@mattrax/enterprise-domain": "workspace:*",
-				"@mattrax/management-backend": "workspace:*",
 				"@mattrax/plist": "workspace:*",
 				"@mattrax/scep": "workspace:*",
 				"drizzle-orm": "catalog:",
@@ -1117,7 +1123,6 @@ snapshots:
 		"packages/ui": {
 			"name": "@mattrax/ui",
 			"dependencies": {
-				"@solidjs/router": "catalog:",
 				"@solidjs/web": "catalog:",
 				"@ui-sdk/core": "catalog:",
 				"@ui-sdk/solid": "catalog:",
@@ -1694,6 +1699,10 @@ snapshots:
 			"optional": true,
 		},
 
+		"@cloudflare/workers-types@5.20261129.1": {
+			"integrity": "sha512-jBsVCaw85CI+Unqy3XTwWu/jdKeZaHX92plaSJ8Gh5qvNguOwyNqWYlwiJDDYjNEMv5hU2BCW0HuMKB6yisPgg==",
+		},
+
 		"@cspotcode/source-map-support@0.8.1": {
 			"integrity": "sha512-IchNf6dN4tHoMFIn/7OE8LWZ19Y6q/67Bmf6vnGREv8RSbBVb9LPJxEcnwrcwX6ixSvaiGoomAUvu4YSxXrVgw==",
 			"engines": {"node": ">=12"},
@@ -1763,6 +1772,19 @@ snapshots:
 			},
 		},
 
+		"@effect/sql-d1@4.1.5": {
+			"integrity": "sha512-UBGAoDhy26GR2W0KvBtCASJRvYpM4Wadng1MaJbMEvwbasEbQ+KKiZpWICVe0JpSLp3vxbQTD+1l1JYzp30V2g==",
+			"peerDependencies": {
+				"effect": {
+					"specifier": "^4.1.5",
+					"version": "4.1.5",
+				},
+			},
+			"dependencies": {
+				"@cloudflare/workers-types": "5.20261129.1",
+			},
+		},
+
 		"@effect/sql-mysql2@4.1.5": {
 			"integrity": "sha512-fLjPQ5HiPT/6ZoNhEmJ5bDbOL9PAHq2ak+X7sDjHi6MqanOoNrGubHNSFbQJP+tZTu2IZZrK8KEEzqAUK/MX2g==",
 			"peerDependencies": {
@@ -1777,6 +1799,16 @@ snapshots:
 			},
 			"dependencies": {
 				"mysql2": "3.24.6",
+			},
+		},
+
+		"@effect/sql-sqlite-node@4.1.5": {
+			"integrity": "sha512-eo+1W3lX/2cT3ATzjqhya/WvnhEByjG7DWfmWSPcENG04jjywV5p0eZ+COr+4nsXTMSoA9H2TdaqYWTnXNM9Qw==",
+			"peerDependencies": {
+				"effect": {
+					"specifier": "^4.1.5",
+					"version": "4.1.5",
+				},
 			},
 		},
 
@@ -2216,10 +2248,6 @@ snapshots:
 
 		"@floating-ui/utils@0.2.12": {
 			"integrity": "sha512-HpCo8tmWzLVad5s2d19EhAz5zqrrQ6s69qd6moPMQvkOuSwDT1YgRfWSVuc4ennqrgv3OHppiOGMQ7oC13yIww==",
-		},
-
-		"@fontsource-variable/geist@5.3.0": {
-			"integrity": "sha512-j0m+vLQuG5XAYoHtGCVu0spvlGreR3EzpECUVzkFmI1mTVnAO38l/NEPDCFgZ177JxzYJCLSmTQibIiYPilGrA==",
 		},
 
 		"@formatjs/ecma402-abstract@2.3.6": {
@@ -3861,16 +3889,6 @@ snapshots:
 		"@oxlint/plugins@1.94.0": {
 			"integrity": "sha512-YT6htikBOBQ00XDxZpRZLZ0anEDo7h9s4+YvjRU0/Ng/cLd0D6SZQ3tsms4g/GDer/z8UKlegC5iptEfyRXJcw==",
 			"engines": {"node": "^12.22.0 || ^14.17.0 || >=16.0.0"},
-		},
-
-		"@paralleldrive/cuid2@3.3.0": {
-			"integrity": "sha512-OqiFvSOF0dBSesELYY2CAMa4YINvlLpvKOz/rv6NeZEqiyttlHgv98Juwv4Ch+GrEV7IZ8jfI2VcEoYUjXXCjw==",
-			"hasBin": true,
-			"dependencies": {
-				"@noble/hashes": "2.4.0",
-				"bignumber.js": "9.3.1",
-				"error-causes": "3.0.2",
-			},
 		},
 
 		"@paulirish/trace_engine@0.0.67": {
@@ -5532,24 +5550,24 @@ snapshots:
 			},
 		},
 
-		"@tanstack/query-core@5.101.4": {
-			"integrity": "sha512-gNwcvOJcRbLWPOLG/2OBm+zM+Yv+MKsXKEOWC57USuZDEsI71hEErQsiEGx5wX9rzWWkfwM0fVSPoiIFSsxfiw==",
+		"@tanstack/query-core@5.107.1": {
+			"integrity": "sha512-PSyAik11oQBEVOiVy5hjZWHmoUqOXqK1WYy4v55mcxozEfKaQgpUMsgnXhWjuESzSht8JfzqMS1m6M/9CpNgvg==",
 		},
 
-		"@tanstack/solid-query@6.0.0-rc.5": {
-			"integrity": "sha512-O9lD2JRgaN2ZS4ROBPL6HLPbPJ4FvnUsVe7j6FSxhE3GI8a5ntZbAj5zrTtmny6rSzhdcBuMB38R53tHIuXJkw==",
+		"@tanstack/solid-query@6.0.0-rc.6": {
+			"integrity": "sha512-fz0LCD4douutprI6ASNR6BftNw1+yrrISSC4teDUpS7ZmsPi3BJ9sDJSNrikljPrikH0fvAUcxUWEKGM5925bA==",
 			"peerDependencies": {
 				"@solidjs/web": {
-					"specifier": ">=2.0.0-rc.13 <3.0.0",
+					"specifier": "^2.0.0",
 					"version": "2.0.0",
 				},
 				"solid-js": {
-					"specifier": ">=2.0.0-rc.13 <3.0.0",
+					"specifier": "^2.0.0",
 					"version": "2.0.0",
 				},
 			},
 			"dependencies": {
-				"@tanstack/query-core": "5.101.4",
+				"@tanstack/query-core": "5.107.1",
 			},
 		},
 
@@ -6406,6 +6424,7 @@ snapshots:
 			"peerDependencies": {
 				"@effect/sql-d1": {
 					"specifier": ">=4.1.0",
+					"version": "4.1.5",
 					"optional": true,
 				},
 				"@effect/sql-libsql": {
@@ -6435,6 +6454,7 @@ snapshots:
 				},
 				"@effect/sql-sqlite-node": {
 					"specifier": ">=4.1.0",
+					"version": "4.1.5",
 					"optional": true,
 				},
 				"@effect/sql-sqlite-wasm": {
@@ -6871,10 +6891,6 @@ snapshots:
 		"basic-ftp@6.2.6": {
 			"integrity": "sha512-0EjZCaodOz6yiokv2JA1VyKGNdGxULZ+GGlPgG9tm4d+T/bHtX1hUch8CumDneBfpIbiSdn7TaCGwpM+gwsOlw==",
 			"engines": {"node": ">=10.0.0"},
-		},
-
-		"bignumber.js@9.3.1": {
-			"integrity": "sha512-Ko0uX15oIUS7wJ3Rb30Fs6SkVbLmPBAKdlm7q9+ak9bbIeFf0MwuBsQV6z7+X768/cHsfg+WlysDWJcmthjsjQ==",
 		},
 
 		"bl@4.1.0": {
@@ -7621,6 +7637,7 @@ snapshots:
 				},
 				"@cloudflare/workers-types": {
 					"specifier": ">=4",
+					"version": "5.20261129.1",
 					"optional": true,
 				},
 				"@drizzle-team/minipg": {
@@ -7629,6 +7646,7 @@ snapshots:
 				},
 				"@effect/sql-d1": {
 					"specifier": ">=4.0.0",
+					"version": "4.1.5",
 					"optional": true,
 				},
 				"@effect/sql-libsql": {
@@ -7658,6 +7676,7 @@ snapshots:
 				},
 				"@effect/sql-sqlite-node": {
 					"specifier": ">=4.0.0",
+					"version": "4.1.5",
 					"optional": true,
 				},
 				"@effect/sql-sqlite-wasm": {
@@ -7896,10 +7915,6 @@ snapshots:
 		"env-paths@2.2.1": {
 			"integrity": "sha512-+h1lkLKhZMTYjog1VEpJNG7NZJWcuc2DDk/qsqSTRRCOXiLjeQ1d1/udrUGhqMxUgAlwKNZ0cf2uqan5GLuS2A==",
 			"engines": {"node": ">=6"},
-		},
-
-		"error-causes@3.0.2": {
-			"integrity": "sha512-i0B8zq1dHL6mM85FGoxaJnVtx6LD5nL2v0hlpGdntg5FOSyzQ46c9lmz5qx0xRS2+PWHGOHcYxGIBC5Le2dRMw==",
 		},
 
 		"error-stack-parser-es@1.0.5": {
@@ -12344,18 +12359,6 @@ snapshots:
 		"strip-final-newline@4.0.0": {
 			"integrity": "sha512-aulFJcD6YK8V1G7iRB5tigAP4TsHBZZrOV8pjV++zdUwmeV8uzbY7yn6h9MswN62adStNZFuCIx4haBnRuMDaw==",
 			"engines": {"node": ">=18"},
-		},
-
-		"stripe@23.1.0": {
-			"integrity": "sha512-fVUfMSfTPoukfoV//MUKAx2+YxyKmYaYtnAL9VkfnHfaPNQylFdWZMD+zgUFerI8rjbaiER8Vzj2XEUQ2AhAsQ==",
-			"engines": {"node": ">=20"},
-			"peerDependencies": {
-				"@types/node": {
-					"specifier": ">=20",
-					"version": "26.6.6",
-					"optional": true,
-				},
-			},
 		},
 
 		"stubborn-fs@2.0.0": {

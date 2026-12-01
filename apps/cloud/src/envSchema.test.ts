@@ -9,6 +9,31 @@ const base = {
   AUTH_SECRET: "local-development-auth-secret-0123456789abcdef",
 };
 
+describe("deployment mode and release version", () => {
+  it("keeps MATTRAX_CLOUD and the read-only GitHub token optional", () => {
+    const resolved = resolveApiEnv(base);
+
+    expect(resolved.MATTRAX_CLOUD).toBeUndefined();
+    expect(resolved.GITHUB_TOKEN).toBeUndefined();
+    expect(resolved.MATTRAX_VERSION).toBeUndefined();
+  });
+
+  it("trims the hosted flag, release version and token", () => {
+    expect(
+      resolveApiEnv({
+        ...base,
+        MATTRAX_CLOUD: " true ",
+        MATTRAX_VERSION: " v1.4.0 ",
+        GITHUB_TOKEN: " token-value ",
+      }),
+    ).toMatchObject({
+      MATTRAX_CLOUD: "true",
+      MATTRAX_VERSION: "v1.4.0",
+      GITHUB_TOKEN: "token-value",
+    });
+  });
+});
+
 describe("deployment branding environment resolution", () => {
   it("exposes the deployment brand without inventing values", () => {
     const resolved = resolveApiEnv({
@@ -165,5 +190,33 @@ describe("services URL environment resolution", () => {
         );
       },
     );
+  });
+
+  describe("CloudFront edge adapter", () => {
+    it("stays off unless explicitly enabled", () => {
+      expect(resolveApiEnv(base).MATTRAX_EDGE).toBeUndefined();
+    });
+
+    it("rejects an unknown adapter", () => {
+      expect(() => resolveApiEnv({ ...base, MATTRAX_EDGE: "cloudflare" })).toThrow(/MATTRAX_EDGE/);
+    });
+
+    it("normalizes the adapter name without requiring a secret in shared env", () => {
+      expect(resolveApiEnv({ ...base, MATTRAX_EDGE: " CloudFront " }).MATTRAX_EDGE).toBe(
+        "cloudfront",
+      );
+    });
+
+    it("never exposes the Node-only origin secret", () => {
+      const secret = "a".repeat(48);
+      const resolved = resolveApiEnv({
+        ...base,
+        MATTRAX_EDGE: "cloudfront",
+        MATTRAX_EDGE_ORIGIN_SECRET: secret,
+      });
+
+      expect(resolved.MATTRAX_EDGE).toBe("cloudfront");
+      expect("MATTRAX_EDGE_ORIGIN_SECRET" in resolved).toBe(false);
+    });
   });
 });

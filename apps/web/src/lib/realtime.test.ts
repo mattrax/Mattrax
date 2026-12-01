@@ -1,6 +1,6 @@
-import { Effect } from "effect";
+import { Effect, Layer } from "effect";
 import { TestClock } from "effect/testing";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { RealtimeEvent } from "@mattrax/enterprise-domain/client";
 import { enterpriseKeys } from "~/lib/enterprise";
 import {
@@ -8,9 +8,11 @@ import {
   REALTIME_RETRY_MAX_MS,
   collectRealtimeTargets,
   RealtimeInvalidatorService,
+  RealtimeQueryCacheService,
   realtimeInvalidatorLayer,
   startTenantRealtimeEffect,
   decodeRealtimeEvent,
+  realtimeInvalidationKeys,
   realtimeKeysForEvents,
   realtimeRetryDelay,
 } from "./realtime";
@@ -29,10 +31,33 @@ const event = (overrides: Partial<RealtimeEvent> = {}): RealtimeEvent => ({
   ...overrides,
 });
 
-const fakeClient = () => ({
-  invalidateQueries: vi.fn(
-    async (_input: { queryKey?: readonly unknown[]; refetchType?: string }) => undefined,
-  ),
+type InvalidateInput = { readonly queryKey?: readonly unknown[]; readonly refetchType?: string };
+
+const fakeClient = () => {
+  const calls: Array<InvalidateInput> = [];
+
+  return {
+    calls,
+    invalidateQueries: async (input: InvalidateInput) => {
+      calls.push(input);
+    },
+  };
+};
+
+/** QueryCache tag layer with a recording fake, instead of a client spy. */
+const cacheLayer = (client: RealtimeQueryCache) =>
+  Layer.succeed(RealtimeQueryCacheService, RealtimeQueryCacheService.of(client));
+
+describe("device invalidation keys", () => {
+  it("covers the Commands card for command events", () => {
+    const keys = realtimeInvalidationKeys(tenantId, "commands", "device-a");
+
+    expect(enterpriseKeys.deviceCommands(tenantId, "device-a")).toEqual([
+      ...enterpriseKeys.item(tenantId, "device", "device-a"),
+      "commands",
+    ]);
+    expect(keys).toContainEqual(enterpriseKeys.deviceCommands(tenantId, "device-a"));
+  });
 });
 
 describe("realtimeRetryDelay", () => {
@@ -140,11 +165,11 @@ describe("createRealtimeInvalidator", () => {
         const invalidator = yield* RealtimeInvalidatorService;
 
         for (let index = 0; index < 25; index++) yield* invalidator.push(event({ seq: index + 1 }));
-        expect(client.invalidateQueries).not.toHaveBeenCalled();
+        expect(client.calls).toEqual([]);
 
         yield* TestClock.adjust(100);
         yield* Effect.yieldNow;
-        const calls = client.invalidateQueries.mock.calls.map(([input]) => input);
+        const calls = client.calls;
         expect(calls).toContainEqual({
           queryKey: enterpriseKeys.item(tenantId, "device", "device-a"),
           refetchType: "active",
@@ -157,7 +182,8 @@ describe("createRealtimeInvalidator", () => {
           ),
         ).toHaveLength(1);
       }).pipe(
-        Effect.provide(realtimeInvalidatorLayer(client, tenantId, { debounceMs: 100 })),
+        Effect.provide(realtimeInvalidatorLayer(tenantId, { debounceMs: 100 })),
+        Effect.provide(cacheLayer(client)),
         Effect.provide(TestClock.layer()),
         Effect.scoped,
       ),
@@ -169,17 +195,25 @@ describe("createRealtimeInvalidator", () => {
 
     await Effect.runPromise(
       Effect.gen(function* () {
-        const invalidator = yield* RealtimeInvalidatorService;
-        yield* invalidator.push(event());
+        // The debounce fiber belongs to this inner scope; closing it interrupts
+        // the sleep before the shared clock is advanced.
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const invalidator = yield* RealtimeInvalidatorService;
+            yield* invalidator.push(event());
+            yield* Effect.yieldNow;
+          }).pipe(
+            Effect.provide(realtimeInvalidatorLayer(tenantId, { debounceMs: 100 })),
+            Effect.provide(cacheLayer(client)),
+          ),
+        );
+
+        // Advance the clock the service actually slept on, not a fresh one.
+        yield* TestClock.adjust(1_000);
         yield* Effect.yieldNow;
-      }).pipe(
-        Effect.provide(realtimeInvalidatorLayer(client, tenantId, { debounceMs: 100 })),
-        Effect.provide(TestClock.layer()),
-        Effect.scoped,
-      ),
+      }).pipe(Effect.provide(TestClock.layer())),
     );
-    await Effect.runPromise(TestClock.adjust(1_000).pipe(Effect.provide(TestClock.layer())));
-    expect(client.invalidateQueries).not.toHaveBeenCalled();
+    expect(client.calls).toEqual([]);
   });
 
   it("invalidateAll refreshes every realtime family once", async () => {
@@ -190,7 +224,7 @@ describe("createRealtimeInvalidator", () => {
         const invalidator = yield* RealtimeInvalidatorService;
         yield* invalidator.invalidateAll;
         yield* Effect.yieldNow;
-        const calls = client.invalidateQueries.mock.calls.map(([input]) => input);
+        const calls = client.calls;
         expect(calls).toContainEqual({
           queryKey: enterpriseKeys.deviceSearchPrefix(tenantId),
           refetchType: "active",
@@ -204,7 +238,8 @@ describe("createRealtimeInvalidator", () => {
           refetchType: "active",
         });
       }).pipe(
-        Effect.provide(realtimeInvalidatorLayer(client, tenantId)),
+        Effect.provide(realtimeInvalidatorLayer(tenantId)),
+        Effect.provide(cacheLayer(client)),
         Effect.provide(TestClock.layer()),
         Effect.scoped,
       ),
@@ -298,7 +333,8 @@ describe("startTenantRealtimeEffect", () => {
 
   const provide = <A, E, R>(effect: Effect.Effect<A, E, R>, client: RealtimeQueryCache) =>
     effect.pipe(
-      Effect.provide(realtimeInvalidatorLayer(client, tenantId, { debounceMs: 10 })),
+      Effect.provide(realtimeInvalidatorLayer(tenantId, { debounceMs: 10 })),
+      Effect.provide(cacheLayer(client)),
       Effect.provide(TestClock.layer()),
       Effect.scoped,
     );
@@ -350,6 +386,35 @@ describe("startTenantRealtimeEffect", () => {
     expect(document.listenerCount()).toBe(0);
   });
 
+  it("restores live synchronously when the stream opens", async () => {
+    FakeEventSource.instances = [];
+    const client = fakeClient();
+    const document = fakeDocument();
+
+    await Effect.runPromise(
+      provide(
+        Effect.gen(function* () {
+          const handle = yield* startTenantRealtimeEffect({
+            tenantId,
+            queryClient: client,
+            eventSource: (url) => new FakeEventSource(url),
+            document,
+            window: fakeWindow(),
+            random: () => 0,
+          });
+
+          yield* Effect.yieldNow;
+          expect(yield* handle.status).toBe("connecting");
+          FakeEventSource.instances[0].open();
+          // No yield: the callback updates the status cell directly instead of
+          // waiting for a queued control message.
+          expect(yield* handle.status).toBe("live");
+        }),
+        client,
+      ),
+    );
+  });
+
   it("backs off and falls back to polling after repeated failures", async () => {
     FakeEventSource.instances = [];
     const client = fakeClient();
@@ -378,7 +443,7 @@ describe("startTenantRealtimeEffect", () => {
           expect(yield* handle.status).toBe("polling");
           yield* TestClock.adjust(1_000);
           yield* Effect.yieldNow;
-          expect(client.invalidateQueries).toHaveBeenCalled();
+          expect(client.calls.length).toBeGreaterThan(0);
         }),
         client,
       ),
@@ -440,7 +505,7 @@ describe("startTenantRealtimeEffect", () => {
           yield* TestClock.adjust(1_000);
           yield* Effect.yieldNow;
           expect(yield* handle.status).toBe("polling");
-          expect(client.invalidateQueries).toHaveBeenCalled();
+          expect(client.calls.length).toBeGreaterThan(0);
         }),
         client,
       ),

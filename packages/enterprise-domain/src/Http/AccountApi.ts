@@ -43,13 +43,14 @@ import { McpConnectionParam } from "./Params.js";
 import { McpConnectionsResponse } from "../Account.js";
 import { McpContextResponse } from "../Account.js";
 import { RequestAccountRecovery } from "../Account.js";
-import { StepUpActionSchema } from "../Errors.js";
+import { StepUpActionSchema } from "../stepUp.js";
 import { TenantParam } from "./Params.js";
 import { UpdateMeRequest } from "../Account.js";
 import { VerifyAccountRecoveryRequest } from "../Account.js";
 import { VerifyEmailChangeRequest } from "../Account.js";
 import { VerifyEmailRequest } from "../Account.js";
 import { EnterpriseAccountErrors } from "../Errors.js";
+import { EnterpriseTenantTeardownFailed } from "../Errors.js";
 import { MeResponse } from "../Tenant.js";
 
 export const enterpriseAccountApi = HttpApiGroup.make("EnterpriseAccount")
@@ -293,6 +294,9 @@ export const enterpriseAccountApi = HttpApiGroup.make("EnterpriseAccount")
       error: [
         ...EnterpriseAccountErrors,
         EnterpriseConflict.pipe(HttpApiSchema.status(409)),
+        // The account's solo tenant is torn down with it; a failed step keeps
+        // both rows and reports the same tag as DELETE /v1/tenants/:id.
+        EnterpriseTenantTeardownFailed.pipe(HttpApiSchema.status(409)),
       ],
       payload: AccountDeletionRequest,
       success: AccountDeletionResponse,

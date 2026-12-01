@@ -1,11 +1,16 @@
 import { useParams } from "@solidjs/router";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
-import { Schema } from "effect";
-import { TenantExportEnvelope } from "@mattrax/enterprise-domain/client";
-import { createSignal, Show } from "solid-js";
+import { Option, Schema } from "effect";
+import { TENANT_IMPORT_MAX_BYTES, TenantExportEnvelope } from "@mattrax/enterprise-domain/client";
+import type {
+  BackupUploadRestoreResponse,
+  TenantImportRequest,
+} from "@mattrax/enterprise-domain/client";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import { ErrorText, Panel, QueryError } from "~/components/mdm/common";
-import { Button } from "~/components/ui/button";
+import TimeHoverCard from "~/components/time-hover-card";
+import { Button } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
 import {
   Dialog,
@@ -14,8 +19,8 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "~/components/ui/dialog";
-import { Input } from "~/components/ui/input";
+} from "@mattrax/ui";
+import { Input } from "@mattrax/ui";
 import { useTenantProfileDraft } from "~/components/settings/tenant-profile-draft";
 import StatusChip from "~/components/settings/status-chip";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
@@ -29,6 +34,12 @@ import { queryClient } from "~/lib/query-client";
 import { ReadOnlyNotice, useCan } from "~/lib/permissions";
 import { downloadBlob } from "~/lib/download";
 import { responseFailure } from "~/components/settings/http-failure";
+import { previewTenantRestore } from "~/lib/backup-restore";
+import type {
+  RestoreCollectionDiff,
+  RestoreCollectionKey,
+  RestorePreview,
+} from "~/lib/backup-restore";
 
 export const route = {
   preload: (args: RoutePreloadFuncArgs) =>
@@ -41,6 +52,203 @@ export const route = {
       },
     ]),
 };
+
+const collectionLabels: Record<RestoreCollectionKey, string> = {
+  groups: "Groups",
+  policies: "Policies",
+  applications: "Applications",
+  preRegistrations: "Pre-registrations",
+};
+
+const decodeBundle = Schema.decodeUnknownOption(TenantExportEnvelope);
+
+const formatBackupSize = (bytes: number | null | undefined) => {
+  if (bytes == null) return "—";
+
+  if (bytes < 1024) return `${bytes} B`;
+
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+};
+
+const names = (entries: ReadonlyArray<string>) => {
+  const visible = entries.slice(0, 8);
+  const remaining = entries.length - visible.length;
+
+  return (
+    <span>
+      {visible.join(", ")}
+      {remaining > 0 ? ` and ${remaining} more` : ""}
+    </span>
+  );
+};
+
+function DiffSummary(props: {
+  diff: RestoreCollectionDiff;
+  collection: RestoreCollectionKey;
+  pending: boolean;
+}) {
+  const counts = () => !props.pending && props.diff.comparable;
+
+  return (
+    <tr>
+      <td class="px-3 py-2 text-muted-foreground">{collectionLabels[props.collection]}</td>
+      <td class="px-3 py-2 text-muted-foreground">{props.diff.inFile}</td>
+      <td class="px-3 py-2 text-success">{counts() ? `+${props.diff.added.length}` : "—"}</td>
+      <td class="px-3 py-2 text-destructive">{counts() ? `−${props.diff.removed.length}` : "—"}</td>
+      <td class="px-3 py-2 text-warning-foreground">
+        {counts() ? props.diff.changed.length : "—"}
+      </td>
+    </tr>
+  );
+}
+
+function RestoreDiff(props: { preview: RestorePreview; pending: boolean; currentSlug?: string }) {
+  const collectionKeys = Object.keys(collectionLabels) as RestoreCollectionKey[];
+
+  const entries = (kind: "removed" | "changed" | "added") =>
+    collectionKeys.flatMap((key) => {
+      const diff = props.preview.collections[key];
+
+      // Counts-only or still-loading rows are not a reason to list every file
+      // entry as added.
+      if (!diff.comparable || props.pending) return [];
+
+      return diff[kind].map((name) => `${collectionLabels[key]}: ${name}`);
+    });
+  const removed = () => entries("removed");
+  const changed = () => entries("changed");
+  const added = () => entries("added");
+  const comparable = () => collectionKeys.some((key) => props.preview.collections[key].comparable);
+
+  return (
+    <div class="grid gap-3">
+      <div class="rounded-lg border border-border bg-surface p-3 text-xs">
+        <p class="font-medium text-foreground">
+          {props.preview.source.name}
+          <Show when={props.preview.source.slug}>
+            <span class="font-normal text-muted-foreground"> ({props.preview.source.slug})</span>
+          </Show>
+        </p>
+        <p class="mt-0.5 text-muted-foreground">
+          Exported{" "}
+          <TimeHoverCard
+            label="Exported"
+            value={props.preview.exportedAt}
+            display="local"
+            class="inline w-auto"
+          />{" "}
+          · {props.preview.totals.groups} groups · {props.preview.totals.policies} policies ·{" "}
+          {props.preview.totals.applications} applications · {props.preview.totals.preRegistrations}{" "}
+          pre-registrations · {props.preview.totals.deviceAssignments} device assignments ·{" "}
+          {props.preview.totals.userAssignments} user assignments
+        </p>
+        <Show
+          when={
+            props.currentSlug !== undefined &&
+            props.preview.source.slug !== null &&
+            props.preview.source.slug !== props.currentSlug
+          }
+        >
+          <p class="mt-1 font-medium text-destructive">
+            This file is from tenant “{props.preview.source.slug}”, not “{props.currentSlug}”.
+          </p>
+        </Show>
+        <Show when={props.preview.replacesEnrollment}>
+          <p class="mt-1 text-muted-foreground">Enrollment settings will be replaced.</p>
+        </Show>
+        <Show when={props.preview.profile.changes.length > 0}>
+          <p class="mt-1.5 text-muted-foreground">
+            Profile changes:{" "}
+            {props.preview.profile.changes
+              .map(
+                (change) =>
+                  `${change.label} ${change.from || "(empty)"} → ${change.to || "(empty)"}`,
+              )
+              .join("; ")}
+          </p>
+        </Show>
+      </div>
+
+      <div class="overflow-x-auto rounded-lg border border-border">
+        <table class="w-full text-left text-xs">
+          <thead class="border-b border-border bg-surface uppercase tracking-widest text-muted-foreground">
+            <tr>
+              <th class="px-3 py-2 font-medium">Collection</th>
+              <th class="px-3 py-2 font-medium">In file</th>
+              <th class="px-3 py-2 font-medium">Added</th>
+              <th class="px-3 py-2 font-medium">Removed</th>
+              <th class="px-3 py-2 font-medium">Changed</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-border">
+            <For each={collectionKeys}>
+              {(key) => (
+                <DiffSummary
+                  diff={props.preview.collections[key]}
+                  collection={key}
+                  pending={props.pending}
+                />
+              )}
+            </For>
+          </tbody>
+        </table>
+      </div>
+
+      <Show when={props.pending}>
+        <p class="text-xs text-muted-foreground">Comparing with this tenant…</p>
+      </Show>
+      <Show when={!props.pending && !comparable()}>
+        <p class="text-xs text-muted-foreground">
+          Your role cannot read some current groups, policies, applications or pre-registrations, so
+          only the counts in the file are shown.
+        </p>
+      </Show>
+
+      <p class="text-xs text-muted-foreground">
+        Every policy configuration, scope, group rule, membership, installer and direct assignment
+        is replaced verbatim from the file. The table compares names and summary fields only.
+      </p>
+
+      <Show when={removed().length > 0}>
+        <div class="rounded-lg border border-destructive/25 bg-destructive/[0.07] p-3 text-xs">
+          <p class="font-medium text-destructive">Will be removed</p>
+          <p class="mt-1 text-muted-foreground">{names(removed())}</p>
+        </div>
+      </Show>
+
+      <Show when={changed().length > 0}>
+        <div class="rounded-lg border border-warning/25 bg-warning/[0.07] p-3 text-xs">
+          <p class="font-medium text-warning-foreground">Will be replaced</p>
+          <p class="mt-1 text-muted-foreground">{names(changed())}</p>
+        </div>
+      </Show>
+
+      <Show when={added().length > 0}>
+        <div class="rounded-lg border border-border bg-surface p-3 text-xs">
+          <p class="font-medium text-foreground">Will be added</p>
+          <p class="mt-1 text-muted-foreground">{names(added())}</p>
+        </div>
+      </Show>
+
+      <Show when={(props.preview.applicationsWithoutFiles ?? 0) > 0}>
+        <div class="rounded-lg border border-warning/25 bg-warning/[0.07] p-3 text-xs">
+          <p class="font-medium text-warning-foreground">
+            {props.preview.applicationsWithoutFiles} application
+            {props.preview.applicationsWithoutFiles === 1 ? "" : "s"}{" "}
+            {props.preview.applicationsWithoutFiles === 1 ? "needs" : "need"} their files
+            re-uploaded
+          </p>
+          <p class="mt-1 text-muted-foreground">
+            These entries reference uploaded files that are not in this file or belong to another
+            tenant. The application entries are restored, but their files must be uploaded again.
+          </p>
+        </div>
+      </Show>
+    </div>
+  );
+}
 
 export default function BackupsSettingsPage() {
   const params = useParams();
@@ -62,6 +270,7 @@ export default function BackupsSettingsPage() {
   const [backupActionError, setBackupActionError] = createSignal<unknown>(null);
 
   const backupNow = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.runTenantBackup(params.tenantId),
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: enterpriseKeys.backups(params.tenantId) });
@@ -71,29 +280,23 @@ export default function BackupsSettingsPage() {
   const refetchBackups = () =>
     qc.invalidateQueries({ queryKey: enterpriseKeys.backups(params.tenantId) });
 
-  const [restoreTarget, setRestoreTarget] = createSignal<{ id: string; startedAt: string } | null>(
-    null,
-  );
-
-  const [restoreConfirm, setRestoreConfirm] = createSignal("");
-
-  const [restoreResult, setRestoreResult] = createSignal<{
-    preRestoreBackupId: string;
-    counts: {
-      groups: number;
-      policies: number;
-      applications: number;
-      preRegistrations: number;
-      devices: number;
-      deviceAssignments: number;
-    };
-    skipped: { deviceAssignments: number };
-  } | null>(null);
-
   const [deleteBackupTarget, setDeleteBackupTarget] = createSignal<{
     id: string;
     startedAt: string;
   } | null>(null);
+
+  const [restoreOpen, setRestoreOpen] = createSignal(false);
+  const [restoreFileName, setRestoreFileName] = createSignal("");
+  const [restoreBundle, setRestoreBundle] = createSignal<TenantExportEnvelope | null>(null);
+  const [restoreError, setRestoreError] = createSignal<unknown>(null);
+  const [restoreConfirm, setRestoreConfirm] = createSignal("");
+  const [restoreResult, setRestoreResult] = createSignal<BackupUploadRestoreResponse | null>(null);
+  const [previewPending, setPreviewPending] = createSignal(false);
+  const [changedPolicies, setChangedPolicies] = createSignal<ReadonlyArray<string>>([]);
+
+  let restoreFileInput: HTMLInputElement | undefined;
+  /** Ignores a slow file read or preview whose selection has already changed. */
+  let restoreGeneration = 0;
 
   /**
    * Solid Query v6 calls `onMutate` without forwarding its return value to
@@ -158,27 +361,77 @@ export default function BackupsSettingsPage() {
     },
   }));
 
-  const restoreBackup = useMutation(() => ({
+  const restoreFromUpload = useMutation(() => ({
     meta: { inlineError: true },
-    mutationFn: (input: { id: string; confirm: string }) =>
-      enterprise.restoreTenantBackup(params.tenantId, input.id, input.confirm),
+    mutationFn: (input: { bundle: TenantImportRequest; confirm: string }) =>
+      enterprise.restoreTenantBackupFromUpload(params.tenantId, input.bundle, input.confirm),
     onMutate: () => setBackupActionError(null),
     onSuccess: async (result) => {
-      setRestoreResult({
-        preRestoreBackupId: result.preRestoreBackupId,
-        counts: result.counts,
-        skipped: { deviceAssignments: result.skipped.deviceAssignments },
-      });
+      setRestoreResult(result);
+      const organizationId = tenant.data?.id;
+
+      // A restore replaces groups, policies, applications, assignments and
+      // enrollment, so every tenant-scoped cache can now be stale. Invalidate
+      // the whole tenant slice instead of enumerating each list and detail key.
       await Promise.all([
         refetchBackups(),
-        qc.invalidateQueries({ queryKey: enterpriseKeys.tenant(params.tenantId) }),
+        qc.invalidateQueries({ queryKey: enterpriseKeys.tenants() }),
+        organizationId
+          ? qc.invalidateQueries({
+              predicate: (query) =>
+                query.queryKey[0] === "enterprise" && query.queryKey[2] === organizationId,
+            })
+          : Promise.resolve(),
       ]);
     },
     onError: setBackupActionError,
   }));
 
-  // Plain functions, not memos: a memo created in the component body would
-  // eagerly read the query's pending async value and suspend the whole page.
+  // The diff only needs the current rows once a file has been chosen, and only
+  // for collections this role can read.
+  const compareGroups = useQuery(() => ({
+    ...enterpriseQueries.list(params.tenantId, "group"),
+    enabled: restoreBundle() !== null && can("groups.read"),
+    retry: false,
+  }));
+  const comparePolicies = useQuery(() => ({
+    ...enterpriseQueries.list(params.tenantId, "policy"),
+    enabled: restoreBundle() !== null && can("policies.read"),
+    retry: false,
+  }));
+  const compareApplications = useQuery(() => ({
+    ...enterpriseQueries.applications(params.tenantId),
+    enabled: restoreBundle() !== null && can("applications.read"),
+    retry: false,
+  }));
+  const comparePreRegistrations = useQuery(() => ({
+    ...enterpriseQueries.devicePreRegistrations(params.tenantId),
+    enabled: restoreBundle() !== null && can("devices.read"),
+    retry: false,
+  }));
+
+  const comparisonPending = () =>
+    (can("groups.read") && compareGroups.isPending) ||
+    (can("policies.read") && comparePolicies.isPending) ||
+    (can("applications.read") && compareApplications.isPending) ||
+    (can("devices.read") && comparePreRegistrations.isPending);
+
+  const restorePreview = createMemo(() => {
+    const bundle = restoreBundle();
+
+    if (!bundle) return undefined;
+
+    return previewTenantRestore(bundle, {
+      organizationId: tenant.data?.id,
+      profile: tenant.data ?? null,
+      groups: compareGroups.data?.rows,
+      policies: comparePolicies.data?.rows,
+      applications: compareApplications.data?.applications,
+      preRegistrations: comparePreRegistrations.data?.rows,
+      policyConfigurationChanges: changedPolicies(),
+    });
+  });
+
   const latestBackup = () => backups.data?.backups?.[0];
 
   const backupWarning = () => {
@@ -186,26 +439,15 @@ export default function BackupsSettingsPage() {
 
     if (!latest) return "No backup has run yet.";
 
-    if (latest.status === "failed")
-      return "The most recent backup failed. Retry it or check the error below.";
+    if (latest.status === "failed") return "The most recent backup failed.";
+    if (latest.status === "running") return "A backup is running.";
 
-    if (latest.status === "running") return "A backup is currently running.";
     const age = Date.now() - new Date(latest.startedAt).getTime();
 
     if (Number.isFinite(age) && age > 48 * 60 * 60 * 1000)
-      return "The most recent successful backup is more than two days old.";
+      return "The latest backup is over two days old.";
 
     return null;
-  };
-
-  const formatBackupSize = (bytes: number | null | undefined) => {
-    if (bytes == null) return "—";
-
-    if (bytes < 1024) return `${bytes} B`;
-
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   };
 
   const downloadBackup = async (id: string) => {
@@ -229,46 +471,167 @@ export default function BackupsSettingsPage() {
     }
   };
 
-  const exportBase = () => `/t/${params.tenantId}/settings/migration/export`;
+  /** Allow choosing the same path again after a failed decode or preview. */
+  const clearRestoreFileSelection = () => {
+    if (restoreFileInput) restoreFileInput.value = "";
+  };
+
+  const resetRestore = () => {
+    restoreGeneration += 1;
+    setRestoreFileName("");
+    setRestoreBundle(null);
+    setRestoreError(null);
+    setRestoreConfirm("");
+    setRestoreResult(null);
+    setPreviewPending(false);
+    setChangedPolicies([]);
+    setBackupActionError(null);
+    clearRestoreFileSelection();
+  };
+
+  const openRestore = () => {
+    resetRestore();
+    setRestoreOpen(true);
+  };
+
+  const chooseRestoreFile = () => restoreFileInput?.click();
+
+  /**
+   * The server validates the same bundle the restore endpoint will receive
+   * before approval, and returns which policy payloads actually change. The
+   * generation token keeps a slow response for file A from overwriting file B.
+   */
+  const loadServerPreview = async (bundle: TenantImportRequest, generation: number) => {
+    setPreviewPending(true);
+    setChangedPolicies([]);
+
+    try {
+      const result = await enterprise.previewTenantBackupRestore(params.tenantId, bundle);
+
+      if (generation !== restoreGeneration) return;
+
+      setChangedPolicies(result.changedPolicies);
+    } catch (error) {
+      if (generation !== restoreGeneration) return;
+
+      setRestoreError(error);
+      setRestoreBundle(null);
+      clearRestoreFileSelection();
+    } finally {
+      if (generation === restoreGeneration) setPreviewPending(false);
+    }
+  };
+
+  const readRestoreFile = async (file: File | undefined) => {
+    const generation = ++restoreGeneration;
+
+    setRestoreFileName(file?.name ?? "");
+    setRestoreBundle(null);
+    setRestoreResult(null);
+    setRestoreError(null);
+    setRestoreConfirm("");
+    setPreviewPending(false);
+    setChangedPolicies([]);
+    setBackupActionError(null);
+
+    if (!file) return;
+
+    try {
+      if (file.size > TENANT_IMPORT_MAX_BYTES)
+        throw new Error(
+          `The file is too large. The limit is ${TENANT_IMPORT_MAX_BYTES / 1024} KB.`,
+        );
+      const text = await file.text();
+
+      if (generation !== restoreGeneration) return;
+      let raw: unknown;
+
+      try {
+        raw = JSON.parse(text);
+      } catch {
+        throw new Error("This file is not valid JSON.");
+      }
+
+      if (typeof raw === "object" && raw !== null && "version" in raw && raw.version !== 1)
+        throw new Error(
+          `Unsupported backup version ${String((raw as { version: unknown }).version)}. This server restores version 1.`,
+        );
+
+      const bundle = Option.getOrUndefined(decodeBundle(raw));
+
+      if (!bundle)
+        throw new Error(
+          "This file is not a compatible Mattrax backup or tenant export. It may come from an incompatible version.",
+        );
+
+      if (generation !== restoreGeneration) return;
+
+      setRestoreBundle(bundle);
+      void loadServerPreview(bundle, generation);
+    } catch (error) {
+      if (generation !== restoreGeneration) return;
+
+      setRestoreError(error);
+      clearRestoreFileSelection();
+    }
+  };
+
+  const runRestore = () => {
+    const bundle = restoreBundle();
+
+    if (!bundle) return;
+
+    restoreFromUpload.mutate({ bundle, confirm: restoreConfirm() });
+  };
 
   return (
     <div class="grid gap-5">
       <Show
         when={canRead()}
-        fallback={
-          <ReadOnlyNotice>
-            Your role cannot view tenant backups. Ask a tenant owner if you need the backup history
-            or restore controls.
-          </ReadOnlyNotice>
-        }
+        fallback={<ReadOnlyNotice>Your role cannot view tenant backups.</ReadOnlyNotice>}
       >
         <QueryError error={backups.error} onRetry={() => void backups.refetch()} />
 
         <Panel
-          title="Automatic tenant backups"
-          description="A JSON bundle is written to private object storage every day and after manual runs. Bundles use the same shape as the tenant export: credentials, private keys, token hashes and object bytes are never included."
+          title="Tenant backups"
+          description="Daily JSON backups. Restoring replaces this tenant's configuration from a downloaded file."
         >
-          <div class="flex flex-wrap items-start justify-between gap-3">
-            <div class="min-w-0 max-w-2xl">
-              <p class="text-xs leading-relaxed text-muted-foreground">
-                Downloads are authenticated and go through the API; the object store is never
-                public. Restore replaces this tenant's groups, policies, applications and
-                pre-registrations in place, keeps its members, devices and certificates, and takes a
-                pinned snapshot first.
-              </p>
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <p class="text-xs text-muted-foreground">
+              <Show
+                when={latestBackup()}
+                fallback={<>No backup has run yet.</>}
+              >
+                {(latest) => (
+                  <>
+                    Last backup:{" "}
+                    <TimeHoverCard
+                      label="Last backup"
+                      value={latest().startedAt}
+                      display="local"
+                      class="inline w-auto"
+                    />
+                  </>
+                )}
+              </Show>
+            </p>
+            <div class="flex flex-wrap gap-2">
+              <Button
+                variant="outline"
+                onClick={() => backupNow.mutate()}
+                disabled={!canWrite() || backupNow.isPending}
+              >
+                {backupNow.isPending ? "Backing up…" : "Back up now"}
+              </Button>
+              <Button variant="outline" onClick={openRestore} disabled={!canWrite()}>
+                Restore from file
+              </Button>
             </div>
-            <Button
-              variant="outline"
-              onClick={() => backupNow.mutate()}
-              disabled={!canWrite() || backupNow.isPending}
-            >
-              {backupNow.isPending ? "Backing up…" : "Back up now"}
-            </Button>
           </div>
 
           <Show when={!canWrite()}>
             <ReadOnlyNotice class="mt-3">
-              Your role can view and download backups but cannot run, restore, pin or delete them.
+              Your role can view and download backups but cannot restore them.
             </ReadOnlyNotice>
           </Show>
 
@@ -276,34 +639,6 @@ export default function BackupsSettingsPage() {
             <ErrorText error={backups.error ?? backupNow.error} />
           </Show>
           <Show when={backupDownloadError()}>{(error) => <ErrorText error={error()} />}</Show>
-
-          <Show when={latestBackup()}>
-            {(latest) => (
-              <div class="mt-4 rounded-lg border border-border bg-surface p-3 text-xs">
-                <div class="flex flex-wrap items-center justify-between gap-2">
-                  <span class="text-muted-foreground">
-                    Last backup:{" "}
-                    <span class="font-medium text-foreground">
-                      {latest().status === "succeeded" ? "Succeeded" : latest().status}
-                    </span>{" "}
-                    <span>{new Date(latest().startedAt).toLocaleString()}</span>
-                  </span>
-                  <Show when={latest().status === "succeeded"}>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => void downloadBackup(latest().id)}
-                    >
-                      Download
-                    </Button>
-                  </Show>
-                </div>
-                <Show when={latest().error}>
-                  <p class="mt-1 text-xs text-destructive">{latest().error}</p>
-                </Show>
-              </div>
-            )}
-          </Show>
 
           <Show when={backupWarning()}>
             {(warning) => (
@@ -336,7 +671,13 @@ export default function BackupsSettingsPage() {
                   {(backups.data?.backups ?? []).slice(0, 8).map((run) => (
                     <tr class="transition-colors duration-150 ease-swift hover:bg-surface">
                       <td class="whitespace-nowrap px-3 py-2 text-muted-foreground">
-                        {new Date(run.startedAt).toLocaleString()}
+                        <TimeHoverCard
+                          label="Backup started"
+                          value={run.startedAt}
+                          display="local"
+                          focusable={false}
+                          class="w-auto whitespace-nowrap"
+                        />
                       </td>
                       <td class="px-3 py-2 capitalize text-muted-foreground">{run.trigger}</td>
                       <td class="px-3 py-2">
@@ -377,20 +718,6 @@ export default function BackupsSettingsPage() {
                             >
                               Download
                             </Button>
-                            <Button
-                              type="button"
-                              variant="link"
-                              size="xs"
-                              disabled={!canWrite()}
-                              onClick={() => {
-                                setBackupActionError(null);
-                                setRestoreResult(null);
-                                setRestoreConfirm("");
-                                setRestoreTarget({ id: run.id, startedAt: run.startedAt });
-                              }}
-                            >
-                              Restore
-                            </Button>
                           </Show>
                           <Show when={run.status !== "running"}>
                             <Button
@@ -424,113 +751,170 @@ export default function BackupsSettingsPage() {
           </Show>
 
           <ErrorText error={backupActionError()} />
-
-          <p class="mt-3 text-xs leading-relaxed text-muted-foreground">
-            Runs older than the configured retention window are deleted automatically. Pin a run to
-            keep it until you unpin it. To restore into a separate tenant instead,{" "}
-            <a
-              class="text-foreground underline decoration-border underline-offset-2 transition-colors duration-150 ease-swift hover:decoration-foreground"
-              href={`${exportBase()}#restore`}
-            >
-              import a bundle from Migration
-            </a>
-            .
-          </p>
         </Panel>
 
+        <input
+          ref={(element) => {
+            restoreFileInput = element;
+          }}
+          type="file"
+          accept="application/json,.json"
+          class="hidden"
+          aria-label="Backup file"
+          onChange={(event) => void readRestoreFile(event.currentTarget.files?.[0])}
+        />
+
         <Dialog
-          open={restoreTarget() !== null}
+          open={restoreOpen()}
           onOpenChange={(open) => {
-            if (!open) {
-              setRestoreTarget(null);
-              setRestoreResult(null);
-              setRestoreConfirm("");
-              setBackupActionError(null);
-            }
+            setRestoreOpen(open);
+
+            if (!open) resetRestore();
           }}
         >
           <DialogContent>
             <DialogHeader>
-              <DialogTitle>Restore this backup?</DialogTitle>
+              <DialogTitle>Restore from a file</DialogTitle>
               <DialogDescription>
-                {restoreTarget()
-                  ? `Backup from ${new Date(restoreTarget()!.startedAt).toLocaleString()} replaces this tenant's groups, policies, applications and pre-registrations. Members, devices, certificates and audit history are kept, and a pinned snapshot is taken before anything changes.`
-                  : ""}
+                Replaces this tenant's groups, policies, applications and pre-registrations.
+                Members, devices and certificates are kept.
               </DialogDescription>
             </DialogHeader>
+
             <Show
               when={restoreResult()}
               fallback={
                 <>
-                  <p class="text-xs leading-relaxed text-muted-foreground">
-                    Type the tenant slug{" "}
-                    <span class="font-mono font-medium">
-                      {tenant.data?.slug ?? params.tenantId}
-                    </span>{" "}
-                    to confirm.
-                  </p>
-                  <Input
-                    value={restoreConfirm()}
-                    onInput={(e) => setRestoreConfirm(e.currentTarget.value)}
-                    placeholder={tenant.data?.slug}
-                  />
+                  <div class="flex flex-wrap items-center gap-2">
+                    <Button variant="outline" onClick={chooseRestoreFile}>
+                      {restoreFileName() ? "Choose another file" : "Choose backup file"}
+                    </Button>
+                    <Show when={restoreFileName()}>
+                      <span class="min-w-0 break-all text-xs text-muted-foreground">
+                        {restoreFileName()}
+                      </span>
+                    </Show>
+                  </div>
+
+                  <ErrorText error={restoreError()} />
+
+                  <Show when={restorePreview()}>
+                    {(preview) => (
+                      <RestoreDiff
+                        preview={preview()}
+                        pending={comparisonPending() || previewPending()}
+                        currentSlug={tenant.data?.slug}
+                      />
+                    )}
+                  </Show>
+
+                  <Show when={restoreBundle()}>
+                    <Show
+                      when={tenant.data?.slug}
+                      fallback={
+                        <p class="text-xs text-muted-foreground">Loading tenant details…</p>
+                      }
+                    >
+                      {(slug) => (
+                        <div class="grid gap-2">
+                          <p class="text-xs text-muted-foreground">
+                            Type the tenant slug <span class="font-mono font-medium">{slug()}</span>{" "}
+                            to confirm.
+                          </p>
+                          <Input
+                            value={restoreConfirm()}
+                            onInput={(event) => setRestoreConfirm(event.currentTarget.value)}
+                            placeholder={slug()}
+                          />
+                        </div>
+                      )}
+                    </Show>
+                  </Show>
+
                   <ErrorText error={backupActionError()} />
+
+                  <Show when={restoreBundle()}>
+                    <p class="text-xs text-muted-foreground">
+                      A pinned snapshot is taken before anything changes, so the previous state can
+                      be restored.
+                    </p>
+                  </Show>
                 </>
               }
             >
               {(result) => (
                 <div class="space-y-2 rounded-lg border border-success/25 bg-success/[0.07] p-3 text-sm">
-                  <p class="font-medium text-success">Backup restored</p>
+                  <p class="font-medium text-success">Tenant restored</p>
                   <p class="text-muted-foreground">
                     {result().counts.groups} groups, {result().counts.policies} policies,{" "}
-                    {result().counts.applications} applications, {result().counts.preRegistrations}{" "}
-                    pre-registrations, {result().counts.devices} group device assignments and{" "}
-                    {result().counts.deviceAssignments} direct device assignments.
+                    {result().counts.applications} applications and{" "}
+                    {result().counts.preRegistrations} pre-registrations.
                   </p>
                   <Show when={result().skipped.deviceAssignments > 0}>
                     <p class="text-xs text-muted-foreground">
                       {result().skipped.deviceAssignments} direct device assignment
                       {result().skipped.deviceAssignments === 1 ? "" : "s"} referenced a device that
-                      no longer exists and were skipped.
+                      no longer exists and{" "}
+                      {result().skipped.deviceAssignments === 1 ? "was" : "were"} skipped.
+                    </p>
+                  </Show>
+                  <Show when={result().skipped.devices > 0}>
+                    <p class="text-xs text-muted-foreground">
+                      {result().skipped.devices} group device membership
+                      {result().skipped.devices === 1 ? "" : "s"} referenced a device that no longer
+                      exists and {result().skipped.devices === 1 ? "was" : "were"} skipped.
+                    </p>
+                  </Show>
+                  <Show when={(result().skipped.directoryLinks ?? 0) > 0}>
+                    <p class="text-xs text-muted-foreground">
+                      {result().skipped.directoryLinks} directory group link
+                      {result().skipped.directoryLinks === 1 ? "" : "s"}{" "}
+                      {result().skipped.directoryLinks === 1 ? "was" : "were"} dropped because the
+                      directory group is gone or the group is dynamic.
+                    </p>
+                  </Show>
+                  <Show when={result().applicationsWithoutFiles > 0}>
+                    <p class="text-xs text-muted-foreground">
+                      {result().applicationsWithoutFiles} uploaded application
+                      {result().applicationsWithoutFiles === 1 ? "" : "s"} still{" "}
+                      {result().applicationsWithoutFiles === 1 ? "needs" : "need"} their files
+                      re-uploaded.
                     </p>
                   </Show>
                   <p class="text-xs text-muted-foreground">
-                    A pinned pre-restore snapshot was saved as{" "}
-                    <code>{result().preRestoreBackupId}</code>. Restore it if this was the wrong
-                    backup.
+                    The pre-restore snapshot is <code>{result().preRestoreBackupId}</code>.
                   </p>
                 </div>
               )}
             </Show>
+
             <DialogFooter>
               <Show
                 when={restoreResult()}
                 fallback={
                   <>
-                    <Button variant="outline" onClick={() => setRestoreTarget(null)}>
+                    <Button variant="outline" onClick={() => setRestoreOpen(false)}>
                       Cancel
                     </Button>
                     <Button
                       disabled={
-                        !restoreTarget() ||
-                        restoreConfirm() !== (tenant.data?.slug ?? params.tenantId) ||
-                        restoreBackup.isPending ||
+                        !restoreBundle() ||
+                        !restorePreview() ||
+                        !tenant.data?.slug ||
+                        comparisonPending() ||
+                        previewPending() ||
+                        restoreConfirm() !== tenant.data?.slug ||
+                        restoreFromUpload.isPending ||
                         !canWrite()
                       }
-                      onClick={() => {
-                        const target = restoreTarget();
-
-                        if (!target) return;
-
-                        restoreBackup.mutate({ id: target.id, confirm: restoreConfirm() });
-                      }}
+                      onClick={runRestore}
                     >
-                      {restoreBackup.isPending ? "Restoring…" : "Restore backup"}
+                      {restoreFromUpload.isPending ? "Restoring…" : "Restore tenant"}
                     </Button>
                   </>
                 }
               >
-                <Button onClick={() => setRestoreTarget(null)}>Close</Button>
+                <Button onClick={() => setRestoreOpen(false)}>Close</Button>
               </Show>
             </DialogFooter>
           </DialogContent>
@@ -543,9 +927,20 @@ export default function BackupsSettingsPage() {
           }}
           title="Delete this backup?"
           description={
-            deleteBackupTarget()
-              ? `The backup from ${new Date(deleteBackupTarget()!.startedAt).toLocaleString()} and its stored object are removed permanently.`
-              : ""
+            deleteBackupTarget() ? (
+              <>
+                The backup from{" "}
+                <TimeHoverCard
+                  label="Backup"
+                  value={deleteBackupTarget()!.startedAt}
+                  display="local"
+                  class="inline w-auto"
+                />{" "}
+                and its stored object are removed permanently.
+              </>
+            ) : (
+              ""
+            )
           }
           confirmLabel="Delete backup"
           destructive

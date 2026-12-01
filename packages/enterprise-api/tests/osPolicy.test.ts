@@ -7,7 +7,14 @@ import {
 } from "@mattrax/enterprise-domain";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
 import { SOFA_MACOS_FEED_URL } from "@mattrax/enterprise-backend";
-import { makeDb, request, runEffect, schema } from "./helpers.js";
+import {
+  makeDb,
+  request,
+  runEffect,
+  schema,
+  makeTestR2,
+  makeTestEnterpriseConfig,
+} from "./helpers.js";
 
 const origin = "https://enterprise.test";
 
@@ -79,18 +86,20 @@ const makeContext = async () => {
     requireStepUp: () => Effect.void,
   };
 
-  const service = createEnterpriseService({
-    db,
-    schema,
-    origin,
-    // SAFETY: these tests never reach R2; the service only stores the binding.
-    storage: {} as any,
-    // SAFETY: the fake implements the auth methods these tests exercise.
-    auth: auth as any,
-    authSecret,
-    // Tests run offline; the seeded cache row is enough for macOS evaluation.
-    softwareUpdateCacheTtlMs: 6 * 60 * 60 * 1_000,
-  });
+  const service = createEnterpriseService(
+    makeTestEnterpriseConfig({
+      db,
+      schema,
+      origin,
+      // SAFETY: these tests never reach R2; the service only stores the binding.
+      r2: makeTestR2(),
+      // SAFETY: the fake implements the auth methods these tests exercise.
+      auth: auth as any,
+      authSecret,
+      // Tests run offline; the seeded cache row is enough for macOS evaluation.
+      softwareUpdateCacheTtlMs: 6 * 60 * 60 * 1_000,
+    }),
+  );
 
   seedCatalog(db);
 

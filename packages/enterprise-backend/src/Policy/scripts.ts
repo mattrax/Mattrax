@@ -1,3 +1,4 @@
+import { DeviceId, ExecutionId, ScriptId } from "@mattrax/crypto";
 import { Effect, Option, Schema } from "effect";
 import { and, asc, desc, eq, inArray, lt } from "drizzle-orm";
 import { schema as s } from "@mattrax/enterprise-core";
@@ -119,7 +120,7 @@ const toScriptInfo = (
     readonly lastRunStatus: string | null;
   },
 ): ScriptInfo => ({
-  id: row.id,
+  id: ScriptId.fromParam(row.id),
   name: row.name,
   description: row.description,
   language: row.language,
@@ -441,7 +442,7 @@ export const createScript = (
 
     if ("problem" in built) return built;
 
-    const id = crypto.randomUUID().replaceAll("-", "").slice(0, 24);
+    const id = ScriptId.make();
 
     yield* db.insert(s.script).values({
       id,
@@ -775,7 +776,7 @@ export const queueScriptRun = (
         },
       };
 
-    const executionId = crypto.randomUUID().replaceAll("-", "").slice(0, 24);
+    const executionId = ExecutionId.make();
 
     yield* db
       .insert(s.scriptExecution)
@@ -876,7 +877,7 @@ export const runScript = (
     for (const device of candidates) {
       const result = yield* queueScriptRun(db, organizationId, script, device, userId, now);
 
-      targets.push(result.target);
+      targets.push({ ...result.target, executionId: ExecutionId.fromParam(result.target.executionId), deviceId: DeviceId.fromParam(result.target.deviceId) });
     }
 
     const queued = targets.filter((target) => !target.skippedReason).length;
@@ -888,10 +889,10 @@ const executionInfo = (
   row: ExecutionRow,
   names: { readonly scriptName: string; readonly deviceName: string },
 ): ScriptExecutionInfo => ({
-  id: row.id,
-  scriptId: row.scriptId,
+  id: ExecutionId.fromParam(row.id),
+  scriptId: ScriptId.fromParam(row.scriptId),
   scriptName: names.scriptName,
-  deviceId: row.deviceId,
+  deviceId: DeviceId.fromParam(row.deviceId),
   deviceName: names.deviceName,
   trigger: Schema.decodeUnknownSync(ScriptTriggerType)(row.triggerType),
   status: Schema.decodeUnknownSync(ScriptExecutionStatus)(row.status),
@@ -1039,7 +1040,7 @@ export const scriptAgentSync = (
       const run = runByScript.get(script.id);
 
       agentScripts.push({
-        id: script.id,
+        id: ScriptId.fromParam(script.id),
         name: script.name,
         language: script.language,
         body: script.body,
@@ -1048,7 +1049,7 @@ export const scriptAgentSync = (
         environment: [...environmentOf(script)],
         trigger: triggerOf(script),
         digest: yield* Effect.promise(() => scriptDigest(script)),
-        runId: run?.id ?? null,
+        runId: run?.id ? ExecutionId.fromParam(run.id) : null,
         runExpiresAt: iso(run?.expiresAt ?? null),
       });
     }
@@ -1182,7 +1183,7 @@ export const recordScriptAgentResult = (
 
         const executionId = claimedRow
           ? input.runId
-          : crypto.randomUUID().replaceAll("-", "").slice(0, 24);
+          : ExecutionId.make();
 
         const values = {
           status,

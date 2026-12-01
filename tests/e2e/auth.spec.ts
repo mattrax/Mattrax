@@ -1,5 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
-import { createTenant, gotoHydrated, register, signIn } from "./helpers";
+import { createTenant, gotoHydrated, register, signIn, signOut } from "./helpers";
 
 test.describe("authentication and onboarding", () => {
   test("registers, lands on the dashboard, and creates a tenant", async ({ page }) => {
@@ -13,7 +14,7 @@ test.describe("authentication and onboarding", () => {
     await register(page, { name: "Onboard User" });
     await expect(page).toHaveURL(/\/tenants\/new/);
     await expect(page.getByRole("heading", { name: "Create tenant" })).toBeVisible();
-    const suffix = Math.random().toString(36).slice(2, 8);
+    const suffix = randomUUID().slice(0, 8);
     await page.locator("input").first().fill("Onboard Tenant");
     await page.locator("input").nth(1).fill(`onboard-tenant-${suffix}`);
     await page
@@ -32,8 +33,7 @@ test.describe("authentication and onboarding", () => {
   });
 
   test("starts with an email and offers a passkey, without password fields", async ({ page }) => {
-    await page.goto("/login", { waitUntil: "networkidle" });
-    await page.waitForFunction(() => document.documentElement.dataset.hydrated === "true");
+    await gotoHydrated(page, "/login");
 
     const email = page.locator("#email");
     await expect(email).toBeVisible();
@@ -48,8 +48,7 @@ test.describe("authentication and onboarding", () => {
   });
 
   test("registration has no password fields", async ({ page }) => {
-    await page.goto("/register", { waitUntil: "networkidle" });
-    await page.waitForFunction(() => document.documentElement.dataset.hydrated === "true");
+    await gotoHydrated(page, "/register");
 
     await expect(page.getByRole("button", { name: /^continue$/i })).toBeVisible();
     await expect(page.locator("#email")).toBeVisible();
@@ -71,8 +70,7 @@ test.describe("authentication and onboarding", () => {
       });
     });
 
-    await page.goto("/login?returnTo=%2Ft%2Fexample%2Fdevices", { waitUntil: "networkidle" });
-    await page.waitForFunction(() => document.documentElement.dataset.hydrated === "true");
+    await gotoHydrated(page, "/login?returnTo=%2Ft%2Fexample%2Fdevices");
     await page.locator("#email").fill("person@acme.com");
     await page.getByRole("button", { name: /^continue$/i }).click();
     await expect(page).toHaveURL(/sso=started/);
@@ -85,12 +83,8 @@ test.describe("authentication and onboarding", () => {
     const { email } = await register(page);
     const tenant = await createTenant(page, "Session Tenant");
     await gotoHydrated(page, `/t/${tenant.id}/devices`);
-    await page.waitForTimeout(300);
 
-    await page.getByRole("button", { name: "Account menu" }).click();
-    await expect(page.locator("[data-slot=menu-content]")).toBeVisible();
-    await page.getByRole("menuitem", { name: /sign out/i }).click();
-    await expect(page).toHaveURL(/\/login/);
+    await signOut(page);
 
     await signIn(page, email);
     await expect(page).toHaveURL(/\/dashboard|\/t\//);

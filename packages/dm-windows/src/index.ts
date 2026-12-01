@@ -6,4 +6,6 @@ export * from "./domain.js";
 
 export * from "./handlers.js";
 
+export * from "./port.js";
+
 export * from "./service.js";

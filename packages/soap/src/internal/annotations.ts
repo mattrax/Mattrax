@@ -69,14 +69,6 @@ export function soapAnnotations(...asts: ReadonlyArray<AST.AST>): SoapAnnotation
   };
 }
 
-export function resolveIdentifier(ast: AST.AST): string | undefined {
-  return soapAnnotations(ast).identifier;
-}
-
-export function resolveTitle(ast: AST.AST): string | undefined {
-  return soapAnnotations(ast).title;
-}
-
 export function getSoapElementName(ast: AST.AST, fallback: string): string {
   const annotations = soapAnnotations(ast);
 

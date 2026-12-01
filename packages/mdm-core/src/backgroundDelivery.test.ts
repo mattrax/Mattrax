@@ -1,15 +1,31 @@
 import { describe, expect, it } from "vitest";
-import { Deferred, Effect, Logger, Ref } from "effect";
 import {
-  BackgroundDelivery,
-  BackgroundDeliveryKeepAlive,
-  BackgroundDeliveryLive,
-  SharedBackgroundDeliveryLive,
-  resetSharedBackgroundDelivery,
-} from "./backgroundDelivery.js";
+  Context,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Logger,
+  ManagedRuntime,
+  Ref,
+  Scope,
+  Tracer,
+} from "effect";
+import { TestClock } from "effect/testing";
+import { BackgroundDelivery, BackgroundDeliveryKeepAlive, BackgroundDeliveryLive } from "./backgroundDelivery.js";
 
 describe("background delivery", () => {
   it("enqueues without waiting and drops new work when the bounded queue is full", async () => {
+    const spans: Array<string> = [];
+    const tracer = Tracer.make({
+      span(options) {
+        spans.push(options.name);
+
+        return new Tracer.NativeSpan(options);
+      },
+    });
+
     await Effect.runPromise(
       Effect.gen(function* () {
         const started = yield* Deferred.make<void>();
@@ -41,77 +57,128 @@ describe("background delivery", () => {
         } finally {
           yield* Deferred.succeed(release, undefined);
         }
-      }).pipe(Effect.provide(BackgroundDeliveryLive({ capacity: 1, concurrency: 1 }))),
+      }).pipe(
+        Effect.provide(BackgroundDeliveryLive({ capacity: 1, concurrency: 1 })),
+        Effect.provide(TestClock.layer()),
+        Effect.provideService(Tracer.Tracer, tracer),
+      ),
     );
+
+    expect(spans).toContain("BackgroundDelivery.enqueue");
   });
 
   it("retries failed jobs with bounded exponential backoff", async () => {
-    await Effect.runPromise(
+    const attempts = await Effect.runPromise(
       Effect.gen(function* () {
         const attempts = yield* Ref.make(0);
         const done = yield* Deferred.make<void>();
         const delivery = yield* BackgroundDelivery;
 
-        yield* delivery.enqueue(
-          "retry",
+        const fiber = yield* Effect.forkChild(
           Effect.gen(function* () {
-            const attempt = yield* Ref.updateAndGet(attempts, (value) => value + 1);
+            yield* delivery.enqueue(
+              "retry",
+              Effect.gen(function* () {
+                const attempt = yield* Ref.updateAndGet(attempts, (value) => value + 1);
 
-            if (attempt < 3) return yield* Effect.fail(new Error("try again"));
-            yield* Deferred.succeed(done, undefined);
+                if (attempt < 3) return yield* Effect.fail(new Error("try again"));
+                yield* Deferred.succeed(done, undefined);
+              }),
+            );
+            yield* Deferred.await(done);
           }),
-        );
-        yield* Deferred.await(done).pipe(
-          Effect.timeoutOrElse({
-            duration: "1 second",
-            orElse: () => Effect.fail(new Error("job was not retried")),
-          }),
+          { startImmediately: true },
         );
 
-        expect(yield* Ref.get(attempts)).toBe(3);
+        // The worker schedules its exponential backoff on the Effect clock.
+        // Advance virtual time until the third attempt completes; no real
+        // millisecond is spent waiting for a timer.
+        for (let i = 0; i < 5 && !(yield* Deferred.isDone(done)); i++) {
+          yield* TestClock.adjust("10 millis");
+          yield* Effect.yieldNow;
+        }
+        yield* Fiber.join(fiber);
+
+        return yield* Ref.get(attempts);
       }).pipe(
         Effect.provide(BackgroundDeliveryLive({ concurrency: 1, maxAttempts: 3, retryDelayMs: 1 })),
+        Effect.provide(TestClock.layer()),
       ),
     );
+
+    expect(attempts).toBe(3);
   });
 
   it("drains queued jobs when its scope closes", async () => {
     const completed = await Effect.runPromise(
       Effect.gen(function* () {
         const count = yield* Ref.make(0);
+        const started = yield* Deferred.make<void>();
 
-        yield* Effect.scoped(
-          Effect.gen(function* () {
-            const delivery = yield* BackgroundDelivery;
-            yield* delivery.enqueue(
-              "drain",
-              Effect.sleep("10 millis").pipe(
-                Effect.andThen(Ref.update(count, (value) => value + 1)),
-              ),
-            );
-          }).pipe(Effect.provide(BackgroundDeliveryLive({ concurrency: 1 }))),
+        const fiber = yield* Effect.forkChild(
+          Effect.scoped(
+            Effect.gen(function* () {
+              const delivery = yield* BackgroundDelivery;
+              yield* delivery.enqueue(
+                "drain",
+                Effect.gen(function* () {
+                  yield* Deferred.succeed(started, undefined);
+                  yield* Effect.sleep("10 millis");
+                  yield* Ref.update(count, (value) => value + 1);
+                }),
+              );
+            }).pipe(Effect.provide(BackgroundDeliveryLive({ concurrency: 1 }))),
+          ),
+          { startImmediately: true },
         );
 
+        yield* Deferred.await(started);
+        yield* TestClock.adjust("10 millis");
+        yield* Fiber.join(fiber);
+
         return yield* Ref.get(count);
-      }),
+      }).pipe(Effect.provide(TestClock.layer())),
     );
 
     expect(completed).toBe(1);
   });
 
   it("interrupts stuck workers after the shutdown grace period", async () => {
-    const started = Date.now();
+    const interrupted = await Effect.runPromise(
+      Effect.gen(function* () {
+        const started = yield* Deferred.make<void>();
+        const interrupted = yield* Deferred.make<void>();
 
-    await Effect.runPromise(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const delivery = yield* BackgroundDelivery;
-          yield* delivery.enqueue("stuck", Effect.never);
-        }).pipe(Effect.provide(BackgroundDeliveryLive({ concurrency: 1, shutdownTimeoutMs: 20 }))),
-      ),
+        const fiber = yield* Effect.forkChild(
+          Effect.scoped(
+            Effect.gen(function* () {
+              const delivery = yield* BackgroundDelivery;
+              yield* delivery.enqueue(
+                "stuck",
+                Effect.gen(function* () {
+                  yield* Deferred.succeed(started, undefined);
+                  return yield* Effect.never;
+                }).pipe(Effect.ensuring(Deferred.succeed(interrupted, undefined))),
+              );
+            }).pipe(
+              Effect.provide(BackgroundDeliveryLive({ concurrency: 1, shutdownTimeoutMs: 20 })),
+            ),
+          ),
+          { startImmediately: true },
+        );
+
+        yield* Deferred.await(started);
+        // The grace period is a virtual 20ms timer: advancing it must trigger
+        // the interrupt and let the scope close, with no elapsed-time check.
+        yield* TestClock.adjust("20 millis");
+        yield* Fiber.join(fiber);
+        yield* Deferred.await(interrupted);
+
+        return true;
+      }).pipe(Effect.provide(TestClock.layer())),
     );
 
-    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(interrupted).toBe(true);
   });
 
   it("starts no worker fibers until the first accepted job", async () => {
@@ -126,7 +193,10 @@ describe("background delivery", () => {
         const after = yield* delivery.workerCount;
 
         return { before, after };
-      }).pipe(Effect.provide(BackgroundDeliveryLive({ concurrency: 1 }))),
+      }).pipe(
+        Effect.provide(BackgroundDeliveryLive({ concurrency: 1 })),
+        Effect.provide(TestClock.layer()),
+      ),
     );
 
     expect(counts.before).toBe(0);
@@ -168,7 +238,10 @@ describe("background delivery", () => {
           yield* Effect.promise(() => tasks[0]!);
 
           return yield* Ref.get(count);
-        }).pipe(Effect.provide(BackgroundDeliveryLive({ concurrency: 1 }))),
+        }).pipe(
+          Effect.provide(BackgroundDeliveryLive({ concurrency: 1 })),
+          Effect.provide(TestClock.layer()),
+        ),
       ),
     );
 
@@ -206,68 +279,172 @@ describe("background delivery", () => {
 
           return { queued, rejected };
         }).pipe(Effect.provide(BackgroundDeliveryLive({ capacity: 1, concurrency: 1 }))),
-      ).pipe(Effect.provide(Logger.layer([logger]))),
+      ).pipe(Effect.provide(Logger.layer([logger])), Effect.provide(TestClock.layer())),
     );
 
     // One tenant's slow job occupies the single worker; another tenant's job
     // fits in the buffer, and the next tenant is dropped. This is the intended
     // bounded best-effort policy, not per-tenant isolation.
     expect(accepted).toEqual({ queued: true, rejected: false });
+    expect(messages.some((message) => message.includes("queue is full"))).toBe(true);
     expect(messages.some((message) => message.includes("tenant-c"))).toBe(true);
     expect(messages.some((message) => message.includes("org-c"))).toBe(true);
   });
 
-  it("runs a queued job after the enqueuing layer scope has closed", async () => {
-    const gate = await Effect.runPromise(Deferred.make<void>());
-    const done = await Effect.runPromise(Deferred.make<void>());
-    const count = await Effect.runPromise(Ref.make(0));
+  it("drains accepted work before the owning scope closes", async () => {
+    const outcome = await Effect.runPromise(
+      Effect.gen(function* () {
+        const scope = yield* Scope.make();
+        const delivery = yield* Layer.buildWithScope(
+          BackgroundDeliveryLive({ capacity: 2, concurrency: 1, shutdownTimeoutMs: 1_000 }),
+          scope,
+        ).pipe(Effect.map((context) => Context.get(context, BackgroundDelivery)));
 
-    try {
-      await Effect.runPromise(
-        Effect.scoped(
-          Effect.gen(function* () {
-            const delivery = yield* BackgroundDelivery;
+        const count = yield* Ref.make(0);
+        const started = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const increment = Ref.update(count, (value) => value + 1);
 
-            yield* delivery.enqueue(
-              "after-close",
-              Effect.gen(function* () {
-                yield* Deferred.await(gate);
-                yield* Ref.update(count, (value) => value + 1);
-                yield* Deferred.succeed(done, undefined);
-              }),
-            );
-          }).pipe(Effect.provide(SharedBackgroundDeliveryLive({ concurrency: 1 }))),
-        ),
-      );
+        yield* delivery.enqueue(
+          "running",
+          Deferred.succeed(started, undefined).pipe(
+            Effect.andThen(Deferred.await(release)),
+            Effect.andThen(increment),
+          ),
+        );
+        yield* delivery.enqueue("queued", increment);
+        yield* Deferred.await(started);
 
-      expect(await Effect.runPromise(Deferred.isDone(done))).toBe(false);
+        const closed = yield* Ref.make(false);
+        const closing = yield* Effect.forkChild(
+          Scope.close(scope, Exit.void).pipe(Effect.andThen(Ref.set(closed, true))),
+        );
 
-      await Effect.runPromise(Deferred.succeed(gate, undefined));
-      await Effect.runPromise(Deferred.await(done));
+        // The running job holds the only worker, so disposal cannot finish
+        // until the queue has drained.
+        yield* Effect.yieldNow;
+        const closedWhileHeld = yield* Ref.get(closed);
 
-      expect(await Effect.runPromise(Ref.get(count))).toBe(1);
-    } finally {
-      await resetSharedBackgroundDelivery();
-    }
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(closing);
+
+        return { closedWhileHeld, completed: yield* Ref.get(count) };
+      }),
+    );
+
+    expect(outcome.closedWhileHeld).toBe(false);
+    expect(outcome.completed).toBe(2);
   });
 
-  it("shares one isolate-scoped queue across rebuilt request layers", async () => {
+  it("keeps equal configurations in different scopes on independent queues", async () => {
+    const outcome = await Effect.runPromise(
+      Effect.gen(function* () {
+        const scopeA = yield* Scope.make();
+        const scopeB = yield* Scope.make();
+        const build = (scope: Scope.Scope) =>
+          Layer.buildWithScope(BackgroundDeliveryLive({ capacity: 1, concurrency: 1 }), scope).pipe(
+            Effect.map((context) => Context.get(context, BackgroundDelivery)),
+          );
+        const first = yield* build(scopeA);
+        const second = yield* build(scopeB);
+
+        const started = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const secondDone = yield* Deferred.make<void>();
+
+        yield* first.enqueue(
+          "blocked",
+          Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(release))),
+        );
+        yield* Deferred.await(started);
+
+        // The first queue's only worker is blocked. This job can only settle
+        // immediately if the second scope owns a separate queue and worker.
+        yield* second.enqueue("independent", Deferred.succeed(secondDone, undefined));
+        yield* Deferred.await(secondDone).pipe(
+          Effect.timeoutOrElse({
+            duration: "1 second",
+            orElse: () => Effect.fail(new Error("queues were shared across scopes")),
+          }),
+        );
+
+        const firstWorkers = yield* first.workerCount;
+        const secondWorkers = yield* second.workerCount;
+
+        yield* Deferred.succeed(release, undefined);
+        yield* Scope.close(scopeA, Exit.void);
+
+        // Disposing the first host must not dispose the second queue.
+        const afterClose = yield* Deferred.make<void>();
+        yield* second.enqueue("after-first-closed", Deferred.succeed(afterClose, undefined));
+        yield* Deferred.await(afterClose).pipe(
+          Effect.timeoutOrElse({
+            duration: "1 second",
+            orElse: () => Effect.fail(new Error("second queue was disposed with the first")),
+          }),
+        );
+        yield* Scope.close(scopeB, Exit.void);
+
+        return { sameService: first === second, firstWorkers, secondWorkers };
+      }),
+    );
+
+    expect(outcome.sameService).toBe(false);
+    expect(outcome.firstWorkers).toBe(1);
+    expect(outcome.secondWorkers).toBe(1);
+  });
+
+  it("drains through a managed runtime and refuses work after disposal", async () => {
+    const runtime = ManagedRuntime.make(
+      BackgroundDeliveryLive({ concurrency: 1, shutdownTimeoutMs: 1_000 }),
+    );
+    const delivery = await runtime.runPromise(BackgroundDelivery);
+    const count = await Effect.runPromise(Ref.make(0));
+    const started = await Effect.runPromise(Deferred.make<void>());
+    const release = await Effect.runPromise(Deferred.make<void>());
+
     try {
-      const first = await Effect.runPromise(
-        Effect.gen(function* () {
-          return yield* BackgroundDelivery;
-        }).pipe(Effect.provide(SharedBackgroundDeliveryLive({ concurrency: 1 }))),
+      await runtime.runPromise(
+        delivery.enqueue(
+          "running",
+          Deferred.succeed(started, undefined).pipe(
+            Effect.andThen(Deferred.await(release)),
+            Effect.andThen(Ref.update(count, (value) => value + 1)),
+          ),
+        ),
       );
-      const second = await Effect.runPromise(
-        Effect.gen(function* () {
-          return yield* BackgroundDelivery;
-        }).pipe(Effect.provide(SharedBackgroundDeliveryLive({ concurrency: 1 }))),
+      await Effect.runPromise(Deferred.await(started));
+
+      let disposed = false;
+      const disposing = runtime.dispose().then(() => {
+        disposed = true;
+      });
+      await Effect.runPromise(Effect.yieldNow);
+
+      // The accepted job holds the worker, so disposal cannot finish yet.
+      expect(disposed).toBe(false);
+
+      await Effect.runPromise(Deferred.succeed(release, undefined));
+      await disposing;
+
+      expect(await Effect.runPromise(Ref.get(count))).toBe(1);
+
+      // A captured service still observes the ended queue: new work is
+      // rejected instead of being buffered on a dead worker pool.
+      const messages: Array<string> = [];
+      const logger = Logger.make<unknown, void>((options) => {
+        messages.push(String(options.message));
+      });
+      const acceptedAfterDispose = await Effect.runPromise(
+        delivery
+          .enqueue("after-dispose", Effect.void)
+          .pipe(Effect.provide(Logger.layer([logger]))),
       );
 
-      expect(second).toBe(first);
-      expect(await Effect.runPromise(first.workerCount)).toBe(0);
+      expect(acceptedAfterDispose).toBe(false);
+      expect(messages.some((message) => message.includes("queue is closing"))).toBe(true);
     } finally {
-      await resetSharedBackgroundDelivery();
+      await runtime.dispose();
     }
   });
 });

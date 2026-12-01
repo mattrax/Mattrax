@@ -5,6 +5,7 @@ import { ConfigProvider, Effect, Layer, Option, Exit } from "effect";
 import { Command } from "effect/cli";
 import { NodeServices } from "@effect/platform-node";
 import { FetchHttpClient } from "effect/http";
+import { PolicyId, TenantId } from "@mattrax/crypto";
 import { describe, expect, it } from "vitest";
 import type { DeviceSearchQuery, PolicyRow, TenantInfo } from "@mattrax/enterprise-domain/client";
 import { cli } from "./cli.ts";
@@ -23,7 +24,7 @@ const settings: ResolvedSettings = {
 };
 
 const tenant: TenantInfo = {
-  id: "tenant-1",
+  id: TenantId.fromParam("tn_tenant-1"),
   name: "Acme",
   slug: "acme",
   role: "owner",
@@ -104,7 +105,7 @@ describe("CLI argument parsing", () => {
       fakeApi({
         searchDevices: (tenantId, value) =>
           Effect.sync(() => {
-            expect(tenantId).toBe("tenant-1");
+            expect(tenantId).toBe("tn_tenant-1");
             query = value;
 
             return { devices: [], total: 0 };
@@ -201,7 +202,7 @@ describe("CLI argument parsing", () => {
     const output = join(directory, "policies.json");
     const capture: Capture = { lines: [], err: [] };
     const policy: PolicyRow = {
-      id: "p1",
+      id: PolicyId.fromParam("pl_p1"),
       name: "Credentials",
       notes: null,
       priority: 10,
@@ -223,6 +224,45 @@ describe("CLI argument parsing", () => {
       expect((await stat(output)).mode & 0o777).toBe(0o600);
       expect(JSON.parse(await readFile(output, "utf8")).policies[0].name).toBe("Credentials");
       expect(await readdir(directory)).toEqual(["policies.json"]);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("writes the same unredacted policy document to stdout and --output", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "mattrax-cli-policy-data-"));
+    const output = join(directory, "policies.json");
+    const policy: PolicyRow = {
+      id: PolicyId.fromParam("pl_p1"),
+      name: "Web clip",
+      notes: null,
+      priority: 10,
+      configurations: {
+        "mttx.apple.custom.web-clip": {
+          url: "https://example.test/portal?token=secret-value&code=sample",
+          apiToken: "mtx_abcdefghijkl",
+        },
+      },
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    };
+    const api = fakeApi({ getPolicy: () => Effect.succeed(policy) });
+
+    try {
+      await run(["policies", "export", "--id", "p1", "--format", "json", "--output", output], api, {
+        lines: [],
+        err: [],
+      });
+
+      const stdout: Capture = { lines: [], err: [] };
+      await run(["policies", "export", "--id", "p1", "--format", "json"], api, stdout);
+
+      const text = await readFile(output, "utf8");
+      const printed = stdout.lines.join("\n");
+
+      expect(printed).toBe(text.trimEnd());
+      expect(printed).toContain("token=secret-value");
+      expect(printed).toContain("mtx_abcdefghijkl");
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

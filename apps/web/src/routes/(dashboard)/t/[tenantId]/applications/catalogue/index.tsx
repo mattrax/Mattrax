@@ -1,4 +1,5 @@
 import { useParams } from "@solidjs/router";
+import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useInfiniteQuery } from "@tanstack/solid-query";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import ApplicationViewTabs from "~/components/mdm/application-view-tabs";
@@ -10,17 +11,35 @@ import {
   Panel,
   QueryError,
 } from "~/components/mdm/common";
-import { Badge } from "~/components/ui/badge";
-import { Button } from "~/components/ui/button";
-import { Input } from "~/components/ui/input";
-import { ArrowRightLeft, Package, Search, X } from "~/components/ui/icons";
+import { Badge } from "@mattrax/ui";
+import { Button } from "@mattrax/ui";
+import { Input } from "@mattrax/ui";
+import { ArrowRightLeft, Package, Search, X } from "~/components/ui/app-icons";
 import { formatCatalogueVerifiedAt } from "~/lib/catalogue-date";
 import { enterpriseQueries } from "~/lib/enterprise";
 import type { CatalogueTitle } from "~/lib/enterprise";
 import { useCan } from "~/lib/permissions";
+import { preloadPageWithPermissions } from "~/lib/route-preload";
+import { queryClient } from "~/lib/query-client";
 import { routes } from "~/lib/routes";
 
 const PAGE_SIZE = 24;
+
+export const route = {
+  preload: (args: RoutePreloadFuncArgs) => {
+    const { tenantId } = args.params;
+
+    return preloadPageWithPermissions(args, [
+      {
+        permission: "applications.read",
+        load: () =>
+          queryClient.ensureInfiniteQueryData(
+            enterpriseQueries.searchSoftwareCatalogue(tenantId, { limit: PAGE_SIZE }),
+          ),
+      },
+    ]);
+  },
+};
 
 const CATEGORY_LABELS = {
   browsers: "Browsers",
@@ -115,7 +134,6 @@ export default function SoftwareCataloguePage() {
   return (
     <Page>
       <PageHeader
-        eyebrow="Applications"
         title="Software catalogue"
         description="Common business, school and consumer apps with their vendor download and store details. Add a title to create tenant applications with the right install method for each platform."
         meta={

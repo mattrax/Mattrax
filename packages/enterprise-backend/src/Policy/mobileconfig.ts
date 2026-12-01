@@ -1,5 +1,5 @@
-import { Effect, Option, Schema } from "effect";
-import { PlistValue, parsePlist } from "@mattrax/plist";
+import { Option, Schema } from "effect";
+import { PlistValue, parsePlistSync } from "@mattrax/plist";
 import type { MobileconfigPreview, MobileconfigPayloadPreview } from "@mattrax/enterprise-domain";
 
 /**
@@ -267,11 +267,20 @@ export const parseMobileconfigPreview = async (base64: string): Promise<Mobileco
 
   assertPlistWithinLimits(text);
 
-  const plist = await Effect.runPromise(
-    parsePlist(text).pipe(
-      Effect.mapError((cause) => new Error(`Invalid mobileconfig: ${cause.message}`)),
-    ),
-  );
+  // This is a Promise API used by the host handler. Parsing is CPU-only, so it
+  // runs synchronously here instead of starting a second Effect runtime inside
+  // the request's runtime. The Effect-native parser is still available from
+  // `@mattrax/plist` for callers that can yield it.
+  let plist: PlistValue;
+
+  try {
+    plist = parsePlistSync(text);
+  } catch (error) {
+    throw new Error(
+      `Invalid mobileconfig: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
 
   if (!isRecord(plist)) throw new Error("The mobileconfig root must be a dictionary");
 

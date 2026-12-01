@@ -1,3 +1,4 @@
+import { PolicyId } from "@mattrax/crypto";
 import { describe, expect, it } from "vitest";
 import type { Permission, TenantOnboardingState } from "@mattrax/enterprise-domain/client";
 import {
@@ -63,13 +64,13 @@ describe("onboarding step derivation", () => {
   it("marks policy creation and assignment independently", () => {
     const created = deriveOnboardingSteps(
       "tenant-1",
-      state({ policies: 1, firstPolicyId: "policy-1" }),
+      state({ policies: 1, firstPolicyId: PolicyId.fromParam("policy-1") }),
       ALL_ADMIN_PERMISSIONS,
     );
 
     const assigned = deriveOnboardingSteps(
       "tenant-1",
-      state({ policies: 1, assignedPolicies: 1, firstPolicyId: "policy-1" }),
+      state({ policies: 1, assignedPolicies: 1, firstPolicyId: PolicyId.fromParam("policy-1") }),
       ALL_ADMIN_PERMISSIONS,
     );
 
@@ -112,7 +113,7 @@ describe("onboarding step derivation", () => {
         assignedPolicies: 1,
         devices: 1,
         administrators: 2,
-        firstPolicyId: "policy-1",
+        firstPolicyId: PolicyId.fromParam("policy-1"),
       }),
       ALL_ADMIN_PERMISSIONS,
     );

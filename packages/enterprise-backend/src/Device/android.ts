@@ -1,5 +1,7 @@
+import { DeviceId } from "@mattrax/crypto";
 import { and, desc, eq, inArray, like, lt } from "drizzle-orm";
 import { Data, Effect, Option, Result, Schema } from "effect";
+import type { HttpClient } from "effect/http";
 import { Digest } from "effect/crypto";
 import {
   AndroidManagement,
@@ -25,11 +27,16 @@ import {
 import type { EnterpriseDb, PlanLimitsConfig } from "@mattrax/enterprise-core";
 import {
   ANDROID_OS_UPDATE_CONFIGURATION_KIND,
+  ANDROID_PROVISIONING_MODES,
   androidSystemUpdatePolicy,
   osPolicyRuleFromRow,
   selectInstaller,
   shouldApplyReportedName,
 } from "@mattrax/enterprise-domain";
+import type { AndroidProvisioningMode } from "@mattrax/enterprise-domain";
+
+export { ANDROID_PROVISIONING_MODES };
+export type { AndroidProvisioningMode };
 
 /** Command notification statuses mapped to the device command lifecycle. */
 const COMMAND_STATUS_OUTCOME = new Map<string | undefined, "succeeded" | "failed" | "sent">([
@@ -121,10 +128,6 @@ export const ANDROID_NOTIFICATION_TYPES = ["ENROLLMENT", "STATUS_REPORT", "COMMA
  * `managementMode`, so a mode that a device ignores is visible rather than
  * silently assumed.
  */
-export const ANDROID_PROVISIONING_MODES = ["work-profile", "fully-managed", "dedicated"] as const;
-
-export type AndroidProvisioningMode = (typeof ANDROID_PROVISIONING_MODES)[number];
-
 export const DEFAULT_ANDROID_PROVISIONING_MODE: AndroidProvisioningMode = "work-profile";
 
 /** The AMAPI `allowPersonalUsage` value for a provisioning mode. */
@@ -185,7 +188,7 @@ type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
 const now = () => new Date();
 
-const id = () => crypto.randomUUID().replaceAll("-", "").slice(0, 24);
+const id = () => DeviceId.make();
 
 const iso = (value: Date | null | undefined) =>
   value == null ? null : (value instanceof Date ? value : new Date(value)).toISOString();
@@ -528,24 +531,22 @@ const signupStateToken = (
   organizationId: string,
   nonce: string,
 ): Effect.Effect<string, AndroidDeliveryError> =>
-  Effect.tryPromise({
-    try: () =>
-      Effect.runPromise(
-        signToken(authSecret, {
-          sub: organizationId,
-          email: "android-signup",
-          exp: Date.now() + SIGNUP_STATE_TTL_MS,
-          purpose: SIGNUP_STATE_PURPOSE,
-          nonce,
+  signToken(authSecret, {
+    sub: organizationId,
+    email: "android-signup",
+    exp: Date.now() + SIGNUP_STATE_TTL_MS,
+    purpose: SIGNUP_STATE_PURPOSE,
+    nonce,
+  }).pipe(
+    Effect.mapError(
+      (cause) =>
+        new AndroidDeliveryError({
+          kind: "not_configured",
+          message: "Could not sign the Android signup state.",
+          cause,
         }),
-      ),
-    catch: (cause) =>
-      new AndroidDeliveryError({
-        kind: "not_configured",
-        message: "Could not sign the Android signup state.",
-        cause,
-      }),
-  });
+    ),
+  );
 
 type AndroidSignupState = {
   readonly organizationId: string;
@@ -557,29 +558,22 @@ const readSignupState = (
   state: string,
 ): Effect.Effect<AndroidSignupState, AndroidDeliveryError> =>
   Effect.gen(function* () {
-    const payload = yield* Effect.tryPromise({
-      try: () => Effect.runPromise(verifyToken(authSecret, state)),
-      catch: (cause) =>
-        new AndroidDeliveryError({
-          kind: "invalid_state",
-          message: "The Android signup state is invalid.",
-          cause,
-        }),
-    });
+    const payload = yield* verifyToken(authSecret, state, "android-signup").pipe(
+      Effect.mapError(
+        (cause) =>
+          new AndroidDeliveryError({
+            kind: "invalid_state",
+            message: "The Android signup state is invalid.",
+            cause,
+          }),
+      ),
+    );
 
-    if (payload.purpose !== SIGNUP_STATE_PURPOSE || payload.exp <= Date.now())
+    if (payload.exp <= Date.now())
       return yield* Effect.fail(
         new AndroidDeliveryError({
           kind: "invalid_state",
           message: "The Android signup state has expired.",
-        }),
-      );
-
-    if (!payload.nonce)
-      return yield* Effect.fail(
-        new AndroidDeliveryError({
-          kind: "invalid_state",
-          message: "The Android signup state is incomplete.",
         }),
       );
 
@@ -593,7 +587,11 @@ export const createAndroidSignup = (input: {
   readonly authSecret?: string;
   readonly origin: string;
   readonly organization: AndroidSignupOrganization;
-}): Effect.Effect<{ readonly url: string }, AndroidDeliveryError, AndroidManagement> =>
+}): Effect.Effect<
+  { readonly url: string },
+  AndroidDeliveryError,
+  AndroidManagement | HttpClient.HttpClient
+> =>
   Effect.gen(function* () {
     const config = input.config;
 
@@ -691,7 +689,7 @@ export const completeAndroidSignup = (input: {
 }): Effect.Effect<
   { readonly organizationId: string; readonly enterpriseName: string },
   AndroidDeliveryError,
-  AndroidManagement
+  AndroidManagement | HttpClient.HttpClient
 > =>
   Effect.gen(function* () {
     const config = input.config;
@@ -1842,7 +1840,7 @@ export const syncAndroidPoliciesForTenant = (input: {
   readonly config?: AndroidDeliveryConfig;
   readonly organizationId: string;
   readonly deviceIds?: ReadonlyArray<string>;
-}): Effect.Effect<AndroidSyncResult, AndroidDeliveryError, AndroidManagement> =>
+}): Effect.Effect<AndroidSyncResult, AndroidDeliveryError, AndroidManagement | HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const config = input.config;
 
@@ -2077,7 +2075,11 @@ export const refreshAndroidDevice = (input: {
   readonly authSecret?: string;
   readonly organizationId: string;
   readonly device: { readonly id: string; readonly dmIdentifier: string | null };
-}): Effect.Effect<AndroidRefreshResult, AndroidDeliveryError, AndroidManagement> =>
+}): Effect.Effect<
+  AndroidRefreshResult,
+  AndroidDeliveryError,
+  AndroidManagement | HttpClient.HttpClient
+> =>
   Effect.gen(function* () {
     const config = input.config;
 
@@ -2213,7 +2215,7 @@ const reconcileAndroidCommands = (input: {
   readonly organizationId: string;
   /** Restrict to one device; omitted for a whole-enterprise reconcile. */
   readonly deviceId?: string;
-}): Effect.Effect<number, unknown, AndroidManagement> =>
+}): Effect.Effect<number, unknown, AndroidManagement | HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const android = yield* AndroidManagement;
 
@@ -2337,7 +2339,7 @@ export const reconcileAndroidEnterprise = (input: {
 }): Effect.Effect<
   AndroidReconcileResult & AndroidSyncResult,
   AndroidDeliveryError,
-  AndroidManagement
+  AndroidManagement | HttpClient.HttpClient
 > =>
   Effect.gen(function* () {
     const empty = {
@@ -2641,7 +2643,7 @@ type ApplyNotificationResult = {
 
 const applyDeviceNotification = (
   input: ApplyNotificationInput,
-): Effect.Effect<ApplyNotificationResult, unknown, AndroidManagement> =>
+): Effect.Effect<ApplyNotificationResult, unknown, AndroidManagement | HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const enterpriseName = input.enterprise.enterpriseName;
 
@@ -2784,7 +2786,7 @@ const commandResultDetail = (
 
 const applyCommandNotification = (
   input: ApplyNotificationInput,
-): Effect.Effect<ApplyNotificationResult, unknown> =>
+): Effect.Effect<ApplyNotificationResult, unknown, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const enterpriseName = input.enterprise.enterpriseName;
 
@@ -2926,7 +2928,7 @@ export const handleAndroidPubSub = (input: {
 }): Effect.Effect<
   AndroidPubSubResult,
   AndroidDeliveryError,
-  AndroidManagement | PubSubOidcVerifier
+  AndroidManagement | PubSubOidcVerifier | HttpClient.HttpClient
 > =>
   Effect.gen(function* () {
     const config = input.config;

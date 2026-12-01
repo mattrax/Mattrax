@@ -5,8 +5,9 @@ import { createEffect, createSignal, For, Show } from "solid-js";
 import type { OsPolicyPlatform, TenantOsPolicyPlatform } from "@mattrax/enterprise-domain/client";
 import { Badge, NativeSelect } from "@mattrax/ui";
 import { ErrorText, Field, Panel, QueryError } from "~/components/mdm/common";
-import { Button } from "~/components/ui/button";
-import { Input } from "~/components/ui/input";
+import TimeHoverCard from "~/components/time-hover-card";
+import { Button } from "@mattrax/ui";
+import { Input } from "@mattrax/ui";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
 import { preloadPage } from "~/lib/page-data";
 import { queryClient } from "~/lib/query-client";
@@ -182,7 +183,13 @@ export default function OsUpdateSettingsPage() {
                   <Show when={platform.updatedAt}>
                     {(updatedAt) => (
                       <span class="text-xs text-muted-foreground">
-                        Saved {new Date(updatedAt()).toLocaleDateString()}
+                        Saved{" "}
+                        <TimeHoverCard
+                          label="Saved"
+                          value={updatedAt()}
+                          display="local"
+                          class="inline w-auto"
+                        />
                       </span>
                     )}
                   </Show>

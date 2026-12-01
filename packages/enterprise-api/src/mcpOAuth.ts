@@ -6,6 +6,7 @@ import { Db, schema } from "@mattrax/enterprise-core";
 import type { EnterpriseDb } from "@mattrax/enterprise-core";
 import {
   EnterpriseService,
+  MeResponse,
   PERMISSION_GROUPS,
   PERMISSIONS,
   credentialPermissions,
@@ -13,7 +14,7 @@ import {
   isPermission,
   permissionLabel,
 } from "@mattrax/enterprise-domain";
-import type { Permission } from "@mattrax/enterprise-domain";
+import type { Permission, TenantInfo } from "@mattrax/enterprise-domain";
 import { ACCOUNT_AUDIT, recordAccountAudit, sessionCookie } from "@mattrax/enterprise-backend";
 import { catchCausePreservingInterrupts } from "./errorBoundary.js";
 
@@ -49,6 +50,33 @@ const internalError = (context: string, cause: unknown) =>
   Effect.logError(`MCP OAuth ${context} failed`, cause).pipe(
     Effect.as(errorResponse("server_error", "An unexpected error occurred", 500)),
   );
+
+/** The dynamic-registration body was not a JSON object this server can read. */
+class McpOAuthInvalidRegistration extends Schema.TaggedError<McpOAuthInvalidRegistration>()(
+  "McpOAuthInvalidRegistration",
+  {
+    message: Schema.String,
+  },
+) {}
+
+/**
+ * Consent raced a revocation or deletion, so the connection is not live. This
+ * is an expected OAuth outcome (invalid_grant), not a server fault.
+ */
+class McpOAuthConnectionInactive extends Schema.TaggedError<McpOAuthConnectionInactive>()(
+  "McpOAuthConnectionInactive",
+  {
+    message: Schema.String,
+  },
+) {}
+
+/** A live connection row refused the update, which means the stored state disagrees. */
+class McpOAuthScopeUpdateFailed extends Schema.TaggedError<McpOAuthScopeUpdateFailed>()(
+  "McpOAuthScopeUpdateFailed",
+  {
+    message: Schema.String,
+  },
+) {}
 
 const escapeHtml = (value: string) =>
   value
@@ -155,15 +183,21 @@ const clientAndRedirect = (
     return uris.includes(redirectUri) ? client : null;
   });
 
+/**
+ * Consent reads a reduced view of `/me`: who is signing in, and which tenant
+ * role supplies the permissions on offer. The fields are picked from the
+ * contract rather than restated, so a rename cannot leave this page reading a
+ * property the API no longer sends.
+ */
 type McpSessionView = {
-  readonly account: { readonly id: string; readonly name: string; readonly email: string };
-  readonly tenants: ReadonlyArray<{
-    readonly id: string;
-    readonly name: string;
-    readonly role: string;
-    readonly permissions?: ReadonlyArray<string>;
-  }>;
+  readonly account: Pick<MeResponse["account"], "id" | "name" | "email">;
+  readonly tenants: ReadonlyArray<Pick<TenantInfo, "id" | "name" | "role" | "permissions">>;
 };
+
+const toMcpSessionView = (me: MeResponse): McpSessionView => ({
+  account: { id: me.account.id, name: me.account.name, email: me.account.email },
+  tenants: me.tenants.map(({ id, name, role, permissions }) => ({ id, name, role, permissions })),
+});
 
 const resolveUser = (request: HttpServerRequest.HttpServerRequest) =>
   Effect.gen(function* () {
@@ -172,9 +206,11 @@ const resolveUser = (request: HttpServerRequest.HttpServerRequest) =>
     if (!request.cookies[sessionCookie]) return null;
     const service = yield* EnterpriseService;
 
-    const session: McpSessionView = yield* service.me(request);
+    // The service contract is erased to `any`, so decode the real response
+    // instead of trusting its shape on a security-relevant consent screen.
+    const me = yield* Schema.decodeUnknownEffect(MeResponse)(yield* service.me(request));
 
-    return session;
+    return toMcpSessionView(me);
   }).pipe(
     catchCausePreservingInterrupts((cause) =>
       Effect.logWarning("MCP OAuth session lookup failed", cause).pipe(Effect.as(null)),
@@ -476,19 +512,28 @@ export const mcpOAuthRoutes = (options: { origin: string }) => {
         token_endpoint_auth_method: Schema.optional(Schema.Json),
       });
 
-      let body: Schema.Schema.Type<typeof registrationBody>;
+      const text = yield* request.text;
+      const decodedBody = yield* Effect.try({
+        try: () => JSON.parse(text || "{}") as unknown,
+        catch: () =>
+          new McpOAuthInvalidRegistration({ message: "Registration body must be JSON" }),
+      }).pipe(
+        Effect.flatMap((value) => {
+          const decoded = Schema.decodeUnknownOption(registrationBody)(value);
 
-      try {
-        const decoded = Schema.decodeUnknownOption(registrationBody)(
-          JSON.parse((yield* request.text) || "{}"),
-        );
+          return Option.isNone(decoded)
+            ? Effect.fail(
+                new McpOAuthInvalidRegistration({ message: "Registration body must be JSON" }),
+              )
+            : Effect.succeed(decoded.value);
+        }),
+        Effect.option,
+      );
 
-        if (Option.isNone(decoded))
-          return errorResponse("invalid_client_metadata", "Registration body must be JSON");
-        body = decoded.value;
-      } catch {
+      if (Option.isNone(decodedBody))
         return errorResponse("invalid_client_metadata", "Registration body must be JSON");
-      }
+
+      const body = decodedBody.value;
 
       const requestedName = Option.getOrUndefined(
         Schema.decodeUnknownOption(Schema.String)(body.client_name),
@@ -573,7 +618,7 @@ export const mcpOAuthRoutes = (options: { origin: string }) => {
       }
 
       const availableSet = new Set(
-        me.tenants.flatMap((tenant) => (tenant.permissions ?? []).filter(isPermission)),
+        me.tenants.flatMap((tenant) => tenant.permissions.filter(isPermission)),
       );
 
       const available = PERMISSIONS.filter((permission) => availableSet.has(permission));
@@ -682,7 +727,7 @@ export const mcpOAuthRoutes = (options: { origin: string }) => {
       const now = DateTime.toDate(yield* DateTime.now);
       const codeHash = yield* Effect.promise(() => sha256(code));
 
-      yield* db.transaction((tx) =>
+      const consentFailure = yield* db.transaction((tx) =>
         Effect.gen(function* () {
           if (existing) {
             let previousScopes = storedScopes(existing.scopes);
@@ -710,12 +755,18 @@ export const mcpOAuthRoutes = (options: { origin: string }) => {
               });
 
               if (!active)
-                return yield* Effect.fail(new Error("MCP OAuth connection is no longer active"));
+                return yield* Effect.fail(
+                  new McpOAuthConnectionInactive({
+                    message: "MCP OAuth connection is no longer active",
+                  }),
+                );
               previousScopes = storedScopes(active.scopes);
 
               if (previousScopes.join("\n") !== scopes.join("\n"))
                 return yield* Effect.fail(
-                  new Error("MCP OAuth connection scopes could not be updated"),
+                  new McpOAuthScopeUpdateFailed({
+                    message: "MCP OAuth connection scopes could not be updated",
+                  }),
                 );
             }
 
@@ -770,7 +821,28 @@ export const mcpOAuthRoutes = (options: { origin: string }) => {
             createdAt: now,
           });
         }),
+      ).pipe(
+        // A revoked connection is an expected OAuth outcome; a live row that
+        // refuses its scope update is a server-side inconsistency.
+        Effect.map(() => undefined),
+        Effect.catch((error) => {
+          if (error instanceof McpOAuthConnectionInactive)
+            return Effect.succeed(
+              errorResponse(
+                "invalid_grant",
+                "This connection is no longer active. Start the authorisation again.",
+              ),
+            );
+
+          if (error instanceof McpOAuthScopeUpdateFailed)
+            return internalError("authorisation decision", error);
+
+          return Effect.fail(error);
+        }),
       );
+
+      if (consentFailure) return consentFailure;
+
       const target = new URL(redirectUri);
       target.searchParams.set("code", code);
 

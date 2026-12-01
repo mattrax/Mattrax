@@ -1,7 +1,16 @@
-import { openWithPassphrase } from "@mattrax/crypto";
-import type { PassphraseEnvelope } from "@mattrax/crypto";
-import { CUTOVER_FORMAT, decodeCutoverArchive } from "@mattrax/enterprise-domain";
+import {
+  openWithPassphrase,
+  PassphraseEnvelopeSchema,
+  WRONG_PASSPHRASE_MESSAGE,
+} from "@mattrax/crypto";
+import {
+  CUTOVER_FORMAT,
+  CutoverArchiveError,
+  decodeCutoverArchive,
+} from "@mattrax/enterprise-domain";
 import type { CutoverEnvelope, CutoverPayload } from "@mattrax/enterprise-domain";
+import { Effect, Schema } from "effect";
+import { BadPassphrase, MalformedArchive } from "./failure.ts";
 
 /**
  * A decrypted file. The CLI accepts both encrypted formats Mattrax writes:
@@ -33,41 +42,62 @@ const isCutoverEnvelope = (value: unknown): value is { readonly format: string }
   "format" in value &&
   (value as { readonly format?: unknown }).format === CUTOVER_FORMAT;
 
+const malformed = (message: string): MalformedArchive => new MalformedArchive({ message });
+
+const messageOf = (cause: unknown, fallback: string): string =>
+  cause instanceof Error ? cause.message : fallback;
+
 /**
- * Decrypt either archive format. Errors are ordinary `Error`s with no secret
- * material; callers render them through the CLI's redacting error path.
+ * Decrypt either archive format.
+ *
+ * A malformed file and a wrong passphrase stay distinct: the former never
+ * needed the passphrase, and the latter means the file itself is intact. No
+ * failure carries secret material; callers render them through the CLI's
+ * redacting error path.
  */
-export const decodeMattraxArchive = async (
+export const decodeMattraxArchive = (
   text: string,
   passphrase: string,
-): Promise<DecodedMattraxArchive> => {
-  let parsed: unknown;
+): Effect.Effect<DecodedMattraxArchive, MalformedArchive | BadPassphrase> =>
+  Effect.gen(function* () {
+    const parsed = yield* Effect.try({
+      try: () => JSON.parse(text) as unknown,
+      catch: () => malformed("The file is not a Mattrax JSON archive."),
+    });
 
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    throw new Error("The file is not a Mattrax JSON archive.");
-  }
+    if (isCutoverEnvelope(parsed)) {
+      const decoded = yield* Effect.tryPromise({
+        try: () => decodeCutoverArchive({ archive: text, passphrase }),
+        catch: (cause) =>
+          cause instanceof CutoverArchiveError && cause.reason === "wrong_passphrase"
+            ? new BadPassphrase({ message: cause.message })
+            : malformed(messageOf(cause, "This file is not a Mattrax cutover archive.")),
+      });
 
-  if (isCutoverEnvelope(parsed)) {
-    const decoded = await decodeCutoverArchive({ archive: text, passphrase });
+      return {
+        kind: "cutover",
+        envelope: decoded.envelope,
+        payload: decoded.payload,
+      } as const;
+    }
 
-    return {
-      kind: "cutover",
-      envelope: decoded.envelope,
-      payload: decoded.payload,
-    };
-  }
+    const envelope = yield* Effect.try({
+      try: () => Schema.decodeUnknownSync(PassphraseEnvelopeSchema)(parsed),
+      catch: () => malformed("The handover archive is malformed."),
+    });
 
-  const plaintext = await openWithPassphrase(passphrase, parsed as PassphraseEnvelope);
+    const plaintext = yield* Effect.tryPromise({
+      try: () => openWithPassphrase(passphrase, envelope),
+      catch: (cause) =>
+        cause instanceof Error && cause.message === WRONG_PASSPHRASE_MESSAGE
+          ? new BadPassphrase({ message: cause.message })
+          : malformed(messageOf(cause, "The handover archive is malformed.")),
+    });
 
-  let document: unknown;
+    const document = yield* Effect.try({
+      try: () => JSON.parse(plaintext) as unknown,
+      catch: () => malformed("The decrypted handover archive is not valid JSON."),
+    });
 
-  try {
-    document = JSON.parse(plaintext);
-  } catch {
-    throw new Error("The decrypted handover archive is not valid JSON.");
-  }
-
-  return { kind: "handover", document };
-};
+    return { kind: "handover", document } as const;
+  });

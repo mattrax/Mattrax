@@ -6,25 +6,36 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { createSignal, For, Show } from "solid-js";
 import { ErrorText, Field, Page, PageHeader, Panel, QueryError } from "~/components/mdm/common";
 import GroupRuleBuilder from "~/components/mdm/group-rules";
-import { Badge } from "~/components/ui/badge";
-import { Button } from "~/components/ui/button";
-import { Input } from "~/components/ui/input";
+import { Badge } from "@mattrax/ui";
+import { Button } from "@mattrax/ui";
+import { Input } from "@mattrax/ui";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
 import type { DynamicGroupKind, DynamicGroupRules } from "~/lib/enterprise";
-import { preloadPage } from "~/lib/page-data";
+import { preloadPageWithPermissions } from "~/lib/route-preload";
 import { AccessDenied, useCan } from "~/lib/permissions";
-import { ScopeTagSelect } from "~/components/scope-tags/scope-tag-select";
 import { queryClient } from "~/lib/query-client";
 
 export const route = {
-  preload: ({ params, intent }: RoutePreloadFuncArgs) => {
-    if (intent === "initial") return;
+  preload: (args: RoutePreloadFuncArgs) => {
+    const { tenantId } = args.params;
 
-    return preloadPage([
-      () => queryClient.ensureQueryData(enterpriseQueries.list(params.tenantId, "device")),
-      () => queryClient.ensureQueryData(enterpriseQueries.list(params.tenantId, "policy")),
-      () => queryClient.ensureQueryData(enterpriseQueries.list(params.tenantId, "group")),
-      () => queryClient.ensureQueryData(enterpriseQueries.directory(params.tenantId)),
+    return preloadPageWithPermissions(args, [
+      {
+        permission: "devices.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "device")),
+      },
+      {
+        permission: "policies.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "policy")),
+      },
+      {
+        permission: "groups.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "group")),
+      },
+      {
+        permission: "members.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.directory(tenantId)),
+      },
     ]);
   },
 };
@@ -41,7 +52,6 @@ export default function NewGroupPage() {
   const [rules, setRules] = createSignal<DynamicGroupRules>({ version: 1 });
   const [devices, setDevices] = createSignal<Set<string>>(new Set());
   const [policies, setPolicies] = createSignal<Set<string>>(new Set());
-  const [scopeTags, setScopeTags] = createSignal<Array<string>>([]);
 
   const deviceList = useQuery(() => enterpriseQueries.list(params.tenantId, "device"));
 
@@ -56,6 +66,7 @@ export default function NewGroupPage() {
   const membershipMode = () => (directoryGroupId() ? "directory" : kind());
 
   const create = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () =>
       enterprise.createGroup(params.tenantId, {
         name: name(),
@@ -67,25 +78,7 @@ export default function NewGroupPage() {
         policies: [...policies()],
       }),
     onSuccess: async ({ id }) => {
-      // Tagging is a second request. If it fails, keep the created resource
-      // and let the detail page's tag editor retry rather than leaving the
-      // form ready to create a duplicate on the next click.
-      if (scopeTags().length > 0) {
-        try {
-          await enterprise.setScopeTagAssignments(params.tenantId, {
-            resourceType: "group",
-            resourceIds: [id],
-            tagIds: scopeTags(),
-          });
-        } catch {
-          // The resource exists; its tag editor remains available.
-        }
-      }
-
       await qc.invalidateQueries({ queryKey: enterpriseKeys.list(params.tenantId, "group") });
-      await qc.invalidateQueries({
-        queryKey: enterpriseKeys.scopeTagAssignmentsPrefix(params.tenantId),
-      });
       await qc.invalidateQueries({
         queryKey: enterpriseKeys.entitySearchPrefix(params.tenantId, "group"),
       });
@@ -211,11 +204,6 @@ export default function NewGroupPage() {
                   />
                 </div>
               </Show>
-              <ScopeTagSelect
-                tenantId={params.tenantId!}
-                value={scopeTags()}
-                onChange={setScopeTags}
-              />
               <ErrorText error={create.error} />
               <div class="flex flex-wrap items-center gap-2 border-t border-border pt-4">
                 <Button

@@ -18,6 +18,13 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const LOGO_DATA_URL = /^data:image\/(?:png|jpe?g|gif|webp|svg\+xml);base64,[a-z0-9+/=\s]+$/i;
 
+/**
+ * `organization.logo` is a MySQL TEXT column (65,535 bytes). Base64 data URLs
+ * are ASCII, so keep the encoded value under that column budget rather than
+ * letting a browser upload succeed and the write fail.
+ */
+export const TENANT_LOGO_MAX_LENGTH = 48 * 1024;
+
 const HTTP_URL = /^https?:\/\/[^\s]+$/i;
 
 export type TenantBrandingSource = {
@@ -26,6 +33,13 @@ export type TenantBrandingSource = {
   readonly logo?: string | null;
   readonly supportEmail?: string | null;
   readonly brandColor?: string | null;
+  /**
+   * Tenant's own contact email, used as the support-email fallback when no
+   * explicit `supportEmail` is configured. A tenant's own address always wins
+   * over the hosted Mattrax default; the default only applies when no tenant
+   * email is known at all.
+   */
+  readonly email?: string | null;
 };
 
 export type ResolvedTenantBranding = {
@@ -34,6 +48,12 @@ export type ResolvedTenantBranding = {
   readonly supportEmail: string;
   readonly brandColor: string;
 };
+
+/** The branding fields a tenant can set; each one validates independently. */
+export type TenantBrandingField = "displayName" | "logo" | "supportEmail" | "brandColor";
+
+/** Field-level validation messages, keyed by the field they apply to. */
+export type TenantBrandingErrors = Partial<Record<TenantBrandingField, string>>;
 
 const nonEmpty = (value: string | null | undefined): string | undefined => {
   const trimmed = value?.trim();
@@ -78,7 +98,7 @@ export const isLogoUrl = (value: string): boolean => {
 export const resolveTenantBranding = (source: TenantBrandingSource): ResolvedTenantBranding => ({
   displayName: nonEmpty(source.displayName) ?? nonEmpty(source.name) ?? DEFAULT_BRAND_NAME,
   logo: nonEmpty(source.logo) ?? null,
-  supportEmail: nonEmpty(source.supportEmail) ?? DEFAULT_SUPPORT_EMAIL,
+  supportEmail: nonEmpty(source.supportEmail) ?? nonEmpty(source.email) ?? DEFAULT_SUPPORT_EMAIL,
   brandColor: normalizeBrandColor(source.brandColor ?? "") ?? DEFAULT_BRAND_COLOR,
 });
 
@@ -88,15 +108,16 @@ export const validateTenantBranding = (input: {
   readonly logo?: string | null;
   readonly supportEmail?: string | null;
   readonly brandColor?: string | null;
-}): Partial<Record<"displayName" | "logo" | "supportEmail" | "brandColor", string>> => {
-  const errors: Partial<Record<"displayName" | "logo" | "supportEmail" | "brandColor", string>> =
-    {};
+}): TenantBrandingErrors => {
+  const errors: TenantBrandingErrors = {};
 
   if (input.displayName && input.displayName.trim().length > 255)
     errors.displayName = "Display name must be 255 characters or fewer";
 
   if (input.logo?.trim() && !isLogoUrl(input.logo))
     errors.logo = "Logo must be an http(s) URL, a data: image URL, or an absolute path";
+  else if ((input.logo?.trim().length ?? 0) > TENANT_LOGO_MAX_LENGTH)
+    errors.logo = "Logo is too large. Use an image under 48 KB.";
 
   if (input.supportEmail?.trim()) {
     if (!isSupportEmail(input.supportEmail))

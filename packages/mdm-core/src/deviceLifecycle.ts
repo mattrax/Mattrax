@@ -1,4 +1,5 @@
 import { Effect } from "effect";
+import type { HttpClient } from "effect/http";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { schema as s } from "@mattrax/enterprise-core";
 import type { EnterpriseDb } from "@mattrax/enterprise-core";
@@ -61,7 +62,7 @@ export const deleteDepartedTenantDevice = (input: {
   readonly authSecret?: string;
   readonly webhookDispatch?: SystemAuditOptions["webhookDispatch"];
   readonly now?: Date;
-}): Effect.Effect<void, unknown> => {
+}): Effect.Effect<void, unknown, HttpClient.HttpClient> => {
   const { db, device } = input;
   const now = input.now ?? new Date();
 

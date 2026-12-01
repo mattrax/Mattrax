@@ -9,9 +9,17 @@ import {
   EnterpriseNotFound,
   EnterpriseUnauthorized,
 } from "@mattrax/enterprise-domain";
+import type { Permission } from "@mattrax/enterprise-domain";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
-import { scimHandler } from "@mattrax/enterprise-api";
-import { makeDb, request, runEffect, schema } from "./helpers.js";
+import { ScimOperations, makeScimOperations, scimHandler } from "@mattrax/enterprise-api";
+import {
+  makeDb,
+  request,
+  runEffect,
+  schema,
+  makeTestR2,
+  makeTestEnterpriseConfig,
+} from "./helpers.js";
 
 const origin = "https://enterprise.test";
 
@@ -77,16 +85,18 @@ const makeContext = async (
     requireStepUp: () => Effect.void,
   };
 
-  const service = createEnterpriseService({
-    db,
-    schema,
-    origin,
-    // SAFETY: these tests never reach R2; the service only stores the binding.
-    storage: {} as any,
-    // SAFETY: the fake implements only the auth methods these tests exercise.
-    auth: auth as any,
-    authSecret,
-  });
+  const service = createEnterpriseService(
+    makeTestEnterpriseConfig({
+      db,
+      schema,
+      origin,
+      // SAFETY: these tests never reach R2; the service only stores the binding.
+      r2: makeTestR2(),
+      // SAFETY: the fake implements only the auth methods these tests exercise.
+      auth: auth as any,
+      authSecret,
+    }),
+  );
 
   return { db, service, user, headers: { cookie: "mattrax_session=test" } };
 };
@@ -134,7 +144,7 @@ const createRole = (
   context: Awaited<ReturnType<typeof makeContext>>,
   tenantId: string,
   name: string,
-  permissions: ReadonlyArray<string>,
+  permissions: ReadonlyArray<Permission>,
 ) =>
   runEffect(
     context.service.createTenantRole(request(context.headers), tenantId, { name, permissions }),
@@ -496,7 +506,7 @@ describe("custom role delegation ceiling", () => {
     addMember(owner.db, tenant.id, admin.user, "admin");
 
     // Owner-only permissions are refused even before the general ceiling.
-    for (const permission of ["tenant.delete", "tenant.export", "backups.write"]) {
+    for (const permission of ["tenant.delete", "tenant.export", "backups.write"] as const) {
       await expect(
         runEffect(
           admin.service.createTenantRole(request(admin.headers), tenant.id, {
@@ -614,7 +624,7 @@ describe("custom role delegation ceiling", () => {
 
     // `roles.write` is enough to reach the endpoint, but the actor does not
     // hold tenant.write or tenant.delete, so neither can be delegated onward.
-    for (const permission of ["tenant.write", "tenant.delete", "devices.write"]) {
+    for (const permission of ["tenant.write", "tenant.delete", "devices.write"] as const) {
       await expect(
         runEffect(
           delegated.service.createTenantRole(request(delegated.headers), tenant.id, {
@@ -880,8 +890,16 @@ describe("SCIM directory provisioning", () => {
         : Effect.succeed(options.body ?? {}),
     }) as any;
 
+  const runScim = (db: any, request: any) =>
+    runEffect(
+      scimHandler(request).pipe(
+        Effect.provideService(Db, db),
+        Effect.provideService(ScimOperations, makeScimOperations(db)),
+      ),
+    );
+
   const callScim = (db: any, options: Parameters<typeof scimRequest>[0]) =>
-    runEffect(Effect.provideService(scimHandler(scimRequest(options)), Db, db));
+    runScim(db, scimRequest(options));
 
   const createScimUser = async (db: any, body: ScimUserBody, tenant?: string) => {
     const response = await callScim(db, { method: "POST", body, tenantId: tenant });
@@ -1228,6 +1246,14 @@ describe("SCIM token expiry and rotation", () => {
       json: Effect.succeed({}),
     }) as any;
 
+  const runScim = (db: any, request: any) =>
+    runEffect(
+      scimHandler(request).pipe(
+        Effect.provideService(Db, db),
+        Effect.provideService(ScimOperations, makeScimOperations(db)),
+      ),
+    );
+
   it("defaults new tokens to a 90-day lifetime, stores only the hash and reports expiry", async () => {
     const owner = await makeContext();
     const tenant = await createTenant(owner, "acme");
@@ -1335,9 +1361,7 @@ describe("SCIM token expiry and rotation", () => {
       expiresAt: new Date(Date.now() - 1_000),
     });
 
-    const response = await runEffect(
-      Effect.provideService(scimHandler(scimRequest({ token, tenantId: tenant.id })), Db, owner.db),
-    );
+    const response = await runScim(owner.db, scimRequest({ token, tenantId: tenant.id }));
 
     expect(response.status).toBe(401);
     expect(row.lastUsedAt).toBeNull();
@@ -1350,9 +1374,7 @@ describe("SCIM token expiry and rotation", () => {
 
     const row = await seedScimToken(owner.db, tenant.id, token);
 
-    const response = await runEffect(
-      Effect.provideService(scimHandler(scimRequest({ token, tenantId: tenant.id })), Db, owner.db),
-    );
+    const response = await runScim(owner.db, scimRequest({ token, tenantId: tenant.id }));
 
     expect(response.status).toBe(200);
     expect(row.lastUsedAt).toBeInstanceOf(Date);
@@ -1365,24 +1387,18 @@ describe("SCIM token expiry and rotation", () => {
 
     await seedScimToken(owner.db, other.id, "other-tenant-token");
 
-    const crossTenant = await runEffect(
-      Effect.provideService(
-        scimHandler(scimRequest({ token: "other-tenant-token", tenantId: tenant.id })),
-        Db,
-        owner.db,
-      ),
+    const crossTenant = await runScim(
+      owner.db,
+      scimRequest({ token: "other-tenant-token", tenantId: tenant.id }),
     );
 
     expect(crossTenant.status).toBe(401);
 
     await seedScimToken(owner.db, tenant.id, "legacy-token", { expiresAt: null });
 
-    const legacy = await runEffect(
-      Effect.provideService(
-        scimHandler(scimRequest({ token: "legacy-token", tenantId: tenant.id })),
-        Db,
-        owner.db,
-      ),
+    const legacy = await runScim(
+      owner.db,
+      scimRequest({ token: "legacy-token", tenantId: tenant.id }),
     );
 
     expect(legacy.status).toBe(200);

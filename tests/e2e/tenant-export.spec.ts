@@ -1,10 +1,17 @@
 import { readFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
-import { bootstrapTenant, gotoHydrated, stepUpGrant } from "./helpers";
+import {
+  bootstrapFreshTenant,
+  bootstrapTenant,
+  confirmStepUp,
+  gotoHydrated,
+  stepUpGrant,
+} from "./helpers";
 
 test.describe("tenant export and import", () => {
   test("downloads a bundle and imports it as a new tenant", async ({ page }) => {
     const tenant = await bootstrapTenant(page, "Bundle Tenant");
+    const origin = new URL(page.url()).origin;
     await gotoHydrated(page, `/t/${tenant.id}/settings/migration/export`);
 
     const exported = await page.request.get(`/api/v1/tenants/${tenant.id}/export`);
@@ -40,7 +47,7 @@ test.describe("tenant export and import", () => {
     const rejected = await page.request.post("/api/v1/tenants/import", {
       data: { ...bundle, version: 2 },
       headers: {
-        origin: "http://localhost:9050",
+        origin,
         "x-effect-auth-csrf": "1",
       },
     });
@@ -62,7 +69,7 @@ test.describe("tenant export and import", () => {
     await expect(dialog.getByText(new RegExp(`^Imported ${tenant.slug}-2$`))).toBeVisible();
     await dialog.getByRole("button", { name: "Open imported tenant" }).click();
     await expect(page).toHaveURL(/\/t\/[^/]+\/settings$/);
-    await expect(page.getByText("Tenant profile")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "General", exact: true })).toBeVisible();
   });
 
   test("forwards the old General #restore anchor to the export tab", async ({ page }) => {
@@ -93,9 +100,9 @@ test.describe("tenant export and import", () => {
 
 test.describe("tenant backups", () => {
   test("runs a manual backup, lists it and downloads an authenticated bundle", async ({ page }) => {
-    const tenant = await bootstrapTenant(page, "Backup Tenant");
+    const tenant = await bootstrapFreshTenant(page, "Backup Tenant");
     await gotoHydrated(page, `/t/${tenant.id}/settings/backups`);
-    await expect(page.getByText("Automatic tenant backups")).toBeVisible();
+    await expect(page.getByText("Tenant backups")).toBeVisible();
 
     await page.getByRole("button", { name: "Back up now" }).click();
     await expect(page.getByText(/Last backup:/)).toBeVisible({ timeout: 30_000 });
@@ -132,8 +139,27 @@ test.describe("tenant backups", () => {
     expect(download.ok()).toBe(true);
     expect(download.headers()["cache-control"]).toBe("no-store");
     expect(download.headers()["content-disposition"]).toContain("attachment");
-    const bundle: { version: number; tenant: { slug: string } } = await download.json();
+    const bundleText = await download.text();
+    const bundle: { version: number; tenant: { slug: string } } = JSON.parse(bundleText);
     expect(bundle.version).toBe(1);
     expect(bundle.tenant.slug).toBe(tenant.slug);
+
+    // Restore is upload-only: choose the downloaded file, review the diff,
+    // type the slug and confirm. This fixture has no uploaded applications, so
+    // the missing-file warning must stay hidden.
+    await gotoHydrated(page, `/t/${tenant.id}/settings/backups`);
+    await page.getByRole("button", { name: "Restore from file" }).click();
+    const dialog = page.getByRole("dialog");
+    await page.getByLabel("Backup file").setInputFiles({
+      name: "tenant-backup.json",
+      mimeType: "application/json",
+      buffer: Buffer.from(bundleText),
+    });
+    await expect(dialog.getByText("replaced verbatim from the file")).toBeVisible();
+    await expect(dialog.getByText(/needs? their files re-uploaded/)).toHaveCount(0);
+    await dialog.getByPlaceholder(tenant.slug).fill(tenant.slug);
+    await dialog.getByRole("button", { name: "Restore tenant" }).click();
+    await confirmStepUp(page);
+    await expect(dialog.getByText("Tenant restored")).toBeVisible({ timeout: 30_000 });
   });
 });

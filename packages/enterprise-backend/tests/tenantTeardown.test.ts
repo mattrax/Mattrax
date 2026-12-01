@@ -1,4 +1,5 @@
 import { Effect, Schema } from "effect";
+import { R2 } from "@mattrax/enterprise-core";
 import * as SqlError from "effect/sql/SqlError";
 import { describe, expect, it } from "vitest";
 import { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
@@ -13,7 +14,7 @@ import type {
   DeviceUnenrollSummary,
   TenantTeardownDependencies,
 } from "../src/Tenant/tenantTeardown.ts";
-import { makeDb, runEffect, schema } from "./helpers.js";
+import { makeDb, runEffect, runWithBucket, schema } from "./helpers.js";
 
 const failureStep = (failure: TenantTeardownStepFailed | TenantTeardownInProgress | null) =>
   failure && "step" in failure ? failure.step : undefined;
@@ -157,8 +158,8 @@ describe("tenant teardown", () => {
     const calls: string[] = [];
     let seenDuringSubscription: unknown;
 
-    const result = await runEffect(
-      teardownTenant(db, storage, {
+    const result = await runWithBucket(
+      teardownTenant(db, {
         organizationId: "org-1",
         actor: { id: "user-1", email: "owner@example.com" },
         deps: {
@@ -176,6 +177,7 @@ describe("tenant teardown", () => {
         },
         now: () => new Date("2026-11-01T00:00:00Z"),
       }),
+      storage,
     );
 
     expect(calls).toEqual(["devices:org-1", "subscription:org-1"]);
@@ -212,9 +214,9 @@ describe("tenant teardown", () => {
     const storage = makeStorage({ "backups/org-1/run.json": "{}" });
     storage.failNextDelete = true;
 
-    const first = await runEffect(
+    const first = await runWithBucket(
       Effect.match(
-        teardownTenant(db, storage, {
+        teardownTenant(db, {
           organizationId: "org-1",
           deps: makeDeps(),
         }),
@@ -223,6 +225,7 @@ describe("tenant teardown", () => {
           onSuccess: () => null,
         },
       ),
+      storage,
     );
 
     expect(failureStep(first)).toBe("storage");
@@ -235,8 +238,9 @@ describe("tenant teardown", () => {
     // Objects were not silently dropped from the index of work still to do.
     expect([...storage.objects.keys()]).toEqual(["backups/org-1/run.json"]);
 
-    const second = await runEffect(
-      teardownTenant(db, storage, { organizationId: "org-1", deps: makeDeps() }),
+    const second = await runWithBucket(
+      teardownTenant(db, { organizationId: "org-1", deps: makeDeps() }),
+      storage,
     );
 
     expect(second.objectsDeleted).toBe(1);
@@ -253,8 +257,8 @@ describe("tenant teardown", () => {
     seed(db);
     const storage = makeStorage();
 
-    const result = await runEffect(
-      teardownTenant(db, storage, {
+    const result = await runWithBucket(
+      teardownTenant(db, {
         organizationId: "org-1",
         deps: makeDeps({
           devices: makeDeviceSummary({
@@ -271,6 +275,7 @@ describe("tenant teardown", () => {
           }),
         }),
       }),
+      storage,
     );
 
     expect(result.devices.unreachable).toHaveLength(1);
@@ -287,14 +292,15 @@ describe("tenant teardown", () => {
     seed(db);
     const storage = makeStorage();
 
-    const failure = await runEffect(
+    const failure = await runWithBucket(
       Effect.match(
-        teardownTenant(db, storage, {
+        teardownTenant(db, {
           organizationId: "org-1",
           deps: makeDeps({ cancelError: new Error("Stripe unavailable") }),
         }),
         { onFailure: (error) => error, onSuccess: () => null },
       ),
+      storage,
     );
 
     expect(failureStep(failure)).toBe("subscription");
@@ -306,8 +312,9 @@ describe("tenant teardown", () => {
     const db = makeDb();
     const storage = makeStorage();
 
-    const result = await runEffect(
-      teardownTenant(db, storage, { organizationId: "org-missing", deps: makeDeps() }),
+    const result = await runWithBucket(
+      teardownTenant(db, { organizationId: "org-missing", deps: makeDeps() }),
+      storage,
     );
 
     expect(result.objectsDeleted).toBe(0);
@@ -354,8 +361,9 @@ describe("tenant teardown", () => {
       ],
     });
 
-    const result = await runEffect(
-      teardownTenant(db, makeStorage(), { organizationId: "org-1", deps: makeDeps() }),
+    const result = await runWithBucket(
+      teardownTenant(db, { organizationId: "org-1", deps: makeDeps() }),
+      makeStorage(),
     );
 
     expect(result.objectsDeleted).toBe(7);
@@ -383,15 +391,16 @@ describe("tenant teardown", () => {
 
     const calls: string[] = [];
 
-    const failure = await runEffect(
+    const failure = await runWithBucket(
       Effect.match(
-        teardownTenant(db, makeStorage(), {
+        teardownTenant(db, {
           organizationId: "org-1",
           deps: makeDeps({ calls }),
           now: () => now,
         }),
         { onFailure: (error) => error, onSuccess: () => null },
       ),
+      makeStorage(),
     );
 
     expect(failure).toBeInstanceOf(TenantTeardownInProgress);
@@ -421,12 +430,13 @@ describe("tenant teardown", () => {
       completedAt: null,
     });
 
-    const result = await runEffect(
-      teardownTenant(db, makeStorage(), {
+    const result = await runWithBucket(
+      teardownTenant(db, {
         organizationId: "org-1",
         deps: makeDeps(),
         now: () => now,
       }),
+      makeStorage(),
     );
 
     expect(result.subscription).toBe("cancelled");
@@ -473,7 +483,9 @@ describe("tenant teardown", () => {
         Effect.gen(function* () {
           if (background) yield* Effect.promise(() => unenrollStarted);
 
-          return yield* teardownTenant(db, makeStorage(), { organizationId: "org-1", deps });
+          return yield* teardownTenant(db, { organizationId: "org-1", deps }).pipe(
+            Effect.provideService(R2, R2.make(makeStorage())),
+          );
         }),
         {
           onFailure: (error: TenantTeardownStepFailed | TenantTeardownInProgress) => error,
@@ -541,11 +553,12 @@ describe("tenant teardown", () => {
       return { values: () => Effect.fail(duplicate) };
     }) as typeof db.insert;
 
-    const failure = await runEffect(
-      Effect.match(
-        teardownTenant(db, makeStorage(), { organizationId: "org-1", deps: makeDeps({ calls }) }),
-        { onFailure: (error) => error, onSuccess: () => null },
-      ),
+    const failure = await runWithBucket(
+      Effect.match(teardownTenant(db, { organizationId: "org-1", deps: makeDeps({ calls }) }), {
+        onFailure: (error) => error,
+        onSuccess: () => null,
+      }),
+      makeStorage(),
     );
 
     expect(failure).toBeInstanceOf(TenantTeardownInProgress);
@@ -630,11 +643,12 @@ describe("tenant teardown", () => {
       return { values: () => Effect.fail(error()) };
     }) as typeof db.insert;
 
-    const failure = await runEffect(
-      Effect.match(
-        teardownTenant(db, makeStorage(), { organizationId: "org-1", deps: makeDeps({ calls }) }),
-        { onFailure: (error) => error, onSuccess: () => null },
-      ),
+    const failure = await runWithBucket(
+      Effect.match(teardownTenant(db, { organizationId: "org-1", deps: makeDeps({ calls }) }), {
+        onFailure: (error) => error,
+        onSuccess: () => null,
+      }),
+      makeStorage(),
     );
 
     expect(failure).toBeInstanceOf(TenantTeardownStepFailed);
@@ -655,7 +669,10 @@ describe("tenant object deletion", () => {
       "p/org-10/d": "1",
     });
 
-    expect(await deleteTenantObjects(storage, "org-1")).toEqual({ deleted: 4, complete: true });
+    expect(await runWithBucket(deleteTenantObjects("org-1"), storage)).toEqual({
+      deleted: 4,
+      complete: true,
+    });
     expect([...storage.objects.keys()]).toEqual(["p/org-10/d"]);
   });
 });

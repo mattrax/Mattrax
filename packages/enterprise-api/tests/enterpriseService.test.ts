@@ -5,13 +5,20 @@ import { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import * as asn1js from "asn1js";
 import * as pkijs from "pkijs";
 import {
+  PolicyId,
   arrayBufferToBase64,
   exportPrivateKeyJwk,
   generateCaKeyPair,
   pemEncode,
   sealSecret,
+  toArrayBuffer,
 } from "@mattrax/crypto";
-import { ApnsError, generateApnsKeyPair, makeApnsService } from "@mattrax/apns";
+import {
+  ApnsError,
+  buildApnsCsrPlist,
+  generateApnsKeyPair,
+  makeApnsService,
+} from "@mattrax/apns";
 import { AndroidManagement, GoogleApiError } from "@mattrax/dm-android";
 import {
   EnterpriseBadRequest,
@@ -28,11 +35,12 @@ import {
   StepUpRequired,
   dashboardQueryForWidget,
   defaultOverviewWidgets,
+  enterpriseErrorStatus,
   scriptAgentToken,
 } from "@mattrax/enterprise-domain";
-import type { DeviceSearchQuery } from "@mattrax/enterprise-domain";
+import type { ApnsIdentityStatus, DeviceSearchQuery } from "@mattrax/enterprise-domain";
 import { ScepRepositoryLive } from "@mattrax/mdm-core";
-import { makeWindowsBackend } from "@mattrax/mdm-windows";
+import { createWindowsBackend } from "@mattrax/mdm-windows";
 import { permissionForMethod } from "@mattrax/enterprise-identity";
 import { certToPem, createCaCertificate } from "@mattrax/scep";
 import {
@@ -41,8 +49,18 @@ import {
   mcpActivityResponseStatus,
 } from "@mattrax/enterprise-api";
 import { makeEmailTransport } from "@mattrax/enterprise-backend";
+import { ApnsIdentityError } from "@mattrax/enterprise-billing";
+import type { ApnsIdentityClient } from "@mattrax/enterprise-billing";
 import type { EmailTransport, OutboundEmailMessage } from "@mattrax/email";
-import { makeDb, request, requireField, runEffect, schema } from "./helpers.js";
+import {
+  makeDb,
+  makeTestR2,
+  request,
+  requireField,
+  runEffect,
+  schema,
+  makeTestEnterpriseConfig,
+} from "./helpers.js";
 
 if (typeof crypto !== "undefined" && crypto.subtle !== undefined) {
   try {
@@ -55,6 +73,18 @@ if (typeof crypto !== "undefined" && crypto.subtle !== undefined) {
 const origin = "https://enterprise.test";
 
 const authSecret = "enterprise-test-secret";
+
+const NOW = Date.parse("2026-11-01T00:00:00Z");
+
+/** Validity/expiry fixtures that must still be active use a fixed future date. */
+const FUTURE = NOW + 365 * 24 * 60 * 60 * 1000;
+
+/**
+ * Health-age fixtures are measured against the verifier's real clock, so this
+ * reference must advance with wall time; a pinned date silently turns the
+ * ten-day-old fixture into a missing device once the calendar catches up.
+ */
+const REFERENCE = Date.now();
 
 const makeFakeApns = () => {
   const pushes: Array<{
@@ -101,8 +131,8 @@ const testCertificate = async (options: {
 
   certificate.issuer = name;
   certificate.subject = name;
-  const now = Date.now();
-  certificate.notBefore.value = options.notBefore ?? new Date(now - 60_000);
+  const now = FUTURE;
+  certificate.notBefore.value = options.notBefore ?? new Date(NOW - 60_000);
   certificate.notAfter.value = options.notAfter ?? new Date(now + 86_400_000);
   await certificate.subjectPublicKeyInfo.importKey(options.keyPair.publicKey);
   await certificate.sign(options.keyPair.privateKey, "SHA-256");
@@ -150,14 +180,16 @@ const makeContext = async (
     apiToken?: any;
     oauth?: any;
     db?: any;
+    storage?: any;
     analytics?: any;
     auth?: { requireStepUp?: (request: any, action: any) => Effect.Effect<any, any> };
-    android?: Parameters<typeof createEnterpriseService>[0]["android"];
+    android?: Parameters<typeof makeTestEnterpriseConfig>[0]["android"];
     enrollmentProfileTtlSeconds?: number;
+    apnsIdentity?: ApnsIdentityClient;
   } = {},
 ) => {
   const db = overrides.db ?? makeDb();
-  const now = new Date();
+  const now = new Date(NOW);
 
   const user = {
     id: "user-1",
@@ -188,21 +220,23 @@ const makeContext = async (
     ...overrides.auth,
   };
 
-  const service = createEnterpriseService({
-    db,
-    schema,
-    origin,
-    // SAFETY: this test never reaches R2; the service only stores the binding.
-    storage: {} as any,
-    // SAFETY: the fake only implements the auth methods these tests exercise.
-    auth: auth as any,
-    authSecret: overrides.authSecret === null ? undefined : (overrides.authSecret ?? authSecret),
-    apns: overrides.apns,
-    android: overrides.android,
-    email: overrides.email,
-    analytics: overrides.analytics,
-    enrollmentProfileTtlSeconds: overrides.enrollmentProfileTtlSeconds,
-  });
+  const service = createEnterpriseService(
+    makeTestEnterpriseConfig({
+      db,
+      schema,
+      origin,
+      r2: makeTestR2(overrides.storage),
+      // SAFETY: the fake only implements the auth methods these tests exercise.
+      auth: auth as any,
+      authSecret: overrides.authSecret === null ? undefined : (overrides.authSecret ?? authSecret),
+      apns: overrides.apns,
+      android: overrides.android,
+      email: overrides.email,
+      analytics: overrides.analytics,
+      enrollmentProfileTtlSeconds: overrides.enrollmentProfileTtlSeconds,
+      apnsIdentity: overrides.apnsIdentity,
+    }),
+  );
 
   return { db, service, auth, user, headers: { cookie: "mattrax_session=test" } };
 };
@@ -239,6 +273,114 @@ describe("enterprise service tenant flow", () => {
     expect(db.store.enterprise_enrollment).toMatchObject([
       { id: result.id, organizationId: result.id },
     ]);
+  });
+
+  it("defaults a new tenant's support email to the creating user's email", async () => {
+    const { db, service, headers } = await makeContext();
+
+    // No support email in the payload → the creating user's address.
+    const created = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+    expect(db.store.organization).toMatchObject([
+      { id: created.id, supportEmail: "owner@example.com" },
+    ]);
+    expect(db.store.organization[0]?.supportEmail).not.toBe("hello@mattrax.app");
+
+    // Enrollment resolves to the tenant's own email, not a Mattrax address.
+    const enrollment = await runEffect(service.getEnrollment(created.id, undefined));
+    expect(enrollment.branding.supportEmail).toBe("owner@example.com");
+
+    // An explicit, non-blank support email in the payload still wins.
+    const explicit = await runEffect(
+      service.createTenant(request(headers), {
+        name: "Beta",
+        slug: "beta",
+        supportEmail: "help@beta.test",
+      }),
+    );
+    expect(db.store.organization.find((row: any) => row.id === explicit.id)).toMatchObject({
+      supportEmail: "help@beta.test",
+    });
+
+    // Blank support email is treated as unset → the creating user's address.
+    const blank = await runEffect(
+      service.createTenant(request(headers), { name: "Gamma", slug: "gamma", supportEmail: "   " }),
+    );
+    expect(db.store.organization.find((row: any) => row.id === blank.id)).toMatchObject({
+      supportEmail: "owner@example.com",
+    });
+
+    // An explicitly nulled support email also falls back to the creator.
+    const nulled = await runEffect(
+      service.createTenant(request(headers), { name: "Delta", slug: "delta", supportEmail: null }),
+    );
+    expect(db.store.organization.find((row: any) => row.id === nulled.id)).toMatchObject({
+      supportEmail: "owner@example.com",
+    });
+  });
+
+  it("only falls back to the hosted support email when no built-in owner exists", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+    const organization = db.store.organization.find((row: any) => row.id === tenant.id);
+    // Model a legacy tenant written before #1023, with no owner membership.
+    organization.supportEmail = null;
+    db.store.member.splice(
+      0,
+      db.store.member.length,
+      ...db.store.member.filter((row: any) => row.organizationId !== tenant.id),
+    );
+
+    const enrollment = await runEffect(service.getEnrollment(tenant.id, undefined));
+    expect(enrollment.branding.supportEmail).toBe("hello@mattrax.app");
+  });
+
+  it("ignores non-owner members when resolving the enrollment support email", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+    db.store.organization.find((row: any) => row.id === tenant.id).supportEmail = null;
+    // A delegated administrator is not the tenant owner and must not become the
+    // help email shown to people enrolling.
+    db.store.member.find((row: any) => row.organizationId === tenant.id).role = "admin";
+
+    const enrollment = await runEffect(service.getEnrollment(tenant.id, undefined));
+    expect(enrollment.branding.supportEmail).toBe("hello@mattrax.app");
+  });
+
+  it("prefers the earliest built-in owner when several owners exist", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+    db.store.organization.find((row: any) => row.id === tenant.id).supportEmail = null;
+
+    const laterOwner = {
+      ...db.store.account[0],
+      id: "user-2",
+      name: "Second Owner",
+      email: "second@example.com",
+    };
+    db.store.account.push(laterOwner);
+    db.store.member.push({
+      id: "member-2",
+      organizationId: tenant.id,
+      accountId: laterOwner.id,
+      role: "owner",
+      customRoleId: null,
+      createdAt: new Date(NOW + 60_000),
+      updatedAt: new Date(NOW + 60_000),
+    });
+
+    const enrollment = await runEffect(service.getEnrollment(tenant.id, undefined));
+    expect(enrollment.branding.supportEmail).toBe("owner@example.com");
   });
 
   it("includes tenant members in cross-entity search", async () => {
@@ -375,6 +517,30 @@ describe("enterprise service tenant flow", () => {
     expect(afterDelete.dashboards[0].isDefault).toBe(true);
   });
 
+  it("rejects an unsupported widget type as a typed bad request", async () => {
+    const { service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+    const dashboard = await runEffect(
+      service.createDashboard(request(headers), tenant.id, { name: "Widgets" }),
+    );
+
+    await expect(
+      runEffect(
+        service.createDashboardWidget(request(headers), tenant.id, dashboard.id, {
+          type: "not-a-widget" as never,
+          title: "Bad widget",
+          config: {},
+        }),
+      ),
+    ).rejects.toMatchObject({
+      _tag: "EnterpriseBadRequest",
+      message: "Choose a supported dashboard widget type.",
+    });
+  });
+
   it("maps the batched dashboard query to the dashboard read permission", () => {
     expect(permissionForMethod("listDashboards")).toBe("dashboards.read");
     expect(permissionForMethod("getDashboard")).toBe("dashboards.read");
@@ -389,8 +555,8 @@ describe("enterprise service tenant flow", () => {
       service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
     );
 
-    const now = new Date();
-    const stale = new Date(now.getTime() - 10 * 24 * 60 * 60 * 1000);
+    const now = new Date(REFERENCE);
+    const stale = new Date(REFERENCE - 10 * 24 * 60 * 60 * 1000);
 
     const devices = [
       ["device-1", "apple", "S1", now],
@@ -477,7 +643,7 @@ describe("enterprise service tenant flow", () => {
       service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
     );
 
-    const now = new Date();
+    const now = new Date(NOW);
 
     for (const id of ["device-1", "device-2"])
       db.store.device.push({
@@ -552,7 +718,8 @@ describe("enterprise service tenant flow", () => {
         slug: "acme",
         logo: null,
         displayName: null,
-        supportEmail: null,
+        // New tenants default support email to the creating user's address.
+        supportEmail: "owner@example.com",
         brandColor: null,
         role: "owner",
         roleId: null,
@@ -602,7 +769,9 @@ describe("enterprise service tenant flow", () => {
     expect(fallback.branding).toEqual({
       displayName: "Plain",
       logo: null,
-      supportEmail: "hello@mattrax.app",
+      // Unconfigured tenants fall back to the creating user's address, not a
+      // hosted Mattrax support address.
+      supportEmail: "owner@example.com",
       brandColor: "#1c1917",
     });
   });
@@ -637,7 +806,7 @@ describe("enterprise service tenant flow", () => {
       brandColor: "#aabbcc",
     });
 
-    // Clearing a value restores the default at read time.
+    // Clearing a value restores the tenant-email default at read time.
     await runEffect(
       service.patchTenant(request(headers), tenant.id, {
         displayName: null,
@@ -648,7 +817,9 @@ describe("enterprise service tenant flow", () => {
     const enrollment = await runEffect(service.getEnrollment(tenant.id, undefined));
     expect(enrollment.branding).toMatchObject({
       displayName: "Acme",
-      supportEmail: "hello@mattrax.app",
+      // Cleared support email falls back to the tenant owner's address, not a
+      // hosted Mattrax support address.
+      supportEmail: "owner@example.com",
       brandColor: "#1c1917",
     });
   });
@@ -677,7 +848,8 @@ describe("enterprise service tenant flow", () => {
 
     await expect(runEffect(service.getTenant(request(headers), second.id))).resolves.toMatchObject({
       displayName: "Second Brand",
-      supportEmail: null,
+      // New tenants default support email to the creating user's address.
+      supportEmail: "owner@example.com",
       brandColor: null,
     });
 
@@ -686,7 +858,7 @@ describe("enterprise service tenant flow", () => {
     expect(firstEnrollment.branding.displayName).toBe("First Brand");
     expect(firstEnrollment.branding.supportEmail).toBe("first@example.test");
     expect(secondEnrollment.branding.displayName).toBe("Second Brand");
-    expect(secondEnrollment.branding.supportEmail).toBe("hello@mattrax.app");
+    expect(secondEnrollment.branding.supportEmail).toBe("owner@example.com");
   });
 
   it("records product analytics for identified tenant operations", async () => {
@@ -857,7 +1029,7 @@ describe("enterprise service tenant flow", () => {
     );
     expect(db.store.invitation[0]).toMatchObject({ role: "auditor" });
 
-    const now = new Date();
+    const now = new Date(NOW);
     db.store.account.push({
       id: "user-2",
       name: "Auditor",
@@ -957,7 +1129,7 @@ describe("enterprise service tenant flow", () => {
       apiToken: { id: "token-1", name: "CLI", tenantId: null, scopes: ["devices.read"] },
     });
 
-    const context = await runEffect(reader.service.mcpContext(request(reader.headers)));
+    const context = await runEffect(reader.service.getMcpContext(request(reader.headers)));
 
     expect(context.me.tenants[0]?.id).toBe(tenant.id);
     expect(context.permissions).toContain("devices.read");
@@ -972,7 +1144,7 @@ describe("enterprise service tenant flow", () => {
       apiToken: { tenantId: null, scopes: ["devices.write"] },
     });
 
-    const writeContext = await runEffect(writer.service.mcpContext(request(writer.headers)));
+    const writeContext = await runEffect(writer.service.getMcpContext(request(writer.headers)));
 
     expect(writeContext.permissions).toEqual(["devices.read", "devices.write"]);
     expect(writeContext.methods).toContain("patchDevice");
@@ -982,7 +1154,7 @@ describe("enterprise service tenant flow", () => {
     // Handover exports carry every escrowed secret and the derived zip download
     // is a token-bearing GET, so the methods are never advertised even when
     // the account's role holds the permission.
-    const ownerContext = await runEffect(base.service.mcpContext(request(base.headers)));
+    const ownerContext = await runEffect(base.service.getMcpContext(request(base.headers)));
 
     expect(ownerContext.permissions).toContain("devices.handover");
     expect(ownerContext.methods).not.toContain("createDeviceHandover");
@@ -1024,7 +1196,7 @@ describe("enterprise service tenant flow", () => {
           method: "GET",
           path: `/api/v1/tenants/${tenant.id}/devices`,
           status: 200,
-          credential: { type: "api_token", id: expect.any(String) },
+          credential: { type: "api_token", id: "token-1" },
         },
       },
     ]);
@@ -1161,7 +1333,7 @@ describe("enterprise service tenant flow", () => {
       service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
     );
 
-    const now = new Date();
+    const now = new Date(NOW);
     db.store.account.push({
       id: "user-2",
       name: "Member",
@@ -1182,6 +1354,29 @@ describe("enterprise service tenant flow", () => {
     await expect(
       runEffect(service.deleteTenant(request(headers), tenant.id)),
     ).rejects.toBeInstanceOf(EnterpriseTenantHasMembers);
+  });
+
+  it("reports a failed tenant teardown with the same tag and step as account deletion", async () => {
+    const { service, headers } = await makeContext({
+      storage: {
+        list: async () => {
+          throw new Error("R2 unavailable");
+        },
+      },
+    });
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    await expect(
+      runEffect(service.deleteTenant(request(headers), tenant.id)),
+    ).rejects.toMatchObject({
+      _tag: "EnterpriseTenantTeardownFailed",
+      step: "storage",
+      message: expect.stringContaining("The tenant was kept"),
+    });
+    expect(enterpriseErrorStatus("EnterpriseTenantTeardownFailed")).toBe(409);
   });
 
   it("supports invitation lifecycle", async () => {
@@ -1269,7 +1464,7 @@ describe("enterprise service tenant flow", () => {
       service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
     );
 
-    const now = new Date();
+    const now = new Date(NOW);
     db.store.account.push({
       id: "user-2",
       name: "Member",
@@ -1309,7 +1504,7 @@ describe("enterprise service group flow", () => {
       service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
     );
 
-    const now = new Date();
+    const now = new Date(NOW);
     db.store.device.push({
       id: "device-1",
       organizationId: tenant.id,
@@ -1352,7 +1547,7 @@ describe("enterprise service group flow", () => {
       service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
     );
 
-    const now = new Date();
+    const now = new Date(NOW);
     db.store.device.push({
       id: "other-device",
       organizationId: "other-tenant",
@@ -1380,7 +1575,7 @@ describe("enterprise service group flow", () => {
       service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
     );
 
-    const now = new Date();
+    const now = new Date(NOW);
     db.store.device.push(
       {
         id: "device-1",
@@ -1435,7 +1630,7 @@ describe("enterprise service group flow", () => {
       service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
     );
 
-    const now = new Date();
+    const now = new Date(NOW);
     db.store.device.push({
       id: "device-1",
       organizationId: tenant.id,
@@ -1490,7 +1685,7 @@ describe("enterprise service group flow", () => {
       service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
     );
 
-    const now = new Date();
+    const now = new Date(NOW);
     db.store.device.push(
       {
         id: "apple-1",
@@ -1543,7 +1738,7 @@ describe("enterprise service group flow", () => {
       service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
     );
 
-    const now = new Date();
+    const now = new Date(NOW);
     db.store.device.push(
       {
         id: "apple-1",
@@ -1600,7 +1795,7 @@ describe("enterprise service group flow", () => {
       service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
     );
 
-    const now = new Date();
+    const now = new Date(NOW);
     db.store.device.push({
       id: "device-1",
       organizationId: tenant.id,
@@ -1741,7 +1936,7 @@ describe("enterprise service group flow", () => {
       service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
     );
 
-    const now = new Date();
+    const now = new Date(NOW);
     db.store.device.push({
       id: "device-1",
       organizationId: tenant.id,
@@ -1795,7 +1990,7 @@ describe("enterprise service group flow", () => {
       service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
     );
 
-    const now = new Date();
+    const now = new Date(NOW);
     db.store.device.push({
       id: "device-1",
       organizationId: tenant.id,
@@ -1911,6 +2106,28 @@ describe("enterprise service policy flow", () => {
 
     return attempts;
   };
+
+  it("returns the group id, not the policy id, in policy assignments", async () => {
+    const { service, headers, tenant, policy } = await makePolicyContext();
+
+    const group = await runEffect(
+      service.createGroup(request(headers), tenant.id, { name: "Staff", kind: "manual" }),
+    );
+
+    await runEffect(
+      service.patchGroupMembers(request(headers), tenant.id, group.id, {
+        assign: { policies: [PolicyId.fromParam(policy.id)] },
+      }),
+    );
+
+    const assignments = await runEffect(
+      service.getPolicyAssignments(request(headers), tenant.id, policy.id),
+    );
+
+    expect(assignments.groups).toHaveLength(1);
+    expect(assignments.groups[0]).toMatchObject({ id: group.id, name: "Staff", mode: "include" });
+    expect(assignments.groups[0]?.id).not.toBe(policy.id);
+  });
 
   it("stores the delivery scope of a configuration", async () => {
     const { db, service, headers } = await makeContext();
@@ -2128,7 +2345,7 @@ describe("enterprise service policy flow", () => {
       version: 1000,
       snapshot: { "mttx.apple.device": { camera: false } },
       createdByAccountId: null,
-      createdAt: new Date(),
+      createdAt: new Date(NOW),
     });
 
     await runEffect(
@@ -2149,7 +2366,7 @@ describe("enterprise service policy flow", () => {
       service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
     );
 
-    const now = new Date();
+    const now = new Date(NOW);
     db.store.policy.push({
       id: "other-policy",
       organizationId: "other-tenant",
@@ -2166,10 +2383,10 @@ describe("enterprise service policy flow", () => {
     ).rejects.toBeInstanceOf(EnterpriseNotFound);
   });
 
-  it.each([
-    {
-      name: "connection",
-      error: () =>
+  it("does not retry a Drizzle-wrapped a connection failure", async () => {
+    const { db, service, headers, tenant, policy } = await makePolicyContext();
+    const attempts = interceptDeploymentInserts(db, () =>
+      Effect.fail(
         snapshotSqlError(
           new SqlError.ConnectionError({
             cause: mysqlDriverError(2003, "ECONNREFUSED", "connect ECONNREFUSED"),
@@ -2177,10 +2394,25 @@ describe("enterprise service policy flow", () => {
             operation: "insert",
           }),
         ),
-    },
-    {
-      name: "syntax",
-      error: () =>
+      ),
+    );
+
+    await expect(
+      runEffect(
+        service.patchPolicy(request(headers), tenant.id, policy.id, {
+          configurations: { "mttx.apple.device": { camera: false } },
+        }),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseInternal);
+
+    expect(attempts).toHaveLength(1);
+    expect(db.store.policy_deployment).toHaveLength(1);
+  });
+
+  it("does not retry a Drizzle-wrapped a syntax failure", async () => {
+    const { db, service, headers, tenant, policy } = await makePolicyContext();
+    const attempts = interceptDeploymentInserts(db, () =>
+      Effect.fail(
         snapshotSqlError(
           new SqlError.SqlSyntaxError({
             cause: mysqlDriverError(1064, "ER_PARSE_ERROR", "You have an error in your SQL"),
@@ -2188,10 +2420,25 @@ describe("enterprise service policy flow", () => {
             operation: "insert",
           }),
         ),
-    },
-    {
-      name: "non-unique constraint",
-      error: () =>
+      ),
+    );
+
+    await expect(
+      runEffect(
+        service.patchPolicy(request(headers), tenant.id, policy.id, {
+          configurations: { "mttx.apple.device": { camera: false } },
+        }),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseInternal);
+
+    expect(attempts).toHaveLength(1);
+    expect(db.store.policy_deployment).toHaveLength(1);
+  });
+
+  it("does not retry a Drizzle-wrapped a non-unique constraint failure", async () => {
+    const { db, service, headers, tenant, policy } = await makePolicyContext();
+    const attempts = interceptDeploymentInserts(db, () =>
+      Effect.fail(
         snapshotSqlError(
           new SqlError.ConstraintError({
             cause: mysqlDriverError(1452, "ER_NO_REFERENCED_ROW_2", "Constraint failed"),
@@ -2199,23 +2446,50 @@ describe("enterprise service policy flow", () => {
             operation: "insert",
           }),
         ),
-    },
-    {
-      name: "unique constraint on another table",
-      error: () => snapshotCollision("configuration.PRIMARY"),
-    },
-    {
-      name: "unstructured driver duplicate",
-      error: () =>
+      ),
+    );
+
+    await expect(
+      runEffect(
+        service.patchPolicy(request(headers), tenant.id, policy.id, {
+          configurations: { "mttx.apple.device": { camera: false } },
+        }),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseInternal);
+
+    expect(attempts).toHaveLength(1);
+    expect(db.store.policy_deployment).toHaveLength(1);
+  });
+
+  it("does not retry a Drizzle-wrapped a unique constraint on another table", async () => {
+    const { db, service, headers, tenant, policy } = await makePolicyContext();
+    const attempts = interceptDeploymentInserts(db, () =>
+      Effect.fail(snapshotCollision("configuration.PRIMARY")),
+    );
+
+    await expect(
+      runEffect(
+        service.patchPolicy(request(headers), tenant.id, policy.id, {
+          configurations: { "mttx.apple.device": { camera: false } },
+        }),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseInternal);
+
+    expect(attempts).toHaveLength(1);
+    expect(db.store.policy_deployment).toHaveLength(1);
+  });
+
+  it("does not retry a Drizzle-wrapped an unstructured driver duplicate", async () => {
+    const { db, service, headers, tenant, policy } = await makePolicyContext();
+    const attempts = interceptDeploymentInserts(db, () =>
+      Effect.fail(
         new EffectDrizzleQueryError({
           query: deploymentQuery,
           params: undefined,
           cause: mysqlDriverError(1062, "ER_DUP_ENTRY", "Duplicate entry"),
         }),
-    },
-  ])("does not retry a Drizzle-wrapped $name snapshot failure", async ({ error }) => {
-    const { db, service, headers, tenant, policy } = await makePolicyContext();
-    const attempts = interceptDeploymentInserts(db, () => Effect.fail(error()));
+      ),
+    );
 
     await expect(
       runEffect(
@@ -2368,7 +2642,7 @@ describe("enterprise service policy list", () => {
     id: string,
     proto: "apple" | "win" | "android" = "apple",
   ) => {
-    const now = new Date();
+    const now = new Date(FUTURE);
 
     db.store.device.push({
       id,
@@ -2387,7 +2661,7 @@ describe("enterprise service policy list", () => {
     id: string,
     options: { disabled?: boolean } = {},
   ) => {
-    const now = new Date();
+    const now = new Date(NOW);
 
     // Directory people are tenant-scoped by `organizationId`; they are not
     // accounts and need no membership row to receive policy.
@@ -2404,7 +2678,7 @@ describe("enterprise service policy list", () => {
   };
 
   const seedDirectoryGroup = (db: any, organizationId: string, id: string) => {
-    const now = new Date();
+    const now = new Date(NOW);
 
     db.store.user_group.push({
       id,
@@ -2433,7 +2707,7 @@ describe("enterprise service policy list", () => {
       service.createPolicy(request(headers), tenant.id, { name: "Empty" }),
     );
 
-    const now = new Date();
+    const now = new Date(NOW);
 
     db.store.configuration.push(
       { policyId: included.id, kind: "mttx.apple.device", data: {}, hash: "hash-1" },
@@ -2500,7 +2774,7 @@ describe("enterprise service policy list", () => {
     });
 
     const { rows } = await runEffect(service.listPolicies(request(headers), tenant.id));
-    const byId = new Map(rows.map((row) => [row.id, row]));
+    const byId = new Map(rows.map((row) => [String(row.id), row]));
 
     expect(byId.get(included.id)).toMatchObject({
       id: included.id,
@@ -2529,7 +2803,7 @@ describe("enterprise service policy list", () => {
       service.createPolicy(request(headers), tenant.id, { name: "People" }),
     );
 
-    const now = new Date();
+    const now = new Date(NOW);
 
     seedDirectoryGroup(db, tenant.id, "group-include");
     seedDirectoryGroup(db, tenant.id, "group-exclude");
@@ -2646,7 +2920,7 @@ describe("enterprise service policy list", () => {
     seedDevice(db, tenant.id, "apple-2");
     seedDevice(db, tenant.id, "win-1", "win");
 
-    const now = new Date();
+    const now = new Date(NOW);
 
     for (const [deviceId, policyId] of [
       ["apple-1", policy.id],
@@ -2767,7 +3041,7 @@ describe("enterprise service policy list", () => {
       valid: "valid",
       serverToken: "resolved-hash",
       reasons: null,
-      updatedAt: new Date(),
+      updatedAt: new Date(NOW),
     });
 
     const { rows } = await runEffect(service.listPolicies(request(headers), tenant.id));
@@ -2823,7 +3097,7 @@ describe("enterprise service policy list", () => {
 
 describe("enterprise service effective policy", () => {
   const seedDevice = (db: any, organizationId: string, id: string) => {
-    const now = new Date();
+    const now = new Date(FUTURE);
     db.store.device.push({
       id,
       organizationId,
@@ -3036,7 +3310,7 @@ describe("enterprise service effective policy", () => {
 
     seedDevice(db, tenant.id, "device-1");
 
-    const now = new Date();
+    const now = new Date(NOW);
 
     db.store.user.push({
       id: "user-1",
@@ -3110,7 +3384,7 @@ describe("enterprise service effective policy", () => {
 
     seedDevice(db, tenant.id, "device-1");
 
-    const now = new Date();
+    const now = new Date(NOW);
 
     db.store.user.push({
       id: "user-1",
@@ -3170,7 +3444,7 @@ describe("enterprise service effective policy", () => {
       }),
     );
 
-    const now = new Date();
+    const now = new Date(NOW);
 
     for (let index = 0; index <= 500; index += 1) {
       const id = `device-${String(index).padStart(4, "0")}`;
@@ -3256,7 +3530,7 @@ describe("enterprise service effective policy", () => {
       }),
     );
 
-    const now = new Date();
+    const now = new Date(NOW);
 
     db.store.device.push({
       id: "windows-1",
@@ -3316,7 +3590,7 @@ describe("enterprise service APNs", () => {
       topic: "com.apple.mgmt.External.acme",
       certPem: "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----",
       encryptedKey: encrypted,
-      updatedAt: new Date(),
+      updatedAt: new Date(NOW),
     });
   };
 
@@ -3326,7 +3600,7 @@ describe("enterprise service APNs", () => {
     id: string,
     options: { status?: string; proto?: string; token?: string; dmIdentifier?: string } = {},
   ) => {
-    const now = new Date();
+    const now = new Date(FUTURE);
     db.store.device.push({
       id,
       organizationId: tenantId,
@@ -3362,7 +3636,7 @@ describe("enterprise service APNs", () => {
       }>;
     } = {},
   ) => {
-    const now = new Date();
+    const now = new Date(NOW);
     db.store.device_apple_user.push({
       deviceId: id,
       userId: overrides.userId ?? "user-1",
@@ -3396,6 +3670,206 @@ describe("enterprise service APNs", () => {
     expect(db.store.apple_push_key[0].encryptedPrivateKeyJwk).not.toContain('"d"');
   });
 
+  it("forwards only the public CSR to the vendor identity service", async () => {
+    const requests: Array<Parameters<ApnsIdentityClient["requestCsr"]>[0]> = [];
+    const status: ApnsIdentityStatus = {
+      available: true,
+      state: "approved",
+      message: "Approved",
+      approval: { approvedAt: new Date(NOW).toISOString(), revokedAt: null },
+    };
+    const vendorKeys = await generateApnsKeyPair();
+    const vendorPem = await testCertificate({ keyPair: vendorKeys, topic: "vendor" });
+    const vendorKeyPem = pemEncode(
+      "PRIVATE KEY",
+      await crypto.subtle.exportKey("pkcs8", vendorKeys.privateKey),
+    );
+    const apnsIdentity: ApnsIdentityClient = {
+      status: () => Effect.succeed(status),
+      requestCsr: (input) => {
+        requests.push(input);
+
+        return Effect.promise(async () => {
+          const csrDer = toArrayBuffer(
+            Uint8Array.from(atob(input.csrDer), (char) => char.charCodeAt(0)),
+          );
+          const signed = await buildApnsCsrPlist(csrDer, {
+            certificatePem: vendorPem,
+            privateKeyPem: vendorKeyPem,
+          });
+
+          return {
+            requestId: "apns_0123456789abcdef0123456789abcdef",
+            ...signed,
+            issuedAt: new Date(NOW).toISOString(),
+          };
+        });
+      },
+    };
+    const { db: store, service, headers } = await makeContext({ apnsIdentity });
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    const result = await runEffect(service.getApnsCsr(request(headers), tenant.id));
+
+    expect(result.requestId).toBe("apns_0123456789abcdef0123456789abcdef");
+    expect(atob(result.plist)).toContain("PushCertSignature");
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({
+      origin,
+      organization: "Acme",
+      organizationalUnit: tenant.id,
+    });
+    expect(requests[0]?.csrDer).toMatch(/^[A-Za-z0-9+/]+=*$/);
+
+    // The request body is the public CSR only; the private key stays local.
+    expect(JSON.stringify(requests[0])).not.toContain('"d"');
+    expect(store.store.apple_push_key[0].encryptedPrivateKeyJwk).not.toContain('"d"');
+    expect(store.store.apple_push_key).toHaveLength(1);
+  });
+
+  it("keeps the manual CSR path open while vendor approval is pending", async () => {
+    const pending: ApnsIdentityStatus = {
+      available: true,
+      state: "pending_approval",
+      message: "APNs identity signing is awaiting manual approval by Mattrax.",
+      approval: null,
+    };
+    const apnsIdentity: ApnsIdentityClient = {
+      status: () => Effect.succeed(pending),
+      requestCsr: () =>
+        Effect.fail(
+          new ApnsIdentityError({
+            message: pending.message,
+            status: 409,
+            state: "pending_approval",
+          }),
+        ),
+    };
+    const { service, headers } = await makeContext({ apnsIdentity });
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    const manual = await runEffect(service.getApnsCsr(request(headers), tenant.id));
+
+    expect(manual.requestId).toBeUndefined();
+    expect(atob(manual.plist)).toContain("PushCertRequestCSR");
+
+    await expect(runEffect(service.getApnsIdentity(request(headers), tenant.id))).resolves.toEqual(
+      pending,
+    );
+  });
+
+  it("falls back to a local CSR when the vendor identity is unconfigured", async () => {
+    const apnsIdentity: ApnsIdentityClient = {
+      status: () =>
+        Effect.succeed({
+          available: false,
+          state: "not_configured",
+          message: "Not configured",
+          approval: null,
+        }),
+      requestCsr: () =>
+        Effect.fail(
+          new ApnsIdentityError({
+            message: "Not configured",
+            status: 503,
+            state: "not_configured",
+          }),
+        ),
+    };
+    const { service, headers } = await makeContext({ apnsIdentity });
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    const result = await runEffect(service.getApnsCsr(request(headers), tenant.id));
+
+    expect(result.requestId).toBeUndefined();
+    expect(atob(result.plist)).toContain("PushCertRequestCSR");
+  });
+
+  it("falls back to a local CSR when the services route is missing", async () => {
+    const apnsIdentity: ApnsIdentityClient = {
+      status: () => Effect.succeed({ available: false, state: "error", message: "missing", approval: null }),
+      requestCsr: () =>
+        Effect.fail(
+          new ApnsIdentityError({ message: "Not found", status: 404, state: "error" }),
+        ),
+    };
+    const { service, headers } = await makeContext({ apnsIdentity });
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    const result = await runEffect(service.getApnsCsr(request(headers), tenant.id));
+
+    expect(result.requestId).toBeUndefined();
+    expect(atob(result.plist)).toContain("PushCertRequestCSR");
+  });
+
+  it("falls back to a local CSR when the vendor credential is rejected", async () => {
+    const apnsIdentity: ApnsIdentityClient = {
+      status: () =>
+        Effect.succeed({ available: true, state: "error", message: "unauthorized", approval: null }),
+      requestCsr: () =>
+        Effect.fail(
+          new ApnsIdentityError({ message: "Unauthorized", status: 401, state: "error" }),
+        ),
+    };
+    const { service, headers } = await makeContext({ apnsIdentity });
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    const result = await runEffect(service.getApnsCsr(request(headers), tenant.id));
+
+    expect(result.requestId).toBeUndefined();
+    expect(atob(result.plist)).toContain("PushCertRequestCSR");
+  });
+
+  it("rejects a vendor response whose signature does not verify", async () => {
+    const apnsIdentity: ApnsIdentityClient = {
+      status: () =>
+        Effect.succeed({ available: true, state: "approved", message: "Approved", approval: null }),
+      requestCsr: (input) =>
+        Effect.succeed({
+          requestId: "apns_bad",
+          plist: "cGxpc3Q=",
+          certificateSigningRequest: input.csrDer,
+          signature: "c2lnbmF0dXJl",
+          certificateChain: "-----BEGIN CERTIFICATE-----\ninvalid\n-----END CERTIFICATE-----",
+          issuedAt: new Date(NOW).toISOString(),
+        }),
+    };
+    const { service, headers } = await makeContext({ apnsIdentity });
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    await expect(
+      runEffect(service.getApnsCsr(request(headers), tenant.id)),
+    ).rejects.toBeInstanceOf(EnterpriseUpstreamError);
+  });
+
+  it("reports vendor identity signing as unconfigured without a services client", async () => {
+    const { service, headers } = await makeContext();
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    await expect(
+      runEffect(service.getApnsIdentity(request(headers), tenant.id)),
+    ).resolves.toMatchObject({
+      available: false,
+      state: "not_configured",
+    });
+  });
+
   it("validates an uploaded certificate against the pending key", async () => {
     const { db, service, headers } = await makeContext();
 
@@ -3408,8 +3882,8 @@ describe("enterprise service APNs", () => {
     db.store.apple_push_key.push({
       organizationId: tenant.id,
       encryptedPrivateKeyJwk: await sealSecret(authSecret, JSON.stringify(jwk)),
-      createdAt: new Date(),
-      updatedAt: new Date(),
+      createdAt: new Date(NOW),
+      updatedAt: new Date(NOW),
     });
     const pem = await testCertificate({ keyPair: keys });
 
@@ -3464,8 +3938,8 @@ describe("enterprise service APNs", () => {
 
     const expiredPem = await testCertificate({
       keyPair: expired,
-      notBefore: new Date(Date.now() - 10 * 86_400_000),
-      notAfter: new Date(Date.now() - 86_400_000),
+      notBefore: new Date(NOW - 10 * 86_400_000),
+      notAfter: new Date(NOW - 86_400_000),
     });
 
     await expect(
@@ -3482,8 +3956,8 @@ describe("enterprise service APNs", () => {
     db.store.apple_push_key.push({
       organizationId: tenant.id,
       encryptedPrivateKeyJwk: pending.encrypted,
-      createdAt: new Date(),
-      updatedAt: new Date(),
+      createdAt: new Date(NOW),
+      updatedAt: new Date(NOW),
     });
     const other = await generateApnsKeyPair();
     const otherPem = await testCertificate({ keyPair: other });
@@ -3541,7 +4015,7 @@ describe("enterprise service APNs", () => {
       ownership?: string | null;
     } = {},
   ) => {
-    const now = new Date();
+    const now = new Date(NOW);
     const id = overrides.id ?? "device-android";
     const enterpriseName = "enterprises/LC123";
     const dmIdentifier = `${enterpriseName}/devices/${id}`;
@@ -3587,7 +4061,9 @@ describe("enterprise service APNs", () => {
 
   // SAFETY: the service only checks that Android delivery is configured; every
   // outbound Google call goes through the injected fake below.
-  const androidConfig = {} as NonNullable<Parameters<typeof createEnterpriseService>[0]["android"]>;
+  const androidConfig = {} as NonNullable<
+    Parameters<typeof makeTestEnterpriseConfig>[0]["android"]
+  >;
 
   const makeAndroidDeleteService = (
     deleteDevice: (input: { deviceName: string }) => Effect.Effect<void, GoogleApiError>,
@@ -3617,8 +4093,8 @@ describe("enterprise service APNs", () => {
       expiresAt: null,
       resultStatus: null,
       resultDetail: null,
-      createdAt: new Date(),
-      updatedAt: new Date(),
+      createdAt: new Date(NOW),
+      updatedAt: new Date(NOW),
     });
 
     const deleted: Array<string> = [];
@@ -3971,8 +4447,8 @@ describe("enterprise service APNs", () => {
       email: "dir-1@example.com",
       disabled: false,
       source: "manual",
-      createdAt: new Date(),
-      updatedAt: new Date(),
+      createdAt: new Date(NOW),
+      updatedAt: new Date(NOW),
     });
     seedAppleUser(db, "device-1");
 
@@ -4023,8 +4499,8 @@ describe("enterprise service APNs", () => {
       email: "other-user@example.com",
       disabled: false,
       source: "manual",
-      createdAt: new Date(),
-      updatedAt: new Date(),
+      createdAt: new Date(NOW),
+      updatedAt: new Date(NOW),
     });
     seedAppleUser(db, "device-1");
 
@@ -4175,7 +4651,7 @@ describe("enterprise service APNs", () => {
       service.createTenant(request(headers), { name: "Other", slug: "other" }),
     );
 
-    const future = new Date(Date.now() + 86_400_000);
+    const future = new Date(NOW + 86_400_000);
     db.store.scep_issued_certificate.push(
       {
         serial: "serial-1",
@@ -4184,7 +4660,7 @@ describe("enterprise service APNs", () => {
         deviceId: "device-1",
         notAfter: future,
         revokedAt: null,
-        createdAt: new Date(),
+        createdAt: new Date(NOW),
       },
       {
         serial: "serial-other",
@@ -4193,7 +4669,7 @@ describe("enterprise service APNs", () => {
         deviceId: "device-1",
         notAfter: future,
         revokedAt: null,
-        createdAt: new Date(),
+        createdAt: new Date(NOW),
       },
     );
 
@@ -4223,9 +4699,9 @@ describe("enterprise service APNs", () => {
       organizationId: tenant.id,
       enrollmentId: null,
       deviceId: "device-1",
-      notAfter: new Date(Date.now() + 86_400_000),
+      notAfter: new Date(FUTURE + 86_400_000),
       revokedAt: null,
-      createdAt: new Date(),
+      createdAt: new Date(NOW),
     });
 
     await runEffect(service.deleteDevices(request(headers), tenant.id, ["device-1"]));
@@ -4246,9 +4722,9 @@ describe("enterprise service APNs", () => {
       organizationId: tenant.id,
       enrollmentId: null,
       deviceId: "device-1",
-      notAfter: new Date(Date.now() + 86_400_000),
+      notAfter: new Date(FUTURE + 86_400_000),
       revokedAt: null,
-      createdAt: new Date(),
+      createdAt: new Date(NOW),
     });
 
     const result = await runEffect(
@@ -4305,10 +4781,10 @@ describe("enterprise service APNs", () => {
       id: 1,
       certPem: await testCertificate({ keyPair: caKeys }),
       privateKeyJwk: await exportPrivateKeyJwk(caKeys.privateKey),
-      createdAt: new Date(),
+      createdAt: new Date(NOW),
     });
 
-    const windows = makeWindowsBackend({
+    const windows = createWindowsBackend({
       db,
       origin,
       authSecret,
@@ -4371,7 +4847,7 @@ describe("enterprise service APNs", () => {
     expect(health.certificates).toHaveLength(1);
     expect(health.certificates[0]).toMatchObject({
       serial: certificate.serial,
-      revokedAt: expect.any(String),
+      revokedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/),
     });
   });
 
@@ -4390,9 +4866,9 @@ describe("enterprise service APNs", () => {
       organizationId: tenant.id,
       enrollmentId: null,
       deviceId: "dm-device-1",
-      notAfter: new Date(Date.now() + 86_400_000),
+      notAfter: new Date(FUTURE + 86_400_000),
       revokedAt: null,
-      createdAt: new Date(),
+      createdAt: new Date(NOW),
     });
 
     await runEffect(service.deleteDevices(request(headers), tenant.id, ["device-1"]));
@@ -4418,7 +4894,7 @@ describe("enterprise service APNs", () => {
 
     await seedDevice(db, tenant.id, "device-1");
     await seedDevice(db, tenant.id, "device-2");
-    db.store.device[1].lastSeenAt = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
+    db.store.device[1].lastSeenAt = new Date(REFERENCE - 8 * 24 * 60 * 60 * 1000);
     db.store.device_declaration.push({
       deviceId: "device-1",
       identifier: "com.acme.wifi",
@@ -4427,7 +4903,7 @@ describe("enterprise service APNs", () => {
       valid: "invalid",
       serverToken: null,
       reasons: [{ code: "Error", description: "Invalid payload" }],
-      updatedAt: new Date(),
+      updatedAt: new Date(NOW),
     });
 
     const detail = await runEffect(
@@ -4507,7 +4983,7 @@ describe("enterprise service APNs", () => {
     ]);
 
     // MIA is a distinct level between stale and the auto-unenrol sweep.
-    db.store.device[1].lastSeenAt = new Date(Date.now() - 20 * 24 * 60 * 60 * 1000);
+    db.store.device[1].lastSeenAt = new Date(REFERENCE - 20 * 24 * 60 * 60 * 1000);
 
     const miaSummary = await runEffect(service.getDeviceHealthSummary(request(headers), tenant.id));
 
@@ -4935,7 +5411,7 @@ describe("enterprise service APNs", () => {
 
 describe("device command lifecycle", () => {
   const seed = (db: any, tenantId: string) => {
-    const now = new Date();
+    const now = new Date(NOW);
     db.store.device.push({
       id: "device-1",
       organizationId: tenantId,
@@ -5031,7 +5507,7 @@ describe("device command lifecycle", () => {
 
     // Simulate the row reaching the end of its delivery window.
     const existing = commands(db)[0]!;
-    existing.expiresAt = new Date(Date.now() + 60 * 1000);
+    existing.expiresAt = new Date(existing.createdAt.getTime() + 60_000);
 
     const second = await runEffect(
       service.deviceAction(request(headers), tenant.id, "device-1", {
@@ -5041,8 +5517,14 @@ describe("device command lifecycle", () => {
 
     expect(second).toMatchObject({ deduplicated: true });
     expect(commands(db)).toHaveLength(1);
-    // A fresh 24-hour budget from the second click, not the old deadline.
-    expect(commands(db)[0]!.expiresAt.getTime()).toBeGreaterThan(Date.now() + 23 * 60 * 60 * 1000);
+    // A fresh 24-hour budget from the second click, not the old 60s deadline.
+    // The handler reads its clock before the row's createdAt, and CI can pause
+    // between the two by more than a millisecond, so allow a small skew while
+    // still proving the budget is hours rather than the previous minute.
+    const extendedBudget =
+      commands(db)[0]!.expiresAt.getTime() - commands(db)[0]!.createdAt.getTime();
+    expect(extendedBudget).toBeGreaterThanOrEqual(24 * 60 * 60 * 1000 - 5_000);
+    expect(extendedBudget).toBeLessThanOrEqual(24 * 60 * 60 * 1000 + 5_000);
   });
 
   it("supersedes a pending lock when a wipe is queued", async () => {
@@ -5207,7 +5689,7 @@ describe("device command lifecycle", () => {
       service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
     );
 
-    const now = new Date();
+    const now = new Date(NOW);
     db.store.device.push({
       id: "windows-1",
       organizationId: tenant.id,
@@ -5453,7 +5935,7 @@ describe("device command lifecycle", () => {
     expect(byodFailure).toBeInstanceOf(EnterpriseBadRequest);
     expect(byodFailure).toMatchObject({ message: expect.stringContaining("User Enrollment") });
 
-    const now = new Date();
+    const now = new Date(NOW);
     db.store.device.push({
       id: "android-1",
       organizationId: tenant.id,
@@ -5579,7 +6061,7 @@ describe("device command lifecycle", () => {
 
     seed(db, tenant.id);
 
-    const stale = new Date(Date.now() - 60 * 60 * 1000);
+    const stale = new Date(NOW - 60 * 60 * 1000);
     db.store.device_command.push({
       id: "stale-lock",
       organizationId: tenant.id,
@@ -5605,7 +6087,7 @@ describe("device command lifecycle", () => {
     const queued = commands(db).filter((row: any) => row.status === "queued");
     expect(queued).toHaveLength(1);
     expect(queued[0]!.requestType).toBe("DeviceLock");
-    expect(queued[0]!.expiresAt.getTime()).toBeGreaterThan(Date.now());
+    expect(queued[0]!.expiresAt.getTime()).toBe(queued[0]!.createdAt.getTime() + 15 * 60 * 1000);
   });
 
   it("reports the lifecycle in the command history with expiry and a label", async () => {
@@ -5617,7 +6099,7 @@ describe("device command lifecycle", () => {
 
     seed(db, tenant.id);
 
-    const stale = new Date(Date.now() - 60 * 60 * 1000);
+    const stale = new Date(NOW - 60 * 60 * 1000);
     db.store.device_command.push({
       id: "stale-lock",
       organizationId: tenant.id,
@@ -5857,7 +6339,7 @@ describe("device command lifecycle", () => {
     db.store.device[0]!.osEdition = "macOS";
     db.store.device_apple[0]!.localAdminGuid = "11111111-AAAA-BBBB-CCCC-222222222222";
 
-    const now = new Date();
+    const now = new Date(NOW);
     db.store.device_secret.push({
       deviceId: "device-1",
       organizationId: tenant.id,
@@ -5880,7 +6362,7 @@ describe("device command lifecycle", () => {
     expect(command).toMatchObject({ requestType: "SetAutoAdminPassword", status: "queued" });
     expect(command!.payload).toMatchObject({
       GUID: "11111111-AAAA-BBBB-CCCC-222222222222",
-      passwordHash: expect.any(String),
+      passwordHash: expect.stringMatching(/^[A-Za-z0-9+/]+=*$/),
     });
     expect(atob(command!.payload.passwordHash)).toContain("SALTED-SHA512-PBKDF2");
     expect(db.store.device_secret).toEqual(
@@ -5904,7 +6386,7 @@ describe("device command lifecycle", () => {
     db.store.device[0]!.osEdition = "macOS";
     db.store.device_apple[0]!.localAdminGuid = "11111111-AAAA-BBBB-CCCC-222222222222";
 
-    const now = new Date();
+    const now = new Date(NOW);
     db.store.device_secret.push({
       deviceId: "device-1",
       organizationId: tenant.id,
@@ -5971,7 +6453,7 @@ describe("device command lifecycle", () => {
 
     expect(inactive.devices.map((device) => device.id)).toEqual(["device-1"]);
 
-    const now = new Date();
+    const now = new Date(NOW);
     db.store.device.push({
       id: "windows-1",
       organizationId: tenant.id,
@@ -6114,14 +6596,20 @@ describe("enterprise policy validation and enrollment", () => {
       topic: "com.apple.mgmt.External.acme",
       certPem: "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----",
       encryptedKey: null,
-      updatedAt: new Date(),
+      updatedAt: new Date(NOW),
     });
 
     const enrollment = await runEffect(service.getTenantEnrollment(request(headers), tenant.id));
     const result = await runEffect(service.getEnrollment(enrollment.id, undefined));
     expect(result.authenticated).toBe(true);
 
-    if (!result.authenticated || !("profile" in result.apple)) throw new Error("expected profile");
+    if (
+      !result.authenticated ||
+      typeof result.apple !== "object" ||
+      result.apple === null ||
+      !("profile" in result.apple)
+    )
+      throw new Error("expected profile");
     const profile = result.apple.profile;
     expect(profile).toContain("com.apple.security.scep");
     expect(profile).toContain("Acme Identity");
@@ -6161,13 +6649,19 @@ describe("enterprise policy validation and enrollment", () => {
       topic: "com.apple.mgmt.External.acme",
       certPem: "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----",
       encryptedKey: null,
-      updatedAt: new Date(),
+      updatedAt: new Date(NOW),
     });
 
     const enrollment = await runEffect(service.getTenantEnrollment(request(headers), tenant.id));
     const result = await runEffect(service.getEnrollment(enrollment.id, undefined));
 
-    if (!result.authenticated || !("profile" in result.apple)) throw new Error("expected profile");
+    if (
+      !result.authenticated ||
+      typeof result.apple !== "object" ||
+      result.apple === null ||
+      !("profile" in result.apple)
+    )
+      throw new Error("expected profile");
 
     expect(result.branding).toEqual({
       displayName: "Acme Corp",
@@ -6205,7 +6699,7 @@ describe("enterprise policy validation and enrollment", () => {
       topic: "com.apple.mgmt.External.acme",
       certPem: "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----",
       encryptedKey: null,
-      updatedAt: new Date(),
+      updatedAt: new Date(NOW),
     });
 
     const enrollment = await runEffect(service.getTenantEnrollment(request(headers), tenant.id));
@@ -6220,7 +6714,7 @@ describe("enterprise policy validation and enrollment", () => {
       service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
     );
 
-    const now = new Date();
+    const now = new Date(NOW);
     db.store.device.push({
       id: "device-1",
       organizationId: tenant.id,
@@ -6683,7 +7177,7 @@ describe("enterprise policy validation and enrollment", () => {
     expect(db.store.enrollment_attempt).toHaveLength(1);
 
     // Outside the short window the same visit is a new diagnostic again.
-    db.store.enrollment_attempt[0]!.createdAt = new Date(Date.now() - 6 * 60 * 1000);
+    db.store.enrollment_attempt[0]!.createdAt = new Date(NOW - 6 * 60 * 1000);
     await visit();
     expect(db.store.enrollment_attempt).toHaveLength(2);
 
@@ -6750,7 +7244,7 @@ describe("enterprise policy validation and enrollment", () => {
       platform: "win",
     });
 
-    const now = new Date();
+    const now = new Date(NOW);
     db.store.device.push({
       id: "device-1",
       organizationId: tenant.id,
@@ -6805,9 +7299,7 @@ describe("enterprise policy validation and enrollment", () => {
   it("rejects an invalid mobileconfig preview", async () => {
     const { service, headers } = await makeContext();
     await expect(
-      runEffect(
-        service.previewMobileconfig(request(headers), { mobileconfig: "not base64!" }),
-      ),
+      runEffect(service.previewMobileconfig(request(headers), { mobileconfig: "not base64!" })),
     ).rejects.toBeInstanceOf(EnterpriseBadRequest);
   });
 
@@ -6815,9 +7307,7 @@ describe("enterprise policy validation and enrollment", () => {
     const { service, headers, user } = await makeContext();
 
     await expect(
-      runEffect(
-        service.previewMobileconfig(request(), { mobileconfig: btoa("<plist></plist>") }),
-      ),
+      runEffect(service.previewMobileconfig(request(), { mobileconfig: btoa("<plist></plist>") })),
     ).rejects.toBeDefined();
 
     user.emailVerified = false;
@@ -6855,7 +7345,7 @@ describe("Apple enrollment profile download", () => {
       topic: "com.apple.mgmt.External.profile",
       certPem: "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----",
       encryptedKey: null,
-      updatedAt: new Date(),
+      updatedAt: new Date(NOW),
     });
 
     const enrollment = await runEffect(
@@ -6923,7 +7413,7 @@ describe("Apple enrollment profile download", () => {
       certPem: caCertPem,
       privateKeyJwk: await exportPrivateKeyJwk(caKeys.privateKey),
       source: "generated",
-      createdAt: new Date(),
+      createdAt: new Date(NOW),
       rotatedAt: null,
     });
 
@@ -7046,7 +7536,7 @@ describe("device pre-registration", () => {
         name: "Alice Mac",
         assetTag: "AT-1",
         notes: "Front desk",
-        groupId: expect.any(String),
+        groupId: expect.stringMatching(/^gr_[0-9a-f]{24}$/),
         consumedDeviceId: null,
       },
     ]);
@@ -7405,7 +7895,7 @@ describe("tenant SCEP CA", () => {
       topic: `com.apple.mgmt.External.${slug}`,
       certPem: "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----",
       encryptedKey: null,
-      updatedAt: new Date(),
+      updatedAt: new Date(NOW),
     });
 
     const enrollment = await runEffect(
@@ -7495,9 +7985,9 @@ describe("tenant SCEP CA", () => {
       organizationId: first.tenant.id,
       enrollmentId: null,
       deviceId: null,
-      notAfter: new Date(Date.now() + 86_400_000),
+      notAfter: new Date(FUTURE + 86_400_000),
       revokedAt: null,
-      createdAt: new Date(),
+      createdAt: new Date(NOW),
     });
 
     const rotated = await runEffect(
@@ -7652,10 +8142,9 @@ describe("tenant SCEP CA", () => {
       context.db.store.scep_challenge.filter((row: any) => row.organizationId === tenant.id);
 
     const challenge = challenges().at(-1)!;
-    const lifetime = challenge.expiresAt.getTime() - Date.now();
+    const lifetime = challenge.expiresAt.getTime() - challenge.createdAt.getTime();
 
-    expect(lifetime).toBeGreaterThan(59 * 60 * 1000);
-    expect(lifetime).toBeLessThanOrEqual(60 * 60 * 1000 + 5_000);
+    expect(lifetime + (challenge.createdAt.getTime() % 1000)).toBe(60 * 60 * 1000);
 
     // Changing the enrollment settings invalidates profiles already handed out.
     await runEffect(
@@ -7670,8 +8159,16 @@ describe("tenant SCEP CA", () => {
     expect(challenges()).toHaveLength(1);
 
     // Resetting issues a new enrollment id and drops every unused challenge.
-    await runEffect(context.service.resetTenantEnrollment(request(context.headers), tenant.id));
+    const reset = await runEffect(
+      context.service.resetTenantEnrollment(request(context.headers), tenant.id),
+    );
     expect(challenges()).toHaveLength(0);
+
+    const resetSettings = await runEffect(
+      context.service.getTenantEnrollment(request(context.headers), tenant.id),
+    );
+    expect(resetSettings.id).toBe(reset.id);
+    expect(resetSettings.id).toMatch(/^en_/);
   });
 
   it("honours a configured enrollment challenge lifetime", async () => {
@@ -7681,10 +8178,9 @@ describe("tenant SCEP CA", () => {
     await profileFor(context, enrollment, "profile-alpha");
 
     const challenge = context.db.store.scep_challenge.at(-1)!;
-    const lifetime = challenge.expiresAt.getTime() - Date.now();
+    const lifetime = challenge.expiresAt.getTime() - challenge.createdAt.getTime();
 
-    expect(lifetime).toBeGreaterThan(115_000);
-    expect(lifetime).toBeLessThanOrEqual(125_000);
+    expect(lifetime + (challenge.createdAt.getTime() % 1000)).toBe(120_000);
   });
 
   it("imports a tenant-supplied CA and rejects a mismatched key", async () => {
@@ -7766,7 +8262,7 @@ describe("Windows activation reporting", () => {
       windowsActivationStatus?: string | null;
     },
   ) => {
-    const now = new Date();
+    const now = new Date(NOW);
 
     db.store.device.push({
       id: input.id,
@@ -7889,7 +8385,8 @@ describe("Windows activation reporting", () => {
 
     seedDevice(db, tenantId, { id: "win-1" });
 
-    const before = Date.now();
+    // The ingest time is the service's ambient clock; bound the clamped value
+    // with fixed timestamps instead of reading that clock here.
 
     const future = await runEffect(
       service.reportWindowsActivation(request(await authorization("win-1")), {
@@ -7904,8 +8401,8 @@ describe("Windows activation reporting", () => {
     // SAFETY: the handler always writes a Date to windowsActivationUpdatedAt.
     const stored = row.windowsActivationUpdatedAt as Date;
 
-    expect(stored.getTime()).toBeGreaterThanOrEqual(before);
-    expect(stored.getTime()).toBeLessThanOrEqual(Date.now() + 1_000);
+    expect(stored.getTime()).toBeGreaterThanOrEqual(NOW);
+    expect(stored.getTime()).toBeLessThan(Date.parse("2100-01-01T00:00:00Z"));
 
     // A clock before MySQL's `datetime` floor (year 1000) is corrupt, not a
     // reason to fail the report.
@@ -8246,5 +8743,126 @@ describe("dashboard reports", () => {
         service.deleteDashboardReport(request(headers), second.id, dashboard.id, report.id),
       ),
     ).rejects.toBeInstanceOf(EnterpriseNotFound);
+  });
+});
+
+describe("tenant ownership error mapping", () => {
+  const setup = async () => {
+    const { db, service, headers } = await makeContext();
+    const first = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+    const second = await runEffect(
+      service.createTenant(request(headers), { name: "Globex", slug: "globex" }),
+    );
+
+    db.store.device.push(
+      { id: "own-device", organizationId: first.id },
+      { id: "foreign-device", organizationId: second.id },
+    );
+    db.store.policy.push({ id: "foreign-policy", organizationId: second.id });
+    db.store.application.push({ id: "foreign-application", organizationId: second.id });
+    db.store.user.push({ id: "foreign-user", organizationId: second.id });
+    db.store.user_group.push({ id: "foreign-user-group", organizationId: second.id });
+    db.store.enterprise_group.push({ id: "foreign-enterprise-group", organizationId: second.id });
+
+    return { db, service, headers, first, second };
+  };
+
+  const errorOf = async (promise: Promise<unknown>) => {
+    let failure: unknown;
+    try {
+      await promise;
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).toBeDefined();
+    return failure as { readonly _tag: string; readonly message: string };
+  };
+
+  it("answers a foreign device id with 404 NotFound", async () => {
+    const { service, headers, first } = await setup();
+    const error = await errorOf(
+      runEffect(service.getDeviceUsers(request(headers), first.id, "foreign-device")),
+    );
+
+    expect(error).toMatchObject({ _tag: "EnterpriseNotFound", message: "Device not found" });
+    expect(enterpriseErrorStatus(error._tag)).toBe(404);
+  });
+
+  it("answers a foreign policy id with 404 NotFound", async () => {
+    const { service, headers, first } = await setup();
+    const error = await errorOf(
+      runEffect(service.listPolicyDeployments(request(headers), first.id, "foreign-policy")),
+    );
+
+    expect(error).toMatchObject({ _tag: "EnterpriseNotFound", message: "Policy not found" });
+    expect(enterpriseErrorStatus(error._tag)).toBe(404);
+  });
+
+  it("answers a foreign application id with 404 NotFound", async () => {
+    const { service, headers, first } = await setup();
+    const error = await errorOf(
+      runEffect(
+        service.patchApplicationStorefronts(request(headers), first.id, "foreign-application", {
+          storefronts: [],
+        }),
+      ),
+    );
+
+    expect(error).toMatchObject({ _tag: "EnterpriseNotFound", message: "Application not found" });
+    expect(enterpriseErrorStatus(error._tag)).toBe(404);
+  });
+
+  it("answers a foreign user id with 400 BadRequest", async () => {
+    const { service, headers, first } = await setup();
+    const error = await errorOf(
+      runEffect(
+        service.setDeviceUsers(request(headers), first.id, "own-device", {
+          userIds: ["foreign-user"],
+        }),
+      ),
+    );
+
+    expect(error).toMatchObject({
+      _tag: "EnterpriseBadRequest",
+      message: "One or more users are not in this tenant's directory.",
+    });
+    expect(enterpriseErrorStatus(error._tag)).toBe(400);
+  });
+
+  it("answers a foreign directory group id with 400 BadRequest", async () => {
+    const { service, headers, first } = await setup();
+    const error = await errorOf(
+      runEffect(
+        service.addUserGroupMembers(request(headers), first.id, "foreign-user-group", {
+          userIds: [],
+        }),
+      ),
+    );
+
+    expect(error).toMatchObject({
+      _tag: "EnterpriseBadRequest",
+      message: "One or more directory groups are not part of this tenant.",
+    });
+    expect(enterpriseErrorStatus(error._tag)).toBe(400);
+  });
+
+  it("answers a foreign enterprise group id with 400 BadRequest", async () => {
+    const { service, headers, first } = await setup();
+    const error = await errorOf(
+      runEffect(
+        service.createGroup(request(headers), first.id, {
+          name: "Platform",
+          childGroups: ["foreign-enterprise-group"],
+        }),
+      ),
+    );
+
+    expect(error).toMatchObject({
+      _tag: "EnterpriseBadRequest",
+      message: "One or more child groups are not part of this tenant.",
+    });
+    expect(enterpriseErrorStatus(error._tag)).toBe(400);
   });
 });

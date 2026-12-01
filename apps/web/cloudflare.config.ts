@@ -38,10 +38,21 @@ export const webWorker = {
     POSTHOG_KEY: bindings.secret(),
     POSTHOG_HOST: bindings.text("https://us.i.posthog.com"),
     /**
+     * Optional PostHog ingestion proxy, for example
+     * `https://services.mattrax.app/ingest`. Empty posts directly to
+     * POSTHOG_HOST; set it only after the services Worker proxy is enabled.
+     */
+    POSTHOG_PROXY_URL: bindings.text(process.env.POSTHOG_PROXY_URL ?? ""),
+    /**
      * Optional support form or calendar booking URL. Empty means the app uses
      * a mailto fallback, so there is never a dead support link.
      */
     SUPPORT_URL: bindings.text(process.env.SUPPORT_URL ?? ""),
+    /**
+     * `true` on the hosted Workers. The server-rendered About page hides the
+     * self-hosted update check; it is a runtime binding, not a build flag.
+     */
+    MATTRAX_CLOUD: bindings.text(process.env.MATTRAX_CLOUD ?? ""),
   },
 };
 

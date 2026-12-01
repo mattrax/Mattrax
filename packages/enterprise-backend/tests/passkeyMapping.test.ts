@@ -1,13 +1,16 @@
 import { describe, expect, it } from "vitest";
+import { Registration } from "@mattrax/enterprise-domain";
 import { passkeyRegistrationMapping } from "@mattrax/enterprise-core/schema";
+import type { SQL } from "drizzle-orm";
 import { MySqlDialect } from "drizzle-orm/mysql-core";
+import { Schema } from "effect";
 
 const dialect = new MySqlDialect();
-const registration = {
+const registration = Schema.decodeUnknownSync(Registration)({
   name: "Ada Lovelace",
   email: "ada@example.com",
   grant: "mailbox-proof",
-};
+});
 
 const expectLiveGrant = (sql: string, params: unknown[]) => {
   expect(sql).toContain("registration_verification");
@@ -28,10 +31,7 @@ const expectLiveGrant = (sql: string, params: unknown[]) => {
 describe("passkey registration mapping", () => {
   it("uses the email as the WebAuthn username", () => {
     expect(
-      passkeyRegistrationMapping.registration.describe({
-        name: "Ada Lovelace",
-        email: "ada@example.com",
-      }),
+      passkeyRegistrationMapping.registration.describe(registration),
     ).toEqual({ name: "ada@example.com", displayName: "Ada Lovelace" });
   });
 
@@ -51,9 +51,15 @@ describe("passkey registration mapping", () => {
   it("derives email verification from the same live grant during subject insertion", () => {
     const subject = passkeyRegistrationMapping.registration.subject({
       registration,
+      // The mapping only needs the registration and marker; the library passes
+      // the ceremony at the commit boundary.
+      ceremony: null as never,
       marker: "revision",
     });
-    const query = dialect.sqlToQuery(subject.values.emailVerified);
+    // The insert values type only knows the decoded boolean; this column is a
+    // live SQL predicate by design.
+    // oxlint-disable-next-line quality/no-chained-type-assertions -- The mapping inserts a SQL predicate where the generated type expects a boolean.
+    const query = dialect.sqlToQuery(subject.values.emailVerified as unknown as SQL);
 
     expectLiveGrant(query.sql, query.params);
   });

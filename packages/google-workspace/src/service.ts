@@ -231,7 +231,7 @@ const parseRetryAfter = (value: string | undefined, nowMs: number): number | und
 
 export type GoogleWorkspaceServiceOptions = {
   readonly credentials: GoogleWorkspaceCredentials;
-  /** Test/proxy seam for the convenience constructor; the service itself uses HttpClient. */
+  /** Test/proxy seam for the HTTP client composed by `GoogleWorkspace.layer`. */
   readonly fetch?: typeof globalThis.fetch;
   /** Deadline for each HTTP attempt, including reading the response body. */
   readonly timeoutMs?: number;
@@ -270,14 +270,19 @@ type CachedToken = {
 /**
  * A Google Workspace Admin SDK (Directory API) client.
  *
- * The service requires Effect's HttpClient. Each attempt has a deadline that
- * covers both headers and body, response bytes are bounded, and all JSON is
- * Schema-decoded. Access tokens are shared by concurrent callers and refreshed
- * once when Google rejects a cached token.
+ * The layer composes its HttpClient from the configured fetch implementation.
+ * Each attempt has a deadline that covers both headers and body, response bytes
+ * are bounded, and all JSON is Schema-decoded. Access tokens are shared by
+ * concurrent callers and refreshed once when Google rejects a cached token.
  */
 export class GoogleWorkspace extends Context.Service<GoogleWorkspace, GoogleWorkspaceService>()(
   "@mattrax/google-workspace/GoogleWorkspace",
 ) {
+  /**
+   * The service and its HTTP transport are composed here, at the layer
+   * boundary. Callers provide one layer and never assemble the transport in the
+   * middle of a domain flow.
+   */
   static readonly layer = (options: GoogleWorkspaceServiceOptions) =>
     Layer.effect(
       GoogleWorkspace,
@@ -683,7 +688,7 @@ export class GoogleWorkspace extends Context.Service<GoogleWorkspace, GoogleWork
           validate,
         });
       }),
-    );
+    ).pipe(Layer.provide(httpClientLayer(options.fetch)));
 }
 
 /** Build a client with the runtime fetch transport, or an injected test/proxy fetch. */
@@ -692,10 +697,7 @@ export const makeGoogleWorkspaceService = (
 ): Effect.Effect<GoogleWorkspaceService> =>
   Effect.gen(function* () {
     return yield* GoogleWorkspace;
-  }).pipe(
-    Effect.provide(GoogleWorkspace.layer(options)),
-    Effect.provide(httpClientLayer(options.fetch)),
-  );
+  }).pipe(Effect.provide(GoogleWorkspace.layer(options)));
 
 /** Turn a config error into the service error shape used by sync. */
 export const googleConfigFailure = (error: GoogleWorkspaceConfigError): GoogleWorkspaceError =>

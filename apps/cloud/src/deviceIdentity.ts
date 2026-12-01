@@ -1,5 +1,10 @@
 import { Option, Schema } from "effect";
-import { boundedClientAddress } from "@mattrax/cloud-services";
+import {
+  boundedClientAddress,
+  EDGE_VERIFIED_HEADER,
+  EDGE_VERIFIED_VALUE,
+  isValidClientAddress,
+} from "@mattrax/cloud-services";
 import { parseSubjectDn } from "@mattrax/dm-apple";
 import { isTrustedPeerAddress } from "./trustedPeer.js";
 
@@ -46,10 +51,41 @@ const derBase64FromRfc9440 = (value: string | undefined): string | undefined => 
   return encoded.length > 0 ? encoded : undefined;
 };
 
+export type EdgeIdentityOptions = {
+  readonly mode: "cloudfront";
+};
+
 export type DeviceIdentityOptions = {
   readonly trustIdentityHeaders: boolean;
   readonly trustedPeers: ReadonlySet<string>;
   readonly trustForwarded: boolean;
+  /**
+   * Opt in to the CloudFront adapter. The Node boundary verifies the origin
+   * secret, removes caller-supplied identity and marks the request before it
+   * reaches this runtime. Off when omitted, preserving the Worker and
+   * self-hosted proxy paths exactly.
+   */
+  readonly edge?: EdgeIdentityOptions;
+};
+
+/**
+ * In edge mode the Node boundary has already proved the origin secret and
+ * translated CloudFront's verified fields. Remove every alternative
+ * identity/address source so a later handler cannot fall back to a forged one.
+ */
+const stripEdgeInput = (headers: Headers): void => {
+  const names = Array.from(headers.keys());
+
+  for (const name of names)
+    if (
+      name.startsWith("cloudfront-") ||
+      name.startsWith("x-forwarded-") ||
+      name.startsWith("x-mattrax-") ||
+      name === "cf-connecting-ip" ||
+      name === "x-real-ip" ||
+      name === "forwarded"
+    )
+      headers.delete(name);
 };
 
 /**
@@ -61,7 +97,7 @@ export type DeviceIdentityOptions = {
  */
 export const deviceIdentityHeaders = (
   request: Request,
-  { trustIdentityHeaders, trustedPeers, trustForwarded }: DeviceIdentityOptions,
+  { trustIdentityHeaders, trustedPeers, trustForwarded, edge }: DeviceIdentityOptions,
 ): Headers => {
   const headers = new Headers(request.headers);
   const peerAddress = headers.get(NODE_PEER_ADDRESS_HEADER)?.trim();
@@ -69,6 +105,46 @@ export const deviceIdentityHeaders = (
   const serial = headers.get("x-device-identity-certificate-serial")?.trim();
   const fingerprint = headers.get("x-device-identity-certificate-sha256")?.trim();
   const certificateDerBase64 = headers.get("x-device-identity-certificate-der-base64")?.trim();
+
+  if (edge) {
+    // The Node boundary read CloudFront's verified fields only after checking
+    // the origin secret, then wrote this marker and the canonical headers. Any
+    // request without the marker contributes nothing: a caller cannot reach
+    // the boundary with it, and the boundary removes one that arrives.
+    //
+    // A Worker request carries CloudFront's `cf` object. It must never trust
+    // this marker even if someone accidentally enables MATTRAX_EDGE there.
+    const requestCf = (request as { cf?: unknown }).cf;
+    const trusted =
+      requestCf === undefined && headers.get(EDGE_VERIFIED_HEADER) === EDGE_VERIFIED_VALUE;
+    const edgeCertificate = headers.get("x-device-identity-certificate")?.trim();
+    const edgeSerial = headers.get("x-device-identity-certificate-serial")?.trim();
+    const edgeFingerprint = headers.get("x-device-identity-certificate-sha256")?.trim();
+    const edgeDer = headers.get("x-device-identity-certificate-der-base64")?.trim();
+    const edgeAddress = headers.get("x-mattrax-client-address")?.trim();
+
+    stripEdgeInput(headers);
+    for (const name of identityHeaderNames) headers.delete(name);
+
+    if (
+      trusted &&
+      edgeCertificate &&
+      edgeSerial &&
+      parseSubjectDn(edgeCertificate).some(
+        (attribute) => attribute.type === "CN" && attribute.value.trim().length > 0,
+      )
+    ) {
+      headers.set("x-device-identity-certificate", edgeCertificate);
+      headers.set("x-device-identity-certificate-serial", edgeSerial);
+      if (edgeFingerprint) headers.set("x-device-identity-certificate-sha256", edgeFingerprint);
+      if (edgeDer) headers.set("x-device-identity-certificate-der-base64", edgeDer);
+    }
+
+    if (trusted && edgeAddress !== undefined && isValidClientAddress(edgeAddress))
+      headers.set("x-mattrax-client-address", edgeAddress);
+
+    return headers;
+  }
 
   // Every value in this group is untrusted until the branch below rebuilds it.
   // In particular, never leave a caller's certificate behind when its serial or

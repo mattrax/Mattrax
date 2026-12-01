@@ -2,10 +2,11 @@ import { useParams } from "@solidjs/router";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useQuery } from "@tanstack/solid-query";
 import { createMemo, For, Show } from "solid-js";
-import { EmptyState, LoadingState, SegmentedProgress } from "~/components/ui";
-import { ErrorText, Panel, QueryError, formatDate } from "~/components/mdm/common";
-import { Button } from "~/components/ui/button";
-import { ArrowUpRight, HardDrive, Package, RefreshCw } from "~/components/ui/icons";
+import { EmptyState, LoadingState, SegmentedProgress } from "@mattrax/ui";
+import { ErrorText, Panel, QueryError } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
+import { Button } from "@mattrax/ui";
+import { ArrowUpRight, HardDrive, Package, RefreshCw } from "~/components/ui/app-icons";
 import { enterpriseQueries } from "~/lib/enterprise";
 import type { StorageCategory, StorageObject } from "~/lib/enterprise";
 import { formatBytes, formatShare, sharePercent } from "~/lib/format";
@@ -53,6 +54,7 @@ export default function StorageSettingsPage() {
   const manageHref = (id: string) => {
     if (id === "applications") return `${base()}/applications`;
     if (id === "policies") return `${base()}/policies`;
+    if (id === "backups") return `${base()}/settings/backups`;
 
     return `${base()}/settings`;
   };
@@ -69,15 +71,6 @@ export default function StorageSettingsPage() {
       })),
   );
 
-  const computedAt = () => {
-    const value = usage.data?.computedAt;
-
-    if (!value) return undefined;
-    const date = new Date(value);
-
-    return Number.isNaN(date.getTime()) ? undefined : date.toLocaleTimeString();
-  };
-
   return (
     <div class="grid gap-5">
       <QueryError error={usage.error} onRetry={() => void usage.refetch()} />
@@ -92,7 +85,13 @@ export default function StorageSettingsPage() {
             disabled={usage.isFetching}
             onClick={() => void usage.refetch()}
           >
-            <span class={usage.isFetching ? "inline-flex animate-spin motion-reduce:animate-none" : "inline-flex"}>
+            <span
+              class={
+                usage.isFetching
+                  ? "inline-flex animate-spin motion-reduce:animate-none"
+                  : "inline-flex"
+              }
+            >
               <RefreshCw class="size-3.5" />
             </span>
             {usage.isFetching ? "Refreshing…" : "Refresh"}
@@ -113,7 +112,15 @@ export default function StorageSettingsPage() {
                   </p>
                   <p class="mt-1.5 text-xs text-muted-foreground">
                     {data().objectCount} object{data().objectCount === 1 ? "" : "s"}
-                    <Show when={computedAt()}> · scanned at {computedAt()}</Show>
+                    <Show when={data().computedAt}>
+                      {" · scanned at "}
+                      <TimeHoverCard
+                        label="Scan completed"
+                        value={data().computedAt}
+                        display="local"
+                        class="inline w-auto"
+                      />
+                    </Show>
                   </p>
                 </div>
                 <div class="flex items-center gap-2 rounded-lg border border-border bg-surface/50 px-3 py-2 text-xs text-muted-foreground">
@@ -318,7 +325,13 @@ export default function StorageSettingsPage() {
                         {formatBytes(object.bytes)}
                       </td>
                       <td class="py-2.5 pr-3 text-right text-muted-foreground">
-                        {formatDate(object.uploadedAt)}
+                        <TimeHoverCard
+                          label="Uploaded"
+                          value={object.uploadedAt}
+                          display="local"
+                          focusable={false}
+                          class="w-auto whitespace-nowrap"
+                        />
                       </td>
                       <td class="py-2.5 text-right">
                         <a

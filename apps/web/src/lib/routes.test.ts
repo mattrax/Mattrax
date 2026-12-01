@@ -19,8 +19,7 @@ describe("route builders", () => {
     expect(tenant.user("user/1")).toBe("/t/acme%20corp/users/user%2F1");
   });
 
-  it("keeps platform routes outside every tenant", () => {
-    expect(routes.adminAccounts()).toBe("/admin/accounts");
+  it("keeps account routes outside every tenant", () => {
     expect(routes.account()).toBe("/account");
     expect(routes.accountDelete()).toBe("/account/delete");
   });

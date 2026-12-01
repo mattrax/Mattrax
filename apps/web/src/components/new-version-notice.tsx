@@ -1,7 +1,7 @@
 import { useLocation } from "@solidjs/router";
 import { createEffect, Show } from "solid-js";
-import { Button } from "~/components/ui/button";
-import { RefreshCw } from "~/components/ui/icons";
+import { Button } from "@mattrax/ui";
+import { RefreshCw } from "~/components/ui/app-icons";
 import {
   dismissDeploymentNotice,
   markDeploymentNoticeShown,
@@ -20,7 +20,6 @@ const APP_SHELL_PREFIXES = [
   "/t/",
   "/tenants",
   "/settings",
-  "/admin",
 ] as const;
 
 const matchesPrefix = (pathname: string, prefix: string) =>

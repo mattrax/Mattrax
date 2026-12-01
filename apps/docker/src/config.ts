@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { databaseConfigFromUrl } from "@mattrax/cloud-services";
+import { databaseConfigFromUrl, resolveEdgeConfig } from "@mattrax/cloud-services";
 
 const nonEmptyString = Schema.String.check(Schema.isMinLength(1));
 const port = Schema.NumberFromString.check(
@@ -21,6 +21,13 @@ const origin = Schema.String.check(
   }),
 );
 
+const EdgeConfigSchema = Schema.Union([
+  Schema.Struct({ mode: Schema.Literal("off") }),
+  Schema.Struct({ mode: Schema.Literal("cloudfront"), originSecret: nonEmptyString }),
+]);
+
+export type EdgeConfig = Schema.Schema.Type<typeof EdgeConfigSchema>;
+
 const RuntimeConfig = Schema.Struct({
   host: nonEmptyString,
   port,
@@ -29,6 +36,7 @@ const RuntimeConfig = Schema.Struct({
   databaseUrl: nonEmptyString,
   dataDirectory: nonEmptyString,
   skipMigrations: Schema.Boolean,
+  edge: EdgeConfigSchema,
 });
 
 export type RuntimeConfig = Schema.Schema.Type<typeof RuntimeConfig>;
@@ -52,6 +60,7 @@ export const runtimeConfigFromEnv = (source: NodeJS.ProcessEnv): RuntimeConfig =
     databaseUrl: source.DATABASE_URL?.trim(),
     dataDirectory: source.DATA_DIR?.trim() || "/data",
     skipMigrations,
+    edge: resolveEdgeConfig(source.MATTRAX_EDGE, source.MATTRAX_EDGE_ORIGIN_SECRET),
   });
 
   // Database URL syntax and TLS mode are host configuration too. Fail before

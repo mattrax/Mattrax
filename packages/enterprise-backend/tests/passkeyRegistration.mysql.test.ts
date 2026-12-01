@@ -65,7 +65,6 @@ const startMysqlFixture = async (): Promise<MysqlFixture> => {
       image text,
       default_tenant_id varchar(255),
       disabled boolean NOT NULL DEFAULT false,
-      superadmin boolean NOT NULL DEFAULT false,
       source varchar(16) NOT NULL DEFAULT 'manual',
       totp_enabled boolean NOT NULL DEFAULT false,
       passkey_enabled boolean NOT NULL DEFAULT false,

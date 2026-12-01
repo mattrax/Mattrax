@@ -1,11 +1,10 @@
-import { Effect, identity, Layer, Option, Schema } from "effect";
-import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
-import {
-  BillingInvoicesResponse,
-  BillingSummary,
-  EnterpriseStripeError,
-} from "@mattrax/enterprise-domain";
+import { Effect, identity as identityEffect, Layer, Schema } from "effect";
+import { FetchHttpClient, HttpClient } from "effect/http";
+import { BillingInvoicesResponse, BillingSummary } from "@mattrax/enterprise-domain";
 import type { BillingOperations } from "./billingService.ts";
+import type { BillingTransport } from "./billingHttp.ts";
+import { BillingUrl, decodeBillingBody, postBillingJson } from "./billingHttp.ts";
+import type { DeploymentRequestSigner } from "./deploymentIdentity.ts";
 
 /**
  * Billing for a self-hosted deployment.
@@ -23,27 +22,12 @@ export type RemoteBillingOptions = {
   readonly licenseKey: string;
   /** Public origin of this deployment, used for Stripe return URLs. */
   readonly origin: string;
+  /** Optional Ed25519 identity used to sign usage and heartbeat calls. */
+  readonly identity?: DeploymentRequestSigner;
   /** Injected fetch seam for tests; production uses the shared HttpClient. */
   readonly fetch?: typeof globalThis.fetch;
   /** Shared Effect transport supplied by the composition root. */
   readonly httpClient?: HttpClient.HttpClient;
-};
-
-const BillingUrl = Schema.Struct({ url: Schema.String, quantity: Schema.optional(Schema.Number) });
-
-const ErrorBody = Schema.Struct({ message: Schema.optional(Schema.String) });
-
-/** Licence calls are routine and must fail fast rather than pin a request. */
-export const BILLING_REQUEST_TIMEOUT_MS = 15_000;
-
-const failure = (message: string) => new EnterpriseStripeError({ message });
-
-const endpoint = (base: string, path: string) => {
-  const url = new URL(path, base.endsWith("/") ? base : `${base}/`);
-
-  if (url.protocol !== "https:") throw new Error("MATTRAX_SERVICES_URL must be an https: URL");
-
-  return url.toString();
 };
 
 const fetchClientLayer = (fetchImpl: typeof globalThis.fetch) =>
@@ -53,74 +37,61 @@ export const makeRemoteBillingService = ({
   url,
   licenseKey,
   origin,
+  identity,
   fetch,
   httpClient,
 }: RemoteBillingOptions): BillingOperations => {
-  const post = (
-    path: string,
-    body: Readonly<Record<string, Schema.Json>>,
-  ): Effect.Effect<Schema.Json | undefined, EnterpriseStripeError> =>
-    Effect.gen(function* () {
-      const target = yield* Effect.try({
-        try: () => endpoint(url, path),
-        catch: (cause) => failure(cause instanceof Error ? cause.message : "Invalid billing URL"),
-      });
+  const transport: BillingTransport = {
+    baseUrl: url,
+    token: licenseKey,
+    invalidUrl: "MATTRAX_SERVICES_URL must be an https: URL",
+    unavailable: "The billing service is unavailable. Try again shortly.",
+    rejected: "The billing service rejected the request.",
+    target: "The billing service",
+    notConfiguredOn503: true,
+    // The licence server scopes every call to the calling deployment. The
+    // public identity travels with the body so the first usage call can
+    // register the key before its signature is checked.
+    wrap: (body: Readonly<Record<string, Schema.Json>>) => ({
+      ...body,
+      origin,
+      ...(identity
+        ? {
+            identity: {
+              publicKey: identity.publicKey,
+              fingerprint: identity.fingerprint,
+            },
+          }
+        : {}),
+    }),
+    ...(identity ? { sign: identity } : {}),
+    // Services only verifies these routes; signing others would advertise a
+    // guarantee the receiver does not enforce.
+    signPaths: ["/api/platform/billing/usage"],
+  };
 
-      const client =
-        httpClient ?? Option.getOrUndefined(yield* Effect.serviceOption(HttpClient.HttpClient));
+  const post = (path: string, body: Readonly<Record<string, Schema.Json>>) => {
+    const effect = postBillingJson(transport, path, body);
+    const provided = httpClient
+      ? Effect.provideService(effect, HttpClient.HttpClient, httpClient)
+      : effect;
 
-      if (!client) return yield* Effect.fail(failure("The billing HTTP client is not configured."));
+    return provided.pipe(fetch ? Effect.provide(fetchClientLayer(fetch)) : identityEffect);
+  };
 
-      // The deadline covers the response body as well as the headers.
-      const exchange = Effect.gen(function* () {
-        const response = yield* client.execute(
-          HttpClientRequest.post(target).pipe(
-            HttpClientRequest.bearerToken(licenseKey),
-            HttpClientRequest.acceptJson,
-            HttpClientRequest.bodyText(JSON.stringify({ origin, ...body }), "application/json"),
-          ),
-        );
-
-        return { status: response.status, text: yield* response.text };
-      }).pipe(
-        Effect.mapError(() => failure("The billing service is unavailable. Try again shortly.")),
-        Effect.timeoutOrElse({
-          duration: BILLING_REQUEST_TIMEOUT_MS,
-          orElse: () =>
-            Effect.fail(
-              failure(`The billing service did not answer within ${BILLING_REQUEST_TIMEOUT_MS}ms.`),
-            ),
-        }),
-      );
-
-      const { status, text } = yield* exchange;
-
-      if (status < 200 || status > 299) {
-        const parsed = Option.getOrUndefined(Schema.decodeUnknownOption(ErrorBody)(safeJson(text)));
-
-        return yield* Effect.fail(
-          failure(parsed?.message ?? "The billing service rejected the request."),
-        );
-      }
-
-      return safeJson(text);
-    }).pipe(fetch ? Effect.provide(fetchClientLayer(fetch)) : identity);
-
-  const decode = <A>(schema: Schema.Decoder<A>, value: Schema.Json | undefined) =>
-    Option.match(Schema.decodeUnknownOption(schema)(value), {
-      onNone: () => Effect.fail(failure("The billing service returned an invalid response.")),
-      onSome: (decoded) => Effect.succeed(decoded),
-    });
+  const decode = <A>(codec: Schema.Decoder<A>, value: Schema.Json | undefined) =>
+    decodeBillingBody(codec, value, "The billing service returned an invalid response.");
 
   return {
-    summary: () =>
+    summary: Effect.fn("BillingOperations.summary")(() =>
       Effect.gen(function* () {
         const body = yield* post("/api/platform/billing/summary", {});
 
         return yield* decode(BillingSummary, body);
       }),
+    ),
 
-    portal: ({ returnUrl }) =>
+    portal: Effect.fn("BillingOperations.portal")(({ returnUrl }) =>
       Effect.gen(function* () {
         const body = yield* post("/api/platform/billing/portal", {
           returnUrl: returnUrl ?? null,
@@ -130,8 +101,9 @@ export const makeRemoteBillingService = ({
 
         return { url: decoded.url };
       }),
+    ),
 
-    checkout: ({ tenantId, request }) =>
+    checkout: Effect.fn("BillingOperations.checkout")(({ tenantId, request }) =>
       Effect.gen(function* () {
         const body = yield* post("/api/platform/billing/checkout", {
           tenantId,
@@ -142,29 +114,28 @@ export const makeRemoteBillingService = ({
 
         return { url: decoded.url, quantity: decoded.quantity ?? 1 };
       }),
+    ),
 
-    invoices: () =>
+    invoices: Effect.fn("BillingOperations.invoices")(() =>
       Effect.gen(function* () {
         const body = yield* post("/api/platform/billing/invoices", {});
 
         return yield* decode(BillingInvoicesResponse, body);
       }),
+    ),
 
-    reportUsage: ({ deviceCount, tenantCount }) =>
+    reportUsage: Effect.fn("BillingOperations.reportUsage")(({ deviceCount, tenantCount }) =>
       post("/api/platform/billing/usage", { deviceCount, tenantCount }).pipe(Effect.asVoid),
+    ),
 
-    renameTenant: () => Effect.void,
+    renameTenant: Effect.fn("BillingOperations.renameTenant")(() => Effect.void),
 
-    preflightTenantDeletion: () => Effect.void,
+    preflightTenantDeletion: Effect.fn("BillingOperations.preflightTenantDeletion")(
+      () => Effect.void,
+    ),
 
-    cancelTenant: () => Effect.succeed("none"),
+    cancelTenant: Effect.fn("BillingOperations.cancelTenant")(() =>
+      Effect.succeed("none" as const),
+    ),
   };
-};
-
-const safeJson = (text: string): Schema.Json | undefined => {
-  try {
-    return Option.getOrUndefined(Schema.decodeUnknownOption(Schema.Json)(JSON.parse(text)));
-  } catch {
-    return undefined;
-  }
 };

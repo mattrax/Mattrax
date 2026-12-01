@@ -24,6 +24,8 @@ export { Db, type EnterpriseDb } from "./db.ts";
 
 export { isUniqueViolationForConstraint } from "./sqlErrors.ts";
 
+export { assertTenantOwnsIds, type TenantOwnedTable } from "./tenantOwnership.ts";
+
 export {
   markAndroidRestrictedSoftwarePolicyDelivered,
   recordRestrictedSoftwareEnforcement,
@@ -99,3 +101,16 @@ export {
   billingUsageForOrganization,
   deploymentUsage,
 } from "./billingUsage.ts";
+
+export {
+  DEPLOYMENT_IDENTITY_ROW_ID,
+  DeploymentIdentityError,
+  ensureDeploymentIdentity,
+  generateDeploymentIdentity,
+  loadDeploymentIdentityRow,
+  openDeploymentIdentityPrivateKey,
+  rotateDeploymentIdentity,
+  type DeploymentIdentityPublic,
+  type DeploymentIdentityRow,
+  type DeploymentIdentityRuntime,
+} from "./deploymentIdentity.ts";

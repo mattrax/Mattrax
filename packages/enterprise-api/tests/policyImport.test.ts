@@ -6,7 +6,14 @@ import {
   EnterprisePermissionDenied,
 } from "@mattrax/enterprise-domain";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
-import { makeDb, request, runEffect, schema } from "./helpers.js";
+import {
+  makeDb,
+  request,
+  runEffect,
+  schema,
+  makeTestR2,
+  makeTestEnterpriseConfig,
+} from "./helpers.js";
 
 const origin = "https://enterprise.test";
 
@@ -45,16 +52,18 @@ const makeContext = () => {
     requireStepUp: () => Effect.void,
   };
 
-  const service = createEnterpriseService({
-    db,
-    schema,
-    origin,
-    // SAFETY: these tests never reach R2; the service only stores the binding.
-    storage: {} as any,
-    // SAFETY: the fake only implements the auth methods these tests exercise.
-    auth: auth as any,
-    authSecret: "policy-import-test-secret",
-  });
+  const service = createEnterpriseService(
+    makeTestEnterpriseConfig({
+      db,
+      schema,
+      origin,
+      // SAFETY: these tests never reach R2; the service only stores the binding.
+      r2: makeTestR2(),
+      // SAFETY: the fake only implements the auth methods these tests exercise.
+      auth: auth as any,
+      authSecret: "policy-import-test-secret",
+    }),
+  );
 
   return { db, service, user };
 };

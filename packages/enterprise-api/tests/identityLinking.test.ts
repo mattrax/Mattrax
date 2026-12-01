@@ -9,7 +9,14 @@ import {
 } from "@mattrax/enterprise-domain";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
 import { permissionForMethod } from "@mattrax/enterprise-identity";
-import { makeDb, request, runEffect, schema } from "./helpers.js";
+import {
+  makeDb,
+  request,
+  runEffect,
+  schema,
+  makeTestR2,
+  makeTestEnterpriseConfig,
+} from "./helpers.js";
 
 const origin = "https://enterprise.test";
 
@@ -79,16 +86,18 @@ const makeContext = (options: { role?: string; tenantIds?: ReadonlyArray<string>
     },
   };
 
-  const service = createEnterpriseService({
-    db,
-    schema,
-    origin,
-    // SAFETY: this test never reaches R2; the service only stores the binding.
-    storage: {} as any,
-    // SAFETY: the fake implements only the auth methods this path exercises.
-    auth: auth as any,
-    authSecret: "identity-linking-test-secret",
-  });
+  const service = createEnterpriseService(
+    makeTestEnterpriseConfig({
+      db,
+      schema,
+      origin,
+      // SAFETY: this test never reaches R2; the service only stores the binding.
+      r2: makeTestR2(),
+      // SAFETY: the fake implements only the auth methods this path exercises.
+      auth: auth as any,
+      authSecret: "identity-linking-test-secret",
+    }),
+  );
 
   return { db, service, user, stepUps };
 };

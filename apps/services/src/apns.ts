@@ -1,25 +1,27 @@
 import { ByteSize, Clock, Effect, Layer, Option, Schema } from "effect";
 import { HttpIncomingMessage, HttpRouter, HttpServerResponse } from "effect/http";
 import type { HttpServerRequest } from "effect/http";
+import { ApnsRelayPushRequest, describeApnsFailure } from "@mattrax/apns";
 import type { ApnsPushTransport } from "@mattrax/apns";
 import type { RelayAnalytics, RelayAnalyticsAuth } from "./analytics.ts";
 import { verifyRelaySignature } from "./relayAuth.ts";
 
 const maxBodySize = ByteSize.kibibytes(64);
 
-const ApnsBody = Schema.Struct({
-  pushToken: Schema.String,
-  pushMagic: Schema.String,
-  topic: Schema.String,
-  certPem: Schema.String,
-  privateKeyPem: Schema.String,
-});
-
-const ApnsBodyJson = Schema.fromJsonString(ApnsBody);
+const ApnsBodyJson = Schema.fromJsonString(ApnsRelayPushRequest);
 
 const json = (body: Schema.Json, status = 200) => HttpServerResponse.jsonUnsafe(body, { status });
 
 const problem = (message: string, status: number) => json({ message }, status);
+
+/**
+ * Upstream APNs/relay diagnostics can contain vendor HTML, addresses, push
+ * identifiers or credentials. The response is persisted as a device error and
+ * shown to administrators, so it is redacted (shared with the push consumer)
+ * before leaving the service.
+ */
+const describePushFailure = (cause: unknown): string =>
+  describeApnsFailure(cause, "APNs relay failed");
 
 type ApnsRoutesOptions<E, R> = {
   readonly token?: string;
@@ -81,7 +83,7 @@ export const apnsRoutes = <E, R>(options: ApnsRoutesOptions<E, R>) => {
       return yield* Effect.match(options.transport.push(input), {
         onFailure: (error) => {
           options.analytics.push(deployment, "error");
-          const message = error instanceof Error ? error.message : "APNs relay failed";
+          const message = describePushFailure(error);
 
           return problem(message, /timed out/i.test(message) ? 504 : 502);
         },

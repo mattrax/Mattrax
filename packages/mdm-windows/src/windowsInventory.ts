@@ -9,9 +9,10 @@
  * Pure functions only: `windowsManagementCheckin` owns persistence.
  */
 
-import { Option, Schema } from "effect";
+import { Schema } from "effect";
 import { shouldApplyReportedName } from "@mattrax/enterprise-domain";
 import type { DeviceApplicationRecord } from "@mattrax/enterprise-core";
+import type { WindowsManagementRequest } from "@mattrax/management-backend";
 
 /** How often a device is asked for a fresh inventory snapshot. */
 export const WINDOWS_INVENTORY_REFRESH_MS = 6 * 60 * 60 * 1000;
@@ -173,51 +174,18 @@ const PLACEHOLDER_SERIALS = new Set([
   "unknown",
 ]);
 
-const ResultsItem = Schema.Struct({
-  source: Schema.optional(
-    Schema.Struct({ locURI: Schema.optional(Schema.Json) }).pipe(
-      Schema.annotate({ identifier: "ResultSource" }),
-    ),
-  ),
-  target: Schema.optional(
-    Schema.Struct({ locURI: Schema.optional(Schema.Json) }).pipe(
-      Schema.annotate({ identifier: "ResultTarget" }),
-    ),
-  ),
-  data: Schema.optional(Schema.Json),
-});
-
-const ResultsEntry = Schema.Struct({
-  cmdRef: Schema.optional(Schema.Json),
-  items: Schema.optional(Schema.Array(ResultsItem)),
-});
-
-const textValue = (value: Schema.Json | undefined): string | undefined => {
-  if (Schema.is(Schema.String)(value)) return value.trim();
-
-  if (Schema.is(Schema.Number)(value) && Number.isFinite(value)) return String(value);
-
-  return undefined;
-};
-
-const locURI = (value: Schema.Json | undefined): string | undefined => {
-  const parsed = Schema.decodeUnknownOption(
-    Schema.Struct({ locURI: Schema.optional(Schema.Json) }),
-  )(value);
-
-  return Option.isSome(parsed) ? textValue(parsed.value.locURI) : undefined;
-};
+const textValue = (value: string | undefined): string | undefined => value?.trim();
 
 /**
  * Flatten the device's `<Results>` blocks into an OMA-URI -> value map.
  *
  * A result item normally carries `Source/LocURI`; when it does not, the server
  * `CmdRef` identifies which inventory `Get` produced it because those command
- * ids are deterministic. Unknown entries are ignored rather than failing the
- * check-in, so one malformed item cannot drop the rest of the report.
+ * ids are deterministic. An item without a usable URI is skipped rather than
+ * failing the check-in, so one unusable item cannot drop the rest of the report.
  */
 export const windowsInventoryValues = (
-  results: ReadonlyArray<unknown> | undefined,
+  results: WindowsManagementRequest["results"],
   requests: ReadonlyArray<WindowsInventoryRequest> = WINDOWS_INVENTORY_REQUESTS,
 ): ReadonlyMap<string, string> => {
   const values = new Map<string, string>();
@@ -228,14 +196,11 @@ export const windowsInventoryValues = (
       : requestedUriByCommandId(requests);
 
   for (const entry of results ?? []) {
-    const parsed = Schema.decodeUnknownOption(ResultsEntry)(entry);
-
-    if (Option.isNone(parsed)) continue;
-    const commandId = textValue(parsed.value.cmdRef);
+    const commandId = textValue(entry.cmdRef);
     const fallbackURI = commandId ? fallbackURIs.get(commandId) : undefined;
 
-    for (const item of parsed.value.items ?? []) {
-      const uri = locURI(item.source) ?? locURI(item.target) ?? fallbackURI;
+    for (const item of entry.items ?? []) {
+      const uri = textValue(item.source?.locURI) ?? textValue(item.target?.locURI) ?? fallbackURI;
       const data = textValue(item.data);
 
       // An answered node with an empty value is meaningful for security and

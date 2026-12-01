@@ -11,6 +11,7 @@ import { isCacheablePublicPage } from "~/lib/public-routes";
 import { SESSION_PRESENCE_MAX_AGE_SECONDS, sessionPresenceSetCookie } from "~/lib/session-presence";
 import { postHogEnvironment, setPostHogConfig } from "~/lib/posthog-config-store";
 import { setSupportConfig } from "~/lib/support-config-store";
+import { setDeploymentConfig } from "~/lib/deployment-config-store";
 import { DEPLOYMENT_ID } from "~/lib/deployment";
 import {
   expireSsrToken,
@@ -165,11 +166,15 @@ const middleware: StartMiddleware = async (event, next) => {
   const posthogKey = bindings.POSTHOG_KEY?.trim();
 
   setSupportConfig(event.request, { url: bindings.SUPPORT_URL?.trim() ?? "" });
+  setDeploymentConfig(event.request, { cloud: bindings.MATTRAX_CLOUD });
 
   if (posthogKey)
     setPostHogConfig(event.request, {
       key: posthogKey,
-      host: bindings.POSTHOG_HOST?.trim() || "https://us.i.posthog.com",
+      host:
+        bindings.POSTHOG_PROXY_URL?.trim() ||
+        bindings.POSTHOG_HOST?.trim() ||
+        "https://us.i.posthog.com",
       environment: postHogEnvironment(new URL(event.request.url).hostname),
       release: DEPLOYMENT_ID,
       deploymentId: DEPLOYMENT_ID,

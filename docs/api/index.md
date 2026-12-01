@@ -85,6 +85,7 @@ Errors are tagged objects with an HTTP status:
 | `EnterpriseStripeError`   | 502    | Stripe failure                             |
 | `EnterpriseUpstreamError` | 502    | Vendor/upstream failure                    |
 | `EnterpriseDbError`       | 500    | Database failure                           |
+| `EnterpriseInternal`      | 500    | Unexpected failure; the API's 500 fallback |
 
 Use the `x-request-id` response header when reporting a failure.
 

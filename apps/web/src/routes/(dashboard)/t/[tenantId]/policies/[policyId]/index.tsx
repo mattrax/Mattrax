@@ -1,5 +1,6 @@
 import { Checkbox } from "@mattrax/ui";
 import { useParams } from "@solidjs/router";
+import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useNavigate } from "~/lib/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import {
@@ -12,24 +13,22 @@ import { createEffect, createSignal, createUniqueId, For, Show } from "solid-js"
 import {
   ErrorText,
   Field,
-  formatDate,
   Page,
   PageBreadcrumbs,
   PageHeader,
   Panel,
   QueryError,
-  relativeTime,
   SkeletonRows,
 } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import MobileconfigPreview from "~/components/mdm/mobileconfig-preview";
 import PolicyProgressBar from "~/components/mdm/policy-progress";
 import PolicyViewTabs from "~/components/mdm/policy-view-tabs";
-import { ScopeTagAssignmentEditor } from "~/components/scope-tags/scope-tag-select";
-import { Badge } from "~/components/ui/badge";
-import { Button } from "~/components/ui/button";
+import { Badge } from "@mattrax/ui";
+import { Button } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
-import { Input } from "~/components/ui/input";
-import PasswordInput from "~/components/ui/password-input";
+import { Input } from "@mattrax/ui";
+import { PasswordInput } from "@mattrax/ui";
 import {
   Dialog,
   DialogContent,
@@ -37,7 +36,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "~/components/ui/dialog";
+} from "@mattrax/ui";
 import {
   Activity,
   ChevronDown,
@@ -46,7 +45,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Wifi,
-} from "~/components/ui/icons";
+} from "~/components/ui/app-icons";
 import StaleWriteBanner from "~/components/stale-write-banner";
 import { toast } from "~/components/toast";
 import { enterprise, enterpriseKeys } from "~/lib/enterprise";
@@ -86,7 +85,7 @@ import {
   windowsWifiConfiguration,
 } from "~/lib/policy-designer/presets";
 import type { WifiSecurity } from "~/lib/policy-designer/presets";
-import { preloadPage } from "~/lib/page-data";
+import { preloadPageWithPermissions } from "~/lib/route-preload";
 import { queryClient } from "~/lib/query-client";
 import { enterpriseQueries } from "~/lib/enterprise";
 
@@ -207,16 +206,38 @@ const describe = (kind: string, data: Schema.Json | undefined) => {
 
     return {
       title: kindLabel(kind),
-      subtitle: [
-        isString(record.subject) ? record.subject : "Certificate identity",
-        isString(record.notAfter)
-          ? `expires ${new Date(record.notAfter).toLocaleDateString()}`
-          : null,
-        renewal ? `renewal due ${renewal.toLocaleDateString()}` : null,
-        isString(record.template) ? `template ${record.template}` : null,
-      ]
-        .filter(Boolean)
-        .join(" · "),
+      subtitle: (
+        <>
+          {isString(record.subject) ? record.subject : "Certificate identity"}
+          <Show when={isString(record.notAfter) ? record.notAfter : undefined}>
+            {(notAfter) => (
+              <>
+                {" · expires "}
+                <TimeHoverCard
+                  label="Certificate expires"
+                  value={notAfter()}
+                  display="local"
+                  class="inline w-auto"
+                />
+              </>
+            )}
+          </Show>
+          <Show when={renewal}>
+            {(due) => (
+              <>
+                {" · renewal due "}
+                <TimeHoverCard
+                  label="Renewal due"
+                  value={due().toISOString()}
+                  display="local"
+                  class="inline w-auto"
+                />
+              </>
+            )}
+          </Show>
+          {isString(record.template) ? ` · template ${record.template}` : ""}
+        </>
+      ),
       collections: [],
       platforms: [platformForKind(kind)],
     };
@@ -320,25 +341,39 @@ const kindLabel = (kind: string) => {
 };
 
 export const route = {
-  preload: ({
-    params,
-    intent,
-  }: {
-    params: { tenantId?: string; policyId?: string };
-    intent: string;
-  }) => {
-    const tenantId = params.tenantId;
-    const policyId = params.policyId;
+  preload: (args: RoutePreloadFuncArgs) => {
+    const { tenantId, policyId } = args.params;
 
-    if (intent === "initial" || !tenantId || !policyId) return;
+    if (!tenantId || !policyId) return;
 
-    return preloadPage([
-      () => queryClient.ensureQueryData(enterpriseQueries.item(tenantId, "policy", policyId)),
-      () =>
-        queryClient.ensureQueryData({
-          queryKey: [...enterpriseKeys.item(tenantId, "policy", policyId), "deployments"],
-          queryFn: () => enterprise.listPolicyDeployments(tenantId, policyId),
-        }),
+    return preloadPageWithPermissions(args, [
+      {
+        permission: "policies.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.item(tenantId, "policy", policyId)),
+      },
+      {
+        permission: "policies.read",
+        load: () =>
+          queryClient.ensureQueryData({
+            queryKey: [...enterpriseKeys.item(tenantId, "policy", policyId), "deployments"],
+            queryFn: () => enterprise.listPolicyDeployments(tenantId, policyId),
+          }),
+      },
+      {
+        permission: "policies.read",
+        load: () =>
+          queryClient.ensureQueryData(
+            enterpriseQueries.policyDeployment(tenantId, policyId, "latest", { limit: 1 }),
+          ),
+      },
+      {
+        permission: "policies.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.policyScope(tenantId, policyId)),
+      },
+      {
+        permission: "management.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.android(tenantId)),
+      },
     ]);
   },
 };
@@ -488,6 +523,7 @@ export default function PolicyDetailPage() {
    * diff emits a Delete for every OMA-URI that disappeared.
    */
   const setEnabled = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: (next: boolean) =>
       enterprise.patchPolicy(params.tenantId, params.policyId, {
         enabled: next,
@@ -519,6 +555,7 @@ export default function PolicyDetailPage() {
   }));
 
   const addConfigurations = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: (configurations: PolicyConfigurations) =>
       enterprise.patchPolicy(params.tenantId, params.policyId, {
         configurations,
@@ -541,6 +578,7 @@ export default function PolicyDetailPage() {
   }));
 
   const dup = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.duplicatePolicy(params.tenantId, params.policyId),
     onSuccess: ({ id }) => {
       navigate(`/t/${params.tenantId}/policies/${id}`);
@@ -549,6 +587,7 @@ export default function PolicyDetailPage() {
   }));
 
   const del = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () =>
       enterprise.deletePolicies(params.tenantId, params.policyId ? [params.policyId] : []),
     onMutate: async () => {
@@ -603,6 +642,7 @@ export default function PolicyDetailPage() {
   };
 
   const rollback = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: (deploymentId: string) =>
       enterprise.rollbackPolicy(params.tenantId, params.policyId, deploymentId),
     onSuccess: () => {
@@ -619,6 +659,7 @@ export default function PolicyDetailPage() {
   }));
 
   const sync = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.syncPolicies(params.tenantId, [params.policyId!]),
     onSuccess: () => toast.success("Policy sync requested"),
     onError: (error) =>
@@ -665,6 +706,7 @@ export default function PolicyDetailPage() {
   };
 
   const saveLockScreen = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: (value: { message: string; includeAssetTag: boolean }) =>
       enterprise.patchPolicy(params.tenantId, params.policyId, {
         configurations: {
@@ -691,6 +733,7 @@ export default function PolicyDetailPage() {
   }));
 
   const removeLockScreen = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () =>
       enterprise.patchPolicy(params.tenantId, params.policyId, {
         configurations: { [LOCK_SCREEN_KIND]: null },
@@ -760,19 +803,20 @@ export default function PolicyDetailPage() {
             <Badge variant="outline">
               Priority <span class="tabular-nums text-foreground">{row()?.priority ?? 0}</span>
             </Badge>
-            <span class="text-xs">Updated {relativeTime(row()?.updatedAt)}</span>
+            <span class="text-xs">
+              Updated{" "}
+              <TimeHoverCard
+                label="Updated"
+                value={row()?.updatedAt}
+                fallback="unknown"
+                class="inline w-auto"
+              />
+            </span>
           </Show>
         }
         actions={
           <Show when={writable()}>
             <>
-              <Button
-                as="a"
-                variant="outline"
-                href={`/t/${params.tenantId}/policies/import?policy=${params.policyId}`}
-              >
-                Import
-              </Button>
               <Button variant="outline" onClick={() => sync.mutate()} disabled={sync.isPending}>
                 {sync.isPending ? "Syncing…" : "Sync"}
               </Button>
@@ -809,14 +853,14 @@ export default function PolicyDetailPage() {
           >
             <Field label="Name">
               <Input
-                disabled={!writable()}
+                disabled={!writable() || !seeded()}
                 value={name()}
                 onInput={(e) => setName(e.currentTarget.value)}
               />
             </Field>
             <Field label="Notes">
               <textarea
-                disabled={!writable()}
+                disabled={!writable() || !seeded()}
                 class={textareaClass}
                 value={notes()}
                 onInput={(e) => setNotes(e.currentTarget.value)}
@@ -828,7 +872,7 @@ export default function PolicyDetailPage() {
                 type="number"
                 min="0"
                 step="1"
-                disabled={!writable()}
+                disabled={!writable() || !seeded()}
                 value={priority()}
                 onInput={(e) => {
                   const next = e.currentTarget.value;
@@ -887,17 +931,6 @@ export default function PolicyDetailPage() {
               </Button>
             </Show>
           </form>
-        </Panel>
-
-        <Panel
-          title="Scope tags"
-          description="Limit which delegated administrators can see and change this policy."
-        >
-          <ScopeTagAssignmentEditor
-            tenantId={params.tenantId!}
-            resourceType="policy"
-            resourceIds={[params.policyId!]}
-          />
         </Panel>
 
         <Panel
@@ -1353,9 +1386,12 @@ export default function PolicyDetailPage() {
                           Version {deployment.version}
                         </Badge>
                       </a>
-                      <span class="truncate text-muted-foreground">
-                        {formatDate(deployment.createdAt)}
-                      </span>
+                      <TimeHoverCard
+                        label="Deployed"
+                        value={deployment.createdAt}
+                        display="local"
+                        class="w-auto truncate text-xs text-muted-foreground"
+                      />
                     </span>
                     <Show when={writable()}>
                       <Button

@@ -18,6 +18,7 @@
  */
 import { createHash } from "node:crypto";
 import mysql from "mysql2/promise";
+import { Schema } from "effect";
 
 const args = process.argv.slice(2);
 
@@ -529,11 +530,15 @@ const seed = async () => {
   );
 };
 
+const QuestionRows = Schema.Array(Schema.Struct({ Value: Schema.String }));
+
+const ProxyQuestions = Schema.Struct({ queries: Schema.optional(Schema.Number) });
+
 /** Count queries without the proxy by reading the server's global counter. */
 const globalQuestions = async (): Promise<number | undefined> => {
   try {
     const [rows] = await connection.query("SHOW GLOBAL STATUS LIKE 'Questions'");
-    const row = (rows as Array<{ Value: string }>)[0];
+    const row = Schema.decodeUnknownSync(QuestionRows)(rows)[0];
 
     return row ? Number(row.Value) : undefined;
   } catch {
@@ -553,7 +558,7 @@ const proxy = async (
 
     if (!response.ok) return {};
 
-    return (await response.json()) as { queries?: number };
+    return Schema.decodeUnknownSync(ProxyQuestions)(await response.json());
   } catch {
     return {};
   }

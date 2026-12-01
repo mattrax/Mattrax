@@ -1,3 +1,4 @@
+import type { DirectorySyncCounts } from "@mattrax/enterprise-domain/client";
 import { describe, expect, it } from "vitest";
 import {
   DIRECTORY_SYNC_STALE_MS,
@@ -6,7 +7,6 @@ import {
   formatDirectorySyncCounts,
   shouldPollDirectorySync,
 } from "./directory-sync";
-import type { DirectorySyncCounts } from "./directory-sync";
 
 const counts: DirectorySyncCounts = { users: 12, groups: 3, domains: 2 };
 

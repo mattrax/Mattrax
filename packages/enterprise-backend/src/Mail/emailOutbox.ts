@@ -1,8 +1,10 @@
+import { OutboxMessageId } from "@mattrax/crypto";
 import { and, asc, eq, inArray, isNull, lt, lte, or } from "drizzle-orm";
 import { Effect, Option, Schema } from "effect";
 import { ACCOUNT_AUDIT } from "../Account/accountAudit.ts";
 import { schema as s } from "../schema.ts";
 import type { EnterpriseDb } from "../schema.ts";
+import { EmailFailure } from "@mattrax/email";
 import type { EmailTransport, OutboundEmailMessage } from "@mattrax/email";
 
 /**
@@ -111,7 +113,7 @@ export type EnqueueEmailInput = {
 
 export type EnqueueEmailOutcome = "queued" | "duplicate" | "failed";
 
-const outboxId = () => crypto.randomUUID().replaceAll("-", "").slice(0, 24);
+const outboxId = () => OutboxMessageId.make();
 
 /**
  * One-line, secret-free failure description. Provider adapters only ever throw
@@ -447,12 +449,22 @@ const deliverOutboxRow = (
 
     const payload = Option.getOrNull(Schema.decodeUnknownOption(EmailOutboxPayload)(row.payload));
 
-    const failure = payload
+    const delivery = payload
       ? yield* transport.send(payload).pipe(
-          Effect.as(null),
-          Effect.catch((error) => Effect.succeed(describeFailure(error))),
+          Effect.as({ ok: true as const }),
+          Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
         )
-      : "stored message could not be read";
+      : ({ ok: false as const, error: new Error("stored message could not be read") } as const);
+
+    const failure = delivery.ok ? null : describeFailure(delivery.error);
+
+    // A typed transport failure can say the provider will reject the same
+    // message forever (bad credentials, invalid recipient). Do not burn the
+    // remaining backoff schedule on it.
+    const nonRetryable =
+      !delivery.ok &&
+      delivery.error instanceof EmailFailure &&
+      delivery.error.retryable === false;
 
     if (failure === null) {
       yield* db
@@ -468,7 +480,7 @@ const deliverOutboxRow = (
       return "sent" as const;
     }
 
-    const exhausted = attempts >= maxAttempts;
+    const exhausted = attempts >= maxAttempts || nonRetryable;
 
     yield* db
       .update(s.emailOutbox)

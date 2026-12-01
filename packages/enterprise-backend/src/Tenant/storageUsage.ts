@@ -1,4 +1,5 @@
-import type { R2Bucket } from "@mattrax/enterprise-core";
+import { Effect } from "effect";
+import { R2 } from "@mattrax/enterprise-core";
 import type {
   StorageCategory,
   StorageCategoryId,
@@ -48,79 +49,80 @@ const emptyTotals = (): Totals => ({ bytes: 0, objects: 0, growthBytes: 0, growt
  * live under the prefixes owned by the tenant, so listing never touches another
  * tenant's data or the readiness probe.
  */
-export const collectTenantStorageUsage = async (
-  bucket: R2Bucket,
+export const collectTenantStorageUsage = (
   organizationId: string,
   now: Date = new Date(),
-): Promise<StorageUsageResponse> => {
-  const totals = new Map<StorageCategoryId, Totals>(
-    categories.map((category) => [category.id, emptyTotals()]),
-  );
-  const largest: StorageObject[] = [];
-  let scanned = 0;
-  let truncated = false;
+): Effect.Effect<StorageUsageResponse, unknown, R2> =>
+  Effect.gen(function* () {
+    const bucket = yield* R2;
+    const totals = new Map<StorageCategoryId, Totals>(
+      categories.map((category) => [category.id, emptyTotals()]),
+    );
+    const largest: StorageObject[] = [];
+    let scanned = 0;
+    let truncated = false;
 
-  const growthCutoff = now.getTime() - GROWTH_WINDOW_MS;
+    const growthCutoff = now.getTime() - GROWTH_WINDOW_MS;
 
-  scan: for (const prefix of tenantObjectPrefixes(organizationId)) {
-    const category = categoryForPrefix(prefix);
-    const categoryTotals = totals.get(category)!;
-    let cursor: string | undefined;
+    scan: for (const prefix of tenantObjectPrefixes(organizationId)) {
+      const category = categoryForPrefix(prefix);
+      const categoryTotals = totals.get(category)!;
+      let cursor: string | undefined;
 
-    do {
-      const page = await bucket.list({
-        prefix,
-        cursor,
-        limit: PAGE_SIZE,
-        include: ["customMetadata"],
-      });
-
-      for (const object of page.objects) {
-        const uploaded = new Date(object.uploaded);
-        const recent = !Number.isNaN(uploaded.getTime()) && uploaded.getTime() >= growthCutoff;
-        const fileName = object.customMetadata?.fileName?.trim();
-
-        categoryTotals.bytes += object.size;
-        categoryTotals.objects += 1;
-        scanned += 1;
-
-        if (recent) {
-          categoryTotals.growthBytes += object.size;
-          categoryTotals.growthObjects += 1;
-        }
-
-        largest.push({
-          key: object.key,
-          ...(fileName ? { fileName } : {}),
-          category,
-          bytes: object.size,
-          uploadedAt: uploaded.toISOString(),
+      do {
+        const page = yield* bucket.list({
+          prefix,
+          cursor,
+          limit: PAGE_SIZE,
+          include: ["customMetadata"],
         });
 
-        if (scanned >= STORAGE_SCAN_MAX_OBJECTS) {
-          truncated = true;
-          break scan;
+        for (const object of page.objects) {
+          const uploaded = new Date(object.uploaded);
+          const recent = !Number.isNaN(uploaded.getTime()) && uploaded.getTime() >= growthCutoff;
+          const fileName = object.customMetadata?.fileName?.trim();
+
+          categoryTotals.bytes += object.size;
+          categoryTotals.objects += 1;
+          scanned += 1;
+
+          if (recent) {
+            categoryTotals.growthBytes += object.size;
+            categoryTotals.growthObjects += 1;
+          }
+
+          largest.push({
+            key: object.key,
+            ...(fileName ? { fileName } : {}),
+            category,
+            bytes: object.size,
+            uploadedAt: uploaded.toISOString(),
+          });
+
+          if (scanned >= STORAGE_SCAN_MAX_OBJECTS) {
+            truncated = true;
+            break scan;
+          }
         }
-      }
 
-      cursor = page.truncated ? page.cursor : undefined;
-    } while (cursor);
-  }
+        cursor = page.truncated ? page.cursor : undefined;
+      } while (cursor);
+    }
 
-  largest.sort((a, b) => b.bytes - a.bytes || b.uploadedAt.localeCompare(a.uploadedAt));
+    largest.sort((a, b) => b.bytes - a.bytes || b.uploadedAt.localeCompare(a.uploadedAt));
 
-  const summaries: StorageCategory[] = categories.map(({ id, label }) => ({
-    id,
-    label,
-    ...totals.get(id)!,
-  }));
+    const summaries: StorageCategory[] = categories.map(({ id, label }) => ({
+      id,
+      label,
+      ...totals.get(id)!,
+    }));
 
-  return {
-    usedBytes: summaries.reduce((sum, category) => sum + category.bytes, 0),
-    objectCount: scanned,
-    categories: summaries,
-    largest: largest.slice(0, LARGEST_LIMIT),
-    truncated,
-    computedAt: now.toISOString(),
-  };
-};
+    return {
+      usedBytes: summaries.reduce((sum, category) => sum + category.bytes, 0),
+      objectCount: scanned,
+      categories: summaries,
+      largest: largest.slice(0, LARGEST_LIMIT),
+      truncated,
+      computedAt: now.toISOString(),
+    };
+  });

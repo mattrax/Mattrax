@@ -4,7 +4,9 @@ Hosted deployments are driven by `.github/workflows/deploy.yml`, modelled on the
 setup in `oscartbeaumont/shell.build` and the [`cf` CLI](https://github.com/cloudflare/cf).
 
 - Every push to `main` applies production Drizzle migrations and then deploys the
-  API Worker and the dashboard Worker (`pnpm deploy:prod:all`).
+  API Worker and the dashboard Worker (`pnpm deploy:prod:all`). Both Workers
+  must be deployed with `MATTRAX_CLOUD=true`: it hides the self-hosted update
+  check in the dashboard and disables its API endpoints.
 - Every pull request from this repository gets a Worker Preview of both Workers,
   posted as a sticky comment and deleted when the PR closes. Fork PRs and
   Dependabot PRs skip the preview jobs (they cannot read the deployment
@@ -47,7 +49,9 @@ Worker, so they only need to be set once (for example with `cf secrets put`):
 - `AUTH_SECRET`, `TRUSTED_ORIGINS`, the Stripe keys, Apple/Android/Entra
   credentials and `POSTHOG_*` as used by production.
 - `SERVICES_TOKEN` on the API Worker, matching the services deployment. It
-  authorises hosted billing and signs APNs relay requests.
+  authorises hosted billing and signs APNs relay requests from the Cloudflare
+  Worker. The relay stays in the Cloudflare topology until the hosted API moves
+  to the Node/Railway host, which sends APNs directly.
 - `DEV_MAILBOX_SECRET` on **both** Workers. Previews opt into
   `DEV_MAILBOX=true` + `DEV_MAILBOX_ALLOW_REMOTE=true`, which requires this
   secret; it lets a tester read sign-up codes from `/api/debug/emails` without
@@ -67,8 +71,35 @@ relay requests, so the two releases must move together:
 3. Remove the legacy standalone relay secret once Cloud is signing with
    `SERVICES_TOKEN`. The unsupported `apps/apns-relay` host has been retired.
 
-A self-hosted deployment is unaffected: it authenticates the relay and billing
-with `MATTRAX_LICENSE_KEY` and needs no coordinated rollout.
+A self-hosted deployment sends APNs directly and uses `MATTRAX_LICENSE_KEY`
+for billing and optional vendor-signed APNs CSRs. Deploy the services Worker
+and apply its D1 migration before the application image; an app that starts
+first keeps the manual CSR path until the identity route is reachable.
+
+### Hosted API migration (Cloudflare → Railway)
+
+The Cloudflare API Worker cannot attach a different client certificate to a
+per-tenant `fetch`, so hosted APNs delivery continues through the relay while
+it runs on Workers. The Node host used by Railway builds the same runtime with
+`directApns()` and a process-lifetime background queue. See
+[Railway hosting](/operations/railway) and [CloudFront](/operations/cloudfront)
+for the deployment and edge configuration:
+
+1. Point the Railway API at the same MySQL and secrets as the Worker. The Node
+   host does not use R2: object storage is the `/data` volume. Copy the R2
+   objects into `/data/storage` using the same keys before the Node host is
+   authoritative for uploads and backups. Keep `SERVICES_TOKEN` for billing
+   while both hosts run.
+2. Set `MATTRAX_EDGE=cloudfront` and the origin secret on Railway before its
+   public domain is reachable, then put CloudFront in front and move `/api`,
+   `/mdm` and `/scim` traffic to it. Its pushes use each tenant's certificate
+   over HTTP/2 and no longer call the relay.
+3. Drain the Worker, then remove its routes and (once no Worker sends pushes)
+   the relay's `SERVICES_TOKEN` use. Billing still uses the services token.
+
+Roll back by restoring the Worker routes; the relay is stateless and needs no
+migration. Before the Worker serves uploads again, copy `/data/storage` back to
+R2 (same keys). A self-hosted image needs no changes for either step.
 
 ## Cloudflare resources
 

@@ -4,6 +4,7 @@ import path from "node:path";
 /**
  * Collect the deployable pieces of a self-hosted install into one directory:
  *
+ *   server    Node build of the container host (HTTP routing, cron, edge)
  *   api       Node build of the API (shared runtime, Node adapters)
  *   web       Solid SSR Node server and its client assets
  *   migrations Drizzle migrations without editor snapshots
@@ -16,6 +17,8 @@ const [repository = path.resolve(import.meta.dirname, "../../.."), output = "dis
 const outputDirectory = path.resolve(repository, output);
 
 const apiSource = path.join(repository, "apps/docker/dist/node");
+
+const serverSource = path.join(repository, "apps/docker/dist/server");
 
 const webServerSource = path.join(repository, "apps/web/dist/server");
 
@@ -35,6 +38,8 @@ const removeSourceMaps = async (directory: string): Promise<void> => {
     else if (entry.name.endsWith(".map")) await rm(absolute);
   }
 };
+
+await cp(serverSource, path.join(outputDirectory, "server"), { recursive: true });
 
 await cp(apiSource, path.join(outputDirectory, "api"), { recursive: true });
 

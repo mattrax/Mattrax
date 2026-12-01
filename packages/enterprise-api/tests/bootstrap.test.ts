@@ -1,10 +1,18 @@
+import { TenantId } from "@mattrax/crypto";
 import { Effect } from "effect";
 import { ssrSessionFingerprint, ssrTenantPermissions } from "@mattrax/enterprise-domain";
 import { describe, expect, it } from "vitest";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
 import { isAccountMethod, permissionForMethod } from "@mattrax/enterprise-identity";
 import { verifySsrRevision, verifySsrToken } from "@mattrax/enterprise-backend";
-import { makeDb, request, runEffect, schema } from "./helpers.js";
+import {
+  makeDb,
+  request,
+  runEffect,
+  schema,
+  makeTestR2,
+  makeTestEnterpriseConfig,
+} from "./helpers.js";
 
 const origin = "https://enterprise.test";
 
@@ -53,10 +61,13 @@ const makeContext = () => {
   const db = makeDb();
 
   db.store.account.push(user);
-  db.store.organization.push(organization("tenant-a", "Acme"), organization("tenant-b", "Beta"));
+  db.store.organization.push(
+    organization("tn_tenant-a", "Acme"),
+    organization("tn_tenant-b", "Beta"),
+  );
   db.store.member.push(
-    member("member-a", "tenant-a", "owner"),
-    member("member-b", "tenant-b", "member"),
+    member("member-a", "tn_tenant-a", "owner"),
+    member("member-b", "tn_tenant-b", "member"),
   );
 
   const session = {
@@ -81,16 +92,18 @@ const makeContext = () => {
     requireStepUp: () => Effect.void,
   };
 
-  const service = createEnterpriseService({
-    db,
-    schema,
-    origin,
-    // SAFETY: these tests never reach R2; the service only stores the binding.
-    storage: {} as any,
-    // SAFETY: the fake implements only the auth methods bootstrap and `me` use.
-    auth: auth as any,
-    authSecret,
-  });
+  const service = createEnterpriseService(
+    makeTestEnterpriseConfig({
+      db,
+      schema,
+      origin,
+      // SAFETY: these tests never reach R2; the service only stores the binding.
+      r2: makeTestR2(),
+      // SAFETY: the fake implements only the auth methods bootstrap and `me` use.
+      auth: auth as any,
+      authSecret,
+    }),
+  );
 
   return {
     service,
@@ -145,11 +158,13 @@ describe("GET /api/v1/bootstrap", () => {
       emailVerified: true,
       mfaEnabled: false,
     });
-    expect(result.me.tenants.map((tenant) => tenant.id)).toEqual(["tenant-a", "tenant-b"]);
+    expect(result.me.tenants.map((tenant) => tenant.id)).toEqual(["tn_tenant-a", "tn_tenant-b"]);
 
-    expect(result.ssrToken).toEqual(expect.any(String));
+    expect(result.ssrToken).toEqual(expect.stringMatching(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/));
     expect(result.ssrTokenExpiresAt).toBeGreaterThan(Date.now());
-    expect(result.ssrRevision).toEqual(expect.any(String));
+    expect(result.ssrRevision).toEqual(
+      expect.stringMatching(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/),
+    );
     expect(result.ssrRevisionExpiresAt).toBeGreaterThan(Date.now());
 
     const payload = await runEffect(verifySsrToken(authSecret, result.ssrToken!));
@@ -158,7 +173,7 @@ describe("GET /api/v1/bootstrap", () => {
     expect(payload.sid).toBe("session-1");
     expect(payload.ver).toBe("revision-1");
     expect(payload.ch).toBe(await ssrSessionFingerprint(authSecret, "test"));
-    expect(payload.tenants?.map((tenant) => tenant.id)).toEqual(["tenant-a", "tenant-b"]);
+    expect(payload.tenants?.map((tenant) => tenant.id)).toEqual(["tn_tenant-a", "tn_tenant-b"]);
 
     // The revision cookie names the same session and auth revision the token
     // carries; the edge compares these two values before using a warm token.
@@ -190,8 +205,8 @@ describe("GET /api/v1/bootstrap", () => {
     const result = await runEffect(context.service.bootstrap(request(context.headers)));
     const payload = await runEffect(verifySsrToken(authSecret, result.ssrToken!));
 
-    const owner = payload.tenants?.find((tenant) => tenant.id === "tenant-a");
-    const member = payload.tenants?.find((tenant) => tenant.id === "tenant-b");
+    const owner = payload.tenants?.find((tenant) => tenant.id === TenantId.fromParam("tn_tenant-a"));
+    const member = payload.tenants?.find((tenant) => tenant.id === TenantId.fromParam("tn_tenant-b"));
 
     // The owner holds write authority in Acme...
     expect(owner?.roleKind).toBe("built-in");
@@ -232,22 +247,24 @@ describe("GET /api/v1/bootstrap", () => {
 
     // SAFETY: the fake auth resolves a user from headers; this override models
     // a bearer caller by returning no session snapshot.
-    const service = createEnterpriseService({
-      db: makeDb(),
-      schema,
-      origin,
-      storage: {} as any,
-      auth: {
-        requireUser: () => Effect.succeed({ user, session: undefined }),
-        listApiTokens: () => Effect.succeed({ tokens: [] }),
-        createApiToken: () => Effect.die("not used"),
-        revokeApiToken: () => Effect.succeed({ status: "ok" }),
-        requestEmailChange: () => Effect.succeed({ status: "ok" }),
-        verifyEmailChange: () => Effect.succeed({ status: "ok" }),
-        requireStepUp: () => Effect.void,
-      } as any,
-      authSecret,
-    });
+    const service = createEnterpriseService(
+      makeTestEnterpriseConfig({
+        db: makeDb(),
+        schema,
+        origin,
+        r2: makeTestR2(),
+        auth: {
+          requireUser: () => Effect.succeed({ user, session: undefined }),
+          listApiTokens: () => Effect.succeed({ tokens: [] }),
+          createApiToken: () => Effect.die("not used"),
+          revokeApiToken: () => Effect.succeed({ status: "ok" }),
+          requestEmailChange: () => Effect.succeed({ status: "ok" }),
+          verifyEmailChange: () => Effect.succeed({ status: "ok" }),
+          requireStepUp: () => Effect.void,
+        } as any,
+        authSecret,
+      }),
+    );
 
     const result = await runEffect(service.bootstrap(request(context.headers)));
 

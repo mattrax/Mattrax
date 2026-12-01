@@ -1,8 +1,8 @@
+import { AuditId, BackupId } from "@mattrax/crypto";
 import type { Schema } from "effect";
 import { Data, Effect } from "effect";
 import { and, desc, eq, inArray, lt } from "drizzle-orm";
-import { R2_PRIVATE_CACHE_CONTROL, schema } from "@mattrax/enterprise-core";
-import type { R2Bucket } from "@mattrax/enterprise-core";
+import { R2, R2_PRIVATE_CACHE_CONTROL, schema } from "@mattrax/enterprise-core";
 import { buildTenantExport } from "./tenantExport.ts";
 import type { EnterpriseDb } from "../schema.ts";
 
@@ -16,8 +16,6 @@ export const BACKUP_CONCURRENCY = 4;
 export const BACKUP_ERROR_MAX_LENGTH = 500;
 
 const day = 24 * 60 * 60 * 1000;
-
-const id = () => crypto.randomUUID().replaceAll("-", "").slice(0, 24);
 
 const chunk = <T>(values: ReadonlyArray<T>, size: number): T[][] => {
   const chunks: T[][] = [];
@@ -142,7 +140,7 @@ const recordAudit = (
 ): Effect.Effect<void, never> =>
   Effect.gen(function* () {
     yield* db.insert(schema.auditLog).values({
-      id: id(),
+      id: AuditId.make(),
       organizationId,
       actorAccountId: actor?.accountId ?? null,
       actorEmail: actor?.email ?? null,
@@ -172,15 +170,15 @@ const recordAudit = (
  */
 export const runTenantBackup = (
   db: EnterpriseDb,
-  storage: R2Bucket,
   organizationId: string,
   trigger: BackupTrigger,
   options: RunTenantBackupOptions = {},
-): Effect.Effect<TenantBackupResult, unknown, never> =>
+): Effect.Effect<TenantBackupResult, unknown, R2> =>
   Effect.gen(function* () {
+    const r2 = yield* R2;
     const startedAt = options.now ?? new Date();
     const retention = options.retention ?? "default";
-    const runId = id();
+    const runId = BackupId.make();
 
     yield* db.insert(schema.backupRun).values({
       id: runId,
@@ -273,26 +271,24 @@ export const runTenantBackup = (
     const body = built.bundle.body;
     const sizeBytes = new TextEncoder().encode(body).byteLength;
 
-    const upload = yield* Effect.tryPromise({
-      try: () =>
-        storage.put(key, body, {
-          httpMetadata: {
-            contentType: "application/json; charset=utf-8",
-            cacheControl: R2_PRIVATE_CACHE_CONTROL,
-          },
-          customMetadata: {
-            tenantId: organizationId,
-            version: String(built.bundle.version),
-            trigger,
-          },
-        }),
-      catch: (cause) => cause,
-    }).pipe(
-      Effect.map(() => ({ ok: true as const })),
-      Effect.catch((error) =>
-        Effect.succeed({ ok: false as const, error: describeBackupError(error) }),
-      ),
-    );
+    const upload = yield* r2
+      .put(key, body, {
+        httpMetadata: {
+          contentType: "application/json; charset=utf-8",
+          cacheControl: R2_PRIVATE_CACHE_CONTROL,
+        },
+        customMetadata: {
+          tenantId: organizationId,
+          version: String(built.bundle.version),
+          trigger,
+        },
+      })
+      .pipe(
+        Effect.map(() => ({ ok: true as const })),
+        Effect.catch((error) =>
+          Effect.succeed({ ok: false as const, error: describeBackupError(error) }),
+        ),
+      );
 
     if (!upload.ok) {
       const completedAt = options.now ?? new Date();
@@ -351,10 +347,10 @@ export type PruneBackupsResult = {
  */
 export const pruneBackups = (
   db: EnterpriseDb,
-  storage: R2Bucket,
   options: { readonly now?: Date; readonly retentionDays?: number } = {},
-): Effect.Effect<PruneBackupsResult, unknown, never> =>
+): Effect.Effect<PruneBackupsResult, unknown, R2> =>
   Effect.gen(function* () {
+    const r2 = yield* R2;
     const retentionDays = options.retentionDays ?? BACKUP_RUN_RETENTION_DAYS;
 
     if (retentionDays <= 0) return { runsDeleted: 0, objectsDeleted: 0 };
@@ -375,14 +371,8 @@ export const pruneBackups = (
     const keys = stale.flatMap((run) => (run.r2Key ? [run.r2Key] : []));
 
     for (const batch of chunk(keys, 50)) {
-      const removed = yield* Effect.tryPromise({
-        try: async () => {
-          await storage.delete(batch);
-
-          return batch.length;
-        },
-        catch: (cause) => cause,
-      }).pipe(
+      const removed = yield* r2.delete(batch).pipe(
+        Effect.as(batch.length),
         // Keep the rows when the object cannot be removed so a later sweep can
         // retry instead of silently losing track of the bytes.
         Effect.catch((error) =>
@@ -428,13 +418,12 @@ export type ScheduledBackupsResult = {
  */
 export const runScheduledBackups = (
   db: EnterpriseDb,
-  storage: R2Bucket,
   options: {
     readonly now?: Date;
     readonly concurrency?: number;
     readonly retentionDays?: number;
   } = {},
-): Effect.Effect<ScheduledBackupsResult, unknown, never> =>
+): Effect.Effect<ScheduledBackupsResult, unknown, R2> =>
   Effect.gen(function* () {
     const now = options.now ?? new Date();
     // A killed isolate can leave a run stuck in `running` forever, which makes
@@ -458,7 +447,7 @@ export const runScheduledBackups = (
     const results = yield* Effect.forEach(
       organizations,
       (organization) =>
-        runTenantBackup(db, storage, organization.id, "scheduled", { now }).pipe(
+        runTenantBackup(db, organization.id, "scheduled", { now }).pipe(
           Effect.map((result) => ({ ok: result.status === "succeeded" })),
           Effect.catch((error) =>
             Effect.logError("Scheduled tenant backup failed", {
@@ -473,7 +462,7 @@ export const runScheduledBackups = (
     const succeeded = results.filter((result) => result.ok).length;
     const failed = results.length - succeeded;
 
-    const pruned = yield* pruneBackups(db, storage, {
+    const pruned = yield* pruneBackups(db, {
       now,
       retentionDays: options.retentionDays,
     });
@@ -563,12 +552,12 @@ export const setBackupRetention = (
  */
 export const deleteBackupRun = (
   db: EnterpriseDb,
-  storage: R2Bucket,
   organizationId: string,
   backupId: string,
   actor?: BackupActor,
-): Effect.Effect<{ readonly deleted: boolean }, BackupActionError, never> =>
+): Effect.Effect<{ readonly deleted: boolean }, BackupActionError, R2> =>
   Effect.gen(function* () {
+    const r2 = yield* R2;
     const run = yield* db.query.backupRun.findFirst({
       where: { id: backupId, organizationId },
     });
@@ -584,14 +573,15 @@ export const deleteBackupRun = (
       );
 
     if (run.r2Key)
-      yield* Effect.tryPromise({
-        try: () => storage.delete(run.r2Key!),
-        catch: (cause) =>
-          new BackupActionError({
-            reason: "storage",
-            message: `Could not delete the backup object: ${describeBackupError(cause)}`,
-          }),
-      });
+      yield* r2.delete(run.r2Key).pipe(
+        Effect.mapError(
+          (cause) =>
+            new BackupActionError({
+              reason: "storage",
+              message: `Could not delete the backup object: ${describeBackupError(cause)}`,
+            }),
+        ),
+      );
 
     yield* db
       .delete(schema.backupRun)
@@ -616,15 +606,11 @@ export const deleteBackupRun = (
  */
 export const readTenantBackup = (
   db: EnterpriseDb,
-  storage: R2Bucket,
   organizationId: string,
   backupId: string,
-): Effect.Effect<
-  { readonly run: TenantBackupRun; readonly text: string },
-  BackupActionError,
-  never
-> =>
+): Effect.Effect<{ readonly run: TenantBackupRun; readonly text: string }, BackupActionError, R2> =>
   Effect.gen(function* () {
+    const r2 = yield* R2;
     const run = yield* db.query.backupRun.findFirst({
       where: { id: backupId, organizationId },
     });
@@ -642,22 +628,19 @@ export const readTenantBackup = (
         }),
       );
 
-    const object = yield* Effect.tryPromise({
-      try: () => storage.get(run.r2Key!),
-      catch: (cause) =>
-        new BackupActionError({
-          reason: "storage",
-          message: `Could not read the backup object: ${describeBackupError(cause)}`,
-        }),
-    });
-
-    if (!object)
-      return yield* Effect.fail(
-        new BackupActionError({
-          reason: "not_restorable",
-          message: "The backup object is no longer available",
-        }),
-      );
+    const object = yield* r2.get(run.r2Key).pipe(
+      Effect.mapError((cause) =>
+        cause._tag === "R2FileNotFound"
+          ? new BackupActionError({
+              reason: "not_restorable",
+              message: "The backup object is no longer available",
+            })
+          : new BackupActionError({
+              reason: "storage",
+              message: `Could not read the backup object: ${describeBackupError(cause)}`,
+            }),
+      ),
+    );
 
     const text = yield* Effect.tryPromise({
       try: () => object.text(),

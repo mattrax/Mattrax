@@ -1,42 +1,26 @@
 import "reflect-metadata";
-import { Context, DateTime, Effect, Exit, Layer, Predicate, Schema, Tracer } from "effect";
-import { HttpApi, HttpApiBuilder, OpenApi } from "effect/http-api";
-import { HttpRouter, HttpServer, HttpServerResponse } from "effect/http";
-import { version } from "../package.json" with { type: "json" };
-import { AuthContract, Http } from "@yielded/auth";
-import type { AuthLiveOptions } from "@mattrax/enterprise-backend";
 import {
-  AuthApi,
-  enterpriseAccountApi,
-  enterpriseAdminApi,
-  enterpriseApi,
-  enterpriseApplicationApi,
-  enterpriseCutoverApi,
-  enterpriseGroupApi,
-  enterpriseAdeApi,
-  enterpriseAttributeApi,
-  enterpriseDashboardApi,
-  enterpriseDeviceViewApi,
-  enterpriseDeviceHandoverApi,
-  enterpriseIdentityApi,
-  enterpriseOnboardingApi,
-  enterpriseUserApi,
-  enterpriseSoftwareUpdateApi,
-  enterpriseOsPolicyApi,
-  enterpriseListApi,
-  enterpriseSoftwareCatalogueApi,
-  enterpriseWindowsApi,
-  enterpriseApprovalApi,
+  Cause,
+  Context,
+  DateTime,
+  Effect,
+  Exit,
+  Layer,
+  Option,
+  Predicate,
+  Schema,
+  Scope,
+  Tracer,
+} from "effect";
+import { HttpApiBuilder, OpenApi } from "effect/http-api";
+import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
+import { servedApiRoot } from "./api-root.ts";
+import { Http } from "@yielded/auth";
+import type { AuthLiveOptions, AuthLiveServices } from "@mattrax/enterprise-backend";
+import {
   EnterpriseErrorDiagnostics,
   WINDOWS_DIAGNOSTICS_MAX_BYTES,
-  enterpriseScopeTagApi,
-  fleetMigrationApi,
-  parseSuperadminEmails,
-  scriptAgentApi,
-  scriptApi,
   EnterpriseService as EnterpriseServiceTag,
-  restrictedSoftwareApi,
-  restrictedSoftwareAgentApi,
 } from "@mattrax/enterprise-domain";
 import {
   EnterpriseAnalyticsService,
@@ -44,7 +28,6 @@ import {
   applicationStoreServiceLayer,
   androidRoutes,
   enterpriseAccountHandlers,
-  enterpriseAdminHandlers,
   enterpriseApprovalHandlers,
   enterpriseAdeHandlers,
   enterpriseAttributeHandlers,
@@ -54,7 +37,6 @@ import {
   enterpriseGroupHandlers,
   enterpriseHandlers,
   appleByodRoutes,
-  enterpriseScopeTagHandlers,
   enterpriseApplicationHandlers,
   enterpriseCutoverHandlers,
   enterpriseSoftwareUpdateHandlers,
@@ -76,12 +58,12 @@ import {
   ScimMembershipNotifier,
   appleBusinessManager,
 } from "@mattrax/enterprise-api";
-import { appleMdmApi } from "@mattrax/dm-apple";
 import {
   DEFAULT_EMAIL_FROM,
   DEFAULT_ONBOARDING_REPLY_TO,
   ONBOARDING_SUPPORT_EMAIL,
-  runMaintenance,
+  ALL_MAINTENANCE_SWEEPS,
+  runMaintenanceSweeps,
   runOnboardingEmails,
   runScheduledBackups,
   runScheduledEntraSync,
@@ -94,6 +76,7 @@ import {
   syncAndroidPoliciesForTenant,
   syncDirectoryGroupsForTenant,
   makeApplePush,
+  makeVppStore,
   makeAppAuth,
   makeAuthLive,
   makeRecoveryStrategy,
@@ -111,6 +94,8 @@ import {
 } from "@mattrax/enterprise-backend";
 import {
   BillingServiceLive,
+  makeApnsIdentityClient,
+  makeDeploymentIdentityClient,
   makeRemoteBillingService,
   makeServicesBillingService,
 } from "@mattrax/enterprise-billing";
@@ -118,41 +103,78 @@ import type { CredentialExpiryNotification } from "@mattrax/enterprise-backend";
 import { appleMdmHandlers, appleMdmRoutes } from "@mattrax/dm-apple";
 import { windowsMdmRoutes, WindowsMdmServiceLive } from "@mattrax/dm-windows";
 import { scepRoutes } from "@mattrax/scep";
-import { AppleMdmConfig, AppleMdmService, AppleMdmTopic } from "@mattrax/dm-apple";
+import { AppleMdmConfig, AppleMdmServicesLive, AppleMdmTopic } from "@mattrax/dm-apple";
 import { ScepService } from "@mattrax/scep";
 import { ManagementBackendEnterpriseLive } from "@mattrax/mdm-apple";
-import { BackgroundDeliveryKeepAlive, ScepRepositoryLive } from "@mattrax/mdm-core";
+import {
+  BackgroundDelivery,
+  BackgroundDeliveryKeepAlive,
+  ScepRepositoryLive,
+} from "@mattrax/mdm-core";
+import type { BackgroundDeliveryService } from "@mattrax/mdm-core";
+import { WindowsCheckinPortFromManagementBackend } from "@mattrax/management-backend/windowsCheckinPort";
 import { managementWebhookOpenApi } from "@mattrax/management-backend-http";
 import {
   Db,
   Env as CoreEnv,
   R2,
   deploymentUsage,
+  ensureDeploymentIdentity,
   parsePlanLimits,
   schema,
 } from "@mattrax/enterprise-core";
-import type { EnterpriseDb } from "@mattrax/enterprise-core";
-import { ApnsService, NoopPushTransport, RelayPushTransport, makeApnsService } from "@mattrax/apns";
+import type { DeploymentIdentityRuntime, EnterpriseDb } from "@mattrax/enterprise-core";
+import { ApnsService } from "@mattrax/apns";
+import { hostedRelayApns, resolveHostApns } from "./apnsRuntime.js";
+import { runScheduledApplePush } from "./scheduledPush.js";
 import { MysqlClient } from "@effect/sql-mysql2";
 import { decodeDeploymentCredentials } from "@mattrax/google-workspace";
 import type { GoogleWorkspaceCredentials } from "@mattrax/google-workspace";
 import { env as apiEnv } from "./env.js";
+import { apiDocsHtml } from "./apiDocs.js";
 import { deviceIdentityHeaders } from "./deviceIdentity.js";
 import { parseTrustedPeerAddresses } from "./trustedPeer.js";
 import { resolveDeploymentBranding } from "./onboardingBranding.js";
 import { metricsResponse, telemetry } from "./telemetry.js";
+import { scheduledTriggerFor } from "./scheduledTriggers.js";
 import { logBestEffortFailure } from "./bestEffort.js";
 import { runScheduledJobs, scheduledRuntimeLayer } from "./scheduledRuntime.js";
+import { serverVersion } from "./version.js";
+import { createDeploymentUpdateService } from "./deploymentUpdate.js";
+import { isHostedDeployment } from "./deploymentMode.js";
+import { deploymentUpdateRoutes } from "./deploymentRoutes.js";
 import { softwareUpdateRequestService } from "./softwareUpdateRuntime.js";
+import { checkDatabaseReady, createReadinessProbes } from "./readinessProbes.js";
+import type { ReadinessProbes } from "./readinessProbes.js";
 import {
   backgroundDeliveryKeepAlive,
   hostedAndroidManagementOptions,
   hostedAndroidRouteOptions,
   hostedAzureGraphOptions,
+  hostedBackgroundDeliveryRuntime,
+  loginAttemptBackground,
 } from "./runtimeWiring.js";
+import type { CloudflareExecutionContext, RuntimeExecutionContext } from "./runtimeWiring.js";
+
+export type { CloudflareExecutionContext, RuntimeExecutionContext } from "./runtimeWiring.js";
+
+/**
+ * Compile-time proof that the shared platform-context type is exactly the two
+ * Workers `ExecutionContext` members the runtime uses.
+ */
+export type WorkerContextCompatibility = [
+  Pick<ExecutionContext, "waitUntil" | "passThroughOnException">,
+] extends [CloudflareExecutionContext]
+  ? [CloudflareExecutionContext] extends [
+      Pick<ExecutionContext, "waitUntil" | "passThroughOnException">,
+    ]
+    ? true
+    : never
+  : never;
+
+/** The value form makes the compatibility assertion part of the build. */
+export const workerContextCompatibility = true satisfies WorkerContextCompatibility;
 import {
-  DAILY_CRON,
-  HOURLY_CRON,
   androidDeliveryConfig,
   androidManagementLayer,
   ssoRoutes,
@@ -183,12 +205,12 @@ import {
   checkReadiness,
   mailerReadiness,
   selectMailer,
-  createProbeCache,
   clearsSsrShell,
   withApiSecurityHeaders,
   withClearedSsrShell,
   withSessionPresence,
   loginAttemptObserver,
+  LoginAttemptBackground,
   credentialExpiryEmail,
   databaseConfigFromFields,
   mysqlClientOptions,
@@ -205,6 +227,32 @@ import { FetchHttpClient, HttpClient } from "effect/http";
 const TRUST_PROXY_HEADERS = apiEnv.TRUST_PROXY_HEADERS === "1";
 
 /**
+ * The Node/CloudFront boundary extracts the viewer address and marks the
+ * request. This process may use that marker as a limiter key; every other
+ * deployment keeps the existing forwarded-header policy.
+ */
+const TRUST_EDGE_ADDRESS = apiEnv.MATTRAX_EDGE === "cloudfront";
+
+/**
+ * The release version this process is running. A release image receives the
+ * git tag through the build and the environment; a source build reports the
+ * workspace package version.
+ */
+const version = serverVersion(apiEnv.MATTRAX_VERSION);
+
+/**
+ * The hosted deployment is identified explicitly rather than inferred from a
+ * platform binding, so the self-hosted container can never accidentally claim
+ * to be hosted (or the reverse). Hosted deployments hide the update check.
+ */
+const hostedDeployment = isHostedDeployment(apiEnv);
+
+const deploymentUpdateService = createDeploymentUpdateService({
+  current: () => version,
+  token: apiEnv.GITHUB_TOKEN,
+});
+
+/**
  * Plan limits are deployment configuration, not product pricing. A malformed
  * secret is logged and treated as "unlimited" so a bad deploy cannot crash the
  * Worker or lock customers out.
@@ -212,13 +260,6 @@ const TRUST_PROXY_HEADERS = apiEnv.TRUST_PROXY_HEADERS === "1";
 const planLimits = parsePlanLimits(apiEnv.MATTRAX_PLAN_LIMITS);
 
 for (const warning of planLimits.warnings) console.warn(warning);
-
-/**
- * Platform operators named by the deployment. The allowlist is authoritative
- * over the stored flag, so it is the bootstrap path for a fresh deployment and
- * a hard ceiling against a mistaken demotion.
- */
-const superadmins = parseSuperadminEmails(apiEnv.MATTRAX_SUPERADMINS);
 
 /**
  * Apple enrollment profiles carry a one-time bearer challenge. The default
@@ -273,7 +314,10 @@ const consumeWindowsDiagnosticsUploadRateLimit = localConsumer({
 const checkWindowsDiagnosticsUploadRateLimit = (request: Request) =>
   consumeWindowsDiagnosticsUploadRateLimit(
     windowsDiagnosticsUploadRateLimitRule,
-    `windows-diagnostics-upload:${clientKey(request, { trustForwarded: TRUST_PROXY_HEADERS })}`,
+    `windows-diagnostics-upload:${clientKey(request, {
+      trustForwarded: TRUST_PROXY_HEADERS,
+      trustEdgeVerified: TRUST_EDGE_ADDRESS,
+    })}`,
   );
 
 const isWindowsDiagnosticsUpload = (request: Request) =>
@@ -303,8 +347,13 @@ const rateLimiterLayer = (env: Env) => {
         bindings,
         store: localRateLimitStore,
         trustForwarded: TRUST_PROXY_HEADERS,
+        trustEdgeVerified: TRUST_EDGE_ADDRESS,
       })
-    : RateLimiterLocal({ store: localRateLimitStore, trustForwarded: TRUST_PROXY_HEADERS });
+    : RateLimiterLocal({
+        store: localRateLimitStore,
+        trustForwarded: TRUST_PROXY_HEADERS,
+        trustEdgeVerified: TRUST_EDGE_ADDRESS,
+      });
 };
 
 const appAuth = makeAppAuth(apiEnv.ORIGIN, {
@@ -314,7 +363,7 @@ const appAuth = makeAppAuth(apiEnv.ORIGIN, {
   recovery: makeRecoveryStrategy(),
 });
 
-const authHttp = AuthContract.httpGroup(AuthApi);
+const apiRoot = servedApiRoot;
 
 const authHttps = Http.make(appAuth, {
   origin: apiEnv.ORIGIN,
@@ -324,46 +373,29 @@ const authHttps = Http.make(appAuth, {
     .filter(Boolean),
 });
 
+/**
+ * The upstream auth HTTP combinators do not preserve the requirement channel
+ * through this composition. Name the one requirement the app must satisfy —
+ * the auth services from `authLive` — without erasing the layer's output or
+ * error channel.
+ */
+const authHandlerLayer = authHttps.handlers(apiRoot);
+
+const authHandlers = authHandlerLayer as Layer.Layer<
+  Layer.Success<typeof authHandlerLayer>,
+  Layer.Error<typeof authHandlerLayer>,
+  HttpRouter.HttpRouter | HttpRouter.Request<"Requires", AuthLiveServices>
+>;
+
+const authMiddleware = <A, E, R>(layer: Layer.Layer<A, E, R>) =>
+  authHttps.middleware(layer) as Layer.Layer<
+    A,
+    E | Layer.Error<typeof authHandlerLayer>,
+    R | HttpRouter.HttpRouter | HttpRouter.Request<"Requires", AuthLiveServices>
+  >;
+
 // Proof delivery is not part of authentication: passkeys never leave the
 // browser and verification codes are delivered by EnterpriseAuth.
-
-const apiRoot = HttpApi.make("Mattrax")
-  .add(enterpriseAccountApi)
-  .add(enterpriseAdminApi)
-  .add(enterpriseApi)
-  .add(enterpriseApplicationApi)
-  .add(enterpriseCutoverApi)
-  .add(enterpriseGroupApi)
-  .add(enterpriseAdeApi)
-  .add(enterpriseAttributeApi)
-  .add(enterpriseDashboardApi)
-  .add(enterpriseDeviceViewApi)
-  .add(enterpriseDeviceHandoverApi)
-  .add(enterpriseIdentityApi)
-  .add(enterpriseOnboardingApi)
-  .add(enterpriseUserApi)
-  .add(enterpriseSoftwareUpdateApi)
-  .add(enterpriseOsPolicyApi)
-  .add(enterpriseListApi)
-  .add(enterpriseSoftwareCatalogueApi)
-  .add(enterpriseWindowsApi)
-  .add(enterpriseApprovalApi)
-  .add(enterpriseScopeTagApi)
-  .add(fleetMigrationApi)
-  .add(scriptApi)
-  .add(scriptAgentApi)
-  .add(restrictedSoftwareApi)
-  .add(restrictedSoftwareAgentApi)
-  .add(authHttp)
-  .add(appleMdmApi)
-  .annotateMerge(
-    OpenApi.annotations({
-      title: "Mattrax Cloud API",
-      version,
-      description: "The Mattrax Cloud API",
-      servers: [{ url: "/" }],
-    }),
-  );
 
 /**
  * The OpenAPI document is static for a build. Building it lazily once per
@@ -385,27 +417,10 @@ const openApiResponse = () => {
 const managementWebhookOpenApiResponse = () =>
   HttpServerResponse.jsonUnsafe(managementWebhookOpenApi());
 
-const apiDocsHtml = `<!doctype html>
-<html>
-  <head>
-    <meta charset="utf-8" />
-    <title>Mattrax Cloud API</title>
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-  </head>
-  <body>
-    <div id="api-reference"></div>
-    <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference@latest/dist/browser/standalone.min.js" crossorigin></script>
-    <script>
-      window.Scalar.createApiReference("#api-reference", { url: "/api/openapi.json" });
-    </script>
-  </body>
-</html>`;
-
 const apiDocsResponse = () => HttpServerResponse.html(apiDocsHtml);
 
 const applicationHandlers = Layer.mergeAll(
   HttpApiBuilder.group(apiRoot, "EnterpriseAccount", enterpriseAccountHandlers),
-  HttpApiBuilder.group(apiRoot, "EnterpriseAdmin", enterpriseAdminHandlers),
   HttpApiBuilder.group(apiRoot, "EnterpriseApi", enterpriseHandlers),
   HttpApiBuilder.group(apiRoot, "EnterpriseApplication", enterpriseApplicationHandlers),
   HttpApiBuilder.group(apiRoot, "EnterpriseCutover", enterpriseCutoverHandlers),
@@ -424,18 +439,17 @@ const applicationHandlers = Layer.mergeAll(
   HttpApiBuilder.group(apiRoot, "EnterpriseSoftwareCatalogue", enterpriseSoftwareCatalogueHandlers),
   HttpApiBuilder.group(apiRoot, "EnterpriseWindows", enterpriseWindowsHandlers),
   HttpApiBuilder.group(apiRoot, "EnterpriseApproval", enterpriseApprovalHandlers),
-  HttpApiBuilder.group(apiRoot, "EnterpriseScopeTag", enterpriseScopeTagHandlers),
   HttpApiBuilder.group(apiRoot, "FleetMigration", fleetMigrationHandlers),
   HttpApiBuilder.group(apiRoot, "ScriptApi", scriptHandlers),
   HttpApiBuilder.group(apiRoot, "ScriptAgentApi", scriptAgentHandlers),
   HttpApiBuilder.group(apiRoot, "RestrictedSoftwareApi", restrictedSoftwareHandlers),
   HttpApiBuilder.group(apiRoot, "RestrictedSoftwareAgentApi", restrictedSoftwareAgentHandlers),
   HttpApiBuilder.group(apiRoot, "AppleDM", appleMdmHandlers),
-).pipe(authHttps.middleware);
+).pipe(authMiddleware);
 
 const handlersLayer = Layer.mergeAll(
   applicationHandlers,
-  authHttps.handlers(apiRoot),
+  authHandlers,
   // The services deployment owns Stripe and pushes entitlements here.
   billingEntitlementRoutes({ token: apiEnv.SERVICES_TOKEN }),
   HttpRouter.add("GET", "/api/health", HttpServerResponse.text("ok")),
@@ -445,6 +459,10 @@ const handlersLayer = Layer.mergeAll(
     "/api/version",
     HttpServerResponse.json({ version } satisfies { version: string }),
   ),
+  ...deploymentUpdateRoutes({
+    disabled: hostedDeployment,
+    service: deploymentUpdateService,
+  }),
   HttpRouter.add("GET", "/api/openapi.json", Effect.sync(openApiResponse)),
   HttpRouter.add(
     "GET",
@@ -573,7 +591,7 @@ const googleSyncEffect = (
   onMembershipsChanged?: (
     organizationId: string,
     userIds: ReadonlyArray<string>,
-  ) => Effect.Effect<void, unknown, never>,
+  ) => Effect.Effect<void, unknown, HttpClient.HttpClient>,
 ) =>
   runScheduledGoogleSync({
     db,
@@ -594,7 +612,7 @@ const entraSyncEffect = (
   onMembershipsChanged?: (
     organizationId: string,
     userIds: ReadonlyArray<string>,
-  ) => Effect.Effect<void, unknown, never>,
+  ) => Effect.Effect<void, unknown, HttpClient.HttpClient>,
 ) => {
   if (!env.AZURE_CLIENT_ID || !env.AZURE_CLIENT_SECRET)
     return runScheduledEntraSync({ db, concurrency, onMembershipsChanged });
@@ -740,23 +758,17 @@ const dashboardReportsJob = (env: Env) =>
 /** Hosted endpoints derived from the single services origin. */
 const services = servicesUrls(apiEnv.MATTRAX_SERVICES_URL);
 
-const makeHostedApns = () => {
-  const url = services.apnsRelay;
-  // Hosted Cloud signs relay requests with the shared services token. A
-  // self-hosted deployment already holds a licence key; reusing it for the
-  // relay keeps push working without a second shared secret.
-  const licenseKey = apiEnv.MATTRAX_LICENSE_KEY;
-
-  return makeApnsService(
-    apiEnv.SERVICES_TOKEN
-      ? RelayPushTransport({ url, secret: apiEnv.SERVICES_TOKEN })
-      : licenseKey
-        ? RelayPushTransport({ url, token: licenseKey })
-        : NoopPushTransport(
-            "APNs push relay is not configured; devices will poll for changes instead",
-          ),
-  );
-};
+/**
+ * The Cloudflare Worker's push transport. Hosted Cloud signs relay requests
+ * with the shared services token; a self-hosted deployment already holds a
+ * licence key. A Node host overrides this with direct HTTP/2 delivery.
+ */
+const makeHostedApns = () =>
+  hostedRelayApns({
+    relayUrl: services.apnsRelay,
+    servicesToken: apiEnv.SERVICES_TOKEN,
+    licenseKey: apiEnv.MATTRAX_LICENSE_KEY,
+  });
 
 /**
  * Wake the devices affected by a directory membership change.
@@ -766,11 +778,11 @@ const makeHostedApns = () => {
  * change written during that tick is never seen by a later run (there are no
  * changed users to report).
  */
-const makeMembershipRefresher = (db: EnterpriseDb, env: Env) => {
-  const apns = makeHostedApns();
-
+const makeMembershipRefresher = (db: EnterpriseDb, env: Env, apns: ApnsService.Service) => {
   const androidConfig = androidDeliveryConfig(apiEnv);
 
+  // A cron tick owns a scoped DB pool that closes when the job returns, so
+  // pushes here stay inline. The process-lifetime queue is request-only.
   const applePush = makeApplePush({
     db,
     schema,
@@ -789,9 +801,9 @@ const makeMembershipRefresher = (db: EnterpriseDb, env: Env) => {
 
       if (deviceIds.length === 0) return;
 
-      yield* applePush
-        .pushAppleDevices(deviceIds)
-        .pipe(logBestEffortFailure("apple_push", organizationId));
+      yield* runScheduledApplePush(applePush, deviceIds).pipe(
+        logBestEffortFailure("apple_push", organizationId),
+      );
       yield* syncAndroidPoliciesForTenant({
         db,
         config: androidConfig,
@@ -805,13 +817,13 @@ const makeMembershipRefresher = (db: EnterpriseDb, env: Env) => {
 };
 
 /** Standalone scheduled Entra sweep used by the hourly trigger. */
-const entraSyncJob = (env: Env) =>
+const entraSyncJob = (env: Env, apns: ApnsService.Service) =>
   Effect.gen(function* () {
     const db = yield* Db;
 
     // Directory membership changes can add or remove user-assigned policies.
     // Wake the linked devices so they converge without waiting for a poll.
-    const refreshMemberships = makeMembershipRefresher(db, env);
+    const refreshMemberships = makeMembershipRefresher(db, env, apns);
 
     return yield* entraSyncEffect(
       db,
@@ -822,10 +834,10 @@ const entraSyncJob = (env: Env) =>
   });
 
 /** Standalone scheduled Google Workspace sweep used by the hourly trigger. */
-const googleSyncJob = (env: Env) =>
+const googleSyncJob = (env: Env, apns: ApnsService.Service) =>
   Effect.gen(function* () {
     const db = yield* Db;
-    const refreshMemberships = makeMembershipRefresher(db, env);
+    const refreshMemberships = makeMembershipRefresher(db, env, apns);
 
     return yield* googleSyncEffect(
       db,
@@ -850,7 +862,7 @@ const remoteBillingConfig = () => {
 };
 
 /** Report deployment usage to the cloud licence so seats stay in sync. */
-const reportLicenseUsage = (db: EnterpriseDb, env: Env) =>
+const reportLicenseUsage = (db: EnterpriseDb, env: Env, identity?: DeploymentIdentityRuntime) =>
   Effect.gen(function* () {
     const config = remoteBillingConfig();
 
@@ -861,8 +873,58 @@ const reportLicenseUsage = (db: EnterpriseDb, env: Env) =>
     yield* makeRemoteBillingService({
       ...config,
       origin: env.ORIGIN,
+      ...(identity ? { identity } : {}),
     }).reportUsage(usage);
   });
+
+/**
+ * Send one signed heartbeat. This is intentionally lighter than the usage
+ * report: it updates the licence's last-seen time and records which registered
+ * key the deployment is currently using.
+ */
+const reportDeploymentHeartbeat = (env: Env, identity?: DeploymentIdentityRuntime) =>
+  Effect.gen(function* () {
+    const config = remoteBillingConfig();
+
+    if (!config) return;
+
+    const client = makeDeploymentIdentityClient({
+      url: config.url,
+      licenseKey: config.licenseKey,
+    });
+
+    yield* client.heartbeat({
+      origin: env.ORIGIN,
+      version,
+      ...(identity
+        ? {
+            identity: {
+              publicKey: identity.publicKey,
+              fingerprint: identity.fingerprint,
+              algorithm: identity.algorithm,
+            },
+            signer: identity,
+          }
+        : {}),
+    });
+  });
+
+/** Resolve the identity for a scheduled job without failing the whole run. */
+const scheduledDeploymentIdentity = (db: EnterpriseDb, env: Env) =>
+  hostedDeployment
+    ? Effect.succeed<DeploymentIdentityRuntime | undefined>(undefined)
+    : ensureDeploymentIdentity(db, { authSecret: env.AUTH_SECRET }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.sync(() => {
+            console.warn(
+              "Deployment identity is unavailable; scheduled reports will use the legacy identity.",
+              cause,
+            );
+
+            return undefined;
+          }),
+        ),
+      );
 
 const decodeSubjectHeader = (value: string): string => {
   try {
@@ -876,6 +938,18 @@ const makeAppLayer = (
   env: Env,
   cryptoLayer: CryptoLayer,
   httpClientLayer: Layer.Layer<HttpClient.HttpClient>,
+  /**
+   * A host-owned queue. Only supplied when this host caches the whole service
+   * graph; a Worker passes nothing so the graph owns a request-scoped queue.
+   */
+  backgroundDelivery: BackgroundDeliveryService | undefined,
+  /**
+   * Host-selected push transport. The Worker omits it and keeps the relay; the
+   * Node process supplies direct per-tenant HTTP/2 delivery.
+   */
+  apns: ApnsService.Service,
+  /** Self-hosted Ed25519 identity; absent on hosted Cloud. */
+  deploymentIdentity?: DeploymentIdentityRuntime,
 ) => {
   const androidConfig = androidDeliveryConfig(apiEnv);
 
@@ -896,11 +970,9 @@ const makeAppLayer = (
     authSecret: env.AUTH_SECRET,
   });
 
-  // Hosted Cloud cannot attach a per-tenant client certificate to `fetch`, so
-  // pushes go through the HMAC-signed relay. Without a relay the service is a
-  // no-op: devices still poll for DDM changes, so policy still converges.
-  const apns = makeHostedApns();
-
+  // The host selects the transport: the Worker keeps the HMAC-signed relay
+  // because it cannot attach a per-tenant client certificate to `fetch`, while
+  // the Node process sends HTTP/2 directly with each tenant's certificate.
   const apnsLayer = Layer.succeed(ApnsService, apns);
 
   // The routes exist whenever the feature is switched on; each request is
@@ -1006,9 +1078,10 @@ const makeAppLayer = (
   const managementBackendLayer = ManagementBackendEnterpriseLive.layer(env.ORIGIN, {
     apns,
     authSecret: env.AUTH_SECRET,
-    // A hosted request must not build a fresh worker pool, or lose queued
-    // delivery work, when its service graph is rebuilt.
-    isolateWideDelivery: true,
+    // Only a cached host graph injects a queue. Workers rebuild per request,
+    // and queue workers inherit this graph's request-bound I/O, so a queue
+    // cannot be shared across invocations ("AsyncLocalStorage bound function").
+    backgroundDelivery,
     // Tenant-scoped enrollment URLs carry a signed tenant token, so Cloud no
     // longer needs a deployment-wide pin. An explicitly configured pin is kept
     // as a fallback for single-tenant deployments that still use the old
@@ -1034,7 +1107,7 @@ const makeAppLayer = (
       Effect.runPromise(
         appleBusinessManager
           .releaseVppLicence({
-            db,
+            store: makeVppStore(db),
             organizationId,
             deviceId,
             adamId,
@@ -1089,69 +1162,104 @@ const makeAppLayer = (
   const billing =
     servicesBilling ??
     (remoteBilling
-      ? makeRemoteBillingService({ ...remoteBilling, origin: env.ORIGIN })
+      ? makeRemoteBillingService({
+          ...remoteBilling,
+          origin: env.ORIGIN,
+          ...(deploymentIdentity ? { identity: deploymentIdentity } : {}),
+        })
       : undefined);
 
-  const servicesLayer = Layer.mergeAll(
-    OnboardingEmailWarnings.layer,
-    EnterpriseService({
-      hosted: Boolean(env.CF_VERSION_METADATA),
-      superadmins,
-      email,
+  // Self-hosted deployments ask the services deployment to vendor-sign a
+  // public CSR. Hosted Cloud keeps its own vendor flow, so it never enables
+  // this client even if a shared services token is present.
+  const apnsIdentity =
+    !hostedDeployment && apiEnv.MATTRAX_LICENSE_KEY
+      ? makeApnsIdentityClient({
+          url: services.origin,
+          licenseKey: apiEnv.MATTRAX_LICENSE_KEY,
+        })
+      : undefined;
+
+  const enterpriseServiceLayer = EnterpriseService({
+    // The Docker image also carries CF_VERSION_METADATA, so the explicit
+    // MATTRAX_CLOUD switch is the only safe hosted/self-hosted signal here.
+    deployment: { hosted: hostedDeployment },
+    apns,
+    billing: { planLimits },
+    apple: {
+      android: androidConfig,
+      backgroundDelivery,
+      enrollmentProfileTtlSeconds,
+      apnsIdentity,
+    },
+    windows: {
+      federated: windowsFederatedAudience ? { audience: windowsFederatedAudience } : undefined,
+      // Match the delivery panel's "in N days" window to what maintenance keeps.
+      failureRetentionDays: windowsFailureRetentionDays,
+    },
+    softwareUpdates: {
+      // The SOFA feed is public and refreshable at most a few times a day.
+      // Failure cooldowns keep an outage from adding a timeout to every
+      // dashboard request; disabling it leaves macOS statuses unknown.
+      feedUrl: apiEnv.SOFA_FEED_URL,
+      cacheTtlMs: (apiEnv.SOFA_FEED_CACHE_SECONDS ?? 6 * 60 * 60) * 1_000,
+      retryMs: (apiEnv.SOFA_FEED_RETRY_SECONDS ?? 15 * 60) * 1_000,
+      timeoutMs: apiEnv.SOFA_FEED_TIMEOUT_MS ?? 5_000,
+      supportedMajors: apiEnv.SOFA_FEED_SUPPORTED_MAJORS ?? 3,
+      disabled: /^(1|true|yes|on)$/i.test(apiEnv.SOFA_FEED_DISABLED ?? ""),
+    },
+    email: {
+      transport: email,
       // `MAIL_FROM` decides the envelope sender for every provider; the
       // invitation-specific override still wins when an operator wants the
       // branded address only for invites.
       invitationFromEmail: apiEnv.MATTRAX_INVITATION_FROM ?? mailer.sender.email,
       branding: onboardingBranding,
-      enrollmentProfileTtlSeconds,
-      // The SOFA feed is public and refreshable at most a few times a day.
-      // Failure cooldowns keep an outage from adding a timeout to every
-      // dashboard request; disabling it leaves macOS statuses unknown.
-      softwareUpdateFeedUrl: apiEnv.SOFA_FEED_URL,
-      softwareUpdateCacheTtlMs: (apiEnv.SOFA_FEED_CACHE_SECONDS ?? 6 * 60 * 60) * 1_000,
-      softwareUpdateRetryMs: (apiEnv.SOFA_FEED_RETRY_SECONDS ?? 15 * 60) * 1_000,
-      softwareUpdateTimeoutMs: apiEnv.SOFA_FEED_TIMEOUT_MS ?? 5_000,
-      softwareUpdateSupportedMajors: apiEnv.SOFA_FEED_SUPPORTED_MAJORS ?? 3,
-      softwareUpdateDisabled: /^(1|true|yes|on)$/i.test(apiEnv.SOFA_FEED_DISABLED ?? ""),
+    },
+    directory: {
       azureClientId: env.AZURE_CLIENT_ID,
       googleWorkspace: googleCredentials,
-      windowsFederated: windowsFederatedAudience
-        ? { audience: windowsFederatedAudience }
-        : undefined,
-      android: androidConfig,
-      planLimits,
-      // Match the delivery panel's "in N days" window to what maintenance keeps.
-      windowsFailureRetentionDays,
-    }).pipe(
-      Layer.provide(billing ? BillingServiceLive(billing) : Layer.empty),
-      Layer.provideMerge(applicationStoreServiceLayer()),
-      Layer.provideMerge(EnterpriseErrorDiagnostics.layer),
-      // This Layer is an isolate-wide, I/O-free singleton even though the
-      // surrounding request service graph is rebuilt for each Worker request.
-      Layer.provideMerge(SoftwareUpdateCache.layer),
-      // Merge auth into the service layer's output so raw routes (the SSE
-      // stream) can resolve it from the request context too.
-      Layer.provideMerge(enterpriseAuthLive),
-      Layer.provide(staticEnvLayer),
-      Layer.provide(R2.layer(storageBucket)),
-      Layer.provide(apnsLayer),
-      Layer.provide(Db.layer),
-      Layer.provide(azureGraphLayer),
-    ),
-    AppleMdmService.layer.pipe(
-      Layer.provide(AppleMdmTopic.layer),
-      Layer.provide(managementBackendLayer),
-      Layer.provide(appleMdmConfigLayer),
-      Layer.provide(appleTrustLayer),
-    ),
-    WindowsMdmServiceLive({ origin: env.ORIGIN }).pipe(Layer.provide(managementBackendLayer)),
-    ScepService.pipe(
-      Layer.provide(
-        ScepRepositoryLive.layerWithOptions({ authSecret: env.AUTH_SECRET }).pipe(
-          Layer.provide(Db.layer),
-        ),
-      ),
-    ),
+    },
+  }).pipe(
+    Layer.provide(billing ? BillingServiceLive(billing) : Layer.empty),
+    Layer.provideMerge(applicationStoreServiceLayer()),
+    Layer.provideMerge(EnterpriseErrorDiagnostics.layer),
+    // This Layer is an isolate-wide, I/O-free singleton even though the
+    // surrounding request service graph is rebuilt for each Worker request.
+    Layer.provideMerge(SoftwareUpdateCache.layer),
+    // Merge auth into the service layer's output so raw routes (the SSE
+    // stream) can resolve it from the request context too.
+    Layer.provideMerge(enterpriseAuthLive),
+    Layer.provide(staticEnvLayer),
+    Layer.provide(R2.layer(storageBucket)),
+    Layer.provide(apnsLayer),
+    Layer.provide(Db.layer),
+    Layer.provide(azureGraphLayer),
+  );
+
+  const appleMdmServicesLayer = AppleMdmServicesLive.pipe(
+    Layer.provide(AppleMdmTopic.layer),
+    Layer.provide(managementBackendLayer),
+    Layer.provide(appleMdmConfigLayer),
+    Layer.provide(appleTrustLayer),
+  );
+
+  const windowsMdmServicesLayer = WindowsMdmServiceLive({ origin: env.ORIGIN }).pipe(
+    Layer.provide(WindowsCheckinPortFromManagementBackend),
+    Layer.provide(managementBackendLayer),
+  );
+
+  const scepRepositoryLayer = ScepRepositoryLive.portsWithOptions({
+    authSecret: env.AUTH_SECRET,
+  }).pipe(Layer.provide(Db.layer));
+
+  const servicesLayer = Layer.mergeAll(
+    OnboardingEmailWarnings.layer,
+    enterpriseServiceLayer,
+    appleMdmServicesLayer,
+    windowsMdmServicesLayer,
+    ScepService,
+    scepRepositoryLayer,
     AzureOidcLive(),
     androidManagementLayer(androidConfig, hostedAndroidManagementOptions),
   );
@@ -1263,10 +1371,11 @@ const makeAppLayer = (
           schema,
           apns,
           authSecret: env.AUTH_SECRET,
+          backgroundDelivery,
         });
 
         yield* applePush
-          .pushAppleDevices(deviceIds)
+          .pushAppleDevices(deviceIds, { organizationId })
           .pipe(logBestEffortFailure("apple_push", organizationId));
         yield* syncAndroidPoliciesForTenant({
           db,
@@ -1299,10 +1408,77 @@ const makeAppLayer = (
     Layer.provideMerge(authLive),
     Layer.provideMerge(Db.layer),
     Layer.provide(databaseLayer(env)),
-    Layer.provide(httpClientLayer),
+    // Keep the client in the request fiber context, not only in layer
+    // construction: raw HttpRouter routes (MDM, SCEP, SCIM) resolve it when an
+    // audit/webhook dispatch runs.
+    Layer.provideMerge(httpClientLayer),
     Layer.provideMerge(telemetryLayer),
   );
 };
+
+/**
+ * Services the fetch entrypoint supplies to the router. The list is explicit:
+ * `makeRequestContext` adds each key with `Context.add`, so a renamed or
+ * removed service fails to compile instead of disappearing into an untyped
+ * string-keyed map.
+ */
+export type AppRequestServices =
+  | EnterpriseAnalyticsService
+  | SoftwareUpdateBackground
+  | BackgroundDeliveryKeepAlive
+  | LoginAttemptBackground;
+
+type RequestServiceValues = {
+  readonly analytics: EnterpriseAnalyticsService["Service"];
+  readonly softwareUpdate: SoftwareUpdateBackground["Service"];
+  readonly backgroundDelivery: BackgroundDeliveryKeepAlive["Service"];
+  readonly loginAttempts: LoginAttemptBackground["Service"];
+  readonly parentSpan: Option.Option<Tracer.AnySpan>;
+};
+
+const makeRequestContext = (services: RequestServiceValues): Context.Context<AppRequestServices> =>
+  Context.empty().pipe(
+    Context.add(EnterpriseAnalyticsService, services.analytics),
+    Context.add(SoftwareUpdateBackground, services.softwareUpdate),
+    Context.add(BackgroundDeliveryKeepAlive, services.backgroundDelivery),
+    Context.add(LoginAttemptBackground, services.loginAttempts),
+    Context.addOrOmit(Tracer.ParentSpan, services.parentSpan),
+  );
+
+type AppLayer = ReturnType<typeof makeAppLayer>;
+
+type RouterRequestServices = Exclude<
+  | HttpRouter.Request.Only<"Requires", Layer.Services<AppLayer>>
+  | HttpRouter.Request.Only<"GlobalRequires", Layer.Services<AppLayer>>,
+  Layer.Success<AppLayer> | Scope.Scope | HttpServerRequest.HttpServerRequest
+>;
+
+type Equal<A, B> =
+  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
+
+type Expect<T extends true> = T;
+
+/**
+ * Compile-time guard: the request context must contain exactly the services
+ * this entrypoint knows how to build. Adding a service to the context without
+ * updating the declaration fails here.
+ */
+export type RequestServicesAreExplicit = Expect<
+  Equal<
+    AppRequestServices,
+    | EnterpriseAnalyticsService
+    | SoftwareUpdateBackground
+    | BackgroundDeliveryKeepAlive
+    | LoginAttemptBackground
+  >
+>;
+
+/**
+ * Compile-time guard: no route may leave an unnamed request requirement after
+ * the app layer provides its services. A future `any` or `unknown` in this
+ * position would break the typed `Context` passed to `toWebHandler`.
+ */
+export type RouterRequestServicesAreEmpty = Expect<Equal<RouterRequestServices, never>>;
 
 /**
  * Build a Web handler for an environment. `toWebHandler` owns the layer's scope
@@ -1314,32 +1490,19 @@ const getAppHandler = (
   env: Env,
   cryptoLayer: CryptoLayer,
   httpClientLayer: Layer.Layer<HttpClient.HttpClient>,
+  backgroundDelivery: BackgroundDeliveryService | undefined,
+  apns: ApnsService.Service,
+  deploymentIdentity?: DeploymentIdentityRuntime,
 ) => {
-  // SAFETY: makeAppLayer returns the combined router/service layer; the web
-  // handler only reads the router and server services from its output. The
-  // layer's inferred requirement channel includes framework request services
-  // that `toWebHandler` cannot name, so the assertion stays at this boundary.
   return HttpRouter.toWebHandler(
-    makeAppLayer(env, cryptoLayer, httpClientLayer) as Layer.Layer<
-      unknown,
-      unknown,
-      HttpRouter.HttpRouter
-    >,
+    makeAppLayer(env, cryptoLayer, httpClientLayer, backgroundDelivery, apns, deploymentIdentity),
   );
 };
-
-const checkDatabaseReady = (env: Env) =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const db = yield* Db;
-      // The cheapest possible round-trip; no tenant data is read.
-      yield* db.execute("select 1");
-    }).pipe(Effect.provide(Db.layer), Effect.provide(databaseLayer(env))),
-  );
 
 const deploymentId = (env: Env): string | null => env.CF_VERSION_METADATA?.id ?? null;
 
 let reportedMissingPostHogKey = false;
+let reportedUnsealedDeploymentIdentity = false;
 
 const reportMissingPostHogKey = (): void => {
   if (reportedMissingPostHogKey) return;
@@ -1355,37 +1518,49 @@ const reportMissingPostHogKey = (): void => {
  * object. A read-only volume or an unbound bucket fails here instead of on the
  * first upload, backup or download.
  */
-const checkStorageReady = async (env: Env): Promise<"ok"> => {
-  const key = `__readiness/${crypto.randomUUID()}`;
-  let failure: Error | undefined;
+const checkStorageReady = (env: Env): Effect.Effect<"ok", unknown> =>
+  Effect.gen(function* () {
+    const key = `__readiness/${crypto.randomUUID()}`;
+    let deleteFailure: Cause.Cause<Cause.UnknownError> | undefined;
 
-  try {
-    const object = await env.STORAGE.put(key, "ok", {
-      httpMetadata: {
-        contentType: "text/plain; charset=utf-8",
-        cacheControl: "no-store",
-      },
-    });
+    const probe = Effect.gen(function* () {
+      const object = yield* Effect.tryPromise(() =>
+        env.STORAGE.put(key, "ok", {
+          httpMetadata: {
+            contentType: "text/plain; charset=utf-8",
+            cacheControl: "no-store",
+          },
+        }),
+      );
 
-    if (!object) throw new Error("storage probe put returned no object");
+      if (!object) return yield* Effect.fail(new Error("storage probe put returned no object"));
 
-    const head = await env.STORAGE.head(key);
+      const head = yield* Effect.tryPromise(() => env.STORAGE.head(key));
 
-    if (!head) throw new Error("storage probe object is not readable");
-  } catch (error) {
-    failure = Predicate.isError(error) ? error : new Error(String(error));
-  }
+      if (!head) return yield* Effect.fail(new Error("storage probe object is not readable"));
+    }).pipe(
+      // The delete is a finalizer, so it also runs when the readiness deadline
+      // interrupts a hung probe; finalizers are uninterruptible, so the probe
+      // object is not orphaned in the bucket.
+      Effect.onExit(() =>
+        Effect.exit(Effect.tryPromise(() => env.STORAGE.delete(key))).pipe(
+          Effect.tap((exit) =>
+            Effect.sync(() => {
+              if (Exit.isFailure(exit)) deleteFailure = exit.cause;
+            }),
+          ),
+          Effect.asVoid,
+        ),
+      ),
+    );
 
-  try {
-    await env.STORAGE.delete(key);
-  } catch (error) {
-    failure ??= Predicate.isError(error) ? error : new Error(String(error));
-  }
+    const probeExit = yield* Effect.exit(probe);
 
-  if (failure) throw failure;
+    if (Exit.isFailure(probeExit)) return yield* Effect.failCause(probeExit.cause);
+    if (deleteFailure !== undefined) return yield* Effect.failCause(deleteFailure);
 
-  return "ok";
-};
+    return "ok" as const;
+  });
 
 /**
  * Outbound email is either configured, captured by the local dev mailbox, or
@@ -1395,28 +1570,22 @@ const checkStorageReady = async (env: Env): Promise<"ok"> => {
  */
 const checkMailerReady = (env: Env): "ok" | "skipped" => mailerReadiness(resolveMailer(env));
 
-/**
- * Readiness probes are memoised per isolate for 30 seconds. The storage probe
- * writes, reads and deletes an object, so running it on every load-balancer
- * poll is billable work with no extra signal. A new isolate always probes
- * fresh; the cache is not shared between Workers. Failures are cached for the
- * same window so a wedged dependency is not retried on every poll, and the
- * existing per-check timeout still turns a slow probe into a 503.
- */
-const READINESS_PROBE_TTL_MS = 30_000;
-
-const storageProbeCache = createProbeCache<"ok">(READINESS_PROBE_TTL_MS);
-
-const mailerProbeCache = createProbeCache<"ok" | "skipped">(READINESS_PROBE_TTL_MS);
-
-const readinessResponse = async (env: Env, requestId: string): Promise<Response> => {
-  const result = await checkReadiness({
-    checkDatabase: () => checkDatabaseReady(env),
-    checkStorage: () => storageProbeCache.get(() => checkStorageReady(env)),
-    checkMailer: () => mailerProbeCache.get(async () => checkMailerReady(env)),
-    version,
-    deploymentId: deploymentId(env),
-  });
+const readinessResponse = async (
+  env: Env,
+  requestId: string,
+  database: ReturnType<typeof databaseLayer>,
+  probes: ReadinessProbes,
+  deploymentIdentity?: DeploymentIdentityRuntime,
+): Promise<Response> => {
+  const result = await Effect.runPromise(
+    checkReadiness({
+      checkDatabase: () => probes.database.get(checkDatabaseReady(database)),
+      checkStorage: () => probes.storage.get(checkStorageReady(env)),
+      checkMailer: () => probes.mailer.get(Effect.sync(() => checkMailerReady(env))),
+      version,
+      deploymentId: deploymentIdentity?.deploymentId ?? deploymentId(env),
+    }),
+  );
 
   return withRequestId(
     new Response(JSON.stringify(result.body), {
@@ -1451,6 +1620,7 @@ const TRUST_DEVICE_IDENTITY_HEADERS = apiEnv.TRUST_DEVICE_IDENTITY_HEADERS === "
 const TRUSTED_DEVICE_IDENTITY_PEERS = parseTrustedPeerAddresses(
   apiEnv.TRUSTED_DEVICE_IDENTITY_PEERS,
 );
+const EDGE_IDENTITY = TRUST_EDGE_ADDRESS ? { mode: "cloudfront" as const } : undefined;
 
 /**
  * Build the API runtime for a host. The Cloudflare entry supplies the Workers
@@ -1463,9 +1633,18 @@ export const createApiRuntime = (
     readonly cacheHandler?: boolean;
     /** Replace the single outbound Effect transport in tests or custom hosts. */
     readonly httpClientLayer?: Layer.Layer<HttpClient.HttpClient>;
+    /**
+     * Push transport supplied by the host. Omit it on the Cloudflare Worker to
+     * keep the hosted relay; the Node entry passes direct HTTP/2 delivery so
+     * each tenant's certificate is attached to its own push.
+     */
+    readonly apns?: ApnsService.Service;
   } = {},
 ) => {
   const httpClientLayer = options.httpClientLayer ?? FetchHttpClient.layer;
+  // Built once per runtime. The relay transport is stateless and resolves the
+  // request client from context, so it is safe to share across requests.
+  const apns = resolveHostApns(options.apns, makeHostedApns);
 
   // A Node process serves many requests from one runtime, so rebuilding the
   // service graph per request would create a new MySQL pool every time. The
@@ -1473,13 +1652,124 @@ export const createApiRuntime = (
   // objects (including a MySQL socket) across request contexts.
   const handlers = new WeakMap<Env, ReturnType<typeof getAppHandler>>();
 
-  const appHandler = (env: Env) => {
-    if (!options.cacheHandler) return getAppHandler(env, cryptoLayer, httpClientLayer);
+  // Readiness uses one database layer per binding set instead of assembling a
+  // new one per poll. The layer object is created once; the probe itself is
+  // memoised below, so a healthy database is not re-queried on every
+  // load-balancer poll.
+  const databaseLayers = new WeakMap<Env, ReturnType<typeof databaseLayer>>();
+
+  const databaseLayerFor = (env: Env): ReturnType<typeof databaseLayer> => {
+    let layer = databaseLayers.get(env);
+
+    if (!layer) {
+      layer = databaseLayer(env);
+      databaseLayers.set(env, layer);
+    }
+
+    return layer;
+  };
+
+  const readinessProbes = new WeakMap<Env, ReadinessProbes>();
+
+  const readinessProbesFor = (env: Env): ReadinessProbes => {
+    let probes = readinessProbes.get(env);
+
+    if (!probes) {
+      probes = createReadinessProbes();
+      readinessProbes.set(env, probes);
+    }
+
+    return probes;
+  };
+
+  // The deployment identity is database-backed and shared by every request.
+  // Cache the resolved identity only for a host that also caches its graph
+  // (the Node process); a Worker must not share a MySQL connection across
+  // requests.
+  const deploymentIdentities = new WeakMap<Env, Promise<DeploymentIdentityRuntime | undefined>>();
+
+  const resolveDeploymentIdentity = (env: Env) => {
+    if (hostedDeployment) return Promise.resolve(undefined);
+
+    if (options.cacheHandler) {
+      const cached = deploymentIdentities.get(env);
+
+      if (cached) return cached;
+    }
+
+    const resolved = Effect.runPromise(
+      Effect.option(
+        Effect.gen(function* () {
+          const db = yield* Db;
+
+          return yield* ensureDeploymentIdentity(db, { authSecret: env.AUTH_SECRET });
+        }).pipe(
+          Effect.provide(Db.layer),
+          Effect.provide(databaseLayerFor(env)),
+          // Identity is an optimisation for analytics and signing; a slow
+          // database must not hold up a request or readiness probe.
+          Effect.timeoutOption(2_000),
+        ),
+      ),
+    )
+      .then((option) => {
+        const identity = Option.getOrUndefined(Option.flatten(option));
+
+        if (!identity)
+          console.warn(
+            "Deployment identity is unavailable; this request falls back to the platform deployment id.",
+          );
+        else if (!identity.canSign && !reportedUnsealedDeploymentIdentity) {
+          reportedUnsealedDeploymentIdentity = true;
+          console.warn(
+            "The deployment identity private key could not be opened with AUTH_SECRET; signed licence calls will fall back to the bearer until it is restored or the identity is rotated.",
+          );
+        }
+
+        return identity;
+      })
+      .catch(() => undefined);
+
+    if (options.cacheHandler) {
+      deploymentIdentities.set(env, resolved);
+      void resolved.then((identity) => {
+        // A database blip or an unsealed key must be retried, not cached for
+        // the lifetime of the process.
+        if (!identity || !identity.canSign) deploymentIdentities.delete(env);
+      });
+    }
+
+    return resolved;
+  };
+
+  // A cached handler keeps one graph (and its request-bound I/O) for the
+  // process lifetime, so it can own one delivery queue. A Worker rebuilds per
+  // request and must let each graph build its own queue. Construct the runtime
+  // lazily so hosts that never reach the API graph never allocate a queue.
+  const deliveryRuntime = hostedBackgroundDeliveryRuntime(options.cacheHandler === true);
+  let backgroundDelivery: Promise<BackgroundDeliveryService> | undefined;
+  const deliveryQueue = (): Promise<BackgroundDeliveryService> | undefined =>
+    deliveryRuntime
+      ? (backgroundDelivery ??= deliveryRuntime.runPromise(BackgroundDelivery))
+      : undefined;
+
+  const appHandler = async (env: Env, deploymentIdentity?: DeploymentIdentityRuntime) => {
+    const delivery = await deliveryQueue();
+
+    if (!options.cacheHandler)
+      return getAppHandler(env, cryptoLayer, httpClientLayer, delivery, apns, deploymentIdentity);
 
     let handler = handlers.get(env);
 
     if (!handler) {
-      handler = getAppHandler(env, cryptoLayer, httpClientLayer);
+      handler = getAppHandler(
+        env,
+        cryptoLayer,
+        httpClientLayer,
+        delivery,
+        apns,
+        deploymentIdentity,
+      );
       handlers.set(env, handler);
     }
 
@@ -1502,12 +1792,21 @@ export const createApiRuntime = (
 
       if (!apiEnv.POSTHOG_KEY) reportMissingPostHogKey();
 
+      // Only routes whose analytics or self-hosted billing need the identity
+      // touch MySQL. In particular /api/metrics and liveness stay database-free.
+      const needsDeploymentIdentity =
+        (pathname === "/api/ready" && request.method === "GET") ||
+        shouldTrackApiRequest(pathname, request.method);
+      const deploymentIdentity = needsDeploymentIdentity
+        ? await resolveDeploymentIdentity(env)
+        : undefined;
+
       const analytics = createRequestAnalytics({
         key: apiEnv.POSTHOG_KEY,
         host: apiEnv.POSTHOG_HOST,
         environment: apiEnv.POSTHOG_ENVIRONMENT,
         release: version,
-        deploymentId: deploymentId(env),
+        deploymentId: deploymentIdentity?.deploymentId ?? deploymentId(env),
         requestId,
         method: request.method,
         path: pathname,
@@ -1551,7 +1850,13 @@ export const createApiRuntime = (
             },
           });
         } else if (pathname === "/api/ready" && request.method === "GET") {
-          response = await readinessResponse(env, requestId);
+          response = await readinessResponse(
+            env,
+            requestId,
+            databaseLayerFor(env),
+            readinessProbesFor(env),
+            deploymentIdentity,
+          );
         } else if (pathname === "/api/metrics" && request.method === "GET") {
           // Handled before the Effect router: it needs no database, no auth
           // machinery and no service layer, so a scrape stays cheap.
@@ -1562,24 +1867,25 @@ export const createApiRuntime = (
               trustIdentityHeaders: TRUST_DEVICE_IDENTITY_HEADERS,
               trustedPeers: TRUSTED_DEVICE_IDENTITY_PEERS,
               trustForwarded: TRUST_PROXY_HEADERS,
+              edge: EDGE_IDENTITY,
             }),
           });
 
           // The root span becomes the parent of every span the handler creates
           // (including `@effect/sql` query spans), which is what makes the
-          // trace ids on the log line join up.
-          const requestServices = new Map<string, unknown>([
-            [EnterpriseAnalyticsService.key, analytics],
-            [SoftwareUpdateBackground.key, softwareUpdateRequestService(ctx)],
-            [BackgroundDeliveryKeepAlive.key, backgroundDeliveryKeepAlive(ctx)],
-          ]);
+          // trace ids on the log line join up. The context is built from typed
+          // keys, so a request service added to the router without being
+          // supplied here fails to compile.
+          const requestContext = makeRequestContext({
+            analytics,
+            softwareUpdate: softwareUpdateRequestService(ctx),
+            backgroundDelivery: backgroundDeliveryKeepAlive(ctx),
+            loginAttempts: loginAttemptBackground(ctx),
+            parentSpan: Option.fromUndefinedOr(trace?.span),
+          });
 
-          if (trace) requestServices.set(Tracer.ParentSpan.key, trace.span);
-
-          response = await appHandler(env).handler(
-            deviceRequest,
-            Context.makeUnsafe(requestServices),
-          );
+          const handler = await appHandler(env, deploymentIdentity);
+          response = await handler.handler(deviceRequest, requestContext);
         }
       } catch (error) {
         uncaught = error;
@@ -1704,6 +2010,11 @@ export const createApiRuntime = (
       env: Env,
       ctx: ExecutionContext,
     ): Promise<void> {
+      // A trigger that is not one of the shared constants fails the event so a
+      // config typo is visible in Workers Logs instead of looking like a
+      // successful tick that did no work.
+      const trigger = scheduledTriggerFor(controller.cron);
+
       const graphConfigured = Boolean(env.AZURE_CLIENT_ID && env.AZURE_CLIENT_SECRET);
 
       const observeJob = <A>(
@@ -1729,7 +2040,7 @@ export const createApiRuntime = (
       // tenant credentials even when the deployment has no service account).
       // The outbox runs even without Graph so a retry does not wait for the
       // daily job.
-      if (controller.cron === HOURLY_CRON) {
+      if (trigger === "hourly") {
         if (!graphConfigured)
           console.log("Scheduled Entra directory sync skipped: Microsoft Graph is not configured");
 
@@ -1745,6 +2056,18 @@ export const createApiRuntime = (
           observeJob("Scheduled email outbox drain failed", emailOutboxJob(env), (result) => {
             console.log("Scheduled email outbox drain complete", result);
           }),
+          observeJob(
+            "Scheduled deployment heartbeat failed",
+            Effect.gen(function* () {
+              const db = yield* Db;
+              const identity = yield* scheduledDeploymentIdentity(db, env);
+
+              yield* reportDeploymentHeartbeat(env, identity);
+            }),
+            () => {
+              console.log("Scheduled deployment heartbeat complete");
+            },
+          ),
           observeJob("Scheduled dashboard reports failed", dashboardReportsJob(env), (result) => {
             if (result.queued > 0 || result.failed > 0)
               console.log("Scheduled dashboard reports complete", result);
@@ -1759,34 +2082,35 @@ export const createApiRuntime = (
           ),
           ...(graphConfigured
             ? [
-                observeJob("Scheduled Entra directory sync failed", entraSyncJob(env), (result) => {
-                  console.log("Scheduled Entra directory sync complete", result);
-                }),
+                observeJob(
+                  "Scheduled Entra directory sync failed",
+                  entraSyncJob(env, apns),
+                  (result) => {
+                    console.log("Scheduled Entra directory sync complete", result);
+                  },
+                ),
               ]
             : []),
-          observeJob("Scheduled Google directory sync failed", googleSyncJob(env), (result) => {
-            console.log("Scheduled Google directory sync complete", result);
-          }),
+          observeJob(
+            "Scheduled Google directory sync failed",
+            googleSyncJob(env, apns),
+            (result) => {
+              console.log("Scheduled Google directory sync complete", result);
+            },
+          ),
         ];
         const hourly = runScheduledJobs(
           jobs,
-          scheduledRuntimeLayer(databaseLayer(env), httpClientLayer),
+          scheduledRuntimeLayer(databaseLayerFor(env), httpClientLayer),
         );
-        const signal = (ctx as ExecutionContext & { readonly signal?: AbortSignal }).signal;
+        const runtimeContext: RuntimeExecutionContext = ctx;
+        const signal = runtimeContext.signal;
 
         ctx.waitUntil(
           Effect.runPromiseExit(hourly, { signal }).then((exit) => {
             if (Exit.isFailure(exit)) console.error("Scheduled hourly runtime failed", exit.cause);
           }),
         );
-
-        return;
-      }
-
-      // A new trigger must not accidentally run the daily maintenance, backup
-      // and retention work. Only the declared daily expression does that.
-      if (controller.cron !== DAILY_CRON) {
-        console.warn(`Scheduled trigger ${controller.cron} is not handled; ignoring`);
 
         return;
       }
@@ -1844,6 +2168,7 @@ export const createApiRuntime = (
 
       const daily = Effect.gen(function* () {
         const db = yield* Db;
+        const deploymentIdentity = yield* scheduledDeploymentIdentity(db, env);
         const cronBilling = apiEnv.SERVICES_TOKEN
           ? makeServicesBillingService({
               url: services.origin,
@@ -1854,10 +2179,11 @@ export const createApiRuntime = (
             ? makeRemoteBillingService({
                 ...remoteBillingConfig()!,
                 origin: env.ORIGIN,
+                ...(deploymentIdentity ? { identity: deploymentIdentity } : {}),
               })
             : undefined;
 
-        yield* reportLicenseUsage(db, env).pipe(
+        yield* reportLicenseUsage(db, env, deploymentIdentity).pipe(
           Effect.catch((error) =>
             Effect.logWarning("Scheduled licence usage report failed", { error }),
           ),
@@ -1865,10 +2191,12 @@ export const createApiRuntime = (
 
         // Maintenance is allowed to fail without skipping backups: a broken
         // retention query must not leave the fleet without a recent bundle.
+        // Compose the standard sweep set explicitly. A deployment with only
+        // some dependencies can pass an ordered subset here; this job has the
+        // full Enterprise database and Cloud bindings, so it runs every sweep.
         const maintenance = yield* Effect.exit(
-          runMaintenance({
+          runMaintenanceSweeps(ALL_MAINTENANCE_SWEEPS, {
             staleDeviceDays: apiEnv.MAINTENANCE_STALE_DEVICE_DAYS,
-            storage,
             auditRetentionDays: apiEnv.MAINTENANCE_AUDIT_RETENTION_DAYS,
             windowsFailureRetentionDays,
             // Outbound webhook retries need the same secret used to seal endpoint
@@ -1890,7 +2218,7 @@ export const createApiRuntime = (
             // Nightly usage report. The services deployment reconciles paid
             // seats and retries a lost report in its own sweep.
             billing: cronBilling ? { reportUsage: cronBilling.reportUsage } : undefined,
-          }),
+          }).pipe(Effect.provideService(R2, R2.make(storage))),
         );
 
         if (Exit.isFailure(maintenance))
@@ -1939,17 +2267,17 @@ export const createApiRuntime = (
         // Tenant backups run after maintenance, bounded and failure-isolated per
         // tenant. `MAINTENANCE_BACKUP_RETENTION_DAYS=0` keeps runs indefinitely.
         const backups = yield* Effect.exit(
-          runScheduledBackups(db, storage, {
+          runScheduledBackups(db, {
             retentionDays: apiEnv.MAINTENANCE_BACKUP_RETENTION_DAYS,
             concurrency: apiEnv.MAINTENANCE_BACKUP_CONCURRENCY,
-          }),
+          }).pipe(Effect.provideService(R2, R2.make(storage))),
         );
 
         // Entra directory sync runs last, also bounded and failure-isolated per
         // tenant. Without Graph credentials the sweep is a no-op. The same
         // callback as the hourly sweep re-derives linked groups and wakes their
         // devices, so memberships written by this tick converge immediately.
-        const refreshMemberships = makeMembershipRefresher(db, env);
+        const refreshMemberships = makeMembershipRefresher(db, env, apns);
 
         const entra = yield* Effect.exit(
           entraSyncEffect(db, env, apiEnv.MAINTENANCE_ENTRA_SYNC_CONCURRENCY, refreshMemberships),
@@ -1962,12 +2290,13 @@ export const createApiRuntime = (
         );
 
         return { maintenance, onboarding, backups, entra, google };
-      }).pipe(Effect.provide(scheduledRuntimeLayer(databaseLayer(env), httpClientLayer)));
+      }).pipe(Effect.provide(scheduledRuntimeLayer(databaseLayerFor(env), httpClientLayer)));
 
       if (!graphConfigured)
         console.log("Scheduled Entra directory sync skipped: Microsoft Graph is not configured");
 
-      const signal = (ctx as ExecutionContext & { readonly signal?: AbortSignal }).signal;
+      const runtimeContext: RuntimeExecutionContext = ctx;
+      const signal = runtimeContext.signal;
 
       ctx.waitUntil(
         Effect.runPromiseExit(daily, { signal }).then((exit) => {

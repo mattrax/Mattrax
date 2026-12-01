@@ -22,12 +22,11 @@ import {
   McpContextResponse as McpContextResponseSchema,
 } from "@mattrax/enterprise-domain/client";
 import type { MeResponse } from "@mattrax/enterprise-domain/client";
+import { SERVER_VERSION } from "~/lib/deployment";
 
 const API_BASE = "https://api.mattrax.internal";
 
 const SERVER_NAME = "mattrax";
-
-const SERVER_VERSION = "1.0.0";
 
 const isOk = (status: number) => status >= 200 && status < 300;
 
@@ -43,6 +42,17 @@ const decodeDeviceQuery = Schema.decodeUnknownOption(DeviceQuery);
 
 const asError = (cause: unknown): Error =>
   Predicate.isError(cause) ? cause : new Error(String(cause));
+
+/**
+ * A log-safe failure description. Request headers carry the MCP bearer token,
+ * so never annotate with a raw request, response or arbitrary object.
+ */
+const logFailureMessage = (cause: unknown) =>
+  Predicate.isError(cause)
+    ? cause.message
+    : typeof cause === "string"
+      ? cause
+      : "Unknown MCP failure";
 
 type ApiRequestBody = Schema.Json | DashboardQueryRequest;
 
@@ -270,7 +280,23 @@ const toolName = (identifier: string) => {
 const pathParameters = (path: string) =>
   [...path.matchAll(/:([A-Za-z][A-Za-z0-9]*)/g)].map((match) => match[1]);
 
-/** Exported for the MCP exposure test; paths are matched as substrings. */
+/** Split a REST path into whole, non-empty segments (ignoring any query string). */
+const pathSegments = (path: string) =>
+  (path.split("?")[0] ?? "").split("/").filter((segment) => segment.length > 0);
+
+const hasPathSegment = (path: string, segment: string) => pathSegments(path).includes(segment);
+
+const hasAdjacentPathSegments = (path: string, first: string, second: string) => {
+  const segments = pathSegments(path);
+
+  return segments.some((segment, index) => segment === first && segments[index + 1] === second);
+};
+
+/**
+ * Exported for the MCP exposure test. Account paths are matched as substrings;
+ * sensitive device and recovery endpoints use whole segments so a longer path
+ * or a trailing slash cannot slip through.
+ */
 export const shouldExposeMcpPath = (path: string) => {
   if (path.includes("/account")) return false;
 
@@ -283,6 +309,16 @@ export const shouldExposeMcpPath = (path: string) => {
   if (path.includes("email-change") || path.includes("email-verification")) return false;
 
   if (path.includes("/answers")) return false;
+
+  // Per-device secret reads are privileged, step-up and audited operations.
+  // They are never part of the consent grant an MCP client receives, and a
+  // model must not be able to retrieve a recovery key or bypass code.
+  for (const blocked of ["recovery-key", "local-admin", "activation-lock-bypass-code"])
+    if (hasPathSegment(path, blocked)) return false;
+
+  // Approving an account recovery is an account-security decision, not a
+  // delegated fleet operation.
+  if (hasAdjacentPathSegments(path, "recovery", "approve")) return false;
 
   // Credentials, secret material and administrator management are not part of
   // the consent grant an MCP client receives, even when the signed-in account
@@ -523,11 +559,20 @@ const mcpLayer = (authorization: string, me: MeResponse, methods: ReadonlyArray<
   const built = buildTools(authorization, me, methods);
   const toolkit = Toolkit.make(...built.tools);
 
-  const registrations = McpServer.toolkit(toolkit).pipe(
-    // SAFETY: handler keys are the same tool names registered in `toolkit`,
-    // and each handler returns the JSON payload the tool's success schema accepts.
+  // SAFETY: handler keys are the same tool names registered in `toolkit`,
+  // and each handler returns the JSON payload the tool's success schema accepts.
+  const registrationsRaw = McpServer.toolkit(toolkit).pipe(
     Layer.provide(toolkit.toLayer(built.handlers as Parameters<typeof toolkit.toLayer>[0])),
   );
+
+  // SAFETY: the REST tool set is built from a runtime allowlist, so every tool
+  // is typed `Tool.Any` and the toolkit's inferred requirement is `any`. The
+  // only service the handlers use is `ApiClient`, which the caller provides.
+  const registrations = registrationsRaw as Layer.Layer<
+    Layer.Success<typeof registrationsRaw>,
+    Layer.Error<typeof registrationsRaw>,
+    ApiClient
+  >;
 
   return McpServer.layerHttpRequestScoped({
     name: SERVER_NAME,
@@ -566,7 +611,9 @@ export const handleMcpRequestEffect = (
       .pipe(Effect.catch((error) => Effect.succeed(error)));
 
     if (contextResponse instanceof Error) {
-      yield* Effect.sync(() => console.error("MCP context lookup failed", contextResponse));
+      yield* Effect.logError("MCP context lookup failed", {
+        error: logFailureMessage(contextResponse),
+      });
 
       return unavailable(request);
     }
@@ -581,9 +628,7 @@ export const handleMcpRequestEffect = (
 
     if (!isOk(contextResponse.status)) {
       yield* client.discard(contextResponse).pipe(Effect.catch(() => Effect.void));
-      yield* Effect.sync(() =>
-        console.error(`MCP context lookup failed with status ${contextResponse.status}`),
-      );
+      yield* Effect.logError("MCP context lookup failed", { status: contextResponse.status });
 
       return unavailable(request);
     }
@@ -594,7 +639,9 @@ export const handleMcpRequestEffect = (
     );
 
     if (context instanceof Error) {
-      yield* Effect.sync(() => console.error("MCP context response could not be read", context));
+      yield* Effect.logError("MCP context response could not be read", {
+        error: logFailureMessage(context),
+      });
 
       return unavailable(request);
     }
@@ -604,25 +651,21 @@ export const handleMcpRequestEffect = (
       Layer.provide(Layer.succeed(ApiClient, client)),
     );
 
-    // SAFETY: the built layer provides every service the router reads; the
-    // cast only hides the opaque registration layer's concrete type.
-    const web = HttpRouter.toWebHandler(
-      layer as Layer.Layer<unknown, unknown, HttpRouter.HttpRouter>,
-    );
+    const web = HttpRouter.toWebHandler(layer);
     const response = yield* Effect.acquireUseRelease(
       Effect.succeed(web),
       (handler) =>
         Effect.promise(() => handler.handler(request)).pipe(
-          Effect.catch((error) => {
-            console.error("MCP request failed", error);
-
-            return Effect.succeed(unavailable(request));
-          }),
+          Effect.catch((error) =>
+            Effect.logError("MCP request failed", { error: logFailureMessage(error) }).pipe(
+              Effect.as(unavailable(request)),
+            ),
+          ),
         ),
       (handler) =>
         Effect.promise(() => handler.dispose()).pipe(
           Effect.catch((error) =>
-            Effect.sync(() => console.error("MCP layer dispose failed", error)),
+            Effect.logError("MCP layer dispose failed", { error: logFailureMessage(error) }),
           ),
         ),
     );

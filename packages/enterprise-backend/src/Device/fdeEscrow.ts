@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import { eq } from "drizzle-orm";
 import { schema as s } from "@mattrax/enterprise-core";
 import type { EnterpriseDb } from "@mattrax/enterprise-core";
@@ -27,12 +27,12 @@ import {
 
 export type EscrowKeyRow = typeof s.appleFdeEscrowKey.$inferSelect;
 
-export class EscrowKeyError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "EscrowKeyError";
-  }
-}
+/** The escrow certificate, key pair or stored payload cannot be used. */
+export class EscrowKeyError extends Schema.TaggedError<EscrowKeyError>()("EscrowKeyError", {
+  message: Schema.String,
+}) {}
+
+const escrowKeyError = (message: string) => new EscrowKeyError({ message });
 
 /** OID for rsaEncryption, the only key type Apple's CMS escrow accepts. */
 const RSA_ENCRYPTION_OID = "1.2.840.113549.1.1.1";
@@ -55,7 +55,7 @@ export const escrowCertificateFingerprint = (
           ),
         ),
       ),
-    catch: () => new EscrowKeyError("The escrow certificate could not be fingerprinted"),
+    catch: () => escrowKeyError("The escrow certificate could not be fingerprinted"),
   });
 
 const describeCertificate = (certificatePem: string) =>
@@ -64,11 +64,11 @@ const describeCertificate = (certificatePem: string) =>
       certificateFingerprintSha256: yield* escrowCertificateFingerprint(certificatePem),
       subject: yield* Effect.tryPromise({
         try: () => certificateCommonName(certificatePem),
-        catch: () => new EscrowKeyError("The escrow certificate could not be read"),
+        catch: () => escrowKeyError("The escrow certificate could not be read"),
       }),
       certificateNotAfter: yield* Effect.tryPromise({
         try: () => certificateNotAfter(certificatePem),
-        catch: () => new EscrowKeyError("The escrow certificate could not be read"),
+        catch: () => escrowKeyError("The escrow certificate could not be read"),
       }),
     };
   });
@@ -135,7 +135,7 @@ const upsert = (
     const row = yield* loadTenantEscrowKey(db, organizationId);
 
     if (!row)
-      return yield* Effect.fail(new EscrowKeyError("The FileVault escrow key could not be stored"));
+      return yield* Effect.fail(escrowKeyError("The FileVault escrow key could not be stored"));
 
     return row;
   });
@@ -179,14 +179,14 @@ export const generateTenantEscrowKey = (input: {
           privateKeyPem: pemEncode("PRIVATE KEY", pkcs8),
         };
       },
-      catch: () => new EscrowKeyError("The FileVault escrow key could not be generated"),
+      catch: () => escrowKeyError("The FileVault escrow key could not be generated"),
     });
 
     return yield* upsert(input.db, input.organizationId, {
       certificatePem,
       sealedPrivateKey: yield* Effect.tryPromise({
         try: () => sealSecret(input.authSecret, privateKeyPem),
-        catch: () => new EscrowKeyError("The FileVault escrow private key could not be sealed"),
+        catch: () => escrowKeyError("The FileVault escrow private key could not be sealed"),
       }),
       source: "generated",
     });
@@ -213,20 +213,20 @@ export const uploadTenantEscrowKey = (input: {
         // Apple wraps the key with CMS RSA key transport, so a non-RSA
         // certificate can never be used for escrow.
         if (certificate.subjectPublicKeyInfo.algorithm.algorithmId !== RSA_ENCRYPTION_OID)
-          throw new EscrowKeyError("The escrow certificate must use an RSA key");
+          throw escrowKeyError("The escrow certificate must use an RSA key");
 
         return certificate;
       },
       catch: (cause) =>
         cause instanceof EscrowKeyError
           ? cause
-          : new EscrowKeyError("The escrow certificate is not a valid PEM certificate"),
+          : escrowKeyError("The escrow certificate is not a valid PEM certificate"),
     });
 
     const jwk = yield* importPrivateKeyPem(input.privateKeyPem).pipe(
       Effect.mapError(
         () =>
-          new EscrowKeyError(
+          escrowKeyError(
             "The private key is not an unencrypted PKCS#8 RSA PEM (-----BEGIN PRIVATE KEY-----)",
           ),
       ),
@@ -239,19 +239,19 @@ export const uploadTenantEscrowKey = (input: {
         const unwrapped = await decryptCmsEnvelopedData(wrapped, jwk);
 
         if (hex(unwrapped) !== hex(probe))
-          throw new EscrowKeyError("The escrow certificate and private key do not match");
+          throw escrowKeyError("The escrow certificate and private key do not match");
       },
       catch: (cause) =>
         cause instanceof EscrowKeyError
           ? cause
-          : new EscrowKeyError("The escrow certificate and private key do not match"),
+          : escrowKeyError("The escrow certificate and private key do not match"),
     });
 
     return yield* upsert(input.db, input.organizationId, {
       certificatePem: input.certificatePem.trim(),
       sealedPrivateKey: yield* Effect.tryPromise({
         try: () => sealSecret(input.authSecret, input.privateKeyPem.trim()),
-        catch: () => new EscrowKeyError("The FileVault escrow private key could not be sealed"),
+        catch: () => escrowKeyError("The FileVault escrow private key could not be sealed"),
       }),
       source: "uploaded",
     });
@@ -286,7 +286,7 @@ export const revealRecoveryKey = (input: {
   Effect.gen(function* () {
     const secret = yield* Effect.tryPromise({
       try: () => openSecret(input.authSecret, input.sealedValue),
-      catch: () => new EscrowKeyError("The escrowed recovery key could not be decrypted"),
+      catch: () => escrowKeyError("The escrowed recovery key could not be decrypted"),
     });
 
     if (input.format !== "cms") return secret;
@@ -295,20 +295,20 @@ export const revealRecoveryKey = (input: {
 
     if (!escrow)
       return yield* Effect.fail(
-        new EscrowKeyError(
+        escrowKeyError(
           "This recovery key is CMS-wrapped but the tenant has no FileVault escrow key",
         ),
       );
 
     const privateKeyPem = yield* Effect.tryPromise({
       try: () => openSecret(input.authSecret, escrow.sealedPrivateKey),
-      catch: () => new EscrowKeyError("The stored FileVault escrow private key could not be read"),
+      catch: () => escrowKeyError("The stored FileVault escrow private key could not be read"),
     });
 
     const jwk = yield* importPrivateKeyPem(privateKeyPem).pipe(
       Effect.mapError(
         () =>
-          new EscrowKeyError(
+          escrowKeyError(
             "The stored FileVault escrow private key could not be read; re-upload or regenerate it",
           ),
       ),
@@ -316,13 +316,13 @@ export const revealRecoveryKey = (input: {
 
     const cms = yield* Effect.try({
       try: () => Uint8Array.from(atob(secret.replaceAll(/\s/g, "")), (char) => char.charCodeAt(0)),
-      catch: () => new EscrowKeyError("The escrowed recovery key is not valid CMS data"),
+      catch: () => escrowKeyError("The escrowed recovery key is not valid CMS data"),
     });
 
     return yield* Effect.tryPromise({
       try: async () => new TextDecoder().decode(await decryptCmsEnvelopedData(cms, jwk)).trim(),
       catch: () =>
-        new EscrowKeyError(
+        escrowKeyError(
           "The escrowed recovery key could not be decrypted with the current tenant escrow key. The key was wrapped for a certificate Mattrax no longer holds; rotate the FileVault key to escrow a new one.",
         ),
     });

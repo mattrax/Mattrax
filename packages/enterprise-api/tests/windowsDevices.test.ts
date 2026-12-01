@@ -2,7 +2,14 @@ import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import { EnterpriseBadRequest, EnterpriseUnauthorized } from "@mattrax/enterprise-domain";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
-import { makeDb, request, runEffect, schema } from "./helpers.js";
+import {
+  makeDb,
+  request,
+  runEffect,
+  schema,
+  makeTestR2,
+  makeTestEnterpriseConfig,
+} from "./helpers.js";
 
 const origin = "https://enterprise.test";
 
@@ -38,16 +45,18 @@ const makeContext = async () => {
     requireStepUp: () => Effect.void,
   };
 
-  const service = createEnterpriseService({
-    db,
-    schema,
-    origin,
-    // SAFETY: these tests never reach R2; the service only stores the binding.
-    storage: {} as any,
-    // SAFETY: the fake implements the auth methods these tests exercise.
-    auth: auth as any,
-    authSecret,
-  });
+  const service = createEnterpriseService(
+    makeTestEnterpriseConfig({
+      db,
+      schema,
+      origin,
+      // SAFETY: these tests never reach R2; the service only stores the binding.
+      r2: makeTestR2(),
+      // SAFETY: the fake implements the auth methods these tests exercise.
+      auth: auth as any,
+      authSecret,
+    }),
+  );
 
   const headers = { cookie: "mattrax_session=test" };
 
@@ -133,7 +142,7 @@ describe("Windows device API", () => {
         bitLockerStatus: 4,
         tpmVersion: "1.2",
         secureBootState: 2,
-        updatedAt: expect.any(String),
+        updatedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/),
       },
       policy: {
         appliedUris: ["./Vendor/MSFT/Policy/Config/Defender/AllowRealtimeMonitoring"],

@@ -174,7 +174,10 @@ export default defineConfig({
           collapsed: false,
           items: [
             { text: "Configuration", link: "/operations/configuration" },
+            { text: "Deployment identity", link: "/operations/deployment-identity" },
             { text: "Deployment", link: "/operations/deployment" },
+            { text: "Railway hosting", link: "/operations/railway" },
+            { text: "CloudFront edge", link: "/operations/cloudfront" },
             { text: "Monitoring", link: "/operations/monitoring" },
             { text: "Bundle analysis", link: "/operations/bundle-analysis" },
             { text: "Backups", link: "/operations/backups" },

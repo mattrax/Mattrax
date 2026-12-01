@@ -4,12 +4,11 @@ import { useMutation, useQueryClient } from "@tanstack/solid-query";
 import { Option, Schema } from "effect";
 import { createSignal, Show } from "solid-js";
 import { ErrorText, Field, Page, PageHeader, Panel } from "~/components/mdm/common";
-import { Button } from "~/components/ui/button";
-import { Input } from "~/components/ui/input";
-import { Package } from "~/components/ui/icons";
+import { Button } from "@mattrax/ui";
+import { Input } from "@mattrax/ui";
+import { Package } from "~/components/ui/app-icons";
 import { enterprise, enterpriseKeys } from "~/lib/enterprise";
 import { AccessDenied, useCan } from "~/lib/permissions";
-import { ScopeTagSelect } from "~/components/scope-tags/scope-tag-select";
 
 const selectClass =
   "h-9 w-full rounded-lg border border-input bg-transparent px-2.5 text-xs text-foreground outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 dark:bg-input/30";
@@ -83,9 +82,9 @@ export default function NewApplicationPage() {
   const [manifestUrl, setManifestUrl] = createSignal("");
   const [storeId, setStoreId] = createSignal("");
   const [notes, setNotes] = createSignal("");
-  const [scopeTags, setScopeTags] = createSignal<Array<string>>([]);
 
   const create = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () =>
       enterprise.createApplication(params.tenantId, {
         name: name(),
@@ -98,21 +97,6 @@ export default function NewApplicationPage() {
         notes: notes() || null,
       }),
     onSuccess: async ({ id }) => {
-      // Tagging is a second request. If it fails, keep the created resource
-      // and let the detail page's tag editor retry rather than leaving the
-      // form ready to create a duplicate on the next click.
-      if (scopeTags().length > 0) {
-        try {
-          await enterprise.setScopeTagAssignments(params.tenantId, {
-            resourceType: "application",
-            resourceIds: [id],
-            tagIds: scopeTags(),
-          });
-        } catch {
-          // The resource exists; its tag editor remains available.
-        }
-      }
-
       // Navigate immediately: the detail page is a cold load for the new id, and
       // the catalogue list refreshes in the background.
       navigate(`/t/${params.tenantId}/applications/${id}`);
@@ -127,7 +111,6 @@ export default function NewApplicationPage() {
     <Show when={can("applications.write")} fallback={<AccessDenied />}>
       <Page>
         <PageHeader
-          eyebrow="Applications"
           title="Add application"
           description="Catalogue an app and assign it after saving."
         />
@@ -240,11 +223,6 @@ export default function NewApplicationPage() {
                   placeholder="Where this app comes from, licensing notes, …"
                 />
               </Field>
-              <ScopeTagSelect
-                tenantId={params.tenantId!}
-                value={scopeTags()}
-                onChange={setScopeTags}
-              />
               <ErrorText error={create.error} />
               <div class="flex flex-wrap items-center gap-2 pt-1">
                 <Button type="submit" disabled={create.isPending}>

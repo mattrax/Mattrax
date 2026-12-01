@@ -12,7 +12,6 @@ export type SettingsTabId =
   | "identity"
   | "enrollment"
   | "attributes"
-  | "tags"
   | "management"
   | "migration"
   | "backups"
@@ -22,7 +21,7 @@ export type SettingsTabId =
   | "audit"
   | "billing"
   | "storage"
-  | "legal";
+  | "about";
 
 /** The rail's section headings, in reading order. */
 export type SettingsTabGroup = "Tenant" | "Access" | "Fleet" | "Organisation";
@@ -60,7 +59,7 @@ export const SETTINGS_TABS: ReadonlyArray<SettingsTab> = [
     label: "Backups",
     group: "Tenant",
     description:
-      "Daily snapshots of this tenant, with download, restore, pinning and retention controls.",
+      "Daily snapshots of this tenant, with download, upload-to-restore, pinning and retention controls.",
   },
   {
     id: "approvals",
@@ -86,13 +85,6 @@ export const SETTINGS_TABS: ReadonlyArray<SettingsTab> = [
     label: "Attributes",
     group: "Access",
     description: "Define the custom fields your organisation tracks on every device.",
-  },
-  {
-    id: "tags",
-    label: "Scope tags",
-    group: "Access",
-    description:
-      "Carve the tenant into regions or teams, then limit delegated administrators to the resources carrying their tags.",
   },
   {
     id: "management",
@@ -145,10 +137,11 @@ export const SETTINGS_TABS: ReadonlyArray<SettingsTab> = [
       "See what this tenant stores in Mattrax, how it splits by category, and what is worth cleaning up.",
   },
   {
-    id: "legal",
-    label: "Legal",
+    id: "about",
+    label: "About",
     group: "Organisation",
-    description: "Open-source licences and the notices those projects require.",
+    description:
+      "The builds serving this deployment, the source repository, and the open-source licences Mattrax ships.",
   },
 ];
 
@@ -160,10 +153,7 @@ export function settingsTabById(id: string): SettingsTab | undefined {
 export function activeSettingsTab(pathname: string, base: string): SettingsTabId {
   if (!pathname.startsWith(base)) return "";
 
-  const segment = pathname
-    .slice(base.length)
-    .replace(/^\//, "")
-    .split("/")[0];
+  const segment = pathname.slice(base.length).replace(/^\//, "").split("/")[0];
 
   return SETTINGS_TABS.find((tab) => tab.id === segment)?.id ?? "";
 }
@@ -216,10 +206,7 @@ export function migrationLandingHref(
 export function activeMigrationTab(pathname: string, base: string): MigrationTabId {
   if (!pathname.startsWith(base)) return "";
 
-  const segment = pathname
-    .slice(base.length)
-    .replace(/^\//, "")
-    .split("/")[0];
+  const segment = pathname.slice(base.length).replace(/^\//, "").split("/")[0];
 
   return segment === "export" ? "export" : "";
 }

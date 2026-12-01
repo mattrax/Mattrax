@@ -6,6 +6,8 @@ import {
   chunkReloadAllowed,
   chunkReloadTarget,
   clearDeploymentAnnouncement,
+  deploymentProbeDue,
+  deploymentsDiffer,
   isChunkAssetUrl,
   isChunkLoadFailure,
   markDeploymentAnnounced,
@@ -26,16 +28,24 @@ const memoryStorage = (): DeploymentStorage => {
 };
 
 describe("chunk load failures", () => {
-  it.each([
-    "Failed to fetch dynamically imported module: https://e.mattrax.app/assets/devices-abc.js",
-    "error loading dynamically imported module",
-    "Importing a module script failed.",
-    "Failed to load module script: Expected a JavaScript module script",
-    "ChunkLoadError: Loading chunk 42 failed.",
-    "Unable to preload CSS for /assets/app.css",
-  ])("recognises %s", (message) => {
+  const recognises = (message: string) => {
     expect(isChunkLoadFailure(message)).toBe(true);
-  });
+  };
+
+  it("recognises a failed dynamic module fetch", () =>
+    recognises(
+      "Failed to fetch dynamically imported module: https://e.mattrax.app/assets/devices-abc.js",
+    ));
+  it("recognises a lowercase module load error", () =>
+    recognises("error loading dynamically imported module"));
+  it("recognises a failed module script import", () =>
+    recognises("Importing a module script failed."));
+  it("recognises a failed module script load", () =>
+    recognises("Failed to load module script: Expected a JavaScript module script"));
+  it("recognises a webpack chunk error", () =>
+    recognises("ChunkLoadError: Loading chunk 42 failed."));
+  it("recognises a failed CSS preload", () =>
+    recognises("Unable to preload CSS for /assets/app.css"));
 
   it("leaves ordinary application errors alone", () => {
     expect(isChunkLoadFailure("Cannot read properties of undefined")).toBe(false);
@@ -204,6 +214,33 @@ describe("chunk reload guard", () => {
 
     expect(stripped.attempted).toBe(true);
     expect(stripped.url).toBe("https://e.mattrax.app/enroll/abc?code=secret");
+  });
+});
+
+describe("deployment mismatch detection", () => {
+  it("only flags two known, different builds", () => {
+    expect(deploymentsDiffer("build-a", "build-b")).toBe(true);
+    expect(deploymentsDiffer("build-a", "build-a")).toBe(false);
+    expect(deploymentsDiffer(undefined, "build-b")).toBe(false);
+    expect(deploymentsDiffer("build-a", undefined)).toBe(false);
+  });
+});
+
+describe("deployment probe scheduling", () => {
+  it("keeps a navigation floor even when forced", () => {
+    expect(
+      deploymentProbeDue({ now: 2_500, lastCheck: 1_000, force: true }),
+    ).toBe(true);
+    expect(
+      deploymentProbeDue({ now: 1_500, lastCheck: 1_000, force: false }),
+    ).toBe(false);
+    expect(
+      deploymentProbeDue({ now: 1_200, lastCheck: 1_000, force: true }),
+    ).toBe(false);
+  });
+
+  it("allows the periodic probe once the throttle has passed", () => {
+    expect(deploymentProbeDue({ now: 60_000, lastCheck: 0, force: false })).toBe(true);
   });
 });
 

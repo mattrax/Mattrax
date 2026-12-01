@@ -1,20 +1,48 @@
+// @vitest-environment happy-dom
+import { DeviceId, GroupId } from "@mattrax/crypto";
 import { QueryClient, QueryObserver } from "@tanstack/solid-query";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { Effect, Layer } from "effect";
+import { HttpClient, HttpClientResponse } from "effect/http";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DeviceRow, DeviceSearchRow, GroupRow } from "@mattrax/enterprise-domain/client";
 import {
   cacheEntityRows,
-  enterprise,
   enterpriseKeys,
   enterpriseQueries,
   entitySummaryPlaceholder,
 } from "~/lib/enterprise";
+import type { EnterpriseRequestContext } from "~/lib/enterprise";
 
 const tenantId = "tenant-1";
+
+type CapturedRequest = { readonly method: string; readonly url: string };
+
+const transportState = {
+  requests: [] as Array<CapturedRequest>,
+  responses: [] as Array<unknown>,
+};
+
+/** A recording HttpClient layer supplied through the query's transport seam. */
+const recordingTransport = Layer.succeed(
+  HttpClient.HttpClient,
+  HttpClient.make((request) =>
+    Effect.sync(() => {
+      transportState.requests.push({ method: request.method, url: request.url });
+
+      return HttpClientResponse.fromWeb(
+        request,
+        Response.json(transportState.responses.shift() ?? { status: "ok" }),
+      );
+    }),
+  ),
+);
+
+const context: EnterpriseRequestContext = { transport: recordingTransport };
 
 const at = "2026-06-01T12:00:00.000Z";
 
 const deviceRow = (overrides: Partial<DeviceRow> = {}): DeviceRow => ({
-  id: "device-a",
+  id: DeviceId.fromParam("dv_device-a"),
   proto: "apple",
   name: "Alice's MacBook",
   model: "MacBook Pro",
@@ -27,7 +55,7 @@ const deviceRow = (overrides: Partial<DeviceRow> = {}): DeviceRow => ({
 });
 
 const groupRow = (overrides: Partial<GroupRow> = {}): GroupRow => ({
-  id: "group-a",
+  id: GroupId.fromParam("gr_group-a"),
   name: "Staff",
   kind: "manual",
   createdAt: at,
@@ -56,8 +84,9 @@ const deferred = <A>() => {
   return { promise, resolve, reject };
 };
 
-afterEach(() => {
-  vi.restoreAllMocks();
+beforeEach(() => {
+  transportState.requests.length = 0;
+  transportState.responses.length = 0;
 });
 
 describe("entity summary cache", () => {
@@ -68,16 +97,20 @@ describe("entity summary cache", () => {
       groups: [],
       health: { level: "healthy", reasons: [], lastSeenAt: at, stale: false },
     };
-    const search = vi.spyOn(enterprise, "searchDevices").mockResolvedValue({
-      devices: [row],
-      total: 1,
-    });
+    transportState.responses.push({ devices: [row], total: 1 });
 
-    await client.fetchQuery(enterpriseQueries.deviceSearch(tenantId, { q: "Alice" }));
+    await client.fetchInfiniteQuery(
+      enterpriseQueries.searchDevices(tenantId, { q: "Alice" }, context),
+    );
 
     const detailKey = enterpriseKeys.item(tenantId, "device", row.id);
     const full = deferred<DeviceRow>();
-    const queryFn = vi.fn(() => full.promise);
+    let detailCalls = 0;
+    const queryFn = () => {
+      detailCalls += 1;
+
+      return full.promise;
+    };
     const observer = new QueryObserver(client, {
       queryKey: detailKey,
       queryFn,
@@ -86,13 +119,17 @@ describe("entity summary cache", () => {
     });
     const unsubscribe = observer.subscribe(() => undefined);
 
-    expect(search).toHaveBeenCalledOnce();
+    expect(transportState.requests).toHaveLength(1);
+    expect(transportState.requests[0]?.method).toBe("GET");
+    expect(new URL(transportState.requests[0]!.url, "https://dashboard.test").pathname).toBe(
+      "/api/v1/tenants/tenant-1/devices/search",
+    );
     expect(observer.getCurrentResult()).toMatchObject({
       status: "success",
       isPlaceholderData: true,
       data: row,
     });
-    expect(queryFn).toHaveBeenCalledOnce();
+    expect(detailCalls).toBe(1);
     // The partial row has its own query entry; it is never written as detail.
     expect(client.getQueryData(detailKey)).toBeUndefined();
 
@@ -103,13 +140,16 @@ describe("entity summary cache", () => {
     });
     full.resolve(authoritative);
 
-    await vi.waitFor(() => {
-      expect(observer.getCurrentResult()).toMatchObject({
-        status: "success",
-        isPlaceholderData: false,
-        data: authoritative,
-      });
-    });
+    await vi.waitFor(
+      () => {
+        expect(observer.getCurrentResult()).toMatchObject({
+          status: "success",
+          isPlaceholderData: false,
+          data: authoritative,
+        });
+      },
+      { interval: 1 },
+    );
     expect(client.getQueryData(detailKey)).toEqual(authoritative);
     expect(entitySummaryPlaceholder(client, tenantId, "device", row.id)).toEqual(row);
 
@@ -139,7 +179,9 @@ describe("entity summary cache", () => {
       data: row,
     });
 
-    await vi.waitFor(() => expect(observer.getCurrentResult().status).toBe("error"));
+    await vi.waitFor(() => expect(observer.getCurrentResult().status).toBe("error"), {
+      interval: 1,
+    });
     expect(observer.getCurrentResult().data).toBeUndefined();
     expect(client.getQueryData(detailKey)).toBeUndefined();
 
@@ -150,9 +192,9 @@ describe("entity summary cache", () => {
   it("normalises plain list rows into the same tenant/entity/id namespace", async () => {
     const client = makeClient();
     const row = groupRow();
-    vi.spyOn(enterprise, "list").mockResolvedValue({ rows: [row] });
+    transportState.responses.push({ rows: [row] });
 
-    await client.fetchQuery(enterpriseQueries.list(tenantId, "group"));
+    await client.fetchQuery(enterpriseQueries.list(tenantId, "group", undefined, context));
 
     expect(client.getQueryData(enterpriseKeys.entitySummary(tenantId, "group", row.id))).toEqual({
       tenantId,
@@ -221,7 +263,7 @@ describe("entity summary cache", () => {
     client.setQueryData(key, {
       tenantId: "tenant-2",
       entity: "device",
-      id: "device-a",
+      id: DeviceId.fromParam("dv_device-a"),
       row: deviceRow(),
     });
     expect(entitySummaryPlaceholder(client, tenantId, "device", "device-a")).toBeUndefined();
@@ -229,7 +271,7 @@ describe("entity summary cache", () => {
     client.setQueryData(key, {
       tenantId,
       entity: "device",
-      id: "device-a",
+      id: DeviceId.fromParam("dv_device-a"),
       row: { id: "device-a", name: "Still partial" },
     });
     expect(entitySummaryPlaceholder(client, tenantId, "device", "device-a")).toBeUndefined();

@@ -3,6 +3,42 @@ import { parsePlist, serializePlist } from "@mattrax/plist";
 import type { PlistValue } from "@mattrax/plist";
 
 /**
+ * The subset of a stored restricted-software rule the macOS agent can enforce.
+ *
+ * A rule row stores these as text, and tenants created before the capability
+ * split can still hold values such as `block-install` or `msi-product-code`.
+ * Decoding instead of casting means such a row is skipped rather than compiled
+ * into a profile that enforces the wrong action.
+ */
+export const RESTRICTED_SOFTWARE_AGENT_MATCH_TYPES = ["bundle-id", "process-name"] as const;
+
+export const RestrictedSoftwareAgentMatchType = Schema.Literals(
+  RESTRICTED_SOFTWARE_AGENT_MATCH_TYPES,
+);
+
+export type RestrictedSoftwareAgentMatchType = typeof RestrictedSoftwareAgentMatchType.Type;
+
+export const RESTRICTED_SOFTWARE_AGENT_ACTIONS = ["kill-process", "delete-app"] as const;
+
+export const RestrictedSoftwareAgentAction = Schema.Literals(RESTRICTED_SOFTWARE_AGENT_ACTIONS);
+
+export type RestrictedSoftwareAgentAction = typeof RestrictedSoftwareAgentAction.Type;
+
+export const AppleRestrictedSoftwareEnforcement = Schema.Struct({
+  matchType: RestrictedSoftwareAgentMatchType,
+  action: RestrictedSoftwareAgentAction,
+});
+
+export type AppleRestrictedSoftwareEnforcement = typeof AppleRestrictedSoftwareEnforcement.Type;
+
+/** Narrow a persisted rule, returning `None` when the agent cannot enforce it. */
+export const parseAppleRestrictedSoftwareEnforcement = (rule: {
+  readonly matchType: string;
+  readonly action: string;
+}): Option.Option<AppleRestrictedSoftwareEnforcement> =>
+  Schema.decodeUnknownOption(AppleRestrictedSoftwareEnforcement)(rule);
+
+/**
  * macOS delivery for restricted software.
  *
  * Each rule becomes one configuration profile with a
@@ -32,9 +68,9 @@ export const isRestrictedSoftwareProfileIdentifier = (identifier: string): boole
 export type RestrictedSoftwarePayloadInput = {
   readonly ruleId: string;
   readonly name: string;
-  readonly matchType: "bundle-id" | "process-name";
+  readonly matchType: RestrictedSoftwareAgentMatchType;
   readonly matchValue: string;
-  readonly action: "kill-process" | "delete-app";
+  readonly action: RestrictedSoftwareAgentAction;
   readonly message?: string | null;
   /** How often the agent re-checks the rule. */
   readonly intervalSeconds: number;
@@ -152,9 +188,9 @@ export const parseRestrictedSoftwareProfile = async (
 
     if (!payload.RestrictedSoftwareID || !payload.MatchValue || !payload.ServerURL) return [];
 
-    if (payload.MatchType !== "bundle-id" && payload.MatchType !== "process-name") return [];
+    if (!Schema.is(RestrictedSoftwareAgentMatchType)(payload.MatchType)) return [];
 
-    if (payload.Action !== "kill-process" && payload.Action !== "delete-app") return [];
+    if (!Schema.is(RestrictedSoftwareAgentAction)(payload.Action)) return [];
 
     return [
       {

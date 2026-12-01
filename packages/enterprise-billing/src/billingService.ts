@@ -1,19 +1,22 @@
 import { Context, Effect, Exit, Layer } from "effect";
 import { and, eq, lt } from "drizzle-orm";
-import type { PlanLimitsConfig } from "@mattrax/enterprise-core";
-import { DEFAULT_PLAN_NAME, planLimitsFor } from "@mattrax/enterprise-core";
+import type { PlanLimitsConfig } from "@mattrax/enterprise-core/plan-limits-config";
+import { DEFAULT_PLAN_NAME, planLimitsFor } from "@mattrax/enterprise-core/plan-limits-config";
 import type {
   EffectStripeClient,
   StripeClientLike,
   StripeCustomer,
   StripeInvoice,
 } from "@mattrax/effect-stripe";
-import { EnterpriseStripeError } from "@mattrax/enterprise-domain";
+import { EnterpriseNotConfigured, EnterpriseStripeError } from "@mattrax/enterprise-domain";
+import { SubscriptionId } from "@mattrax/crypto";
 import type {
   BillingCheckoutRequest,
   BillingInvoice,
   BillingInvoicesResponse,
+  BillingOrganization,
   BillingSummary,
+  BillingUsage,
 } from "@mattrax/enterprise-domain";
 import type { ServicesDb } from "./db.ts";
 import type { Entitlement } from "./entitlementSync.ts";
@@ -27,21 +30,11 @@ import { servicesSchema as schema } from "./schema.ts";
  * forwards user actions, so no Stripe secret ever leaves this service.
  */
 
-export type BillingTenant = {
-  readonly id: string;
-  readonly name: string;
-};
+/** The organisation projection, shared with the hosted billing wire bodies. */
+export type BillingTenant = BillingOrganization;
 
 /** Everything about usage the application has to supply. */
-export type BillingUsage = {
-  readonly organizationId?: string;
-  /** Enrolled devices; the number of paid seats. */
-  readonly deviceCount: number;
-  /** Devices in every state, used for limit messaging. */
-  readonly devicesUsed?: number;
-  /** Tenants owned by the account, used for tenant-limit messaging. */
-  readonly tenantCount: number;
-};
+export type { BillingUsage };
 
 export type BillingSummaryInput = {
   readonly organizationId: string;
@@ -67,7 +60,8 @@ export type BillingInvoicesInput = {
   readonly organization: BillingTenant;
 };
 
-export type BillingError = EnterpriseStripeError;
+/** Stripe outages and a deployment with no billing configuration. */
+export type BillingError = EnterpriseStripeError | EnterpriseNotConfigured;
 
 export type BillingOperations = {
   readonly summary: (input: BillingSummaryInput) => Effect.Effect<BillingSummary, BillingError>;
@@ -112,7 +106,7 @@ const iso = (date: Date | number | null | undefined) => {
 };
 
 const notConfigured = () =>
-  new EnterpriseStripeError({ message: "Billing is not configured for this deployment." });
+  new EnterpriseNotConfigured({ message: "Billing is not configured for this deployment." });
 
 const unavailable = () =>
   new EnterpriseStripeError({ message: "Billing is temporarily unavailable. Try again shortly." });
@@ -121,7 +115,11 @@ const dbFailed = () => new EnterpriseStripeError({ message: "Could not load bill
 
 const asBillingError = <A, R>(effect: Effect.Effect<A, unknown, R>) =>
   effect.pipe(
-    Effect.mapError((cause) => (cause instanceof EnterpriseStripeError ? cause : dbFailed())),
+    Effect.mapError((cause) =>
+      cause instanceof EnterpriseStripeError || cause instanceof EnterpriseNotConfigured
+        ? cause
+        : dbFailed(),
+    ),
   );
 
 const httpsLinkOrNull = (value: string | null | undefined): string | null => {
@@ -224,7 +222,10 @@ const upsertUsage = (db: ServicesDb, usage: BillingUsage) =>
       reportedAt: now,
     };
 
-    yield* db.insert(schema.tenantUsage).values(values).onDuplicateKeyUpdate({ set: values });
+    yield* db
+      .insert(schema.tenantUsage)
+      .values(values)
+      .onConflictDoUpdate({ target: schema.tenantUsage.tenantId, set: values });
   });
 
 /** The plan and status that the application caches for limit checks. */
@@ -268,8 +269,7 @@ export const reconcileEntitlements = (
             .select({ revision: schema.subscription.entitlementRevision })
             .from(schema.subscription)
             .where(eq(schema.subscription.tenantId, tenant.tenantId))
-            .limit(1)
-            .for("update");
+            .limit(1);
 
           if (!current) return;
 
@@ -419,49 +419,55 @@ export const makeStripeBillingService = ({
         });
     });
 
-  const summary: BillingOperations["summary"] = ({ organizationId, organization, usage }) =>
-    asBillingError(
-      Effect.gen(function* () {
-        yield* ensureTenant(db, organization);
-        yield* upsertUsage(db, { ...usage, organizationId });
+  const summary: BillingOperations["summary"] = Effect.fn("BillingOperations.summary")(
+    ({ organizationId, organization, usage }) =>
+      asBillingError(
+        Effect.gen(function* () {
+          yield* ensureTenant(db, organization);
+          yield* upsertUsage(db, { ...usage, organizationId });
 
-        const [subscription] = yield* db
-          .select()
-          .from(schema.subscription)
-          .where(eq(schema.subscription.tenantId, organizationId))
-          .limit(1);
+          const [subscription] = yield* db
+            .select()
+            .from(schema.subscription)
+            .where(eq(schema.subscription.tenantId, organizationId))
+            .limit(1);
 
-        const stored = yield* tenantUsage(db, organizationId);
-        const plan = effectivePlan(subscription?.plan, subscription?.status, planLimits);
-        const deviceLimit = planLimitsFor(planLimits, plan).devices;
-        const tenantLimit = planLimitsFor(planLimits, plan).tenants;
-        const devicesUsed = Math.max(0, usage.devicesUsed ?? 0);
-        const billableDevices = Math.max(0, usage.deviceCount);
-        const tenantsUsed = Math.max(0, usage.tenantCount);
+          const stored = yield* tenantUsage(db, organizationId);
+          const plan = effectivePlan(subscription?.plan, subscription?.status, planLimits);
+          const deviceLimit = planLimitsFor(planLimits, plan).devices;
+          const tenantLimit = planLimitsFor(planLimits, plan).tenants;
+          // A caller that omits the derived count reports at least the billable
+          // fleet, never zero.
+          const devicesUsed = Math.max(0, usage.devicesUsed ?? usage.deviceCount);
+          const billableDevices = Math.max(0, usage.deviceCount);
+          const tenantsUsed = Math.max(0, usage.tenantCount);
 
-        return {
-          plan,
-          status: subscription?.status,
-          billableDevices: stored?.billableDevices ?? billableDevices,
-          deviceLimit,
-          tenantLimit,
-          devicesUsed,
-          tenantsUsed,
-          overDeviceLimit: deviceLimit !== null && devicesUsed > deviceLimit,
-          overTenantLimit: tenantLimit !== null && tenantsUsed > tenantLimit,
-          limitsConfigured: Boolean(planLimits?.configured),
-          subscriptionId: subscription?.stripeSubscriptionId ?? null,
-          periodEnd: subscription?.periodEnd ? iso(subscription.periodEnd) : null,
-          cancelAtPeriodEnd: Boolean(subscription?.cancelAtPeriodEnd),
-          configured: Boolean(stripe),
-        };
-      }),
-    );
+          return {
+            plan,
+            status: subscription?.status,
+            billableDevices: stored?.billableDevices ?? billableDevices,
+            deviceLimit,
+            tenantLimit,
+            devicesUsed,
+            tenantsUsed,
+            overDeviceLimit: deviceLimit !== null && devicesUsed > deviceLimit,
+            overTenantLimit: tenantLimit !== null && tenantsUsed > tenantLimit,
+            limitsConfigured: Boolean(planLimits?.configured),
+            subscriptionId: subscription?.stripeSubscriptionId
+              ? SubscriptionId.fromParam(subscription.stripeSubscriptionId)
+              : null,
+            periodEnd: subscription?.periodEnd ? iso(subscription.periodEnd) : null,
+            cancelAtPeriodEnd: Boolean(subscription?.cancelAtPeriodEnd),
+            configured: Boolean(stripe),
+          };
+        }),
+      ),
+  );
 
   return {
     summary,
 
-    portal: ({ tenantId, organization, returnUrl }) =>
+    portal: Effect.fn("BillingOperations.portal")(({ tenantId, organization, returnUrl }) =>
       asBillingError(
         Effect.gen(function* () {
           if (!stripe) return yield* Effect.fail(notConfigured());
@@ -482,55 +488,58 @@ export const makeStripeBillingService = ({
           return { url };
         }),
       ),
+    ),
 
-    checkout: ({ tenantId, organization, request, usage }) =>
-      asBillingError(
-        Effect.gen(function* () {
-          if (!stripe || !deviceMonthlyPriceId) return yield* Effect.fail(notConfigured());
+    checkout: Effect.fn("BillingOperations.checkout")(
+      ({ tenantId, organization, request, usage }) =>
+        asBillingError(
+          Effect.gen(function* () {
+            if (!stripe || !deviceMonthlyPriceId) return yield* Effect.fail(notConfigured());
 
-          const customer = yield* ensureStripeCustomer(organization);
+            const customer = yield* ensureStripeCustomer(organization);
 
-          // Checkout requires a positive quantity. A tenant buying the plan with
-          // no enrolled devices starts with one seat and the next reconciliation
-          // moves it to the real fleet size.
-          const quantity = Math.max(1, Math.floor(usage.deviceCount));
+            // Checkout requires a positive quantity. A tenant buying the plan with
+            // no enrolled devices starts with one seat and the next reconciliation
+            // moves it to the real fleet size.
+            const quantity = Math.max(1, Math.floor(usage.deviceCount));
 
-          const returnUrl = tenantBillingUrl(tenantId);
+            const returnUrl = tenantBillingUrl(tenantId);
 
-          const metadata = {
-            organizationId: organization.id,
-            organizationName: organization.name,
-            plan: "device",
-          };
+            const metadata = {
+              organizationId: organization.id,
+              organizationName: organization.name,
+              plan: "device",
+            };
 
-          const subscriptionData =
-            request.trialDays === undefined
-              ? { metadata }
-              : { metadata, trial_period_days: request.trialDays };
+            const subscriptionData =
+              request.trialDays === undefined
+                ? { metadata }
+                : { metadata, trial_period_days: request.trialDays };
 
-          const session = yield* stripe.checkout.sessions
-            .create({
-              mode: "subscription",
-              customer,
-              client_reference_id: organization.id,
-              success_url: `${returnUrl}?checkout=success`,
-              cancel_url: `${returnUrl}?checkout=cancelled`,
-              line_items: [{ price: deviceMonthlyPriceId, quantity }],
-              metadata,
-              subscription_data: subscriptionData,
-              allow_promotion_codes: true,
-            })
-            .pipe(Effect.mapError(() => unavailable()));
+            const session = yield* stripe.checkout.sessions
+              .create({
+                mode: "subscription",
+                customer,
+                client_reference_id: organization.id,
+                success_url: `${returnUrl}?checkout=success`,
+                cancel_url: `${returnUrl}?checkout=cancelled`,
+                line_items: [{ price: deviceMonthlyPriceId, quantity }],
+                metadata,
+                subscription_data: subscriptionData,
+                allow_promotion_codes: true,
+              })
+              .pipe(Effect.mapError(() => unavailable()));
 
-          const url = httpsLinkOrNull(session.url);
+            const url = httpsLinkOrNull(session.url);
 
-          if (!url) return yield* Effect.fail(unavailable());
+            if (!url) return yield* Effect.fail(unavailable());
 
-          return { url, quantity };
-        }),
-      ),
+            return { url, quantity };
+          }),
+        ),
+    ),
 
-    invoices: ({ organization }) =>
+    invoices: Effect.fn("BillingOperations.invoices")(({ organization }) =>
       asBillingError(
         Effect.gen(function* () {
           // Nothing can have been invoiced without Stripe. Return the empty
@@ -555,8 +564,9 @@ export const makeStripeBillingService = ({
           return { invoices: page.data.map(billingInvoice) };
         }),
       ),
+    ),
 
-    reportUsage: (usage) =>
+    reportUsage: Effect.fn("BillingOperations.reportUsage")((usage) =>
       asBillingError(
         Effect.gen(function* () {
           if (!usage.organizationId) return;
@@ -571,8 +581,9 @@ export const makeStripeBillingService = ({
             );
         }),
       ),
+    ),
 
-    renameTenant: ({ tenantId, name }) =>
+    renameTenant: Effect.fn("BillingOperations.renameTenant")(({ tenantId, name }) =>
       asBillingError(
         Effect.gen(function* () {
           const [tenant] = yield* db
@@ -601,22 +612,25 @@ export const makeStripeBillingService = ({
             );
         }),
       ),
+    ),
 
-    preflightTenantDeletion: ({ tenantId }) =>
-      asBillingError(
-        Effect.gen(function* () {
-          const [subscription] = yield* db
-            .select({ stripeSubscriptionId: schema.subscription.stripeSubscriptionId })
-            .from(schema.subscription)
-            .where(eq(schema.subscription.tenantId, tenantId))
-            .limit(1);
+    preflightTenantDeletion: Effect.fn("BillingOperations.preflightTenantDeletion")(
+      ({ tenantId }) =>
+        asBillingError(
+          Effect.gen(function* () {
+            const [subscription] = yield* db
+              .select({ stripeSubscriptionId: schema.subscription.stripeSubscriptionId })
+              .from(schema.subscription)
+              .where(eq(schema.subscription.tenantId, tenantId))
+              .limit(1);
 
-          if (subscription?.stripeSubscriptionId && !stripe)
-            return yield* Effect.fail(notConfigured());
-        }),
-      ),
+            if (subscription?.stripeSubscriptionId && !stripe)
+              return yield* Effect.fail(notConfigured());
+          }),
+        ),
+    ),
 
-    cancelTenant: ({ tenantId }) =>
+    cancelTenant: Effect.fn("BillingOperations.cancelTenant")(({ tenantId }) =>
       asBillingError(
         Effect.gen(function* () {
           const [subscription] = yield* db
@@ -645,6 +659,7 @@ export const makeStripeBillingService = ({
             : ("cancelled" as const);
         }),
       ),
+    ),
   };
 };
 
@@ -695,7 +710,7 @@ export const reconcileSubscriptionSweep = (input: {
         .reportUsage({
           organizationId: row.tenantId,
           deviceCount: usage?.billableDevices ?? 0,
-          devicesUsed: usage?.devicesUsed ?? 0,
+          devicesUsed: usage?.devicesUsed ?? usage?.billableDevices ?? 0,
           tenantCount: usage?.tenantCount ?? 0,
         })
         .pipe(Effect.exit);

@@ -1,3 +1,4 @@
+import { ArchiveId, DeviceId, GroupId, PolicyId, UserId } from "@mattrax/crypto";
 import { AppleUserActionName } from "./deviceActions.js";
 import { DeviceActionName } from "./deviceActions.js";
 import { DeviceAttributeValues } from "./attributes.js";
@@ -10,9 +11,18 @@ import { WindowsFailurePhase } from "@mattrax/management-backend";
 
 export { WindowsFailurePhase };
 
-export const DeviceProtocol = Schema.Literals(["apple", "win", "android"]);
+/**
+ * Runtime value lists shared with the dashboard's URL decoding and option
+ * lists. The schema and every derived type come from these arrays, so a new
+ * protocol or status cannot be added to only one side of the API boundary.
+ */
+export const DEVICE_PROTOCOLS = ["apple", "win", "android"] as const;
 
-export const DeviceStatus = Schema.Literals(["enrolling", "enrolled", "unenrolling", "unenrolled"]);
+export const DeviceProtocol = Schema.Literals(DEVICE_PROTOCOLS);
+
+export const DEVICE_STATUSES = ["enrolling", "enrolled", "unenrolling", "unenrolled"] as const;
+
+export const DeviceStatus = Schema.Literals(DEVICE_STATUSES);
 
 export const DeviceFileVaultStatus = Schema.Literals(["enabled", "disabled", "unknown"]);
 
@@ -22,16 +32,19 @@ export type DeviceFileVaultStatus = typeof DeviceFileVaultStatus.Type;
  * Escrowed secret kinds a device handover archive can contain. The order is
  * stable so the dashboard and audit metadata render it consistently.
  */
-export const DeviceHandoverSecretKind = Schema.Literals([
+export const DEVICE_HANDOVER_SECRET_KINDS = [
   "filevault_recovery_key",
   "activation_lock_bypass_code",
   "recovery_lock_password",
   "local_admin_password",
   "bootstrap_token",
+  /** A JSON array of escrowed BitLocker keys; the archive is passphrase-sealed. */
   "bitlocker_recovery_key",
-]);
+] as const;
 
-export type DeviceHandoverSecretKind = typeof DeviceHandoverSecretKind.Type;
+export const DeviceHandoverSecretKind = Schema.Literals(DEVICE_HANDOVER_SECRET_KINDS);
+
+export type DeviceHandoverSecretKind = (typeof DEVICE_HANDOVER_SECRET_KINDS)[number];
 
 /**
  * Android Management API state that does not apply to Apple or Windows.
@@ -155,7 +168,7 @@ export type WindowsPolicyInfo = typeof WindowsPolicyInfo.Type;
  */
 export const WindowsMdmFailure = Schema.Struct({
   id: Schema.String,
-  deviceId: Schema.optional(NullableString),
+  deviceId: Schema.optional(Schema.NullOr(DeviceId.schema)),
   deviceIdentifier: Schema.optional(NullableString),
   serial: Schema.optional(NullableString),
   hostname: Schema.optional(NullableString),
@@ -173,7 +186,7 @@ export type WindowsMdmFailure = typeof WindowsMdmFailure.Type;
 /** Tenant-level Windows failure rollup shown in Settings → Delivery. */
 export const WindowsFailureQuery = Schema.Struct({
   /** Restrict to one device row; omitted means the whole tenant. */
-  deviceId: Schema.optional(Schema.String),
+  deviceId: Schema.optional(DeviceId.schema),
   limit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 50 }))),
 });
 
@@ -296,8 +309,22 @@ export const DeviceAppleState = Schema.Struct({
 
 export type DeviceAppleState = typeof DeviceAppleState.Type;
 
+/** One group a device belongs to, as shown on device list/detail rows. */
+export const DeviceGroupRelation = Schema.Struct({
+  id: GroupId.schema,
+  name: Schema.String,
+  /** `nested` means the device is inherited from a child group. */
+  source: Schema.optional(GroupMembershipKind),
+  /** Child groups that bring an inherited device in, when known. */
+  inheritedFrom: Schema.optional(
+    Schema.Array(Schema.Struct({ id: GroupId.schema, name: Schema.String })),
+  ),
+});
+
+export type DeviceGroupRelation = typeof DeviceGroupRelation.Type;
+
 export const DeviceRow = Schema.Struct({
-  id: Schema.String,
+  id: DeviceId.schema,
   proto: DeviceProtocol,
   name: Schema.String,
   model: Schema.optional(NullableString),
@@ -474,20 +501,7 @@ export const DeviceRow = Schema.Struct({
    */
   attributes: Schema.optional(DeviceAttributeValues),
   /** Group memberships, populated on device detail (not the list payload). */
-  groups: Schema.optional(
-    Schema.Array(
-      Schema.Struct({
-        id: Schema.String,
-        name: Schema.String,
-        /** `nested` means the device is inherited from a child group. */
-        source: Schema.optional(GroupMembershipKind),
-        /** Child groups that bring an inherited device in, when known. */
-        inheritedFrom: Schema.optional(
-          Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
-        ),
-      }),
-    ),
-  ),
+  groups: Schema.optional(Schema.Array(DeviceGroupRelation)),
   /**
    * Derived health rollup. Present on search pages (one computation per page);
    * the `listDevices` payload omits it to avoid reading every declaration on a
@@ -642,7 +656,7 @@ export type DeviceHandoverRequest = typeof DeviceHandoverRequest.Type;
 
 /** One archive that was written to object storage, without its contents. */
 export const DeviceHandoverArchiveInfo = Schema.Struct({
-  id: Schema.String,
+  id: ArchiveId.schema,
   filename: Schema.String,
   /** Unix ISO timestamp; the signed download stops working after this. */
   expiresAt: Schema.String,
@@ -657,13 +671,13 @@ export type DeviceHandoverArchiveInfo = typeof DeviceHandoverArchiveInfo.Type;
 
 /** Presence-only impact of deleting devices, used to warn before delete. */
 export const DeviceHandoverImpactRequest = Schema.Struct({
-  ids: Schema.Array(Schema.String),
+  ids: Schema.Array(DeviceId.schema),
 });
 
 export type DeviceHandoverImpactRequest = typeof DeviceHandoverImpactRequest.Type;
 
 export const DeviceHandoverImpactEntry = Schema.Struct({
-  id: Schema.String,
+  id: DeviceId.schema,
   name: Schema.String,
   secretKinds: Schema.Array(DeviceHandoverSecretKind),
 });
@@ -815,13 +829,15 @@ export const DeviceDeclarationsResponse = Schema.Struct({
  * enrolled but has not checked in for the MIA threshold (14 days), which sits
  * between `attention` (stale at 7 days) and the 30-day auto-unenrol.
  */
-export const DeviceHealthLevel = Schema.Literals([
+export const DEVICE_HEALTH_LEVELS = [
   "healthy",
   "attention",
   "missing",
   "critical",
   "unknown",
-]);
+] as const;
+
+export const DeviceHealthLevel = Schema.Literals(DEVICE_HEALTH_LEVELS);
 
 export type DeviceHealthLevel = typeof DeviceHealthLevel.Type;
 
@@ -874,7 +890,7 @@ export const DeviceManagedCertificateInfo = Schema.Struct({
   fingerprintSha256: Schema.optional(NullableString),
   notAfter: Schema.optional(NullableString),
   source: Schema.Literals(["apple-inventory", "policy-material", "scep"]),
-  policyId: Schema.optional(NullableString),
+  policyId: Schema.optional(Schema.NullOr(PolicyId.schema)),
   kind: Schema.optional(NullableString),
 });
 
@@ -927,7 +943,7 @@ export const AppleUserIdentitySource = Schema.Literals([
 export type AppleUserIdentitySource = typeof AppleUserIdentitySource.Type;
 
 export const AppleUserDirectoryIdentity = Schema.Struct({
-  userId: Schema.String,
+  userId: UserId.schema,
   name: Schema.String,
   email: Schema.String,
   source: AppleUserIdentitySource,
@@ -940,7 +956,7 @@ export type AppleUserDirectoryIdentity = typeof AppleUserDirectoryIdentity.Type;
 
 export const BindAppleUserIdentityRequest = Schema.Struct({
   /** Directory user this channel belongs to. */
-  userId: Schema.String,
+  userId: UserId.schema,
 });
 
 export type BindAppleUserIdentityRequest = typeof BindAppleUserIdentityRequest.Type;
@@ -999,7 +1015,7 @@ export const DevicePushHealthCounts = Schema.Struct({
 export type DevicePushHealthCounts = typeof DevicePushHealthCounts.Type;
 
 export const DevicePushFailure = Schema.Struct({
-  deviceId: Schema.String,
+  deviceId: DeviceId.schema,
   deviceName: Schema.String,
   at: Schema.String,
   error: Schema.optional(NullableString),
@@ -1100,7 +1116,7 @@ export type DeviceHealthReasonGroup = typeof DeviceHealthReasonGroup.Type;
 
 /** A non-healthy device resolved to the fields the overview renders. */
 export const DeviceHealthAttentionDevice = Schema.Struct({
-  id: Schema.String,
+  id: DeviceId.schema,
   name: Schema.String,
   level: DeviceHealthLevel,
   reasons: Schema.Array(DeviceHealthReason),
@@ -1285,7 +1301,7 @@ export const DeviceActionResponse = Schema.Struct({
   /** The diagnostic archive request created by `collect-diagnostics`. */
   diagnostics: Schema.optional(
     Schema.Struct({
-      archiveId: Schema.String,
+      archiveId: ArchiveId.schema,
       expiresAt: Schema.String,
     }),
   ),

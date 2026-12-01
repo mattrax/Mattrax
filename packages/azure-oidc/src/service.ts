@@ -601,5 +601,3 @@ export const AzureOidcLive = (config?: AzureOidcConfig) =>
     }),
   );
 
-/** @deprecated Supply HttpClient at the composition root; retained as an alias. */
-export const AzureOidcFetchLive = AzureOidcLive;

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { HttpClientTest } from "./httpClient.js";
 import { Effect } from "effect";
 import { schema } from "@mattrax/enterprise-core";
 import { MdmOrigin } from "@mattrax/management-backend";
@@ -14,7 +15,8 @@ const mdmOrigin = new MdmOrigin({ url: origin });
 
 const now = new Date("2026-11-11T10:00:00.000Z");
 
-const run = <A, E>(effect: Effect.Effect<A, E, never>) => Effect.runPromise(effect);
+const run = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.runPromise(effect.pipe(Effect.provide(HttpClientTest)) as Effect.Effect<A, E, never>);
 
 const decode = (value: string) => {
   const binary = atob(value);
@@ -128,7 +130,8 @@ describe("Apple Authenticate ADE profile", () => {
 
     const result = await run(backend.appleDeviceEvent(scope, authenticate()));
 
-    expect(result?.enrollmentProfile).toEqual(expect.any(String));
+    // The inline ADE profile is a base64-encoded signed plist.
+    expect(result?.enrollmentProfile).toEqual(expect.stringMatching(/^[A-Za-z0-9+/]+={0,2}$/));
 
     const profile = decode(result!.enrollmentProfile!);
     expect(new TextDecoder().decode(profile)).toContain("com.mattrax.ade.profile-1");
@@ -144,7 +147,8 @@ describe("Apple Authenticate ADE profile", () => {
 
     const result = await run(backend.appleDeviceEvent(scope, authenticate()));
 
-    expect(result?.enrollmentProfile).toEqual(expect.any(String));
+    // The inline ADE profile is a base64-encoded signed plist.
+    expect(result?.enrollmentProfile).toEqual(expect.stringMatching(/^[A-Za-z0-9+/]+={0,2}$/));
     expect(dbRows(db, tableName(schema.enterpriseEnrollment))).toHaveLength(1);
   });
 

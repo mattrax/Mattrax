@@ -1,3 +1,4 @@
+import { Schema } from "effect";
 import type { Collection, Property, PropertyEnumValue, PropertyType } from "./catalog.ts";
 import { cleanText, fetchJson, slugify, SourceError } from "./util.ts";
 
@@ -6,45 +7,101 @@ const RELEASE = "https://github.com/royklo/IntuneSettingsCatalogData/releases/do
 /**
  * Entries in the release's `settings.json` / `categories.json`. Both files are
  * generated from Microsoft Graph, whose schema is the contract for these
- * optional fields.
+ * optional fields; the Schemas below are the parse boundary for the release.
  */
-interface WindowsOption {
-  optionValue?: { value?: unknown };
-  itemId?: string;
-  name?: string;
-  displayName?: string;
-}
+/**
+ * Graph serialises an absent optional member as explicit `null`, not as a
+ * missing key. The release files therefore use `null` for most optional
+ * strings, numbers and nested objects; treat both spellings as absent.
+ */
+const optionalNullableString = Schema.optional(Schema.NullOr(Schema.String));
 
-interface WindowsSetting {
-  "@odata.type"?: string;
-  name?: string;
-  id?: string;
-  displayName?: string;
-  description?: string;
-  baseUri?: string;
-  offsetUri?: string;
-  valueDefinition?: {
-    "@odata.type"?: string;
-    minimumValue?: number;
-    maximumValue?: number;
-  };
-  options?: WindowsOption[];
-  defaultValue?: { value?: unknown };
-  defaultOptionId?: string;
-  applicability?: {
-    platform?: string;
-    configurationServiceProviderVersion?: string;
-    minimumSupportedVersion?: string;
-  };
-  categoryId?: string;
-  infoUrls?: string[];
-}
+const optionalNullableNumber = Schema.optional(Schema.NullOr(Schema.Number));
 
-interface WindowsCategory {
-  id: string;
-  displayName?: string;
-  rootCategoryId?: string;
-}
+const WindowsOption = Schema.Struct({
+  optionValue: Schema.optional(
+    Schema.NullOr(Schema.Struct({ value: Schema.optional(Schema.Unknown) })),
+  ),
+  itemId: optionalNullableString,
+  name: optionalNullableString,
+  displayName: optionalNullableString,
+  description: optionalNullableString,
+});
+
+type WindowsOption = Schema.Schema.Type<typeof WindowsOption>;
+
+const WindowsSetting = Schema.Struct({
+  "@odata.type": optionalNullableString,
+  name: optionalNullableString,
+  id: optionalNullableString,
+  displayName: optionalNullableString,
+  description: optionalNullableString,
+  baseUri: optionalNullableString,
+  offsetUri: optionalNullableString,
+  valueDefinition: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        "@odata.type": optionalNullableString,
+        minimumValue: optionalNullableNumber,
+        maximumValue: optionalNullableNumber,
+      }),
+    ),
+  ),
+  options: Schema.optional(Schema.NullOr(Schema.Array(WindowsOption))),
+  defaultValue: Schema.optional(
+    Schema.NullOr(Schema.Struct({ value: Schema.optional(Schema.Unknown) })),
+  ),
+  defaultOptionId: optionalNullableString,
+  applicability: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        platform: optionalNullableString,
+        configurationServiceProviderVersion: optionalNullableString,
+        minimumSupportedVersion: optionalNullableString,
+      }),
+    ),
+  ),
+  categoryId: optionalNullableString,
+  infoUrls: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
+});
+
+type WindowsSetting = Schema.Schema.Type<typeof WindowsSetting>;
+
+const WindowsCategory = Schema.Struct({
+  id: Schema.String,
+  displayName: optionalNullableString,
+  rootCategoryId: optionalNullableString,
+});
+
+type WindowsCategory = Schema.Schema.Type<typeof WindowsCategory>;
+
+const WindowsSettings = Schema.Array(WindowsSetting);
+
+const WindowsCategories = Schema.Array(WindowsCategory);
+
+const decodeCatalogFile = <A>(
+  schema: Schema.ConstraintDecoder<A>,
+  value: unknown,
+  file: string,
+): A => {
+  try {
+    return Schema.decodeUnknownSync(schema)(value);
+  } catch (cause) {
+    throw new SourceError(RELEASE, `${file} does not match the Settings Catalog shape`, cause);
+  }
+};
+
+/** Decode both release files at the fetch boundary; malformed entries fail here. */
+export const parseWindowsCatalog = (
+  settings: unknown,
+  categories: unknown,
+): {
+  readonly settings: ReadonlyArray<WindowsSetting>;
+  readonly categories: ReadonlyArray<WindowsCategory>;
+} => ({
+  settings: decodeCatalogFile(WindowsSettings, settings, "settings.json"),
+  categories: decodeCatalogFile(WindowsCategories, categories, "categories.json"),
+});
 
 interface WindowsGroup {
   name: string;
@@ -130,8 +187,8 @@ const toProperty = (setting: WindowsSetting): Property | undefined => {
   if (!address) return undefined;
 
   const type = mapType(setting);
-  const min = setting.valueDefinition?.minimumValue;
-  const max = setting.valueDefinition?.maximumValue;
+  const min = setting.valueDefinition?.minimumValue ?? undefined;
+  const max = setting.valueDefinition?.maximumValue ?? undefined;
   const cspVersion = setting.applicability?.configurationServiceProviderVersion;
   const minBuild = setting.applicability?.minimumSupportedVersion;
 
@@ -167,18 +224,7 @@ export const loadWindows = async (): Promise<Collection[]> => {
     fetchJson(`${RELEASE}/categories.json`, "windows/categories.json"),
   ]);
 
-  if (!Array.isArray(settingsRaw) || !Array.isArray(categoriesRaw)) {
-    throw new SourceError(RELEASE, "expected settings and categories arrays");
-  }
-
-  // Both entries are typed by the Graph shapes declared above; the array checks
-  // are the parse-boundary guard for the release files.
-  // SAFETY: the settings file is generated from Microsoft Graph, and the array
-  // check above establishes the container being indexed.
-  const settings = settingsRaw as WindowsSetting[];
-
-  // SAFETY: the categories file shares that source and guard.
-  const categories = categoriesRaw as WindowsCategory[];
+  const { settings, categories } = parseWindowsCatalog(settingsRaw, categoriesRaw);
 
   const categoryById = new Map(categories.map((category) => [category.id, category]));
   const grouped = new Map<string, WindowsGroup>();

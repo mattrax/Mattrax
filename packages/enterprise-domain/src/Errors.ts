@@ -1,6 +1,6 @@
+import { RequestId } from "@mattrax/crypto";
 import { HttpApiSchema } from "effect/http-api";
 import { Context, Effect, Layer } from "effect";
-import { STEP_UP_ACTIONS } from "./stepUp.js";
 import { Schema } from "effect";
 import { StepUpRequired } from "./stepUp.js";
 import { StepUpUnavailable } from "./stepUp.js";
@@ -39,7 +39,7 @@ export class EnterpriseForbidden extends Schema.TaggedError<EnterpriseForbidden>
 export class ApprovalRequired extends Schema.TaggedError<ApprovalRequired>()("ApprovalRequired", {
   message: Schema.String,
   code: Schema.optional(Schema.Literal("approval_required")),
-  requestId: Schema.String,
+  requestId: RequestId.schema,
   status: Schema.Literals(["pending", "approved"]),
 }) {}
 
@@ -273,15 +273,21 @@ export const EnterpriseDeviceHandoverDownloadErrors = [
   EnterpriseR2InternalError.pipe(HttpApiSchema.status(500)),
 ] as const;
 
+/** A deployment with no Stripe configuration is not the same as a Stripe outage. */
+export const EnterpriseBillingUnavailableErrors = [
+  EnterpriseNotConfigured.pipe(HttpApiSchema.status(503)),
+  EnterpriseStripeError.pipe(HttpApiSchema.status(502)),
+] as const;
+
 export const EnterpriseBillingPortalErrors = [
   ...EnterpriseTenantWriteErrors,
-  EnterpriseStripeError.pipe(HttpApiSchema.status(502)),
+  ...EnterpriseBillingUnavailableErrors,
 ] as const;
 
 /** Billing reads call Stripe too, so an outage is a typed 502, not a 500. */
 export const EnterpriseBillingReadErrors = [
   ...EnterpriseTenantReadErrors,
-  EnterpriseStripeError.pipe(HttpApiSchema.status(502)),
+  ...EnterpriseBillingUnavailableErrors,
 ] as const;
 
 export const EnterpriseTenantExportErrors = [
@@ -303,7 +309,18 @@ export const EnterpriseTenantImportErrors = [
   EnterpriseConflict.pipe(HttpApiSchema.status(409)),
 ] as const;
 
-export const EnterpriseApnsErrors = [...EnterpriseTenantWriteErrors] as const;
+export const EnterpriseApnsErrors = [
+  ...EnterpriseTenantWriteErrors,
+  EnterpriseNotConfigured.pipe(HttpApiSchema.status(503)),
+  EnterpriseUpstreamError.pipe(HttpApiSchema.status(502)),
+] as const;
+
+/** Reading the vendor-signing state is a tenant read, not a mutation. */
+export const EnterpriseApnsIdentityErrors = [
+  ...EnterpriseTenantReadErrors,
+  EnterpriseNotConfigured.pipe(HttpApiSchema.status(503)),
+  EnterpriseUpstreamError.pipe(HttpApiSchema.status(502)),
+] as const;
 
 export const EnterpriseApplicationErrors = [...EnterpriseTenantWriteErrors] as const;
 
@@ -377,8 +394,6 @@ export const EnterpriseStepUpErrors = [
 ] as const;
 
 export const EnterpriseStepUpFactorErrors = [...EnterpriseStepUpErrors] as const;
-
-export const StepUpActionSchema = Schema.Literals(STEP_UP_ACTIONS);
 
 export const EnterprisePublicEmailErrors = [
   ...EnterpriseAuthRequiredErrors,
@@ -466,6 +481,8 @@ export type EnterpriseErrorDiagnostic = {
   readonly resource?: string;
   readonly resourceId?: string;
   readonly retryable?: boolean;
+  /** Correlation value included in the client response for this failure. */
+  readonly reference?: string;
   /** JSON-serializable context for backend logs; never sent to clients. */
   readonly details?: Schema.JsonObject;
 };
@@ -541,3 +558,96 @@ export const defaultErrorCode = (tag: string): EnterpriseErrorCode | undefined =
       return undefined;
   }
 };
+
+/**
+ * The canonical tag to HTTP status mapping for modelled enterprise failures.
+ *
+ * The status is declared once, on the error sets above, and derived here so
+ * surfaces that report a failure outside the HTTP response (the MCP activity
+ * log) cannot drift from what the endpoint actually returned.
+ */
+const EnterpriseErrorStatusSources: ReadonlyArray<Schema.Constraint> = [
+  // Leaf sets.
+  ...EnterpriseAuthRequiredErrors,
+  ...EnterpriseDbErrors,
+  ...EnterpriseStepUpUnavailable,
+  ...EnterpriseStepUpRequired,
+  ...EnterpriseApprovalRequired,
+  ...EnterpriseTenantReadErrors,
+  ...EnterpriseTenantWriteErrors,
+  ...EnterprisePreconditionErrors,
+  ...EnterpriseTenantDeleteErrors,
+  ...EnterpriseTenantAccountRemoveErrors,
+  ...EnterprisePolicyApplicationDownloadErrors,
+  ...EnterpriseDeviceHandoverDownloadErrors,
+  ...EnterpriseBillingUnavailableErrors,
+  ...EnterpriseAndroidReadErrors,
+  // Composed sets: scanning the full graph catches a status that is changed in
+  // one composition but not another.
+  ...EnterpriseTenantValidatedReadErrors,
+  ...EnterpriseConditionalWriteErrors,
+  ...EnterpriseBackupWriteErrors,
+  ...EnterprisePolicyApplicationUploadErrors,
+  ...EnterpriseDeviceHandoverErrors,
+  ...EnterpriseBillingPortalErrors,
+  ...EnterpriseBillingReadErrors,
+  ...EnterpriseTenantExportErrors,
+  ...EnterpriseTenantBackupDownloadErrors,
+  ...EnterpriseTenantImportErrors,
+  ...EnterpriseApnsErrors,
+  ...EnterpriseApplicationErrors,
+  ...EnterpriseSsoErrors,
+  ...EnterpriseAndroidErrors,
+  ...EnterpriseAppleReadErrors,
+  ...EnterpriseAppleWriteErrors,
+  ...EnterpriseNoDomainErrors,
+  ...EnterpriseAccountErrors,
+  ...EnterpriseAutopilotReadErrors,
+  ...EnterpriseAutopilotWriteErrors,
+  ...EnterpriseStepUpErrors,
+  ...EnterpriseStepUpFactorErrors,
+  ...EnterprisePublicEmailErrors,
+  ...EnterprisePublicNotFoundErrors,
+  ...EnterprisePublicEnrollmentProfileErrors,
+  ...EnterprisePublicAdeProfileErrors,
+];
+
+/** The status HttpApiSchema.status(...) stored for a declaration. */
+const declaredErrorStatus = (schema: Schema.Constraint): number => {
+  const annotations = schema.ast.annotations as { readonly httpApiStatus?: unknown } | undefined;
+
+  if (typeof annotations?.httpApiStatus === "number") return annotations.httpApiStatus;
+
+  const keyed = schema.ast.context?.annotations as { readonly httpApiStatus?: unknown } | undefined;
+
+  return typeof keyed?.httpApiStatus === "number" ? keyed.httpApiStatus : 500;
+};
+
+const enterpriseErrorStatusByTag = new Map<string, number>();
+
+for (const schema of EnterpriseErrorStatusSources) {
+  const tag = schema.ast.annotations?.identifier;
+
+  if (typeof tag !== "string") continue;
+
+  const status = declaredErrorStatus(schema);
+  const known = enterpriseErrorStatusByTag.get(tag);
+
+  if (known !== undefined && known !== status)
+    throw new Error(
+      `Conflicting HTTP statuses for ${tag}: ${known} and ${status}. Fix the error-set declarations.`,
+    );
+
+  enterpriseErrorStatusByTag.set(tag, status);
+}
+
+// The @yielded/auth contract wraps both failures in its 400 Failure envelope.
+enterpriseErrorStatusByTag.set("SsoRejected", 400);
+enterpriseErrorStatusByTag.set("RecoveryRejected", 400);
+
+/**
+ * The HTTP status an endpoint declares for a modelled failure. Unknown or
+ * unmodelled errors keep the generic 500 fallback.
+ */
+export const enterpriseErrorStatus = (tag: string): number =>
+  enterpriseErrorStatusByTag.get(tag) ?? 500;

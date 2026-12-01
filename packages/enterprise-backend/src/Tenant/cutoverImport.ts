@@ -1,3 +1,4 @@
+import { AuditId, DeviceId, InvitationId, MemberId, ScepCaId, TenantId, newId, sealSecret } from "@mattrax/crypto";
 import { Effect } from "effect";
 import { eq, inArray } from "drizzle-orm";
 import { schema } from "@mattrax/enterprise-core";
@@ -13,7 +14,6 @@ import type {
   CutoverPayload,
   CutoverPreview,
 } from "@mattrax/enterprise-domain";
-import { sealSecret } from "@mattrax/crypto";
 import { describeScepCa, importScepCa, sealCaPrivateKey } from "@mattrax/scep";
 import {
   applyTenantBundle,
@@ -53,7 +53,6 @@ export type CutoverImportOptions = {
 const fail = (reason: TenantCutoverError["reason"], message: string) =>
   new TenantCutoverError({ reason, message });
 
-const newId = () => crypto.randomUUID().replaceAll("-", "").slice(0, 24);
 
 type BuiltInRole = "owner" | "admin" | "member" | "auditor";
 
@@ -477,7 +476,7 @@ export const previewTenantCutover = (
       requirements: analysis.requirements,
       target: analysis.targetOrganization
         ? {
-            tenantId: analysis.targetOrganization.id,
+            tenantId: TenantId.fromParam(analysis.targetOrganization.id),
             slug: analysis.targetOrganization.slug,
             name: analysis.targetOrganization.name,
           }
@@ -614,7 +613,7 @@ export const importTenantCutover = (
             slug = organization.slug;
           } else {
             slug = analysis.resolvedSlug;
-            const id = newId();
+            const id = TenantId.make();
 
             // Re-check inside the write: preview ran outside it, so another
             // import could have claimed the slug in between.
@@ -638,7 +637,8 @@ export const importTenantCutover = (
               slug,
               logo: null,
               displayName: null,
-              supportEmail: null,
+              // #1023: default to the importing administrator's address.
+              supportEmail: options.actor.email.trim() || null,
               brandColor: null,
               metadata: null,
               createdAt: now,
@@ -646,7 +646,7 @@ export const importTenantCutover = (
             });
 
             yield* tx.insert(schema.member).values({
-              id: newId(),
+              id: MemberId.make(),
               organizationId: id,
               accountId: options.actor.accountId,
               role: "owner",
@@ -714,7 +714,7 @@ export const importTenantCutover = (
             let deviceId = bySerial?.id ?? device.key;
             const idTaken = targetIds.has(deviceId);
 
-            if (!bySerial && idTaken) deviceId = newId();
+            if (!bySerial && idTaken) deviceId = DeviceId.make();
 
             // Ids are random, but a collision with another tenant would make
             // the primary key fail after expensive work. Check it cheaply.
@@ -725,7 +725,7 @@ export const importTenantCutover = (
                 .where(eq(schema.device.id, deviceId))
                 .limit(1);
 
-              if (elsewhere) deviceId = newId();
+              if (elsewhere) deviceId = DeviceId.make();
             }
 
             deviceIdByKey.set(device.key, deviceId);
@@ -987,7 +987,7 @@ export const importTenantCutover = (
 
               if (previous)
                 yield* tx.insert(schema.scepCaTrust).ignore().values({
-                  id: newId(),
+                  id: ScepCaId.make(),
                   organizationId,
                   certPem: existingCa.certPem,
                   fingerprintSha256: previous.fingerprintSha256,
@@ -1037,7 +1037,7 @@ export const importTenantCutover = (
               // Keep the target CA signing, but trust the source CA so every
               // imported identity still authenticates on check-in and renewal.
               yield* tx.insert(schema.scepCaTrust).ignore().values({
-                id: newId(),
+                id: ScepCaId.make(),
                 organizationId,
                 certPem: payload.scepCa.certPem,
                 fingerprintSha256: sourceDescription.fingerprintSha256,
@@ -1059,7 +1059,7 @@ export const importTenantCutover = (
               // No signing CA is available, but the certificate alone is
               // enough to validate every imported identity's mTLS connection.
               yield* tx.insert(schema.scepCaTrust).ignore().values({
-                id: newId(),
+                id: ScepCaId.make(),
                 organizationId,
                 certPem: payload.scepCa.certPem,
                 fingerprintSha256: sourceDescription.fingerprintSha256,
@@ -1083,7 +1083,7 @@ export const importTenantCutover = (
               .insert(schema.scepCaTrust)
               .ignore()
               .values({
-                id: newId(),
+                id: ScepCaId.make(),
                 organizationId,
                 certPem: anchor.certPem,
                 fingerprintSha256: anchor.fingerprintSha256,
@@ -1228,7 +1228,7 @@ export const importTenantCutover = (
 
             if (accountId) {
               yield* tx.insert(schema.member).values({
-                id: newId(),
+                id: MemberId.make(),
                 organizationId,
                 accountId,
                 role: resolved.role,
@@ -1251,7 +1251,7 @@ export const importTenantCutover = (
 
             invitedEmails.add(email);
             yield* tx.insert(schema.invitation).values({
-              id: newId(),
+              id: InvitationId.make(),
               organizationId,
               inviterId: options.actor.accountId,
               email: member.email,
@@ -1301,7 +1301,7 @@ export const importTenantCutover = (
             );
 
             yield* tx.insert(schema.invitation).values({
-              id: newId(),
+              id: InvitationId.make(),
               organizationId,
               inviterId: options.actor.accountId,
               email: invitation.email,
@@ -1330,7 +1330,7 @@ export const importTenantCutover = (
             }
 
             yield* tx.insert(schema.auditLog).values({
-              id: newId(),
+              id: AuditId.make(),
               organizationId,
               actorAccountId: null,
               actorEmail: entry.actorEmail ?? null,
@@ -1351,7 +1351,7 @@ export const importTenantCutover = (
           }
 
           yield* tx.insert(schema.auditLog).values({
-            id: newId(),
+            id: AuditId.make(),
             organizationId,
             actorAccountId: options.actor.accountId,
             actorEmail: options.actor.email,
@@ -1421,7 +1421,7 @@ export const importTenantCutover = (
     ];
 
     return {
-      tenantId: written.organizationId,
+      tenantId: TenantId.fromParam(written.organizationId),
       slug: written.slug,
       mode,
       source: payload.source,

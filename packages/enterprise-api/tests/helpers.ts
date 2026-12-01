@@ -1,9 +1,160 @@
 import { Effect, Layer, Schema } from "effect";
 import { HttpRouter, HttpServerRequest } from "effect/http";
+import { HttpClient } from "effect/http";
+import { R2 } from "@mattrax/enterprise-core";
+import type { PlanLimitsConfig, R2Bucket } from "@mattrax/enterprise-core";
 import { createEnterpriseSchema } from "@mattrax/enterprise-backend";
-import type { EnterpriseDb } from "@mattrax/enterprise-backend";
+import type {
+  AndroidDeliveryConfig,
+  EnterpriseDb,
+  EnterpriseSchema,
+  OnboardingEmailBranding,
+  SoftwareUpdateCache,
+} from "@mattrax/enterprise-backend";
+import type { ApnsService } from "@mattrax/apns";
+import type { AzureGraphService } from "@mattrax/azure-graph";
+import type { AppleApiConfig } from "@mattrax/apple-business-manager";
+import type { ApnsIdentityClient, BillingOperations } from "@mattrax/enterprise-billing";
+import type { EmailTransport } from "@mattrax/email";
+import type { GoogleWorkspaceCredentials } from "@mattrax/google-workspace";
+import type { AppleProfileSigningConfig } from "@mattrax/dm-apple";
+import type {
+  ApplicationStoreService,
+  EnterpriseAuth,
+  EnterpriseErrorDiagnostics,
+} from "@mattrax/enterprise-domain";
+import type { EnterpriseAnalytics, EnterpriseRuntimeConfig } from "@mattrax/enterprise-api";
 
 export const schema = createEnterpriseSchema();
+
+/**
+ * A sentinel bucket for tests that only construct the service. Any storage
+ * access is a test bug: callers that exercise uploads, backups or deletes pass
+ * their own tracking bucket to `makeTestR2`.
+ */
+export const makeTestR2Bucket = (): R2Bucket => {
+  const unexpected = (operation: string): never => {
+    throw new Error(
+      `Unexpected R2 ${operation} in a test that did not inject a storage fake.`,
+    );
+  };
+
+  return {
+    head: async () => unexpected("head"),
+    get: async () => unexpected("get"),
+    put: async () => unexpected("put"),
+    delete: async () => unexpected("delete"),
+    list: async () => unexpected("list"),
+  };
+};
+
+/** The Effect service a deployment layer would inject at the app boundary. */
+export const makeTestR2 = (bucket: R2Bucket = makeTestR2Bucket()): R2["Service"] => R2.make(bucket);
+
+/**
+ * Flat test overrides accepted by `createEnterpriseService` before options were
+ * grouped. The helper maps them once into the same `EnterpriseRuntimeConfig`
+ * production assembles, so tests exercise the single assembly path.
+ */
+export type FlatEnterpriseTestConfig = {
+  readonly db: EnterpriseDb;
+  readonly schema: EnterpriseSchema;
+  readonly origin: string;
+  readonly r2: R2["Service"];
+  readonly auth: EnterpriseAuth["Service"];
+  readonly authSecret?: string;
+  readonly billing?: BillingOperations;
+  readonly planLimits?: PlanLimitsConfig;
+  readonly apns?: ApnsService.Service;
+  readonly android?: AndroidDeliveryConfig;
+  readonly appleApi?: AppleApiConfig;
+  readonly applicationStore?: ApplicationStoreService["Service"];
+  readonly appleProfileSigning?: AppleProfileSigningConfig;
+  readonly enrollmentProfileTtlSeconds?: number;
+  readonly cloudAppleVendorCert?: string;
+  readonly cloudAppleVendorKey?: string;
+  readonly apnsIdentity?: ApnsIdentityClient;
+  readonly windowsFederated?: {
+    readonly audience?: string;
+    readonly authServiceUrl?: (tenantId: string) => string;
+  };
+  readonly windowsFailureRetentionDays?: number;
+  readonly windowsDiagnosticsMaxBytes?: number;
+  readonly softwareUpdateFeedUrl?: string;
+  readonly softwareUpdateCacheTtlMs?: number;
+  readonly softwareUpdateRetryMs?: number;
+  readonly softwareUpdateTimeoutMs?: number;
+  readonly softwareUpdateSupportedMajors?: number;
+  readonly softwareUpdateDisabled?: boolean;
+  readonly softwareUpdateHttpClient?: HttpClient.HttpClient;
+  readonly softwareUpdateCache?: SoftwareUpdateCache["Service"];
+  readonly email?: EmailTransport;
+  readonly invitationFromEmail?: string;
+  readonly branding?: OnboardingEmailBranding | null;
+  readonly analytics?: EnterpriseAnalytics;
+  readonly azureGraph?: AzureGraphService;
+  readonly azureClientId?: string;
+  readonly googleWorkspace?: GoogleWorkspaceCredentials;
+  readonly entraConsentRevocationTimeoutMs?: number;
+  readonly errorDiagnostics?: EnterpriseErrorDiagnostics["Service"];
+  readonly webhookTimeoutMs?: number;
+};
+
+export const makeTestEnterpriseConfig = (
+  input: FlatEnterpriseTestConfig,
+): EnterpriseRuntimeConfig => ({
+  deployment: { mode: "test", origin: input.origin },
+  database: { db: input.db, schema: input.schema },
+  auth: {
+    mode: "test",
+    service: input.auth,
+    secret: input.authSecret,
+  },
+  storage: { r2: input.r2 },
+  billing: { operations: input.billing, planLimits: input.planLimits },
+  apple: {
+    apns: input.apns,
+    android: input.android,
+    appleApi: input.appleApi,
+    profileSigning: input.appleProfileSigning,
+    enrollmentProfileTtlSeconds: input.enrollmentProfileTtlSeconds,
+    cloudAppleVendorCert: input.cloudAppleVendorCert,
+    cloudAppleVendorKey: input.cloudAppleVendorKey,
+    apnsIdentity: input.apnsIdentity,
+  },
+  windows: {
+    federated: input.windowsFederated,
+    failureRetentionDays: input.windowsFailureRetentionDays,
+    diagnosticsMaxBytes: input.windowsDiagnosticsMaxBytes,
+  },
+  softwareUpdates: {
+    feedUrl: input.softwareUpdateFeedUrl,
+    cacheTtlMs: input.softwareUpdateCacheTtlMs,
+    retryMs: input.softwareUpdateRetryMs,
+    timeoutMs: input.softwareUpdateTimeoutMs,
+    supportedMajors: input.softwareUpdateSupportedMajors,
+    disabled: input.softwareUpdateDisabled,
+    httpClient: input.softwareUpdateHttpClient,
+    cache: input.softwareUpdateCache,
+  },
+  email: {
+    transport: input.email,
+    invitationFromEmail: input.invitationFromEmail,
+    branding: input.branding,
+  },
+  analytics: { sink: input.analytics },
+  directory: {
+    azureGraph: input.azureGraph,
+    azureClientId: input.azureClientId,
+    googleWorkspace: input.googleWorkspace,
+    entraConsentRevocationTimeoutMs: input.entraConsentRevocationTimeoutMs,
+  },
+  applications: { applicationStore: input.applicationStore },
+  operations: {
+    errorDiagnostics: input.errorDiagnostics,
+    webhookTimeoutMs: input.webhookTimeoutMs,
+  },
+});
 
 /**
  * A value the fake store holds for one column: the scalars, dates and nested
@@ -425,6 +576,7 @@ const matchesQuery = (condition: any, row: Row) => {
 const FieldFilter = Schema.Struct({
   isNull: Schema.optional(Schema.Any),
   eq: Schema.optional(Schema.Any),
+  like: Schema.optional(Schema.String),
 });
 
 const matchesFieldFilter = (filter: RowValue, value: RowValue): boolean => {
@@ -432,6 +584,8 @@ const matchesFieldFilter = (filter: RowValue, value: RowValue): boolean => {
     if ("isNull" in filter) return value == null;
 
     if ("eq" in filter) return value === filter.eq;
+
+    if ("like" in filter) return value != null && likeRegex(filter.like!).test(String(value));
   }
 
   return value === filter;

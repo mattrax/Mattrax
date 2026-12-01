@@ -2,9 +2,9 @@ import { useNavigate } from "~/lib/navigation";
 import { useMutation, useQueryClient } from "@tanstack/solid-query";
 import { createSignal } from "solid-js";
 import { ErrorText, Field, Page, PageHeader, Panel } from "~/components/mdm/common";
-import { Button } from "~/components/ui/button";
-import { Input } from "~/components/ui/input";
-import { ArrowLeft } from "~/components/ui/icons";
+import { Button } from "@mattrax/ui";
+import { Input } from "@mattrax/ui";
+import { ArrowLeft } from "~/components/ui/app-icons";
 import { enterprise, enterpriseKeys } from "~/lib/enterprise";
 import { rememberTenantAlias } from "~/lib/tenant";
 import {
@@ -49,7 +49,6 @@ export default function NewTenantPage() {
       </a>
 
       <PageHeader
-        eyebrow="New tenant"
         title="Create tenant"
         description="Tenants scope all MDM resources and team access."
       />

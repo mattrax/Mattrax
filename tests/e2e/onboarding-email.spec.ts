@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { installVirtualAuthenticator, uniqueEmail } from "./helpers.js";
+import { gotoHydrated, installVirtualAuthenticator, uniqueEmail } from "./helpers.js";
 
 type DebugEmail = {
   readonly to: string;
@@ -25,8 +25,7 @@ test.describe("onboarding email", () => {
     const email = uniqueEmail("welcome");
 
     await installVirtualAuthenticator(page);
-    await page.goto("/register", { waitUntil: "networkidle" });
-    await page.waitForFunction(() => document.documentElement.dataset.hydrated === "true");
+    await gotoHydrated(page, "/register");
     await page.locator("#name").fill("Ada Lovelace");
     await page.locator("#email").fill(email);
 
@@ -93,7 +92,7 @@ test.describe("onboarding email", () => {
     // Asking again (the endpoint the verification screen uses) must not send a
     // second welcome for an already-verified account.
     const again = await page.request.post("/api/v1/account/email-verification", {
-      headers: { origin: "http://localhost:9050", "x-effect-auth-csrf": "1" },
+      headers: { origin: new URL(page.url()).origin, "x-effect-auth-csrf": "1" },
     });
 
     expect(again.ok()).toBe(true);

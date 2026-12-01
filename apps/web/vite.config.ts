@@ -39,6 +39,25 @@ const buildId =
   process.env.GITHUB_SHA?.trim() ||
   `local-${Date.now()}`;
 
+/**
+ * The server release version. The Docker build passes the git tag as
+ * `MATTRAX_VERSION`; a checkout build reports the API package version so the
+ * About page never invents a version it is not running.
+ */
+const cloudPackage: unknown = JSON.parse(
+  fs.readFileSync(fileURLToPath(new URL("../cloud/package.json", import.meta.url)), "utf8"),
+);
+
+const packageVersion =
+  typeof cloudPackage === "object" &&
+  cloudPackage !== null &&
+  "version" in cloudPackage &&
+  typeof cloudPackage.version === "string"
+    ? cloudPackage.version
+    : "0.0.0";
+
+const serverVersion = process.env.MATTRAX_VERSION?.trim().replace(/^v/i, "") || packageVersion;
+
 const serverDirectory = fileURLToPath(new URL("./src/server/", import.meta.url));
 
 const docsSourceDirectory = fileURLToPath(new URL("../../docs/", import.meta.url));
@@ -83,7 +102,6 @@ const clientOnlyPreloadRoutes = [
   "routes/(dashboard)/t/[tenantId]/settings/identity/index.tsx",
   "routes/(dashboard)/t/[tenantId]/settings/index.tsx",
   "routes/(dashboard)/t/[tenantId]/settings/integrations.tsx",
-  "routes/(dashboard)/t/[tenantId]/settings/legal.tsx",
   "routes/(dashboard)/t/[tenantId]/settings/management.tsx",
   "routes/(dashboard)/t/[tenantId]/settings/migration/export.tsx",
   "routes/(dashboard)/t/[tenantId]/settings/os-updates.tsx",
@@ -222,6 +240,7 @@ export default defineConfig(({ command }) => ({
   // only reader; the browser learns the running build from the document meta.
   define: {
     __MATTRAX_BUILD_ID__: JSON.stringify(buildId),
+    __MATTRAX_VERSION__: JSON.stringify(serverVersion),
   },
   // Pre-bundle the client's critical dependencies once. SSR dependency
   // discovery is disabled by the `mattraxe:stable-ssr-deps` plugin below.

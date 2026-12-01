@@ -1,3 +1,4 @@
+import { ApplicationId, DeviceId, GroupId, InstallerId } from "@mattrax/crypto";
 import { Schema } from "effect";
 import { DeviceRelation } from "./Group.js";
 import { GroupRelation } from "./Group.js";
@@ -16,7 +17,7 @@ export const ApplicationSource = Schema.Literals(["manifest", "store", "upload"]
 export type ApplicationSource = typeof ApplicationSource.Type;
 
 export const ApplicationInstallerRow = Schema.Struct({
-  id: Schema.String,
+  id: InstallerId.schema,
   platform: ApplicationPlatform,
   source: ApplicationSource,
   bundleId: Schema.optional(NullableString),
@@ -45,7 +46,7 @@ export type ApplicationInstallerRow = typeof ApplicationInstallerRow.Type;
 
 export const ApplicationInstallerInput = Schema.Struct({
   /** Present when updating an existing installer. */
-  id: Schema.optional(Schema.String),
+  id: Schema.optional(InstallerId.schema),
   platform: ApplicationPlatform,
   source: Schema.optional(ApplicationSource),
   bundleId: Schema.optional(NullableString),
@@ -60,7 +61,7 @@ export const ApplicationInstallerInput = Schema.Struct({
 export type ApplicationInstallerInput = typeof ApplicationInstallerInput.Type;
 
 export const ApplicationRow = Schema.Struct({
-  id: Schema.String,
+  id: ApplicationId.schema,
   name: Schema.String,
   platform: ApplicationPlatform,
   bundleId: Schema.optional(NullableString),
@@ -187,6 +188,8 @@ export const CreateApplicationRequest = Schema.Struct({
   removeOnUnassign: Schema.optional(Schema.Boolean),
 });
 
+export type CreateApplicationRequest = typeof CreateApplicationRequest.Type;
+
 export const PatchApplicationRequest = Schema.Struct({
   /** The application's `updatedAt` when the caller loaded it; a mismatch is a 412. */
   expectedUpdatedAt: Schema.optional(Schema.String),
@@ -202,6 +205,8 @@ export const PatchApplicationRequest = Schema.Struct({
   /** Remove the app from devices that lose their assignment. */
   removeOnUnassign: Schema.optional(Schema.Boolean),
 });
+
+export type PatchApplicationRequest = typeof PatchApplicationRequest.Type;
 
 export const ApplicationStorefrontInput = Schema.Struct({
   /** ISO 3166-1 alpha-2 storefront, for example `US` or `GB`. */
@@ -221,6 +226,8 @@ export type ApplicationStorefrontInput = typeof ApplicationStorefrontInput.Type;
 export const PatchApplicationStorefrontsRequest = Schema.Struct({
   storefronts: Schema.Array(ApplicationStorefrontInput),
 });
+
+export type PatchApplicationStorefrontsRequest = typeof PatchApplicationStorefrontsRequest.Type;
 
 /** Regions to check; omitted means the storefronts already recorded for the app. */
 export const RefreshApplicationStorefrontsRequest = Schema.Struct({
@@ -251,6 +258,8 @@ export const UnlinkApplicationRequest = Schema.Struct({
   reason: Schema.optional(Schema.String),
 });
 
+export type UnlinkApplicationRequest = typeof UnlinkApplicationRequest.Type;
+
 export const ApplicationStorefrontRefreshResult = Schema.Struct({
   ...ApplicationStorefrontListResponse.fields,
   /** Storefronts Apple could not be asked about; their rows were left untouched. */
@@ -264,20 +273,22 @@ export type ApplicationStorefrontRefreshResult = typeof ApplicationStorefrontRef
 export const PatchApplicationAssignmentsRequest = Schema.Struct({
   assign: Schema.optional(
     Schema.Struct({
-      groups: Schema.optional(Schema.Array(Schema.String)),
+      groups: Schema.optional(Schema.Array(GroupId.schema)),
       /** Directory (Entra/SCIM) user groups; members' devices receive the app. */
-      userGroups: Schema.optional(Schema.Array(Schema.String)),
-      devices: Schema.optional(Schema.Array(Schema.String)),
+      userGroups: Schema.optional(Schema.Array(GroupId.schema)),
+      devices: Schema.optional(Schema.Array(DeviceId.schema)),
     }),
   ),
   unassign: Schema.optional(
     Schema.Struct({
-      groups: Schema.optional(Schema.Array(Schema.String)),
-      userGroups: Schema.optional(Schema.Array(Schema.String)),
-      devices: Schema.optional(Schema.Array(Schema.String)),
+      groups: Schema.optional(Schema.Array(GroupId.schema)),
+      userGroups: Schema.optional(Schema.Array(GroupId.schema)),
+      devices: Schema.optional(Schema.Array(DeviceId.schema)),
     }),
   ),
 });
+
+export type PatchApplicationAssignmentsRequest = typeof PatchApplicationAssignmentsRequest.Type;
 
 export const ApplicationInstallResult = Schema.Struct({
   status: Schema.Literal("ok"),

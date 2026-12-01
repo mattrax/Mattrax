@@ -129,6 +129,9 @@ export const realtimeInvalidationKeys = (
           enterpriseKeys.deviceEffectivePolicy(tenantId, deviceId),
           enterpriseKeys.deviceUsers(tenantId, deviceId),
           enterpriseKeys.deviceAppleUsers(tenantId, deviceId),
+          enterpriseKeys.deviceWindowsSecurity(tenantId, deviceId),
+          enterpriseKeys.deviceWindowsDiagnostics(tenantId, deviceId),
+          enterpriseKeys.deviceCommands(tenantId, deviceId),
           enterpriseKeys.windowsFailures(tenantId, deviceId),
         ];
 
@@ -248,6 +251,12 @@ export type RealtimeQueryCache = {
   }) => Promise<void>;
 };
 
+/** Injectable query-cache port; tests provide a fake, no client spying. */
+export class RealtimeQueryCacheService extends Context.Service<
+  RealtimeQueryCacheService,
+  RealtimeQueryCache
+>()("mattraxe/web/RealtimeQueryCache") {}
+
 export type RealtimeInvalidator = {
   /** Queue events; they are flushed after the debounce window. */
   readonly push: (event: RealtimeEvent) => void;
@@ -277,13 +286,13 @@ const invalidateKeys = (queryClient: RealtimeQueryCache, keys: ReadonlyArray<rea
   );
 
 export const realtimeInvalidatorLayer = (
-  queryClient: RealtimeQueryCache,
   tenantId: string,
   options: { readonly debounceMs?: number; readonly maxDevices?: number } = {},
-): Layer.Layer<RealtimeInvalidatorService> =>
+): Layer.Layer<RealtimeInvalidatorService, never, RealtimeQueryCacheService> =>
   Layer.effect(
     RealtimeInvalidatorService,
     Effect.gen(function* () {
+      const queryClient = yield* RealtimeQueryCacheService;
       const debounceMs = options.debounceMs ?? REALTIME_DEBOUNCE_MS;
       const maxDevices = options.maxDevices ?? REALTIME_MAX_DEVICES_PER_FLUSH;
       const scope = yield* Scope.Scope;
@@ -328,7 +337,13 @@ export const createRealtimeInvalidator = (
   options: { readonly debounceMs?: number; readonly maxDevices?: number } = {},
 ): RealtimeInvalidator => {
   let service: RealtimeInvalidatorService["Service"] | undefined;
-  const runtime = ManagedRuntime.make(realtimeInvalidatorLayer(queryClient, tenantId, options));
+  const runtime = ManagedRuntime.make(
+    realtimeInvalidatorLayer(tenantId, options).pipe(
+      Layer.provide(
+        Layer.succeed(RealtimeQueryCacheService, RealtimeQueryCacheService.of(queryClient)),
+      ),
+    ),
+  );
 
   runtime.runSync(
     Effect.gen(function* () {
@@ -438,6 +453,15 @@ export type ScopedTenantRealtime = {
 type RealtimeControl = "visibility" | "focus" | "online" | "offline";
 
 /**
+ * Mirror a state change from an EventSource callback. Callbacks must never
+ * start a runtime; a Ref is a synchronous cell, so writing it directly keeps
+ * the change visible before the next scheduler turn.
+ */
+const setRef = <A>(ref: Ref.Ref<A>, value: A): void => {
+  ref.ref.current = value;
+};
+
+/**
  * Start a tenant subscription inside the caller's Scope. EventSource callbacks
  * only enqueue values; reconnect, debounce and polling are scoped Effect fibers.
  */
@@ -492,10 +516,12 @@ export const startTenantRealtimeEffect = (
           return Effect.void;
         }
 
+        // A callback must not start a nested runtime. State is a synchronous
+        // Ref, so the status becomes `live` before the next scheduler turn.
         source.onopen = () => {
-          Effect.runSync(Ref.set(failures, 0));
-          Effect.runSync(Ref.set(polling, false));
-          Effect.runSync(Ref.set(status, "live"));
+          setRef(failures, 0);
+          setRef(polling, false);
+          setRef(status, "live");
         };
         source.onmessage = (message) => {
           const event = decodeRealtimeEvent(message.data);
@@ -642,7 +668,16 @@ export const startTenantRealtime = (options: TenantRealtimeOptions): TenantRealt
           }),
         ),
       ),
-    ).pipe(Layer.provide(realtimeInvalidatorLayer(options.queryClient, options.tenantId, options))),
+    )
+      .pipe(Layer.provide(realtimeInvalidatorLayer(options.tenantId, options)))
+      .pipe(
+        Layer.provide(
+          Layer.succeed(
+            RealtimeQueryCacheService,
+            RealtimeQueryCacheService.of(options.queryClient),
+          ),
+        ),
+      ),
   );
 
   runtime.runSync(Effect.void);

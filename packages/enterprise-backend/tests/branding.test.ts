@@ -35,6 +35,28 @@ describe("tenant branding helpers", () => {
     });
   });
 
+  it("falls back to the tenant's own email before the Mattrax default", () => {
+    // No explicit support email → tenant contact email wins over the default.
+    expect(resolveTenantBranding({ name: "Acme", email: "owner@acme.test" })).toMatchObject({
+      supportEmail: "owner@acme.test",
+    });
+    expect(
+      resolveTenantBranding({ name: "Acme", email: "owner@acme.test", supportEmail: "  " }),
+    ).toMatchObject({ supportEmail: "owner@acme.test" });
+    // An explicit support email still wins over the tenant's own address.
+    expect(
+      resolveTenantBranding({
+        name: "Acme",
+        email: "owner@acme.test",
+        supportEmail: "help@acme.test",
+      }),
+    ).toMatchObject({ supportEmail: "help@acme.test" });
+    // The hosted default applies only when no tenant email is known at all.
+    expect(resolveTenantBranding({ name: "Acme", email: "  " })).toMatchObject({
+      supportEmail: DEFAULT_SUPPORT_EMAIL,
+    });
+  });
+
   it("treats blank values as unset", () => {
     expect(
       resolveTenantBranding({

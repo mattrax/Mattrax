@@ -16,6 +16,9 @@ interface SmtpServerOptions {
   plaintextAfterStartTls?: boolean;
   implicitTls?: boolean;
   rejectAuth?: boolean;
+  rejectLogin?: boolean;
+  loginOnly?: boolean;
+  rejectQuit?: boolean;
   stallAfterEhlo?: boolean;
   onEhlo?: () => void;
   onSocketClose?: () => void;
@@ -101,7 +104,10 @@ const startSmtpServer = async (options: SmtpServerOptions = {}): Promise<Running
 
           if (options.advertiseStartTls !== false) capabilities.push("250-STARTTLS");
 
-          capabilities.push("250-AUTH PLAIN LOGIN", "250 SIZE 102400");
+          capabilities.push(
+            `250-AUTH ${options.loginOnly ? "LOGIN" : "PLAIN LOGIN"}`,
+            "250 SIZE 102400",
+          );
           socket.write(`${capabilities.join("\r\n")}\r\n`);
         } else if (upper === "STARTTLS") {
           if ((options.startTlsStatus ?? 220) !== 220) {
@@ -136,13 +142,20 @@ const startSmtpServer = async (options: SmtpServerOptions = {}): Promise<Running
         } else if (loginStep === "password") {
           loginStep = null;
           captured.auth.push(line);
-          socket.write("235 authentication ok\r\n");
+          socket.write(
+            `${options.rejectLogin ? 535 : 235} authentication ${options.rejectLogin ? "failed" : "ok"}\r\n`,
+          );
         } else if (upper.startsWith("MAIL FROM")) socket.write("250 ok\r\n");
         else if (upper.startsWith("RCPT TO")) socket.write("250 ok\r\n");
         else if (upper === "DATA") {
           inData = true;
           socket.write("354 end with a line containing a single dot\r\n");
         } else if (upper === "QUIT") {
+          if (options.rejectQuit) {
+            socket.write("500 quit rejected\r\n");
+            continue;
+          }
+
           socket.write("221 bye\r\n");
           socket.end();
         } else socket.write("502 command not implemented\r\n");
@@ -260,6 +273,8 @@ describe("mail relay SMTP client", () => {
       ).rejects.toMatchObject({
         _tag: "EmailFailure",
         message: "SMTP STARTTLS failed with status 454",
+        code: 454,
+        retryable: true,
       });
       expect(smtp.captured.auth).toEqual([]);
     } finally {
@@ -272,7 +287,7 @@ describe("mail relay SMTP client", () => {
 
     try {
       await expect(
-        Effect.runPromise(sendSmtpMail(transportOptions(smtp), message)),
+        Effect.runPromise(sendSmtpMail(transportOptions(smtp, { timeoutMs: 20 }), message)),
       ).rejects.toMatchObject({ _tag: "EmailFailure" });
       expect(smtp.captured.auth).toEqual([]);
       expect(smtp.captured.commands.some((line) => line.startsWith("AUTH"))).toBe(false);
@@ -294,16 +309,34 @@ describe("mail relay SMTP client", () => {
     }
   });
 
-  it.each([
-    { name: "implicit TLS", implicitTls: true, secure: true },
-    { name: "STARTTLS", implicitTls: false, secure: false },
-  ])("verifies certificates by default for $name", async ({ implicitTls, secure }) => {
-    const smtp = await startSmtpServer({ implicitTls, advertiseStartTls: !implicitTls });
+  it("verifies certificates by default for implicit TLS", async () => {
+    const smtp = await startSmtpServer({ implicitTls: true, advertiseStartTls: false });
 
     try {
       await expect(
         Effect.runPromise(
-          sendSmtpMail(transportOptions(smtp, { secure, rejectUnauthorized: undefined }), message),
+          sendSmtpMail(
+            transportOptions(smtp, { secure: true, rejectUnauthorized: undefined }),
+            message,
+          ),
+        ),
+      ).rejects.toMatchObject({
+        _tag: "EmailFailure",
+        message: expect.stringMatching(/self-signed certificate|unable to verify/i),
+      });
+      expect(smtp.captured.auth).toEqual([]);
+    } finally {
+      await smtp.close();
+    }
+  });
+
+  it("verifies certificates by default for STARTTLS", async () => {
+    const smtp = await startSmtpServer();
+
+    try {
+      await expect(
+        Effect.runPromise(
+          sendSmtpMail(transportOptions(smtp, { rejectUnauthorized: undefined }), message),
         ),
       ).rejects.toMatchObject({
         _tag: "EmailFailure",
@@ -363,7 +396,74 @@ describe("mail relay SMTP client", () => {
       ).rejects.toMatchObject({
         _tag: "EmailFailure",
         message: "SMTP AUTH failed with status 535",
+        code: 535,
+        retryable: false,
       });
+    } finally {
+      await smtp.close();
+    }
+  });
+
+  it("fails a stalled command with a stage-specific timeout", async () => {
+    const smtp = await startSmtpServer({ stallAfterEhlo: true });
+
+    try {
+      const error = await Effect.runPromise(
+        Effect.flip(sendSmtpMail(transportOptions(smtp, { timeoutMs: 25 }), message)),
+      );
+
+      expect(error).toBeInstanceOf(EmailFailure);
+      expect(error).toMatchObject({
+        _tag: "EmailFailure",
+        provider: "SMTP",
+        stage: "ehlo",
+        retryable: true,
+      });
+      expect(error.message).toContain("timed out");
+      expect(smtp.captured.auth).toEqual([]);
+    } finally {
+      await smtp.close();
+    }
+  });
+
+  it("keeps a delivered message successful when QUIT fails but logs it", async () => {
+    const smtp = await startSmtpServer({ rejectQuit: true });
+    const logs: string[] = [];
+    const logger = Logger.make((options) => {
+      logs.push(String(options.message));
+    });
+
+    try {
+      const result = await Effect.runPromise(
+        sendSmtpMail(transportOptions(smtp), message).pipe(Effect.provide(Logger.layer([logger]))),
+      );
+
+      expect(result).toEqual({ recipients: 2 });
+      expect(smtp.captured.commands).toContain("QUIT");
+      expect(logs.some((line) => line.includes("SMTP QUIT failed"))).toBe(true);
+    } finally {
+      await smtp.close();
+    }
+  });
+
+  it("never puts an AUTH LOGIN password in the failure message", async () => {
+    const smtp = await startSmtpServer({ loginOnly: true, rejectLogin: true });
+
+    try {
+      const error = await Effect.runPromise(
+        Effect.flip(sendSmtpMail(transportOptions(smtp), message)),
+      );
+
+      const encodedPassword = Buffer.from("hunter2", "utf8").toString("base64");
+
+      expect(error).toMatchObject({
+        _tag: "EmailFailure",
+        message: "SMTP AUTH password failed with status 535",
+        code: 535,
+        retryable: false,
+      });
+      expect(error.message).not.toContain(encodedPassword);
+      expect(error.message).not.toContain("hunter2");
     } finally {
       await smtp.close();
     }
@@ -505,8 +605,11 @@ describe("mail relay MIME rendering", () => {
     expect(rendered).toContain('filename="report Bcc: evil@example.com.csv"');
   });
 
-  it("stuffs a leading dot so the terminator cannot be forged", () => {
+  it("stuffs a line that is only a dot", () => {
     expect(dotStuff("first\r\n.\r\nsecond")).toBe("first\r\n..\r\nsecond");
+  });
+
+  it("leaves a body without dots untouched", () => {
     expect(dotStuff("no dots")).toBe("no dots");
   });
 

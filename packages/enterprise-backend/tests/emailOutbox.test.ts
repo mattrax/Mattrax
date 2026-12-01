@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Deferred, Effect, Fiber } from "effect";
 import { describe, expect, it } from "vitest";
 import { Db } from "@mattrax/enterprise-core";
 import {
@@ -14,6 +14,7 @@ import {
   sendTransactionalEmail,
 } from "../src/Mail/emailOutbox.ts";
 import { makeEmailTransport } from "@mattrax/enterprise-backend";
+import { EmailFailure } from "@mattrax/email";
 import type { OutboundEmailMessage } from "@mattrax/email";
 import { runMaintenance } from "../src/Tenant/maintenance.ts";
 import { makeDb, runEffect } from "./helpers.js";
@@ -298,6 +299,36 @@ describe("email outbox drain", () => {
     expect(db.store.email_outbox[0]).toMatchObject({ attempts: 2 });
   });
 
+  it("fails a non-retryable typed failure immediately", async () => {
+    const db = makeDb({ email_outbox: [record()] });
+
+    const result = await runEffect(
+      drainEmailOutbox({
+        db,
+        email: {
+          send: () =>
+            Effect.fail(
+              new EmailFailure({
+                provider: "SMTP",
+                message: "SMTP AUTH failed with status 535",
+                stage: "auth",
+                retryable: false,
+                code: 535,
+              }),
+            ),
+        },
+        now: new Date(now.getTime() + MINUTE),
+      }),
+    );
+
+    expect(result).toMatchObject({ sent: 0, retried: 0, failed: 1 });
+    expect(db.store.email_outbox[0]).toMatchObject({
+      status: "failed",
+      attempts: 1,
+      lastError: "SMTP AUTH failed with status 535",
+    });
+  });
+
   it("marks a permanently failed row and audits it once", async () => {
     const db = makeDb({
       email_outbox: [record({ attempts: EMAIL_OUTBOX_MAX_ATTEMPTS - 1 })],
@@ -393,20 +424,34 @@ describe("email outbox drain", () => {
 
     let inFlight = 0;
     let peak = 0;
+    // Hold both workers at a barrier so the peak is observed deterministically
+    // without sleeping on a real timer.
+    const release = Deferred.makeUnsafe<void>();
+    const twoInFlight = Deferred.makeUnsafe<void>();
 
     const result = await runEffect(
-      drainEmailOutbox({
-        db,
-        concurrency: 2,
-        now: new Date(now.getTime() + MINUTE),
-        email: makeEmailTransport(async () => {
-          inFlight += 1;
-          peak = Math.max(peak, inFlight);
-          await new Promise((resolve) => {
-            setTimeout(resolve, 5);
-          });
-          inFlight -= 1;
-        }),
+      Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(
+          drainEmailOutbox({
+            db,
+            concurrency: 2,
+            now: new Date(now.getTime() + MINUTE),
+            email: makeEmailTransport(async () => {
+              inFlight += 1;
+              peak = Math.max(peak, inFlight);
+              if (inFlight === 2) await Effect.runPromise(Deferred.succeed(twoInFlight, undefined));
+              await Effect.runPromise(Deferred.await(release));
+              inFlight -= 1;
+            }),
+          }),
+          { startImmediately: true },
+        );
+
+        yield* Deferred.await(twoInFlight);
+        yield* Effect.yieldNow;
+        yield* Deferred.succeed(release, undefined);
+
+        return yield* Fiber.join(fiber);
       }),
     );
 

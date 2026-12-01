@@ -5,11 +5,9 @@
  * setup blockers can be fixture-tested without a database or a Worker.
  */
 
-export type AppleByodDomainOption = {
-  readonly domain: string;
-  readonly source: "entra" | "deployment";
-  readonly isVerified: boolean;
-};
+import type { AppleByodDomainOption } from "@mattrax/enterprise-domain";
+
+export type { AppleByodDomainOption } from "@mattrax/enterprise-domain";
 
 /** FQDN without scheme, path, port or trailing dot; null when invalid. */
 export const normalizeAppleByodDomain = (value: string | null | undefined) => {

@@ -4,7 +4,7 @@ import { useNavigate } from "~/lib/navigation";
 import { Option, Schema } from "effect";
 import { useQuery } from "@tanstack/solid-query";
 import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
-import { Button } from "~/components/ui/button";
+import { Button } from "@mattrax/ui";
 import { useTenantRouteParams } from "~/lib/route-params";
 import { routes } from "~/lib/routes";
 import {
@@ -22,7 +22,7 @@ import {
   ShieldCheck,
   User,
   UsersRound,
-} from "~/components/ui/icons";
+} from "~/components/ui/app-icons";
 import { authClient } from "~/lib/auth";
 import {
   chord,
@@ -51,7 +51,7 @@ import {
 } from "~/components/settings/settings-tabs";
 import type { SettingsTabId } from "~/components/settings/settings-tabs";
 import { cn } from "~/lib/utils";
-import { Input } from "~/components/ui/input";
+import { Input } from "@mattrax/ui";
 
 const RECENTS_KEY = "mattrax:recents";
 
@@ -370,7 +370,6 @@ export default function CommandPalette(props: { initialOpen?: boolean } = {}) {
       identity: ["sso", "scim", "entra", "directory", "single sign-on"],
       enrollment: ["enroll", "onboarding", "link"],
       attributes: ["custom fields", "registry", "device attributes"],
-      tags: ["scope", "scope tags", "regions", "delegation", "sites"],
       management: ["apns", "apple push", "scep", "android", "certificate", "abm"],
       migration: ["migrate", "jamf", "intune", "kandji", "cutover", "export", "import"],
       delivery: ["apns", "push", "failing", "invalid token", "diagnostics"],
@@ -379,7 +378,7 @@ export default function CommandPalette(props: { initialOpen?: boolean } = {}) {
       audit: ["events", "history", "export"],
       billing: ["plan", "invoice", "stripe", "usage"],
       storage: ["r2", "bucket", "files", "usage", "space", "cleanup"],
-      legal: ["licences", "licenses", "open source", "notices"],
+      about: ["version", "build", "github", "source", "licences", "licenses", "open source"],
     };
 
     const settings: Command[] = SETTINGS_TABS.map((tab) => {

@@ -11,13 +11,13 @@ import {
   PageHeader,
   Panel,
   QueryError,
-  formatDate,
 } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import { Checkbox, Progress } from "@mattrax/ui";
-import { Badge } from "~/components/ui/badge";
-import { Button } from "~/components/ui/button";
-import { Input } from "~/components/ui/input";
-import { toast } from "~/components/toast";
+import { Badge } from "@mattrax/ui";
+import { Button } from "@mattrax/ui";
+import { Input } from "@mattrax/ui";
+import { toast, toastFailure } from "~/components/toast";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
 import type { FleetMigrationSummary } from "~/lib/enterprise";
 import { preloadPage } from "~/lib/page-data";
@@ -87,6 +87,7 @@ export default function MigrationPage(props: { embedded?: boolean } = {}) {
     );
 
   const create = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () =>
       enterprise.createFleetMigration(params.tenantId, {
         name: name(),
@@ -115,7 +116,7 @@ export default function MigrationPage(props: { embedded?: boolean } = {}) {
       });
     },
     onError: (error) =>
-      toast.error("Could not create the migration", { description: String(error) }),
+      toastFailure("Could not create the migration", error, "Try again in a moment."),
   }));
 
   const columns = [
@@ -179,7 +180,13 @@ export default function MigrationPage(props: { embedded?: boolean } = {}) {
     {
       header: "Updated",
       cell: (row: FleetMigrationSummary) => (
-        <span class="text-muted-foreground">{formatDate(row.updatedAt)}</span>
+        <TimeHoverCard
+          label="Updated"
+          value={row.updatedAt}
+          display="local"
+          focusable={false}
+          class="w-auto whitespace-nowrap text-xs text-muted-foreground"
+        />
       ),
     },
   ];
@@ -296,7 +303,6 @@ export default function MigrationPage(props: { embedded?: boolean } = {}) {
       <Show when={!props.embedded} fallback={content}>
         <Page>
           <PageHeader
-            eyebrow="Devices"
             title="Migration"
             description="Track a fleet leaving Jamf, Intune or Kandji: issue the unenrol handoff, watch for the device to re-enrol, and confirm the profile was accepted."
           />

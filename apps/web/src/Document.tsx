@@ -1,6 +1,7 @@
 import { HydrationScript, getRequestEvent, isServer } from "@solidjs/web";
 import type { JSX } from "@solidjs/web";
-import { DEPLOYMENT_ID, DEPLOYMENT_META_NAME } from "~/lib/deployment";
+import { DEPLOYMENT_ID, DEPLOYMENT_META_NAME, SERVER_VERSION } from "~/lib/deployment";
+import { getDeploymentConfig } from "~/lib/deployment-config-store";
 import { requiresJavaScript } from "~/lib/public-routes";
 import { getPreloadedSession } from "~/lib/session-store";
 import { clientRegistrationNonce, getRegistrationNonce } from "~/lib/registration-nonce";
@@ -51,6 +52,14 @@ export default function Document(props: { children?: JSX.Element }) {
 
   const serializedSupport = support === undefined ? undefined : JSON.stringify(support);
 
+  // The server decided this before rendering; reading it back on the client
+  // keeps the node list identical during hydration.
+  const cloud = request
+    ? getDeploymentConfig(request)?.cloud
+    : typeof window === "undefined"
+      ? undefined
+      : window.__MATTRAX_CLOUD__;
+
   // A sign-up page render minted this nonce and set the matching cookie. The
   // client needs the same value after hydration to keep the hidden input's
   // `nonce` attribute intact.
@@ -73,6 +82,8 @@ export default function Document(props: { children?: JSX.Element }) {
         <meta name={DEPLOYMENT_META_NAME} content={DEPLOYMENT_ID} />
         {/* Lets operators verify browser analytics without reading Worker secrets. */}
         <meta name="mattrax-analytics" content={posthog === undefined ? "disabled" : "enabled"} />
+        {/* The running server release; also injected for client code below. */}
+        <meta name="mattrax-version" content={SERVER_VERSION} />
         <link rel="icon" href="/favicon.ico" />
         {/* Preload the exact font the stylesheet uses so first paint has the
             final metrics; a late font swap shifts the hero and the manifesto. */}
@@ -117,6 +128,9 @@ export default function Document(props: { children?: JSX.Element }) {
         {serializedSupport !== undefined && (
           <script>{`window.__MATTRAX_SUPPORT__=${serializedSupport.replaceAll("<", String.raw`\u003c`)};`}</script>
         )}
+        {cloud !== undefined && (
+          <script>{`window.__MATTRAX_CLOUD__=${cloud ? "true" : "false"};`}</script>
+        )}
       </head>
 
       <body>
@@ -148,9 +162,7 @@ export default function Document(props: { children?: JSX.Element }) {
                   class="h-4 w-auto"
                 />
               </picture>
-              <h1 class="mt-10 text-2xl font-semibold tracking-tight">
-                Mattrax needs JavaScript
-              </h1>
+              <h1 class="mt-10 text-2xl font-semibold tracking-tight">Mattrax needs JavaScript</h1>
               <p class="mt-3 text-sm text-muted-foreground">
                 The dashboard loads your devices, policies and enrollment data in the browser.
                 Enable JavaScript for this site, then reload the page.
@@ -159,9 +171,7 @@ export default function Document(props: { children?: JSX.Element }) {
                 <li class="mb-1.5">
                   Chrome: Settings → Privacy and security → Site settings → JavaScript.
                 </li>
-                <li class="mb-1.5">
-                  Safari: Settings → Security → Enable JavaScript.
-                </li>
+                <li class="mb-1.5">Safari: Settings → Security → Enable JavaScript.</li>
                 <li>Firefox: Settings → Privacy &amp; Security → Permissions.</li>
               </ul>
               <p class="mt-8 border-t border-border pt-5 text-muted-foreground">

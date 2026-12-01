@@ -54,7 +54,7 @@ const hex = (bytes: Uint8Array) =>
 export const parseManagedCertificates = async (
   statusItems: PlistValue | undefined,
 ): Promise<ManagedCertificate[] | null> => {
-  const entries = statusItemValue(statusItems as never, "security.certificate.list");
+  const entries = statusItemValue(statusItems, "security.certificate.list");
 
   if (!isPlistArray(entries)) return null;
 

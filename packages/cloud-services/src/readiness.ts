@@ -1,3 +1,5 @@
+import { Cause, Data, Effect } from "effect";
+
 /**
  * Readiness probes.
  *
@@ -11,13 +13,30 @@
  * - `mailer`: the transport is configured, or the deployment explicitly opted
  *   out of email (`skipped`), which reports as degraded rather than healthy.
  *
- * Every check is bounded independently: a wedged dependency returns 503
- * instead of holding the probe open. The underlying promise is not cancelled
- * (the drivers have no request-scoped abort here), but it cannot delay the
- * response.
+ * Every probe is a typed Effect bounded by its own deadline: a wedged
+ * dependency fails with {@link ReadinessCheckTimedOut} instead of holding the
+ * probe open, and a driver error becomes {@link ReadinessCheckFailed}. The
+ * caller only ever sees a stable pass/degraded/fail state; dependency detail
+ * never reaches the probe body.
  */
 
 export type ReadinessCheckState = "ok" | "degraded" | "skipped";
+
+export type ReadinessCheckName = "database" | "storage" | "mailer";
+
+/** A probe returned an error, or threw one. */
+export class ReadinessCheckFailed extends Data.TaggedError("ReadinessCheckFailed")<{
+  readonly check: ReadinessCheckName;
+  readonly cause: unknown;
+}> {}
+
+/** A probe did not settle inside its deadline. */
+export class ReadinessCheckTimedOut extends Data.TaggedError("ReadinessCheckTimedOut")<{
+  readonly check: ReadinessCheckName;
+  readonly timeoutMs: number;
+}> {}
+
+export type CheckFailure = ReadinessCheckFailed | ReadinessCheckTimedOut;
 
 export type ReadinessBody = {
   readonly status: "ok" | "degraded" | "unavailable";
@@ -39,16 +58,16 @@ export type ReadinessResult = {
 };
 
 export type ReadinessOptions = {
-  /** Runs the cheap dependency check; rejects when the dependency is down. */
-  readonly checkDatabase: () => Promise<void>;
+  /** Runs the cheap dependency check; fails when the dependency is down. */
+  readonly checkDatabase: () => Effect.Effect<void, unknown>;
   /**
    * Probes object storage. Return `skipped` only for a deployment that
    * intentionally has no object storage (none ship today); a missing binding
-   * should throw.
+   * should fail.
    */
-  readonly checkStorage?: () => Promise<ReadinessCheckState>;
+  readonly checkStorage?: () => Effect.Effect<ReadinessCheckState, unknown>;
   /** Probes the mail transport; `skipped` means email is intentionally off. */
-  readonly checkMailer?: () => Promise<ReadinessCheckState>;
+  readonly checkMailer?: () => Effect.Effect<ReadinessCheckState, unknown>;
   readonly version: string;
   readonly deploymentId?: string | null;
   /** Per-check deadline. Defaults to 2s: enough for a warm hop, short enough to fail fast. */
@@ -70,38 +89,39 @@ type CheckOutcome = {
 };
 
 /**
- * Run one check with its own deadline. Errors never leak dependency detail to
- * the probe caller: a load balancer only needs pass/fail, and a driver message
- * can contain credentials or addresses.
+ * Run one probe with its own deadline and map everything to a stable outcome.
+ * Interruption is preserved: a cancelled request must not be reported as a
+ * dependency failure.
  */
-const runCheck = async (
-  check: (() => Promise<ReadinessCheckState>) | undefined,
+const runCheck = (
+  check: ReadinessCheckName,
+  probe: (() => Effect.Effect<ReadinessCheckState, unknown>) | undefined,
   timeoutMs: number,
-): Promise<CheckOutcome | undefined> => {
-  if (!check) return undefined;
+): Effect.Effect<CheckOutcome | undefined> => {
+  if (!probe) return Effect.succeed(undefined);
 
-  let timer: ReturnType<typeof setTimeout> | undefined;
-
-  try {
-    const status = await Promise.race([
-      check(),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("readiness check timed out")), timeoutMs);
-      }),
-    ]);
-
-    return { status, timedOut: false };
-  } catch (error) {
-    return {
-      status: "error",
-      timedOut: error instanceof Error && error.message === "readiness check timed out",
-    };
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
+  // `suspend` defers the factory call, so a synchronous throw (for example
+  // while building a database layer) becomes a failed probe rather than an
+  // escaped defect that turns `/api/ready` into a 500.
+  return Effect.suspend(probe).pipe(
+    Effect.mapError((cause) => new ReadinessCheckFailed({ check, cause })),
+    Effect.timeoutOrElse({
+      duration: timeoutMs,
+      orElse: () => Effect.fail(new ReadinessCheckTimedOut({ check, timeoutMs })),
+    }),
+    Effect.map((status) => ({ status, timedOut: false })),
+    Effect.catchTags({
+      ReadinessCheckTimedOut: () => Effect.succeed({ status: "error" as const, timedOut: true }),
+      ReadinessCheckFailed: () => Effect.succeed({ status: "error" as const, timedOut: false }),
+    }),
+    Effect.catchCauseIf(
+      (cause) => !Cause.hasInterrupts(cause),
+      () => Effect.succeed({ status: "error" as const, timedOut: false }),
+    ),
+  );
 };
 
-export const checkReadiness = async ({
+export const checkReadiness = ({
   checkDatabase,
   checkStorage,
   checkMailer,
@@ -109,48 +129,50 @@ export const checkReadiness = async ({
   deploymentId,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   now = Date.now,
-}: ReadinessOptions): Promise<ReadinessResult> => {
-  const startedAt = now();
+}: ReadinessOptions): Effect.Effect<ReadinessResult> =>
+  Effect.gen(function* () {
+    const startedAt = now();
 
-  const [database, storage, mailer] = await Promise.all([
-    runCheck(async () => {
-      await checkDatabase();
+    // Every probe starts together, so the slowest dependency decides latency
+    // instead of the sum of all deadlines.
+    const [database, storage, mailer] = yield* Effect.all(
+      [
+        runCheck("database", () => checkDatabase().pipe(Effect.as("ok" as const)), timeoutMs),
+        runCheck("storage", checkStorage, timeoutMs),
+        runCheck("mailer", checkMailer, timeoutMs),
+      ],
+      { concurrency: 3 },
+    );
 
-      return "ok" as const;
-    }, timeoutMs),
-    runCheck(checkStorage, timeoutMs),
-    runCheck(checkMailer, timeoutMs),
-  ]);
+    const outcomes = [database, storage, mailer].filter(
+      (outcome): outcome is CheckOutcome => outcome !== undefined,
+    );
 
-  const outcomes = [database, storage, mailer].filter(
-    (outcome): outcome is CheckOutcome => outcome !== undefined,
-  );
+    const unavailable = outcomes.some((outcome) => outcome.status === "error");
 
-  const unavailable = outcomes.some((outcome) => outcome.status === "error");
+    const degraded = outcomes.some(
+      (outcome) => outcome.status === "skipped" || outcome.status === "degraded",
+    );
 
-  const degraded = outcomes.some(
-    (outcome) => outcome.status === "skipped" || outcome.status === "degraded",
-  );
+    const timedOut = outcomes.some((outcome) => outcome.timedOut);
 
-  const timedOut = outcomes.some((outcome) => outcome.timedOut);
+    const checks: MutableChecks = {
+      database: database?.status === "error" ? "error" : "ok",
+      latencyMs: Math.max(0, Math.round(now() - startedAt)),
+    };
 
-  const checks: MutableChecks = {
-    database: database?.status === "error" ? "error" : "ok",
-    latencyMs: Math.max(0, Math.round(now() - startedAt)),
-  };
+    if (storage) checks.storage = storage.status;
 
-  if (storage) checks.storage = storage.status;
+    if (mailer) checks.mailer = mailer.status;
 
-  if (mailer) checks.mailer = mailer.status;
+    const body: MutableBody = {
+      status: unavailable ? "unavailable" : degraded ? "degraded" : "ok",
+      version,
+      deploymentId: deploymentId ?? null,
+      checks,
+    };
 
-  const body: MutableBody = {
-    status: unavailable ? "unavailable" : degraded ? "degraded" : "ok",
-    version,
-    deploymentId: deploymentId ?? null,
-    checks,
-  };
+    if (unavailable) body.reason = timedOut ? "timeout" : "check_failed";
 
-  if (unavailable) body.reason = timedOut ? "timeout" : "check_failed";
-
-  return { httpStatus: unavailable ? 503 : 200, body };
-};
+    return { httpStatus: unavailable ? 503 : 200, body };
+  });

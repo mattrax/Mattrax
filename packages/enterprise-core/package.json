@@ -6,13 +6,17 @@
   "exports": {
     ".": "./src/index.ts",
     "./schema": "./src/schema.ts",
+    "./plan-limits": "./src/planLimits.ts",
+    "./plan-limits-config": "./src/planLimitsConfig.ts",
     "./package.json": "./package.json"
   },
   "dependencies": {
     "@effect/sql-mysql2": "catalog:",
+    "@mattrax/crypto": "workspace:*",
     "@mattrax/enterprise-domain": "workspace:*",
     "@mattrax/management-backend": "workspace:*",
     "@yielded/auth": "catalog:",
+    "@yielded/auth-persistence": "catalog:",
     "@yielded/auth-persistence-drizzle": "catalog:",
     "drizzle-orm": "catalog:",
     "effect": "catalog:"

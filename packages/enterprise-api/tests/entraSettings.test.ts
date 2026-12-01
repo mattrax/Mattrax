@@ -2,7 +2,14 @@ import { describe, expect, it } from "vitest";
 import { Effect } from "effect";
 import { EnterpriseBadRequest } from "@mattrax/enterprise-domain";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
-import { makeDb, request, runEffect, schema } from "./helpers.js";
+import {
+  makeDb,
+  request,
+  runEffect,
+  schema,
+  makeTestR2,
+  makeTestEnterpriseConfig,
+} from "./helpers.js";
 
 const origin = "https://enterprise.test";
 
@@ -42,25 +49,27 @@ const makeContext = () => {
       }),
   };
 
-  const service = createEnterpriseService({
-    db,
-    schema,
-    origin,
-    // SAFETY: this test never reaches R2; the service only stores the binding.
-    storage: {} as any,
-    // SAFETY: the fake only implements the auth methods this test exercises.
-    auth: auth as any,
-    authSecret: "enterprise-test-secret",
-    // SAFETY: only the four Graph reads below are produced; the directory-sync
-    // paths this test drives never call the remaining members.
-    azureGraph: {
-      domains: () => Effect.succeed([]),
-      usersDelta: () => Effect.succeed({ items: [], nextLink: null, deltaLink: null }),
-      groupsDelta: () => Effect.succeed({ items: [], nextLink: null, deltaLink: null }),
-      consentUrl: () => "https://consent.test",
-    } as any,
-    azureClientId: "client-id",
-  });
+  const service = createEnterpriseService(
+    makeTestEnterpriseConfig({
+      db,
+      schema,
+      origin,
+      // SAFETY: this test never reaches R2; the service only stores the binding.
+      r2: makeTestR2(),
+      // SAFETY: the fake only implements the auth methods this test exercises.
+      auth: auth as any,
+      authSecret: "enterprise-test-secret",
+      // SAFETY: only the four Graph reads below are produced; the directory-sync
+      // paths this test drives never call the remaining members.
+      azureGraph: {
+        domains: () => Effect.succeed([]),
+        usersDelta: () => Effect.succeed({ items: [], nextLink: null, deltaLink: null }),
+        groupsDelta: () => Effect.succeed({ items: [], nextLink: null, deltaLink: null }),
+        consentUrl: () => "https://consent.test",
+      } as any,
+      azureClientId: "client-id",
+    }),
+  );
 
   return { db, service, headers: { cookie: "mattrax_session=test" } };
 };

@@ -1,4 +1,5 @@
 import { DateTime, Option, Schema } from "effect";
+import { parseEdgeMode } from "@mattrax/cloud-services";
 import { parseServicesUrl } from "@mattrax/cloud-services/services";
 import { parseTrustedPeerAddresses } from "./trustedPeer.js";
 
@@ -69,16 +70,25 @@ const ApiEnvSchema = Schema.Struct({
   /** Self-hosted deployment licence used by billing and the APNs relay. */
   MATTRAX_LICENSE_KEY: Schema.optional(nonEmptyString),
   /**
+   * The release version. Release images set it from the git tag; a source
+   * build falls back to the package version. Read-only display only.
+   */
+  MATTRAX_VERSION: Schema.optional(nonEmptyString),
+  /**
+   * `true` marks the hosted product. It hides the self-hosted update check and
+   * disables its endpoints. Never inferred from platform bindings.
+   */
+  MATTRAX_CLOUD: Schema.optional(nonEmptyString),
+  /**
+   * Optional read-only token for the public release manifest. Without it the
+   * unauthenticated GitHub asset URL still works, subject to rate limits.
+   */
+  GITHUB_TOKEN: Schema.optional(nonEmptyString),
+  /**
    * Optional JSON plan catalogue mapping plan names to device/tenant limits.
    * Missing or `null` limits are unlimited. Parsed defensively at startup.
    */
   MATTRAX_PLAN_LIMITS: Schema.optional(Schema.String),
-  /**
-   * Comma-separated verified email addresses that always hold platform
-   * superadmin. This is the bootstrap path and a hard ceiling: a listed
-   * account cannot be demoted through the API or dashboard.
-   */
-  MATTRAX_SUPERADMINS: Schema.optional(Schema.String),
   CLOUD_APPLE_VENDOR_CERT: Schema.optional(Schema.String),
   CLOUD_APPLE_VENDOR_KEY: Schema.optional(Schema.String),
   /**
@@ -225,6 +235,13 @@ const ApiEnvSchema = Schema.Struct({
   /** Trust `x-forwarded-for`/`x-real-ip`; set only behind a stripping proxy. */
   TRUST_PROXY_HEADERS: Schema.optional(nonEmptyString),
   /**
+   * Opt in to the CloudFront adapter. `cloudfront` expects the Node boundary
+   * to verify the origin secret and mark the request. Unset keeps the Worker
+   * and self-hosted proxy paths unchanged. The origin secret itself is read
+   * only by the Node host configuration, never by this shared runtime env.
+   */
+  MATTRAX_EDGE: Schema.optional(Schema.Literal("cloudfront")),
+  /**
    * How long repeated device check-ins fold into one `mdm.checkin` audit row,
    * in seconds. Defaults to 900 (15 minutes); `0` records every check-in.
    * State changes (enrollment, policy delivery, command results, failures) are
@@ -292,8 +309,10 @@ const RawApiEnvSchema = Schema.Struct({
   MATTRAX_SERVICES_URL: optionalString,
   SERVICES_TOKEN: optionalString,
   MATTRAX_LICENSE_KEY: optionalString,
+  MATTRAX_VERSION: optionalString,
+  MATTRAX_CLOUD: optionalString,
+  GITHUB_TOKEN: optionalString,
   MATTRAX_PLAN_LIMITS: optionalString,
-  MATTRAX_SUPERADMINS: optionalString,
   CLOUD_APPLE_VENDOR_CERT: optionalString,
   CLOUD_APPLE_VENDOR_KEY: optionalString,
   APPLE_PROFILE_SIGNING_CERT: optionalString,
@@ -342,6 +361,7 @@ const RawApiEnvSchema = Schema.Struct({
   TRUST_DEVICE_IDENTITY_HEADERS: optionalString,
   TRUSTED_DEVICE_IDENTITY_PEERS: optionalString,
   TRUST_PROXY_HEADERS: optionalString,
+  MATTRAX_EDGE: optionalString,
   MDM_AUDIT_CHECKIN_COALESCE_SECONDS: optionalString,
   SOFA_FEED_URL: optionalString,
   SOFA_FEED_CACHE_SECONDS: optionalString,
@@ -375,6 +395,10 @@ const trimmedStringAsUndefined = (value: string | undefined) => {
 
 export const resolveApiEnv = (source: unknown) => {
   const rawEnv = Schema.decodeUnknownSync(RawApiEnvSchema)(source);
+  // Validate the opt-in edge mode before accepting any traffic. A typo must
+  // stop startup; the origin secret is validated by the Node host config and
+  // is deliberately not copied into this shared environment.
+  const edgeMode = parseEdgeMode(rawEnv.MATTRAX_EDGE);
 
   // For now this is only used for runtime validation, so transformations aren't safe.
   const env = Schema.decodeUnknownSync(ApiEnvSchema)({
@@ -386,8 +410,10 @@ export const resolveApiEnv = (source: unknown) => {
     MATTRAX_SERVICES_URL: trimmedStringAsUndefined(rawEnv.MATTRAX_SERVICES_URL),
     SERVICES_TOKEN: trimmedStringAsUndefined(rawEnv.SERVICES_TOKEN),
     MATTRAX_LICENSE_KEY: trimmedStringAsUndefined(rawEnv.MATTRAX_LICENSE_KEY),
+    MATTRAX_VERSION: trimmedStringAsUndefined(rawEnv.MATTRAX_VERSION),
+    MATTRAX_CLOUD: trimmedStringAsUndefined(rawEnv.MATTRAX_CLOUD),
+    GITHUB_TOKEN: trimmedStringAsUndefined(rawEnv.GITHUB_TOKEN),
     MATTRAX_PLAN_LIMITS: emptyStringAsUndefined(rawEnv.MATTRAX_PLAN_LIMITS),
-    MATTRAX_SUPERADMINS: emptyStringAsUndefined(rawEnv.MATTRAX_SUPERADMINS),
     CLOUD_APPLE_VENDOR_CERT: emptyStringAsUndefined(rawEnv.CLOUD_APPLE_VENDOR_CERT),
     CLOUD_APPLE_VENDOR_KEY: emptyStringAsUndefined(rawEnv.CLOUD_APPLE_VENDOR_KEY),
     APPLE_PROFILE_SIGNING_CERT: emptyStringAsUndefined(rawEnv.APPLE_PROFILE_SIGNING_CERT),
@@ -460,6 +486,7 @@ export const resolveApiEnv = (source: unknown) => {
     TRUST_DEVICE_IDENTITY_HEADERS: emptyStringAsUndefined(rawEnv.TRUST_DEVICE_IDENTITY_HEADERS),
     TRUSTED_DEVICE_IDENTITY_PEERS: trimmedStringAsUndefined(rawEnv.TRUSTED_DEVICE_IDENTITY_PEERS),
     TRUST_PROXY_HEADERS: emptyStringAsUndefined(rawEnv.TRUST_PROXY_HEADERS),
+    MATTRAX_EDGE: edgeMode === "cloudfront" ? "cloudfront" : undefined,
     MDM_AUDIT_CHECKIN_COALESCE_SECONDS: emptyStringAsUndefined(
       rawEnv.MDM_AUDIT_CHECKIN_COALESCE_SECONDS,
     ),

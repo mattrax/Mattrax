@@ -1,4 +1,5 @@
 import { useParams } from "@solidjs/router";
+import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { createSignal, For, Show } from "solid-js";
 import {
@@ -15,8 +16,8 @@ import type {
   ApprovalPolicy,
   ApprovalRequestInfo,
 } from "@mattrax/enterprise-domain/client";
-import { Badge } from "~/components/ui/badge";
-import { Button } from "~/components/ui/button";
+import { Badge } from "@mattrax/ui";
+import { Button } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
 import {
   Dialog,
@@ -25,11 +26,14 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "~/components/ui/dialog";
-import { Input } from "~/components/ui/input";
+} from "@mattrax/ui";
+import { Input } from "@mattrax/ui";
 import { toast } from "~/components/toast";
-import { ErrorText, Panel, QueryError, relativeTime } from "~/components/mdm/common";
+import { ErrorText, Panel, QueryError } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
+import { preloadSettingsPage } from "~/components/settings/preload";
+import { queryClient } from "~/lib/query-client";
 import { useTenantPermissions } from "~/lib/permissions";
 import { approvalRetryFor, clearApprovalRetry } from "~/lib/approval-retry";
 
@@ -37,6 +41,42 @@ const selectClass =
   "h-9 w-full rounded-lg border border-input bg-surface px-2.5 text-xs text-foreground outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50";
 
 const labelClass = "text-xs font-semibold uppercase tracking-wide text-muted-foreground";
+
+export const route = {
+  preload: (args: RoutePreloadFuncArgs) => {
+    const { tenantId } = args.params;
+
+    // The queue tabs and the policy table paint together for approvers; the
+    // "mine" tab is open to every member and paints without the queue.
+    return preloadSettingsPage(args, [
+      {
+        permission: "approvals.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.approvalPolicies(tenantId)),
+      },
+      {
+        permission: "approvals.read",
+        load: () =>
+          queryClient.ensureQueryData(
+            enterpriseQueries.approvalRequests(tenantId, { status: "pending" }),
+          ),
+      },
+      {
+        permission: "approvals.read",
+        load: () =>
+          queryClient.ensureQueryData(
+            enterpriseQueries.approvalRequests(tenantId, { status: "decided" }),
+          ),
+      },
+      {
+        permission: "tenant.read",
+        load: () =>
+          queryClient.ensureQueryData(
+            enterpriseQueries.approvalRequests(tenantId, { status: "all", mine: "true" }),
+          ),
+      },
+    ]);
+  },
+};
 
 const permissionOptions = PERMISSION_GROUPS.flatMap((group) =>
   group.permissions.map((permission) => ({
@@ -123,12 +163,24 @@ function RequestCard(props: {
           <p class="mt-1 text-xs text-muted-foreground">
             {props.request.requesterName ?? "An administrator"}
             <Show when={props.request.requesterEmail}> ({props.request.requesterEmail})</Show>{" "}
-            requested this {relativeTime(props.request.createdAt)}.{" "}
-            {props.request.approvalsReceived} of {props.request.approvalsRequired} approvals.
+            requested this{" "}
+            <TimeHoverCard
+              label="Requested"
+              value={props.request.createdAt}
+              class="inline w-auto"
+            />
+            . {props.request.approvalsReceived} of {props.request.approvalsRequired} approvals.
           </p>
         </div>
         <div class="text-right text-xs text-muted-foreground">
-          <div>Expires {relativeTime(props.request.expiresAt)}</div>
+          <div>
+            Expires{" "}
+            <TimeHoverCard
+              label="Request expires"
+              value={props.request.expiresAt}
+              class="inline w-auto"
+            />
+          </div>
           <div class="font-mono text-xs">{props.request.id}</div>
         </div>
       </div>
@@ -138,8 +190,10 @@ function RequestCard(props: {
           <For each={summaryEntries(props.request.payloadSummary)}>
             {([key, value]) => (
               <>
-                <dt class="truncate text-muted-foreground">{key}</dt>
-                <dd class="truncate text-foreground">{summaryValue(value)}</dd>
+                <dt class="min-w-0 break-words text-muted-foreground">{key}</dt>
+                <dd class="min-w-0 break-all text-foreground" title={summaryValue(value)}>
+                  {summaryValue(value)}
+                </dd>
               </>
             )}
           </For>
@@ -155,7 +209,7 @@ function RequestCard(props: {
                   {decision.decision === "reject" ? "Rejected" : "Approved"}
                 </span>{" "}
                 by {decision.approverName ?? decision.approverEmail ?? "an administrator"}{" "}
-                {relativeTime(decision.createdAt)}
+                <TimeHoverCard label="Decision" value={decision.createdAt} class="inline w-auto" />
                 <Show when={decision.note}>
                   {" — "}
                   <span class="text-foreground">{decision.note}</span>
@@ -536,11 +590,7 @@ export default function ApprovalsSettingsPage() {
                             <Button size="sm" variant="ghost" onClick={() => openEdit(policy)}>
                               Edit
                             </Button>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              onClick={() => setDeleting(policy)}
-                            >
+                            <Button size="sm" variant="ghost" onClick={() => setDeleting(policy)}>
                               <span class="text-destructive">Delete</span>
                             </Button>
                           </div>
@@ -571,7 +621,11 @@ export default function ApprovalsSettingsPage() {
                     <li class="flex items-center justify-between gap-2 text-xs">
                       <span class="min-w-0 truncate">
                         {request.actionLabel}{" "}
-                        <span class="text-muted-foreground">{relativeTime(request.createdAt)}</span>
+                        <TimeHoverCard
+                          label="Requested"
+                          value={request.createdAt}
+                          class="inline w-auto text-xs text-muted-foreground"
+                        />
                         <span class="ml-1.5 font-mono text-xs text-muted-foreground">
                           {request.id}
                         </span>
@@ -704,9 +758,10 @@ export default function ApprovalsSettingsPage() {
 
             <p class="text-xs leading-5 text-muted-foreground">
               Approvers also need <span class="font-mono">approvals.write</span>. API tokens can
-              request approval but can never approve. Account-wide tokens can only be created by
-              platform administrators, so tenant members always create a token this policy can
-              govern. Requests expire after 24 hours.
+              request approval but can never approve. An account-wide token works in every tenant
+              the account belongs to, so if any of those tenants has an{" "}
+              <span class="font-mono">api-token.create</span> policy, that tenant reviews the
+              request. Requests expire after 24 hours.
             </p>
 
             <ErrorText error={savePolicy.error} />

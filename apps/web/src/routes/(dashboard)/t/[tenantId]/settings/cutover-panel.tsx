@@ -1,9 +1,11 @@
+import { TenantId } from "@mattrax/crypto";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { useParams } from "@solidjs/router";
 import { useQuery, useQueryClient } from "@tanstack/solid-query";
 import type { CutoverImportResponse, CutoverPreview } from "@mattrax/enterprise-domain/client";
 import { ErrorText, Panel } from "~/components/mdm/common";
-import { Button } from "~/components/ui/button";
+import TimeHoverCard from "~/components/time-hover-card";
+import { Button } from "@mattrax/ui";
 import { Checkbox } from "@mattrax/ui";
 import {
   Dialog,
@@ -12,11 +14,12 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "~/components/ui/dialog";
-import { Input } from "~/components/ui/input";
-import { CircleAlert, CheckCircle2, Download, ShieldCheck } from "~/components/ui/icons";
+} from "@mattrax/ui";
+import { Input } from "@mattrax/ui";
+import { CircleAlert, CheckCircle2, Download, ShieldCheck } from "~/components/ui/app-icons";
 import { useNavigate } from "~/lib/navigation";
 import { enterprise, enterpriseKeys } from "~/lib/enterprise";
+import type { CutoverPreflightSeverity } from "@mattrax/enterprise-domain/client";
 import type { TenantDetail } from "~/lib/enterprise";
 import { downloadBlob } from "~/lib/download";
 import { useCan } from "~/lib/permissions";
@@ -34,7 +37,7 @@ const severityClass = {
   info: "border-border bg-surface text-muted-foreground",
   warning: "border-warning/25 bg-warning/[0.07] text-warning-foreground",
   blocker: "border-destructive/25 bg-destructive/[0.07] text-destructive",
-} satisfies Record<string, string>;
+} satisfies Record<CutoverPreflightSeverity, string>;
 
 const Toggle = (props: {
   checked: boolean;
@@ -209,7 +212,7 @@ export default function CutoverPanel(props: { tenant: TenantDetail | undefined }
       const value = await enterprise.previewTenantCutover({
         archive: archive(),
         passphrase: importPassphrase(),
-        targetTenantId: targetExisting() ? tenantId() : null,
+        targetTenantId: targetExisting() ? TenantId.fromParam(tenantId()) : null,
       });
 
       setPreview(value);
@@ -233,7 +236,7 @@ export default function CutoverPanel(props: { tenant: TenantDetail | undefined }
         archive: archive(),
         passphrase: importPassphrase(),
         confirm: confirm(),
-        targetTenantId: targetExisting() ? tenantId() : null,
+        targetTenantId: targetExisting() ? TenantId.fromParam(tenantId()) : null,
         allowCrossDeployment: allowCrossDeployment(),
         replaceConfiguration: replaceConfiguration(),
         replaceScepCa: replaceScepCa(),
@@ -546,8 +549,14 @@ export default function CutoverPanel(props: { tenant: TenantDetail | undefined }
                         </span>
                       </p>
                       <p class="mt-1 text-xs text-muted-foreground">
-                        Exported {new Date(value().manifest.createdAt).toLocaleString()} from{" "}
-                        {value().source.origin}
+                        Exported{" "}
+                        <TimeHoverCard
+                          label="Exported"
+                          value={value().manifest.createdAt}
+                          display="local"
+                          class="inline w-auto"
+                        />{" "}
+                        from {value().source.origin}
                       </p>
                       <p class="mt-1 text-xs text-muted-foreground">
                         {previewCounts()?.join(" · ")}
@@ -616,9 +625,7 @@ export default function CutoverPanel(props: { tenant: TenantDetail | undefined }
                           <Checkbox
                             class="mt-0.5"
                             checked={allowCrossDeployment()}
-                            onCheckedChange={(checked) =>
-                              setAllowCrossDeployment(checked === true)
-                            }
+                            onCheckedChange={(checked) => setAllowCrossDeployment(checked === true)}
                           />
                           I confirm this archive comes from a different deployment.
                         </label>
@@ -628,9 +635,7 @@ export default function CutoverPanel(props: { tenant: TenantDetail | undefined }
                           <Checkbox
                             class="mt-0.5"
                             checked={replaceConfiguration()}
-                            onCheckedChange={(checked) =>
-                              setReplaceConfiguration(checked === true)
-                            }
+                            onCheckedChange={(checked) => setReplaceConfiguration(checked === true)}
                           />
                           Replace this tenant's existing groups, policies and applications.
                         </label>

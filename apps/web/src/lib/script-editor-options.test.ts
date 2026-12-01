@@ -10,6 +10,10 @@ const componentSource = readFileSync(
   new URL("../components/mdm/script-editor.tsx", import.meta.url),
   "utf8",
 );
+const codeEditorSource = readFileSync(
+  new URL("../components/mdm/script-code-editor.tsx", import.meta.url),
+  "utf8",
+);
 
 describe("script editor selects", () => {
   it("uses the design-system Select rather than native selects", () => {
@@ -20,6 +24,12 @@ describe("script editor selects", () => {
     expect(componentSource).toContain('aria-label="Shell"');
     expect(componentSource).toContain('aria-label="Run as"');
     expect(componentSource).toContain('aria-label="Schedule"');
+  });
+
+  it("loads the syntax highlighter lazily when the body is edited", () => {
+    expect(codeEditorSource).not.toMatch(/from "\.\/script-highlighter"/);
+    expect(codeEditorSource).toContain('import("./script-highlighter")');
+    expect(codeEditorSource).toContain("onFocus");
   });
 
   it("keeps a label for every supported shell", () => {

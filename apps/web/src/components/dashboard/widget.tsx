@@ -1,21 +1,28 @@
+import { settledQueryData } from "~/lib/settled-query-data";
 import { useQueries, useQuery } from "@tanstack/solid-query";
 import type {
+  DashboardQueryBatchResponse,
   DashboardQueryRequest,
   DashboardQueryResponse,
   DashboardQueryRow,
+  DashboardWidget,
+  DashboardWidgetConfig,
 } from "@mattrax/enterprise-domain/client";
-import { DashboardUserFilter, DeviceQuery } from "@mattrax/enterprise-domain/client";
+import {
+  DashboardMarkdownConfig,
+  DashboardWidgetConfig as DashboardWidgetConfigSchema,
+} from "@mattrax/enterprise-domain/client";
 import { Match, Option, Schema } from "effect";
 import { For, Show, createContext, createMemo, createSignal, useContext } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { isServer } from "@solidjs/web";
-import { relativeTime } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import Markdown from "~/components/dashboard/markdown";
-import { enterprise, enterpriseKeys } from "~/lib/enterprise";
-import type { DashboardWidget } from "~/lib/enterprise";
+import { useEnterprise } from "~/lib/enterprise/context";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
 import { cn } from "~/lib/utils";
 import { errorPresentation, raisedFailure } from "~/lib/errors";
-import { Button } from "~/components/ui/button";
+import { Button } from "@mattrax/ui";
 
 const CHART_COLORS = [
   "var(--chart-1)",
@@ -28,23 +35,13 @@ const CHART_COLORS = [
   "var(--green-11)",
 ];
 
-const QueryConfig = Schema.Struct({
-  dataset: Schema.optional(Schema.Literals(["devices", "software", "users"])),
-  query: Schema.optional(DeviceQuery),
-  userFilter: Schema.optional(DashboardUserFilter),
-  label: Schema.optional(Schema.String),
-  dimension: Schema.optional(Schema.String),
-  columns: Schema.optional(Schema.Array(Schema.String)),
-  limit: Schema.optional(Schema.Number),
-});
+/**
+ * Widget config is decoded with the domain schema, so the fields the browser
+ * reads are the fields the backend wrote.
+ */
+const decodeQueryConfig = Schema.decodeUnknownOption(DashboardWidgetConfigSchema);
 
-type QueryConfig = typeof QueryConfig.Type;
-
-const MarkdownConfig = Schema.Struct({ markdown: Schema.optional(Schema.String) });
-
-const decodeQueryConfig = Schema.decodeUnknownOption(QueryConfig);
-
-const decodeMarkdownConfig = Schema.decodeUnknownOption(MarkdownConfig);
+const decodeMarkdownConfig = Schema.decodeUnknownOption(DashboardMarkdownConfig);
 
 const isString = Schema.is(Schema.String);
 
@@ -60,19 +57,12 @@ const isWeakKey = (value: unknown): value is object =>
  * Cache the decoded value so the batch provider and widget view can share it.
  */
 /** Read query data only after success so pending async values never suspend during render. */
-function settledQueryData<T>(query: {
-  readonly isSuccess: boolean;
-  readonly data: T | undefined;
-}): T | undefined {
-  return query.isSuccess ? query.data : undefined;
-}
-
 export const createDashboardWidgetConfigResolver = (
-  decode: (config: unknown) => Option.Option<QueryConfig>,
+  decode: (config: unknown) => Option.Option<DashboardWidgetConfig>,
 ) => {
-  const cache = new WeakMap<object, QueryConfig>();
+  const cache = new WeakMap<object, DashboardWidgetConfig>();
 
-  return (config: unknown): QueryConfig => {
+  return (config: unknown): DashboardWidgetConfig => {
     if (isWeakKey(config)) {
       const cached = cache.get(config);
 
@@ -91,7 +81,7 @@ const resolveQueryConfig = createDashboardWidgetConfigResolver(decodeQueryConfig
 
 const queryRequestForConfig = (
   widget: Pick<DashboardWidget, "type">,
-  config: QueryConfig,
+  config: DashboardWidgetConfig,
 ): DashboardQueryRequest => ({
   dataset: config.dataset ?? "devices",
   query: config.query ?? { all: [] },
@@ -191,9 +181,29 @@ const cellValue = (row: DashboardQueryRow, column: string, dataset: string | und
   if (column === "managed")
     return isBoolean(row.managed) ? (row.managed ? "Managed" : "Unmanaged") : "—";
 
-  if (column === "lastSeenAt") return isString(row.lastSeenAt) ? relativeTime(row.lastSeenAt) : "—";
+  if (column === "lastSeenAt")
+    return isString(row.lastSeenAt) ? (
+      <TimeHoverCard
+        label="Last seen"
+        value={row.lastSeenAt}
+        focusable={false}
+        class="w-auto whitespace-nowrap text-xs"
+      />
+    ) : (
+      "—"
+    );
 
-  if (column === "enrolledAt") return isString(row.enrolledAt) ? relativeTime(row.enrolledAt) : "—";
+  if (column === "enrolledAt")
+    return isString(row.enrolledAt) ? (
+      <TimeHoverCard
+        label="Enrolled"
+        value={row.enrolledAt}
+        focusable={false}
+        class="w-auto whitespace-nowrap text-xs"
+      />
+    ) : (
+      "—"
+    );
 
   if (column === "health")
     return (
@@ -283,6 +293,47 @@ type DashboardWidgetBatchContextValue = {
 const DashboardWidgetBatchContext = createContext<DashboardWidgetBatchContextValue>();
 
 /**
+ * Injectable widget query dependencies. Rendering a widget in isolation
+ * (tests, design previews) should not require a QueryClient or an API; provide
+ * fakes here instead of replacing the query or enterprise modules.
+ */
+export type DashboardWidgetServices = {
+  readonly useQueries: typeof useQueries;
+  readonly useQuery: typeof useQuery;
+  readonly queryDashboard: (
+    tenantId: string,
+    request: DashboardQueryRequest,
+  ) => Promise<DashboardQueryResponse>;
+  readonly queryDashboardBatch: (
+    tenantId: string,
+    requests: ReadonlyArray<DashboardQueryRequest>,
+  ) => Promise<DashboardQueryBatchResponse>;
+};
+
+/**
+ * Resolve the widget's query seams. A test can provide the whole seam object,
+ * or only override the dashboards domain client through the enterprise
+ * provider; the remaining query hooks stay the live implementations.
+ */
+const useDashboardWidgetServices = (): DashboardWidgetServices => {
+  const provided = useContext(DashboardWidgetServicesProvider);
+  const dashboards = useEnterprise().clients.dashboards;
+
+  return (
+    provided ?? {
+      useQueries,
+      useQuery,
+      queryDashboard: (tenantId, request) => dashboards.queryDashboard(tenantId, request),
+      queryDashboardBatch: (tenantId, requests) =>
+        dashboards.queryDashboardBatch(tenantId, requests),
+    }
+  );
+};
+
+/** Provider for the widget query seams; defaults to the injected dashboards client. */
+export const DashboardWidgetServicesProvider = createContext<DashboardWidgetServices | null>(null);
+
+/**
  * Fetch every widget on a dashboard with one request.
  *
  * The provider is rendered only once the dashboard itself has loaded, so its
@@ -315,10 +366,11 @@ export function DashboardWidgetBatchProvider(props: {
     ...(previewRequested() ? groupsFor("preview", { preview: true }) : []),
   ]);
 
-  const batches = useQueries(() => ({
+  const services = useDashboardWidgetServices();
+  const batches = services.useQueries(() => ({
     queries: activeGroups().map(({ queries }) => ({
       queryKey: enterpriseKeys.dashboardQueryBatch(props.tenantId, queries),
-      queryFn: () => enterprise.queryDashboardBatch(props.tenantId, queries),
+      queryFn: () => services.queryDashboardBatch(props.tenantId, queries),
     })),
   }));
 
@@ -412,9 +464,10 @@ export function DashboardWidgetView(props: {
     return configured && configured.length > 0 ? configured : defaultColumns(dataset());
   });
 
-  const result = useQuery(() => ({
+  const services = useDashboardWidgetServices();
+  const result = services.useQuery(() => ({
     queryKey: enterpriseKeys.dashboardQuery(props.tenantId, queryRequest()),
-    queryFn: () => enterprise.queryDashboard(props.tenantId, queryRequest()),
+    queryFn: () => services.queryDashboard(props.tenantId, queryRequest()),
     enabled: !isServer && !props.batch && props.widget.type !== "markdown",
   }));
 
@@ -445,11 +498,7 @@ export function DashboardWidgetView(props: {
               <p class="mt-0.5 text-muted-foreground">
                 {errorPresentation(raisedFailure(error())).message}
               </p>
-              <Button
-                type="button"
-                class="mt-2"
-                onClick={() => retry()}
-              >
+              <Button type="button" class="mt-2" onClick={() => retry()}>
                 Try again
               </Button>
             </div>
@@ -467,9 +516,7 @@ export function DashboardWidgetView(props: {
                     <p class="mt-1.5 text-xs text-muted-foreground">
                       {config().label ?? datasetNoun(dataset())}
                     </p>
-                    <p class="mt-0.5 text-xs text-muted-foreground">
-                      {datasetCaption(dataset())}
-                    </p>
+                    <p class="mt-0.5 text-xs text-muted-foreground">{datasetCaption(dataset())}</p>
                   </div>
                 }
               >
@@ -576,7 +623,9 @@ function PieBuckets(props: {
 
   return (
     <Show
-      when={props.buckets.length > 0}
+      // A zero total yields no slices, and `conic-gradient()` with no stops is
+      // invalid CSS, so the empty case has to fall back rather than paint.
+      when={slices().length > 0}
       fallback={
         <div class="flex h-full items-center justify-center text-xs text-muted-foreground">
           No data to chart.
@@ -594,9 +643,7 @@ function PieBuckets(props: {
         >
           <div class="absolute inset-1/4 flex flex-col items-center justify-center rounded-full bg-card">
             <span class="text-lg font-semibold leading-none tabular-nums">{props.total}</span>
-            <span class="mt-0.5 text-xs uppercase tracking-wide text-muted-foreground">
-              total
-            </span>
+            <span class="mt-0.5 text-xs uppercase tracking-wide text-muted-foreground">total</span>
           </div>
         </div>
         <div class="min-w-0 flex-1 space-y-1.5">

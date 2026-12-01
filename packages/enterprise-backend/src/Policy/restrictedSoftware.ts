@@ -1,3 +1,4 @@
+import { DeviceId, GroupId, RestrictedSoftwareId, ViolationId } from "@mattrax/crypto";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { Effect } from "effect";
 import {
@@ -49,7 +50,7 @@ const toInfo = (
     readonly openViolationCount: number;
   },
 ): RestrictedSoftwareRuleInfo => ({
-  id: row.id,
+  id: RestrictedSoftwareId.fromParam(row.id),
   name: row.name,
   platform: row.platform,
   matchType: row.matchType,
@@ -254,13 +255,13 @@ export const getRestrictedSoftwareDetail = (
         assignment.targetType === "device"
           ? {
               targetType: "device" as const,
-              targetId: assignment.targetId,
+              targetId: DeviceId.fromParam(assignment.targetId),
               mode: assignment.mode,
               name: deviceNames.get(assignment.targetId) ?? "Deleted device",
             }
           : {
               targetType: "group" as const,
-              targetId: assignment.targetId,
+              targetId: GroupId.fromParam(assignment.targetId),
               mode: assignment.mode,
               name: groupNames.get(assignment.targetId) ?? "Deleted group",
             },
@@ -367,7 +368,7 @@ export const createRestrictedSoftware = (
     if (duplicate.length > 0)
       return { problem: "A rule for this identifier already exists on this platform." };
 
-    const id = crypto.randomUUID().replaceAll("-", "").slice(0, 24);
+    const id = RestrictedSoftwareId.make();
 
     yield* db.insert(s.restrictedSoftware).values({
       id,
@@ -596,14 +597,14 @@ const toViolation = (input: {
   readonly rule: RuleRow | undefined;
   readonly deviceName: string;
 }): RestrictedSoftwareViolationInfo => ({
-  id: input.violation.id,
-  ruleId: input.violation.restrictedSoftwareId,
+  id: ViolationId.fromParam(input.violation.id),
+  ruleId: RestrictedSoftwareId.fromParam(input.violation.restrictedSoftwareId),
   ruleName: input.rule?.name ?? "Deleted rule",
   action: input.violation.action as RestrictedSoftwareViolationInfo["action"],
   platform: input.violation.platform,
   matchType: input.violation.matchType as RestrictedSoftwareViolationInfo["matchType"],
   matchValue: input.rule?.matchValue ?? input.violation.matchKey,
-  deviceId: input.violation.deviceId,
+  deviceId: DeviceId.fromParam(input.violation.deviceId),
   deviceName: input.deviceName,
   matchedBundleId: input.violation.matchedBundleId,
   applicationName: input.violation.applicationName,

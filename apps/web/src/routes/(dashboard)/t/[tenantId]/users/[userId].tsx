@@ -11,22 +11,22 @@ import {
   PageBreadcrumbs,
   PageSkeleton,
   Panel,
-  formatDate,
 } from "~/components/mdm/common";
-import { Badge } from "~/components/ui/badge";
-import { Button } from "~/components/ui/button";
+import TimeHoverCard from "~/components/time-hover-card";
+import { Badge } from "@mattrax/ui";
+import { Button } from "@mattrax/ui";
 import {
   ArrowUpRight,
   Laptop,
   ShieldCheck,
   User as UserIcon,
   UsersRound,
-} from "~/components/ui/icons";
+} from "~/components/ui/app-icons";
 import { Card, CardContent } from "@mattrax/ui";
 import { enterpriseQueries } from "~/lib/enterprise";
 import type { UserDetail, UserPolicyAssignment, UserGroupRef } from "~/lib/enterprise";
 import { initials } from "~/lib/names";
-import { preloadPage } from "~/lib/page-data";
+import { preloadPageWithPermissions } from "~/lib/route-preload";
 import { useCan } from "~/lib/permissions";
 import { queryClient } from "~/lib/query-client";
 import { routes } from "~/lib/routes";
@@ -43,11 +43,21 @@ import { routes } from "~/lib/routes";
  * into the owners of each piece of data.
  */
 export const route = {
-  preload: ({ params, intent }: RoutePreloadFuncArgs) => {
-    if (intent === "initial" || !params.tenantId || !params.userId) return;
+  preload: (args: RoutePreloadFuncArgs) => {
+    const { tenantId, userId } = args.params;
 
-    return preloadPage([
-      () => queryClient.ensureQueryData(enterpriseQueries.user(params.tenantId, params.userId)),
+    if (!tenantId || !userId) return;
+
+    return preloadPageWithPermissions(args, [
+      {
+        permission: "members.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.user(tenantId, userId)),
+      },
+      {
+        permission: "members.write",
+        load: () =>
+          queryClient.ensureQueryData(enterpriseQueries.userMergeCandidates(tenantId, userId)),
+      },
     ]);
   },
 };
@@ -208,9 +218,7 @@ export default function UserDetailPage() {
               <CardContent>
                 <div class="flex flex-col items-start gap-3">
                   <div class="min-w-0">
-                    <p class="text-xs font-medium text-foreground">
-                      This user could not be loaded
-                    </p>
+                    <p class="text-xs font-medium text-foreground">This user could not be loaded</p>
                     <p class="mt-1 text-xs leading-relaxed text-muted-foreground">
                       They may have been removed by directory sync, or you may not have access to
                       this tenant.
@@ -362,15 +370,27 @@ export default function UserDetailPage() {
                         {(account) => (
                           <span class="flex flex-col">
                             <span class="font-medium">{account().name}</span>
-                            <span class="text-xs text-muted-foreground">
-                              {account().email}
-                            </span>
+                            <span class="text-xs text-muted-foreground">{account().email}</span>
                           </span>
                         )}
                       </Show>
                     </FactRow>
-                    <FactRow label="Added">{formatDate(value().createdAt)}</FactRow>
-                    <FactRow label="Last updated">{formatDate(value().updatedAt)}</FactRow>
+                    <FactRow label="Added">
+                      <TimeHoverCard
+                        label="Added"
+                        value={value().createdAt}
+                        display="local"
+                        class="w-auto"
+                      />
+                    </FactRow>
+                    <FactRow label="Last updated">
+                      <TimeHoverCard
+                        label="Last updated"
+                        value={value().updatedAt}
+                        display="local"
+                        class="w-auto"
+                      />
+                    </FactRow>
                   </dl>
                 </Panel>
 
@@ -407,11 +427,14 @@ export default function UserDetailPage() {
                                   {PLATFORM_LABELS[device.proto]}
                                 </span>
                                 <Badge variant="outline">{device.status}</Badge>
-                                <span
-                                  class="text-xs text-muted-foreground"
-                                  title={`Linked ${formatDate(device.linkedAt)}`}
-                                >
+                                <span class="text-xs text-muted-foreground">
                                   {device.source === "directory" ? "Directory link" : "Manual link"}
+                                  {" · linked "}
+                                  <TimeHoverCard
+                                    label="Linked"
+                                    value={device.linkedAt}
+                                    class="inline w-auto"
+                                  />
                                 </span>
                               </li>
                             )}

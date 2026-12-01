@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { HttpClientTest } from "./httpClient.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Effect } from "effect";
 import { schema } from "@mattrax/enterprise-core";
 import { AppleDeviceEvent, MdmOrigin } from "@mattrax/management-backend";
@@ -20,7 +21,14 @@ const mdmOrigin = new MdmOrigin({ url: origin });
 
 const now = new Date("2026-11-23T10:00:00.000Z");
 
-const run = <A, E>(effect: Effect.Effect<A, E, never>) => Effect.runPromise(effect);
+// Commands queued during enrollment must predate those queued by check-in.
+// Without a pinned clock both can share a millisecond, and delivery breaks
+// createdAt ties by random UUID, making "queued vs sent" nondeterministic.
+beforeEach(() => vi.setSystemTime(now));
+afterEach(() => vi.useRealTimers());
+
+const run = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.runPromise(effect.pipe(Effect.provide(HttpClientTest)) as Effect.Effect<A, E, never>);
 
 const AuthenticateEvent = AppleDeviceEvent.members[0];
 
@@ -105,6 +113,9 @@ const profileText = (command: Row): string => {
 const enroll = async (backend: ReturnType<typeof setup>["backend"]) => {
   await run(backend.appleDeviceEvent(scope, authenticate()));
   await run(backend.appleDeviceEvent(scope, tokenUpdate()));
+  // Advance past the enrollment commands so the next check-in's commands sort
+  // strictly after them instead of tying on createdAt.
+  vi.setSystemTime(new Date(now.getTime() + 60_000));
 };
 
 type DeviceOverrides = {
@@ -220,6 +231,68 @@ describe("Apple lock screen profile check-in", () => {
     ).toHaveLength(0);
   });
 
+  it("skips an unreadable command while reconciling the rest of the history", async () => {
+    const { db, backend } = setup();
+
+    await enroll(backend);
+    configure(db, { osVersion: "14.8" });
+
+    const deviceId = String(storedDevice(db).id);
+    const profile = await buildAppleLockScreenProfile({
+      deviceId,
+      message: "If found, return to the IT desk",
+      assetTagInfo: null,
+    });
+
+    Object.assign(storedDevice(db), {
+      lockScreenMessage: "If found, return to the IT desk",
+      lockScreenIncludeAssetTag: false,
+      queuedLockScreenName: storedDevice(db).name,
+      queuedLockScreenDigest: await profileDigest(profile.content),
+      queuedLockScreenAt: now,
+    });
+
+    const readable = {
+      id: "profile-readable",
+      organizationId: "org-1",
+      deviceId,
+      requestType: "InstallProfile",
+      payload: installProfilePayload(profile),
+      status: "succeeded",
+      dedupeKey: null,
+      expiresAt: new Date(now.getTime() + 60 * 60 * 1000),
+      resultStatus: "Acknowledged",
+      resultDetail: null,
+      createdAt: now,
+      updatedAt: now,
+      __table: tableName(schema.deviceCommand),
+    };
+
+    db.store[tableName(schema.deviceCommand)]!.push(
+      readable,
+      {
+        ...readable,
+        id: "profile-unreadable",
+        payload: { sealedPayload: "not-a-valid-sealed-secret" },
+        createdAt: new Date(now.getTime() + 1),
+        updatedAt: new Date(now.getTime() + 1),
+      },
+    );
+
+    // The unreadable row loses only its own result; the readable profile still
+    // reconciles and the check-in itself succeeds.
+    await checkin(backend);
+
+    const removals = profileCommands(db).filter(
+      (row) =>
+        row.requestType === "RemoveProfile" &&
+        (row.payload as { Identifier?: string }).Identifier ===
+          appleLockScreenProfileIdentifier(deviceId),
+    );
+
+    expect(removals).toHaveLength(0);
+  });
+
   it("does not queue another profile while the installed profile is unchanged", async () => {
     const { db, backend } = setup();
 
@@ -282,7 +355,9 @@ describe("Apple lock screen profile check-in", () => {
     const removals = profileCommands(db).filter((row) => row.requestType === "RemoveProfile");
 
     expect(removals).toHaveLength(1);
-    expect(removals[0]!.payload).toMatchObject({ Identifier: expect.any(String) });
+    expect(removals[0]!.payload).toMatchObject({
+      Identifier: appleLockScreenProfileIdentifier(String(storedDevice(db).id)),
+    });
   });
 
   it("records the applied message when the device acknowledges the profile", async () => {

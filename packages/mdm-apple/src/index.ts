@@ -1,4 +1,6 @@
-import { Cause, Effect, Layer, Match, Option, Predicate, Schema } from "effect";
+import { CommandId, Crypto, DeviceId, TokenId, pemEncode } from "@mattrax/crypto";
+import { Cause, Effect, Layer, Match, Option, Predicate, Result, Schema } from "effect";
+import { HttpClient } from "effect/http";
 import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lte } from "drizzle-orm";
 import {
   Db,
@@ -39,7 +41,6 @@ import {
   resolveAppleLockScreenMessage,
 } from "@mattrax/enterprise-domain";
 import type { ApnsService } from "@mattrax/apns";
-import { Crypto, pemEncode } from "@mattrax/crypto";
 import { PlistValue } from "@mattrax/plist";
 import {
   appleOsFamily,
@@ -49,7 +50,7 @@ import {
   buildRestrictedSoftwareProfile,
   buildScriptProfile,
   createAppleProfileSigner,
-  signAppleProfilePlist,
+  signAppleProfilePlistEffect,
   appleInstallAssetExpiresAt,
   scriptProfileDocumentIdentifier,
   signAppleAssetTokenEffect,
@@ -74,7 +75,9 @@ import {
   isAppleMailKind,
   loadCertificateMaterials,
 } from "@mattrax/mdm-core";
+import { ApnsPrivateKeyJwk } from "./apnsKey.js";
 import { parseManagedCertificates } from "./managedCertificates.js";
+import { planAppleRestrictedSoftwareCandidates } from "./restrictedSoftwareDelivery.js";
 import { appleDeliveryModeChanged, decideAppleDelivery } from "./deliveryMode.js";
 import { appleStatusItemsForDevice, DEVICE_INFORMATION_BASE_STATUS_ITEMS } from "./statusItems.js";
 import {
@@ -151,7 +154,6 @@ import { ScepRepositoryLive } from "@mattrax/mdm-core";
 import {
   BackgroundDelivery,
   BackgroundDeliveryLive,
-  SharedBackgroundDeliveryLive,
   deliverQueuedWebhook,
   enqueueWebhookEvent,
 } from "@mattrax/mdm-core";
@@ -230,8 +232,6 @@ export const OS_UPDATE_ENFORCEMENT_CONFIGURATION_ID = "C6A1E9D4-3B72-4F58-8E0A-7
  */
 export const DEVICE_INFORMATION_STATUS_ITEMS = DEVICE_INFORMATION_BASE_STATUS_ITEMS;
 
-const id = () => crypto.randomUUID().replaceAll("-", "").slice(0, 24);
-
 /**
  * A serial-only Apple re-enrollment may reclaim a row the tenant already owns
  * when the row has gone quiet for this long, even without an ABM assignment or
@@ -242,6 +242,24 @@ const APPLE_SERIAL_RECLAIM_STALE_MS = 30 * 24 * 60 * 60 * 1000;
 const now = () => new Date();
 
 const internal = () => new InternalServerError();
+
+const asInternalFailure = (cause: unknown): UnknownDevice | InternalServerError =>
+  cause instanceof UnknownDevice || cause instanceof InternalServerError ? cause : internal();
+
+const withInternalFailure = <A, E, R>(
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, UnknownDevice | InternalServerError, R> =>
+  effect.pipe(
+    Effect.tapError((cause) =>
+      cause instanceof AppleDeclarationTokenError
+        ? Effect.logWarning("Apple declaration token failed", {
+            operation: cause.operation,
+            message: cause.message,
+          })
+        : Effect.void,
+    ),
+    Effect.mapError(asInternalFailure),
+  );
 
 const record = (value: PlistInput): PlistObject | undefined =>
   isPlistObject(value) ? value : undefined;
@@ -289,6 +307,42 @@ const hashToken = async (parts: Iterable<string>) => {
 
 const jsonHash = async (value: Schema.Json) => hashToken([JSON.stringify(value)]);
 
+/** Bound declaration-token fan-out so a large policy cannot flood the CPU. */
+const DECLARATION_TOKEN_CONCURRENCY = 4;
+
+export class AppleDeclarationTokenError extends Schema.TaggedError<AppleDeclarationTokenError>()(
+  "AppleDeclarationTokenError",
+  {
+    operation: Schema.Literals([
+      "hash",
+      "configuration",
+      "asset",
+      "legacy-payload",
+      "installed-profiles",
+    ]),
+    message: Schema.String,
+    cause: Schema.optional(Schema.Unknown),
+  },
+) {}
+
+const tokenFailure = (
+  operation: "hash" | "configuration" | "asset" | "legacy-payload" | "installed-profiles",
+  cause: unknown,
+): AppleDeclarationTokenError =>
+  new AppleDeclarationTokenError({
+    operation,
+    message: cause instanceof Error ? cause.message : String(cause),
+    cause,
+  });
+
+const hashTokenEffect = (
+  parts: Iterable<string>,
+): Effect.Effect<string, AppleDeclarationTokenError> =>
+  Effect.tryPromise({
+    try: () => hashToken(parts),
+    catch: (cause) => tokenFailure("hash", cause),
+  });
+
 /**
  * The status-subscription declaration's server token must change whenever the
  * subscribed item list changes, otherwise devices keep their cached declaration
@@ -297,6 +351,28 @@ const jsonHash = async (value: Schema.Json) => hashToken([JSON.stringify(value)]
 export const deviceInformationConfigurationToken = (
   items: ReadonlyArray<string> = DEVICE_INFORMATION_STATUS_ITEMS,
 ) => hashToken(items);
+
+const deviceInformationConfigurationTokenEffect = (
+  items: ReadonlyArray<string> = DEVICE_INFORMATION_STATUS_ITEMS,
+): Effect.Effect<string, AppleDeclarationTokenError> => hashTokenEffect(items);
+
+const configurationServerTokenEffect = (
+  row: ScopedConfiguration,
+  context: Pick<DeclarationContext, "origin" | "deviceToken">,
+): Effect.Effect<string, AppleDeclarationTokenError> =>
+  Effect.tryPromise({
+    try: () => configurationServerToken(row, context),
+    catch: (cause) => tokenFailure("configuration", cause),
+  });
+
+const configurationAssetServerTokenEffect = (
+  row: ScopedConfiguration,
+  context: Pick<DeclarationContext, "origin" | "deviceToken">,
+): Effect.Effect<string, AppleDeclarationTokenError> =>
+  Effect.tryPromise({
+    try: () => configurationAssetServerToken(row, context),
+    catch: (cause) => tokenFailure("asset", cause),
+  });
 
 type DeviceRow = typeof s.device.$inferSelect;
 
@@ -690,15 +766,13 @@ const osUpdateEnforcementForDevice = (
 
     if (!declaration) return null;
 
-    const serverToken = (yield* Effect.promise(() =>
-      hashToken(
-        JSON.stringify({
-          identifier: OS_UPDATE_ENFORCEMENT_CONFIGURATION_ID,
-          platform,
-          updatedAt: row.updatedAt.toISOString(),
-          declaration,
-        }),
-      ),
+    const serverToken = (yield* hashTokenEffect(
+      JSON.stringify({
+        identifier: OS_UPDATE_ENFORCEMENT_CONFIGURATION_ID,
+        platform,
+        updatedAt: row.updatedAt.toISOString(),
+        declaration,
+      }),
     )).toUpperCase();
 
     return { declaration, serverToken };
@@ -734,10 +808,8 @@ const declarationItemsForDevice = (
     for (const [groupId, configurations] of groups) {
       activations.push({
         identifier: groupId,
-        serverToken: yield* Effect.promise(() =>
-          hashToken(
-            configurations.map((row) => configurationDeclarationIdentifier(row.policyId, row.kind)),
-          ),
+        serverToken: yield* hashTokenEffect(
+          configurations.map((row) => configurationDeclarationIdentifier(row.policyId, row.kind)),
         ),
       });
     }
@@ -747,25 +819,25 @@ const declarationItemsForDevice = (
     for (const row of rows)
       uniqueConfigurations.set(configurationDeclarationIdentifier(row.policyId, row.kind), row);
 
-    const deviceInformationServerToken = yield* Effect.promise(() =>
-      deviceInformationConfigurationToken(appleStatusItemsForDevice(device)),
+    const deviceInformationServerToken = yield* deviceInformationConfigurationTokenEffect(
+      appleStatusItemsForDevice(device),
     );
 
+    // A failed token would produce an incomplete declaration set, so these
+    // fan-outs are intentionally fatal rather than silently omitting a policy.
     const configurations = [
       {
         identifier: DEVICE_INFORMATION_CONFIGURATION_ID,
         serverToken: deviceInformationServerToken,
       },
-      ...(yield* Effect.promise(() =>
-        Promise.all(
-          [...uniqueConfigurations].map(async ([identifier, row]) => ({
-            identifier,
-            serverToken: await configurationServerToken(row, {
-              origin: context.origin,
-              deviceToken,
-            }),
-          })),
-        ),
+      ...(yield* Effect.forEach(
+        [...uniqueConfigurations],
+        ([identifier, row]) =>
+          configurationServerTokenEffect(row, {
+            origin: context.origin,
+            deviceToken,
+          }).pipe(Effect.map((serverToken) => ({ identifier, serverToken }))),
+        { concurrency: DECLARATION_TOKEN_CONCURRENCY },
       )),
     ];
 
@@ -786,22 +858,20 @@ const declarationItemsForDevice = (
       });
     }
 
-    const assets = yield* Effect.promise(() =>
-      Promise.all(
-        [...uniqueConfigurations.values()].flatMap((row) =>
-          isAppleCertificateKind(row.kind)
-            ? [
-                configurationAssetServerToken(row, {
-                  origin: context.origin,
-                  deviceToken,
-                }).then((serverToken) => ({
-                  identifier: configurationAssetIdentifier(row.policyId, row.kind),
-                  serverToken,
-                })),
-              ]
-            : [],
+    // Intentionally fatal for the same reason as the configuration tokens.
+    const assets = yield* Effect.forEach(
+      [...uniqueConfigurations.values()].filter((row) => isAppleCertificateKind(row.kind)),
+      (row) =>
+        configurationAssetServerTokenEffect(row, {
+          origin: context.origin,
+          deviceToken,
+        }).pipe(
+          Effect.map((serverToken) => ({
+            identifier: configurationAssetIdentifier(row.policyId, row.kind),
+            serverToken,
+          })),
         ),
-      ),
+      { concurrency: DECLARATION_TOKEN_CONCURRENCY },
     );
 
     return {
@@ -994,6 +1064,31 @@ type UserDeclarationSet = {
   readonly groups: ReadonlyMap<string, ReadonlyArray<ScopedConfiguration>>;
 };
 
+/** Category and aggregate tokens for one already-built declaration set. */
+const declarationTokensForItems = (
+  items: DdmDeclarationItems,
+): Effect.Effect<DdmTokens, AppleDeclarationTokenError> => {
+  const categoryToken = (category: keyof DdmDeclarationItems) =>
+    hashTokenEffect(
+      items[category].map((item) => `${item.identifier}_MTTX_${item.serverToken}`),
+    );
+
+  return Effect.all(
+    {
+      activationsToken: categoryToken("activations"),
+      configurationsToken: categoryToken("configurations"),
+      assetsToken: categoryToken("assets"),
+      managementToken: categoryToken("management"),
+      declarationsToken: hashTokenEffect(
+        [...items.activations, ...items.configurations, ...items.assets, ...items.management].map(
+          (item) => `${item.identifier}_MTTX_${item.serverToken}`,
+        ),
+      ),
+    },
+    { concurrency: DECLARATION_TOKEN_CONCURRENCY },
+  );
+};
+
 /**
  * Build the declarations one bound user channel should sync.
  *
@@ -1067,15 +1162,13 @@ const userDeclarationItems = (
       groups.set(row.groupId, group);
     }
 
-    const activations = yield* Effect.promise(() =>
-      Promise.all(
-        [...groups].map(async ([groupId, configurations]) => ({
-          identifier: groupId,
-          serverToken: await hashToken(
-            configurations.map((row) => configurationDeclarationIdentifier(row.policyId, row.kind)),
-          ),
-        })),
-      ),
+    const activations = yield* Effect.forEach(
+      [...groups],
+      ([groupId, configurations]) =>
+        hashTokenEffect(
+          configurations.map((row) => configurationDeclarationIdentifier(row.policyId, row.kind)),
+        ).pipe(Effect.map((serverToken) => ({ identifier: groupId, serverToken }))),
+      { concurrency: DECLARATION_TOKEN_CONCURRENCY },
     );
 
     const unique = new Map<string, ScopedConfiguration>();
@@ -1083,34 +1176,32 @@ const userDeclarationItems = (
     for (const row of delivered)
       unique.set(configurationDeclarationIdentifier(row.policyId, row.kind), row);
 
-    const configurations = yield* Effect.promise(() =>
-      Promise.all(
-        [...unique].map(async ([identifier, row]) => ({
-          identifier,
-          serverToken: await configurationServerToken(row, {
-            origin: context.origin,
-            deviceToken,
-          }),
-        })),
-      ),
+    // A failed token would produce an incomplete user declaration set, so the
+    // fan-out is intentionally fatal rather than omitting a configuration.
+    const configurations = yield* Effect.forEach(
+      [...unique],
+      ([identifier, row]) =>
+        configurationServerTokenEffect(row, {
+          origin: context.origin,
+          deviceToken,
+        }).pipe(Effect.map((serverToken) => ({ identifier, serverToken }))),
+      { concurrency: DECLARATION_TOKEN_CONCURRENCY },
     );
 
-    const assets = yield* Effect.promise(() =>
-      Promise.all(
-        [...unique.values()].flatMap((row) =>
-          isAppleCertificateKind(row.kind)
-            ? [
-                configurationAssetServerToken(row, {
-                  origin: context.origin,
-                  deviceToken,
-                }).then((serverToken) => ({
-                  identifier: configurationAssetIdentifier(row.policyId, row.kind),
-                  serverToken,
-                })),
-              ]
-            : [],
+    // Intentionally fatal for the same reason as the configuration tokens.
+    const assets = yield* Effect.forEach(
+      [...unique.values()].filter((row) => isAppleCertificateKind(row.kind)),
+      (row) =>
+        configurationAssetServerTokenEffect(row, {
+          origin: context.origin,
+          deviceToken,
+        }).pipe(
+          Effect.map((serverToken) => ({
+            identifier: configurationAssetIdentifier(row.policyId, row.kind),
+            serverToken,
+          })),
         ),
-      ),
+      { concurrency: DECLARATION_TOKEN_CONCURRENCY },
     );
 
     const items: DdmDeclarationItems = {
@@ -1120,11 +1211,9 @@ const userDeclarationItems = (
       management: [],
     };
 
-    const token = yield* Effect.promise(() =>
-      hashToken(
-        [...items.activations, ...items.configurations, ...items.assets, ...items.management].map(
-          (item) => `${item.identifier}_MTTX_${item.serverToken}`,
-        ),
+    const token = yield* hashTokenEffect(
+      [...items.activations, ...items.configurations, ...items.assets, ...items.management].map(
+        (item) => `${item.identifier}_MTTX_${item.serverToken}`,
       ),
     );
 
@@ -1236,16 +1325,14 @@ const updateInventoryFromStatus = (
   organizationId: string,
   statusItems: PlistInput,
   options: SystemAuditOptions = {},
-): Effect.Effect<AppleStatusReportOutcome, unknown, Db> =>
+): Effect.Effect<AppleStatusReportOutcome, unknown, Db | HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const root = record(statusItems);
 
     if (!root) return emptyStatusOutcome();
     const db = yield* Db;
     const inventory = parseDeviceInventory(root);
-    const managedCertificates = yield* Effect.promise(() =>
-      parseManagedCertificates(root as never),
-    );
+    const managedCertificates = yield* Effect.promise(() => parseManagedCertificates(root));
 
     // Compliance is derived, not stored. Capture the rollup before the write
     // so a level transition can be audited (and mirrored to webhooks) even
@@ -1292,7 +1379,7 @@ const updateInventoryFromStatus = (
 
     const auditComplianceChange = (
       next: ReturnType<typeof deriveDeviceHealth>,
-    ): Effect.Effect<boolean, unknown, never> =>
+    ): Effect.Effect<boolean, unknown, HttpClient.HttpClient> =>
       previousHealth && previousHealth.level !== next.level
         ? writeSystemAudit(
             db,
@@ -2306,7 +2393,7 @@ export const rotateAppleLocalAdminPasswords = (
     readonly limitPerTenant?: number;
     readonly organizationId?: string;
   },
-): Effect.Effect<LocalAdminRotationResult, unknown, Db> =>
+): Effect.Effect<LocalAdminRotationResult, unknown, Db | HttpClient.HttpClient> =>
   Effect.gen(function* () {
     if (!options.authSecret) return { queued: 0, skipped: 0 };
     const authSecret = options.authSecret;
@@ -2650,34 +2737,36 @@ const installedLegacyProfiles = (
     // and script callers keep the bounded default.
     const history = limit === null ? yield* query : yield* query.limit(limit);
 
-    const results = yield* Effect.promise(() =>
-      Promise.all(
-        history.map(async (row) => {
-          try {
-            return {
-              ok: true as const,
-              command: {
-                requestType: row.requestType,
-                payload: await openCommandPayload(authSecret, row.payload),
-              },
-            };
-          } catch {
-            return { ok: false as const, id: row.id };
-          }
-        }),
-      ),
+    const results = yield* Effect.forEach(
+      history,
+      (row) =>
+        Effect.tryPromise({
+          try: async () => ({
+            requestType: row.requestType,
+            payload: await openCommandPayload(authSecret, row.payload),
+          }),
+          catch: (cause) => tokenFailure("legacy-payload", cause),
+        }).pipe(Effect.result),
+      { concurrency: DECLARATION_TOKEN_CONCURRENCY },
     );
-    for (const failure of results) {
-      if (failure.ok) continue;
+
+    const commands: Array<{ readonly requestType: string; readonly payload: Schema.Json }> = [];
+
+    for (const [index, result] of results.entries()) {
+      if (Result.isSuccess(result)) {
+        commands.push(result.success);
+        continue;
+      }
 
       yield* Effect.logWarning(
-        `Skipping unreadable sealed profile command ${failure.id} for device ${deviceId}`,
+        `Skipping unreadable sealed profile command ${history[index]!.id} for device ${deviceId}: ${result.failure.message}`,
       );
     }
 
-    return yield* Effect.promise(() =>
-      installedProfiles(results.flatMap((result) => (result.ok ? [result.command] : []))),
-    );
+    return yield* Effect.tryPromise({
+      try: () => installedProfiles(commands),
+      catch: (cause) => tokenFailure("installed-profiles", cause),
+    });
   });
 
 export class ManagementBackendEnterpriseLive extends ManagementBackend {
@@ -2690,8 +2779,6 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
     readonly backgroundDelivery?: BackgroundDeliveryService;
     /** Application secret used to unseal the tenant APNs private key and sign Windows WSTEP tokens. */
     readonly authSecret?: string;
-    /** Injectable webhook transport for tests and self-hosted adapters. */
-    readonly webhookFetch?: typeof globalThis.fetch;
     /**
      * Tenant that owns Windows devices. When omitted, Windows enrollment fails
      * closed: Windows discovery/enrollment carries no tenant identity, so
@@ -2734,22 +2821,34 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
 
     const auditOptions: SystemAuditOptions = {
       authSecret,
-      webhookFetch: options.webhookFetch,
       coalesceWindowMs: options.auditCheckinCoalesceWindowMs,
       webhookDispatch: options.backgroundDelivery
         ? (event) =>
             Effect.gen(function* () {
-              const deliveryOptions = { authSecret, fetch: options.webhookFetch };
+              const deliveryOptions = { authSecret };
               // Persist every delivery before acknowledging the audit event.
               // If the process dies or the queue is full, attempt-0 rows are
               // recovered by the existing webhook maintenance retry pass.
               const ids = yield* enqueueWebhookEvent(db, event, deliveryOptions);
 
+              if (ids.length === 0) return;
+
+              // Resolve the transport only after the durable rows exist: a
+              // missing or misconfigured client must not prevent attempt-0
+              // persistence. Jobs capture the client explicitly because the
+              // queue starts workers from a different graph. The client must be
+              // stateless and safe for the queue's lifetime: process-wide on a
+              // cached host, this request on a Worker where the queue is
+              // request-scoped.
+              const httpClient = yield* HttpClient.HttpClient;
+
               for (const id of ids)
                 yield* options
                   .backgroundDelivery!.enqueue(
                     `webhook:${event.type}`,
-                    deliverQueuedWebhook(db, id, deliveryOptions),
+                    deliverQueuedWebhook(db, id, deliveryOptions).pipe(
+                      Effect.provideService(HttpClient.HttpClient, httpClient),
+                    ),
                     { organizationId: event.organizationId },
                   )
                   .pipe(Effect.asVoid);
@@ -2763,8 +2862,9 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
 
     const enrollmentProfileTtlSeconds = options.enrollmentProfileTtlSeconds ?? 60 * 60;
 
-    const provideDb = <A, E>(effect: Effect.Effect<A, E, Db>) =>
-      effect.pipe(Effect.provideService(Db, db));
+    const provideDb = <A, E>(
+      effect: Effect.Effect<A, E, Db | HttpClient.HttpClient>,
+    ): Effect.Effect<A, E, HttpClient.HttpClient> => effect.pipe(Effect.provideService(Db, db));
 
     /**
      * Build the signed Automated Device Enrollment profile for a serial.
@@ -2838,18 +2938,16 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
           ttlSeconds: enrollmentProfileTtlSeconds,
           sign: (plist) =>
             appleProfileSigner
-              ? Effect.tryPromise(() => appleProfileSigner.sign(plist))
+              ? appleProfileSigner.signEffect(plist)
               : Effect.gen(function* () {
                   const ca = yield* ensureScepCa(ScepRepositoryLive.make(db, { authSecret }), {
                     organizationId: input.organizationId,
                   });
 
-                  return yield* Effect.tryPromise(() =>
-                    signAppleProfilePlist(plist, {
-                      certificatePem: ca.certPem,
-                      privateKey: ca.privateKey,
-                    }),
-                  );
+                  return yield* signAppleProfilePlistEffect(plist, {
+                    certificatePem: ca.certPem,
+                    privateKey: ca.privateKey,
+                  });
                 }),
         });
 
@@ -2888,14 +2986,12 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
 
         if (!certificate?.encryptedKey) return;
 
-        // SAFETY: The APNs key is stored as a JWK by the settings writer, and
-        // importPrivateKeyJwk validates the key material before use.
         const sealed = yield* Crypto.openSecret(authSecret, certificate.encryptedKey!).pipe(
           Effect.mapError(() => new Error("Failed to decrypt the APNs private key")),
         );
         const jwk = yield* Effect.try({
-          try: () => JSON.parse(sealed) as JsonWebKey,
-          catch: () => new Error("Failed to parse the APNs private key"),
+          try: () => Schema.decodeUnknownSync(ApnsPrivateKeyJwk)(JSON.parse(sealed)),
+          catch: (cause) => new Error("Failed to parse the APNs private key", { cause }),
         });
 
         const key = yield* Crypto.importPrivateKeyJwk(jwk).pipe(
@@ -3306,11 +3402,12 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
           deviceId: device.id,
         });
 
-        const candidates = resolved.rules.filter(
-          ({ rule, capability }) =>
-            capability.mode === "agent" &&
-            (rule.action === "kill-process" || rule.action === "delete-app") &&
-            (rule.matchType === "bundle-id" || rule.matchType === "process-name"),
+        const { candidates, skipped } = planAppleRestrictedSoftwareCandidates(resolved.rules);
+
+        yield* Effect.forEach(skipped, (rule) =>
+          Effect.logWarning(
+            `Skipping restricted software rule ${rule.id}: ${rule.matchType}/${rule.action} cannot be enforced by the macOS agent.`,
+          ),
         );
 
         // Removal must not depend on token issuance: a tenant that rotated or
@@ -3342,14 +3439,14 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
           profile: Uint8Array;
         }> = [];
 
-        for (const { rule } of candidates) {
+        for (const { rule, enforcement } of candidates) {
           const profile = yield* Effect.promise(() =>
             buildRestrictedSoftwareProfile({
               ruleId: rule.id,
               name: rule.name,
-              matchType: rule.matchType as "bundle-id" | "process-name",
+              matchType: enforcement.matchType,
               matchValue: rule.matchValue,
-              action: rule.action as "kill-process" | "delete-app",
+              action: enforcement.action,
               message: rule.message,
               intervalSeconds: 300,
               serverUrl: `${origin}/api`,
@@ -3562,7 +3659,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
       device: DeviceRow,
       enrollmentMode: string | null,
       at: Date,
-    ): Effect.Effect<void, never, Db> =>
+    ): Effect.Effect<void, never, Db | HttpClient.HttpClient> =>
       Effect.gen(function* () {
         const retrySince = new Date(at.getTime() - DEVICE_NAME_PUSH_RETRY_MS);
         const name = device.name.trim();
@@ -3751,7 +3848,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
       enrollmentMode: string | null,
       policy: ScopedConfigurations["lockScreenMessage"],
       at: Date,
-    ): Effect.Effect<void, never, Db> =>
+    ): Effect.Effect<void, never, Db | HttpClient.HttpClient> =>
       Effect.gen(function* () {
         if (
           !isAppleLockScreenMessageDevice({
@@ -4093,7 +4190,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
       device: DeviceRow,
       scope: CheckinScope,
       channel: "device" | "user",
-    ): Effect.Effect<void, never, never> =>
+    ): Effect.Effect<void, never, HttpClient.HttpClient> =>
       writeSystemAudit(
         db,
         {
@@ -4540,7 +4637,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
       device: DeviceRow,
       configurations: ReadonlyArray<PolicyConfigurationRow>,
       at: Date,
-    ): Effect.Effect<void, unknown, Db> =>
+    ): Effect.Effect<void, unknown, Db | HttpClient.HttpClient> =>
       Effect.gen(function* () {
         if (device.status !== "enrolled") return;
 
@@ -5174,7 +5271,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
                     existingByUdid.dmIdentityFingerprint !== identityFingerprint)
                 )
                   return yield* Effect.fail(new UnknownDevice());
-                const deviceId = existing?.id ?? id();
+                const deviceId = existing?.id ?? DeviceId.make();
 
                 const preRegistrationMetadata: Partial<typeof s.device.$inferInsert> = {};
 
@@ -5286,7 +5383,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
                     pushMagic: null,
                     topic: null,
                     unlockToken: null,
-                    deviceToken: id() + id(),
+                    deviceToken: TokenId.make() + TokenId.make(),
                     tokenUpdatedAt: null,
                   })
                   .onDuplicateKeyUpdate({
@@ -5297,7 +5394,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
                       pushMagic: null,
                       topic: null,
                       unlockToken: null,
-                      deviceToken: id() + id(),
+                      deviceToken: TokenId.make() + TokenId.make(),
                       tokenUpdatedAt: null,
                     },
                   });
@@ -5347,7 +5444,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
                       const at = now();
 
                       yield* db.insert(s.deviceCommand).values({
-                        id: id(),
+                        id: CommandId.make(),
                         organizationId,
                         deviceId,
                         requestType,
@@ -6550,7 +6647,8 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
         scope: CheckinScope,
       ): Effect.Effect<
         ManagementManifest,
-        UnknownDevice | ServerInitiatedUnenrollment | InternalServerError
+        UnknownDevice | ServerInitiatedUnenrollment | InternalServerError,
+        HttpClient.HttpClient
       > =>
         provideDb(
           Effect.gen(function* () {
@@ -6846,18 +6944,11 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
               "ddm",
             ).pipe(Effect.mapError(internal));
 
-            const token = yield* Effect.tryPromise({
-              try: () =>
-                hashToken(
-                  [
-                    ...items.activations,
-                    ...items.configurations,
-                    ...items.assets,
-                    ...items.management,
-                  ].map((item) => `${item.identifier}_MTTX_${item.serverToken}`),
-                ),
-              catch: internal,
-            });
+            const token = yield* hashTokenEffect(
+              [...items.activations, ...items.configurations, ...items.assets, ...items.management].map(
+                (item) => `${item.identifier}_MTTX_${item.serverToken}`,
+              ),
+            );
 
             if (device.ddmDeclarationsToken === token) return { _tag: "Idle" as const };
 
@@ -6943,7 +7034,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
 
       getAppleDeclarationTokens: (
         scope: CheckinScope,
-      ): Effect.Effect<DdmTokens, UnknownDevice | InternalServerError> =>
+      ): Effect.Effect<DdmTokens, UnknownDevice | InternalServerError, HttpClient.HttpClient> =>
         provideDb(
           Effect.gen(function* () {
             const device = yield* requireDevice(scope);
@@ -6954,10 +7045,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
             if (Predicate.isTagged(scope, "user")) {
               yield* requireDeviceUser(device, scope.userId);
 
-              const emptyToken = yield* Effect.tryPromise({
-                try: () => hashToken([]),
-                catch: internal,
-              });
+              const emptyToken = yield* hashTokenEffect([]);
 
               const bound = yield* boundAppleUser(device, scope.userId);
 
@@ -6979,28 +7067,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
                 bound.directoryUserId,
               ).pipe(Effect.mapError(internal));
 
-              const categoryToken = (category: keyof DdmDeclarationItems) =>
-                hashToken(
-                  items[category].map((item) => `${item.identifier}_MTTX_${item.serverToken}`),
-                );
-
-              return yield* Effect.tryPromise({
-                try: async () => ({
-                  activationsToken: await categoryToken("activations"),
-                  configurationsToken: await categoryToken("configurations"),
-                  assetsToken: await categoryToken("assets"),
-                  managementToken: await categoryToken("management"),
-                  declarationsToken: await hashToken(
-                    [
-                      ...items.activations,
-                      ...items.configurations,
-                      ...items.assets,
-                      ...items.management,
-                    ].map((item) => `${item.identifier}_MTTX_${item.serverToken}`),
-                  ),
-                }),
-                catch: internal,
-              });
+              return yield* declarationTokensForItems(items);
             }
 
             const deviceToken = yield* deviceTokenFor(device.id);
@@ -7014,40 +7081,19 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
               mode,
             ).pipe(Effect.mapError(internal));
 
-            const categoryToken = (category: keyof DdmDeclarationItems) =>
-              hashToken(
-                items[category].map((item) => `${item.identifier}_MTTX_${item.serverToken}`),
-              );
-
-            const tokens = yield* Effect.tryPromise({
-              try: async () => ({
-                activationsToken: await categoryToken("activations"),
-                configurationsToken: await categoryToken("configurations"),
-                assetsToken: await categoryToken("assets"),
-                managementToken: await categoryToken("management"),
-                declarationsToken: await hashToken(
-                  [
-                    ...items.activations,
-                    ...items.configurations,
-                    ...items.assets,
-                    ...items.management,
-                  ].map((item) => `${item.identifier}_MTTX_${item.serverToken}`),
-                ),
-              }),
-              catch: internal,
-            });
+            const tokens = yield* declarationTokensForItems(items);
 
             // Do not persist the token here: a device can fetch tokens and
             // then drop before fetching items. The items handler records it
             // only once the payload has actually been delivered, so the next
             // check-in retries a failed sync.
             return tokens;
-          }),
+          }).pipe(withInternalFailure),
         ),
 
       getAppleDeclarationItems: (
         scope: CheckinScope,
-      ): Effect.Effect<DdmDeclarationItems, UnknownDevice | InternalServerError> =>
+      ): Effect.Effect<DdmDeclarationItems, UnknownDevice | InternalServerError, HttpClient.HttpClient> =>
         provideDb(
           Effect.gen(function* () {
             const device = yield* requireDevice(scope);
@@ -7130,18 +7176,11 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
               mode,
             ).pipe(Effect.mapError(internal));
 
-            const token = yield* Effect.tryPromise({
-              try: () =>
-                hashToken(
-                  [
-                    ...items.activations,
-                    ...items.configurations,
-                    ...items.assets,
-                    ...items.management,
-                  ].map((item) => `${item.identifier}_MTTX_${item.serverToken}`),
-                ),
-              catch: internal,
-            });
+            const token = yield* hashTokenEffect(
+              [...items.activations, ...items.configurations, ...items.assets, ...items.management].map(
+                (item) => `${item.identifier}_MTTX_${item.serverToken}`,
+              ),
+            );
 
             if (device.ddmDeclarationsToken !== token)
               yield* writeSystemAudit(
@@ -7178,7 +7217,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
               .pipe(Effect.mapError(internal));
 
             return items;
-          }),
+          }).pipe(withInternalFailure),
         ),
 
       getAppleDeclaration: (scope: CheckinScope, type: string, identifier: string) =>
@@ -7318,10 +7357,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
               return {
                 Type: "com.apple.activation.simple",
                 Identifier: identifier,
-                ServerToken: yield* Effect.tryPromise({
-                  try: () => hashToken(configurations),
-                  catch: internal,
-                }),
+                ServerToken: yield* hashTokenEffect(configurations),
                 Payload: { StandardConfigurations: configurations },
               };
             }
@@ -7332,9 +7368,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
               return {
                 Type: "com.apple.configuration.management.status-subscriptions",
                 Identifier: DEVICE_INFORMATION_CONFIGURATION_ID,
-                ServerToken: yield* Effect.promise(() =>
-                  deviceInformationConfigurationToken(statusItems),
-                ),
+                ServerToken: yield* deviceInformationConfigurationTokenEffect(statusItems),
                 Payload: { StatusItems: statusItems.map((Name) => ({ Name })) },
               };
             }
@@ -7415,7 +7449,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
             }
 
             return null;
-          }),
+          }).pipe(withInternalFailure),
         ),
 
       getAppleAsset: (identityCertificate, identifier, token) =>
@@ -7798,14 +7832,21 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
     origin: string,
     options?: {
       readonly apns?: ApnsService.Service;
-      readonly webhookFetch?: typeof globalThis.fetch;
+      /**
+       * Options for the queue this layer builds when `backgroundDelivery` is
+       * omitted. Mutually exclusive with `backgroundDelivery`.
+       */
       readonly deliveryQueue?: BackgroundDeliveryOptions;
       /**
-       * Share one delivery queue across rebuilt request layers. Enable this in
-       * a hosted runtime; tests and short-lived hosts keep the scoped queue so
-       * disposing the layer still drains its work.
+       * A queue already built in a host scope that outlives rebuilt request
+       * graphs. Only a host with a real process lifetime (a cached handler or
+       * `ManagedRuntime`) may share one: worker fibers inherit the context of
+       * the graph that first enqueued, so a Worker that rebuilds per request
+       * must omit this and let each graph own a request-scoped queue. The
+       * owner closes that scope to drain the queue. Mutually exclusive with
+       * `deliveryQueue`.
        */
-      readonly isolateWideDelivery?: boolean;
+      readonly backgroundDelivery?: BackgroundDeliveryService;
       readonly authSecret?: string;
       readonly windowsOrganizationId?: string;
       readonly requireWindowsDeviceIdentity?: boolean;
@@ -7818,8 +7859,13 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
       readonly enrollmentProfileTtlSeconds?: number;
       readonly auditCheckinCoalesceWindowMs?: number;
     },
-  ) =>
-    Layer.effect(
+  ) => {
+    if (options?.backgroundDelivery && options.deliveryQueue)
+      throw new Error(
+        "ManagementBackendEnterpriseLive.layer: pass backgroundDelivery or deliveryQueue, not both",
+      );
+
+    return Layer.effect(
       ManagementBackend,
       Effect.gen(function* () {
         const db = yield* Db;
@@ -7834,11 +7880,12 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
       }),
     ).pipe(
       Layer.provideMerge(
-        options?.isolateWideDelivery
-          ? SharedBackgroundDeliveryLive(options.deliveryQueue)
+        options?.backgroundDelivery
+          ? Layer.succeed(BackgroundDelivery, options.backgroundDelivery)
           : BackgroundDeliveryLive(options?.deliveryQueue),
       ),
     );
+  };
 }
 
 export const policyHash = jsonHash;

@@ -38,7 +38,10 @@ function TooltipContentBox(
     <TooltipContent
       sideOffset={8}
       class={cn(
-        "z-50 max-w-64 rounded-md border border-border bg-popover px-2 py-1.5 text-xs leading-4 text-popover-foreground shadow-popover outline-none",
+        // A tooltip opened inside a table cell inherits the cell's
+        // `whitespace-nowrap`, which lets one long sentence spill out of the
+        // popover instead of wrapping inside its max width.
+        "z-50 max-w-64 rounded-md border border-border bg-popover px-2 py-1.5 text-xs leading-4 whitespace-normal text-popover-foreground shadow-popover outline-none",
         "origin-(--ui-popup-transform-origin,top) transition duration-150 ease-out data-[starting-style]:translate-y-0.5 data-[starting-style]:opacity-0 data-[ending-style]:translate-y-0.5 data-[ending-style]:opacity-0",
         local.class,
       )}

@@ -1,10 +1,15 @@
+import { ScepCaId } from "@mattrax/crypto";
 import { Effect, Layer, Option, Schema } from "effect";
 import { and, desc, eq, gt, isNull } from "drizzle-orm";
 import { Db, schema } from "@mattrax/enterprise-core";
 import {
   ScepCaKeyError,
+  ScepCaStore,
+  ScepChallengeAuthenticator,
   ScepError,
+  ScepIssuedCertificateStore,
   ScepRepository,
+  ScepRepositoryPorts,
   createScepChallenge,
   describeScepCa,
   openCaPrivateKey,
@@ -64,7 +69,6 @@ export type ScepRepositoryOptions = {
  */
 type ScepDatabase = Pick<Db["Service"], "select" | "insert" | "update">;
 
-const newId = () => crypto.randomUUID().replaceAll("-", "").slice(0, 24);
 
 export type IssueScepChallengeOptions = {
   readonly enrollmentId: string;
@@ -529,7 +533,7 @@ export class ScepRepositoryLive extends ScepRepository {
               .insert(schema.scepCaTrust)
               .ignore()
               .values({
-                id: newId(),
+                id: ScepCaId.make(),
                 organizationId: scope.organizationId,
                 certPem: previousRow.certPem,
                 fingerprintSha256: previous.fingerprintSha256,
@@ -794,4 +798,17 @@ export class ScepRepositoryLive extends ScepRepository {
         return ScepRepositoryLive.make(db, options);
       }),
     );
+
+  /**
+   * The narrow ports protocol code depends on, backed by this database
+   * repository. Hosts provide these instead of the full tag so a route can
+   * only reach the persistence it actually uses.
+   */
+  static readonly portsWithOptions = (
+    options: ScepRepositoryOptions,
+  ): Layer.Layer<
+    ScepCaStore | ScepChallengeAuthenticator | ScepIssuedCertificateStore,
+    never,
+    Db
+  > => ScepRepositoryPorts.pipe(Layer.provide(ScepRepositoryLive.layerWithOptions(options)));
 }

@@ -51,16 +51,23 @@ const serve = async (api: ApiRuntime): Promise<string> => {
   return `http://127.0.0.1:${address.port}`;
 };
 
-const collect = (url: string, headers?: Record<string, string>) =>
-  new Promise<{ status: number | undefined; body: string; failed: boolean }>((resolve) => {
+const collect = (url: string, headers?: Record<string, string>, onData?: (chunk: string) => void) =>
+  new Promise<{
+    status: number | undefined;
+    body: string;
+    failed: boolean;
+    headers: IncomingMessage["headers"];
+  }>((resolve) => {
     const outgoing = request(url, { headers }, (response) => {
       let body = "";
       let failed = false;
       response.on("data", (chunk) => {
-        body += String(chunk);
+        const text = String(chunk);
+        body += text;
+        onData?.(text);
       });
       const finish = () => {
-        resolve({ status: response.statusCode, body, failed });
+        resolve({ status: response.statusCode, body, failed, headers: response.headers });
       };
       response.on("aborted", () => {
         failed = true;
@@ -73,7 +80,7 @@ const collect = (url: string, headers?: Record<string, string>) =>
       response.on("end", finish);
     });
     outgoing.on("error", () => {
-      resolve({ status: undefined, body: "", failed: true });
+      resolve({ status: undefined, body: "", failed: true, headers: {} });
     });
     outgoing.end();
   });
@@ -109,7 +116,7 @@ describe("Node Effect HTTP bridge", () => {
     expect(observedDer).toBe("ZHVtbXktZGVy");
   });
 
-  it("returns one bounded error response when fetching fails before headers", async () => {
+  it("returns the tagged error body and a request id when fetching fails before headers", async () => {
     const url = await serve(
       runtime(async () => {
         throw new Error("upstream failed");
@@ -118,20 +125,44 @@ describe("Node Effect HTTP bridge", () => {
     const response = await collect(url);
 
     expect(response.status).toBe(500);
-    expect(response.body).toBe("Internal Server Error");
+    expect(response.headers["content-type"]).toBe("application/json; charset=utf-8");
+    expect(response.headers["x-request-id"]).toMatch(/^[A-Za-z0-9._~:-]{8,128}$/);
+    expect(JSON.parse(response.body)).toEqual({
+      _tag: "EnterpriseInternal",
+      message: "Internal Server Error",
+    });
+  });
+
+  it("propagates a valid caller request id onto the tagged error", async () => {
+    const url = await serve(
+      runtime(async () => {
+        throw new Error("upstream failed");
+      }),
+    );
+    const response = await collect(url, { "x-request-id": "req-12345678" });
+
+    expect(response.status).toBe(500);
+    expect(response.headers["x-request-id"]).toBe("req-12345678");
   });
 
   it("never appends an error body after response streaming starts", async () => {
+    let prefixObserved!: () => void;
+    const observedPrefix = new Promise<void>((resolve) => {
+      prefixObserved = resolve;
+    });
     const url = await serve(
       runtime(async () => {
         let pulled = false;
+        let errorScheduled = false;
         const body = new ReadableStream<Uint8Array>({
           pull(controller) {
             if (!pulled) {
               pulled = true;
               controller.enqueue(new TextEncoder().encode("prefix-"));
-            } else {
-              setTimeout(() => controller.error(new Error("stream failed")), 10);
+            } else if (!errorScheduled) {
+              errorScheduled = true;
+              // Fail only after the client has read the prefix, with no timer.
+              void observedPrefix.then(() => controller.error(new Error("stream failed")));
             }
           },
         });
@@ -139,7 +170,13 @@ describe("Node Effect HTTP bridge", () => {
         return new Response(body, { status: 200 });
       }),
     );
-    const response = await collect(url);
+    let sawPrefix = false;
+    const response = await collect(url, undefined, () => {
+      if (!sawPrefix) {
+        sawPrefix = true;
+        prefixObserved();
+      }
+    });
 
     expect(response.status).toBe(200);
     expect(response.body).toBe("prefix-");

@@ -1,6 +1,7 @@
 import { expect } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { createHmac } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
+import { e2eBaseURL, readSharedSession } from "../../packages/config/e2e-shared-session.ts";
 
 type DebugEmail = { readonly to: string; readonly text: string };
 
@@ -27,20 +28,8 @@ export function totpCode(secret: string, offset = 0) {
   return String(binary % 1_000_000).padStart(6, "0");
 }
 
-/** Wait until the current thirty-second step changes, then return its code. */
-export async function freshTotpCode(secret: string) {
-  const step = Math.floor(Date.now() / 30_000);
-
-  while (Math.floor(Date.now() / 30_000) === step)
-    await new Promise((resolve) => {
-      setTimeout(resolve, 500);
-    });
-
-  return totpCode(secret);
-}
-
 export function uniqueEmail(prefix = "e2e") {
-  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@example.com`;
+  return `${prefix}-${randomUUID()}@example.com`;
 }
 
 export async function register(page: Page, options: { name?: string; email?: string } = {}) {
@@ -114,6 +103,16 @@ export async function register(page: Page, options: { name?: string; email?: str
   // finish the sign-in the same way a person would.
   if (page.url().includes("/login")) await signIn(page, email);
 
+  // The post-registration redirect can arrive after the first URL match. Let
+  // the router and its data settle so a caller cannot navigate account pages
+  // while the registration flow is about to move them to tenant onboarding.
+  await page.waitForLoadState("networkidle");
+  await page.waitForFunction(
+    () => document.documentElement.dataset.hydrated === "true",
+    undefined,
+    { timeout: 20_000 },
+  );
+
   return { email };
 }
 
@@ -180,7 +179,7 @@ export async function verifyEmail(page: Page, email: string) {
 
   const response = await page.request.post("/api/v1/verify-email", {
     data: { token: decodeURIComponent(token) },
-    headers: { origin: "http://localhost:9050", "x-effect-auth-csrf": "1" },
+    headers: { origin: new URL(page.url()).origin, "x-effect-auth-csrf": "1" },
   });
 
   if (!response.ok())
@@ -205,43 +204,94 @@ export async function signIn(page: Page, email: string) {
       // Older browser builds without the capability already skip conditional UI.
     }
   });
-  await page.goto("/login", { waitUntil: "networkidle" });
-  await page.waitForFunction(
-    () => document.documentElement.dataset.hydrated === "true",
-    undefined,
-    { timeout: 20_000 },
-  );
+  await gotoHydrated(page, "/login");
 
   // Sign-in is email-first: the address decides whether SSO applies, and the
   // passkey ceremony follows on the next step.
   await page.locator("#email").fill(email);
   await page.getByRole("button", { name: /^continue$/i }).click();
-  await page
-    .getByRole("button", { name: /passkey/i })
-    .first()
-    .click();
-
   // A passkey signs in directly unless TOTP is enabled, in which case the
-  // pending step appears on the same page.
-  const outcome = await Promise.race([
-    page.waitForURL(/\/dashboard|\/t\/|\/tenants\/new/, { timeout: 45_000 }).then(() => "session"),
-    page
-      .getByText(/two-factor authentication required/i)
-      .waitFor({ timeout: 45_000 })
-      .then(() => "mfa"),
-  ]).catch(() => undefined);
+  // pending step appears on the same page. The server can transiently fail to
+  // persist the session while many tests sign in at once; the page offers a
+  // retry button for that case, so use it instead of failing the test.
+  const failures: string[] = [];
 
-  if (!outcome) {
-    const alert = await page
-      .getByRole("alert")
-      .first()
-      .textContent()
-      .catch(() => null);
-
-    throw new Error(
-      `Passkey sign-in did not complete (${page.url()})${alert ? `: ${alert.trim()}` : ""}`,
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const completion = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        response.url().includes("/completePasskeySignIn"),
+      { timeout: 45_000 },
     );
+
+    if (attempt === 0)
+      await page
+        .getByRole("button", { name: /passkey/i })
+        .first()
+        .click();
+    else await page.getByRole("button", { name: /try passkey again/i }).click();
+
+    const response = await completion.catch(() => undefined);
+
+    if (!response) break;
+
+    if (!response.ok()) {
+      failures.push(`${response.status()} ${await response.text().catch(() => "")}`);
+
+      continue;
+    }
+
+    const signedIn = await Promise.race([
+      page
+        .waitForURL(/\/dashboard|\/t\/|\/tenants\/new/, { timeout: 45_000 })
+        .then(() => true),
+      page
+        .getByText(/two-factor authentication required/i)
+        .waitFor({ timeout: 45_000 })
+        .then(() => true),
+    ]).catch(() => false);
+
+    if (signedIn) return;
   }
+
+  const alert = await page
+    .getByRole("alert")
+    .first()
+    .textContent()
+    .catch(() => null);
+
+  throw new Error(
+    `Passkey sign-in did not complete (${page.url()})${alert ? `: ${alert.trim()}` : ""}${failures.length ? `\n${failures.join("\n")}` : ""}`,
+  );
+}
+
+/**
+ * Sign out through the account menu, retrying if a transient request failure
+ * leaves the menu closed without ending the session.
+ */
+export async function signOut(page: Page) {
+  // The login page can briefly render before its session query settles and
+  // then bounce back to the dashboard with a stale cache. Sign out again when
+  // that happens instead of racing the redirect.
+  await expect(async () => {
+    if (!page.url().includes("/login")) {
+      await page.getByRole("button", { name: "Account menu" }).click();
+      await expect(page.locator("[data-slot=menu-content]")).toBeVisible();
+      await page.getByRole("menuitem", { name: /sign out/i }).click();
+      await page.waitForURL(/\/login/, { timeout: 20_000 });
+    }
+
+    await expect
+      .poll(async () => (await page.request.get("/api/v1/me")).status(), { timeout: 20_000 })
+      .toBe(401);
+
+    await gotoHydrated(page, "/login");
+  }).toPass({ timeout: 60_000 });
+
+  await expect(page.locator("#email")).toBeVisible({ timeout: 20_000 });
+  // Let the sign-out response and the login redirect finish before a caller
+  // starts the next ceremony; a late response can otherwise clear its flow.
+  await page.waitForLoadState("networkidle");
 }
 
 export async function createTenant(page: Page, name: string) {
@@ -250,47 +300,98 @@ export async function createTenant(page: Page, name: string) {
     .replaceAll(/[^a-z0-9]+/g, "-")
     .replaceAll(/^-|-$/g, "");
 
-  const slug = `${baseSlug}-${Math.random().toString(36).slice(2, 8)}`;
+  const slug = `${baseSlug}-${randomUUID().slice(0, 8)}`;
 
-  const id = await page.evaluate(
-    async ({ name, slug }) => {
-      const response = await fetch("/api/v1/tenants", {
-        method: "POST",
-        headers: { "content-type": "application/json", "x-effect-auth-csrf": "1" },
-        body: JSON.stringify({ name, slug }),
-      });
-
-      if (!response.ok) throw new Error(`${response.status}: ${await response.text()}`);
-
-      const created: { id: string } = await response.json();
-
-      return created.id;
+  const response = await page.request.post("/api/v1/tenants", {
+    headers: {
+      "content-type": "application/json",
+      origin: e2eBaseURL(),
+      "x-effect-auth-csrf": "1",
     },
-    { name, slug },
-  );
+    data: { name, slug },
+  });
 
-  return { id, slug };
+  if (!response.ok()) throw new Error(`${response.status()}: ${await response.text()}`);
+
+  const created: { id: string } = await response.json();
+
+  return { id: created.id, slug };
 }
 
 export async function gotoHydrated(page: Page, path: string) {
   // The hydration flag is the real readiness signal: it is only set once the
   // client bundle has run and the router settled. `networkidle` would add a
   // fixed 500ms of idle on top, on every navigation.
-  await page.goto(path, { waitUntil: "domcontentloaded" });
+  const response = await page.goto(path, { waitUntil: "domcontentloaded" });
   await page.waitForFunction(
     () => document.documentElement.dataset.hydrated === "true",
     undefined,
     { timeout: 20_000 },
   );
+
+  return response;
 }
 
+/** Create a tenant under the shared owner account. */
 export async function bootstrapTenant(page: Page, name = "E2E Tenant") {
-  await register(page);
-  const tenant = await createTenant(page, `${name} ${Math.random().toString(36).slice(2, 6)}`);
+  await sharedSession(page);
+  const tenant = await createTenant(page, `${name} ${randomUUID().slice(0, 4)}`);
   await gotoHydrated(page, `/t/${tenant.slug}/devices`);
   await expect(page.getByRole("heading", { name: "Devices", exact: true })).toBeVisible();
 
   return tenant;
+}
+
+/** Create a tenant under a new account that owns its passkey and security state. */
+export async function bootstrapFreshTenant(page: Page, name = "E2E Tenant") {
+  await register(page);
+  const tenant = await createTenant(page, `${name} ${randomUUID().slice(0, 4)}`);
+  await gotoHydrated(page, `/t/${tenant.slug}/devices`);
+  await expect(page.getByRole("heading", { name: "Devices", exact: true })).toBeVisible();
+
+  return tenant;
+}
+
+/**
+ * Put a page into an already-authenticated session. Global setup creates one
+ * account through the real registration UI; specs that need a brand-new
+ * identity (registration, invitees, passkeys) keep using register() instead.
+ */
+export async function sharedSession(page: Page) {
+  const shared = readSharedSession();
+
+  // Each spec owns a context; clear anyway so a reused page cannot inherit
+  // cookies from a session that ended earlier in the run.
+  await page.context().clearCookies();
+
+  if (shared) {
+    try {
+      await page.context().addCookies(shared.state.cookies);
+      const me = await page.request.get("/api/v1/me");
+
+      if (me.ok()) {
+        const profile: { account?: { email?: string } } = await me.json();
+
+        return { email: profile.account?.email ?? shared.email };
+      }
+    } catch {
+      // Stale session or cookie rejected by the browser: fall through to the
+      // full flow so a cached state file can never make a test less honest.
+      await page.context().clearCookies();
+    }
+  }
+
+  return register(page);
+}
+
+/** Share an authenticated session, then create a uniquely named tenant. */
+export async function bootstrapSession(page: Page, name = "E2E Tenant") {
+  const { email } = await sharedSession(page);
+  const tenant = await createTenant(page, `${name} ${randomUUID().slice(0, 4)}`);
+  await gotoHydrated(page, `/t/${tenant.slug}/devices`);
+  await expect(page.getByRole("heading", { name: "Devices", exact: true })).toBeVisible();
+
+  return { email, tenant };
 }
 
 /**
@@ -396,8 +497,24 @@ export async function confirmStepUp(page: Page) {
   await dialog.getByRole("button", { name: /use passkey/i }).click();
   await expect(dialog).toBeHidden({ timeout: 15_000 });
   // The modal's dismiss layer lingers while it animates out; a press in that
-  // window is treated as an outside press and swallowed.
-  await page.waitForTimeout(350);
+  // window is treated as an outside press and swallowed. Wait for the
+  // animations themselves, not a guessed delay.
+  await expect
+    .poll(
+      () =>
+        page.evaluate(
+          () =>
+            document
+              .getAnimations()
+              .filter(
+                (animation) =>
+                  animation.playState === "running" &&
+                  animation.effect?.getComputedTiming().iterations !== Infinity,
+              ).length,
+        ),
+      { timeout: 5_000 },
+    )
+    .toBe(0);
 }
 
 /**

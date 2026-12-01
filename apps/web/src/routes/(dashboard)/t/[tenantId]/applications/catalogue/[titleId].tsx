@@ -1,4 +1,6 @@
+import { ApplicationId } from "@mattrax/crypto";
 import { useParams } from "@solidjs/router";
+import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { Checkbox } from "@mattrax/ui";
 import { createMemo, createSignal, For, Show } from "solid-js";
@@ -13,15 +15,17 @@ import {
   Panel,
   QueryError,
 } from "~/components/mdm/common";
-import { Badge } from "~/components/ui/badge";
-import { Button } from "~/components/ui/button";
-import { Input } from "~/components/ui/input";
-import { ArrowUpRight, CheckCircle2, CircleAlert, Info, Package } from "~/components/ui/icons";
+import { Badge } from "@mattrax/ui";
+import { Button } from "@mattrax/ui";
+import { Input } from "@mattrax/ui";
+import { ArrowUpRight, CheckCircle2, CircleAlert, Info, Package } from "~/components/ui/app-icons";
 import { formatCatalogueVerifiedAt } from "~/lib/catalogue-date";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
 import type { CatalogueDeployment, CatalogueTitleResponse } from "~/lib/enterprise";
 import { optimisticUpdate } from "~/lib/optimistic";
 import { AccessDenied, ReadOnlyNotice, useCan } from "~/lib/permissions";
+import { preloadPageWithPermissions } from "~/lib/route-preload";
+import { queryClient } from "~/lib/query-client";
 import { routes } from "~/lib/routes";
 
 const PLATFORM_LABELS = {
@@ -37,19 +41,6 @@ const MDM_LABELS = {
   apple: "Apple",
   win: "Windows",
   android: "Android",
-};
-
-const CATEGORY_LABELS = {
-  browsers: "Browsers",
-  communication: "Communication",
-  productivity: "Productivity",
-  developer: "Developer",
-  security: "Security",
-  media: "Media and design",
-  utilities: "Utilities",
-  education: "Education",
-  business: "Business",
-  "remote-support": "Remote support",
 };
 
 const KIND_LABELS = {
@@ -154,6 +145,24 @@ const methodReference = (method: CatalogueDeployment) =>
             ? "Vendor download"
             : "No public reference";
 
+export const route = {
+  preload: (args: RoutePreloadFuncArgs) => {
+    const { tenantId, titleId } = args.params;
+
+    if (!tenantId || !titleId) return;
+
+    return preloadPageWithPermissions(args, [
+      {
+        permission: "applications.read",
+        load: () =>
+          queryClient.ensureQueryData(
+            enterpriseQueries.softwareCatalogueTitle(tenantId, titleId),
+          ),
+      },
+    ]);
+  },
+};
+
 export default function SoftwareCatalogueTitlePage() {
   const params = useParams();
   const qc = useQueryClient();
@@ -210,7 +219,7 @@ export default function SoftwareCatalogueTitlePage() {
               return {
                 titleId: current.title.id,
                 methodId,
-                applicationId: "pending:" + methodId,
+                applicationId: ApplicationId.fromParam("pending:" + methodId),
                 name: current.title.name,
                 platform: method?.platform ?? ("apple" as const),
                 source:
@@ -276,7 +285,6 @@ export default function SoftwareCatalogueTitlePage() {
       <Show when={detail.error}>
         <Page>
           <PageHeader
-            eyebrow="Catalogue"
             title="Catalogue title"
             description="The catalogue entry could not be loaded."
             actions={
@@ -313,7 +321,6 @@ export default function SoftwareCatalogueTitlePage() {
             {(current) => (
               <Page>
                 <PageHeader
-                  eyebrow={"Catalogue · " + label(CATEGORY_LABELS, current().category)}
                   title={current().name}
                   description={current().description}
                   meta={

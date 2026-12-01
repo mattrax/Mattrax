@@ -1,7 +1,7 @@
 import { Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import { EnterpriseStepUpRequired, EnterpriseTenantWriteErrors } from "../Errors.js";
-import { TenantIdParam } from "./Params.js";
+import { TenantDirectoryUserParam } from "./Params.js";
 
 /**
  * Identity operations that do not fit in `EnterpriseApi`.
@@ -17,7 +17,7 @@ export const enterpriseIdentityApi = HttpApiGroup.make("EnterpriseIdentity")
       "/v1/tenants/:tenantId/identity/directory/:id/sso-link",
       {
         error: [...EnterpriseTenantWriteErrors, ...EnterpriseStepUpRequired],
-        params: TenantIdParam,
+        params: TenantDirectoryUserParam,
         success: Schema.Struct({ status: Schema.Literal("ok") }),
       },
     ),

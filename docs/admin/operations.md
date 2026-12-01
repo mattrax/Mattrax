@@ -345,20 +345,24 @@ false` instead of failing.
 
 ### Configure Stripe
 
-Billing lives in the hosted services deployment (`services.mattrax.app`), in its own
-`services_` schema. Set these on that deployment, not on the application Worker:
+Billing lives in the hosted services Cloudflare Worker (`services.mattrax.app`),
+backed by a dedicated D1 database with its own `services_` schema. Set these as
+Worker secrets on that deployment, not on the application Worker:
 
 ```bash
 STRIPE_SECRET_KEY=sk_live_...
 STRIPE_WEBHOOK_SECRET=whsec_...
 STRIPE_DEVICE_MONTHLY_PRICE_ID=price_...
 STRIPE_LICENSE_PRICE_ID=price_...
-SERVICES_TOKEN=...          # shared with the application Worker (billing + relay HMAC)
+SERVICES_TOKEN=...          # shared with the application Worker (billing; Worker relay HMAC)
 MATTRAX_CLOUD_URL=https://mattrax.app
 ```
 
-Point Stripe at `https://services.mattrax.app/api/v1/billing/webhook`. The service
-handles subscription created,
+Apply schema changes with `pnpm --filter @mattrax/services db:migrate` (the deploy
+workflow runs it before uploading the Worker; the Worker never migrates on boot).
+Apply a migration before deploying code that depends on it. Point Stripe at
+`https://services.mattrax.app/api/v1/billing/webhook`. The service handles
+subscription created,
 updated and deleted, invoice paid/succeeded/failed and
 `checkout.session.completed` (which links the customer and records the plan; the
 subscription event then fills in the period). Tenants are resolved by
@@ -368,12 +372,22 @@ event is skipped by the transactional event-id ledger.
 ### Deployment licences
 
 A self-hosted operator pays for the whole deployment rather than each tenant.
-Set `STRIPE_LICENSE_PRICE_ID` on the services deployment (a per-device recurring
+Set `STRIPE_LICENSE_PRICE_ID` on the services Worker (a per-device recurring
 price), then issue a licence against the services database:
 
 ```bash
-DATABASE_URL=mysql://... pnpm license:issue --name "Acme" --email ops@acme.test
+CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=... \
+MATTRAX_SERVICES_D1_ID=... \
+  pnpm license:issue --name "Acme" --email ops@acme.test
 ```
+
+Set `DATABASE_URL` too while the legacy Railway relay is still live; the
+command then writes the same licence to both D1 and the relay's MySQL table.
+
+The APNs relay still runs on the legacy Node/Railway service until the push queue
+moves into the main application binary. It reads the legacy MySQL
+`services_deployment_license` table for licence-authenticated push; keep that
+table until the relay is retired.
 
 The command prints the only copy of the key and stores a SHA-256 hash in
 `services_deployment_license`. Give the operator:
@@ -382,15 +396,52 @@ The command prints the only copy of the key and stores a SHA-256 hash in
 MATTRAX_LICENSE_KEY=mtx_lic_...
 ```
 
-The billing and push-relay endpoints are derived from the built-in services
-origin, so the key is the only value the operator sets. The deployment calls
+The billing endpoints are derived from the built-in services origin, so the
+key is the only value the operator sets. The deployment calls
 `POST /api/platform/billing/{summary,portal,checkout,invoices,usage}`
 with that key. The first authenticated call binds the licence to the
 deployment's public origin; later calls from another origin are rejected. The
 daily maintenance job reports enrolled-device and tenant counts, and the cloud
 keeps the Stripe subscription quantity in step. The self-hosted install never
 stores Stripe credentials; the existing tenant billing page renders the
-deployment licence for the operator.
+deployment licence for the operator. APNs push does not use the licence: the
+container sends it directly with each tenant's certificate.
+
+### Approve vendor-signed APNs identities
+
+A self-hosted deployment may ask the services deployment to sign its APNs CSR with the
+Apple MDM vendor identity. Issuance requires an active subscription **and** a manual
+approval record for the deployment licence. There is no platform superadmin UI; use the
+services CLI against D1:
+
+```bash
+CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=... MATTRAX_SERVICES_D1_ID=... \
+  pnpm --filter @mattrax/services apns:identity approve \
+    --license <deployment-licence-id> --by "ops@example.com" --note "ticket 1003"
+```
+
+List, inspect, and revoke with the same command. `list` includes pending
+licences (no approval row yet), and every reason is printed with the licence id:
+
+```bash
+pnpm --filter @mattrax/services apns:identity list
+pnpm --filter @mattrax/services apns:identity status --license <id>
+pnpm --filter @mattrax/services apns:identity revoke \
+  --license <id> --by "ops@example.com" --note "offboarded"
+pnpm --filter @mattrax/services apns:identity prune --days 365
+```
+
+`--by` is mandatory for both approve and revoke. Revocation stores
+`revoked_by`/`revoked_note` without overwriting the original approval. The
+customer API returns only generic approval timestamps, never operator identity
+or internal notes. Deploy the services Worker and its D1 migration before the
+application: an older services deployment makes the app fall back to manual
+CSRs, but the vendor action only appears once the route exists.
+
+Approval only unlocks signing. The customer still signs in to Apple's Push Certificates
+Portal with their own Apple Account and uploads the returned certificate to their own
+deployment. Revoking approval prevents new signatures; it does not revoke a certificate
+Apple already issued. The API returns the signed plist and never the vendor private key.
 
 ### Portal and summary
 
@@ -498,12 +549,19 @@ POST   /api/v1/tenants/:tenantId/backups/:id/pin
 POST   /api/v1/tenants/:tenantId/backups/:id/unpin
 DELETE /api/v1/tenants/:tenantId/backups/:id
 POST   /api/v1/tenants/:tenantId/backups/:id/restore
+POST   /api/v1/tenants/:tenantId/backups/restore/preview
+POST   /api/v1/tenants/:tenantId/backups/restore
 ```
 
-Manual runs, pin, unpin, delete and restore require owner. Every action is audited
-(`backup.pinned`, `backup.unpinned`, `backup.deleted`, `tenant.restored`). Download, pin,
-delete and restore each require a matching step-up action (`backup-download`,
-`backup-pin`, `backup-delete`, `backup-restore`).
+Manual runs, pin, unpin, delete, restore and preview require owner. Every action is
+audited (`backup.pinned`, `backup.unpinned`, `backup.deleted`, `tenant.restored`).
+Download, pin, delete and restore each require a matching step-up action
+(`backup-download`, `backup-pin`, `backup-delete`, `backup-restore`).
+
+`POST /backups/restore/preview` is read-only, requires `backups.write`, takes no
+step-up or approval, and is bounded by the same 8 MB bundle limit as a restore. It
+returns only the names of policies whose configuration payloads or scopes differ; it
+never returns configuration data.
 
 Deleting a run removes its R2 object first and then the row, so a storage failure keeps
 the row (and the pointer) for a retry. Runs still in progress cannot be pinned or
@@ -511,7 +569,17 @@ deleted.
 
 ### Restoring in place
 
-`POST /backups/:id/restore` recovers the **same** tenant rather than importing a
+The settings page restores only from an uploaded file: download a backup (or a tenant
+export from another deployment), then upload it. Before confirming, the page decodes the
+bundle and compares it with the current tenant, listing the groups, policies,
+applications and pre-registrations that will be added, replaced or removed. Wrong files
+and unsupported versions are rejected without writing anything; a bundle whose source
+tenant slug differs from this tenant is clearly warned about, but the restore still
+proceeds after the confirmation step.
+
+`POST /backups/restore` accepts `{ "confirm": "<tenant-slug>", "bundle": <export> }` and
+has the same step-up, approval and pre-restore snapshot semantics as restoring a stored
+run. Both restore endpoints recover the **same** tenant rather than importing a
 duplicate:
 
 1. Takes a pinned `manual` backup first (the pre-restore snapshot).
@@ -522,9 +590,11 @@ duplicate:
    memberships and direct device assignments are re-linked by device id with a
    serial-number fallback; entries whose device no longer exists are reported as
    skipped instead of failing the restore.
-4. Writes a `tenant.restored` audit entry containing the backup id and snapshot id.
+4. Writes a `tenant.restored` audit entry containing the source (backup id or upload)
+   and the pre-restore snapshot id.
 
-The caller must send `{ "confirm": "<tenant-slug>" }`. The restore is one transaction,
+Both callers must send `{ "confirm": "<tenant-slug>" }` (the upload also sends the
+bundle). The restore is one transaction,
 so a failed write leaves the previous configuration untouched. Uploaded application
 files are reused because they live under the same tenant's `a/<tenant>/` prefix. If the
 wrong backup was restored, restore the pinned pre-restore snapshot; its id is in the

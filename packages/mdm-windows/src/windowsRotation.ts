@@ -34,9 +34,20 @@ const ROTATION_PAIRS = [
   ["WindowsLapsResetPassword", "WindowsLapsResetPasswordStatus"],
 ] as const;
 
+/**
+ * A JSON object from a stored command payload.
+ *
+ * `Schema.Json` permits `null` values, which `isPlistObject` deliberately
+ * excludes, so this stays a guard for the exact type it returns.
+ */
+const isJsonObject = (
+  value: Schema.Json | null,
+): value is { readonly [key: string]: Schema.Json } =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
 const payloadString = (payload: Schema.Json | null, key: string): string | undefined => {
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return undefined;
-  const value = (payload as { readonly [key: string]: Schema.Json })[key];
+  if (!isJsonObject(payload)) return undefined;
+  const value = payload[key];
 
   return typeof value === "string" ? value : undefined;
 };

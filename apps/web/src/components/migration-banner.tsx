@@ -1,9 +1,9 @@
 import { useQuery } from "@tanstack/solid-query";
 import { isServer } from "@solidjs/web";
 import { createSignal, Show } from "solid-js";
-import { Button } from "~/components/ui/button";
-import { ArrowRightLeft, X } from "~/components/ui/icons";
-import { enterprise, enterpriseKeys } from "~/lib/enterprise";
+import { Button } from "@mattrax/ui";
+import { ArrowRightLeft, X } from "~/components/ui/app-icons";
+import { enterpriseQueries } from "~/lib/enterprise";
 import {
   readMigrationBannerDismissed,
   shouldShowMigrationBanner,
@@ -37,8 +37,7 @@ export default function MigrationBanner(props: { tenantId: string }) {
     readMigrationBannerDismissed(browserStorage(), props.tenantId);
 
   const summary = useQuery(() => ({
-    queryKey: enterpriseKeys.deviceHealthSummary(props.tenantId),
-    queryFn: () => enterprise.getDeviceHealthSummary(props.tenantId),
+    ...enterpriseQueries.deviceHealthSummary(props.tenantId),
     enabled: can("devices.read"),
   }));
 

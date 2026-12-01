@@ -1,27 +1,24 @@
 import { NodeHttpServer } from "@effect/platform-node";
+import { resolveRequestId, withRequestId } from "@mattrax/cloud-services";
 import { Effect, Option, Scope } from "effect";
 import { Headers, HttpServerRequest, HttpServerResponse } from "effect/http";
+import type { ApiRuntime, RuntimeContext } from "./runtimeBundle.js";
 
-export type RuntimeContext = {
-  waitUntil: (promise: Promise<unknown>) => void;
-  passThroughOnException: () => void;
-  signal?: AbortSignal;
-};
+export type { ApiRuntime, RuntimeContext, ScheduledController } from "./runtimeBundle.js";
 
-export type ScheduledController = {
-  cron: string;
-  scheduledTime: number;
-  noRetry: () => void;
-};
-
-export type ApiRuntime = {
-  fetch(request: Request, context: RuntimeContext): Promise<Response>;
-  scheduled(controller: ScheduledController, context: RuntimeContext): Promise<void>;
-  backgroundTasks?: {
-    idle: () => Promise<void>;
-    drain: (deadlineMs: number) => Promise<"drained" | "interrupted">;
-  };
-};
+/**
+ * The failure the API would have produced for an unexpected exception: the
+ * documented tagged body (see docs/api/index.md#errors) plus a request id the
+ * operator can quote. The stack still goes to the container log.
+ */
+const internalErrorResponse = (request: Request): Response =>
+  withRequestId(
+    new Response(JSON.stringify({ _tag: "EnterpriseInternal", message: "Internal Server Error" }), {
+      status: 500,
+      headers: { "content-type": "application/json; charset=utf-8" },
+    }),
+    resolveRequestId(request),
+  );
 
 /**
  * Route API traffic through Effect's Node adapter. It owns response streaming
@@ -51,7 +48,7 @@ export const makeApiHttpHandler = (api: ApiRuntime, context: RuntimeContext, sco
           Effect.sync(() => {
             console.error("mattrax self-host: API request failed", error);
 
-            return HttpServerResponse.text("Internal Server Error", { status: 500 });
+            return HttpServerResponse.fromWeb(internalErrorResponse(webRequest));
           }),
         ),
       );

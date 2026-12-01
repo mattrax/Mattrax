@@ -1,5 +1,6 @@
 import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 import { Effect, Option, Schema } from "effect";
+import type { HttpClient } from "effect/http";
 import { DEFAULT_EMAIL_FROM } from "@mattrax/email";
 import type { EmailTransport } from "@mattrax/email";
 import { dispatchWebhookEvent } from "@mattrax/mdm-core";
@@ -27,9 +28,11 @@ export const notifyRestrictedSoftwareViolations = (input: {
   readonly email?: EmailTransport;
   readonly now?: Date;
   readonly limit?: number;
-  /** Injected for tests; production uses the runtime fetch. */
-  readonly fetch?: typeof globalThis.fetch;
-}): Effect.Effect<{ readonly due: number; readonly notified: number }, unknown> =>
+}): Effect.Effect<
+  { readonly due: number; readonly notified: number },
+  unknown,
+  HttpClient.HttpClient
+> =>
   Effect.gen(function* () {
     const now = input.now ?? new Date();
 
@@ -125,7 +128,7 @@ export const notifyRestrictedSoftwareViolations = (input: {
               lastDetectedAt: violation.lastDetectedAt.toISOString(),
             },
           },
-          { authSecret: input.authSecret, now, fetch: input.fetch },
+          { authSecret: input.authSecret, now },
         );
 
         const recipients = Option.getOrElse(

@@ -1,4 +1,6 @@
-export type AppleByodRateLimitHeaders = Readonly<Record<string, string | string[] | undefined>>;
+import type { HeaderRecord } from "@mattrax/enterprise-domain";
+
+export type AppleByodRateLimitHeaders = HeaderRecord;
 
 export type AppleByodRateLimiterOptions = {
   readonly now?: () => number;

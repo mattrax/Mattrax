@@ -1,9 +1,12 @@
 import { isServer } from "@solidjs/web";
+
 import { Option, Schema } from "effect";
 import type { RaisedFailure } from "~/lib/errors";
 import { registerPostHogReader } from "./posthog-context";
+import { decodePostHogBrowserConfig } from "./posthog-config";
+import type { PostHogBrowserConfig } from "./posthog-config";
 import { sanitizePostHogCapture } from "./posthog-sanitize";
-import { AnalyticsQueue, AnalyticsStorageQueue } from "./analytics-queue";
+import { AnalyticsQueue, AnalyticsQueueError, AnalyticsStorageQueue } from "./analytics-queue";
 
 /**
  * Minimal browser analytics client.
@@ -18,13 +21,7 @@ import { AnalyticsQueue, AnalyticsStorageQueue } from "./analytics-queue";
  * The distinct id is anonymous until `syncPostHogUser` identifies the account.
  */
 
-type PostHogConfig = {
-  readonly key: string;
-  readonly host: string;
-  readonly environment?: string;
-  readonly release?: string;
-  readonly deploymentId?: string;
-};
+type PostHogConfig = PostHogBrowserConfig;
 
 type AnalyticsProperties = Record<string, Schema.Json>;
 
@@ -47,6 +44,9 @@ const FLUSH_AFTER_MILLIS = 2_000;
 const PERSIST_AFTER_MILLIS = 5_000;
 
 const MAX_QUEUE = 20;
+
+/** A hung analytics host must not keep a batch in flight forever. */
+export const ANALYTICS_DELIVERY_TIMEOUT_MS = 10_000;
 
 const randomId = (): string =>
   globalThis.crypto?.randomUUID?.() ??
@@ -167,14 +167,77 @@ const baseProperties = () => {
 
 const endpoint = (): string => `${config!.host.replace(/\/+$/, "")}/batch/`;
 
-const sendBatch = (batch: ReadonlyArray<CapturedEvent>): Promise<void> =>
-  fetch(endpoint(), {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ api_key: config!.key, batch }),
-    keepalive: true,
-    mode: "cors",
-  }).then(() => undefined);
+const sendBatch = async (batch: ReadonlyArray<CapturedEvent>): Promise<void> => {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(
+        new AnalyticsQueueError(
+          "timeout",
+          `Analytics delivery exceeded ${ANALYTICS_DELIVERY_TIMEOUT_MS}ms`,
+          { retryable: true },
+        ),
+      );
+    }, ANALYTICS_DELIVERY_TIMEOUT_MS);
+  });
+
+  try {
+    await Promise.race([
+      fetch(endpoint(), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ api_key: config!.key, batch }),
+        keepalive: true,
+        mode: "cors",
+        signal: controller.signal,
+      }).then((response) => {
+        if (response.ok) return;
+
+        const status = response.status;
+
+        // 401/403/413-style client errors will not succeed on the same payload.
+        // 413 can succeed after splitting, and 408/429/5xx are transient.
+        if (status === 413) {
+          const splittable = batch.length > 1;
+
+          throw new AnalyticsQueueError(
+            "http_status",
+            `Analytics endpoint rejected an oversized batch (${status})`,
+            { status, retryable: splittable, splitBatches: splittable },
+          );
+        }
+
+        throw new AnalyticsQueueError("http_status", `Analytics endpoint responded ${status}`, {
+          status,
+          retryable: status === 408 || status === 429 || status >= 500,
+        });
+      }),
+      deadline,
+    ]);
+  } catch (error) {
+    if (error instanceof AnalyticsQueueError) throw error;
+
+    const aborted = controller.signal.aborted;
+
+    throw new AnalyticsQueueError(
+      aborted ? "timeout" : "send_failed",
+      aborted
+        ? `Analytics delivery exceeded ${ANALYTICS_DELIVERY_TIMEOUT_MS}ms`
+        : "Analytics delivery failed",
+      {
+        cause: error,
+        retryable: true,
+        // A payload that fails before the response may be too large for the
+        // endpoint; retry halves rather than the unchanged batch.
+        splitBatches: !aborted && error instanceof TypeError,
+      },
+    );
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+};
 
 const flush = (beacon = false): Promise<void> => {
   if (!config || !analyticsQueue) return Promise.resolve();
@@ -187,7 +250,12 @@ const flush = (beacon = false): Promise<void> => {
           new Blob([JSON.stringify({ api_key: config!.key, batch })], { type: "application/json" }),
         ),
       ).then((sent) => {
-        if (!sent) throw new Error("Analytics beacon was rejected");
+        if (!sent)
+          throw new AnalyticsQueueError(
+            "beacon_rejected",
+            "The browser rejected the analytics beacon",
+            { retryable: true },
+          );
       }),
     );
 
@@ -244,13 +312,15 @@ const describeFailure = (failure: RaisedFailure) => {
   return { type, value, stack };
 };
 
-const start = (): void => {
-  if (isServer || started) return;
+const start = (server = isServer): void => {
+  if (server || started) return;
   started = true;
 
-  const injected = window.__MATTRAX_POSTHOG__;
+  // SSR injects the config before hydration; a malformed or absent value
+  // leaves analytics disabled rather than trusting an unchecked global.
+  const injected = Option.getOrUndefined(decodePostHogBrowserConfig(window.__MATTRAX_POSTHOG__));
 
-  if (!injected?.key) return;
+  if (!injected) return;
   config = injected;
 
   const stored = readStorage();
@@ -268,7 +338,14 @@ const start = (): void => {
   ready = true;
 
   registerPostHogReader(() => ({ distinctId, sessionId }));
-  analyticsQueue = new AnalyticsQueue({ delay: FLUSH_AFTER_MILLIS, send: sendBatch });
+  analyticsQueue = new AnalyticsQueue({
+    delay: FLUSH_AFTER_MILLIS,
+    send: sendBatch,
+    maxPending: MAX_QUEUE,
+    onError: (error) => {
+      console.warn(`mattrax analytics: ${error.reason}: ${error.message}`);
+    },
+  });
 
   document.addEventListener(
     "click",
@@ -308,8 +385,8 @@ const start = (): void => {
   });
 };
 
-export const initPostHog = (): Promise<boolean> => {
-  start();
+export const initPostHog = (server = isServer): Promise<boolean> => {
+  start(server);
 
   return Promise.resolve(ready);
 };

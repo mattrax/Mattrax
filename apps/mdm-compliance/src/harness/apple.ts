@@ -1,7 +1,15 @@
 import type { Schema } from "effect";
 import { Effect, Layer, Predicate } from "effect";
-import { HttpRouter } from "effect/http";
-import { AppleMdmService, appleMdmRoutes } from "@mattrax/dm-apple";
+import { FetchHttpClient, HttpRouter } from "effect/http";
+import {
+  AppleEnrollmentProfiles,
+  AppleMdmConfig,
+  AppleMdmServicesLive,
+  AppleMdmTopic,
+  AppleMdmTrust,
+  AppleMdmTrustDisabled,
+  appleMdmRoutes,
+} from "@mattrax/dm-apple";
 import type { AppleMdmTrustService } from "@mattrax/dm-apple";
 import type { DdmDeclarationItems, DdmTokens } from "@mattrax/management-backend";
 import {
@@ -38,7 +46,7 @@ export type AppleHarnessState = {
 export type AppleHarness = {
   readonly handler: (request: Request) => Promise<Response>;
   readonly state: AppleHarnessState;
-  readonly service: AppleMdmService.Service;
+  readonly enrollmentProfiles: AppleEnrollmentProfiles.Service;
   readonly config: {
     origin: string;
     authSecret: string;
@@ -154,17 +162,30 @@ export const createAppleHarness = (
     windowsDeviceEvent: () => Effect.void,
   });
 
-  const service = AppleMdmService.make({
-    backend,
-    config,
-    topic: "com.apple.mgmt.External.compliance",
-    trust: options.trust,
-  });
+  const topic = "com.apple.mgmt.External.compliance";
 
-  const layer = appleMdmRoutes.pipe(Layer.provideMerge(Layer.succeed(AppleMdmService, service)));
+  const enrollmentProfiles = AppleEnrollmentProfiles.make(config, topic);
+
+  const trustLayer = options.trust
+    ? Layer.succeed(AppleMdmTrust, AppleMdmTrust.of(options.trust))
+    : AppleMdmTrustDisabled;
+
+  const serviceLayer = AppleMdmServicesLive.pipe(
+    Layer.provideMerge(trustLayer),
+    Layer.provideMerge(Layer.succeed(ManagementBackend, backend)),
+    Layer.provideMerge(AppleMdmConfig.layer(config)),
+    Layer.provideMerge(
+      Layer.succeed(AppleMdmTopic, AppleMdmTopic.of({ get: Effect.succeed(topic) })),
+    ),
+  );
+
+  const layer = appleMdmRoutes.pipe(
+    Layer.provideMerge(serviceLayer),
+    Layer.provideMerge(FetchHttpClient.layer),
+  );
   const { handler } = HttpRouter.toWebHandler(layer, { disableLogger: true });
 
-  return { handler, state, service, config };
+  return { handler, state, enrollmentProfiles, config };
 };
 
 export const serializeAppleBody = (body: PlistValue): Promise<string> =>

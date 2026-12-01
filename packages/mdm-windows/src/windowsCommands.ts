@@ -1,5 +1,3 @@
-import { Option, Schema } from "effect";
-
 /**
  * Stable request types for Windows SyncML commands. They are also the keys
  * used to keep policy and inventory rows out of the imperative-command
@@ -179,30 +177,4 @@ export const planWindowsPolicyDelivery = (input: {
 };
 
 /** Read the value a Windows SyncML command or alert carries. */
-export const windowsSyncMLData = (value: Schema.Json | undefined): string | undefined => {
-  if (Schema.is(Schema.String)(value)) return value;
-
-  if (Schema.is(Schema.Number)(value) && Number.isFinite(value)) return String(value);
-
-  return undefined;
-};
-
-/** A `<Source><LocURI>` or `<Target><LocURI>` from an alert item, if any. */
-export const windowsSyncMLLocURI = (value: Schema.Json): string | undefined => {
-  const parsed = Schema.decodeUnknownOption(
-    Schema.Struct({
-      source: Schema.optional(Schema.Struct({ locURI: Schema.optional(Schema.Json) })),
-      target: Schema.optional(Schema.Struct({ locURI: Schema.optional(Schema.Json) })),
-    }),
-  )(value);
-
-  if (Option.isNone(parsed)) return undefined;
-  const source = parsed.value.source?.locURI;
-  const target = parsed.value.target?.locURI;
-
-  if (Schema.is(Schema.String)(source) && source.trim()) return source.trim();
-
-  if (Schema.is(Schema.String)(target) && target.trim()) return target.trim();
-
-  return undefined;
-};
+export const windowsSyncMLData = (value: string | undefined): string | undefined => value;

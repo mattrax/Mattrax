@@ -21,7 +21,7 @@ import {
   EnterpriseTenantReadErrors,
   EnterpriseTenantWriteErrors,
 } from "../Errors.js";
-import { TenantIdParam, TenantParam } from "./Params.js";
+import { TenantDeviceParam, TenantParam, TenantRestrictedSoftwareParam } from "./Params.js";
 
 /**
  * Tenant configuration surface for restricted software.
@@ -48,7 +48,7 @@ export const restrictedSoftwareApi = HttpApiGroup.make("RestrictedSoftwareApi")
   .add(
     HttpApiEndpoint.get("getRestrictedSoftware", "/v1/tenants/:tenantId/restricted-software/:id", {
       error: EnterpriseTenantReadErrors,
-      params: TenantIdParam,
+      params: TenantRestrictedSoftwareParam,
       success: RestrictedSoftwareDetail,
     }),
   )
@@ -58,7 +58,7 @@ export const restrictedSoftwareApi = HttpApiGroup.make("RestrictedSoftwareApi")
       "/v1/tenants/:tenantId/restricted-software/:id",
       {
         error: [...EnterpriseConditionalWriteErrors, ...EnterpriseStepUpRequired],
-        params: TenantIdParam,
+        params: TenantRestrictedSoftwareParam,
         payload: PatchRestrictedSoftwareRequest,
         success: Schema.Struct({ status: Schema.Literal("ok") }),
       },
@@ -70,7 +70,7 @@ export const restrictedSoftwareApi = HttpApiGroup.make("RestrictedSoftwareApi")
       "/v1/tenants/:tenantId/restricted-software/:id",
       {
         error: [...EnterpriseTenantWriteErrors, ...EnterpriseStepUpRequired],
-        params: TenantIdParam,
+        params: TenantRestrictedSoftwareParam,
         success: Schema.Struct({ status: Schema.Literal("ok") }),
       },
     ),
@@ -81,7 +81,7 @@ export const restrictedSoftwareApi = HttpApiGroup.make("RestrictedSoftwareApi")
       "/v1/tenants/:tenantId/restricted-software/:id/assignments",
       {
         error: [...EnterpriseTenantWriteErrors, ...EnterpriseStepUpRequired],
-        params: TenantIdParam,
+        params: TenantRestrictedSoftwareParam,
         payload: PatchRestrictedSoftwareAssignmentsRequest,
         success: Schema.Struct({ status: Schema.Literal("ok") }),
       },
@@ -110,7 +110,7 @@ export const restrictedSoftwareApi = HttpApiGroup.make("RestrictedSoftwareApi")
       "/v1/tenants/:tenantId/devices/:id/restricted-software",
       {
         error: EnterpriseTenantReadErrors,
-        params: TenantIdParam,
+        params: TenantDeviceParam,
         success: DeviceRestrictedSoftwareResponse,
       },
     ),

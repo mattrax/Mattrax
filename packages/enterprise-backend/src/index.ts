@@ -92,6 +92,7 @@ export type {
 
 export {
   RECOVERY_COMPLETION_TTL_MILLIS,
+  RECOVERY_EMAIL_UNAVAILABLE_MESSAGE,
   RECOVERY_PROOF_TTL_MILLIS,
   RECOVERY_REQUEST_LIMIT,
   RECOVERY_WINDOW_MILLIS,
@@ -119,7 +120,12 @@ export type { AccountSession } from "./Account/sessions.ts";
 
 export { makeApplePush } from "./Device/push.ts";
 
-export type { ApplePush, ApplePushOptions } from "./Device/push.ts";
+export type {
+  ApplePush,
+  ApplePushBatchOptions,
+  ApplePushBatchResult,
+  ApplePushOptions,
+} from "./Device/push.ts";
 
 // Apple Business Manager and the volume-purchase client are admin/cron-only
 // paths. Their runtime exports are not re-exported here: every consumer imports
@@ -157,6 +163,12 @@ export type {
   VppInfo,
   VppTokenRow,
 } from "@mattrax/apple-business-manager";
+
+// Persistence adapters for the ABM/VPP ports. They depend on the tenant schema,
+// not on the vendor clients, so exporting them does not pull Apple HTTP into
+// the startup closure.
+export { makeAbmStore } from "./Apple/abmStore.ts";
+export { makeVppStore } from "./Apple/vppStore.ts";
 
 export {
   SCRIPT_EXECUTION_SWEEP_LIMIT,
@@ -392,7 +404,7 @@ export { makeAuthLive, sessionCookie } from "./Account/auth.ts";
 export { makeAppAuth } from "./Account/auth.ts";
 export type { AppAuthService } from "./Account/auth.ts";
 
-export type { AuthLiveOptions } from "./Account/auth.ts";
+export type { AuthLiveOptions, AuthLiveServices } from "./Account/auth.ts";
 
 export { makeEnterpriseAuthLive } from "./Identity/enterpriseAuth.ts";
 
@@ -412,17 +424,82 @@ export type {
 } from "./Device/enrollmentAttempts.ts";
 
 export {
-  runMaintenance,
+  ALL_MAINTENANCE_SWEEPS,
+  CREDENTIAL_ALERT_ACTION,
+  VPP_CLIENT_LOAD_FAILED,
   loadCredentialAlertRecipients,
   loadTenantAdminRecipients,
+  runAppleInventorySweep,
+  runArchiveRetentionSweep,
+  runAuthSessionSweep,
+  runBillingUsageSweep,
+  runCommandSweep,
+  runCredentialAlertSweep,
+  runCredentialIssuanceSweep,
+  runDashboardReportSweep,
+  runEmailOutboxSweep,
+  runFleetMigrationSweep,
+  runGroupMembershipSweep,
+  runInvitationExpirySweep,
+  runMaintenance,
+  runMaintenanceSweeps,
+  runRetentionSweep,
+  runScepLifecycleSweep,
+  runServerCertificateSweep,
+  runStaleDeviceSweep,
+  runVppSyncSweep,
+  runWebhookSweep,
 } from "./Tenant/maintenance.ts";
 
 export type {
+  AppleInventorySweepOptions,
+  AppleInventorySweepResult,
+  ArchiveRetentionSweepOptions,
+  ArchiveRetentionSweepResult,
+  AuthSessionSweepOptions,
+  AuthSessionSweepResult,
+  BillingUsageSweepOptions,
+  BillingUsageSweepResult,
+  CommandSweepOptions,
+  CommandSweepResult,
   CredentialAlertRecipient,
+  CredentialAlertSweepOptions,
+  CredentialAlertSweepResult,
+  CredentialAlertThreshold,
   CredentialExpiryNotification,
   CredentialExpiryNotifier,
+  CredentialIssuanceDomain,
+  CredentialIssuanceDomainObservation,
+  CredentialIssuanceSweepOptions,
+  CredentialIssuanceSweepResult,
+  DashboardReportSweepOptions,
+  DashboardReportSweepResult,
+  EmailOutboxSweepOptions,
+  EmailOutboxSweepResult,
+  FleetMigrationSweepOptions,
+  FleetMigrationSweepResult,
+  GroupMembershipSweepOptions,
+  GroupMembershipSweepResult,
+  InvitationExpirySweepOptions,
+  InvitationExpirySweepResult,
   MaintenanceOptions,
   MaintenanceResult,
+  MaintenanceRunConfig,
+  MaintenanceSweepContext,
+  MaintenanceSweepDefinition,
+  RetentionSweepOptions,
+  RetentionSweepResult,
+  ScepLifecycleSweepOptions,
+  ScepLifecycleSweepResult,
+  ServerCertificateSweepOptions,
+  ServerCertificateSweepResult,
+  StaleDeviceSweepOptions,
+  StaleDeviceSweepResult,
+  VppClientLoader,
+  VppSyncSweepOptions,
+  VppSyncSweepResult,
+  WebhookSweepOptions,
+  WebhookSweepResult,
 } from "./Tenant/maintenance.ts";
 
 export {
@@ -580,6 +657,7 @@ export {
   SERVER_CERTIFICATE_CRITICAL_DAYS,
   SERVER_CERTIFICATE_PROBE_TIMEOUT_MS,
   SERVER_CERTIFICATE_WARNING_DAYS,
+  ServerCertificateProbeError,
   loadServerCertificateInfo,
   probeServerCertificate,
   runServerCertificateCheck,
@@ -590,6 +668,7 @@ export type {
   ServerCertificateCheckResult,
   ServerCertificatePeer,
   ServerCertificateProbe,
+  ServerCertificateProbeFailureKind,
   ServerCertificateProbeOptions,
 } from "./Scep/serverCertificate.ts";
 
@@ -792,7 +871,6 @@ export { extractMobileconfigPlist, parseMobileconfigPreview } from "./Policy/mob
 
 export {
   R2Storage,
-  R2StorageLive,
   base64ToBytes,
   bytesToBase64,
   sha256Hex as storageSha256Hex,
@@ -803,7 +881,12 @@ export { applePushService, summarizeApplePushHealth } from "./Device/push.ts";
 
 export { cookieValue } from "./Account/ssrToken.ts";
 
-export { restoreTenantFromBackup, TenantRestoreError } from "./Tenant/tenantRestore.ts";
+export {
+  restoreTenantFromBackup,
+  restoreTenantFromUploadedBundle,
+  validateTenantRestoreBundle,
+  TenantRestoreError,
+} from "./Tenant/tenantRestore.ts";
 
 export { collectTenantStorageUsage, STORAGE_SCAN_MAX_OBJECTS } from "./Tenant/storageUsage.ts";
 
@@ -826,7 +909,7 @@ export type { DeviceActivityPage } from "./Device/deviceActivity.ts";
 
 export type { RecoveryRequestResult, RecoveryVerifyResult } from "./Account/recovery.ts";
 
-export type { TenantRestoreResult } from "./Tenant/tenantRestore.ts";
+export type { TenantBundleRestoreResult, TenantRestoreResult } from "./Tenant/tenantRestore.ts";
 
 export type { SubscriptionReclamation } from "./Tenant/tenantTeardown.ts";
 

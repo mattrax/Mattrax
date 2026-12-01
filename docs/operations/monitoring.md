@@ -78,7 +78,7 @@ Limitations to keep in mind:
 
 - Spans are recorded in-process and summarised into the request log and the metrics. There
   is no OTLP exporter and no long-term span store.
-- Outbound vendor calls (APNs relay, Microsoft Graph, Stripe, PostHog) are not instrumented.
+- Outbound vendor calls (APNs, Microsoft Graph, Stripe, PostHog) are not instrumented.
 - `tracestate` is not interpreted, and `traceparent` is not added to outbound requests.
 - A trace id is inherited from `traceparent`, so two concurrent requests that send the same
   header share a trace id; their child-span breakdown may interleave.
@@ -148,6 +148,13 @@ or `development`), `release` and `deployment_id` super properties, matching the 
 filtering. Query strings, fragments and autocaptured element text are sanitised before
 an event leaves the browser, so device names, serials, emails and tokens are not sent by
 autocapture.
+
+On a self-hosted deployment, API-side `deployment_id` is derived from the deployment's
+public Ed25519 fingerprint rather than the shared `selfhost` label, so server events from
+one installation remain grouped across restarts and image updates. The dashboard's
+browser events still carry the build hash until that Worker is wired to the same identity.
+See [Deployment identity](/operations/deployment-identity) for what is sent and how the
+key is rotated.
 
 The API captures product events server-side so usage is not lost to ad blockers or client
 failures:
@@ -236,6 +243,9 @@ APNs delivery counts and recent rejected pushes live in **Tenant settings → De
 Push is a wake-up hint rather than the delivery mechanism itself, so a failed push does not
 by itself mark a device unhealthy. The overview only lists devices whose derived health
 (enrollment, check-in freshness, declarations, storage, encryption, battery) needs a person.
+On a Node host, bulk pushes are queued; a full queue drops the batch, records queue drop
+metrics/logs, and a policy change reports the drop through `policy.deployment_failed`.
+Devices still converge on their next poll.
 
 ## Log retention
 

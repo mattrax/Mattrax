@@ -1,8 +1,10 @@
+import { AccountId, TenantId } from "@mattrax/crypto";
 import { Context, Effect, Layer, Schema } from "effect";
 import { HttpRouter } from "effect/http";
 import { eq } from "drizzle-orm";
 import { Db } from "@mattrax/enterprise-core";
 import { EnterpriseService } from "@mattrax/enterprise-domain";
+import type { MeResponse } from "@mattrax/enterprise-domain";
 import { describe, expect, it } from "vitest";
 import { mcpOAuthRoutes, validRedirectUri } from "@mattrax/enterprise-api";
 import { makeDb, runEffect, schema } from "./helpers.js";
@@ -11,13 +13,33 @@ const origin = "https://app.test";
 
 const sessionCookie = "__Host-mattrax_session=opaque-session";
 
+/**
+ * A complete `MeResponse`: the consent route decodes the service result with
+ * the domain schema, so a fixture that only carries the rendered fields is a
+ * contract violation rather than a shortcut.
+ */
 const me = {
-  account: { id: "account-1", name: "Owner", email: "owner@example.com" },
+  account: {
+    id: AccountId.fromParam("account-1"),
+    name: "Owner",
+    email: "owner@example.com",
+    emailVerified: true,
+    image: null,
+    mfaEnabled: true,
+    totpEnabled: true,
+    passkeyEnabled: false,
+    mfaRequired: false,
+    defaultTenantId: TenantId.fromParam("tn_tenant-1"),
+  },
   tenants: [
     {
-      id: "tenant-1",
+      id: TenantId.fromParam("tn_tenant-1"),
       name: "Acme",
+      slug: "acme",
       role: "owner",
+      roleId: null,
+      roleName: "Owner",
+      roleKind: "built-in",
       permissions: [
         "tenant.read",
         "tenant.write",
@@ -28,11 +50,15 @@ const me = {
         "policies.read",
         "policies.write",
       ],
+      logo: null,
+      displayName: null,
+      supportEmail: null,
+      brandColor: null,
     },
   ],
-};
+} satisfies MeResponse;
 
-const makeHandler = (db: ReturnType<typeof makeDb>, user: typeof me | null = me) =>
+const makeHandler = (db: ReturnType<typeof makeDb>, user: unknown | null = me) =>
   HttpRouter.toWebHandler(
     mcpOAuthRoutes({ origin }).pipe(
       Layer.provideMerge(
@@ -127,6 +153,14 @@ const JsonObject = Schema.Record(Schema.String, Schema.Json);
 const body = async (response: Response) =>
   Schema.decodeUnknownSync(JsonObject)(await response.json());
 
+/** Assert the complete RFC 6749 error envelope, not just its status. */
+const expectOAuthError = async (response: Response, error: string, description: string) => {
+  await expect(body(response)).resolves.toEqual({
+    error,
+    error_description: description,
+  });
+};
+
 const TokenPair = Schema.Struct({
   access_token: Schema.String,
   refresh_token: Schema.String,
@@ -215,6 +249,7 @@ describe("MCP OAuth redirect URI validation", () => {
 
       expect(response.status, redirectUri).toBe(400);
       expect(response.headers.get("location")).toBeNull();
+      await expectOAuthError(response, "invalid_request", "Unknown client or redirect URI");
     }
   });
 
@@ -236,6 +271,25 @@ describe("MCP OAuth redirect URI validation", () => {
 
     expect(response.status).toBe(400);
     expect(response.headers.get("location")).toBeNull();
+    await expectOAuthError(response, "invalid_request", "Unknown client or redirect URI");
+  });
+
+  it("rejects a registration body that is not JSON without escaping the route", async () => {
+    const db = makeDb();
+    const handler = makeHandler(db);
+
+    const response = await handler(
+      new Request(`${origin}/api/oauth/register`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{not json",
+      }),
+      emptyContext,
+    );
+
+    expect(response.status).toBe(400);
+    await expectOAuthError(response, "invalid_client_metadata", "Registration body must be JSON");
+    expect(db.store.mcp_oauth_client).toHaveLength(0);
   });
 
   it("rejects fragments, credentials and non-loopback http at registration", async () => {
@@ -259,7 +313,11 @@ describe("MCP OAuth redirect URI validation", () => {
       );
 
       expect(response.status, uri).toBe(400);
-      expect(await body(response)).toMatchObject({ error: "invalid_redirect_uri" });
+      await expectOAuthError(
+        response,
+        "invalid_redirect_uri",
+        "Redirect URIs must be https, or http on localhost/127.0.0.1",
+      );
     }
 
     expect(db.store.mcp_oauth_client).toHaveLength(0);
@@ -297,6 +355,11 @@ describe("MCP OAuth redirect URI validation", () => {
     );
 
     expect(secretClient.status).toBe(400);
+    await expectOAuthError(
+      secretClient,
+      "invalid_client_metadata",
+      "Mattrax MCP clients are public clients and must use token_endpoint_auth_method=none",
+    );
     expect(validRedirectUri("https://client.example/callback")).toBe(true);
     expect(validRedirectUri("https://client.example/callback#x")).toBe(false);
   });
@@ -326,6 +389,7 @@ describe("MCP OAuth authorization request", () => {
       });
 
       expect(response.status).toBe(400);
+      await expectOAuthError(response, "invalid_request", "PKCE with S256 is required");
     }
   });
 
@@ -356,6 +420,29 @@ describe("MCP OAuth authorization request", () => {
     expect(location.pathname).toBe("/login");
     expect(location.searchParams.get("returnTo")).toContain("/api/oauth/authorize");
     expect(location.searchParams.get("code")).toBeNull();
+  });
+
+  it("fails closed when the service returns a malformed me response", async () => {
+    const db = makeDb();
+    // A response that satisfies the old narrowed view but not the contract.
+    const handler = makeHandler(db, { account: { id: "account-1" }, tenants: [] });
+    const { challenge } = await pkce();
+
+    addClient(db, "mcp_client_test", ["https://client.example/callback"]);
+
+    const response = await getConsent(handler, {
+      client_id: "mcp_client_test",
+      redirect_uri: "https://client.example/callback",
+      response_type: "code",
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+      state: "state-1",
+    });
+
+    // The decode failed, so consent is treated like a signed-out session
+    // rather than rendering a half-populated grant screen.
+    expect(response.status).toBe(302);
+    expect(new URL(response.headers.get("location")!).pathname).toBe("/login");
   });
 
   it("escapes client-controlled text in the consent page", async () => {
@@ -628,6 +715,7 @@ describe("MCP OAuth authorization request", () => {
     );
 
     expect(response.status).toBe(403);
+    await expectOAuthError(response, "invalid_request", "Cross-origin consent is not allowed");
     expect(db.store.mcp_oauth_connection).toHaveLength(0);
   });
 
@@ -663,6 +751,7 @@ describe("MCP OAuth authorization request", () => {
 
     expect(tampered.status).toBe(400);
     expect(tampered.headers.get("location")).toBeNull();
+    await expectOAuthError(tampered, "invalid_request", "Unknown client or redirect URI");
 
     const plain = await postForm(handler, "/api/oauth/authorize", {
       client_id: "mcp_client_test",
@@ -674,6 +763,7 @@ describe("MCP OAuth authorization request", () => {
     });
 
     expect(plain.status).toBe(400);
+    await expectOAuthError(plain, "invalid_request", "PKCE with S256 is required");
     expect(db.store.mcp_oauth_code).toHaveLength(0);
   });
 
@@ -777,7 +867,7 @@ describe("MCP OAuth token exchange", () => {
       });
 
       expect(response.status, code_verifier).toBe(400);
-      expect(await body(response)).toMatchObject({ error: "invalid_grant" });
+      await expectOAuthError(response, "invalid_grant", "PKCE verification failed");
       expect(db.store.mcp_oauth_token).toHaveLength(0);
     }
   });
@@ -797,6 +887,7 @@ describe("MCP OAuth token exchange", () => {
     });
 
     expect(otherClient.status).toBe(400);
+    await expectOAuthError(otherClient, "invalid_grant", "Invalid or expired authorization code");
 
     const otherRedirect = await exchange(issued.handler, {
       grant_type: "authorization_code",
@@ -807,6 +898,7 @@ describe("MCP OAuth token exchange", () => {
     });
 
     expect(otherRedirect.status).toBe(400);
+    await expectOAuthError(otherRedirect, "invalid_grant", "Invalid or expired authorization code");
     expect(db.store.mcp_oauth_token).toHaveLength(0);
   });
 
@@ -825,6 +917,7 @@ describe("MCP OAuth token exchange", () => {
     });
 
     expect(response.status).toBe(400);
+    await expectOAuthError(response, "invalid_grant", "Invalid or expired authorization code");
     expect(db.store.mcp_oauth_token).toHaveLength(0);
   });
 
@@ -926,6 +1019,7 @@ describe("MCP OAuth token exchange", () => {
     });
 
     expect(otherClient.status).toBe(400);
+    await expectOAuthError(otherClient, "invalid_grant", "Invalid or expired refresh token");
 
     const accessAsRefresh = await exchange(issued.handler, {
       grant_type: "refresh_token",
@@ -934,6 +1028,7 @@ describe("MCP OAuth token exchange", () => {
     });
 
     expect(accessAsRefresh.status).toBe(400);
+    await expectOAuthError(accessAsRefresh, "invalid_grant", "Invalid or expired refresh token");
   });
 
   it("rejects a refresh token after the connection is revoked", async () => {
@@ -959,6 +1054,7 @@ describe("MCP OAuth token exchange", () => {
     });
 
     expect(response.status).toBe(400);
+    await expectOAuthError(response, "invalid_grant", "This connection was revoked");
   });
 
   it("rolls back authorization-code consumption when the claim fails", async () => {
@@ -977,7 +1073,7 @@ describe("MCP OAuth token exchange", () => {
     const failed = await exchange(issued.handler, values);
 
     expect(failed.status).toBe(500);
-    expect(await body(failed)).toMatchObject({ error: "server_error" });
+    await expectOAuthError(failed, "server_error", "An unexpected error occurred");
     expect(db.store.mcp_oauth_code[0]?.consumedAt).toBeFalsy();
     expect(db.store.mcp_oauth_token).toEqual([]);
 

@@ -20,7 +20,12 @@
 
 import { Context, Effect } from "effect";
 import { normalisePath } from "@mattrax/enterprise-domain";
-import { clientAddress as trustedClientAddress } from "./clientAddress.js";
+import {
+  clientAddress as trustedClientAddress,
+  headerValue,
+  isValidClientAddress,
+} from "./clientAddress.js";
+import { EDGE_VERIFIED_HEADER, EDGE_VERIFIED_VALUE } from "./edge.js";
 
 export { normalisePath };
 
@@ -197,14 +202,32 @@ export const rateLimitRuleFor = (request: Request): RateLimitRule | undefined =>
  * hops may be caller-supplied. Without either, every caller shares one key,
  * which is blunt but not spoofable.
  */
-export type ClientKeyOptions = { readonly trustForwarded?: boolean };
+export type ClientKeyOptions = {
+  readonly trustForwarded?: boolean;
+  /**
+   * Trust the internal address the Node boundary extracted from
+   * `CloudFront-Viewer-Address`. Only enable where the boundary removes
+   * caller-supplied values; the marker proves it did.
+   */
+  readonly trustEdgeVerified?: boolean;
+};
 
 export const clientKey = (
   request: Request,
-  { trustForwarded = false }: ClientKeyOptions = {},
+  { trustForwarded = false, trustEdgeVerified = false }: ClientKeyOptions = {},
 ): string => {
   // SAFETY: Workers requests expose the platform's `cf` object; Node requests do not.
   const cloudflare = (request as { cf?: unknown }).cf !== undefined;
+
+  if (
+    !cloudflare &&
+    trustEdgeVerified &&
+    headerValue(request.headers, EDGE_VERIFIED_HEADER) === EDGE_VERIFIED_VALUE
+  ) {
+    const edgeAddress = headerValue(request.headers, "x-mattrax-client-address");
+
+    if (edgeAddress !== undefined && isValidClientAddress(edgeAddress)) return edgeAddress;
+  }
 
   // One trust policy is shared with the audit log (`./clientAddress.ts`). The
   // limiter needs a stable key even when the address is unknowable, so every
@@ -290,16 +313,13 @@ export type ConsumeRateLimit = (
  * stay identical across deployments; only the counter differs.
  */
 export const checkWith =
-  (
-    { trustForwarded = false }: ClientKeyOptions,
-    consume: ConsumeRateLimit,
-  ): RateLimiter.Service["check"] =>
+  (options: ClientKeyOptions, consume: ConsumeRateLimit): RateLimiter.Service["check"] =>
   (request) => {
     const rule = rateLimitRuleFor(request);
 
     if (rule === undefined) return Effect.succeed({ limited: false, retryAfterSeconds: 0 });
 
-    return consume(rule, `${rule.bucket}:${clientKey(request, { trustForwarded })}`);
+    return consume(rule, `${rule.bucket}:${clientKey(request, options)}`);
   };
 
 /** Stable JSON body for 429s so clients and probes can branch on `error`. */

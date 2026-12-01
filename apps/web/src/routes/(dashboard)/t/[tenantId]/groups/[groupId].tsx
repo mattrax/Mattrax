@@ -1,33 +1,21 @@
+import { DeviceId, GroupId } from "@mattrax/crypto";
 import { useParams } from "@solidjs/router";
+import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useNavigate } from "~/lib/navigation";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { GroupNode } from "@mattrax/enterprise-domain/client";
 import { Option, Schema } from "effect";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
-import {
-  ErrorText,
-  Field,
-  Page,
-  PageHeader,
-  Panel,
-  QueryError,
-  formatDate,
-  formatDeviceDate,
-} from "~/components/mdm/common";
+import { ErrorText, Field, Page, PageHeader, Panel, QueryError } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import GroupRuleBuilder from "~/components/mdm/group-rules";
 import StaleWriteBanner from "~/components/stale-write-banner";
-import { MdmTable } from "~/components/mdm/table";
-import { Badge } from "~/components/ui/badge";
-import { Button } from "~/components/ui/button";
-import { Info } from "~/components/ui/icons";
-import { Input } from "~/components/ui/input";
-import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "~/components/ui/dialog";
+import { MdmSelectionTable, MdmServerTable } from "~/components/mdm/entity-table";
+import { Badge } from "@mattrax/ui";
+import { Button } from "@mattrax/ui";
+import { Info } from "~/components/ui/app-icons";
+import { Input } from "@mattrax/ui";
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@mattrax/ui";
 import { toast } from "~/components/toast";
 import { enterprise, enterpriseKeys } from "~/lib/enterprise";
 import type {
@@ -55,9 +43,8 @@ import {
   policyScopeStatusTone,
 } from "~/lib/policy-scope";
 import { useCan } from "~/lib/permissions";
-import { ScopeTagAssignmentEditor } from "~/components/scope-tags/scope-tag-select";
 import { useUnsavedChanges } from "~/lib/unsaved-changes";
-import { preloadPage } from "~/lib/page-data";
+import { preloadPageWithPermissions } from "~/lib/route-preload";
 import { queryClient } from "~/lib/query-client";
 import { enterpriseQueries } from "~/lib/enterprise";
 
@@ -68,27 +55,48 @@ const decodeAssignmentMode = Schema.decodeUnknownOption(Schema.Literals(["includ
 const GROUP_DEVICE_PAGE_SIZE = 50;
 
 export const route = {
-  preload: ({
-    params,
-    intent,
-  }: {
-    params: { tenantId?: string; groupId?: string };
-    intent: string;
-  }) => {
-    const tenantId = params.tenantId;
-    const groupId = params.groupId;
+  preload: (args: RoutePreloadFuncArgs) => {
+    const { tenantId, groupId } = args.params;
 
-    if (intent === "initial" || !tenantId || !groupId) return;
+    if (!tenantId || !groupId) return;
 
-    return preloadPage([
-      () => queryClient.ensureQueryData(enterpriseQueries.item(tenantId, "group", groupId)),
-      () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "policy")),
-      () => queryClient.ensureQueryData(enterpriseQueries.directory(tenantId)),
-      () =>
-        queryClient.ensureQueryData({
-          queryKey: [...enterpriseKeys.item(tenantId, "group", groupId), "preview"],
-          queryFn: () => enterprise.previewGroup(tenantId, groupId),
-        }),
+    return preloadPageWithPermissions(args, [
+      {
+        permission: "groups.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.item(tenantId, "group", groupId)),
+      },
+      {
+        permission: "policies.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "policy")),
+      },
+      {
+        permission: "members.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.directory(tenantId)),
+      },
+      {
+        permission: "groups.read",
+        load: () =>
+          queryClient.ensureQueryData({
+            queryKey: [...enterpriseKeys.item(tenantId, "group", groupId), "preview"],
+            queryFn: () => enterprise.previewGroup(tenantId, groupId),
+          }),
+      },
+      {
+        permission: "groups.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.groupScope(tenantId, groupId)),
+      },
+      {
+        permission: "devices.read",
+        load: () =>
+          queryClient.ensureInfiniteQueryData(
+            enterpriseQueries.searchDevices(tenantId, {
+              limit: GROUP_DEVICE_PAGE_SIZE,
+              offset: 0,
+              sort: "name",
+              groupId,
+            }),
+          ),
+      },
     ]);
   },
 };
@@ -122,26 +130,18 @@ export default function GroupDetailPage() {
   // unassigned devices can be added.
   const [deviceSearch, setDeviceSearch] = createSignal("");
   const [deviceTerm, setDeviceTerm] = createSignal("");
-  const [devicePage, setDevicePage] = createSignal(0);
   let deviceTimer: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(deviceTimer));
   createEffect(
     () => deviceSearch(),
     (value) => {
       clearTimeout(deviceTimer);
-      deviceTimer = setTimeout(() => {
-        setDeviceTerm(value.trim());
-        setDevicePage(0);
-      }, 200);
+      deviceTimer = setTimeout(() => setDeviceTerm(value.trim()), 200);
     },
   );
 
   const deviceQuery = (): DeviceSearchQuery => {
-    const base = {
-      limit: GROUP_DEVICE_PAGE_SIZE,
-      offset: devicePage() * GROUP_DEVICE_PAGE_SIZE,
-      sort: "name" as const,
-    };
+    const base = { limit: GROUP_DEVICE_PAGE_SIZE, offset: 0, sort: "name" as const };
 
     if (edit()) return deviceTerm() ? { ...base, q: deviceTerm() } : base;
 
@@ -150,18 +150,10 @@ export default function GroupDetailPage() {
       : { ...base, groupId: params.groupId };
   };
 
-  const groupDevices = useQuery(() => ({
-    queryKey: enterpriseKeys.deviceSearch(params.tenantId, deviceQuery()),
-    queryFn: () => enterprise.searchDevices(params.tenantId, deviceQuery()),
-  }));
-
-  // Changing between view and edit switches the underlying set; start at the
-  // first page so the pager never points past the new result.
-  createEffect(
-    () => edit(),
-    () => {
-      setDevicePage(0);
-    },
+  // View and edit switch the underlying set through the query key, so the
+  // infinite list starts again at the first page without a separate pager.
+  const groupDevices = useInfiniteQuery(() =>
+    enterpriseQueries.searchDevices(params.tenantId, deviceQuery()),
   );
 
   const policies = useQuery(() => ({
@@ -212,19 +204,10 @@ export default function GroupDetailPage() {
 
   // The full tenant list is only needed while editing, because the picker must
   // offer unassigned devices too.
-  const deviceRows = () => settledQueryData(groupDevices)?.devices ?? [];
-  const deviceTotal = () => settledQueryData(groupDevices)?.total ?? 0;
-  const devicePageCount = () => Math.max(1, Math.ceil(deviceTotal() / GROUP_DEVICE_PAGE_SIZE));
-
-  // A deletion (or a concurrent enrollment) can leave the pager past the end.
-  createEffect(
-    () => ({ total: deviceTotal(), page: devicePage() }),
-    ({ total, page }) => {
-      const last = Math.max(0, Math.ceil(total / GROUP_DEVICE_PAGE_SIZE) - 1);
-
-      if (page > last) setDevicePage(last);
-    },
-  );
+  const deviceRows = () =>
+    (groupDevices.isSuccess ? groupDevices.data.pages : []).flatMap((page) => page.devices);
+  const deviceTotal = () =>
+    (groupDevices.isSuccess ? groupDevices.data.pages.at(-1)?.total : undefined) ?? 0;
 
   const [deleteOpen, setDeleteOpen] = createSignal(false);
   const [deleteConfirm, setDeleteConfirm] = createSignal("");
@@ -374,13 +357,13 @@ export default function GroupDetailPage() {
     mutationFn: async () => {
       // Derived rows (dynamic, directory, nested) are not manual membership and
       // must never be sent as an unassign.
-      const oldDevices = [...savedManualDeviceIds()];
+      const oldDevices: string[] = [...savedManualDeviceIds()];
 
-      const oldPolicies = new Map(
+      const oldPolicies = new Map<string, "include" | "exclude">(
         (row()?.policies ?? []).map((policy) => [policy.id, policy.mode ?? "include"]),
       );
 
-      const oldChildGroups = [...savedChildGroupIds()];
+      const oldChildGroups: string[] = [...savedChildGroupIds()];
       const oldExcludedDevices = [...savedExcludedDeviceIds()];
       const oldExcludedUsers = [...savedExcludedUserIds()];
 
@@ -433,8 +416,9 @@ export default function GroupDetailPage() {
 
       const nextPolicies = policyModes();
 
-      const linkedDirectory = directoryGroupId()
-        ? (settledQueryData(directory)?.groups.find((group) => group.id === directoryGroupId()) ??
+      const linkedDirectoryId = directoryGroupId();
+      const linkedDirectory = linkedDirectoryId
+        ? (settledQueryData(directory)?.groups.find((group) => group.id === linkedDirectoryId) ??
           null)
         : null;
 
@@ -443,7 +427,7 @@ export default function GroupDetailPage() {
         notes: notes() || null,
         kind: kind(),
         rules: kind() === "dynamic" ? rules() : null,
-        directoryGroupId: directoryGroupId(),
+        directoryGroupId: linkedDirectoryId ? GroupId.fromParam(linkedDirectoryId) : null,
         directoryGroup: linkedDirectory
           ? { id: linkedDirectory.id, name: linkedDirectory.name }
           : null,
@@ -484,6 +468,7 @@ export default function GroupDetailPage() {
   }));
 
   const sync = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.syncGroups(params.tenantId, [params.groupId!]),
     onSuccess: () => {
       toast.success("Group sync requested");
@@ -496,6 +481,7 @@ export default function GroupDetailPage() {
   }));
 
   const dup = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.duplicateGroup(params.tenantId, params.groupId),
     onSuccess: ({ id }) => {
       navigate(`/t/${params.tenantId}/groups/${id}`);
@@ -504,6 +490,7 @@ export default function GroupDetailPage() {
   }));
 
   const del = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () =>
       enterprise.deleteGroups(params.tenantId, params.groupId ? [params.groupId] : []),
     onMutate: async () => {
@@ -691,7 +678,7 @@ export default function GroupDetailPage() {
             <>
               <Button
                 variant="outline"
-                disabled={save.isPending}
+                disabled={save.isPending || !seeded()}
                 onClick={() => (edit() ? (dirty() ? save.mutate() : setEdit(false)) : startEdit())}
               >
                 {!edit() ? "Edit" : dirty() ? "Save" : "Done"}
@@ -762,7 +749,13 @@ export default function GroupDetailPage() {
             </span>
             <Show when={row()!.kind === "dynamic" && row()!.lastEvaluatedAt}>
               <span class="text-xs text-muted-foreground">
-                Evaluated {formatDate(row()!.lastEvaluatedAt)}
+                Evaluated{" "}
+                <TimeHoverCard
+                  label="Last evaluated"
+                  value={row()!.lastEvaluatedAt}
+                  display="local"
+                  class="inline w-auto"
+                />
               </span>
             </Show>
           </div>
@@ -902,17 +895,6 @@ export default function GroupDetailPage() {
               </Show>
               <ErrorText error={save.error || dup.error || del.error} />
             </form>
-          </Panel>
-          <Panel
-            class="xl:col-span-4"
-            title="Scope tags"
-            description="Limit which delegated administrators can see and change this group."
-          >
-            <ScopeTagAssignmentEditor
-              tenantId={params.tenantId!}
-              resourceType="group"
-              resourceIds={[params.groupId!]}
-            />
           </Panel>
           <Show
             when={kind() === "dynamic"}
@@ -1304,9 +1286,7 @@ export default function GroupDetailPage() {
                                   {device.name}
                                 </a>
                               </td>
-                              <td class="px-4 py-2.5 text-xs text-muted-foreground">
-                                Rule match
-                              </td>
+                              <td class="px-4 py-2.5 text-xs text-muted-foreground">Rule match</td>
                             </tr>
                           )}
                         </For>
@@ -1368,8 +1348,7 @@ export default function GroupDetailPage() {
               }
             >
               <div class="p-3">
-                <MdmTable<DeviceRow>
-                  mode="server"
+                <MdmServerTable<DeviceRow>
                   rows={deviceRows()}
                   selectable={membershipMode() === "manual" && editable() && edit()}
                   selectedIds={deviceIds}
@@ -1377,7 +1356,19 @@ export default function GroupDetailPage() {
                   loading={groupDevices.isPending}
                   isFetching={groupDevices.isFetching}
                   onRefresh={() => void groupDevices.refetch()}
-                  error={groupDevices.error}
+                  pageToken={groupDevices.data?.pages.length ?? 0}
+                  onLoadMore={() => {
+                    if (
+                      groupDevices.hasNextPage &&
+                      !groupDevices.isFetchingNextPage &&
+                      !groupDevices.isFetchNextPageError
+                    )
+                      void groupDevices.fetchNextPage().catch(() => {});
+                  }}
+                  hasMore={groupDevices.hasNextPage}
+                  isLoadingMore={groupDevices.isFetchingNextPage}
+                  loadMoreError={groupDevices.isFetchNextPageError}
+                  error={deviceRows().length === 0 ? groupDevices.error : undefined}
                   total={deviceTotal()}
                   caption="Devices in this group"
                   storageKey="group-devices"
@@ -1402,37 +1393,6 @@ export default function GroupDetailPage() {
                         </Button>
                       </div>
                     </Show>
-                  }
-                  footer={
-                    <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-surface px-3.5 py-2.5">
-                      <span class="text-xs tabular-nums text-muted-foreground">
-                        Page {devicePage() + 1} of {devicePageCount()}
-                        <Show when={deviceTotal() > 0}>
-                          {" "}
-                          · {deviceTotal().toLocaleString()} device
-                          {deviceTotal() === 1 ? "" : "s"}
-                        </Show>
-                        <Show when={deviceTerm()}> · filtered by “{deviceTerm()}”</Show>
-                      </span>
-                      <div class="flex items-center gap-1.5">
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          disabled={devicePage() === 0}
-                          onClick={() => setDevicePage((value) => Math.max(0, value - 1))}
-                        >
-                          Previous
-                        </Button>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          disabled={(devicePage() + 1) * GROUP_DEVICE_PAGE_SIZE >= deviceTotal()}
-                          onClick={() => setDevicePage((value) => value + 1)}
-                        >
-                          Next
-                        </Button>
-                      </div>
-                    </div>
                   }
                   empty={
                     <div class="flex min-h-40 flex-col items-center justify-center px-4 py-8 text-center">
@@ -1482,7 +1442,7 @@ export default function GroupDetailPage() {
                       id: "source",
                       header: "Membership",
                       cell: (device) => {
-                        const membership = membershipByDevice().get(device.id);
+                        const membership = membershipByDevice().get(DeviceId.fromParam(device.id));
                         const source = membership?.source ?? "manual";
 
                         if (source === "nested")
@@ -1505,7 +1465,15 @@ export default function GroupDetailPage() {
                     {
                       id: "lastSeen",
                       header: "Last seen",
-                      cell: (device) => formatDeviceDate(device.lastSeenAt),
+                      cell: (device) => (
+                        <TimeHoverCard
+                          label="Last seen"
+                          value={device.lastSeenAt}
+                          display="utc"
+                          focusable={false}
+                          class="w-auto whitespace-nowrap text-xs"
+                        />
+                      ),
                     },
                   ]}
                 />
@@ -1675,7 +1643,7 @@ export default function GroupDetailPage() {
             description="Include delivers the policy to members; exclude removes it for this group."
           >
             <div class="p-3">
-              <MdmTable<PolicyRow>
+              <MdmSelectionTable<PolicyRow>
                 rows={settledQueryData(policies)?.rows ?? []}
                 selectable={editable() && edit()}
                 selectedIds={() => new Set(policyModes().keys())}
@@ -1790,9 +1758,13 @@ export default function GroupDetailPage() {
                     id: "updated",
                     header: "Updated",
                     cell: (policy) => (
-                      <span class="whitespace-nowrap text-xs text-muted-foreground">
-                        {new Date(policy.updatedAt).toLocaleString()}
-                      </span>
+                      <TimeHoverCard
+                        label="Policy updated"
+                        value={policy.updatedAt}
+                        display="local"
+                        focusable={false}
+                        class="w-auto whitespace-nowrap text-xs text-muted-foreground"
+                      />
                     ),
                   },
                 ]}

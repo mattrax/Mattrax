@@ -1,6 +1,11 @@
 import { Effect, Exit, Schedule } from "effect";
 import { describe, expect, it } from "vitest";
-import { isTransientDatabaseError, runMigrations } from "./migrations.js";
+import {
+  folderMillis,
+  hasErrnoCode,
+  isTransientDatabaseError,
+  runMigrations,
+} from "./migrations.js";
 import type { Migration, MigrationConnection } from "./migrations.js";
 
 const migration: Migration = {
@@ -43,6 +48,22 @@ const options = (connection: MigrationConnection) => ({
   log: () => {},
   retrySchedule: Schedule.recurs(2),
   connect: Effect.succeed(connection),
+});
+
+describe("migration folder bookkeeping", () => {
+  it("reads Drizzle's UTC folder stamp", () => {
+    expect(folderMillis("20261124010203_example")).toBe(Date.UTC(2026, 10, 24, 1, 2, 3));
+  });
+
+  it("recognises only the requested errno code", () => {
+    expect(hasErrnoCode(Object.assign(new Error("missing"), { code: "ENOENT" }), "ENOENT")).toBe(
+      true,
+    );
+    expect(hasErrnoCode(Object.assign(new Error("denied"), { code: "EACCES" }), "ENOENT")).toBe(
+      false,
+    );
+    expect(hasErrnoCode("ENOENT", "ENOENT")).toBe(false);
+  });
 });
 
 describe("shared migration runner", () => {

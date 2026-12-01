@@ -1,3 +1,7 @@
+import { HttpClientTest } from "./httpClient.js";
+
+const runTest = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.runPromise(effect.pipe(Effect.provide(HttpClientTest)) as Effect.Effect<A, E, never>);
 import { describe, expect, it } from "vitest";
 import { Effect } from "effect";
 import { schema } from "@mattrax/enterprise-core";
@@ -65,7 +69,7 @@ describe("DDM management declaration branding", () => {
       supportEmail: "help@acme.test",
     });
 
-    const declaration = await Effect.runPromise(
+    const declaration = await runTest(
       backend.getAppleDeclaration(scope("udid-1"), "management", MANAGEMENT_DECLARATION_ID),
     );
 
@@ -89,7 +93,7 @@ describe("DDM management declaration branding", () => {
       supportEmail: null,
     });
 
-    const declaration = await Effect.runPromise(
+    const declaration = await runTest(
       backend.getAppleDeclaration(scope("udid-1"), "management", MANAGEMENT_DECLARATION_ID),
     );
 
@@ -115,7 +119,7 @@ describe("DDM management declaration branding", () => {
     // mismatched tenant must surface as an unknown device instead of falling
     // back to another tenant's branding.
     await expect(
-      Effect.runPromise(
+      runTest(
         backend.getAppleDeclaration(
           {
             ...scope("udid-1"),

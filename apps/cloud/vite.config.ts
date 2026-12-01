@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import { cloudflare } from "@cloudflare/vite-plugin";
@@ -8,6 +9,21 @@ const awsSslProfilesStub = fileURLToPath(new URL("./aws-ssl-profiles.stub.ts", i
 const tldtsStub = fileURLToPath(new URL("./tldts.stub.ts", import.meta.url));
 
 const iconvStub = fileURLToPath(new URL("./iconv-lite.stub.ts", import.meta.url));
+
+/** The release tag is passed by release.yml; a source build is the package version. */
+const packageJson: unknown = JSON.parse(
+  readFileSync(fileURLToPath(new URL("./package.json", import.meta.url)), "utf8"),
+);
+
+const packageVersion =
+  typeof packageJson === "object" &&
+  packageJson !== null &&
+  "version" in packageJson &&
+  typeof packageJson.version === "string"
+    ? packageJson.version
+    : "0.0.0";
+
+const serverVersion = process.env.MATTRAX_VERSION?.trim().replace(/^v/i, "") || packageVersion;
 
 export default defineConfig({
   // Rolldown's build report feeds @rolldown/perf-kit, which is how the API
@@ -25,6 +41,12 @@ export default defineConfig({
         },
       }
     : {}),
+  // Bake the release version into `serverVersion()` for hosts whose runtime
+  // environment is not exposed to the bundle. A Node container also passes
+  // `MATTRAX_VERSION` at runtime, which wins.
+  define: {
+    __MATTRAX_VERSION__: JSON.stringify(serverVersion),
+  },
   resolve: {
     alias: {
       "aws-ssl-profiles": awsSslProfilesStub,

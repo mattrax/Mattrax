@@ -11,12 +11,11 @@ import {
   PageHeader,
   Panel,
   QueryError,
-  formatDate,
-  relativeTime,
 } from "~/components/mdm/common";
-import { toast } from "~/components/toast";
-import { Badge } from "~/components/ui/badge";
-import { Button } from "~/components/ui/button";
+import TimeHoverCard from "~/components/time-hover-card";
+import { toast, toastFailure } from "~/components/toast";
+import { Badge } from "@mattrax/ui";
+import { Button } from "@mattrax/ui";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
 import type { ScriptInfo } from "~/lib/enterprise";
 import { preloadPage } from "~/lib/page-data";
@@ -64,7 +63,7 @@ export default function ScriptsPage() {
       ),
     onError: (error, _enabled, restore) => {
       restore?.();
-      toast.error("Could not update script settings", { description: String(error) });
+      toastFailure("Could not update script settings", error, "Try again in a moment.");
     },
     onSuccess: (result) => {
       toast.success(result.enabled ? "Scripts enabled" : "Scripts disabled", {
@@ -130,10 +129,14 @@ export default function ScriptsPage() {
             when={row.lastRunStatus}
             fallback={<span class="text-muted-foreground">Never</span>}
           >
-            <Badge variant={statusVariant(row.lastRunStatus)}>
-              {row.lastRunStatus}
-            </Badge>
-            <span class="text-xs text-muted-foreground">{relativeTime(row.lastRunAt)}</span>
+            <Badge variant={statusVariant(row.lastRunStatus)}>{row.lastRunStatus}</Badge>
+            <TimeHoverCard
+              label="Last run"
+              value={row.lastRunAt}
+              fallback="Never"
+              focusable={false}
+              class="w-auto whitespace-nowrap text-xs text-muted-foreground"
+            />
           </Show>
         </div>
       ),
@@ -141,7 +144,13 @@ export default function ScriptsPage() {
     {
       header: "Updated",
       cell: (row: ScriptInfo) => (
-        <span class="text-muted-foreground">{formatDate(row.updatedAt)}</span>
+        <TimeHoverCard
+          label="Updated"
+          value={row.updatedAt}
+          display="local"
+          focusable={false}
+          class="w-auto whitespace-nowrap text-xs text-muted-foreground"
+        />
       ),
     },
   ];
@@ -150,7 +159,6 @@ export default function ScriptsPage() {
     <Show when={can("scripts.read")} fallback={<AccessDenied />}>
       <Page>
         <PageHeader
-          eyebrow="Automation"
           title="Scripts"
           description="Run shell or PowerShell scripts on managed devices, on a schedule or on demand."
           meta={

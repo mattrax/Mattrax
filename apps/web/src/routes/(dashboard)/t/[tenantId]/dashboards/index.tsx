@@ -3,17 +3,11 @@ import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useNavigate } from "~/lib/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
-import {
-  EmptyState,
-  ErrorText,
-  Page,
-  PageHeader,
-  QueryError,
-  relativeTime,
-} from "~/components/mdm/common";
+import { EmptyState, ErrorText, Page, PageHeader, QueryError } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import { DashboardWidgetBatchProvider } from "~/components/dashboard/widget";
 import DashboardPreview from "~/components/dashboard/preview";
-import { Button } from "~/components/ui/button";
+import { Button } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
 import {
   Dialog,
@@ -22,7 +16,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "~/components/ui/dialog";
+} from "@mattrax/ui";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -32,8 +26,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@mattrax/ui";
-import { Input } from "~/components/ui/input";
-import { ScopeTagSelect } from "~/components/scope-tags/scope-tag-select";
+import { Input } from "@mattrax/ui";
 import {
   ChevronDown,
   Ellipsis,
@@ -42,7 +35,7 @@ import {
   Plus,
   Search,
   Star,
-} from "~/components/ui/icons";
+} from "~/components/ui/app-icons";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
 import type { DashboardSummary } from "~/lib/enterprise";
 import { errorMessage } from "~/lib/errors";
@@ -96,7 +89,6 @@ export default function DashboardsPage() {
   );
 
   const [name, setName] = createSignal("");
-  const [scopeTags, setScopeTags] = createSignal<Array<string>>([]);
   const [error, setError] = createSignal<string | null>(null);
   const [createOpen, setCreateOpen] = createSignal(false);
   const [filter, setFilter] = createSignal<Filter>("all");
@@ -154,24 +146,8 @@ export default function DashboardsPage() {
       return enterprise.createDashboard(params.tenantId, { name: title });
     },
     onSuccess: async (result) => {
-      // Tagging is a second request. If it fails, keep the created resource
-      // and let the detail page's tag editor retry rather than leaving the
-      // form ready to create a duplicate on the next click.
-      if (scopeTags().length > 0) {
-        try {
-          await enterprise.setScopeTagAssignments(params.tenantId, {
-            resourceType: "dashboard",
-            resourceIds: [result.id],
-            tagIds: scopeTags(),
-          });
-        } catch {
-          // The resource exists; its tag editor remains available.
-        }
-      }
-
       setCreateOpen(false);
       setName("");
-      setScopeTags([]);
       setError(null);
       navigate(routes.tenant(params.tenantId).dashboard(result.id, { edit: "1" }));
       void invalidate();
@@ -252,9 +228,8 @@ export default function DashboardsPage() {
     });
 
   return (
-    <Page>
+    <Page class="dashboard-reveal">
       <PageHeader
-        eyebrow="Shared views"
         title="Dashboards"
         description="Build shared views of your fleet. The default dashboard is what everyone sees on Overview."
         meta={
@@ -351,7 +326,7 @@ export default function DashboardsPage() {
                 value={search()}
                 onInput={(event) => setSearch(event.currentTarget.value)}
                 placeholder="Search dashboards"
-                class="h-7"
+                class="h-7 pr-8"
                 aria-label="Search dashboards"
               />
               <span class="pointer-events-none absolute right-2.5 top-1/2 inline-flex -translate-y-1/2 text-muted-foreground">
@@ -431,7 +406,9 @@ export default function DashboardsPage() {
                           </span>
                           <Show when={isDashboardPinned(tenantId(), dashboard.id)}>
                             <span class="ml-auto inline-flex items-center gap-1 text-xs text-muted-foreground">
-                              <span class="inline-flex fill-current"><Pin class="size-3" /></span>
+                              <span class="inline-flex fill-current">
+                                <Pin class="size-3" />
+                              </span>
                               Pinned
                             </span>
                           </Show>
@@ -451,7 +428,12 @@ export default function DashboardsPage() {
 
                         <div class="mt-auto flex items-center justify-between gap-2 pt-4">
                           <span class="truncate text-xs text-muted-foreground">
-                            Updated {relativeTime(dashboard.updatedAt)}
+                            Updated{" "}
+                            <TimeHoverCard
+                              label="Dashboard updated"
+                              value={dashboard.updatedAt}
+                              class="inline w-auto"
+                            />
                           </span>
                           <DashboardCardMenu
                             dashboard={dashboard}
@@ -519,11 +501,6 @@ export default function DashboardsPage() {
               autofocus
             />
           </label>
-          <ScopeTagSelect
-            tenantId={params.tenantId!}
-            value={scopeTags()}
-            onChange={setScopeTags}
-          />
           <Show when={error()}>
             <p role="alert" class="text-xs text-destructive">
               {error()}

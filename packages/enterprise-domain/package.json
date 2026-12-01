@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./client": "./src/client.ts",
+    "./csv": "./src/csv.ts",
     "./admx": "./src/admx/index.ts",
     "./package.json": "./package.json"
   },

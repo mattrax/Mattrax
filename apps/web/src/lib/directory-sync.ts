@@ -8,19 +8,14 @@
  * tenant reflects.
  */
 
+import type { DirectorySyncCounts } from "@mattrax/enterprise-domain/client";
+
 /**
  * Mirrors `ENTRA_SYNC_STALE_MS` in `packages/entra-id/src/entraSync.ts`. The
  * web app cannot import that server package, but the lock takeover window and
  * the dashboard's "is this run abandoned?" answer must agree.
  */
 export const DIRECTORY_SYNC_STALE_MS = 15 * 60_000;
-
-export type DirectorySyncCounts = {
-  readonly users: number;
-  readonly groups: number;
-  /** Entra imports verified domains; Workspace has no equivalent, so it omits this. */
-  readonly domains?: number;
-};
 
 export type DirectorySyncProgress =
   | { readonly state: "running"; readonly message: string }

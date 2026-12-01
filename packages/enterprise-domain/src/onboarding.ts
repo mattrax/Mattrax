@@ -1,3 +1,4 @@
+import { PolicyId } from "@mattrax/crypto";
 import { Schema } from "effect";
 import { NullableString } from "./Errors.js";
 
@@ -26,7 +27,7 @@ export const TenantOnboardingState = Schema.Struct({
   /** Invitations that have neither been accepted nor expired. */
   pendingInvitations: Schema.Number,
   /** Stable target for the assign step; null until a policy exists. */
-  firstPolicyId: NullableString,
+  firstPolicyId: Schema.NullOr(PolicyId.schema),
 });
 
 export type TenantOnboardingState = typeof TenantOnboardingState.Type;

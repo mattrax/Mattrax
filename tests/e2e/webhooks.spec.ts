@@ -1,9 +1,9 @@
 import { expect, test } from "@playwright/test";
-import { bootstrapTenant, gotoHydrated } from "./helpers";
+import { bootstrapSession, gotoHydrated } from "./helpers";
 
 test.describe("tenant outbound webhooks", () => {
   test("creates, edits, rotates and deletes an endpoint", async ({ page }) => {
-    const tenant = await bootstrapTenant(page, "Webhook Tenant");
+    const { tenant } = await bootstrapSession(page, "Webhook Tenant");
     await gotoHydrated(page, `/t/${tenant.id}/settings/integrations`);
 
     await expect(page.getByText("Outbound webhooks").first()).toBeVisible();
@@ -20,11 +20,11 @@ test.describe("tenant outbound webhooks", () => {
     const secretDialog = page.getByRole("dialog").filter({ hasText: "Signing secret" });
     await expect(secretDialog).toBeVisible();
     const secret = await secretDialog.getByRole("textbox").inputValue();
-    expect(secret).toMatch(/^whsec_/);
+    // 32 random bytes, base64url encoded, behind the documented prefix.
+    expect(secret).toMatch(/^whsec_[A-Za-z0-9_-]{43}$/);
     await secretDialog.getByRole("button", { name: "I have copied it" }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
-    await page.waitForTimeout(350);
-
+    // The following visibility assertions retry until the list re-renders.
     await expect(page.getByText("https://hooks.example.com/e2e")).toBeVisible();
     await expect(page.getByText("E2E receiver")).toBeVisible();
 
@@ -43,11 +43,10 @@ test.describe("tenant outbound webhooks", () => {
     const rotatedDialog = page.getByRole("dialog").filter({ hasText: "Signing secret" });
     await expect(rotatedDialog).toBeVisible();
     const rotated = await rotatedDialog.getByRole("textbox").inputValue();
-    expect(rotated).toMatch(/^whsec_/);
+    expect(rotated).toMatch(/^whsec_[A-Za-z0-9_-]{43}$/);
     expect(rotated).not.toBe(secret);
     await rotatedDialog.getByRole("button", { name: "I have copied it" }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
-    await page.waitForTimeout(350);
 
     // Delete.
     await page.getByRole("button", { name: "Delete", exact: true }).click();
@@ -59,11 +58,12 @@ test.describe("tenant outbound webhooks", () => {
   });
 
   test("rejects private webhook URLs", async ({ page }) => {
-    const tenant = await bootstrapTenant(page, "Webhook Guard Tenant");
+    const { tenant } = await bootstrapSession(page, "Webhook Guard Tenant");
+    const origin = new URL(page.url()).origin;
 
     const response = await page.request.post(`/api/v1/tenants/${tenant.id}/webhooks`, {
       data: { url: "https://127.0.0.1/hooks", events: [] },
-      headers: { origin: "http://localhost:9050", "x-effect-auth-csrf": "1" },
+      headers: { origin, "x-effect-auth-csrf": "1" },
     });
 
     expect(response.status()).toBe(400);

@@ -3,9 +3,9 @@ import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useQuery } from "@tanstack/solid-query";
 import { Show } from "solid-js";
 import { EmptyState, LinkButton, Page, PageHeader } from "~/components/mdm/common";
-import { MdmTable } from "~/components/mdm/table";
-import type { MdmColumn } from "~/components/mdm/table";
-import { User } from "~/components/ui/icons";
+import { MdmPersistentColumnsTable } from "~/components/mdm/entity-table";
+import type { MdmColumn } from "~/components/mdm/entity-table";
+import { User } from "~/components/ui/app-icons";
 import { enterpriseQueries } from "~/lib/enterprise";
 import type { UserListRow } from "~/lib/enterprise";
 import { preloadPage } from "~/lib/page-data";
@@ -71,9 +71,7 @@ export default function UsersPage() {
         defaultHidden: true,
         sort: (row) => row.email,
         search: (row) => row.email,
-        cell: (row) => (
-          <span class="truncate text-xs text-muted-foreground">{row.email}</span>
-        ),
+        cell: (row) => <span class="truncate text-xs text-muted-foreground">{row.email}</span>,
       },
       {
         id: "source",
@@ -138,16 +136,9 @@ export default function UsersPage() {
     <Page>
       <PageHeader
         title="Users"
-        description="Directory people imported from Entra ID, Google Workspace or SCIM. Open a person to see their groups, linked devices and the policies scoped to them."
-        actions={
-          <Show when={can("identity.read")}>
-            <LinkButton variant="outline" href={routes.tenant(params.tenantId).settingsDirectory()}>
-              Directory sync
-            </LinkButton>
-          </Show>
-        }
+        description="People synced from your directory providers. Open a person to see their groups, linked devices and assigned policies."
       />
-      <MdmTable<UserListRow>
+      <MdmPersistentColumnsTable<UserListRow>
         rows={rows()}
         columns={columns()}
         loading={users.isPending}
@@ -162,7 +153,7 @@ export default function UsersPage() {
           <EmptyState
             icon={User}
             title="No directory users"
-            description="Users arrive from Microsoft Entra ID, Google Workspace or SCIM directory sync. Once a user is imported they appear here with their groups and devices."
+            description="Connect a directory provider to bring in users, groups and devices. People appear here after the first sync."
             action={
               <Show when={can("identity.read")}>
                 <LinkButton href={routes.tenant(params.tenantId).settingsDirectory()}>

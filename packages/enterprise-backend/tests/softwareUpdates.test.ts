@@ -1,7 +1,8 @@
 import type { Schema } from "effect";
-import { Effect, Exit, Fiber, Ref } from "effect";
+import { Deferred, Effect, Exit, Fiber, Ref } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
-import { describe, expect, it } from "vitest";
+import { TestClock } from "effect/testing";
+import { beforeAll, describe, expect, it } from "vitest";
 import { deriveSoftwareUpdate, parseSofaFeed } from "@mattrax/enterprise-domain";
 import type { EnterpriseDb } from "@mattrax/enterprise-core";
 import {
@@ -180,7 +181,50 @@ const countingFetch = (respond: () => Response | Promise<Response>) => {
   return { client: clientForFetch(fetchImpl), calls: () => calls };
 };
 
+/**
+ * The stale-while-revalidate path detaches its refresh. Capture that work and
+ * expose a Deferred that completes when it settles, so tests await the refresh
+ * itself instead of polling the database for a write that may not have landed.
+ */
+const trackBackground = () => {
+  const done = Deferred.makeUnsafe<void>();
+
+  return {
+    done,
+    run: (work: Effect.Effect<unknown>) => {
+      void Effect.runPromise(
+        work.pipe(
+          Effect.exit,
+          Effect.flatMap(() => Deferred.succeed(done, undefined)),
+        ),
+      );
+    },
+  };
+};
+
+/** Run an effect whose only timer is the fetch deadline on a virtual clock. */
+const runWithClock = <A>(effect: Effect.Effect<A>, started: Effect.Effect<void>) =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const fiber = yield* Effect.forkChild(effect, { startImmediately: true });
+      // Do not advance the clock before the operation has installed its virtual
+      // deadline. A single yieldNow is not a reliable gate under CPU load.
+      yield* started;
+      yield* TestClock.adjust("100 millis");
+      return yield* Fiber.join(fiber);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
 describe("software update feed cache", () => {
+  // The first real fetch/parse pays a one-off decoding cost. Pay it here so
+  // any test can be first under --sequence.shuffle.
+  beforeAll(async () => {
+    const { db } = makeFeedDb();
+    const warm = countingFetch(() => jsonResponse(feedBody()));
+
+    await runEffect(loadSoftwareUpdateCatalog(optionsFor(db, warm.client)));
+  });
+
   it("serves a fresh row from the configured URL without fetching", async () => {
     const configured = feedUrl();
 
@@ -281,7 +325,11 @@ describe("software update feed cache", () => {
     const { db, rows, selects } = makeFeedDb();
     let version = "26.7.2";
     const fetch = countingFetch(() => jsonResponse(feedBody(version)));
-    const options = optionsFor(db, fetch.client, { feedUrl: configured });
+    const background = trackBackground();
+    const options = optionsFor(db, fetch.client, {
+      feedUrl: configured,
+      background: background.run,
+    });
 
     await runEffect(loadSoftwareUpdateCatalog(options));
 
@@ -295,7 +343,8 @@ describe("software update feed cache", () => {
     expect(stale.error).toBeNull();
     expect(stale.catalog?.majors[0]?.latest.version).toBe("26.7.2");
 
-    await expect.poll(() => rows[0]?.fetchedAt?.getTime()).toBe(expiresAt.getTime());
+    await Effect.runPromise(Deferred.await(background.done));
+    expect(rows[0]?.fetchedAt?.getTime()).toBe(expiresAt.getTime());
 
     const fresh = await runEffect(
       loadSoftwareUpdateCatalog({ ...options, now: new Date(expiresAt.getTime() + 1) }),
@@ -308,23 +357,103 @@ describe("software update feed cache", () => {
     expect(selects()).toBe(1);
   });
 
+  it("joins revalidation when the host provides no keep-alive", async () => {
+    const configured = feedUrl();
+    const { db, rows } = makeFeedDb();
+    let version = "26.7.2";
+    const fetch = countingFetch(() => jsonResponse(feedBody(version)));
+    const options = optionsFor(db, fetch.client, { feedUrl: configured });
+
+    await runEffect(loadSoftwareUpdateCatalog(options));
+
+    version = "26.7.3";
+
+    const expiresAt = new Date(now.getTime() + 60_000);
+    const refreshed = await runEffect(loadSoftwareUpdateCatalog({ ...options, now: expiresAt }));
+
+    // Without a request-scoped keep-alive the request joins the refresh and
+    // returns the catalogue it just fetched, not the stale pre-refresh value.
+    expect(refreshed.stale).toBe(false);
+    expect(refreshed.catalog?.majors[0]?.latest.version).toBe("26.7.3");
+    expect(fetch.calls()).toBe(2);
+    expect(rows[0]?.fetchedAt?.getTime()).toBe(expiresAt.getTime());
+  });
+
+  it("bounds the join and hands a slow refresh to the fallback owner", async () => {
+    const configured = feedUrl();
+    const { db, rows } = makeFeedDb();
+    let version = "26.7.2";
+    let respond: () => Response | Promise<Response> = () => jsonResponse(feedBody(version));
+    const fetch = countingFetch(() => respond());
+    const options = optionsFor(db, fetch.client, {
+      feedUrl: configured,
+      timeoutMs: 5_000,
+    });
+
+    await runEffect(loadSoftwareUpdateCatalog(options));
+
+    version = "26.7.3";
+
+    const gate = Deferred.makeUnsafe<void>();
+    const backgroundStarted = Deferred.makeUnsafe<void>();
+    const backgroundFinished = Deferred.makeUnsafe<void>();
+    let responses = 0;
+
+    respond = async () => {
+      responses += 1;
+
+      // The first stale attempt is abandoned at the join deadline; the
+      // fallback starts a second attempt that owns the refresh.
+      if (responses >= 2) await Effect.runPromise(Deferred.succeed(backgroundStarted, undefined));
+
+      await Effect.runPromise(Deferred.await(gate));
+
+      if (responses >= 2) await Effect.runPromise(Deferred.succeed(backgroundFinished, undefined));
+
+      return jsonResponse(feedBody(version));
+    };
+
+    const expiresAt = new Date(now.getTime() + 60_000);
+    const startedAt = Date.now();
+    const state = await runEffect(loadSoftwareUpdateCatalog({ ...options, now: expiresAt }));
+    const elapsed = Date.now() - startedAt;
+
+    expect(state.stale).toBe(true);
+    expect(elapsed).toBeLessThan(2_000);
+
+    await Effect.runPromise(Deferred.await(backgroundStarted).pipe(Effect.timeout("2 seconds")));
+    await Effect.runPromise(Deferred.succeed(gate, undefined));
+    await Effect.runPromise(Deferred.await(backgroundFinished).pipe(Effect.timeout("2 seconds")));
+
+    // The fallback refresh published the new catalogue to the shared cache.
+    const freshest = await runEffect(
+      loadSoftwareUpdateCatalog({ ...options, now: new Date(expiresAt.getTime() + 1) }),
+    );
+
+    expect(freshest.stale).toBe(false);
+    expect(freshest.catalog?.majors[0]?.latest.version).toBe("26.7.3");
+    expect(rows[0]?.fetchedAt?.getTime()).toBe(expiresAt.getTime());
+  });
+
   it("single-flights revalidation for concurrent expired loads", async () => {
     const configured = feedUrl();
     const { db, rows, selects, writes } = makeFeedDb();
-    let releaseRefresh!: () => void;
-    const refreshGate = new Promise<void>((resolve) => {
-      releaseRefresh = resolve;
-    });
-    let calls = 0;
+    const refreshGate = Deferred.makeUnsafe<void>();
+    const refreshFetchStarted = Deferred.makeUnsafe<void>();
     let version = "26.7.2";
     const fetch = countingFetch(async () => {
-      calls++;
-
-      if (calls === 2) await refreshGate;
+      if (fetch.calls() === 2) {
+        await Effect.runPromise(Deferred.succeed(refreshFetchStarted, undefined));
+        await Effect.runPromise(Deferred.await(refreshGate));
+      }
 
       return jsonResponse(feedBody(version));
     });
-    const options = optionsFor(db, fetch.client, { feedUrl: configured });
+    const background = trackBackground();
+    const options = optionsFor(db, fetch.client, {
+      feedUrl: configured,
+      background: background.run,
+    });
 
     await runEffect(loadSoftwareUpdateCatalog(options));
 
@@ -342,13 +471,18 @@ describe("software update feed cache", () => {
     expect(states.every((state) => state.catalog?.majors[0]?.latest.version === "26.7.2")).toBe(
       true,
     );
-    await expect.poll(() => fetch.calls()).toBe(2);
+
+    // Wait for the single background fetch to start, then for the refresh to
+    // settle, rather than polling counters with an interval.
+    await Effect.runPromise(Deferred.await(refreshFetchStarted));
+    expect(fetch.calls()).toBe(2);
     expect(selects()).toBe(1);
     expect(writes()).toBe(1);
 
-    releaseRefresh();
+    await Effect.runPromise(Deferred.succeed(refreshGate, undefined));
+    await Effect.runPromise(Deferred.await(background.done));
 
-    await expect.poll(() => rows[0]?.fetchedAt?.getTime()).toBe(expiresAt.getTime());
+    expect(rows[0]?.fetchedAt?.getTime()).toBe(expiresAt.getTime());
     expect(fetch.calls()).toBe(2);
     expect(writes()).toBe(2);
   });
@@ -360,7 +494,11 @@ describe("software update feed cache", () => {
     const fetch = countingFetch(() =>
       down ? jsonResponse({ error: "down" }, 503) : jsonResponse(feedBody()),
     );
-    const options = optionsFor(db, fetch.client, { feedUrl: configured });
+    const background = trackBackground();
+    const options = optionsFor(db, fetch.client, {
+      feedUrl: configured,
+      background: background.run,
+    });
 
     await runEffect(loadSoftwareUpdateCatalog(options));
 
@@ -373,7 +511,8 @@ describe("software update feed cache", () => {
     expect(stale.stale).toBe(true);
     expect(stale.error).toBeNull();
 
-    await expect.poll(() => rows[0]?.lastError).toBe("http_503");
+    await Effect.runPromise(Deferred.await(background.done));
+    expect(rows[0]?.lastError).toBe("http_503");
 
     const suppressed = await runEffect(
       loadSoftwareUpdateCatalog({ ...options, now: new Date(expiresAt.getTime() + 1_000) }),
@@ -442,29 +581,26 @@ describe("software update feed cache", () => {
     const fetch = countingFetch(() =>
       down ? jsonResponse({ error: "down" }, 503) : jsonResponse(feedBody(version)),
     );
+    const background = trackBackground();
+    const optionsForUrl = (feedUrl: string) =>
+      optionsFor(db, fetch.client, { feedUrl, cache, background: background.run });
 
-    await runEffect(
-      loadSoftwareUpdateCatalog(optionsFor(db, fetch.client, { feedUrl: firstUrl, cache })),
-    );
+    await runEffect(loadSoftwareUpdateCatalog(optionsForUrl(firstUrl)));
 
     version = "26.7.3";
 
-    await runEffect(
-      loadSoftwareUpdateCatalog(optionsFor(db, fetch.client, { feedUrl: secondUrl, cache })),
-    );
+    await runEffect(loadSoftwareUpdateCatalog(optionsForUrl(secondUrl)));
 
     down = true;
 
     const expiresAt = new Date(now.getTime() + 60_000);
     const stale = await runEffect(
-      loadSoftwareUpdateCatalog({
-        ...optionsFor(db, fetch.client, { feedUrl: firstUrl, cache }),
-        now: expiresAt,
-      }),
+      loadSoftwareUpdateCatalog({ ...optionsForUrl(firstUrl), now: expiresAt }),
     );
 
     expect(stale.stale).toBe(true);
-    await expect.poll(() => rows[0]?.lastError).toBe("http_503");
+    await Effect.runPromise(Deferred.await(background.done));
+    expect(rows[0]?.lastError).toBe("http_503");
     expect(rows[0]?.sourceUrl).toBe(secondUrl);
     expect(rows[0]?.payload).toEqual(catalog("26.7.3"));
   });
@@ -472,7 +608,12 @@ describe("software update feed cache", () => {
   it("times out without throwing", async () => {
     const { db, rows } = makeFeedDb();
 
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
     const fetchImpl = ((_: RequestInfo | URL, init?: RequestInit) => {
+      markStarted();
       const signal = init?.signal;
 
       return new Promise<Response>((_, reject) => {
@@ -492,8 +633,9 @@ describe("software update feed cache", () => {
       });
     }) satisfies typeof globalThis.fetch;
 
-    const state = await runEffect(
-      loadSoftwareUpdateCatalog(optionsFor(db, clientForFetch(fetchImpl), { timeoutMs: 10 })),
+    const state = await runWithClock(
+      loadSoftwareUpdateCatalog(optionsFor(db, clientForFetch(fetchImpl), { timeoutMs: 1 })),
+      Effect.promise(() => started),
     );
 
     expect(state.error).toBe("timeout");
@@ -570,21 +712,25 @@ describe("software update feed cache", () => {
       },
     });
 
+    let releaseFetch!: () => void;
+    const fetchGate = new Promise<void>((resolve) => {
+      releaseFetch = resolve;
+    });
     const fetch = countingFetch(async () => {
-      await new Promise((resolve) => {
-        setTimeout(resolve, 20);
-      });
+      await fetchGate;
 
       return jsonResponse(feedBody("26.7.3"));
     });
 
     const options = optionsFor(db, fetch.client, { feedUrl: configured });
 
-    const [first, second] = await runEffect(
+    const loads = runEffect(
       Effect.all([loadSoftwareUpdateCatalog(options), loadSoftwareUpdateCatalog(options)], {
         concurrency: "unbounded",
       }),
     );
+    releaseFetch();
+    const [first, second] = await loads;
 
     expect(first.available).toBe(true);
     expect(second.available).toBe(true);
@@ -605,24 +751,26 @@ describe("software update feed cache", () => {
     expect(fetch.calls()).toBe(0);
   });
 
-  it("reports invalid JSON and an invalid feed without a catalog", async () => {
+  it("reports invalid JSON without a catalog", async () => {
     const invalidJson = countingFetch(() => new Response("not-json", { status: 200 }));
 
-    const first = await runEffect(
+    const state = await runEffect(
       loadSoftwareUpdateCatalog(optionsFor(makeFeedDb().db, invalidJson.client)),
     );
 
-    expect(first.error).toBe("invalid_json");
-    expect(first.catalog).toBeNull();
+    expect(state.error).toBe("invalid_json");
+    expect(state.catalog).toBeNull();
+  });
 
+  it("reports an invalid feed without a catalog", async () => {
     const invalidFeed = countingFetch(() => jsonResponse({}));
 
-    const second = await runEffect(
+    const state = await runEffect(
       loadSoftwareUpdateCatalog(optionsFor(makeFeedDb().db, invalidFeed.client)),
     );
 
-    expect(second.error).toBe("invalid_feed");
-    expect(second.catalog).toBeNull();
+    expect(state.error).toBe("invalid_feed");
+    expect(state.catalog).toBeNull();
   });
 
   it("returns database_error without fetching when the read fails", async () => {

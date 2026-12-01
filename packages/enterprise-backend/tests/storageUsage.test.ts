@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { R2Bucket, R2Object } from "@mattrax/enterprise-core";
 import { collectTenantStorageUsage } from "../src/Tenant/storageUsage.ts";
+import { runWithBucket } from "./helpers.js";
 
 const object = (key: string, size: number, uploaded: string, fileName?: string): R2Object => ({
   key,
@@ -45,10 +46,9 @@ describe("collectTenantStorageUsage", () => {
       object("__readiness/probe", 50, "2026-11-20T10:00:00Z"),
     ]);
 
-    const usage = await collectTenantStorageUsage(
+    const usage = await runWithBucket(
+      collectTenantStorageUsage("org-1", new Date("2026-11-22T00:00:00Z")),
       bucket,
-      "org-1",
-      new Date("2026-11-22T00:00:00Z"),
     );
 
     expect(usage.usedBytes).toBe(650);

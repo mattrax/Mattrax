@@ -1,4 +1,4 @@
-import { Effect, Schema } from "effect";
+import { Effect, Logger, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import { RecoveryRejected } from "@mattrax/enterprise-domain";
 import type { OutboundEmailMessage } from "@mattrax/email";
@@ -195,6 +195,120 @@ describe("break-glass recovery on a solo account", () => {
     expect(sent).toHaveLength(0);
   });
 
+  it("fails the request instead of reporting success when the proof email cannot be sent", async () => {
+    const { db, deps } = makeDeps();
+
+    await runEffect(requestAccountRecovery(deps, { email: "owner@example.com" }));
+    const prior = db.store.account_recovery[0]!;
+    deps.email = makeEmailTransport(async () => {
+      throw new Error("smtp is down");
+    });
+
+    await expect(
+      runEffect(requestAccountRecovery(deps, { email: "owner@example.com" })),
+    ).rejects.toMatchObject({
+      _tag: "EnterpriseInternal",
+      message: expect.stringContaining("could not send the account recovery email"),
+    });
+
+    // Delivery happens before any write: the earlier ceremony is untouched and
+    // no second pending row claims a link that never left the deployment.
+    expect(db.store.account_recovery).toHaveLength(1);
+    expect(db.store.account_recovery[0]).toMatchObject({
+      id: prior.id,
+      status: "pending_proof",
+      cancelledAt: null,
+    });
+    expect(db.store.account_audit_log).toHaveLength(1);
+  });
+
+  it("fails identically for known and unknown addresses when no mailer is configured", async () => {
+    const { deps } = makeDeps();
+    (deps as { email?: unknown }).email = undefined;
+
+    for (const email of ["owner@example.com", "nobody@example.com"]) {
+      await expect(runEffect(requestAccountRecovery(deps, { email }))).rejects.toMatchObject({
+        _tag: "EnterpriseInternal",
+        message: expect.stringContaining("requires email delivery"),
+      });
+    }
+  });
+
+  it("rolls back the request row when the recovery audit cannot be written", async () => {
+    const { db, deps } = makeDeps();
+    const originalInsert = db.insert;
+
+    db.insert = ((table: any) =>
+      table === schema.accountAuditLog
+        ? { values: () => Effect.fail(new Error("audit unavailable")) }
+        : originalInsert(table)) as typeof db.insert;
+
+    try {
+      await expect(
+        runEffect(requestAccountRecovery(deps, { email: "owner@example.com" })),
+      ).rejects.toMatchObject({
+        _tag: "EnterpriseInternal",
+        message: "Account recovery could not be started. Try again shortly.",
+      });
+    } finally {
+      db.insert = originalInsert;
+    }
+
+    expect(db.store.account_recovery).toHaveLength(0);
+    expect(db.store.account_audit_log).toHaveLength(0);
+  });
+
+  it("logs only a safe failure tag when the recovery write fails", async () => {
+    const { db, deps } = makeDeps();
+    const messages: Array<unknown> = [];
+    const logger = Logger.make((options) => messages.push(options.message));
+    const originalTransaction = db.transaction;
+
+    db.transaction = (() =>
+      Effect.fail(
+        new Error("insert into account_recovery failed for owner@example.com"),
+      )) as typeof db.transaction;
+
+    try {
+      await expect(
+        runEffect(
+          requestAccountRecovery(deps, { email: "owner@example.com" }).pipe(
+            Effect.provide(Logger.layer([logger])),
+          ),
+        ),
+      ).rejects.toMatchObject({ _tag: "EnterpriseInternal" });
+    } finally {
+      db.transaction = originalTransaction;
+    }
+
+    expect(JSON.stringify(messages)).not.toContain("owner@example.com");
+    expect(JSON.stringify(messages)).toContain("unknown");
+  });
+
+  it("fails cancellation when its audit cannot be written", async () => {
+    const { db, sent, deps } = makeDeps();
+
+    await runEffect(requestAccountRecovery(deps, { email: "owner@example.com" }));
+    const proof = tokenFrom(sent, "owner@example.com");
+    const originalInsert = db.insert;
+
+    db.insert = ((table: any) =>
+      table === schema.accountAuditLog
+        ? { values: () => Effect.fail(new Error("audit unavailable")) }
+        : originalInsert(table)) as typeof db.insert;
+
+    try {
+      await expect(
+        runEffect(cancelAccountRecovery(deps, { token: proof })),
+      ).rejects.toMatchObject({
+        _tag: "EnterpriseInternal",
+        message: "The recovery request could not be cancelled. Try again shortly.",
+      });
+    } finally {
+      db.insert = originalInsert;
+    }
+  });
+
   it("rejects a proof link after the thirty-minute window", async () => {
     const { sent, deps, db } = makeDeps();
 
@@ -339,8 +453,7 @@ describe("break-glass recovery approval", () => {
       link.match(/recover\/complete\?token=([^\s]+)/)?.[1] ?? "",
     );
 
-    expect(completionToken).toEqual(expect.any(String));
-    expect(completionToken).not.toBe("");
+    expect(completionToken).toEqual(expect.stringMatching(/^[A-Za-z0-9_-]{43}$/));
 
     await expect(
       runEffect(redeemRecoveryToken(db, completionToken, new Date(start))),

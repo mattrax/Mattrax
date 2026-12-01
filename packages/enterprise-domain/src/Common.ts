@@ -1,6 +1,15 @@
+import { AccountId, DeploymentId } from "@mattrax/crypto";
 import { Schema } from "effect";
 import { WebhookDeliveryStatus } from "./webhooks.js";
-import { NullableString } from "./Errors.js";
+
+/**
+ * Request headers as a plain record.
+ *
+ * Node adapters and tests provide this shape while the platform provides a
+ * `Headers` instance. Keeping one alias means the auth, precondition and audit
+ * layers cannot drift on whether a header value may be repeated.
+ */
+export type HeaderRecord = Readonly<Record<string, string | string[] | undefined>>;
 
 export const DuplicateRequest = Schema.Struct({ name: Schema.optional(Schema.String) });
 
@@ -25,14 +34,16 @@ export const BulkUpdateResult = Schema.Struct({
   failed: Schema.Array(Schema.Struct({ id: Schema.String, reason: Schema.String })),
 });
 
+export type BulkUpdateResult = typeof BulkUpdateResult.Type;
+
 /** Upper bound for one bulk member request; the dashboard selects client-side. */
 export const BULK_MEMBER_LIMIT = 500;
 
 export const PolicyDeploymentInfo = Schema.Struct({
-  id: Schema.String,
+  id: DeploymentId.schema,
   version: Schema.Number,
   createdAt: Schema.String,
-  createdByAccountId: Schema.optional(NullableString),
+  createdByAccountId: Schema.optional(Schema.NullOr(AccountId.schema)),
 });
 
 export const PolicyDeploymentsResponse = Schema.Struct({

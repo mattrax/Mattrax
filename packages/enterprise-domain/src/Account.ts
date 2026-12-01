@@ -1,6 +1,8 @@
+import { LoginAttemptId, TenantId } from "@mattrax/crypto";
 import { Schema } from "effect";
 import { AuditLogEntry } from "./Audit.js";
 import { AuditSearchResponse } from "./Audit.js";
+import { EmailAddress } from "./Email.js";
 import { NullableString } from "./Errors.js";
 import { AccountInfo, MeResponse } from "./Tenant.js";
 import { CredentialScope, Permission } from "./rbac.js";
@@ -8,7 +10,7 @@ import { CredentialScope, Permission } from "./rbac.js";
 export const AcceptInvitationRequest = Schema.Struct({ token: Schema.String });
 
 export const AcceptInvitationResponse = Schema.Struct({
-  tenantId: Schema.String,
+  tenantId: TenantId.schema,
   alreadyMember: Schema.Boolean,
 });
 
@@ -149,7 +151,7 @@ export const UpdateMeRequest = Schema.Struct({
    * browser's last-used tenant; the account must be a member of any non-null
    * value.
    */
-  defaultTenantId: Schema.optional(NullableString),
+  defaultTenantId: Schema.optional(Schema.NullOr(TenantId.schema)),
 });
 
 export type UpdateMeRequest = typeof UpdateMeRequest.Type;
@@ -197,7 +199,7 @@ export type AccountDeletionBlocker = typeof AccountDeletionBlocker.Type;
 
 /** The tenant that would be torn down with the account. */
 export const AccountDeletionTenant = Schema.Struct({
-  id: Schema.String,
+  id: TenantId.schema,
   name: Schema.String,
   slug: Schema.String,
   memberCount: Schema.Number,
@@ -229,7 +231,7 @@ export const AccountDeletionResponse = Schema.Struct({
   /** Tenants torn down in the same operation, in the order they were removed. */
   deletedTenants: Schema.Array(
     Schema.Struct({
-      id: Schema.String,
+      id: TenantId.schema,
       name: Schema.String,
     }),
   ),
@@ -239,7 +241,7 @@ export type AccountDeletionResponse = typeof AccountDeletionResponse.Type;
 
 export const AuthUser = AccountInfo;
 
-export const ChangeEmailRequest = Schema.Struct({ newEmail: Schema.String });
+export const ChangeEmailRequest = Schema.Struct({ newEmail: EmailAddress });
 
 export const VerifyEmailChangeRequest = Schema.Struct({ token: Schema.String });
 
@@ -260,7 +262,7 @@ export const ApiTokenInfo = Schema.Struct({
   scopes: Schema.Array(ApiTokenScope),
   /** The canonical permission ceiling; `scopes` keeps the stored spelling. */
   permissions: Schema.Array(Permission),
-  tenantId: Schema.optional(NullableString),
+  tenantId: Schema.optional(Schema.NullOr(TenantId.schema)),
   createdAt: Schema.String,
   updatedAt: Schema.String,
   lastUsedAt: Schema.optional(NullableString),
@@ -281,7 +283,7 @@ export const CreateApiTokenRequest = Schema.Struct({
    */
   permissions: Schema.optional(Schema.Array(Permission)),
   /** Restricts the token to a single tenant; omit for all current memberships. */
-  tenantId: Schema.optional(NullableString),
+  tenantId: Schema.optional(Schema.NullOr(TenantId.schema)),
 });
 
 export const CreateApiTokenResponse = Schema.Struct({ token: Schema.String, item: ApiTokenInfo });
@@ -393,7 +395,7 @@ export type LoginAttemptFailure = typeof LoginAttemptFailure.Type;
 
 /** One row of the account's own login history. */
 export const LoginAttemptInfo = Schema.Struct({
-  id: Schema.String,
+  id: LoginAttemptId.schema,
   createdAt: Schema.String,
   success: Schema.Boolean,
   /** Primary proof that signed the session in. */

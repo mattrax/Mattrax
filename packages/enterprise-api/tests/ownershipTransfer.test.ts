@@ -10,7 +10,14 @@ import { createEnterpriseService } from "@mattrax/enterprise-api";
 import { makeEmailTransport } from "@mattrax/enterprise-backend";
 import { permissionForMethod } from "@mattrax/enterprise-identity";
 import type { OutboundEmailMessage } from "@mattrax/email";
-import { makeDb, request, runEffect, schema } from "./helpers.js";
+import {
+  makeDb,
+  request,
+  runEffect,
+  schema,
+  makeTestR2,
+  makeTestEnterpriseConfig,
+} from "./helpers.js";
 
 const origin = "https://enterprise.test";
 
@@ -66,17 +73,19 @@ const makeContext = (options: { db?: any; user?: Partial<TestUser> } = {}) => {
     requireStepUp: () => Effect.void,
   };
 
-  const service = createEnterpriseService({
-    db,
-    schema,
-    origin,
-    // SAFETY: these tests never reach R2; the service only stores the binding.
-    storage: {} as any,
-    // SAFETY: the fake implements only the auth methods these tests exercise.
-    auth: auth as any,
-    authSecret: "enterprise-test-secret",
-    email,
-  });
+  const service = createEnterpriseService(
+    makeTestEnterpriseConfig({
+      db,
+      schema,
+      origin,
+      // SAFETY: these tests never reach R2; the service only stores the binding.
+      r2: makeTestR2(),
+      // SAFETY: the fake implements only the auth methods these tests exercise.
+      auth: auth as any,
+      authSecret: "enterprise-test-secret",
+      email,
+    }),
+  );
 
   return { db, service, user, sent, headers: { cookie: "mattrax_session=test" } };
 };
@@ -166,7 +175,7 @@ describe("tenant ownership transfer", () => {
       acceptedAt: null,
       cancelledAt: null,
     });
-    expect(row.tokenHash).toEqual(expect.any(String));
+    expect(row.tokenHash).toEqual(expect.stringMatching(/^[0-9a-f]{64}$/));
     expect(row.tokenHash).not.toBe(tokenFrom(created.acceptUrl));
 
     expect(owner.sent).toHaveLength(0);
@@ -751,7 +760,9 @@ describe("tenant ownership transfer", () => {
   });
 
   it("lets a target with a custom role cancel without members.write access", async () => {
-    expect(permissionForMethod("cancelTenantOwnershipTransfer")).toBeUndefined();
+    // The endpoint is tenant-scoped (the handler calls requireTenant read), but
+    // cancelling does not require member-management rights.
+    expect(permissionForMethod("cancelTenantOwnershipTransfer")).toBe("tenant.read");
 
     const owner = makeContext();
     const tenant = await createTenant(owner, "acme");

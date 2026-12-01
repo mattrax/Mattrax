@@ -1,4 +1,5 @@
 import { useParams, useSearchParams } from "@solidjs/router";
+import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useNavigate } from "~/lib/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { Effect, Match, Option, Schema } from "effect";
@@ -13,12 +14,12 @@ import {
   QueryError,
   SkeletonRows,
 } from "~/components/mdm/common";
-import { Badge } from "~/components/ui/badge";
-import { Button } from "~/components/ui/button";
-import { Input } from "~/components/ui/input";
-import { CheckCircle2, CircleAlert, Info } from "~/components/ui/icons";
+import { Badge } from "@mattrax/ui";
+import { Button } from "@mattrax/ui";
+import { Input } from "@mattrax/ui";
+import { CheckCircle2, CircleAlert, Info } from "~/components/ui/app-icons";
 import { toast } from "~/components/toast";
-import { enterprise, enterpriseKeys } from "~/lib/enterprise";
+import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import {
   mobileconfigFromBytes,
@@ -35,6 +36,8 @@ import type {
   PolicyImportTarget,
 } from "~/lib/policy-import";
 import { AccessDenied, useCan } from "~/lib/permissions";
+import { preloadPageWithPermissions } from "~/lib/route-preload";
+import { queryClient } from "~/lib/query-client";
 import { handleStaleWriteWithToast } from "~/lib/stale-write-toast";
 
 const ImportTargetSchema = Schema.Struct({
@@ -85,6 +88,23 @@ function settledQueryData<T>(query: {
 }): T | undefined {
   return query.isSuccess ? query.data : undefined;
 }
+
+export const route = {
+  preload: (args: RoutePreloadFuncArgs) => {
+    const { tenantId } = args.params;
+    const policy = args.location.query.policy;
+    const policyId = Array.isArray(policy) ? policy[0] : policy;
+
+    if (!tenantId || !policyId) return;
+
+    return preloadPageWithPermissions(args, [
+      {
+        permission: "policies.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.item(tenantId, "policy", policyId)),
+      },
+    ]);
+  },
+};
 
 export default function ImportPolicyPage() {
   const params = useParams();
@@ -336,7 +356,6 @@ export default function ImportPolicyPage() {
           ← {row() ? "Back to policy" : "Back to policies"}
         </a>
         <PageHeader
-          eyebrow="Policies"
           title={row() ? `Import into ${row()!.name}` : "Import policy"}
           description={
             row()

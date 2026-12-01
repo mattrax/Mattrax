@@ -16,7 +16,13 @@ import {
   enterpriseAccountHandlers,
   enterpriseHandlers,
 } from "@mattrax/enterprise-api";
-import { makeDb, makeHttpHandler, schema } from "./helpers.js";
+import {
+  makeDb,
+  makeHttpHandler,
+  schema,
+  makeTestR2,
+  makeTestEnterpriseConfig,
+} from "./helpers.js";
 import { enterpriseSecurityHeaders } from "../../../apps/web/src/lib/enterprise-headers.ts";
 
 const origin = "https://enterprise.test";
@@ -45,7 +51,6 @@ const accountRow = () => ({
   email,
   emailVerified: true,
   disabled: false,
-  superadmin: false,
   source: "manual",
   welcomeEmailSentAt: null,
   defaultTenantId: null,
@@ -183,15 +188,17 @@ const makeAuthHandler = async (
       return realAuth.requireStepUp(request, action);
     },
   };
-  const service = createEnterpriseService({
-    db,
-    schema,
-    origin,
-    // SAFETY: account deletion with no tenant never reaches storage.
-    storage: {} as any,
-    auth,
-    authSecret,
-  });
+  const service = createEnterpriseService(
+    makeTestEnterpriseConfig({
+      db,
+      schema,
+      origin,
+      // SAFETY: account deletion with no tenant never reaches storage.
+      r2: makeTestR2(),
+      auth,
+      authSecret,
+    }),
+  );
   const api = HttpApi.make("AccountAuthHttpTest").add(enterpriseApi).add(enterpriseAccountApi);
   const layer = HttpApiBuilder.layer(api).pipe(
     Layer.provide(
@@ -202,7 +209,7 @@ const makeAuthHandler = async (
         ),
       ),
     ),
-    Layer.provide(Layer.succeed(EnterpriseService, service as any)),
+    Layer.provide(Layer.succeed(EnterpriseService, service)),
     Layer.provide(HttpRouter.layer),
     Layer.provide(HttpServer.layerServices),
   );
@@ -228,31 +235,25 @@ const jsonHeaders = (headers: Record<string, string>) => ({
   "content-type": "application/json",
 });
 
-const createTokenAliases = [
-  "/api/v1/account/api-tokens",
-  "/API/V1/ACCOUNT/API-TOKENS",
-  "/api//v1//account//api-tokens",
-  "/api/v1/account/api-tokens/",
-  "/api/v1/%61ccount/api-tokens",
-  "/api/%76%31/%41CCOUNT/API-TOKENS/",
-  "/api/v1/account/api-tokens;jsessionid=dummy",
-];
-
-const deleteAliases = [
-  "/api/v1/me",
-  "/API/V1/ME",
-  "/api//v1//me",
-  "/api/v1/me/",
-  "/api/v1/%6De",
-  "/api/%76%31/ME/",
-  "/api/v1/me;jsessionid=dummy",
-];
-
 describe("native-router account authentication", () => {
-  it.each(createTokenAliases)("denies OAuth API-token creation through %s", async (path) => {
+  it("rejects an invalid email-change address at the API boundary", async () => {
+    const { handler, db } = await makeAuthHandler();
+    const response = await handler(
+      new Request(`http://localhost/api/v1/account/email-change`, {
+        method: "POST",
+        headers: jsonHeaders(sessionHeaders("POST")),
+        body: JSON.stringify({ newEmail: "nonsense" }),
+      }),
+    );
+
+    expect(response.status).toBe(400);
+    expect(db.store.account_email_change).toHaveLength(0);
+  });
+
+  it("denies OAuth API-token creation through canonical path", async () => {
     const { handler, db, rawOAuthToken } = await makeAuthHandler({ credential: "oauth" });
     const response = await handler(
-      new Request(`http://localhost${path}`, {
+      new Request(`http://localhost/api/v1/account/api-tokens`, {
         method: "POST",
         headers: jsonHeaders(bearerHeaders(rawOAuthToken)),
         body: JSON.stringify({ name: "Escalated token" }),
@@ -264,10 +265,196 @@ describe("native-router account authentication", () => {
     expect(db.store.account_api_token).toHaveLength(0);
   });
 
-  it.each(deleteAliases)("denies a read-only token deletion through %s", async (path) => {
+  it("denies OAuth API-token creation through uppercase path", async () => {
+    const { handler, db, rawOAuthToken } = await makeAuthHandler({ credential: "oauth" });
+    const response = await handler(
+      new Request(`http://localhost/API/V1/ACCOUNT/API-TOKENS`, {
+        method: "POST",
+        headers: jsonHeaders(bearerHeaders(rawOAuthToken)),
+        body: JSON.stringify({ name: "Escalated token" }),
+      }),
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({ _tag: "EnterpriseForbidden" });
+    expect(db.store.account_api_token).toHaveLength(0);
+  });
+
+  it("denies OAuth API-token creation through doubled slashes", async () => {
+    const { handler, db, rawOAuthToken } = await makeAuthHandler({ credential: "oauth" });
+    const response = await handler(
+      new Request(`http://localhost/api//v1//account//api-tokens`, {
+        method: "POST",
+        headers: jsonHeaders(bearerHeaders(rawOAuthToken)),
+        body: JSON.stringify({ name: "Escalated token" }),
+      }),
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({ _tag: "EnterpriseForbidden" });
+    expect(db.store.account_api_token).toHaveLength(0);
+  });
+
+  it("denies OAuth API-token creation through trailing slash", async () => {
+    const { handler, db, rawOAuthToken } = await makeAuthHandler({ credential: "oauth" });
+    const response = await handler(
+      new Request(`http://localhost/api/v1/account/api-tokens/`, {
+        method: "POST",
+        headers: jsonHeaders(bearerHeaders(rawOAuthToken)),
+        body: JSON.stringify({ name: "Escalated token" }),
+      }),
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({ _tag: "EnterpriseForbidden" });
+    expect(db.store.account_api_token).toHaveLength(0);
+  });
+
+  it("denies OAuth API-token creation through a percent-encoded segment", async () => {
+    const { handler, db, rawOAuthToken } = await makeAuthHandler({ credential: "oauth" });
+    const response = await handler(
+      new Request(`http://localhost/api/v1/%61ccount/api-tokens`, {
+        method: "POST",
+        headers: jsonHeaders(bearerHeaders(rawOAuthToken)),
+        body: JSON.stringify({ name: "Escalated token" }),
+      }),
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({ _tag: "EnterpriseForbidden" });
+    expect(db.store.account_api_token).toHaveLength(0);
+  });
+
+  it("denies OAuth API-token creation through percent-encoded uppercase segments", async () => {
+    const { handler, db, rawOAuthToken } = await makeAuthHandler({ credential: "oauth" });
+    const response = await handler(
+      new Request(`http://localhost/api/%76%31/%41CCOUNT/API-TOKENS/`, {
+        method: "POST",
+        headers: jsonHeaders(bearerHeaders(rawOAuthToken)),
+        body: JSON.stringify({ name: "Escalated token" }),
+      }),
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({ _tag: "EnterpriseForbidden" });
+    expect(db.store.account_api_token).toHaveLength(0);
+  });
+
+  it("denies OAuth API-token creation through a matrix-parameter suffix", async () => {
+    const { handler, db, rawOAuthToken } = await makeAuthHandler({ credential: "oauth" });
+    const response = await handler(
+      new Request(`http://localhost/api/v1/account/api-tokens;jsessionid=dummy`, {
+        method: "POST",
+        headers: jsonHeaders(bearerHeaders(rawOAuthToken)),
+        body: JSON.stringify({ name: "Escalated token" }),
+      }),
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({ _tag: "EnterpriseForbidden" });
+    expect(db.store.account_api_token).toHaveLength(0);
+  });
+
+  it("denies a read-only token deletion through canonical path", async () => {
     const { handler, db, rawToken } = await makeAuthHandler({ credential: "read-token" });
     const response = await handler(
-      new Request(`http://localhost${path}`, {
+      new Request(`http://localhost/api/v1/me`, {
+        method: "DELETE",
+        headers: jsonHeaders(bearerHeaders(rawToken)),
+        body: JSON.stringify({ confirmEmail: email }),
+      }),
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({ _tag: "EnterpriseForbidden" });
+    expect(db.store.account).toHaveLength(1);
+    expect(db.store.account_api_token[0]).toMatchObject({ revokedAt: null });
+  });
+
+  it("denies a read-only token deletion through uppercase path", async () => {
+    const { handler, db, rawToken } = await makeAuthHandler({ credential: "read-token" });
+    const response = await handler(
+      new Request(`http://localhost/API/V1/ME`, {
+        method: "DELETE",
+        headers: jsonHeaders(bearerHeaders(rawToken)),
+        body: JSON.stringify({ confirmEmail: email }),
+      }),
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({ _tag: "EnterpriseForbidden" });
+    expect(db.store.account).toHaveLength(1);
+    expect(db.store.account_api_token[0]).toMatchObject({ revokedAt: null });
+  });
+
+  it("denies a read-only token deletion through doubled slashes", async () => {
+    const { handler, db, rawToken } = await makeAuthHandler({ credential: "read-token" });
+    const response = await handler(
+      new Request(`http://localhost/api//v1//me`, {
+        method: "DELETE",
+        headers: jsonHeaders(bearerHeaders(rawToken)),
+        body: JSON.stringify({ confirmEmail: email }),
+      }),
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({ _tag: "EnterpriseForbidden" });
+    expect(db.store.account).toHaveLength(1);
+    expect(db.store.account_api_token[0]).toMatchObject({ revokedAt: null });
+  });
+
+  it("denies a read-only token deletion through trailing slash", async () => {
+    const { handler, db, rawToken } = await makeAuthHandler({ credential: "read-token" });
+    const response = await handler(
+      new Request(`http://localhost/api/v1/me/`, {
+        method: "DELETE",
+        headers: jsonHeaders(bearerHeaders(rawToken)),
+        body: JSON.stringify({ confirmEmail: email }),
+      }),
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({ _tag: "EnterpriseForbidden" });
+    expect(db.store.account).toHaveLength(1);
+    expect(db.store.account_api_token[0]).toMatchObject({ revokedAt: null });
+  });
+
+  it("denies a read-only token deletion through a percent-encoded segment", async () => {
+    const { handler, db, rawToken } = await makeAuthHandler({ credential: "read-token" });
+    const response = await handler(
+      new Request(`http://localhost/api/v1/%6De`, {
+        method: "DELETE",
+        headers: jsonHeaders(bearerHeaders(rawToken)),
+        body: JSON.stringify({ confirmEmail: email }),
+      }),
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({ _tag: "EnterpriseForbidden" });
+    expect(db.store.account).toHaveLength(1);
+    expect(db.store.account_api_token[0]).toMatchObject({ revokedAt: null });
+  });
+
+  it("denies a read-only token deletion through percent-encoded uppercase segments", async () => {
+    const { handler, db, rawToken } = await makeAuthHandler({ credential: "read-token" });
+    const response = await handler(
+      new Request(`http://localhost/api/%76%31/ME/`, {
+        method: "DELETE",
+        headers: jsonHeaders(bearerHeaders(rawToken)),
+        body: JSON.stringify({ confirmEmail: email }),
+      }),
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({ _tag: "EnterpriseForbidden" });
+    expect(db.store.account).toHaveLength(1);
+    expect(db.store.account_api_token[0]).toMatchObject({ revokedAt: null });
+  });
+
+  it("denies a read-only token deletion through a matrix-parameter suffix", async () => {
+    const { handler, db, rawToken } = await makeAuthHandler({ credential: "read-token" });
+    const response = await handler(
+      new Request(`http://localhost/api/v1/me;jsessionid=dummy`, {
         method: "DELETE",
         headers: jsonHeaders(bearerHeaders(rawToken)),
         body: JSON.stringify({ confirmEmail: email }),

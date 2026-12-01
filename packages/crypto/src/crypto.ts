@@ -1,4 +1,35 @@
-import { Data, Effect } from "effect";
+import { Data, Effect, Schema } from "effect";
+
+/** Compact opaque identifier for rows and external references. */
+export const newId = (): string => crypto.randomUUID().replaceAll("-", "").slice(0, 24);
+
+/**
+ * The private RSA JSON Web Key stored for an APNs signing certificate.
+ *
+ * The value is encrypted at rest, so what comes back is untrusted text. Decode
+ * it instead of asserting `JsonWebKey`: a truncated, symmetric or non-RSA key
+ * then fails at the storage boundary rather than inside
+ * `crypto.subtle.importKey`. Only the fields Web Crypto needs are modelled;
+ * unrelated members are dropped so a stored key cannot smuggle extra
+ * properties into `importKey`.
+ */
+export const ApnsPrivateKeyJwk = Schema.Struct({
+  kty: Schema.Literal("RSA"),
+  n: Schema.String,
+  e: Schema.String,
+  d: Schema.String,
+  p: Schema.optional(Schema.String),
+  q: Schema.optional(Schema.String),
+  dp: Schema.optional(Schema.String),
+  dq: Schema.optional(Schema.String),
+  qi: Schema.optional(Schema.String),
+  alg: Schema.optional(Schema.String),
+  kid: Schema.optional(Schema.String),
+  use: Schema.optional(Schema.String),
+  ext: Schema.optional(Schema.Boolean),
+});
+
+export type ApnsPrivateKeyJwk = typeof ApnsPrivateKeyJwk.Type;
 
 const ALGORITHM: RsaHashedKeyGenParams = {
   name: "RSASSA-PKCS1-v1_5",
@@ -125,6 +156,15 @@ export async function hmacSha256Hex(secret: string, message: string): Promise<st
   return bytesToHex(await crypto.subtle.sign("HMAC", key, encoder.encode(message)));
 }
 
+/** Base64url (unpadded) encoding for raw bytes. */
+export function bytesToBase64Url(bytes: Uint8Array): string {
+  let binary = "";
+
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+
+  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+}
+
 /** Constant-time comparison for hex/ASCII signatures. */
 export function constantTimeEqual(left: string, right: string): boolean {
   const a = encoder.encode(left);
@@ -242,6 +282,15 @@ export const PASSPHRASE_PBKDF2_ITERATIONS = 600_000;
  */
 export const PASSPHRASE_PBKDF2_MIN_ITERATIONS = 100_000;
 
+/**
+ * The message {@link openWithPassphrase} reports when AES-GCM rejects the key.
+ * It covers a wrong passphrase and a modified envelope alike: the cipher cannot
+ * distinguish them, and callers that must branch on the cause compare this
+ * constant rather than a copied literal.
+ */
+export const WRONG_PASSPHRASE_MESSAGE =
+  "The passphrase is incorrect or the archive has been modified";
+
 const PASSPHRASE_SALT_BYTES = 16;
 const PASSPHRASE_IV_BYTES = 12;
 const PASSPHRASE_MAX_ITERATIONS = 5_000_000;
@@ -249,24 +298,31 @@ const PASSPHRASE_AAD = encoder.encode(
   `mattrax-passphrase-envelope:v${PASSPHRASE_ENVELOPE_VERSION}`,
 );
 
-export type PassphraseEnvelope = {
+/**
+ * The envelope's encoded shape. This is the parse boundary for untrusted
+ * archive/JSON input; `assertPassphraseEnvelope` still enforces the semantic
+ * limits (version, work factor and base64 lengths) before any key is derived.
+ */
+export const PassphraseEnvelopeSchema = Schema.Struct({
   /** Envelope format version; readers must reject versions they do not know. */
-  readonly version: number;
-  readonly kdf: {
-    readonly name: "PBKDF2";
-    readonly hash: "SHA-256";
-    readonly iterations: number;
+  version: Schema.Number,
+  kdf: Schema.Struct({
+    name: Schema.Literal("PBKDF2"),
+    hash: Schema.Literal("SHA-256"),
+    iterations: Schema.Number,
     /** Base64-encoded random salt. */
-    readonly salt: string;
-  };
-  readonly cipher: {
-    readonly name: "AES-GCM";
+    salt: Schema.String,
+  }),
+  cipher: Schema.Struct({
+    name: Schema.Literal("AES-GCM"),
     /** Base64-encoded 96-bit nonce. */
-    readonly iv: string;
-  };
+    iv: Schema.String,
+  }),
   /** Base64-encoded AES-GCM ciphertext, including the authentication tag. */
-  readonly ciphertext: string;
-};
+  ciphertext: Schema.String,
+});
+
+export type PassphraseEnvelope = typeof PassphraseEnvelopeSchema.Type;
 
 /** Decode standard base64 and reject input that is not canonical base64. */
 const strictBase64ToBytes = (value: string): Uint8Array => {
@@ -411,7 +467,7 @@ export async function openWithPassphrase(
       toArrayBuffer(strictBase64ToBytes(envelope.ciphertext)),
     );
   } catch {
-    throw new Error("The passphrase is incorrect or the archive has been modified");
+    throw new Error(WRONG_PASSPHRASE_MESSAGE);
   }
 
   return new TextDecoder().decode(plaintext);

@@ -1,11 +1,15 @@
+import { DeviceId, GroupId } from "@mattrax/crypto";
 import { useParams } from "@solidjs/router";
+import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
-import { Page, PageHeader, Panel, QueryError, formatDate } from "~/components/mdm/common";
-import { Badge } from "~/components/ui/badge";
-import { Button } from "~/components/ui/button";
-import { Input, Label, Textarea } from "~/components/ui/input";
-import { toast } from "~/components/toast";
+import { Page, PageHeader, Panel, QueryError } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
+import { Badge } from "@mattrax/ui";
+import { Button } from "@mattrax/ui";
+import { Input, Label, Textarea } from "@mattrax/ui";
+import ConfirmDialog from "~/components/ui/confirm-dialog";
+import { toast, toastFailure } from "~/components/toast";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
 import type { RestrictedSoftwareAssignmentInfo, RestrictedSoftwareDetail } from "~/lib/enterprise";
 import {
@@ -23,6 +27,8 @@ import {
 } from "@mattrax/enterprise-domain/client";
 import { useNavigate } from "~/lib/navigation";
 import { AccessDenied, useCan } from "~/lib/permissions";
+import { preloadPageWithPermissions } from "~/lib/route-preload";
+import { queryClient } from "~/lib/query-client";
 import { restrictedSoftwareQueryAccess } from "./query-access";
 
 type Draft = {
@@ -75,6 +81,39 @@ function settledQueryData<T>(query: {
   return query.isSuccess ? query.data : undefined;
 }
 
+export const route = {
+  preload: (args: RoutePreloadFuncArgs) => {
+    const { tenantId, ruleId } = args.params;
+
+    if (!tenantId || !ruleId) return;
+
+    return preloadPageWithPermissions(args, [
+      ...(ruleId === "new"
+        ? []
+        : [
+            {
+              permission: "restricted_software.read" as const,
+              load: () =>
+                queryClient.ensureQueryData(
+                  enterpriseQueries.restrictedSoftwareRule(tenantId, ruleId),
+                ),
+            },
+          ]),
+      {
+        // The scope pickers load the tenant's device and group lists.
+        allPermissions: [
+          "restricted_software.read",
+          "restricted_software.write",
+          "devices.read",
+          "groups.read",
+        ],
+        load: () =>
+          queryClient.ensureQueryData(enterpriseQueries.restrictedSoftwareTargets(tenantId)),
+      },
+    ]);
+  },
+};
+
 export default function RestrictedSoftwareEditorPage() {
   const { can } = useCan();
 
@@ -125,6 +164,7 @@ function RestrictedSoftwareEditor() {
   const [targetType, setTargetType] = createSignal<"device" | "group">("device");
   const [targetId, setTargetId] = createSignal("");
   const [targetMode, setTargetMode] = createSignal<"include" | "exclude">("include");
+  const [confirmDelete, setConfirmDelete] = createSignal(false);
 
   createEffect(
     () => settledQueryData(detail),
@@ -207,6 +247,7 @@ function RestrictedSoftwareEditor() {
   });
 
   const save = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: async () => {
       const body = payload();
 
@@ -240,11 +281,12 @@ function RestrictedSoftwareEditor() {
       });
     },
     onError: (error) => {
-      toast.error("Could not save the rule", { description: String(error) });
+      toastFailure("Could not save the rule", error, "Try again in a moment.");
     },
   }));
 
   const saveAssignments = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: async () => {
       if (isNew()) return;
 
@@ -276,11 +318,12 @@ function RestrictedSoftwareEditor() {
       toast.success("Scope saved");
     },
     onError: (error) => {
-      toast.error("Could not save scope", { description: String(error) });
+      toastFailure("Could not save scope", error, "Try again in a moment.");
     },
   }));
 
   const remove = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.deleteRestrictedSoftware(params.tenantId, params.ruleId),
     onSuccess: () => {
       navigate(`/t/${params.tenantId}/restricted-software`);
@@ -290,9 +333,6 @@ function RestrictedSoftwareEditor() {
       });
       toast.success("Rule deleted");
     },
-    onError: (error) => {
-      toast.error("Could not delete the rule", { description: String(error) });
-    },
   }));
 
   const addTarget = () => {
@@ -300,10 +340,13 @@ function RestrictedSoftwareEditor() {
 
     if (!id) return;
 
+    const targetIdValue =
+      targetType() === "device" ? DeviceId.fromParam(id) : GroupId.fromParam(id);
+
     setAssignments((current) => {
-      if (current.some((row) => row.targetType === targetType() && row.targetId === id))
+      if (current.some((row) => row.targetType === targetType() && row.targetId === targetIdValue))
         return current.map((row) =>
-          row.targetType === targetType() && row.targetId === id
+          row.targetType === targetType() && row.targetId === targetIdValue
             ? { ...row, mode: targetMode() }
             : row,
         );
@@ -314,7 +357,7 @@ function RestrictedSoftwareEditor() {
         ...current,
         {
           targetType: targetType(),
-          targetId: id,
+          targetId: targetIdValue,
           mode: targetMode(),
           name: option?.name ?? id,
         },
@@ -327,12 +370,16 @@ function RestrictedSoftwareEditor() {
     <Show when={can("restricted_software.read")} fallback={<AccessDenied />}>
       <Page>
         <PageHeader
-          eyebrow="Restricted software"
           title={isNew() ? "New rule" : draft().name || "Restricted software rule"}
           description="Detect an application in the inventory and act on it where the platform supports enforcement."
           meta={
             <Show when={!isNew() && settledQueryData(detail)}>
-              <span>{formatDate(settledQueryData(detail)!.rule.updatedAt)}</span>
+              <TimeHoverCard
+                label="Updated"
+                value={settledQueryData(detail)!.rule.updatedAt}
+                display="local"
+                class="w-auto"
+              />
             </Show>
           }
           actions={
@@ -341,10 +388,7 @@ function RestrictedSoftwareEditor() {
                 variant="outline"
                 size="sm"
                 disabled={remove.isPending}
-                onClick={() => {
-                  if (window.confirm("Delete this rule and its violation history?"))
-                    remove.mutate();
-                }}
+                onClick={() => setConfirmDelete(true)}
               >
                 Delete rule
               </Button>
@@ -674,6 +718,19 @@ function RestrictedSoftwareEditor() {
             </Show>
           </Show>
         </Show>
+
+        <ConfirmDialog
+          open={confirmDelete()}
+          onOpenChange={setConfirmDelete}
+          title="Delete this rule?"
+          description="The rule, its scope and its violation history are removed. Installed software is not changed."
+          confirmLabel="Delete rule"
+          destructive
+          pending={remove.isPending}
+          error={remove.error}
+          requireText={settledQueryData(detail)?.rule.name ?? draft().name}
+          onConfirm={() => remove.mutate()}
+        />
       </Page>
     </Show>
   );

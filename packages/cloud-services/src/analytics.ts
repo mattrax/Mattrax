@@ -1,4 +1,4 @@
-import { Option, Schema } from "effect";
+import { Data, Option, Schema } from "effect";
 
 export type AnalyticsValue =
   | string
@@ -94,15 +94,41 @@ export type AnalyticsConfig = {
   readonly now?: () => number;
   readonly random?: () => number;
   readonly warn?: (message: string) => void;
+  /** Hard deadline for one batch request. Defaults to 5 seconds. */
+  readonly deliveryTimeoutMs?: number;
+  /** Maximum concurrent batch requests per request/session. Defaults to 8. */
+  readonly maxInFlight?: number;
+  /**
+   * Observable delivery failure. When omitted the `warn` callback is the
+   * diagnostic sink; `flush` itself never rejects.
+   */
+  readonly onDeliveryFailure?: (error: AnalyticsDeliveryError) => void;
   /** Test seam; production creates the PostHog edge client. */
   readonly client?: AnalyticsClient;
 };
+
+/** Why a best-effort analytics batch was not delivered. */
+export class AnalyticsDeliveryError extends Data.TaggedError("AnalyticsDeliveryError")<{
+  readonly reason: "timeout" | "http_status" | "network" | "in_flight_limit";
+  readonly message: string;
+  readonly status?: number;
+  readonly cause?: unknown;
+}> {}
+
+export const DEFAULT_ANALYTICS_DELIVERY_TIMEOUT_MS = 5_000;
+
+export const DEFAULT_ANALYTICS_MAX_IN_FLIGHT = 8;
 
 export type RequestAnalytics = {
   readonly enabled: boolean;
   identify(identity: AnalyticsIdentity): void;
   capture(event: string, properties?: AnalyticsProperties): void;
   captureError(cause: unknown, properties?: AnalyticsProperties): void;
+  /**
+   * Best-effort drain of the request/session's bounded in-flight batches.
+   * The promise is not cancellable; a host should hand it to `waitUntil` (or
+   * an equivalent keep-alive) rather than awaiting it on the response path.
+   */
   flush(): Promise<void>;
 };
 
@@ -229,24 +255,99 @@ const createClient = (config: AnalyticsConfig & { key: string }): AnalyticsClien
   const host = (config.host ?? "https://us.i.posthog.com").replace(/\/+$/, "");
   const endpoint = `${host}/batch/`;
   const send = config.fetch ?? globalThis.fetch;
-  const pending: Promise<void>[] = [];
+  const warn = config.warn ?? ((message: string) => console.warn(message));
+  const requestedTimeout = config.deliveryTimeoutMs;
+  const timeoutMs =
+    requestedTimeout !== undefined && Number.isFinite(requestedTimeout) && requestedTimeout > 0
+      ? Math.max(1, Math.trunc(requestedTimeout))
+      : DEFAULT_ANALYTICS_DELIVERY_TIMEOUT_MS;
+  const requestedMaxInFlight = config.maxInFlight;
+  const maxInFlight =
+    requestedMaxInFlight !== undefined &&
+    Number.isFinite(requestedMaxInFlight) &&
+    requestedMaxInFlight > 0
+      ? Math.max(1, Math.trunc(requestedMaxInFlight))
+      : DEFAULT_ANALYTICS_MAX_IN_FLIGHT;
+  /**
+   * One request/session owns its in-flight sends. The set is bounded so a slow
+   * endpoint cannot grow memory for the lifetime of that request/session, and
+   * it drains to empty as each deadline expires, so `flush` awaits finite work.
+   */
+  const pending = new Set<Promise<void>>();
+
+  const report = (error: AnalyticsDeliveryError) => {
+    try {
+      config.onDeliveryFailure?.(error);
+    } catch {
+      // An observer must not break delivery bookkeeping.
+    }
+
+    warn(`PostHog delivery failed: ${redactAnalyticsText(error)}`);
+  };
 
   const enqueue = (event: PostHogEvent) => {
-    const request = send(endpoint, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ api_key: config.key, batch: [event] }),
-    })
-      .then((response) => {
-        if (!response.ok) throw new Error(`PostHog responded ${response.status}`);
-      })
-      .catch((error: unknown) => {
-        (config.warn ?? ((message: string) => console.warn(message)))(
-          `PostHog delivery failed: ${redactAnalyticsText(error)}`,
+    if (pending.size >= maxInFlight) {
+      report(
+        new AnalyticsDeliveryError({
+          reason: "in_flight_limit",
+          message: `PostHog has ${pending.size} requests in flight`,
+        }),
+      );
+
+      return;
+    }
+
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // Race the request against its deadline instead of relying only on the
+    // fetch implementation observing the abort signal.
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(
+          new AnalyticsDeliveryError({
+            reason: "timeout",
+            message: `PostHog delivery exceeded ${timeoutMs}ms`,
+          }),
         );
+      }, timeoutMs);
+    });
+
+    const request = Promise.race([
+      send(endpoint, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ api_key: config.key, batch: [event] }),
+        signal: controller.signal,
+      }).then((response) => {
+        if (!response.ok)
+          throw new AnalyticsDeliveryError({
+            reason: "http_status",
+            status: response.status,
+            message: `PostHog responded ${response.status}`,
+          });
+      }),
+      deadline,
+    ])
+      .catch((error: unknown) => {
+        if (error instanceof AnalyticsDeliveryError) return report(error);
+
+        report(
+          new AnalyticsDeliveryError({
+            reason: controller.signal.aborted ? "timeout" : "network",
+            message: controller.signal.aborted
+              ? `PostHog delivery exceeded ${timeoutMs}ms`
+              : "PostHog delivery failed",
+            cause: error,
+          }),
+        );
+      })
+      .finally(() => {
+        if (timer !== undefined) clearTimeout(timer);
+        pending.delete(request);
       });
 
-    pending.push(request);
+    pending.add(request);
   };
 
   return {
@@ -283,6 +384,9 @@ const createClient = (config: AnalyticsConfig & { key: string }): AnalyticsClien
       });
     },
     flush: async () => {
+      // Snapshot the bounded set: every send has its own deadline, so this
+      // awaits finite work even when the provider is wedged. Failures are
+      // observed by `report` and never reject a request.
       await Promise.allSettled(pending);
     },
   };

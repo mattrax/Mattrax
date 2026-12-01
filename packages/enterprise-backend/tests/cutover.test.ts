@@ -1,5 +1,6 @@
 import { Schema } from "effect";
-import { describe, expect, it } from "vitest";
+import type { Effect } from "effect";
+import { beforeAll, describe, expect, it } from "vitest";
 import { decodeCutoverArchive, encodeCutoverArchive } from "@mattrax/enterprise-domain";
 import type { CutoverPayload } from "@mattrax/enterprise-domain";
 import { generateScepCa, openCaPrivateKey, sealCaPrivateKey } from "@mattrax/scep";
@@ -59,7 +60,7 @@ const seedOrganization = (db: Db, org: EnterpriseOrganization) => {
     updatedAt: at,
   });
   db.store.enterprise_group.push({
-    id: "group-1",
+    id: "gr_group-1",
     organizationId: org.id,
     name: "Staff",
     notes: null,
@@ -70,7 +71,7 @@ const seedOrganization = (db: Db, org: EnterpriseOrganization) => {
     updatedAt: at,
   });
   db.store.policy.push({
-    id: "policy-1",
+    id: "pl_policy-1",
     organizationId: org.id,
     name: "Baseline",
     notes: null,
@@ -78,16 +79,16 @@ const seedOrganization = (db: Db, org: EnterpriseOrganization) => {
     createdAt: at,
     updatedAt: at,
   });
-  db.store.group_policy.push({ groupId: "group-1", policyId: "policy-1" });
+  db.store.group_policy.push({ groupId: "gr_group-1", policyId: "pl_policy-1" });
 };
 
-const buildSource = async () => {
+const buildSourceFixture = async () => {
   const db = makeDb();
-  const org = organization({ id: "org-source", slug: "acme" });
+  const org = organization({ id: "tn_org-source", slug: "acme" });
   seedOrganization(db, org);
   const owner = addAccount(db, "account-owner", "owner@example.com");
   db.store.member.push({
-    id: "member-owner",
+    id: "mb_member-owner",
     organizationId: org.id,
     accountId: owner.id,
     role: "owner",
@@ -98,7 +99,7 @@ const buildSource = async () => {
   });
 
   db.store.device.push({
-    id: "device-1",
+    id: "dv_device-1",
     organizationId: org.id,
     proto: "apple",
     status: "enrolled",
@@ -121,7 +122,7 @@ const buildSource = async () => {
     capabilities: null,
   });
   db.store.device_apple.push({
-    deviceId: "device-1",
+    deviceId: "dv_device-1",
     enrollmentId: null,
     enrollmentMode: "device",
     token: "PUSH-TOKEN",
@@ -135,12 +136,12 @@ const buildSource = async () => {
     declarationMode: "ddm",
     tokenUpdatedAt: at,
   });
-  db.store.group_device.push({ groupId: "group-1", deviceId: "device-1", source: "manual" });
-  db.store.device_policy.push({ deviceId: "device-1", policyId: "policy-1", mode: "include" });
+  db.store.group_device.push({ groupId: "gr_group-1", deviceId: "dv_device-1", source: "manual" });
+  db.store.device_policy.push({ deviceId: "dv_device-1", policyId: "pl_policy-1", mode: "include" });
 
   const sealedRecovery = await sealSecret(sourceSecret, "RECOVERY-KEY");
   db.store.device_secret.push({
-    deviceId: "device-1",
+    deviceId: "dv_device-1",
     organizationId: org.id,
     kind: "filevault_recovery_key",
     sealedValue: sealedRecovery,
@@ -178,7 +179,7 @@ const buildSource = async () => {
     serial: "cert-serial-1",
     organizationId: org.id,
     enrollmentId: org.id,
-    deviceId: "device-1",
+    deviceId: "dv_device-1",
     caFingerprintSha256: "a".repeat(64),
     notAfter: new Date("2027-01-01T00:00:00.000Z"),
     revokedAt: null,
@@ -186,7 +187,7 @@ const buildSource = async () => {
   });
 
   db.store.invitation.push({
-    id: "invitation-1",
+    id: "iv_invitation-1",
     organizationId: org.id,
     inviterId: owner.id,
     email: "newstarter@example.com",
@@ -203,7 +204,7 @@ const buildSource = async () => {
   });
 
   db.store.audit_log.push({
-    id: "audit-1",
+    id: "au_audit-1",
     organizationId: org.id,
     actorAccountId: owner.id,
     actorEmail: owner.email,
@@ -211,7 +212,7 @@ const buildSource = async () => {
     category: "mdm",
     action: "device.enrolled",
     targetType: "device",
-    targetId: "device-1",
+    targetId: "dv_device-1",
     metadata: { note: "first" },
     createdAt: at,
   });
@@ -229,7 +230,7 @@ const buildSource = async () => {
     buildTenantCutover(db, org, {
       passphrase,
       origin: sourceOrigin,
-      deploymentId: "dp_source",
+      deploymentId: "dep_dp_source",
       authSecret: sourceSecret,
       sections: { audit: true },
       now,
@@ -240,7 +241,73 @@ const buildSource = async () => {
   return { db, org, owner, ca, archive };
 };
 
-const actor = { accountId: "account-target", email: "target@example.com" };
+// Building the source CA and encrypting the archive is the expensive part of
+// every test here. None of the tests mutate it: they read the archive and CA,
+// and the one that needs a writable source gets its own shallow copy of the
+// rows. Share the built fixture across the file and vary only the DB.
+let sourceFixture: Awaited<ReturnType<typeof buildSourceFixture>>;
+type TargetFixture = {
+  ca: Effect.Success<ReturnType<typeof generateScepCa>>;
+  sealed: Awaited<ReturnType<typeof sealCaPrivateKey>>;
+  replacingCa: Effect.Success<ReturnType<typeof generateScepCa>>;
+  replacingSealed: Awaited<ReturnType<typeof sealCaPrivateKey>>;
+};
+let targetFixture: TargetFixture;
+
+beforeAll(async () => {
+  sourceFixture = await buildSourceFixture();
+  const ca = await runEffect(generateScepCa("org-target", { now: at }));
+  const replacingCa = await runEffect(generateScepCa("org-replacing", { now: at }));
+
+  targetFixture = {
+    ca,
+    sealed: await sealCaPrivateKey(targetSecret, ca.privateKeyJwk),
+    replacingCa,
+    replacingSealed: await sealCaPrivateKey(targetSecret, replacingCa.privateKeyJwk),
+  };
+});
+
+const buildSource = async () => ({
+  ...sourceFixture,
+  db: makeDb(sourceFixture.db.store),
+});
+
+const seedConflictingTarget = () => {
+  const target = makeTarget();
+  const org = seedTargetTenant(target);
+
+  target.store.device.push({
+    id: "dv_other-device",
+    organizationId: org.id,
+    proto: "apple",
+    status: "enrolled",
+    name: "Existing",
+    serial: "C02TEST",
+    enrolledAt: at,
+    lastSeenAt: at,
+  });
+
+  return { target, org };
+};
+
+const seedTargetCa = (
+  db: Db,
+  org: EnterpriseOrganization,
+  ca: TargetFixture["ca"],
+  sealed: TargetFixture["sealed"],
+) => {
+  db.store.scep_ca.push({
+    id: 1,
+    organizationId: org.id,
+    certPem: ca.certPem,
+    privateKeyJwk: sealed,
+    source: "generated",
+    createdAt: at,
+    rotatedAt: null,
+  });
+};
+
+const actor = { accountId: "ac_account-target", email: "target@example.com" };
 
 const makeTarget = () => {
   const db = makeDb();
@@ -250,10 +317,10 @@ const makeTarget = () => {
 };
 
 const seedTargetTenant = (db: Db) => {
-  const org = organization({ id: "org-target", slug: "acme-target", name: "Target" });
+  const org = organization({ id: "tn_org-target", slug: "acme-target", name: "Target" });
   seedOrganization(db, org);
   db.store.member.push({
-    id: "member-target",
+    id: "mb_member-target",
     organizationId: org.id,
     accountId: actor.accountId,
     role: "owner",
@@ -274,7 +341,7 @@ describe("cutover export", () => {
       buildTenantCutover(db, org, {
         passphrase,
         origin: sourceOrigin,
-        deploymentId: "dp_source",
+        deploymentId: "dep_dp_source",
         authSecret: sourceSecret,
         sections: { members: false },
         now,
@@ -315,7 +382,7 @@ describe("cutover import", () => {
         confirm: "acme",
         target: { kind: "new" },
         actor,
-        targetDeploymentId: "dp_target",
+        targetDeploymentId: "dep_dp_target",
         targetOrigin,
         authSecret: targetSecret,
         allowCrossDeployment: true,
@@ -342,7 +409,7 @@ describe("cutover import", () => {
         confirm: "acme",
         target: { kind: "new" },
         actor,
-        targetDeploymentId: "dp_target",
+        targetDeploymentId: "dep_dp_target",
         targetOrigin,
         authSecret: targetSecret,
         allowCrossDeployment: true,
@@ -356,7 +423,7 @@ describe("cutover import", () => {
     expect(result.imported.certificates).toBe(1);
     expect(result.imported.auditEntries).toBe(1);
 
-    const device = target.store.device.find((row) => row.id === "device-1");
+    const device = target.store.device.find((row) => row.id === "dv_device-1");
     expect(device).toMatchObject({
       organizationId: result.tenantId,
       serial: "C02TEST",
@@ -364,10 +431,10 @@ describe("cutover import", () => {
       status: "enrolled",
     });
 
-    const apple = target.store.device_apple.find((row) => row.deviceId === "device-1");
+    const apple = target.store.device_apple.find((row) => row.deviceId === "dv_device-1");
     expect(apple).toMatchObject({ token: "PUSH-TOKEN", pushMagic: "PUSH-MAGIC" });
 
-    const secret = target.store.device_secret.find((row) => row.deviceId === "device-1");
+    const secret = target.store.device_secret.find((row) => row.deviceId === "dv_device-1");
     expect(await openSecret(targetSecret, String(secret?.sealedValue))).toBe("RECOVERY-KEY");
 
     const escrow = target.store.apple_fde_escrow_key.find(
@@ -393,7 +460,7 @@ describe("cutover import", () => {
 
     expect(certificate).toMatchObject({
       serial: "cert-serial-1",
-      deviceId: "device-1",
+      deviceId: "dv_device-1",
       enrollmentId: result.tenantId,
     });
 
@@ -405,7 +472,7 @@ describe("cutover import", () => {
     expect(group).toBeTruthy();
     expect(
       target.store.group_device.some(
-        (row) => row.groupId === group?.id && row.deviceId === "device-1",
+        (row) => row.groupId === group?.id && row.deviceId === "dv_device-1",
       ),
     ).toBe(true);
 
@@ -523,7 +590,7 @@ describe("cutover import", () => {
         confirm: "acme",
         target: { kind: "new" },
         actor,
-        targetDeploymentId: "dp_source",
+        targetDeploymentId: "dep_dp_source",
         targetOrigin: sourceOrigin,
         authSecret: targetSecret,
         now,
@@ -564,7 +631,7 @@ describe("cutover import", () => {
           confirm: "acme",
           target: { kind: "new" },
           actor,
-          targetDeploymentId: "dp_other",
+          targetDeploymentId: "dep_dp_other",
           targetOrigin,
           authSecret: targetSecret,
           now,
@@ -573,7 +640,7 @@ describe("cutover import", () => {
     ).rejects.toMatchObject({ reason: "conflict" });
   });
 
-  it("rejects a wrong passphrase and a wrong confirmation without writing", async () => {
+  it("rejects a wrong passphrase without writing", async () => {
     const source = await buildSource();
     const target = makeTarget();
     const before = target.store.organization.length;
@@ -586,13 +653,21 @@ describe("cutover import", () => {
           confirm: "acme",
           target: { kind: "new" },
           actor,
-          targetDeploymentId: "dp_source",
+          targetDeploymentId: "dep_dp_source",
           targetOrigin,
           authSecret: targetSecret,
           now,
         }),
       ),
     ).rejects.toMatchObject({ reason: "invalid" });
+
+    expect(target.store.organization.length).toBe(before);
+  });
+
+  it("rejects a wrong confirmation without writing", async () => {
+    const source = await buildSource();
+    const target = makeTarget();
+    const before = target.store.organization.length;
 
     await expect(
       runEffect(
@@ -602,7 +677,7 @@ describe("cutover import", () => {
           confirm: "not-acme",
           target: { kind: "new" },
           actor,
-          targetDeploymentId: "dp_source",
+          targetDeploymentId: "dep_dp_source",
           targetOrigin,
           authSecret: targetSecret,
           now,
@@ -618,7 +693,7 @@ describe("cutover import", () => {
     const target = makeTarget();
     const org = seedTargetTenant(target);
     target.store.device.push({
-      id: "other-device",
+      id: "dv_other-device",
       organizationId: org.id,
       proto: "apple",
       status: "enrolled",
@@ -635,7 +710,7 @@ describe("cutover import", () => {
         archive: source.archive.body,
         passphrase,
         target: { kind: "existing", organization: org },
-        targetDeploymentId: "dp_source",
+        targetDeploymentId: "dep_dp_source",
         targetOrigin,
       }),
     );
@@ -651,77 +726,73 @@ describe("cutover import", () => {
     expect(target.store.organization.some((row) => row.id === "imported")).toBe(false);
   });
 
-  it("fails on a duplicate serial by default and skips it on request", async () => {
+  it("fails on a duplicate serial by default", async () => {
     const source = await buildSource();
-    const target = makeTarget();
-    const org = seedTargetTenant(target);
-    target.store.device.push({
-      id: "other-device",
-      organizationId: org.id,
-      proto: "apple",
-      status: "enrolled",
-      name: "Existing",
-      serial: "C02TEST",
-      enrolledAt: at,
-      lastSeenAt: at,
-    });
+    const { target, org } = seedConflictingTarget();
 
-    const options = {
-      archive: source.archive.body,
-      passphrase,
-      confirm: "acme",
-      target: { kind: "existing" as const, organization: org },
-      actor,
-      targetDeploymentId: "dp_source",
-      targetOrigin,
-      authSecret: targetSecret,
-      replaceConfiguration: true,
-      now,
-    };
+    await expect(
+      runEffect(
+        importTenantCutover(target, {
+          archive: source.archive.body,
+          passphrase,
+          confirm: "acme",
+          target: { kind: "existing", organization: org },
+          actor,
+          targetDeploymentId: "dep_dp_source",
+          targetOrigin,
+          authSecret: targetSecret,
+          replaceConfiguration: true,
+          now,
+        }),
+      ),
+    ).rejects.toMatchObject({ reason: "conflict" });
+  });
 
-    await expect(runEffect(importTenantCutover(target, options))).rejects.toMatchObject({
-      reason: "conflict",
-    });
+  it("skips a duplicate serial on request", async () => {
+    const source = await buildSource();
+    const { target, org } = seedConflictingTarget();
 
     const result = await runEffect(
-      importTenantCutover(target, { ...options, deviceConflicts: "skip" }),
+      importTenantCutover(target, {
+        archive: source.archive.body,
+        passphrase,
+        confirm: "acme",
+        target: { kind: "existing", organization: org },
+        actor,
+        targetDeploymentId: "dep_dp_source",
+        targetOrigin,
+        authSecret: targetSecret,
+        replaceConfiguration: true,
+        deviceConflicts: "skip",
+        now,
+      }),
     );
 
     expect(result.skipped.devices).toBe(1);
-    expect(target.store.device.find((row) => row.id === "other-device")).toBeTruthy();
+    expect(target.store.device.find((row) => row.id === "dv_other-device")).toBeTruthy();
   });
 
-  it("keeps the target CA as a trust anchor unless replacement is requested", async () => {
+  it("keeps the target CA as a trust anchor", async () => {
     const source = await buildSource();
     const target = makeTarget();
     const org = seedTargetTenant(target);
+    const { ca: targetCa, sealed } = targetFixture;
+    seedTargetCa(target, org, targetCa, sealed);
 
-    const targetCa = await runEffect(generateScepCa(org.id, { now: at }));
-    const sealed = await sealCaPrivateKey(targetSecret, targetCa.privateKeyJwk);
-    target.store.scep_ca.push({
-      id: 1,
-      organizationId: org.id,
-      certPem: targetCa.certPem,
-      privateKeyJwk: sealed,
-      source: "generated",
-      createdAt: at,
-      rotatedAt: null,
-    });
-
-    const options = {
-      archive: source.archive.body,
-      passphrase,
-      confirm: "acme",
-      target: { kind: "existing" as const, organization: org },
-      actor,
-      targetDeploymentId: "dp_source",
-      targetOrigin,
-      authSecret: targetSecret,
-      replaceConfiguration: true,
-      now,
-    };
-
-    await runEffect(importTenantCutover(target, options));
+    await runEffect(
+      importTenantCutover(target, {
+        archive: source.archive.body,
+        passphrase,
+        confirm: "acme",
+        target: { kind: "existing", organization: org },
+        actor,
+        targetDeploymentId: "dep_dp_source",
+        targetOrigin,
+        authSecret: targetSecret,
+        replaceConfiguration: true,
+        now,
+      }),
+    );
 
     const current = target.store.scep_ca.find((row) => row.organizationId === org.id);
     expect(current?.certPem).toBe(targetCa.certPem);
@@ -730,35 +801,37 @@ describe("cutover import", () => {
         (row) => row.organizationId === org.id && row.certPem === source.ca.certPem,
       ),
     ).toBe(true);
+  });
 
-    // A second target, with replacement requested.
-    const replacing = makeTarget();
-    const replacingOrg = seedTargetTenant(replacing);
-    const replacingCa = await runEffect(generateScepCa(replacingOrg.id, { now: at }));
-    replacing.store.scep_ca.push({
-      id: 1,
-      organizationId: replacingOrg.id,
-      certPem: replacingCa.certPem,
-      privateKeyJwk: await sealCaPrivateKey(targetSecret, replacingCa.privateKeyJwk),
-      source: "generated",
-      createdAt: at,
-      rotatedAt: null,
-    });
+  it("replaces the target CA when requested", async () => {
+    const source = await buildSource();
+    const target = makeTarget();
+    const org = seedTargetTenant(target);
+    const { ca: replacingCa, replacingSealed } = targetFixture;
+    seedTargetCa(target, org, replacingCa, replacingSealed);
 
     await runEffect(
-      importTenantCutover(replacing, {
-        ...options,
-        target: { kind: "existing", organization: replacingOrg },
+      importTenantCutover(target, {
+        archive: source.archive.body,
+        passphrase,
+        confirm: "acme",
+        target: { kind: "existing", organization: org },
+        actor,
+        targetDeploymentId: "dep_dp_source",
+        targetOrigin,
+        authSecret: targetSecret,
+        replaceConfiguration: true,
         replaceScepCa: true,
+        now,
       }),
     );
 
+    expect(target.store.scep_ca.find((row) => row.organizationId === org.id)?.certPem).toBe(
+      source.ca.certPem,
+    );
     expect(
-      replacing.store.scep_ca.find((row) => row.organizationId === replacingOrg.id)?.certPem,
-    ).toBe(source.ca.certPem);
-    expect(
-      replacing.store.scep_ca_trust.some(
-        (row) => row.organizationId === replacingOrg.id && row.certPem === replacingCa.certPem,
+      target.store.scep_ca_trust.some(
+        (row) => row.organizationId === org.id && row.certPem === replacingCa.certPem,
       ),
     ).toBe(true);
   });
@@ -781,7 +854,7 @@ describe("cutover preflight", () => {
       preflightTenantOriginSwitch(db, org, {
         currentOrigin: sourceOrigin,
         targetOrigin,
-        deploymentId: "dp_source",
+        deploymentId: "dep_dp_source",
       }),
     );
 
@@ -807,7 +880,7 @@ describe("cutover preflight", () => {
       preflightTenantOriginSwitch(db, org, {
         currentOrigin: sourceOrigin,
         targetOrigin: "https://mdm.example.com/",
-        deploymentId: "dp_source",
+        deploymentId: "dep_dp_source",
       }),
     );
 

@@ -1,8 +1,18 @@
 import { Effect, Layer } from "effect";
-import { HttpRouter, HttpServer, HttpServerResponse } from "effect/http";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { FetchHttpClient, HttpRouter, HttpServer, HttpServerResponse } from "effect/http";
+import { describe, expect, it } from "vitest";
+import { installGlobal } from "../../config/testing/globals.ts";
+import { recorder } from "../../config/testing/recorder.ts";
 import { Db } from "@mattrax/enterprise-core";
-import { EnterpriseService as EnterpriseServiceTag } from "@mattrax/enterprise-domain";
+import {
+  EnterpriseBadRequest,
+  EnterpriseConflict,
+  EnterpriseForbidden,
+  EnterpriseInternal,
+  EnterpriseNotConfigured,
+  EnterpriseNotFound,
+  EnterpriseService as EnterpriseServiceTag,
+} from "@mattrax/enterprise-domain";
 import {
   appleByodBlockers,
   appleByodChallengeProblem,
@@ -11,16 +21,24 @@ import {
   appleByodDocumentJson,
   appleByodRoutes,
   appleByodTokenProblem,
+  AppleByodDiscoveryError,
   createEnterpriseService,
+  fetchAppleByodDiscoveryHop,
   normalizeAppleByodDomain,
+  probeAppleByodDiscovery,
 } from "@mattrax/enterprise-api";
-import { makeDb, request, runEffect, schema } from "./helpers.js";
+import {
+  makeDb,
+  request,
+  runEffect,
+  schema,
+  makeTestR2,
+  makeTestEnterpriseConfig,
+} from "./helpers.js";
 
 const origin = "https://app.test";
 
 const now = new Date("2026-11-24T10:00:00.000Z");
-
-afterEach(() => vi.unstubAllGlobals());
 
 const makeService = (initial: Parameters<typeof makeDb>[0] = {}) => {
   const db = makeDb(initial);
@@ -42,14 +60,16 @@ const makeService = (initial: Parameters<typeof makeDb>[0] = {}) => {
     requireUser: () => Effect.succeed({ user }),
     requireStepUp: () => Effect.void,
   } as never;
-  const service = createEnterpriseService({
-    db,
-    schema,
-    origin,
-    storage: {} as never,
-    auth,
-    authSecret: "test-secret",
-  });
+  const service = createEnterpriseService(
+    makeTestEnterpriseConfig({
+      db,
+      schema,
+      origin,
+      r2: makeTestR2(),
+      auth,
+      authSecret: "test-secret",
+    }),
+  );
 
   return { db, service, auth };
 };
@@ -92,8 +112,9 @@ describe("Apple BYOD discovery document", () => {
       ],
     });
 
-    expect(JSON.parse(appleByodDocumentJson({ organizationId: "org-1", domain: "school.example" })))
-      .toEqual(document);
+    expect(
+      JSON.parse(appleByodDocumentJson({ organizationId: "org-1", domain: "school.example" })),
+    ).toEqual(document);
   });
 
   it("normalises domains and rejects schemes, paths and single labels", () => {
@@ -124,13 +145,11 @@ describe("Apple BYOD token policy", () => {
     expect(appleByodTokenProblem({ ...base, storedOrganizationId: "org-2" })).toBe(
       "tenant_mismatch",
     );
-    expect(appleByodTokenProblem({ ...base, storedRequestHash: "other" })).toBe(
-      "request_mismatch",
-    );
+    expect(appleByodTokenProblem({ ...base, storedRequestHash: "other" })).toBe("request_mismatch");
     expect(appleByodTokenProblem({ ...base, managedAppleAccount: null })).toBe("account_missing");
-    expect(
-      appleByodTokenProblem({ ...base, tokenExpiresAt: new Date(now.getTime() - 1) }),
-    ).toBe("expired");
+    expect(appleByodTokenProblem({ ...base, tokenExpiresAt: new Date(now.getTime() - 1) })).toBe(
+      "expired",
+    );
     expect(appleByodTokenProblem({ ...base, tokenConsumedAt: now })).toBe("used");
   });
 
@@ -383,15 +402,13 @@ describe("Apple BYOD setup blockers", () => {
         { domain: "a.example", organizationId: "org-1", isVerified: true },
         { domain: "b.example", organizationId: "org-1", isVerified: true },
       ],
-      apple_byod_config: [
-        byodConfig({ domain: "a.example", validatedAt: saved }),
-      ],
+      apple_byod_config: [byodConfig({ domain: "a.example", validatedAt: saved })],
     });
     let requested = "";
 
-    vi.stubGlobal(
+    const restoreFetch = installGlobal(
       "fetch",
-      vi.fn(async (url: URL) => {
+      recorder(async (url: URL) => {
         requested = url.toString();
 
         return new Response(
@@ -401,14 +418,18 @@ describe("Apple BYOD setup blockers", () => {
       }),
     );
 
-    const result = await runEffect(
-      service.testAppleByodConfig(request(), "org-1", { domain: "b.example" }),
-    );
+    try {
+      const result = await runEffect(
+        service.testAppleByodConfig(request(), "org-1", { domain: "b.example" }),
+      );
 
-    expect(result.ok).toBe(true);
-    expect(requested).toContain("https://b.example/");
-    // Testing an unsaved selection must not stamp the saved domain.
-    expect(db.store.apple_byod_config[0]?.validatedAt).toBe(saved);
+      expect(result.ok).toBe(true);
+      expect(requested).toContain("https://b.example/");
+      // Testing an unsaved selection must not stamp the saved domain.
+      expect(db.store.apple_byod_config[0]?.validatedAt).toBe(saved);
+    } finally {
+      restoreFetch();
+    }
   });
 });
 
@@ -445,10 +466,7 @@ type RouteService = {
   }) => Effect.Effect<{ profile: Uint8Array; filename: string }>;
 };
 
-const makeRouteHandler = (
-  db: ReturnType<typeof makeDb>,
-  service: RouteService,
-) =>
+const makeRouteHandler = (db: ReturnType<typeof makeDb>, service: RouteService) =>
   HttpRouter.toWebHandler(
     appleByodRoutes.pipe(
       Layer.provideMerge(Layer.succeed(EnterpriseServiceTag, service as never)),
@@ -562,6 +580,125 @@ describe("Apple BYOD route host and token security", () => {
       expect((await handler(request())).status).toBe(401);
     } finally {
       await dispose();
+    }
+  });
+
+  it("answers typed profile failures with their own status instead of one generic 503", async () => {
+    const token = "c".repeat(43);
+    const tokenHash = await sha256Hex(token);
+    const requestHash = await sha256Hex("request-body");
+    const db = makeDb({
+      apple_byod_config: [byodConfigRow()],
+      apple_byod_enrollment: [enrollmentRow({ tokenHash, requestHash })],
+    });
+    const notConfigured = makeRouteHandler(db, {
+      getAppleByodEnrollmentProfile: () =>
+        Effect.fail(
+          new EnterpriseNotConfigured({
+            message: "Apple push notifications are not configured for this tenant.",
+          }),
+        ) as never,
+    });
+
+    try {
+      const response = await notConfigured.handler(
+        new Request("https://school.example/mdm/apple/byod/org-1/enroll", {
+          method: "POST",
+          body: "request-body",
+          headers: { host: "school.example", authorization: "Bearer " + token },
+        }),
+      );
+
+      expect(response.status).toBe(503);
+      expect(await response.text()).toContain("Apple push notifications");
+    } finally {
+      await notConfigured.dispose();
+    }
+
+    const other = makeDb({
+      apple_byod_config: [byodConfigRow()],
+      apple_byod_enrollment: [enrollmentRow({ tokenHash, requestHash })],
+    });
+    const missingTenant = makeRouteHandler(other, {
+      getAppleByodEnrollmentProfile: () =>
+        Effect.fail(new EnterpriseNotFound({ message: "Tenant not found." })) as never,
+    });
+
+    try {
+      const response = await missingTenant.handler(
+        new Request("https://school.example/mdm/apple/byod/org-1/enroll", {
+          method: "POST",
+          body: "request-body",
+          headers: { host: "school.example", authorization: "Bearer " + token },
+        }),
+      );
+
+      expect(response.status).toBe(404);
+      expect(await response.text()).toBe("Tenant not found.");
+    } finally {
+      await missingTenant.dispose();
+    }
+  });
+
+  it("maps other typed profile failures to their own status", async () => {
+    const token = "d".repeat(43);
+    const tokenHash = await sha256Hex(token);
+    const requestHash = await sha256Hex("request-body");
+    const cases = [
+      {
+        error: new EnterpriseForbidden({ message: "Forbidden profile." }),
+        status: 403,
+        text: "Forbidden profile.",
+      },
+      {
+        error: new EnterpriseConflict({ message: "Enrollment already finished." }),
+        status: 409,
+        text: "Enrollment already finished.",
+      },
+      {
+        error: new EnterpriseBadRequest({ message: "The profile request is malformed." }),
+        status: 400,
+        text: "The profile request is malformed.",
+      },
+      {
+        error: new EnterpriseInternal({
+          message: "SQL exploded while signing the profile.",
+        }),
+        status: 503,
+        text: "The BYOD enrollment service is temporarily unavailable.",
+      },
+    ];
+
+    for (const testCase of cases) {
+      const db = makeDb({
+        apple_byod_config: [byodConfigRow()],
+        apple_byod_enrollment: [enrollmentRow({ tokenHash, requestHash })],
+      });
+      const { handler, dispose } = makeRouteHandler(db, {
+        getAppleByodEnrollmentProfile: () => Effect.fail(testCase.error) as never,
+      });
+
+      try {
+        const response = await handler(
+          new Request("https://school.example/mdm/apple/byod/org-1/enroll", {
+            method: "POST",
+            body: "request-body",
+            headers: { host: "school.example", authorization: "Bearer " + token },
+          }),
+        );
+
+        expect(response.status, testCase.error._tag).toBe(testCase.status);
+        const body = await response.text();
+
+        if (testCase.status === 503) {
+          expect(body).toContain(testCase.text);
+          expect(body).toContain("Reference: byod-");
+        } else {
+          expect(body).toBe(testCase.text);
+        }
+      } finally {
+        await dispose();
+      }
     }
   });
 
@@ -685,5 +822,84 @@ describe("Apple BYOD route host and token security", () => {
     } finally {
       await dispose();
     }
+  });
+});
+
+describe("Apple BYOD discovery probe", () => {
+  const discoveryUrl = (domain: string) =>
+    new URL("https://" + domain + "/.well-known/com.apple.remotemanagement");
+
+  it("fails a hanging hop with a typed timeout", async () => {
+    const fetchImpl = (() => new Promise<Response>(() => {})) satisfies typeof globalThis.fetch;
+
+    const error = await Effect.runPromise(
+      Effect.flip(
+        fetchAppleByodDiscoveryHop(discoveryUrl("b.example"), {
+          timeoutMs: 20,
+          retryAttempts: 0,
+        }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetchImpl)),
+      ),
+    );
+
+    expect(error).toBeInstanceOf(AppleByodDiscoveryError);
+    expect(error).toMatchObject({ _tag: "AppleByodDiscoveryError", reason: "timeout" });
+  });
+
+  it("keeps the last hop's diagnostics when a later hop fails", async () => {
+    let calls = 0;
+
+    const fetchImpl = (async () => {
+      calls += 1;
+
+      if (calls === 1)
+        return new Response("<html>redirect</html>", {
+          status: 302,
+          headers: { location: "https://b.example/next", "content-type": "text/html" },
+        });
+
+      throw new TypeError("network down");
+    }) satisfies typeof globalThis.fetch;
+
+    const report = await Effect.runPromise(
+      probeAppleByodDiscovery({
+        organizationId: "org-1",
+        domain: "b.example",
+        timeoutMs: 1_000,
+        retryAttempts: 0,
+      }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetchImpl)),
+    );
+
+    expect(report.ok).toBe(false);
+    expect(report.status).toBe("302");
+    expect(report.contentType).toBe("text/html");
+    expect(report.body).toContain("redirect");
+    expect(report.errors.join(" ")).toContain("Could not reach https://b.example/");
+  });
+
+  it("retries a transient transport failure before reporting the document", async () => {
+    let calls = 0;
+
+    const fetchImpl = (async () => {
+      calls += 1;
+
+      if (calls === 1) throw new TypeError("network down");
+
+      return new Response(appleByodDocumentJson({ organizationId: "org-1", domain: "b.example" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) satisfies typeof globalThis.fetch;
+
+    const report = await Effect.runPromise(
+      probeAppleByodDiscovery({
+        organizationId: "org-1",
+        domain: "b.example",
+        timeoutMs: 1_000,
+        retryAttempts: 1,
+      }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetchImpl)),
+    );
+
+    expect(calls).toBe(2);
+    expect(report.ok).toBe(true);
   });
 });

@@ -108,7 +108,6 @@ source URL and revision in `manifest.json` so provenance travels with the data.
 
 ```bash
 pnpm catalog:sync
-pnpm catalog:check
 ```
 
 `catalog:sync` writes the raw Windows catalogue to `data/catalog/windows.json`, then reuses

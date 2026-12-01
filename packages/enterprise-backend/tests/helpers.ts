@@ -1,6 +1,11 @@
 import { Effect, Schema } from "effect";
+import type { HttpClient } from "effect/http";
+import { HttpClientTest } from "./httpClient.js";
 import type { HttpServerRequest } from "effect/http";
-import { MySqlTable } from "drizzle-orm/mysql-core";
+import { R2 } from "@mattrax/enterprise-core";
+import type { R2Bucket } from "@mattrax/enterprise-core";
+import { isTable } from "drizzle-orm/table";
+import type { Table } from "drizzle-orm/table";
 import { createEnterpriseSchema } from "../src/schema.ts";
 import type { EnterpriseDb, EnterpriseOrganization } from "../src/schema.ts";
 
@@ -53,13 +58,14 @@ export type Row = { [column: string]: RowValue };
 
 export type Store = Record<string, Row[]>;
 
-type DrizzleTable = MySqlTable;
+type DrizzleTable = Table;
 
-const isDrizzleTable = (value: unknown): value is DrizzleTable => value instanceof MySqlTable;
+const isDrizzleTable = (value: unknown): value is DrizzleTable => isTable(value);
 
+// oxlint-disable-next-line quality/no-chained-type-assertions -- Entries are filtered by the runtime table predicate immediately above.
 const defaultTables = Object.fromEntries(
   Object.entries(schema).filter(([, value]) => isDrizzleTable(value)),
-);
+) as unknown as Record<string, DrizzleTable>;
 
 export type TestDb = EnterpriseDb & {
   readonly store: Record<string, any[]>;
@@ -134,27 +140,6 @@ const queryFor = (condition: any) =>
 
 const camel = (value: string) =>
   value.replaceAll(/_([a-z])/g, (_, letter: string) => letter.toUpperCase());
-
-/**
- * MySQL considers a row changed only when at least one assigned value differs.
- * Dates compare by instant and JSON-shaped values compare structurally so a
- * same-value update is modelled as `affectedRows: 0`.
- */
-const sameValue = (left: RowValue | undefined, right: RowValue): boolean => {
-  // MySQL has one NULL value: assigning undefined/null over NULL is unchanged.
-  const a = left === undefined ? null : left;
-  const b = right === undefined ? null : right;
-
-  if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime();
-
-  if (Array.isArray(a) && Array.isArray(b))
-    return a.length === b.length && a.every((item, index) => sameValue(item, b[index]!));
-
-  if (a !== null && b !== null && typeof a === "object" && typeof b === "object")
-    return JSON.stringify(a) === JSON.stringify(b);
-
-  return a === b;
-};
 
 /** Values the fake orders and compares: everything normalises to one of these. */
 type Comparable = number | string;
@@ -572,6 +557,19 @@ class SelectBuilder {
   }
 }
 
+type ConflictConfig = {
+  readonly target?: { readonly name?: string } | ReadonlyArray<{ readonly name?: string }>;
+  readonly set?: Row;
+};
+
+const conflictColumns = (target: ConflictConfig["target"]): string[] => {
+  if (!target) return [];
+
+  return (Array.isArray(target) ? target : [target])
+    .map((column) => column?.name)
+    .filter((name): name is string => typeof name === "string");
+};
+
 class InsertBuilder {
   private readonly store: Store;
   private readonly table: string;
@@ -584,7 +582,8 @@ class InsertBuilder {
 
   values(value: Row | Row[]) {
     this.rows = Array.isArray(value) ? value : [value];
-    this.store[this.table].push(...this.rows.map((row) => ({ ...row })));
+    this.rows = this.rows.map((row) => ({ ...row }));
+    this.store[this.table].push(...this.rows);
 
     return this;
   }
@@ -593,15 +592,52 @@ class InsertBuilder {
     return this;
   }
 
-  onConflictDoNothing() {
+  onConflictDoNothing(config: ConflictConfig = {}) {
+    const columns = conflictColumns(config.target);
+    const inserted = new Set(this.rows);
+
+    if (columns.length === 0) return this;
+
+    this.store[this.table] = this.store[this.table].filter((row) => {
+      if (!inserted.has(row)) return true;
+
+      return !this.store[this.table].some(
+        (other) => other !== row && columns.every((column) => other[column] === row[column]),
+      );
+    });
+    this.rows = this.rows.filter((row) => this.store[this.table].includes(row));
+
     return this;
   }
 
-  onDuplicateKeyUpdate() {
+  onDuplicateKeyUpdate(config: ConflictConfig) {
+    return this.onConflictDoUpdate(config);
+  }
+
+  onConflictDoUpdate(config: ConflictConfig) {
+    const columns = conflictColumns(config.target);
+    const set = config.set ?? {};
+
+    if (columns.length === 0) return this;
+
+    const inserted = new Set(this.rows);
+
+    for (const row of this.rows) {
+      const existing = this.store[this.table].find(
+        (other) => !inserted.has(other) && columns.every((column) => other[column] === row[column]),
+      );
+
+      if (!existing) continue;
+
+      Object.assign(existing, set);
+      this.store[this.table] = this.store[this.table].filter((other) => other !== row);
+    }
+    this.rows = this.rows.filter((row) => this.store[this.table].includes(row));
+
     return this;
   }
 
-  onConflictDoUpdate() {
+  returning(_fields?: Row) {
     return this;
   }
 
@@ -610,10 +646,45 @@ class InsertBuilder {
   }
 }
 
+/** Resolve the arithmetic SQL expressions the billing code uses in `set`. */
+const resolveSqlValue = (
+  value: RowValue | undefined,
+  row: Row,
+  fallbackKey: string,
+): RowValue | undefined => {
+  if (value === null || typeof value !== "object" || Array.isArray(value) || value instanceof Date)
+    return value;
+
+  const chunks = (value as { readonly queryChunks?: ReadonlyArray<unknown> }).queryChunks;
+
+  if (!chunks) return value;
+
+  let base: RowValue | undefined;
+  let delta = 0;
+
+  for (const chunk of chunks) {
+    if (isColumnChunk(chunk)) base = row[columnName(chunk)];
+
+    const text = (chunk as { readonly value?: unknown }).value;
+
+    if (typeof text === "string") {
+      const match = /^([+-])\s*(\d+)$/.exec(text.trim());
+
+      if (match) delta += Number(match[1] === "-" ? `-${match[2]}` : match[2]);
+    }
+  }
+
+  const current = base ?? row[fallbackKey];
+
+  return typeof current === "number" ? current + delta : value;
+};
+
 class UpdateBuilder {
   private readonly store: Store;
   private readonly table: string;
   private patch: Row = {};
+  private condition: unknown;
+  private returnRows = false;
 
   constructor(store: Store, table: string) {
     this.store = store;
@@ -627,30 +698,45 @@ class UpdateBuilder {
   }
 
   where(condition: any) {
-    let affectedRows = 0;
+    this.condition = condition;
+
+    return this;
+  }
+
+  returning(_fields?: Row) {
+    this.returnRows = true;
+
+    return this;
+  }
+
+  private execute() {
+    const updated: Row[] = [];
 
     for (const row of this.store[this.table]) {
-      if (matches(condition, row)) {
-        let changed = false;
+      if (!matches(this.condition, row)) continue;
 
-        for (const [key, value] of Object.entries(this.patch)) {
-          if (value === undefined) continue;
+      for (const [key, value] of Object.entries(this.patch)) {
+        if (value === undefined) continue;
 
-          if (!sameValue(row[key], value)) changed = true;
-
-          // Store the assigned value even for a NULL no-op so fake rows match
-          // the column state a real MySQL row would have.
-          row[key] = value;
-        }
-
-        // MySQL reports changed rows, not matched rows, unless the driver
-        // enables CLIENT_FOUND_ROWS. Same-value updates therefore resolve
-        // with affectedRows: 0 and must not be mistaken for a lost row.
-        if (changed) affectedRows++;
+        row[key] = resolveSqlValue(value, row, key);
       }
+
+      updated.push(row);
     }
 
-    return Effect.succeed({ affectedRows });
+    return this.returnRows ? updated : { affectedRows: updated.length };
+  }
+
+  pipe(...operators: Array<(value: any) => any>) {
+    let value: any = Effect.sync(() => this.execute());
+
+    for (const operator of operators) value = operator(value);
+
+    return value;
+  }
+
+  [Symbol.iterator]() {
+    return Effect.sync(() => this.execute())[Symbol.iterator]();
   }
 }
 
@@ -753,7 +839,37 @@ export const makeDb = (
 // remain at the boundary; `any` keeps the call sites free of layer plumbing.
 export const runEffect = async <A, E>(
   effect: Effect.Effect<A, E, any> | Promise<Effect.Effect<A, E, any>>,
-) => Effect.runPromise((await effect) as Effect.Effect<A, E, never>);
+) =>
+  Effect.runPromise(
+    (await effect).pipe(
+      Effect.provide(HttpClientTest),
+      Effect.provideService(R2, makeTestR2()),
+    ) as Effect.Effect<A, E, never>,
+  );
+
+/** Run a helper that reads object storage from the Effect context. */
+export const runWithBucket = async <A, E>(
+  effect: Effect.Effect<A, E, R2 | HttpClient.HttpClient>,
+  bucket: R2Bucket,
+) => runEffect(effect.pipe(Effect.provideService(R2, R2.make(bucket))));
+
+const emptyBucket = (): R2Bucket => ({
+  head: async () => null,
+  get: async () => null,
+  put: async (key) => ({
+    key,
+    version: "1",
+    size: 0,
+    etag: "etag",
+    httpEtag: "etag",
+    uploaded: new Date(),
+  }),
+  delete: async () => undefined,
+  list: async () => ({ objects: [], truncated: false, delimitedPrefixes: [] }),
+});
+
+/** An R2 service for sweeps that require storage but do not inspect objects. */
+export const makeTestR2 = (bucket: R2Bucket = emptyBucket()): R2["Service"] => R2.make(bucket);
 
 export const request = (
   headers: Record<string, string> = {},
@@ -847,6 +963,34 @@ export const makeStripeClient = (overrides: StripeClientOverrides = {}): any => 
 };
 
 import { servicesSchema } from "@mattrax/enterprise-billing";
+import type { ServicesDb } from "@mattrax/enterprise-billing";
 
 /** A fake database whose tables are the isolated services billing schema. */
-export const makeServicesDb = (initial: Partial<Store> = {}) => makeDb(initial, servicesSchema);
+export const makeServicesDb = (initial: Partial<Store> = {}): TestDb & ServicesDb => {
+  const db = makeDb(initial, servicesSchema);
+  const insert = db.insert.bind(db);
+
+  // The fake store does not enforce primary keys. The Stripe ledger relies on
+  // the D1 batch aborting when two deliveries claim the same event id, so
+  // reproduce exactly that constraint here.
+  db.insert = ((table: any) => {
+    const builder: any = insert(table);
+
+    if (table !== servicesSchema.stripeEvent) return builder;
+
+    const values = builder.values.bind(builder);
+
+    builder.values = (rows: any) => {
+      const row = Array.isArray(rows) ? rows[0] : rows;
+
+      if (db.store.services_stripe_event.some((existing: any) => existing.id === row.id))
+        return Effect.fail(new Error("UNIQUE constraint failed: services_stripe_event.id"));
+
+      return values(rows);
+    };
+
+    return builder;
+  }) as typeof db.insert;
+
+  return db as TestDb & ServicesDb;
+};

@@ -6,36 +6,68 @@ import { createEffect, createSignal, For, Show } from "solid-js";
 import type { EnrollmentQuestionRow } from "@mattrax/enterprise-domain/client";
 import type { JSX } from "@solidjs/web";
 import { ErrorText, Field, Panel, QueryError } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import QrCode from "~/components/mdm/qr-code";
-import { Button } from "~/components/ui/button";
+import { Button } from "@mattrax/ui";
 import { Checkbox, Switch } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
-import { CircleAlert, Info } from "~/components/ui/icons";
-import { Input } from "~/components/ui/input";
-import PasswordInput from "~/components/ui/password-input";
+import { CircleAlert, Info } from "~/components/ui/app-icons";
+import { Input } from "@mattrax/ui";
+import { PasswordInput } from "@mattrax/ui";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
 import type { TenantEnrollmentInfo } from "~/lib/enterprise";
 import { optimisticallyUpdateCollection, optimisticUpdate } from "~/lib/optimistic";
-import { preloadPage } from "~/lib/page-data";
+import { preloadSettingsPage } from "~/components/settings/preload";
 import { queryClient } from "~/lib/query-client";
-import { toast } from "~/components/toast";
+import { copyToClipboard, toast } from "~/components/toast";
 import { ReadOnlyNotice, useCan } from "~/lib/permissions";
 import { cn } from "~/lib/utils";
 import Chip from "~/components/settings/status-chip";
 import AppleByodPanel from "~/components/settings/apple-byod-panel";
 
 export const route = {
-  preload: ({ params, intent }: RoutePreloadFuncArgs) => {
-    if (intent === "initial") return;
+  preload: (args: RoutePreloadFuncArgs) => {
+    const { tenantId } = args.params;
 
-    // Above the fold: the enrollment link and platform readiness. The question
-    // builder, pre-registrations and activity log load with the page.
-    return preloadPage([
-      () => queryClient.ensureQueryData(enterpriseQueries.enrollment(params.tenantId)),
-      () => queryClient.ensureQueryData(enterpriseQueries.appleByod(params.tenantId)),
-      () => queryClient.ensureQueryData(enterpriseQueries.apns(params.tenantId)),
-      () => queryClient.ensureQueryData(enterpriseQueries.scepCa(params.tenantId)),
-      () => queryClient.ensureQueryData(enterpriseQueries.android(params.tenantId)),
+    // Every panel on this tab paints at once: the enrollment link and platform
+    // readiness, then the question builder, pre-registrations and activity log.
+    return preloadSettingsPage(args, [
+      {
+        permission: "enrollment.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.enrollment(tenantId)),
+      },
+      {
+        permission: "enrollment.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.appleByod(tenantId)),
+      },
+      {
+        permission: "management.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.apns(tenantId)),
+      },
+      {
+        permission: "enrollment.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.scepCa(tenantId)),
+      },
+      {
+        permission: "management.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.android(tenantId)),
+      },
+      {
+        permission: "enrollment.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.enrollmentAttempts(tenantId, 20)),
+      },
+      {
+        permission: "devices.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.devicePreRegistrations(tenantId)),
+      },
+      {
+        permission: "devices.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.attributes(tenantId)),
+      },
+      {
+        permission: "devices.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.enrollmentQuestions(tenantId)),
+      },
     ]);
   },
 };
@@ -86,6 +118,7 @@ export default function EnrollmentSettingsPage() {
   );
 
   const saveQuestions = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () =>
       enterprise.patchEnrollmentQuestions(params.tenantId, {
         questions: questionRows().map((row, index) => ({
@@ -178,6 +211,7 @@ export default function EnrollmentSettingsPage() {
     qc.invalidateQueries({ queryKey: enterpriseKeys.enrollment(params.tenantId) });
 
   const save = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => {
       if (maxDevices() < 0) throw new Error("Enter a maximum device count, or 0 for unlimited.");
 
@@ -211,6 +245,7 @@ export default function EnrollmentSettingsPage() {
   }));
 
   const reset = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.resetTenantEnrollment(params.tenantId),
     onSuccess: async () => {
       setConfirmReset(false);
@@ -222,6 +257,7 @@ export default function EnrollmentSettingsPage() {
     qc.invalidateQueries({ queryKey: enterpriseKeys.scepCa(params.tenantId) });
 
   const rotateCa = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.rotateTenantScepCa(params.tenantId),
     onSuccess: async () => {
       setConfirmRotateCa(false);
@@ -230,6 +266,7 @@ export default function EnrollmentSettingsPage() {
   }));
 
   const importCa = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () =>
       enterprise.importTenantScepCa(params.tenantId, {
         certificatePem: caCertificatePem(),
@@ -273,7 +310,7 @@ export default function EnrollmentSettingsPage() {
             <Button
               variant="outline"
               class="flex-1 sm:flex-none"
-              onClick={() => navigator.clipboard.writeText(url())}
+              onClick={() => void copyToClipboard(url(), "Enrollment URL")}
               disabled={!enrollment.data}
             >
               Copy
@@ -340,7 +377,10 @@ export default function EnrollmentSettingsPage() {
               variant="outline"
               class="shrink-0"
               onClick={() =>
-                navigator.clipboard.writeText(enrollment.data?.windowsDiscoveryUrl ?? "")
+                void copyToClipboard(
+                  enrollment.data?.windowsDiscoveryUrl ?? "",
+                  "Windows enrollment URL",
+                )
               }
             >
               Copy
@@ -349,7 +389,18 @@ export default function EnrollmentSettingsPage() {
           <p class="mt-2 text-xs leading-relaxed text-muted-foreground">
             It identifies this tenant and expires; reopen this page for a fresh link.
             <Show when={enrollment.data?.windowsDiscoveryExpiresAt}>
-              {(expiresAt) => <> This link expires {new Date(expiresAt()).toLocaleString()}.</>}
+              {(expiresAt) => (
+                <>
+                  {" This link expires "}
+                  <TimeHoverCard
+                    label="Discovery link expires"
+                    value={expiresAt()}
+                    display="local"
+                    class="inline w-auto"
+                  />
+                  .
+                </>
+              )}
             </Show>
           </p>
         </Panel>
@@ -505,27 +556,45 @@ export default function EnrollmentSettingsPage() {
             <div class="min-w-0">
               <dt class="text-muted-foreground">Expires</dt>
               <dd class="mt-0.5 text-foreground">
-                {scepCa.data?.notAfter
-                  ? new Date(scepCa.data.notAfter).toLocaleString()
-                  : "Unknown"}
+                <TimeHoverCard
+                  label="SCEP CA expires"
+                  value={scepCa.data?.notAfter}
+                  display="local"
+                  fallback="Unknown"
+                  class="w-auto"
+                />
               </dd>
             </div>
             <div class="min-w-0">
               <dt class="text-muted-foreground">Last rotated</dt>
               <dd class="mt-0.5 text-foreground">
-                {scepCa.data?.rotatedAt
-                  ? new Date(scepCa.data.rotatedAt).toLocaleString()
-                  : "Never"}
+                <TimeHoverCard
+                  label="SCEP CA last rotated"
+                  value={scepCa.data?.rotatedAt}
+                  display="local"
+                  fallback="Never"
+                  class="w-auto"
+                />
               </dd>
             </div>
             <div class="min-w-0">
               <dt class="text-muted-foreground">Rotation</dt>
               <dd class="mt-0.5 text-foreground">
-                {scepCa.data?.rotationDue
-                  ? "Due now"
-                  : scepCa.data?.rotationDueAt
-                    ? `Automatic from ${new Date(scepCa.data.rotationDueAt).toLocaleDateString()}`
-                    : "Not scheduled"}
+                {scepCa.data?.rotationDue ? (
+                  "Due now"
+                ) : scepCa.data?.rotationDueAt ? (
+                  <>
+                    Automatic from{" "}
+                    <TimeHoverCard
+                      label="SCEP CA rotation due"
+                      value={scepCa.data.rotationDueAt}
+                      display="local"
+                      class="inline w-auto"
+                    />
+                  </>
+                ) : (
+                  "Not scheduled"
+                )}
               </dd>
             </div>
             <div class="min-w-0">
@@ -551,7 +620,7 @@ export default function EnrollmentSettingsPage() {
           <Button
             variant="outline"
             class="shrink-0"
-            onClick={() => navigator.clipboard.writeText(scepCa.data?.scepUrl ?? "")}
+            onClick={() => void copyToClipboard(scepCa.data?.scepUrl ?? "", "SCEP URL")}
             disabled={!scepCa.data?.scepUrl}
           >
             Copy
@@ -901,9 +970,13 @@ export default function EnrollmentSettingsPage() {
                   <span class="min-w-0 break-words text-muted-foreground">
                     {attempt.detail ?? "—"}
                   </span>
-                  <span class="ml-auto whitespace-nowrap text-xs text-muted-foreground">
-                    {formatAttemptTime(attempt.createdAt)}
-                  </span>
+                  <TimeHoverCard
+                    label="Enrollment attempt"
+                    value={attempt.createdAt}
+                    display="local"
+                    focusable={false}
+                    class="ml-auto w-auto whitespace-nowrap text-xs text-muted-foreground"
+                  />
                 </li>
               )}
             </For>
@@ -968,14 +1041,6 @@ const platformLabel = (platform: string) =>
     Match.when("android", () => "Android"),
     Match.orElse(() => "Unknown device"),
   );
-
-const formatAttemptTime = (value: string) => {
-  const date = new Date(value);
-
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
-};
-
-
 
 function Callout(props: { tone: "warning" | "danger"; children: JSX.Element }) {
   return (

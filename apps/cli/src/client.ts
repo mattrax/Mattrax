@@ -1,4 +1,4 @@
-import { Cause, Context, Effect, Layer, Option, Schema, Stream } from "effect";
+import { Cause, Effect, Option, Schema, Stream } from "effect";
 import {
   Headers,
   HttpClient,
@@ -31,6 +31,7 @@ import {
   TenantListResponse as TenantListResponseSchema,
 } from "@mattrax/enterprise-domain/client";
 import { CliFailure } from "./failure.ts";
+import { redactSecrets } from "./redact.ts";
 
 type TenantList = typeof TenantListResponseSchema.Type;
 
@@ -74,9 +75,17 @@ type Enrollment = typeof TenantEnrollmentInfoSchema.Type;
 
 const StatusOk = Schema.Struct({ status: Schema.Literal("ok") });
 
+/**
+ * The Enterprise API returns its tagged envelope (`_tag`/`message`), while
+ * OAuth endpoints return the RFC 6749 envelope (`error`/`error_description`).
+ * Decode both so an OAuth failure keeps its reason instead of becoming a
+ * generic "Request failed".
+ */
 const ApiErrorBody = Schema.Struct({
   _tag: Schema.optional(Schema.String),
   message: Schema.optional(Schema.String),
+  error: Schema.optional(Schema.String),
+  error_description: Schema.optional(Schema.String),
 });
 
 type HttpMethod = "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
@@ -174,20 +183,37 @@ const decodeErrorBody = (body: string): Option.Option<typeof ApiErrorBody.Type> 
   }
 };
 
+const NON_JSON_DETAIL = "The server returned a non-JSON error response.";
+
+const firstNonEmpty = (...values: ReadonlyArray<string | undefined>): string | undefined => {
+  for (const value of values) {
+    const trimmed = value?.trim();
+
+    if (trimmed) return trimmed;
+  }
+
+  return undefined;
+};
+
 const errorFromResponse = (status: number, body: string, requestId: string | null): CliFailure => {
   const parsed = decodeErrorBody(body);
 
-  const rawDetail = Option.isSome(parsed)
-    ? (parsed.value.message ?? "Request failed")
-    : body.trim().slice(0, 500) || "Request failed";
+  // A reverse proxy, load balancer or framework default page can contain SQL,
+  // credentials or personal data. Never render its body: only trusted JSON
+  // envelopes contribute a message, and anything else gets a fixed summary.
+  const value = Option.getOrUndefined(parsed);
 
-  const detail = rawDetail.slice(0, 500);
-
-  const tag = Option.isSome(parsed) && parsed.value._tag ? ` (${parsed.value._tag})` : "";
-  const correlation = requestId ? ` [request ${requestId}]` : "";
+  // `error` is the OAuth tag, never repeated as the description. Empty or
+  // whitespace-only fields fall through to the next source.
+  const tag = firstNonEmpty(value?._tag, value?.error);
+  const detail = redactSecrets(
+    firstNonEmpty(value?.message, value?.error_description) ??
+      (value ? "Request failed" : NON_JSON_DETAIL),
+  ).slice(0, 500);
+  const correlation = requestId ? ` [request ${redactSecrets(requestId)}]` : "";
 
   return new CliFailure({
-    message: `API request failed with HTTP ${status}${tag}: ${detail}${correlation}`,
+    message: `API request failed with HTTP ${status}${tag ? ` (${tag})` : ""}: ${detail}${correlation}`,
   });
 };
 
@@ -394,14 +420,3 @@ export const createHttpApi = (
       }),
   };
 };
-
-/** Process-bound API layer; tests can substitute HttpClient or this service. */
-export class MattraxApiLive extends Context.Service<MattraxApiLive, MattraxApi>()(
-  "@mattrax/cli/MattraxApiLive",
-) {
-  static readonly layer = (origin: string, token: string) =>
-    Layer.effect(
-      MattraxApiLive,
-      Effect.map(HttpClient.HttpClient, (client) => createHttpApi(client, origin, token)),
-    );
-}

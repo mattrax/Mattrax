@@ -1,3 +1,4 @@
+import { AccountId, DashboardId, ReportId } from "@mattrax/crypto";
 import { Effect, Option, Schema } from "effect";
 import { and, asc, desc, eq, inArray, lt } from "drizzle-orm";
 import {
@@ -48,7 +49,7 @@ export const DASHBOARD_REPORT_RUN_RETENTION_DAYS = 180;
 
 const iso = (date: Date | null | undefined) => (date ? date.toISOString() : null);
 
-const reportId = () => crypto.randomUUID().replaceAll("-", "").slice(0, 24);
+const reportId = () => ReportId.make();
 
 const frequencyOf = (value: string): DashboardReportFrequency =>
   Schema.is(DashboardReportFrequency)(value) ? value : "daily";
@@ -73,15 +74,17 @@ export type DashboardReportRunRow = typeof s.dashboardReportRun.$inferSelect;
 
 /** API projection of a report definition. */
 export const dashboardReportInfo = (row: DashboardReportRow): DashboardReport => ({
-  id: row.id,
-  dashboardId: row.dashboardId,
+  id: ReportId.fromParam(row.id),
+  dashboardId: DashboardId.fromParam(row.dashboardId),
   name: row.name,
   frequency: frequencyOf(row.frequency),
   hourUtc: row.hourUtc,
   format: formatOf(row.format),
   enabled: row.enabled,
   recipients: {
-    memberAccountIds: Array.isArray(row.memberAccountIds) ? row.memberAccountIds : [],
+    memberAccountIds: Array.isArray(row.memberAccountIds)
+      ? row.memberAccountIds.map((id) => AccountId.fromParam(id))
+      : [],
     emails: Array.isArray(row.externalEmails) ? row.externalEmails : [],
   },
   lastPeriod: row.lastPeriod ?? null,
@@ -93,8 +96,8 @@ export const dashboardReportInfo = (row: DashboardReportRow): DashboardReport =>
 
 /** API projection of one run attempt. */
 export const dashboardReportRunInfo = (row: DashboardReportRunRow): DashboardReportRunInfo => ({
-  id: row.id,
-  reportId: row.reportId,
+  id: ReportId.fromParam(row.id),
+  reportId: ReportId.fromParam(row.reportId),
   reportName: row.reportName,
   format: formatOf(row.format),
   period: row.period,
@@ -125,9 +128,9 @@ export const validateReportRecipients = (
   input: DashboardReportRecipients,
 ): Effect.Effect<ReportRecipientResult, unknown> =>
   Effect.gen(function* () {
-    const memberAccountIds = [...new Set(input.memberAccountIds.map((id) => id.trim()))].filter(
-      Boolean,
-    );
+    const memberAccountIds = [
+      ...new Set(input.memberAccountIds.map((id) => AccountId.fromParam(id.trim()))),
+    ].filter(Boolean);
 
     const normalized = normalizeReportEmails(input.emails);
 
@@ -417,7 +420,9 @@ const deliverRun = (context: ReportRunContext, run: DashboardReportRunRow) =>
     }
 
     const recipients = yield* resolveReportRecipients(db, report.organizationId, {
-      memberAccountIds: Array.isArray(report.memberAccountIds) ? report.memberAccountIds : [],
+      memberAccountIds: Array.isArray(report.memberAccountIds)
+        ? report.memberAccountIds.map((id) => AccountId.fromParam(id))
+        : [],
       emails: Array.isArray(report.externalEmails) ? report.externalEmails : [],
     });
 
@@ -596,47 +601,8 @@ export const runScheduledReports = (
       .orderBy(asc(s.dashboardReport.createdAt))
       .limit(limit);
 
-    // A report renders tenant-wide data. If its creator has since been scoped,
-    // skip it until an unscoped administrator owns it; the same rule applies
-    // when the report was created by a scoped member before this guard existed.
-    const creatorIds = [
-      ...new Set(
-        reports
-          .map((report) => report.createdByAccountId)
-          .filter((id): id is string => typeof id === "string" && id.length > 0),
-      ),
-    ];
-    const organizationIds = [...new Set(reports.map((report) => report.organizationId))];
-    const scopedCreators =
-      creatorIds.length > 0 && organizationIds.length > 0
-        ? yield* options.db
-            .select({
-              accountId: s.member.accountId,
-              organizationId: s.member.organizationId,
-            })
-            .from(s.member)
-            .innerJoin(s.memberScopeTag, eq(s.memberScopeTag.memberId, s.member.id))
-            .where(
-              and(
-                inArray(s.member.organizationId, organizationIds),
-                inArray(s.member.accountId, creatorIds),
-              ),
-            )
-        : [];
-    const scopedKeys = new Set(
-      scopedCreators.map(
-        (row: { accountId: string; organizationId: string }) =>
-          `${row.organizationId}:${row.accountId}`,
-      ),
-    );
-    const eligibleReports = reports.filter(
-      (report) =>
-        !report.createdByAccountId ||
-        !scopedKeys.has(`${report.organizationId}:${report.createdByAccountId}`),
-    );
-
     const outcomes = yield* Effect.forEach(
-      eligibleReports,
+      reports,
       (report) =>
         Effect.gen(function* () {
           const slot = scheduledReportSlot(frequencyOf(report.frequency), report.hourUtc, now);

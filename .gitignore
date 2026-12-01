@@ -32,6 +32,9 @@ doc_build/
 .DS_Store
 Thumbs.db
 
+# Generated web assets
+apps/web/public/catalog/windows/
+
 # Cloudflare
 .wrangler
 .cloudflare

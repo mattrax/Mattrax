@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
+import { recorder } from "../../config/testing/recorder.ts";
 import type { Schema } from "effect";
 import { Effect } from "effect";
 import * as asn1js from "asn1js";
@@ -17,6 +18,7 @@ import {
   syncAppleBusinessManagerDevices,
 } from "@mattrax/apple-business-manager";
 import { makeDb, runEffect } from "./helpers.js";
+import { makeAbmStore } from "../src/Apple/abmStore.ts";
 
 const authSecret = "abm-test-secret";
 
@@ -160,7 +162,7 @@ const makeDbWithTenant = () => {
 describe("Apple Business Manager credentials", () => {
   it("parses a JSON API credential and a PEM with Client ID/Key ID", async () => {
     const json = await credentialJson();
-    const parsed = await parseAbmTokenUpload({ content: JSON.stringify(json) });
+    const parsed = await runEffect(parseAbmTokenUpload({ content: JSON.stringify(json) }));
     expect(parsed).toMatchObject({
       kind: "abm_api",
       clientId: json.clientId,
@@ -170,11 +172,13 @@ describe("Apple Business Manager credentials", () => {
 
     const pem = await makePrivateKeyPem();
 
-    const fromPem = await parseAbmTokenUpload({
-      content: pem,
-      clientId: "BUSINESSAPI.aaaa",
-      keyId: "key-2",
-    });
+    const fromPem = await runEffect(
+      parseAbmTokenUpload({
+        content: pem,
+        clientId: "BUSINESSAPI.aaaa",
+        keyId: "key-2",
+      }),
+    );
 
     expect(fromPem).toMatchObject({
       kind: "abm_api",
@@ -184,42 +188,52 @@ describe("Apple Business Manager credentials", () => {
   });
 
   it("fails closed when ids or a valid EC P-256 key are missing", async () => {
-    const missing = parseAbmTokenUpload({ content: await makePrivateKeyPem() });
-    await expect(missing).rejects.toBeInstanceOf(AppleBusinessManagerError);
-    await expect(missing).rejects.toMatchObject({ kind: "invalid_token" });
+    const missing = await Effect.runPromise(
+      Effect.flip(parseAbmTokenUpload({ content: await makePrivateKeyPem() })),
+    );
+    expect(missing).toBeInstanceOf(AppleBusinessManagerError);
+    expect(missing).toMatchObject({ kind: "invalid_token" });
 
-    await expect(
-      parseAbmTokenUpload({
-        content: "-----BEGIN PRIVATE KEY-----\nnot-a-key\n-----END PRIVATE KEY-----",
-        clientId: "BUSINESSAPI.aaaa",
-        keyId: "key-2",
-      }),
-    ).rejects.toMatchObject({ kind: "invalid_token" });
+    const malformed = await Effect.runPromise(
+      Effect.flip(
+        parseAbmTokenUpload({
+          content: "-----BEGIN PRIVATE KEY-----\nnot-a-key\n-----END PRIVATE KEY-----",
+          clientId: "BUSINESSAPI.aaaa",
+          keyId: "key-2",
+        }),
+      ),
+    );
+    expect(malformed).toMatchObject({ kind: "invalid_token" });
   });
 
   it("accepts and validates a legacy DEP plist without pretending it is an API credential", async () => {
-    const parsed = await parseAbmTokenUpload({
-      content: JSON.stringify({
-        consumer_key: "consumer-key",
-        consumer_secret: "consumer-secret",
-        org_id: "dep-org",
-        org_name: "Legacy Org",
-        token_expiration_date: "2030-01-01T00:00:00+0000",
-      }),
-    });
-
-    expect(parsed).toMatchObject({ kind: "legacy_dep", orgId: "dep-org", orgName: "Legacy Org" });
-
-    await expect(
+    const parsed = await runEffect(
       parseAbmTokenUpload({
         content: JSON.stringify({
           consumer_key: "consumer-key",
           consumer_secret: "consumer-secret",
           org_id: "dep-org",
-          token_expiration_date: "2000-01-01T00:00:00+0000",
+          org_name: "Legacy Org",
+          token_expiration_date: "2030-01-01T00:00:00+0000",
         }),
       }),
-    ).rejects.toMatchObject({ kind: "expired" });
+    );
+
+    expect(parsed).toMatchObject({ kind: "legacy_dep", orgId: "dep-org", orgName: "Legacy Org" });
+
+    const expired = await Effect.runPromise(
+      Effect.flip(
+        parseAbmTokenUpload({
+          content: JSON.stringify({
+            consumer_key: "consumer-key",
+            consumer_secret: "consumer-secret",
+            org_id: "dep-org",
+            token_expiration_date: "2000-01-01T00:00:00+0000",
+          }),
+        }),
+      ),
+    );
+    expect(expired).toMatchObject({ kind: "expired" });
   });
 
   it("accepts plist date values in legacy and API credentials", async () => {
@@ -234,7 +248,7 @@ describe("Apple Business Manager credentials", () => {
       }),
     );
 
-    await expect(parseAbmTokenUpload({ content: legacyPlist })).resolves.toMatchObject({
+    await expect(runEffect(parseAbmTokenUpload({ content: legacyPlist }))).resolves.toMatchObject({
       kind: "legacy_dep",
       expiresAt,
     });
@@ -243,7 +257,7 @@ describe("Apple Business Manager credentials", () => {
       serializePlist({ ...(await credentialJson()), expiresAt }),
     );
 
-    await expect(parseAbmTokenUpload({ content: apiPlist })).resolves.toMatchObject({
+    await expect(runEffect(parseAbmTokenUpload({ content: apiPlist }))).resolves.toMatchObject({
       kind: "abm_api",
       expiresAt,
     });
@@ -278,23 +292,25 @@ describe("Apple Business Manager credentials", () => {
     });
 
     const base64 = bytesToBase64(new Uint8Array(contentInfo.toSchema().toBER(false)));
-    const parsed = await parseAbmTokenUpload({ content: base64, encoding: "base64" });
+    const parsed = await runEffect(parseAbmTokenUpload({ content: base64, encoding: "base64" }));
     expect(parsed).toMatchObject({ kind: "legacy_dep", orgId: "dep-org", orgName: "Legacy Org" });
   });
 
   it("seals credentials with AUTH_SECRET and never stores plaintext", async () => {
-    const credential = await parseAbmTokenUpload({
-      content: JSON.stringify(await credentialJson()),
-    });
+    const credential = await runEffect(
+      parseAbmTokenUpload({
+        content: JSON.stringify(await credentialJson()),
+      }),
+    );
 
     const sealed = await sealAbmCredential(authSecret, credential);
     expect(sealed).not.toContain("PRIVATE KEY");
     expect(sealed).not.toContain("BUSINESSAPI");
-    const opened = await openAbmCredential(authSecret, sealed);
+    const opened = await runEffect(openAbmCredential(authSecret, sealed));
     expect(opened).toMatchObject({ kind: "abm_api", keyId: "key-1" });
-    await expect(openAbmCredential("wrong-secret", sealed)).rejects.toMatchObject({
-      kind: "invalid_token",
-    });
+    await expect(
+      Effect.runPromise(Effect.flip(openAbmCredential("wrong-secret", sealed))),
+    ).resolves.toMatchObject({ kind: "invalid_token" });
   });
 });
 
@@ -304,7 +320,7 @@ describe("Apple Business Manager sync", () => {
 
     const sync = runEffect(
       syncAppleBusinessManagerDevices({
-        db,
+        store: makeAbmStore(db),
         organizationId,
         authSecret,
       }),
@@ -312,7 +328,9 @@ describe("Apple Business Manager sync", () => {
 
     await expect(sync).rejects.toBeInstanceOf(AppleBusinessManagerError);
     await expect(sync).rejects.toMatchObject({ kind: "not_configured" });
-    expect((await runEffect(appleBusinessManagerInfo(db, organizationId))).configured).toBe(false);
+    expect(
+      (await runEffect(appleBusinessManagerInfo(makeAbmStore(db), organizationId))).configured,
+    ).toBe(false);
   });
 
   it("stores the credential, syncs devices, marks removed devices and stays tenant-scoped", async () => {
@@ -375,7 +393,7 @@ describe("Apple Business Manager sync", () => {
 
     const info = await runEffect(
       saveAppleBusinessManagerToken({
-        db,
+        store: makeAbmStore(db),
         organizationId,
         authSecret,
         upload: { content: JSON.stringify(await credentialJson()) },
@@ -390,7 +408,7 @@ describe("Apple Business Manager sync", () => {
 
     const result = await runEffect(
       syncAppleBusinessManagerDevices({
-        db,
+        store: makeAbmStore(db),
         organizationId,
         authSecret,
         config: { fetch: fetchImpl },
@@ -424,7 +442,7 @@ describe("Apple Business Manager sync", () => {
       ),
     ).toMatchObject({ enrollmentState: "UNASSIGNED" });
 
-    const refreshed = await runEffect(appleBusinessManagerInfo(db, organizationId));
+    const refreshed = await runEffect(appleBusinessManagerInfo(makeAbmStore(db), organizationId));
     expect(refreshed).toMatchObject({ configured: true, deviceCount: 3, assignedCount: 1 });
     expect(calls.some((call) => call.url.includes("/orgDevices"))).toBe(true);
   });
@@ -444,7 +462,7 @@ describe("Apple Business Manager sync", () => {
     const valid = makeFetch();
     await runEffect(
       saveAppleBusinessManagerToken({
-        db,
+        store: makeAbmStore(db),
         organizationId,
         authSecret,
         upload: { content: JSON.stringify(await credentialJson()) },
@@ -457,7 +475,7 @@ describe("Apple Business Manager sync", () => {
     await expect(
       runEffect(
         syncAppleBusinessManagerDevices({
-          db,
+          store: makeAbmStore(db),
           organizationId,
           authSecret,
           config: { fetch: malformed.fetchImpl },
@@ -476,7 +494,7 @@ describe("Apple Business Manager sync", () => {
     const { fetchImpl } = makeFetch();
     await runEffect(
       saveAppleBusinessManagerToken({
-        db,
+        store: makeAbmStore(db),
         organizationId,
         authSecret,
         upload: {
@@ -494,7 +512,7 @@ describe("Apple Business Manager sync", () => {
     await expect(
       runEffect(
         syncAppleBusinessManagerDevices({
-          db,
+          store: makeAbmStore(db),
           organizationId,
           authSecret,
           config: { fetch: fetchImpl },
@@ -510,7 +528,7 @@ describe("Apple Business Manager sync", () => {
     await expect(
       runEffect(
         saveAppleBusinessManagerToken({
-          db,
+          store: makeAbmStore(db),
           organizationId,
           authSecret,
           upload: { content: JSON.stringify(await credentialJson()) },
@@ -528,7 +546,7 @@ describe("Apple Business Manager sync", () => {
     const { fetchImpl, calls } = makeFetch();
     await runEffect(
       saveAppleBusinessManagerToken({
-        db,
+        store: makeAbmStore(db),
         organizationId,
         authSecret,
         upload: { content: JSON.stringify(await credentialJson()) },
@@ -547,7 +565,7 @@ describe("Apple Business Manager sync", () => {
 
     const result = await runEffect(
       assignAppleBusinessManagerDevice({
-        db,
+        store: makeAbmStore(db),
         organizationId,
         serial: "SERIAL-1",
         authSecret,
@@ -571,7 +589,7 @@ describe("ADE profile links", () => {
     const db = makeDbWithTenant();
 
     const info = await runEffect(
-      appleBusinessManagerInfo(db, organizationId, "https://mdm.example.com/"),
+      appleBusinessManagerInfo(makeAbmStore(db), organizationId, "https://mdm.example.com/"),
     );
 
     expect(info.enrollmentUrl).toBe("https://mdm.example.com/api/v1/abm/ade/enroll");
@@ -587,16 +605,19 @@ describe("ADE profile links", () => {
         ttlSeconds: 60,
       }),
     );
-    const verify = vi
-      .spyOn(crypto.subtle, "verify")
-      .mockRejectedValueOnce(new Error("crypto unavailable"));
+    type Verify = typeof crypto.subtle.verify;
+    const originalVerify = crypto.subtle.verify;
+    const verify = recorder<Parameters<Verify>, ReturnType<Verify>>().mockRejectedValueOnce(
+      new Error("crypto unavailable"),
+    );
+    crypto.subtle.verify = verify as Verify;
 
     try {
       await expect(
         runEffect(readAdeProfileToken({ authSecret, token: signed.token })),
       ).rejects.toMatchObject({ kind: "upstream" });
     } finally {
-      verify.mockRestore();
+      crypto.subtle.verify = originalVerify;
     }
   });
 

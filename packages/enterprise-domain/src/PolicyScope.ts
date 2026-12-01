@@ -1,3 +1,4 @@
+import { DeviceId, GroupId, PolicyId, UserId } from "@mattrax/crypto";
 import { Schema } from "effect";
 
 /**
@@ -53,7 +54,7 @@ export type PolicyScopeReason = typeof PolicyScopeReason.Type;
 export const PolicyScopeLoss = Schema.Struct({
   kind: Schema.String,
   reason: PolicyScopeReason,
-  winnerPolicyId: Schema.optional(Schema.String),
+  winnerPolicyId: Schema.optional(PolicyId.schema),
   winnerPolicyName: Schema.optional(Schema.String),
   winnerPriority: Schema.optional(Schema.Number),
 });
@@ -62,10 +63,10 @@ export type PolicyScopeLoss = typeof PolicyScopeLoss.Type;
 
 export const PolicyScopeExclusion = Schema.Struct({
   reason: PolicyScopeReason,
-  groupId: Schema.optional(Schema.String),
+  groupId: Schema.optional(GroupId.schema),
   groupName: Schema.optional(Schema.String),
   userNames: Schema.optional(Schema.Array(Schema.String)),
-  userGroupId: Schema.optional(Schema.String),
+  userGroupId: Schema.optional(GroupId.schema),
   userGroupName: Schema.optional(Schema.String),
   effective: Schema.Boolean,
 });
@@ -73,14 +74,14 @@ export const PolicyScopeExclusion = Schema.Struct({
 export type PolicyScopeExclusion = typeof PolicyScopeExclusion.Type;
 
 export const PolicyScopeDevice = Schema.Struct({
-  deviceId: Schema.String,
+  deviceId: DeviceId.schema,
   deviceName: Schema.String,
   platform: Schema.String,
   /** Reported OS name and version, when inventory has arrived. */
   deviceOs: Schema.optional(Schema.NullOr(Schema.String)),
   channel: PolicyScopeChannel,
   /** Set for entries resolved on a linked user's Apple user channel. */
-  userId: Schema.optional(Schema.String),
+  userId: Schema.optional(UserId.schema),
   userName: Schema.optional(Schema.String),
   status: PolicyScopeStatus,
   reason: PolicyScopeReason,
@@ -100,7 +101,7 @@ export const PolicyOsVersion = Schema.Struct({
 });
 
 export const PolicyScopeSummary = Schema.Struct({
-  policyId: Schema.String,
+  policyId: PolicyId.schema,
   /** Platforms the policy's configurations target. */
   platforms: Schema.Array(Schema.String),
   /** Minimum supported OS per Apple family. */
@@ -119,7 +120,7 @@ export const PolicyScopeSummary = Schema.Struct({
 export type PolicyScopeSummary = typeof PolicyScopeSummary.Type;
 
 export const GroupScopePolicy = Schema.Struct({
-  policyId: Schema.String,
+  policyId: PolicyId.schema,
   policyName: Schema.String,
   mode: Schema.Literals(["include", "exclude"]),
   devices: Schema.Array(PolicyScopeDevice),
@@ -128,7 +129,7 @@ export const GroupScopePolicy = Schema.Struct({
 export type GroupScopePolicy = typeof GroupScopePolicy.Type;
 
 export const GroupScopeSummary = Schema.Struct({
-  groupId: Schema.String,
+  groupId: GroupId.schema,
   memberCount: Schema.Number,
   /** True when a per-policy device list (or the member set) hit the cap. */
   truncated: Schema.Boolean,

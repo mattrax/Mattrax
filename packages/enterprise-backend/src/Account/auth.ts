@@ -1,11 +1,20 @@
 import { Auth, Hooks, Passkey, Sessions, Totp } from "@yielded/auth";
+import type { AuthService, SessionApi, StrategyBinding } from "@yielded/auth/Auth";
+import type * as HKT from "effect/HKT";
 import { makeAppAuth as makeDomainAppAuth } from "@mattrax/enterprise-domain";
 import {
   appSessionConfiguration,
   PASSKEY_MODULE_ID,
+  Registration,
   TOTP_MODULE_ID,
 } from "@mattrax/enterprise-domain";
-import type { AuthClaims } from "@mattrax/enterprise-domain";
+import { AuthApi } from "@mattrax/enterprise-domain";
+import type {
+  AppAuthSession,
+  AppAuthSessions,
+  AuthClaims,
+  StepUpService,
+} from "@mattrax/enterprise-domain";
 import {
   Database,
   makePasskeyRegistrationServices,
@@ -23,18 +32,12 @@ import {
   totpMapping,
 } from "@mattrax/enterprise-core";
 import { DateTime } from "effect";
-import { Effect, Layer, Option, Predicate, Redacted, Schema } from "effect";
+import { Context, Effect, Layer, Option, Predicate, Redacted, Schema } from "effect";
 import { and, eq } from "drizzle-orm";
 import { ACCOUNT_AUDIT, recordAccountAudit } from "./accountAudit.ts";
 import { readStepUpGrant, stepUpServiceLayer, verifyStepUpGrant } from "./stepUp.ts";
 
 export const sessionCookie = "__Host-mattrax_session";
-
-/** Short-lived step-up grant. Bound to the session, account and action set. */
-export const stepUpCookie = "__Host-mattrax_stepup";
-
-/** In-flight WebAuthn step-up challenge binding. */
-export const stepUpFlowCookie = "__Host-mattrax_stepup_flow";
 
 /**
  * Derive the WebAuthn relying-party profile from the deployment origin. The
@@ -120,13 +123,77 @@ export const deriveTotpSecretKey = async (authSecret: string) =>
 
 type TotpActionProof = { code?: string; grant?: string };
 
-/* oxlint-disable-next-line typescript/no-explicit-any -- The upstream auth
- * service exposes private strategy lambdas that cannot be named portably. This
- * is the single backend adapter boundary; domain contracts stay unknown/typed. */
-export type AppAuthService = any;
+/**
+ * The runtime value produced by the built auth definition. Only its identity
+ * and claims are used as a session key; the {@link AppAuthApi} shape carries
+ * the session methods.
+ */
+type AppAuthServiceValue = AuthService<"mattrax/auth", AuthClaims>;
 
-export const makeAppAuth = (...args: Parameters<typeof makeDomainAppAuth>): AppAuthService =>
-  makeDomainAppAuth(...args) as AppAuthService;
+/**
+ * The auth runtime surface this backend consumes. Session methods come from
+ * the library's public `SessionApi`; strategy extension keys are named by the
+ * two bindings `makeAuthLive` supplies.
+ */
+export type AppAuthApi = SessionApi<AppAuthSession>;
+
+/**
+ * The bound passkey strategy modules. `Auth.make` binds each strategy with the
+ * application claims codec and session namespace; naming those bindings here
+ * gives the extension keys below their real service types.
+ */
+type AppPasskeyRegistrationDefinition = ReturnType<
+  typeof Passkey.makeRegistration<typeof Registration, typeof PASSKEY_MODULE_ID>
+>;
+type AppPasskeyDefinition = ReturnType<typeof Passkey.make<typeof PASSKEY_MODULE_ID>>;
+
+type BoundStrategyModule<Definition, Binding> = HKT.Kind<
+  Extract<
+    Definition extends { readonly _TypeLambda?: infer Lambda } ? Lambda : never,
+    HKT.TypeLambda
+  >,
+  never,
+  never,
+  never,
+  Binding
+>;
+
+type AppPasskeyRegistrationModule = BoundStrategyModule<
+  AppPasskeyRegistrationDefinition,
+  StrategyBinding<typeof AuthClaims, typeof PASSKEY_MODULE_ID, "mattrax/auth/sessions">
+>;
+type AppPasskeyModule = BoundStrategyModule<
+  AppPasskeyDefinition,
+  StrategyBinding<typeof AuthClaims, typeof PASSKEY_MODULE_ID, "mattrax/auth/sessions">
+>;
+
+/**
+ * The built auth definition as it crosses the runtime adapter. The upstream
+ * inferred type mentions private strategy lambdas, so this narrow interface is
+ * the only place the boundary is erased; every consumer below type-checks
+ * against these concrete members.
+ */
+export type AppAuthService = Omit<Context.Key<AppAuthServiceValue, AppAuthApi>, "claims"> & {
+  readonly namespace: "mattrax/auth";
+  /** The definition carries the Schema codec; the key carries the decoded value. */
+  readonly claims: typeof AuthClaims;
+  readonly contract: typeof AuthApi;
+  readonly sessions: AppAuthSessions;
+  readonly strategies: {
+    readonly registration: {
+      readonly RegistrationAuthority: AppPasskeyRegistrationModule["RegistrationAuthority"];
+    };
+    readonly passkey: {
+      readonly SessionClaims: AppPasskeyModule["SessionClaims"];
+    };
+  };
+  readonly layer: Layer.Layer<AppAuthServiceValue, unknown, unknown>;
+};
+
+export const makeAppAuth = (
+  origin: string,
+  extraStrategies?: Parameters<typeof makeDomainAppAuth>[1],
+): AppAuthService => makeDomainAppAuth(origin, extraStrategies) as AppAuthService;
 
 export type AuthLiveOptions = {
   readonly appAuth: AppAuthService;
@@ -233,13 +300,22 @@ export const makePasskeyProtocolLayer = (
     }),
   );
 
+/**
+ * The auth graph's service surface. The upstream layer is built from an
+ * untyped definition, so this is the one place the adapter names its output:
+ * the signed-in auth service and the step-up factor verifier. Keeping it
+ * explicit stops the requirement channel at the app boundary collapsing to
+ * `unknown`.
+ */
+export type AuthLiveServices = Auth.AuthService<"mattrax/auth", AuthClaims> | StepUpService;
+
 export const makeAuthLive = ({
   appAuth,
   cryptoLayer,
   authSecret,
   origin,
   trustedOrigins,
-}: AuthLiveOptions) => {
+}: AuthLiveOptions): Layer.Layer<AuthLiveServices, unknown, Db> => {
   const LifecycleHooksLive = Layer.effect(
     Hooks.LifecycleHooks,
     Effect.gen(function* () {
@@ -347,10 +423,8 @@ export const makeAuthLive = ({
     }),
   );
 
-  const resolveClaims = (subjectId: string) =>
+  const resolveClaims = (db: Db["Service"], subjectId: string) =>
     Effect.gen(function* () {
-      const db = yield* Db;
-
       const user = yield* db.query.account
         .findFirst({ where: { id: subjectId } })
         .pipe(Effect.catch(() => Effect.succeed(undefined)));
@@ -399,7 +473,11 @@ export const makeAuthLive = ({
 
   const PasskeyClaimsLive = Layer.effect(
     appAuth.strategies.passkey.SessionClaims,
-    Effect.succeed({ resolve: ({ subjectId }: { subjectId: string }) => resolveClaims(subjectId) }),
+    Effect.gen(function* () {
+      const db = yield* Db;
+
+      return { resolve: ({ subjectId }: { subjectId: string }) => resolveClaims(db, subjectId) };
+    }),
   );
 
   /**
@@ -779,5 +857,8 @@ export const makeAuthLive = ({
     Layer.provide(cryptoLayer),
   );
 
-  return Layer.merge(withRequestBinding, stepUpLayer);
+  // SAFETY: the upstream definition is intentionally untyped at this adapter
+  // boundary. The two services below are exactly the keys the auth graph and
+  // its step-up companion provide.
+  return Layer.merge(withRequestBinding, stepUpLayer) as Layer.Layer<AuthLiveServices>;
 };

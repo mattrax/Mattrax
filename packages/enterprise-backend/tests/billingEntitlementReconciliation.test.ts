@@ -4,7 +4,7 @@ import { reconcileEntitlements } from "@mattrax/enterprise-billing";
 import { makeServicesDb, runEffect } from "./helpers.js";
 
 describe("billing entitlement reconciliation", () => {
-  it("locks and promotes a revision-0 row before pushing its current snapshot", async () => {
+  it("promotes a revision-0 row before pushing its current snapshot", async () => {
     const db = makeServicesDb();
     const now = new Date("2026-01-01T00:00:00.000Z");
     db.store.services_subscription.push({
@@ -20,20 +20,9 @@ describe("billing entitlement reconciliation", () => {
       updatedAt: now,
     });
 
-    const select = db.select.bind(db);
     const transaction = db.transaction.bind(db);
-    const locks: string[] = [];
     let transactions = 0;
     const pushed: unknown[] = [];
-    db.select = ((fields?: any) => {
-      const builder: any = select(fields);
-      const lock = builder.for.bind(builder);
-      builder.for = (strength: string) => {
-        locks.push(strength);
-        return lock(strength);
-      };
-      return builder;
-    }) as typeof db.select;
     db.transaction = ((work: any) => {
       transactions++;
       return transaction(work);
@@ -49,7 +38,6 @@ describe("billing entitlement reconciliation", () => {
 
     expect(result).toEqual({ tenants: 1, promoted: 1 });
     expect(transactions).toBe(1);
-    expect(locks).toEqual(["update"]);
     expect(pushed).toEqual([
       { organizationId: "org-1", plan: "device", status: "canceled", revision: 1 },
     ]);

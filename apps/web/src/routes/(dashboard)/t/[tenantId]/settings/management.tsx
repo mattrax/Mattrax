@@ -4,13 +4,14 @@ import { Option, Schema } from "effect";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { createSignal, For, Show } from "solid-js";
 import { ErrorText, Field, Panel, QueryError } from "~/components/mdm/common";
-import { LoadingState } from "~/components/ui";
+import TimeHoverCard from "~/components/time-hover-card";
+import { LoadingState } from "@mattrax/ui";
 import SetupNotice from "~/components/settings/setup-notice";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
 import { errorMessage, raisedFailure } from "~/lib/errors";
-import { Button } from "~/components/ui/button";
+import { Button } from "@mattrax/ui";
 import { Checkbox } from "@mattrax/ui";
-import { Input } from "~/components/ui/input";
+import { Input } from "@mattrax/ui";
 import {
   Boxes,
   CheckCircle2,
@@ -19,7 +20,7 @@ import {
   RotateCcw,
   ShieldCheck,
   Smartphone,
-} from "~/components/ui/icons";
+} from "~/components/ui/app-icons";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
 import type {
   AndroidEnterpriseInfo,
@@ -29,13 +30,14 @@ import type {
   VppInfo,
 } from "~/lib/enterprise";
 import { optimisticallyUpdateCollection, optimisticUpdate } from "~/lib/optimistic";
-import { preloadPage } from "~/lib/page-data";
+import { preloadSettingsPage } from "~/components/settings/preload";
 import { queryClient } from "~/lib/query-client";
 import { useCan } from "~/lib/permissions";
 import { arrayBufferToBase64, selectFile } from "~/lib/upload-file";
 import { cn } from "~/lib/utils";
 import Chip from "~/components/settings/status-chip";
 import { downloadBlob } from "~/lib/download";
+import { apnsIdentityPresentation } from "~/lib/apns-identity-presentation";
 
 const selectClass =
   "h-8 w-full rounded-lg border border-input bg-surface px-2.5 text-base text-foreground outline-none transition-colors focus-visible:border-ring sm:text-xs focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-60";
@@ -44,15 +46,40 @@ const textareaClass =
   "min-h-28 w-full rounded-lg border border-input bg-surface p-3 font-mono text-base text-foreground outline-none sm:text-xs transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50";
 
 export const route = {
-  preload: ({ params, intent }: RoutePreloadFuncArgs) => {
-    if (intent === "initial") return;
+  preload: (args: RoutePreloadFuncArgs) => {
+    const { tenantId } = args.params;
 
-    // Above the fold: Apple push, Android and Apple Business Manager. VPP and
-    // Autopilot stay with the page because they sit further down.
-    return preloadPage([
-      () => queryClient.ensureQueryData(enterpriseQueries.apns(params.tenantId)),
-      () => queryClient.ensureQueryData(enterpriseQueries.android(params.tenantId)),
-      () => queryClient.ensureQueryData(enterpriseQueries.abm(params.tenantId)),
+    // Every management panel renders unconditionally, so warm the credential
+    // status and the VPP and Autopilot tables in one pass.
+    return preloadSettingsPage(args, [
+      {
+        permission: "management.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.apns(tenantId)),
+      },
+      {
+        permission: "management.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.android(tenantId)),
+      },
+      {
+        permission: "management.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.abm(tenantId)),
+      },
+      {
+        permission: "management.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.vpp(tenantId)),
+      },
+      {
+        permission: "management.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.autopilot(tenantId)),
+      },
+      {
+        permission: "management.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.autopilotDevices(tenantId)),
+      },
+      {
+        permission: "management.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.autopilotProfiles(tenantId)),
+      },
     ]);
   },
 };
@@ -64,6 +91,14 @@ export default function ManagementSettingsPage() {
   const writable = () => can("management.write");
 
   const apns = useQuery(() => enterpriseQueries.apns(params.tenantId));
+
+  const apnsIdentity = useQuery(() => enterpriseQueries.apnsIdentity(params.tenantId));
+
+  const identityNotice = () => {
+    const identity = apnsIdentity.data;
+
+    return identity?.available && identity.state !== "approved" ? identity : undefined;
+  };
 
   const android = useQuery(() => enterpriseQueries.android(params.tenantId));
 
@@ -78,6 +113,7 @@ export default function ManagementSettingsPage() {
   const autopilotProfiles = useQuery(() => enterpriseQueries.autopilotProfiles(params.tenantId));
 
   const connectAndroid = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.createAndroidSignup(params.tenantId),
     onSuccess: (result) => {
       window.location.href = result.url;
@@ -88,6 +124,7 @@ export default function ManagementSettingsPage() {
   const [androidSyncMessage, setAndroidSyncMessage] = createSignal<string | null>(null);
 
   const syncAndroid = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.syncTenantAndroid(params.tenantId),
     onSuccess: async (result) => {
       // A reconcile also retires devices Google no longer lists and resolves
@@ -113,6 +150,7 @@ export default function ManagementSettingsPage() {
   const [confirmAndroidDisconnect, setConfirmAndroidDisconnect] = createSignal(false);
 
   const disconnectAndroid = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.disconnectTenantAndroid(params.tenantId),
     onSuccess: async () => {
       setConfirmAndroidDisconnect(false);
@@ -123,6 +161,7 @@ export default function ManagementSettingsPage() {
   }));
 
   const setAndroidProvisioning = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: (provisioningMode: "work-profile" | "fully-managed" | "dedicated") =>
       enterprise.patchTenantAndroid(params.tenantId, { provisioningMode }),
     onSettled: () =>
@@ -130,6 +169,7 @@ export default function ManagementSettingsPage() {
   }));
 
   const toggleAndroid = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: (enabled: boolean) => enterprise.patchTenantAndroid(params.tenantId, { enabled }),
     onMutate: async (enabled) =>
       optimisticUpdate<AndroidEnterpriseInfo>(
@@ -194,6 +234,7 @@ export default function ManagementSettingsPage() {
   };
 
   const uploadAbm = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () =>
       enterprise.uploadAppleBusinessManagerToken(params.tenantId, {
         content: abmContent(),
@@ -211,11 +252,13 @@ export default function ManagementSettingsPage() {
   }));
 
   const syncAbm = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.syncAppleBusinessManager(params.tenantId),
     onSuccess: () => qc.invalidateQueries({ queryKey: enterpriseKeys.abm(params.tenantId) }),
   }));
 
   const deleteAbm = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.deleteAppleBusinessManagerToken(params.tenantId),
     onMutate: async () =>
       optimisticUpdate<AppleBusinessManagerInfo>(
@@ -239,6 +282,7 @@ export default function ManagementSettingsPage() {
   }));
 
   const uploadVpp = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () =>
       enterprise.uploadVppToken(params.tenantId, {
         content: vppContent(),
@@ -253,11 +297,13 @@ export default function ManagementSettingsPage() {
   }));
 
   const syncVpp = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.syncVpp(params.tenantId),
     onSuccess: () => qc.invalidateQueries({ queryKey: enterpriseKeys.vpp(params.tenantId) }),
   }));
 
   const deleteVpp = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.deleteVppToken(params.tenantId),
     onMutate: async () =>
       optimisticUpdate<VppInfo>(qc, enterpriseKeys.vpp(params.tenantId), (current) => ({
@@ -328,6 +374,7 @@ export default function ManagementSettingsPage() {
   };
 
   const importAutopilot = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () =>
       enterprise.importAutopilotDevices(params.tenantId, {
         content: autopilotContent(),
@@ -344,11 +391,13 @@ export default function ManagementSettingsPage() {
   }));
 
   const syncAutopilot = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.syncAutopilotDevices(params.tenantId),
     onSuccess: invalidateAutopilot,
   }));
 
   const deleteAutopilotDevice = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: (serial: string) => enterprise.deleteAutopilotDevice(params.tenantId, serial),
     onMutate: async (serial) =>
       optimisticallyUpdateCollection(
@@ -362,6 +411,7 @@ export default function ManagementSettingsPage() {
   }));
 
   const saveAutopilotProfile = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => {
       const payload = {
         name: profileName(),
@@ -419,6 +469,7 @@ export default function ManagementSettingsPage() {
   }));
 
   const assignAutopilotProfile = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: (input: { profileId: string; groupId: string }) =>
       enterprise.assignAutopilotProfile(params.tenantId, input.profileId, input.groupId),
     onMutate: async (input) =>
@@ -445,6 +496,7 @@ export default function ManagementSettingsPage() {
       const bytes = Uint8Array.from(atob(data.plist), (char) => char.charCodeAt(0));
       downloadBlob(new Blob([bytes], { type: "application/x-plist" }), "mattrax-push-csr.plist");
       setStep(2);
+      void qc.invalidateQueries({ queryKey: enterpriseKeys.apnsIdentity(params.tenantId) });
     } catch (error) {
       setCsrError(errorMessage(raisedFailure(error), "Could not download the CSR"));
     }
@@ -461,6 +513,7 @@ export default function ManagementSettingsPage() {
   };
 
   const upload = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.uploadApns(params.tenantId, { email: email(), cert: cert() }),
     onSuccess: async () => {
       setCert("");
@@ -474,9 +527,10 @@ export default function ManagementSettingsPage() {
     <div class="grid gap-5 xl:grid-cols-2">
       <QueryError
         class="xl:col-span-2"
-        error={apns.error ?? android.error}
+        error={apns.error ?? apnsIdentity.error ?? android.error}
         onRetry={() => {
           void apns.refetch();
+          void apnsIdentity.refetch();
           void android.refetch();
         }}
       />
@@ -498,26 +552,54 @@ export default function ManagementSettingsPage() {
             )}
           </Show>
           <Show when={apns.data?.topic}>
-            <span class="break-all font-mono text-xs text-muted-foreground">
-              {apns.data.topic}
-            </span>
+            <span class="break-all font-mono text-xs text-muted-foreground">{apns.data.topic}</span>
           </Show>
           <Show when={apns.data?.email}>
             <span class="text-xs text-muted-foreground">· {apns.data.email}</span>
           </Show>
           <Show when={apns.data?.expiresAt}>
             <span class="text-xs text-muted-foreground">
-              · expires {new Date(apns.data.expiresAt!).toLocaleDateString()}
+              · expires{" "}
+              <TimeHoverCard
+                label="APNs certificate expires"
+                value={apns.data.expiresAt}
+                display="local"
+                class="inline w-auto"
+              />
             </span>
           </Show>
         </div>
+
+        <Show when={identityNotice()}>
+          {(identity) => {
+            const presentation = () => apnsIdentityPresentation(identity().state);
+
+            return (
+              <div class="mt-4 flex items-start gap-3 rounded-lg border border-border bg-muted/40 p-4 text-xs">
+                <Chip capitalize tone={presentation().tone}>
+                  {presentation().label}
+                </Chip>
+                <div class="min-w-0 flex-1">
+                  <p class="leading-relaxed text-muted-foreground">
+                    {identity().message || presentation().description}
+                  </p>
+                  <p class="mt-1 text-muted-foreground">
+                    Download CSR still generates the manual CSR you can sign at Apple yourself.
+                  </p>
+                </div>
+              </div>
+            );
+          }}
+        </Show>
 
         <Show
           when={apns.data && !apns.data.configured}
           fallback={
             <Show when={apns.data}>
               <div class="mt-4 flex items-start gap-3 rounded-lg border border-success/25 bg-success/[0.06] p-4 text-xs">
-                <span class="mt-0.5 inline-flex shrink-0 text-success"><CheckCircle2 class="size-4" /></span>
+                <span class="mt-0.5 inline-flex shrink-0 text-success">
+                  <CheckCircle2 class="size-4" />
+                </span>
                 <div>
                   <p class="font-medium text-foreground">
                     Apple devices can receive push notifications
@@ -579,6 +661,12 @@ export default function ManagementSettingsPage() {
         </Show>
         <Show when={csrError()}>
           <p class="mt-3 text-xs text-destructive">{csrError()}</p>
+        </Show>
+        <Show when={apnsIdentity.data?.available && apnsIdentity.data.state === "approved"}>
+          <p class="mt-3 text-xs text-muted-foreground">
+            Vendor signing approved. The CSR is signed by Mattrax; the Apple account and push
+            certificate stay yours.
+          </p>
         </Show>
 
         <Show when={step() >= 3 || apns.data?.configured}>
@@ -738,9 +826,18 @@ export default function ManagementSettingsPage() {
                       <p>
                         {data().deviceCount} Android device
                         {data().deviceCount === 1 ? "" : "s"} linked
-                        {data().lastSyncedAt
-                          ? ` · last sync ${new Date(data().lastSyncedAt!).toLocaleString()}`
-                          : " · not synced yet"}
+                        <Show
+                          when={data().lastSyncedAt}
+                          fallback={" · not synced yet"}
+                        >
+                          {" · last sync "}
+                          <TimeHoverCard
+                            label="Last sync"
+                            value={data().lastSyncedAt}
+                            display="local"
+                            class="inline w-auto"
+                          />
+                        </Show>
                       </p>
                     </div>
                     <div class="flex flex-wrap gap-2">
@@ -878,13 +975,28 @@ export default function ManagementSettingsPage() {
                       <p>
                         {data().deviceCount} ABM device{data().deviceCount === 1 ? "" : "s"} ·{" "}
                         {data().assignedCount} assigned
-                        {data().lastSyncedAt
-                          ? ` · last sync ${new Date(data().lastSyncedAt!).toLocaleString()}`
-                          : " · not synced yet"}
+                        <Show
+                          when={data().lastSyncedAt}
+                          fallback={" · not synced yet"}
+                        >
+                          {" · last sync "}
+                          <TimeHoverCard
+                            label="Last sync"
+                            value={data().lastSyncedAt}
+                            display="local"
+                            class="inline w-auto"
+                          />
+                        </Show>
                       </p>
                       <Show when={data().tokenExpiresAt}>
                         <p>
-                          Credential expires {new Date(data().tokenExpiresAt!).toLocaleDateString()}
+                          Credential expires{" "}
+                          <TimeHoverCard
+                            label="Credential expires"
+                            value={data().tokenExpiresAt}
+                            display="local"
+                            class="inline w-auto"
+                          />
                         </p>
                       </Show>
                     </div>
@@ -1029,12 +1141,29 @@ export default function ManagementSettingsPage() {
                       <p>
                         {data().assets} asset{data().assets === 1 ? "" : "s"} ·{" "}
                         {data().availableLicenses} available · {data().assignedLicenses} assigned
-                        {data().lastSyncedAt
-                          ? ` · last sync ${new Date(data().lastSyncedAt!).toLocaleString()}`
-                          : " · not synced yet"}
+                        <Show
+                          when={data().lastSyncedAt}
+                          fallback={" · not synced yet"}
+                        >
+                          {" · last sync "}
+                          <TimeHoverCard
+                            label="Last sync"
+                            value={data().lastSyncedAt}
+                            display="local"
+                            class="inline w-auto"
+                          />
+                        </Show>
                       </p>
                       <Show when={data().tokenExpiresAt}>
-                        <p>Token expires {new Date(data().tokenExpiresAt!).toLocaleDateString()}</p>
+                        <p>
+                          Token expires{" "}
+                          <TimeHoverCard
+                            label="Token expires"
+                            value={data().tokenExpiresAt}
+                            display="local"
+                            class="inline w-auto"
+                          />
+                        </p>
                       </Show>
                     </div>
                     <div class="flex flex-wrap gap-2">
@@ -1109,7 +1238,9 @@ export default function ManagementSettingsPage() {
       >
         <QueryError error={autopilot.error} onRetry={() => void autopilot.refetch()} />
         <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <span class="inline-flex text-muted-foreground"><MonitorSmartphone class="size-4" /></span>
+          <span class="inline-flex text-muted-foreground">
+            <MonitorSmartphone class="size-4" />
+          </span>
           <Show when={autopilot.data}>
             {(data) => (
               <Chip capitalize tone={data().configured ? "success" : "warning"}>
@@ -1162,9 +1293,18 @@ export default function ManagementSettingsPage() {
                   profile{data().profileCount === 1 ? "" : "s"}
                 </p>
                 <p>
-                  {data().lastSyncedAt
-                    ? `Last synced ${new Date(data().lastSyncedAt!).toLocaleString()}`
-                    : "Not synced yet"}
+                  <Show
+                    when={data().lastSyncedAt}
+                    fallback={<>Not synced yet</>}
+                  >
+                    Last synced{" "}
+                    <TimeHoverCard
+                      label="Last synced"
+                      value={data().lastSyncedAt}
+                      display="local"
+                      class="inline w-auto"
+                    />
+                  </Show>
                 </p>
               </div>
 
@@ -1377,9 +1517,7 @@ export default function ManagementSettingsPage() {
                     <label class="flex items-center gap-2 text-xs text-muted-foreground">
                       <Checkbox
                         checked={profileDevicePreparation()}
-                        onCheckedChange={(checked) =>
-                          setProfileDevicePreparation(checked === true)
-                        }
+                        onCheckedChange={(checked) => setProfileDevicePreparation(checked === true)}
                       />
                       Enable device preparation (pre-provisioning)
                     </label>

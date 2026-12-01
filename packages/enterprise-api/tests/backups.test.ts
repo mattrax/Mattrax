@@ -1,7 +1,9 @@
 import { Effect, Schema } from "effect";
 import { describe, expect, it } from "vitest";
+import { R2 } from "@mattrax/enterprise-core";
 import type { R2Bucket } from "@mattrax/enterprise-core";
 import {
+  EnterpriseBadRequest,
   EnterpriseNotFound,
   EnterprisePermissionDenied,
   EnterpriseUnauthorized,
@@ -15,7 +17,14 @@ import {
   describeBackupError,
 } from "@mattrax/enterprise-backend";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
-import { makeDb, request, runEffect, schema } from "./helpers.js";
+import {
+  makeDb,
+  makeTestR2,
+  request,
+  runEffect,
+  schema,
+  makeTestEnterpriseConfig,
+} from "./helpers.js";
 
 const origin = "https://enterprise.test";
 
@@ -98,6 +107,10 @@ const makeStorage = (): FakeStorage => {
   return storage;
 };
 
+/** Run a storage-backed helper with the same fake the service receives. */
+const runWithStorage = <A, E>(effect: Effect.Effect<A, E, R2>, storage: R2Bucket) =>
+  runEffect(effect.pipe(Effect.provideService(R2, R2.make(storage))));
+
 const makeContext = (role = "owner") => {
   const db = makeDb();
   const timestamp = new Date();
@@ -153,19 +166,19 @@ const makeContext = (role = "owner") => {
     verifyEmailChange: () => Effect.succeed({ status: "ok" }),
   };
 
-  const service = createEnterpriseService({
-    // SAFETY: the in-memory fake implements the query/insert/update surface the
-    // service uses at runtime, but not the full `Db` service type.
-    db,
-    schema,
-    origin,
-    // SAFETY: the fake exposes the R2 methods backups call; it is not a full
-    // `R2Bucket` (no signing, no metadata).
-    storage,
-    // SAFETY: the fake only implements the auth methods these tests exercise.
-    auth: auth as any,
-    authSecret: "backup-test-secret",
-  });
+  const service = createEnterpriseService(
+    makeTestEnterpriseConfig({
+      // SAFETY: the in-memory fake implements the query/insert/update surface the
+      // service uses at runtime, but not the full `Db` service type.
+      db,
+      schema,
+      origin,
+      r2: makeTestR2(storage),
+      // SAFETY: the fake only implements the auth methods these tests exercise.
+      auth: auth as any,
+      authSecret: "backup-test-secret",
+    }),
+  );
 
   return { db, service, storage };
 };
@@ -174,11 +187,12 @@ describe("tenant backup runs", () => {
   it("writes the export bundle to a deterministic tenant-scoped key and records success", async () => {
     const { db, storage } = makeContext();
 
-    const result = await runEffect(
-      runTenantBackup(db, storage, "org-1", "manual", {
+    const result = await runWithStorage(
+      runTenantBackup(db, "org-1", "manual", {
         now,
         actor: { accountId: "user-1", email: "owner@example.com" },
       }),
+      storage,
     );
 
     expect(result.status).toBe("succeeded");
@@ -210,7 +224,10 @@ describe("tenant backup runs", () => {
     const { db, storage } = makeContext();
     storage.failNextPut();
 
-    const result = await runEffect(runTenantBackup(db, storage, "org-1", "scheduled", { now }));
+    const result = await runWithStorage(
+      runTenantBackup(db, "org-1", "scheduled", { now }),
+      storage,
+    );
 
     expect(result.status).toBe("failed");
     expect(result.r2Key).toBeNull();
@@ -242,11 +259,12 @@ describe("tenant backup runs", () => {
       createdAt: new Date(),
       updatedAt: new Date(),
     });
-    await runEffect(runTenantBackup(db, storage, "org-1", "manual", { now }));
-    await runEffect(
-      runTenantBackup(db, storage, "org-2", "manual", {
+    await runWithStorage(runTenantBackup(db, "org-1", "manual", { now }), storage);
+    await runWithStorage(
+      runTenantBackup(db, "org-2", "manual", {
         now: new Date(now.getTime() + 1_000),
       }),
+      storage,
     );
 
     const first = await runEffect(listTenantBackups(db, "org-1"));
@@ -307,7 +325,7 @@ describe("backup retention", () => {
       },
     );
 
-    const pruned = await runEffect(pruneBackups(db, storage, { now, retentionDays: 30 }));
+    const pruned = await runWithStorage(pruneBackups(db, { now, retentionDays: 30 }), storage);
 
     expect(pruned).toEqual({ runsDeleted: 1, objectsDeleted: 1 });
     expect(storage.objects.has(oldKey)).toBe(false);
@@ -331,7 +349,7 @@ describe("backup retention", () => {
       retention: "default",
     });
 
-    const pruned = await runEffect(pruneBackups(db, storage, { now, retentionDays: 0 }));
+    const pruned = await runWithStorage(pruneBackups(db, { now, retentionDays: 0 }), storage);
 
     expect(pruned).toEqual({ runsDeleted: 0, objectsDeleted: 0 });
     expect(db.store.backup_run).toHaveLength(1);
@@ -357,7 +375,9 @@ describe("scheduled backup sweep", () => {
     };
 
     const result = await runEffect(
-      runScheduledBackups(db, storage, { now, concurrency: 2, retentionDays: 30 }),
+      runScheduledBackups(db, { now, concurrency: 2, retentionDays: 30 }).pipe(
+        Effect.provideService(R2, R2.make(storage)),
+      ),
     );
 
     expect(result).toEqual({
@@ -393,6 +413,259 @@ describe("backup API", () => {
 
     expect(download.filename).toMatch(/^tenant-acme-backup-\d{4}-\d{2}-\d{2}\.json$/);
     expect(JSON.parse(download.content).tenant.slug).toBe("acme");
+  });
+
+  it("restores an uploaded backup bundle and reports the pre-restore snapshot", async () => {
+    const { service } = makeContext();
+    const run = await runEffect(service.runTenantBackup(request(headers), "org-1"));
+    const download = await runEffect(
+      service.downloadTenantBackup(request(headers), "org-1", run.id),
+    );
+    const bundle = JSON.parse(download.content);
+
+    const result = await runEffect(
+      service.restoreTenantBackupFromUpload(request(headers), "org-1", {
+        confirm: "acme",
+        bundle,
+      }),
+    );
+
+    expect(result).not.toHaveProperty("backupId");
+    expect(result.preRestoreBackupId).toBeTruthy();
+    expect(result.counts.groups).toBe(bundle.groups.length);
+    expect(result.counts.policies).toBe(bundle.policies.length);
+  });
+
+  it("binds an uploaded restore approval to the exact bundle", async () => {
+    const { service, db } = makeContext();
+    db.store.approval_policy.push({
+      id: "policy-restore",
+      organizationId: "org-1",
+      action: "policy.delete",
+      scopeType: "tenant",
+      scopeId: null,
+      approverPermission: null,
+      approverRole: "admin",
+      approvalsRequired: 1,
+      createdByAccountId: "user-1",
+      createdAt: now,
+      updatedAt: now,
+    });
+    const bundleA = {
+      version: 1,
+      exportedAt: now.toISOString(),
+      tenant: { name: "Acme" },
+      groups: [],
+      policies: [],
+      applications: [],
+      preRegistrations: [],
+    };
+    const bundleB = { ...bundleA, tenant: { name: "Other tenant" } };
+    const blocked = await runEffect(
+      Effect.result(
+        service.restoreTenantBackupFromUpload(request(headers), "org-1", {
+          confirm: "acme",
+          bundle: bundleA,
+        }),
+      ),
+    );
+
+    expect((blocked as any).failure._tag).toBe("ApprovalRequired");
+    const approval = db.store.approval_request[0];
+
+    expect(approval.payloadSummary["Bundle SHA-256"]).toMatch(/^[a-f0-9]{64}$/);
+    expect(approval.payloadSummary.Tenant).toBe("Acme");
+    approval.status = "approved";
+
+    const mismatch = await runEffect(
+      Effect.result(
+        service.restoreTenantBackupFromUpload(
+          request({ ...headers, "x-mattrax-approval": approval.id }),
+          "org-1",
+          { confirm: "acme", bundle: bundleB },
+        ),
+      ),
+    );
+
+    expect((mismatch as any).failure.message).toContain("different request");
+    // The mismatched attempt must not consume the approval.
+    expect(approval.consumedAt).toBeNull();
+
+    const matched = await runEffect(
+      service.restoreTenantBackupFromUpload(
+        request({ ...headers, "x-mattrax-approval": approval.id }),
+        "org-1",
+        { confirm: "acme", bundle: bundleA },
+      ),
+    );
+
+    expect(matched.preRestoreBackupId).toBeTruthy();
+  });
+
+  it("rejects an oversized uploaded restore before creating an approval", async () => {
+    const { service, db } = makeContext();
+    db.store.approval_policy.push({
+      id: "policy-restore",
+      organizationId: "org-1",
+      action: "policy.delete",
+      scopeType: "tenant",
+      scopeId: null,
+      approverPermission: null,
+      approverRole: "admin",
+      approvalsRequired: 1,
+      createdByAccountId: "user-1",
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await expect(
+      runEffect(
+        service.restoreTenantBackupFromUpload(request(headers), "org-1", {
+          confirm: "acme",
+          bundle: {
+            version: 1,
+            tenant: { name: "Acme", metadata: { blob: "x".repeat(9 * 1024 * 1024) } },
+            groups: [],
+            policies: [],
+            applications: [],
+            preRegistrations: [],
+          },
+        }),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseBadRequest);
+    expect(db.store.approval_request).toHaveLength(0);
+  });
+
+  it("validates an uploaded bundle before creating an approval", async () => {
+    const { service, db } = makeContext();
+    db.store.approval_policy.push({
+      id: "policy-restore",
+      organizationId: "org-1",
+      action: "policy.delete",
+      scopeType: "tenant",
+      scopeId: null,
+      approverPermission: null,
+      approverRole: "admin",
+      approvalsRequired: 1,
+      createdByAccountId: "user-1",
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await expect(
+      runEffect(
+        service.restoreTenantBackupFromUpload(request(headers), "org-1", {
+          confirm: "acme",
+          bundle: {
+            version: 2,
+            tenant: { name: "Acme" },
+            groups: [],
+            policies: [],
+            applications: [],
+            preRegistrations: [],
+          },
+        }),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseBadRequest);
+    expect(db.store.approval_request).toHaveLength(0);
+    expect(db.store.backup_run).toHaveLength(0);
+  });
+
+  it("previews changed policy configurations without writing", async () => {
+    const { service, db } = makeContext();
+    db.store.policy.push({
+      id: "policy-1",
+      organizationId: "org-1",
+      name: "Baseline",
+      notes: null,
+      priority: 0,
+      enabled: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.configuration.push({
+      kind: "mttx.apple.device",
+      policyId: "policy-1",
+      scope: "device",
+      data: { camera: false },
+      hash: "old-hash",
+    });
+
+    const bundle = {
+      version: 1,
+      tenant: { name: "Acme" },
+      groups: [],
+      policies: [
+        {
+          key: "p1",
+          name: "Baseline",
+          configurations: { "mttx.apple.device": { camera: true } },
+        },
+      ],
+      applications: [],
+      preRegistrations: [],
+    };
+    const preview = await runEffect(
+      service.previewTenantBackupRestore(request(headers), "org-1", { bundle }),
+    );
+
+    expect(preview.changedPolicies).toEqual(["Baseline"]);
+    expect(db.store.configuration[0].data).toEqual({ camera: false });
+
+    const unchanged = await runEffect(
+      service.previewTenantBackupRestore(request(headers), "org-1", {
+        bundle: {
+          ...bundle,
+          policies: [
+            {
+              key: "p1",
+              name: "Baseline",
+              configurations: { "mttx.apple.device": { camera: false } },
+            },
+          ],
+        },
+      }),
+    );
+
+    expect(unchanged.changedPolicies).toEqual([]);
+  });
+
+  it("requires the tenant slug to confirm an uploaded restore", async () => {
+    const { service } = makeContext();
+    const run = await runEffect(service.runTenantBackup(request(headers), "org-1"));
+    const download = await runEffect(
+      service.downloadTenantBackup(request(headers), "org-1", run.id),
+    );
+    const bundle = JSON.parse(download.content);
+
+    await expect(
+      runEffect(
+        service.restoreTenantBackupFromUpload(request(headers), "org-1", {
+          confirm: "wrong",
+          bundle,
+        }),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseBadRequest);
+  });
+
+  it("rejects an uploaded restore for a role without backups.write", async () => {
+    const { service } = makeContext("admin");
+
+    await expect(
+      runEffect(
+        service.restoreTenantBackupFromUpload(request(headers), "org-1", {
+          confirm: "acme",
+          bundle: {
+            version: 1,
+            tenant: { name: "Acme" },
+            groups: [],
+            policies: [],
+            applications: [],
+            preRegistrations: [],
+          },
+        }),
+      ),
+    ).rejects.toBeInstanceOf(EnterprisePermissionDenied);
   });
 
   it("rejects manual backup and listing for non-owners", async () => {

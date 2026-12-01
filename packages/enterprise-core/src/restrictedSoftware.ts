@@ -1,3 +1,4 @@
+import { AuditId, ViolationId } from "@mattrax/crypto";
 /**
  * Restricted-software evaluation against the installed-application inventory.
  *
@@ -49,9 +50,8 @@ export type RestrictedSoftwareRuleSet = {
 const appleDeviceIsMac = (row: { readonly osEdition?: string | null }): boolean =>
   row.osEdition?.toLowerCase().includes("macos") ?? false;
 
-const auditId = () => crypto.randomUUID().replaceAll("-", "").slice(0, 24);
+const auditId = () => AuditId.make();
 
-const violationId = () => crypto.randomUUID().replaceAll("-", "").slice(0, 24);
 
 const writeDeviceAudit = (
   db: EnterpriseDb,
@@ -298,7 +298,7 @@ export const reconcileRestrictedSoftwareForDevice = (
       const enforcement = enforcementFor(rule.platform, rule.action, deviceRow);
 
       if (!prior) {
-        const id = violationId();
+        const id = ViolationId.make();
 
         yield* db.insert(restrictedSoftwareViolation).values({
           id,
