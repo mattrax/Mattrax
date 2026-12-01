@@ -228,7 +228,7 @@ export default function DashboardsPage() {
     });
 
   return (
-    <Page>
+    <Page class="dashboard-reveal">
       <PageHeader
         title="Dashboards"
         description="Build shared views of your fleet. The default dashboard is what everyone sees on Overview."

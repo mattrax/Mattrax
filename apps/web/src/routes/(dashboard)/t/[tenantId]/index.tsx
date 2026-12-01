@@ -260,7 +260,7 @@ function LoadedOverview(props: {
   const settled = () => (dashboard.isSuccess ? dashboard.data : undefined);
 
   return (
-    <Page>
+    <Page class="dashboard-reveal gap-5">
       <OverviewHeader
         name={settled()?.name ?? props.summary.name}
         description={settled()?.description ?? props.summary.description}
@@ -327,7 +327,7 @@ function PreviewOverview(props: {
   const { can } = useCan();
 
   return (
-    <Page>
+    <Page class="dashboard-reveal gap-5">
       <OverviewHeader
         name="Fleet overview"
         preview
