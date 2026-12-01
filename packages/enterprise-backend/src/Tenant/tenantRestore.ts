@@ -1012,8 +1012,8 @@ export const applyTenantBundle = (
         }
       }
 
-      if (groupPolicyValues.length > 0)
-        yield* tx.insert(schema.groupPolicy).ignore().values(groupPolicyValues);
+      for (const batch of chunk(groupPolicyValues, RESTORE_INSERT_CHUNK_SIZE))
+        yield* tx.insert(schema.groupPolicy).ignore().values(batch);
 
       // Deleting and recreating policies cascades their user and user-group
       // assignments away. Restore directory users first, then re-link the
@@ -1107,8 +1107,8 @@ export const applyTenantBundle = (
         }
       }
 
-      if (userPolicyValues.length > 0)
-        yield* tx.insert(schema.userPolicy).ignore().values(userPolicyValues);
+      for (const batch of chunk(userPolicyValues, RESTORE_INSERT_CHUNK_SIZE))
+        yield* tx.insert(schema.userPolicy).ignore().values(batch);
 
       const directoryGroups = yield* tx
         .select({ id: schema.userGroup.id })
@@ -1155,8 +1155,8 @@ export const applyTenantBundle = (
         }
       }
 
-      if (userGroupPolicyValues.length > 0)
-        yield* tx.insert(schema.userGroupPolicy).ignore().values(userGroupPolicyValues);
+      for (const batch of chunk(userGroupPolicyValues, RESTORE_INSERT_CHUNK_SIZE))
+        yield* tx.insert(schema.userGroupPolicy).ignore().values(batch);
 
       let skippedDevices = 0;
 
@@ -1191,8 +1191,8 @@ export const applyTenantBundle = (
         }
       }
 
-      if (groupDeviceValues.length > 0)
-        yield* tx.insert(schema.groupDevice).ignore().values(groupDeviceValues);
+      for (const batch of chunk(groupDeviceValues, RESTORE_INSERT_CHUNK_SIZE))
+        yield* tx.insert(schema.groupDevice).ignore().values(batch);
 
       // Nested groups are restored from their child edges. Inherited rows
       // were not exported, so they are re-derived below instead of trusting a
@@ -1216,8 +1216,8 @@ export const applyTenantBundle = (
         }
       }
 
-      if (childEdgeValues.length > 0)
-        yield* tx.insert(schema.groupGroup).ignore().values(childEdgeValues);
+      for (const batch of chunk(childEdgeValues, RESTORE_INSERT_CHUNK_SIZE))
+        yield* tx.insert(schema.groupGroup).ignore().values(batch);
 
       const exclusionValues: Array<{
         groupId: string;
@@ -1256,8 +1256,8 @@ export const applyTenantBundle = (
         }
       }
 
-      if (exclusionValues.length > 0)
-        yield* tx.insert(schema.groupExclusion).ignore().values(exclusionValues);
+      for (const batch of chunk(exclusionValues, RESTORE_INSERT_CHUNK_SIZE))
+        yield* tx.insert(schema.groupExclusion).ignore().values(batch);
 
       // Every restored group needs its inherited rows materialised. Each
       // refresh also walks its ancestors, so a child processed last still
@@ -1397,8 +1397,8 @@ export const applyTenantBundle = (
         }
       }
 
-      if (applicationGroupValues.length > 0)
-        yield* tx.insert(schema.applicationGroup).ignore().values(applicationGroupValues);
+      for (const batch of chunk(applicationGroupValues, RESTORE_INSERT_CHUNK_SIZE))
+        yield* tx.insert(schema.applicationGroup).ignore().values(batch);
 
       const applicationUserGroupValues: Array<{
         organizationId: string;
@@ -1425,8 +1425,8 @@ export const applyTenantBundle = (
         }
       }
 
-      if (applicationUserGroupValues.length > 0)
-        yield* tx.insert(schema.userGroupApplication).ignore().values(applicationUserGroupValues);
+      for (const batch of chunk(applicationUserGroupValues, RESTORE_INSERT_CHUNK_SIZE))
+        yield* tx.insert(schema.userGroupApplication).ignore().values(batch);
 
       // Device-level assignments are part of the configuration, not the
       // device: the device itself survives a restore. A bundle entry whose
@@ -1474,11 +1474,11 @@ export const applyTenantBundle = (
           });
       }
 
-      if (devicePolicyValues.length > 0)
-        yield* tx.insert(schema.devicePolicy).ignore().values(devicePolicyValues);
+      for (const batch of chunk(devicePolicyValues, RESTORE_INSERT_CHUNK_SIZE))
+        yield* tx.insert(schema.devicePolicy).ignore().values(batch);
 
-      if (applicationDeviceValues.length > 0)
-        yield* tx.insert(schema.applicationDevice).ignore().values(applicationDeviceValues);
+      for (const batch of chunk(applicationDeviceValues, RESTORE_INSERT_CHUNK_SIZE))
+        yield* tx.insert(schema.applicationDevice).ignore().values(batch);
 
       const preRegistrationValues: Array<typeof schema.devicePreRegistration.$inferInsert> = [];
 

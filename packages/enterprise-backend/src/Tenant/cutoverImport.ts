@@ -710,14 +710,18 @@ export const importTenantCutover = (
             ),
           ];
 
-          const claimedIds = new Set(
-            candidateKeys.length > 0
-              ? (yield* tx
-                  .select({ id: schema.device.id })
-                  .from(schema.device)
-                  .where(inArray(schema.device.id, candidateKeys))).map((row) => row.id)
-              : [],
-          );
+          const claimedIds = new Set<string>();
+
+          // Chunk the lookup too: the archive can carry thousands of devices,
+          // and one `IN (...)` would approach MySQL's placeholder limit.
+          for (const batch of chunk(candidateKeys, CUTOVER_INSERT_CHUNK_SIZE)) {
+            const rows = yield* tx
+              .select({ id: schema.device.id })
+              .from(schema.device)
+              .where(inArray(schema.device.id, batch));
+
+            for (const row of rows) claimedIds.add(row.id);
+          }
 
           for (const device of payload.devices ?? []) {
             const serial = device.serial?.trim() || null;
