@@ -91,14 +91,16 @@ method:
 
 - **Latest installable** resolves the newest release at add time. It creates one installer with
   that version, URL, SHA-256 and minimum OS.
-- **Pin a version** records the chosen release id and version. The add is idempotent per method, so
-  pinning a different version of a method the tenant already has stays on the existing application.
+- **Pin a version** records the chosen release id and version. Re-adding a feed method updates the
+  existing application's installer in place: choosing `latest` advances it, and pinning an older
+  release still in the feed rolls it back. No second catalogue application is created.
 - Automatic updates after the add are **not** part of this catalogue; that is patch management
-  (#561). Re-adding a method returns the existing application rather than replacing its installer.
+  (#561). The scheduled job refreshes the feed, not a tenant's installed version.
 
 The existing delivery, assignment, deadline, reconciliation and audit paths are reused. Adding
 still requires `applications.write` and records `application.catalogue_added` with the selected
-release and version.
+release and version. Re-adding an already-present feed method takes the same permission and audit
+path because it changes what the application will install next.
 
 ## Platform and delivery matrix
 
@@ -210,7 +212,7 @@ administrator can see when the stored ids and URLs were last checked.
 | #568      | Windows Win32/MSIX/Store delivery. Unlocks the catalogue's `windows-exe`, `windows-msix` and `windows-store` methods and makes many Windows vendors one-click.                                                          |
 | OpenCode  | A terminal AI coding agent is catalogued but has no GUI or managed installer. It is a vendor-download reference until an administrator packages the CLI.                                                                |
 | Education | Google Classroom, Canvas, Kahoot!, Seesaw, Minecraft Education, Google Earth, ScratchJr and Scratch are catalogued with live App Store and Play ids where they exist. Scratch is web-only; ScratchJr is the tablet app. |
-| #589      | Versioned macOS PKG feed: Homebrew/Installomator releases, SHA-256, signing identity, provenance and refresh. Adding a title pins one release as an installer; automatic updates of installed apps remain #561. |
+| #589      | Versioned macOS PKG feed: Homebrew/Installomator releases, SHA-256, signing identity, provenance and refresh. Adding or re-adding a title pins a release (latest or an older version for rollback); automatic updates of installed apps remain #561. |
 
 The schema is prepared for that next step: `catalogue_title_id`, `catalogue_method_id`,
 `catalogue_target` and `catalogue_kind` on `application` give a feed one stable row to attach a
@@ -223,9 +225,10 @@ title is a one-time action and a new vendor release is a new uploaded package or
 - **No uninstall through the catalogue.** The feed records the vendor's uninstall hints, but
   removal is #562. Removing an assignment stops future installs; the application page shows the
   same limitation as a hand-built entry.
-- **No automatic update.** The feed gives the version, URL and digest at add time, but Mattrax does
-  not yet re-point an existing application when upstream releases a new version. That patching
-  workflow (target version, behind-on-a-title, retries) is #561.
+- **No automatic update.** The feed gives the version, URL and digest at add time, and an
+  administrator can re-add a method to advance or roll it back. Mattrax does not yet re-point an
+  existing application automatically, report "behind on a title" or retry an update; that patching
+  workflow is #561.
 - **Store availability varies by region.** A numeric App Store id is global for one record, but a
   vendor can publish separate records per market. The existing storefront mapping still applies.
 - **Windows needs a ProductCode for MSI.** Several vendors rotate it with the package. The add flow
