@@ -4378,10 +4378,22 @@ const createEnterpriseServiceImpl = ({
    * failures, so this cannot delay or fail the mutation. Durable convergence
    * comes from the nightly billing sweep and the queued audit entry.
    */
-  const runInBackground = (name: string, organizationId: string, work: Effect.Effect<void>) =>
+  const runInBackground = <E, R>(
+    name: string,
+    organizationId: string,
+    work: Effect.Effect<void, E, R>,
+  ) =>
     Effect.gen(function* () {
       if (backgroundDelivery) {
-        const accepted = yield* backgroundDelivery.enqueue(name, work, { organizationId });
+        // A queued job outlives this request, so close over the services it
+        // needs (for example the HTTP client audit uses) instead of leaving
+        // them as requirements the queue cannot satisfy.
+        const context = yield* Effect.context<R>();
+        const accepted = yield* backgroundDelivery.enqueue(
+          name,
+          work.pipe(Effect.provideContext(context)),
+          { organizationId },
+        );
 
         if (accepted) return;
       }

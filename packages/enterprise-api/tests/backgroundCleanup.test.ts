@@ -1,6 +1,6 @@
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
-import type { BillingOperations } from "@mattrax/enterprise-billing";
+import type { BillingOperations, BillingUsage } from "@mattrax/enterprise-billing";
 import type { BackgroundDeliveryService } from "@mattrax/mdm-core";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
 import {
@@ -98,12 +98,12 @@ const makeContext = (
 describe("seat reporting after device mutations", () => {
   it("commits the delete before the usage report runs", async () => {
     const queue = makeQueue();
-    const reports: Array<Record<string, unknown>> = [];
+    const reports: Array<BillingUsage> = [];
     const { service } = makeContext({
       queue: queue.service,
       reportUsage: (usage) =>
         Effect.sync(() => {
-          reports.push(usage as unknown as Record<string, unknown>);
+          reports.push(usage);
         }),
     });
 
@@ -150,7 +150,9 @@ describe("seat reporting after device mutations", () => {
 
     // The report runs outside the request; wait for the detached fiber without
     // making the mutation itself wait.
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 0);
+    });
     expect(reported).toBe(1);
   });
 });

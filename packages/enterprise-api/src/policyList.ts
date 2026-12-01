@@ -1,8 +1,4 @@
-import type {
-  PolicyDeliveryInfo,
-  PolicyDeliveryState,
-  PolicyRow,
-} from "@mattrax/enterprise-domain";
+import type { PolicyDeliveryInfo, PolicyDeliveryState } from "@mattrax/enterprise-domain";
 import {
   configurationDeclarationIdentifier,
   isDeclarationFailure,
@@ -20,6 +16,25 @@ import {
 export const POLICY_SUMMARY_CACHE_TTL_MS = 15_000;
 
 const DEFAULT_SUMMARY_CACHE_ENTRIES = 500;
+
+/**
+ * The enriched fields the list renders. This is deliberately the plain string
+ * id the handler projects, not the branded domain row the HTTP boundary adds.
+ */
+export type PolicySummaryRow = {
+  readonly id: string;
+  readonly name: string;
+  readonly notes: string | null;
+  readonly priority: number;
+  readonly enabled: boolean;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly configurationCount: number;
+  readonly userConfigurationCount: number;
+  readonly scopedDeviceCount: number;
+  readonly scopedUserCount: number;
+  readonly delivery?: PolicyDeliveryInfo;
+};
 
 export type PolicySummaryCacheOptions = {
   /** Age at which an enriched page is recomputed. Defaults to the exported TTL. */
@@ -43,7 +58,7 @@ export type PolicySummaryCacheOptions = {
 export class PolicySummaryCache {
   private readonly entries = new Map<
     string,
-    { rows: ReadonlyArray<PolicyRow>; storedAt: number }
+    { rows: ReadonlyArray<PolicySummaryRow>; storedAt: number }
   >();
   private readonly ttlMs: number;
   private readonly maxEntries: number;
@@ -69,7 +84,7 @@ export class PolicySummaryCache {
     organizationId: string,
     policyIds: ReadonlyArray<string>,
     now: Date = new Date(),
-  ): ReadonlyArray<PolicyRow> | undefined {
+  ): ReadonlyArray<PolicySummaryRow> | undefined {
     const key = PolicySummaryCache.key(organizationId, policyIds);
     const entry = this.entries.get(key);
 
@@ -90,7 +105,7 @@ export class PolicySummaryCache {
   set(
     organizationId: string,
     policyIds: ReadonlyArray<string>,
-    rows: ReadonlyArray<PolicyRow>,
+    rows: ReadonlyArray<PolicySummaryRow>,
     now: Date = new Date(),
   ): void {
     if (policyIds.length === 0) return;

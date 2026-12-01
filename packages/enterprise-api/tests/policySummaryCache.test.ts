@@ -80,26 +80,6 @@ const seed = () => {
   return db;
 };
 
-const countingDb = (db: ReturnType<typeof makeDb>) => {
-  const counted = { selects: 0 };
-
-  const proxy = new Proxy(db, {
-    get(target, property, receiver) {
-      if (property === "select") {
-        return (...args: Array<unknown>) => {
-          counted.selects += 1;
-
-          return target.select(...(args as []));
-        };
-      }
-
-      return Reflect.get(target, property, receiver);
-    },
-  });
-
-  return { db: proxy, counted };
-};
-
 const makeService = (db: ReturnType<typeof makeDb>) =>
   createEnterpriseService(
     makeTestEnterpriseConfig({
@@ -119,31 +99,39 @@ const makeService = (db: ReturnType<typeof makeDb>) =>
 
 describe("policy list summaries", () => {
   it("serves the same page from the summary cache until a write", async () => {
-    const base = seed();
-    const { db, counted } = countingDb(base);
+    const db = seed();
     const service = makeService(db);
 
     const first = await runEffect(service.searchPolicies(request(headers), "org-1", { limit: 10 }));
-    const afterFirst = counted.selects;
 
-    const second = await runEffect(
+    expect(first.policies.map((row) => row.configurationCount)).toEqual([2, 0, 0]);
+
+    // Change the stored configuration behind the service's back. A cached
+    // page must keep the counts it already resolved instead of expanding the
+    // assignment graph again.
+    db.store.configuration.push({
+      kind: "mttx.apple.restrictions",
+      policyId: "policy-1",
+      scope: "device",
+      data: {},
+      hash: "hash-3",
+    });
+
+    const cached = await runEffect(
       service.searchPolicies(request(headers), "org-1", { limit: 10 }),
     );
-    const afterSecond = counted.selects;
 
-    expect(second).toEqual(first);
-    // Only the policy page and its total are read; the assignment graph,
-    // group membership and declaration evidence are not expanded again.
-    expect(afterSecond - afterFirst).toBeLessThan(afterFirst);
-    expect(afterSecond - afterFirst).toBeLessThanOrEqual(3);
+    expect(cached).toEqual(first);
 
-    // A dashboard write clears the tenant's entries before it runs.
+    // A dashboard write clears the tenant's entries before it runs, so the
+    // next list recomputes and sees the new configuration.
     await runEffect(service.patchTenant(request(headers), "org-1", { name: "Renamed Acme" }));
 
-    const third = await runEffect(service.searchPolicies(request(headers), "org-1", { limit: 10 }));
+    const refreshed = await runEffect(
+      service.searchPolicies(request(headers), "org-1", { limit: 10 }),
+    );
 
-    expect(counted.selects - afterSecond).toBeGreaterThan(2);
-    expect(third.policies.map((row) => row.configurationCount)).toEqual([2, 0, 0]);
+    expect(refreshed.policies.map((row) => row.configurationCount)).toEqual([3, 0, 0]);
   });
 });
 
@@ -151,10 +139,15 @@ describe("PolicySummaryCache", () => {
   const row = (id: string) => ({
     id,
     name: id,
+    notes: null,
     priority: 0,
     enabled: true,
     createdAt: timestamp.toISOString(),
     updatedAt: timestamp.toISOString(),
+    configurationCount: 0,
+    userConfigurationCount: 0,
+    scopedDeviceCount: 0,
+    scopedUserCount: 0,
   });
 
   it("keys by the exact tenant and policy page", () => {

@@ -57,26 +57,6 @@ const seed = () => {
   return db;
 };
 
-const countingDb = (db: ReturnType<typeof makeDb>) => {
-  const counted = { selects: 0 };
-
-  const proxy = new Proxy(db, {
-    get(target, property, receiver) {
-      if (property === "select") {
-        return (...args: Array<unknown>) => {
-          counted.selects += 1;
-
-          return target.select(...(args as []));
-        };
-      }
-
-      return Reflect.get(target, property, receiver);
-    },
-  });
-
-  return { db: proxy, counted };
-};
-
 const makeService = (db: ReturnType<typeof makeDb>) =>
   createEnterpriseService(
     makeTestEnterpriseConfig({
@@ -142,8 +122,7 @@ describe("policy deployment reads", () => {
       createdAt: timestamp,
     });
 
-    const { db: counted, counted: reads } = countingDb(db);
-    const service = makeService(counted);
+    const service = makeService(db);
 
     const first = await runEffect(
       service.getPolicyDeploymentDevices(request(headers), "org-1", "policy-1", "1", {
@@ -151,7 +130,35 @@ describe("policy deployment reads", () => {
         offset: 0,
       }),
     );
-    const afterFirst = reads.selects;
+
+    expect(first.counts.total).toBe(0);
+
+    // A device appears behind the service's back. The cached resolution still
+    // serves the first page without rebuilding the assignment graph; the
+    // class-level TTL tests cover when a fresh resolution replaces it.
+    db.store.device.push({
+      id: "device-1",
+      organizationId: "org-1",
+      name: "MacBook",
+      proto: "apple",
+      status: "enrolled",
+      serial: "SERIAL-1",
+      assetTag: null,
+      notes: null,
+      model: null,
+      dmIdentifier: null,
+      enrolledAt: timestamp,
+      lastSeenAt: timestamp,
+    });
+    db.store.device_apple.push({
+      deviceId: "device-1",
+      declarationMode: "ddm",
+    });
+    db.store.device_policy.push({
+      policyId: "policy-1",
+      deviceId: "device-1",
+      mode: "include",
+    });
 
     const second = await runEffect(
       service.getPolicyDeploymentDevices(request(headers), "org-1", "policy-1", "1", {
@@ -161,10 +168,7 @@ describe("policy deployment reads", () => {
     );
 
     expect(second).toEqual(first);
-    // The second page still checks ownership and loads the deployment row, but
-    // it must not rebuild the assignment graph or declaration evidence.
-    expect(reads.selects - afterFirst).toBeLessThan(afterFirst);
-    expect(reads.selects - afterFirst).toBeLessThanOrEqual(3);
+    expect(second.counts.total).toBe(0);
   });
 });
 
