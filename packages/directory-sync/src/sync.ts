@@ -57,12 +57,18 @@ const normalisedEmail = (email: string) => email.trim().toLowerCase();
  * A provider may repeat an object inside a batch (or across a page boundary
  * that the caller joined). The page is diffed and written as one set, so a
  * duplicate has to merge here: two inserts for one provider id would fail the
- * unique key. The later record wins for the fields it supplies; a record whose
- * address another record on the page already claimed is dropped, because the
- * first identity for an address owns the row in the tenant.
+ * unique key.
+ *
+ * The later record wins for the fields it supplies. An address contested by a
+ * different identity is not taken over: the first identity on the page keeps
+ * the address, the other record is dropped from the write set, and its
+ * provider id is reported so the authoritative pass still treats it as seen
+ * (a person the provider listed must never be disabled merely because their
+ * address collided with another record on the page).
  */
 const dedupeUserPage = (
   page: ReadonlyArray<DirectoryUserRecord>,
+  droppedExternalIds: Set<string>,
 ): ReadonlyArray<DirectoryUserRecord> => {
   const merged: DirectoryUserRecord[] = [];
   const indexByExternalId = new Map<string, number>();
@@ -77,18 +83,34 @@ const dedupeUserPage = (
     }
 
     const existingIndex = indexByExternalId.get(record.externalId);
+    const incomingEmail = record.email ? normalisedEmail(record.email) : "";
 
     if (existingIndex !== undefined) {
       // Merge field by field so an absent field on the later record keeps the
       // value the earlier one supplied.
       const previous = merged[existingIndex]!;
+      const previousEmail = previous.email ? normalisedEmail(previous.email) : "";
       const disabled = record.disabled ?? previous.disabled;
       const removed = record.removed ?? previous.removed;
       const orgUnit = record.orgUnit ?? previous.orgUnit;
 
+      // A repeated identity cannot take an address another identity already
+      // claimed on this page; it keeps the address it merged with.
+      let email = record.email || previous.email;
+
+      if (incomingEmail && incomingEmail !== previousEmail) {
+        if (claimedEmails.has(incomingEmail)) {
+          email = previous.email;
+        } else {
+          if (previousEmail) claimedEmails.delete(previousEmail);
+
+          claimedEmails.add(incomingEmail);
+        }
+      }
+
       merged[existingIndex] = {
         externalId: record.externalId,
-        email: record.email || previous.email,
+        email,
         name: record.name || previous.name,
         ...(disabled === undefined ? {} : { disabled }),
         ...(removed === undefined ? {} : { removed }),
@@ -97,13 +119,14 @@ const dedupeUserPage = (
       continue;
     }
 
-    const email = record.email ? normalisedEmail(record.email) : "";
-
-    if (email && claimedEmails.has(email)) continue;
+    if (incomingEmail && claimedEmails.has(incomingEmail)) {
+      droppedExternalIds.add(record.externalId);
+      continue;
+    }
 
     indexByExternalId.set(record.externalId, merged.length);
 
-    if (email) claimedEmails.add(email);
+    if (incomingEmail) claimedEmails.add(incomingEmail);
 
     merged.push(record);
   }
@@ -167,7 +190,10 @@ export const applyUserPage = (
   Effect.gen(function* () {
     const { organizationId, source, seenExternalIds } = context;
     const timestamp = context.at ?? now();
-    const records = dedupeUserPage(page);
+    // Records dropped from the write set because another identity claimed
+    // their address still belong to this authoritative listing.
+    const droppedExternalIds = new Set<string>();
+    const records = dedupeUserPage(page, droppedExternalIds);
 
     // Load everything this page may touch once, then diff in memory. A page of
     // a thousand people is three reads and a handful of chunked writes instead
@@ -319,6 +345,8 @@ export const applyUserPage = (
 
       context.onUser?.();
     }
+
+    for (const externalId of droppedExternalIds) seenExternalIds.add(externalId);
 
     for (const batch of chunk(inserts, DIRECTORY_SYNC_CHUNK_SIZE))
       yield* database.insert(schema.user).values(batch);
@@ -503,14 +531,18 @@ export const applyGroupPage = (
     const memberInserts: Array<{ groupId: string; userId: string }> = [];
     /** Users whose membership this page adds or removes. */
     const changedMembers = new Set<string>();
-    /** Removals are grouped so each affected group costs one delete per chunk. */
-    const memberRemovals = new Map<string, string[]>();
+    /**
+     * Removals are grouped so each affected group costs one delete per chunk.
+     * A set keeps a person listed for both an explicit and an authoritative
+     * removal from being deleted twice.
+     */
+    const memberRemovals = new Map<string, Set<string>>();
 
     const removeMember = (groupId: string, userId: string) => {
       const removals = memberRemovals.get(groupId);
 
-      if (removals) removals.push(userId);
-      else memberRemovals.set(groupId, [userId]);
+      if (removals) removals.add(userId);
+      else memberRemovals.set(groupId, new Set([userId]));
 
       changedMembers.add(userId);
     };
@@ -627,7 +659,7 @@ export const applyGroupPage = (
       yield* database.insert(schema.userGroupMember).ignore().values(batch);
 
     for (const [groupId, userIds] of memberRemovals)
-      for (const batch of chunk(userIds, DIRECTORY_SYNC_CHUNK_SIZE))
+      for (const batch of chunk([...userIds], DIRECTORY_SYNC_CHUNK_SIZE))
         yield* database
           .delete(schema.userGroupMember)
           .where(
@@ -912,8 +944,10 @@ export const syncDirectory = <E = unknown>(
           .transaction((tx) =>
             Effect.gen(function* () {
               if (authoritative) {
+                // Only the identity columns the sweep needs; a directory can
+                // hold large descriptions that this pass never reads.
                 const providerGroups = yield* tx
-                  .select()
+                  .select({ id: schema.userGroup.id, externalId: schema.userGroup.externalId })
                   .from(schema.userGroup)
                   .where(
                     and(

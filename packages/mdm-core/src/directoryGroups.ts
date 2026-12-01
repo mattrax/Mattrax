@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, isNotNull } from "drizzle-orm";
 import { schema as s } from "@mattrax/enterprise-core";
 import type { EnterpriseDb } from "@mattrax/enterprise-core";
 import { syncDynamicGroupDependents } from "./dynamicGroups.ts";
@@ -355,50 +355,43 @@ export const syncDirectoryGroupsForUsers = (
 
     if (requested.length === 0 && explicitDevices.length === 0) return [];
 
-    const groups = yield* db
-      .select({
-        id: s.enterpriseGroup.id,
-        directoryGroupId: s.enterpriseGroup.directoryGroupId,
-      })
-      .from(s.enterpriseGroup)
-      .where(eq(s.enterpriseGroup.organizationId, organizationId));
-
-    const linked = groups.filter((group) => group.directoryGroupId);
-
-    if (linked.length === 0) return [];
-
-    // One directory group can feed several device groups; index it once
-    // instead of scanning every linked group per membership row.
-    const enterpriseByDirectoryGroup = new Map<string, string[]>();
-
-    for (const group of linked) {
-      const directoryGroupId = group.directoryGroupId!;
-      const existing = enterpriseByDirectoryGroup.get(directoryGroupId);
-
-      if (existing) existing.push(group.id);
-      else enterpriseByDirectoryGroup.set(directoryGroupId, [group.id]);
-    }
-
-    const enterpriseGroupIds = new Set(linked.map((group) => group.id));
     const affected = new Set<string>();
 
     // Additions: the person is a member of a linked directory group now. A
     // person belongs to one tenant, so filtering by their id alone cannot read
     // another tenant's membership row.
+    const membershipGroupIds = new Set<string>();
+
     for (const batch of chunkRows(requested, DIRECTORY_GROUP_CHUNK_SIZE)) {
       const memberships = yield* db
         .select({ groupId: s.userGroupMember.groupId })
         .from(s.userGroupMember)
         .where(inArray(s.userGroupMember.userId, batch));
 
-      for (const membership of memberships)
-        for (const groupId of enterpriseByDirectoryGroup.get(membership.groupId) ?? [])
-          affected.add(groupId);
+      for (const membership of memberships) membershipGroupIds.add(membership.groupId);
+    }
+
+    // Only the groups reached by this page's membership are read, instead of
+    // every enterprise group in the tenant.
+    for (const batch of chunkRows([...membershipGroupIds], DIRECTORY_GROUP_CHUNK_SIZE)) {
+      const groups = yield* db
+        .select({ id: s.enterpriseGroup.id })
+        .from(s.enterpriseGroup)
+        .where(
+          and(
+            eq(s.enterpriseGroup.organizationId, organizationId),
+            isNotNull(s.enterpriseGroup.directoryGroupId),
+            inArray(s.enterpriseGroup.directoryGroupId, batch),
+          ),
+        );
+
+      for (const group of groups) affected.add(group.id);
     }
 
     // Removals: a device linked to the person (or named by the caller) is
-    // still materialised in a group, so its derived membership must be
-    // recomputed.
+    // still materialised in a linked group, so its derived membership must be
+    // recomputed. The join keeps the tenant scope and the link requirement in
+    // the database rather than reading every group first.
     const candidateDevices = new Set(explicitDevices);
 
     for (const batch of chunkRows(requested, DIRECTORY_GROUP_CHUNK_SIZE)) {
@@ -416,9 +409,17 @@ export const syncDirectoryGroupsForUsers = (
       const rows = yield* db
         .select({ groupId: s.groupDevice.groupId })
         .from(s.groupDevice)
-        .where(and(eq(s.groupDevice.source, "directory"), inArray(s.groupDevice.deviceId, batch)));
+        .innerJoin(s.enterpriseGroup, eq(s.enterpriseGroup.id, s.groupDevice.groupId))
+        .where(
+          and(
+            eq(s.enterpriseGroup.organizationId, organizationId),
+            isNotNull(s.enterpriseGroup.directoryGroupId),
+            eq(s.groupDevice.source, "directory"),
+            inArray(s.groupDevice.deviceId, batch),
+          ),
+        );
 
-      for (const row of rows) if (enterpriseGroupIds.has(row.groupId)) affected.add(row.groupId);
+      for (const row of rows) affected.add(row.groupId);
     }
 
     const results: DirectoryGroupSyncResult[] = [];

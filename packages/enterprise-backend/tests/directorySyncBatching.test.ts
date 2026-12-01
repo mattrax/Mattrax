@@ -1,7 +1,12 @@
 import { getTableName } from "drizzle-orm";
+import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
-import { applyGroupPage, applyUserPage } from "@mattrax/directory-sync";
-import type { DirectoryGroupRecord, DirectoryUserRecord } from "@mattrax/directory-sync";
+import { applyGroupPage, applyUserPage, syncDirectory } from "@mattrax/directory-sync";
+import type {
+  DirectoryGroupRecord,
+  DirectoryUserDirectory,
+  DirectoryUserRecord,
+} from "@mattrax/directory-sync";
 import { makeDb, runEffect } from "./helpers.js";
 
 /**
@@ -152,6 +157,96 @@ describe("directory page batching", () => {
 
     expect(db.store.user).toHaveLength(1);
     expect(db.store.user[0]).toMatchObject({ externalId: "idp-1", name: "Second" });
+  });
+
+  it("keeps the first address when a repeated identity's address is contested", async () => {
+    const { db } = countingDb();
+
+    await applyUsers(db, [
+      { externalId: "idp-1", email: "a@example.com", name: "Ada" },
+      { externalId: "idp-2", email: "b@example.com", name: "Bob" },
+      { externalId: "idp-1", email: "b@example.com", name: "Ada L" },
+    ]);
+
+    expect(db.store.user).toHaveLength(2);
+    expect(db.store.user.find((row) => row.externalId === "idp-1")).toMatchObject({
+      email: "a@example.com",
+      name: "Ada L",
+    });
+    expect(db.store.user.find((row) => row.externalId === "idp-2")).toMatchObject({
+      email: "b@example.com",
+    });
+  });
+
+  it("does not disable an identity whose contested address was dropped", async () => {
+    const db = makeDb();
+
+    db.store.user.push(
+      {
+        id: "user-1",
+        organizationId,
+        name: "Ada",
+        email: "a@example.com",
+        externalId: "idp-1",
+        source: "google",
+        disabled: false,
+        createdAt: new Date(0),
+        updatedAt: new Date(0),
+      },
+      {
+        id: "user-2",
+        organizationId,
+        name: "Bob",
+        email: "b@example.com",
+        externalId: "idp-2",
+        source: "google",
+        disabled: false,
+        createdAt: new Date(0),
+        updatedAt: new Date(0),
+      },
+    );
+
+    const directory: DirectoryUserDirectory = {
+      provider: {
+        id: "google",
+        label: "Google Workspace",
+        shortLabel: "Google",
+        capabilities: {
+          users: true,
+          groups: false,
+          ssoSignIn: false,
+          deepLink: false,
+          incremental: false,
+        },
+        userSource: "google",
+        groupSource: "google",
+        adminDirectoryUrl: "https://admin.google.com",
+        deepLink: () => null,
+        credentials: "tenant",
+      },
+      discoverUsers: () =>
+        Effect.succeed({
+          users: [
+            // The first identity takes the contested address; the second record
+            // is dropped from the write set but still appeared in the listing.
+            { externalId: "idp-1", email: "shared@example.com", name: "Ada" },
+            { externalId: "idp-2", email: "SHARED@example.com", name: "Bob" },
+          ],
+          authoritative: true,
+        }),
+      discoverGroups: () => Effect.succeed({ groups: [], authoritative: true }),
+      resolveProfile: () => Effect.succeed(null),
+      validate: () => Effect.succeed({ ok: true }),
+    };
+
+    await runEffect(syncDirectory({ db, organizationId, directory }));
+
+    // A person the provider listed must not be disabled because their address
+    // collided with another record on the same page.
+    expect(db.store.user.find((row) => row.externalId === "idp-2")).toMatchObject({
+      disabled: false,
+      email: "b@example.com",
+    });
   });
 
   it("applies an add and a removal for the same person as membership either way round", async () => {
