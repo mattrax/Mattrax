@@ -1,9 +1,10 @@
 {
   "version": "6",
   "dialect": "mysql",
-  "id": "404799e5-d894-440c-9473-119d3af08dff",
+  "id": "b0dcab4b-7529-4474-92c7-25a19dc9d4b9",
   "prevIds": [
-    "ab69dd3b-6be6-45ee-b9e6-35ab15a63610"
+    "3fbdfb9b-4eac-4d9d-ba3f-7278f574e46b",
+    "876e16ac-90b9-4cc1-af83-9a4feec186c4"
   ],
   "ddl": [
     {
@@ -160,6 +161,10 @@
     },
     {
       "name": "autopilot_profile",
+      "entityType": "tables"
+    },
+    {
+      "name": "autopilot_sync",
       "entityType": "tables"
     },
     {
@@ -496,6 +501,10 @@
     },
     {
       "name": "user_policy",
+      "entityType": "tables"
+    },
+    {
+      "name": "user_vpp_assignment",
       "entityType": "tables"
     },
     {
@@ -2496,6 +2505,20 @@
       "table": "apple_business_manager",
       "name": "last_error",
       "type": "text",
+      "notNull": false,
+      "autoIncrement": false,
+      "default": null,
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "apple_business_manager",
+      "name": "sync_checkpoint",
+      "type": "json",
       "notNull": false,
       "autoIncrement": false,
       "default": null,
@@ -6875,6 +6898,104 @@
       "entityType": "columns"
     },
     {
+      "table": "autopilot_sync",
+      "name": "organization_id",
+      "type": "varchar(255)",
+      "notNull": true,
+      "autoIncrement": false,
+      "default": null,
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "autopilot_sync",
+      "name": "next_link",
+      "type": "text",
+      "notNull": true,
+      "autoIncrement": false,
+      "default": null,
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "autopilot_sync",
+      "name": "started_at",
+      "type": "datetime(3)",
+      "notNull": true,
+      "autoIncrement": false,
+      "default": null,
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "autopilot_sync",
+      "name": "updated_at",
+      "type": "datetime(3)",
+      "notNull": true,
+      "autoIncrement": false,
+      "default": null,
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "autopilot_sync",
+      "name": "synced",
+      "type": "int",
+      "notNull": true,
+      "autoIncrement": false,
+      "default": "0",
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "autopilot_sync",
+      "name": "linked",
+      "type": "int",
+      "notNull": true,
+      "autoIncrement": false,
+      "default": "0",
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "autopilot_sync",
+      "name": "pages",
+      "type": "int",
+      "notNull": true,
+      "autoIncrement": false,
+      "default": "0",
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
       "table": "backup_run",
       "name": "id",
       "type": "varchar(255)",
@@ -9034,6 +9155,34 @@
       "table": "device_apple",
       "name": "enrollment_mode",
       "type": "varchar(16)",
+      "notNull": false,
+      "autoIncrement": false,
+      "default": null,
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "device_apple",
+      "name": "paired_phone_udid",
+      "type": "varchar(255)",
+      "notNull": false,
+      "autoIncrement": false,
+      "default": null,
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "device_apple",
+      "name": "paired_at",
+      "type": "datetime(3)",
       "notNull": false,
       "autoIncrement": false,
       "default": null,
@@ -12980,6 +13129,34 @@
     },
     {
       "table": "enterprise_enrollment",
+      "name": "enrollment_access",
+      "type": "varchar(16)",
+      "notNull": true,
+      "autoIncrement": false,
+      "default": "'account'",
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "enterprise_enrollment",
+      "name": "directory_enrollment_enabled",
+      "type": "boolean",
+      "notNull": true,
+      "autoIncrement": false,
+      "default": "true",
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "enterprise_enrollment",
       "name": "enabled_apple",
       "type": "boolean",
       "notNull": true,
@@ -15276,6 +15453,20 @@
     },
     {
       "table": "organization",
+      "name": "apple_watch_enrollment_enabled",
+      "type": "boolean",
+      "notNull": true,
+      "autoIncrement": false,
+      "default": "false",
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "organization",
       "name": "local_admin_rotation_days",
       "type": "int",
       "notNull": false,
@@ -15561,6 +15752,20 @@
       "notNull": true,
       "autoIncrement": false,
       "default": "0",
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "policy",
+      "name": "system_key",
+      "type": "varchar(64)",
+      "notNull": false,
+      "autoIncrement": false,
+      "default": null,
       "onUpdateNow": false,
       "onUpdateNowFsp": null,
       "charSet": null,
@@ -19713,6 +19918,163 @@
       "entityType": "columns"
     },
     {
+      "table": "user_vpp_assignment",
+      "name": "organization_id",
+      "type": "varchar(255)",
+      "notNull": true,
+      "autoIncrement": false,
+      "default": null,
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "user_vpp_assignment",
+      "name": "user_id",
+      "type": "varchar(255)",
+      "notNull": true,
+      "autoIncrement": false,
+      "default": null,
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "user_vpp_assignment",
+      "name": "adam_id",
+      "type": "varchar(32)",
+      "notNull": true,
+      "autoIncrement": false,
+      "default": null,
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "user_vpp_assignment",
+      "name": "client_user_id",
+      "type": "varchar(320)",
+      "notNull": false,
+      "autoIncrement": false,
+      "default": null,
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "user_vpp_assignment",
+      "name": "active_client_user_id",
+      "type": "varchar(320)",
+      "notNull": false,
+      "autoIncrement": false,
+      "default": null,
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": {
+        "as": "case when `state` in ('assigned', 'pending') then `client_user_id` else null end",
+        "type": "stored"
+      },
+      "entityType": "columns"
+    },
+    {
+      "table": "user_vpp_assignment",
+      "name": "pricing_param",
+      "type": "varchar(255)",
+      "notNull": false,
+      "autoIncrement": false,
+      "default": null,
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "user_vpp_assignment",
+      "name": "state",
+      "type": "varchar(16)",
+      "notNull": true,
+      "autoIncrement": false,
+      "default": "'assigned'",
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "user_vpp_assignment",
+      "name": "event_id",
+      "type": "varchar(255)",
+      "notNull": false,
+      "autoIncrement": false,
+      "default": null,
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "user_vpp_assignment",
+      "name": "last_error",
+      "type": "text",
+      "notNull": false,
+      "autoIncrement": false,
+      "default": null,
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "user_vpp_assignment",
+      "name": "created_at",
+      "type": "datetime(3)",
+      "notNull": true,
+      "autoIncrement": false,
+      "default": null,
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "user_vpp_assignment",
+      "name": "updated_at",
+      "type": "datetime(3)",
+      "notNull": true,
+      "autoIncrement": false,
+      "default": null,
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
       "table": "vpp_asset",
       "name": "organization_id",
       "type": "varchar(255)",
@@ -20024,6 +20386,20 @@
       "table": "vpp_token",
       "name": "last_error",
       "type": "text",
+      "notNull": false,
+      "autoIncrement": false,
+      "default": null,
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "vpp_token",
+      "name": "sync_checkpoint",
+      "type": "json",
       "notNull": false,
       "autoIncrement": false,
       "default": null,
@@ -20837,6 +21213,16 @@
       "entityType": "pks"
     },
     {
+      "table": "user_vpp_assignment",
+      "name": "PRIMARY",
+      "columns": [
+        "organization_id",
+        "user_id",
+        "adam_id"
+      ],
+      "entityType": "pks"
+    },
+    {
       "table": "vpp_asset",
       "name": "PRIMARY",
       "columns": [
@@ -21058,6 +21444,14 @@
       "name": "PRIMARY",
       "columns": [
         "id"
+      ],
+      "entityType": "pks"
+    },
+    {
+      "table": "autopilot_sync",
+      "name": "PRIMARY",
+      "columns": [
+        "organization_id"
       ],
       "entityType": "pks"
     },
@@ -22506,6 +22900,21 @@
     {
       "table": "autopilot_profile",
       "name": "autopilot_profile_organization_id_organization_id_fkey",
+      "columns": [
+        "organization_id"
+      ],
+      "tableTo": "organization",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "autopilot_sync",
+      "name": "autopilot_sync_organization_id_organization_id_fkey",
       "columns": [
         "organization_id"
       ],
@@ -24649,6 +25058,36 @@
       "entityType": "fks"
     },
     {
+      "table": "user_vpp_assignment",
+      "name": "user_vpp_assignment_organization_id_organization_id_fkey",
+      "columns": [
+        "organization_id"
+      ],
+      "tableTo": "organization",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "user_vpp_assignment",
+      "name": "user_vpp_assignment_user_id_user_id_fkey",
+      "columns": [
+        "user_id"
+      ],
+      "tableTo": "user",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
       "table": "vpp_asset",
       "name": "vpp_asset_organization_id_organization_id_fkey",
       "columns": [
@@ -26726,6 +27165,22 @@
       "entityType": "indexes"
     },
     {
+      "table": "device_apple",
+      "name": "device_apple_paired_phone_idx",
+      "columns": [
+        {
+          "value": "paired_phone_udid",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "using": null,
+      "algorithm": null,
+      "lock": null,
+      "nameExplicit": true,
+      "entityType": "indexes"
+    },
+    {
       "table": "device_application",
       "name": "device_application_organization_bundle_reported_idx",
       "columns": [
@@ -28023,14 +28478,18 @@
     },
     {
       "table": "policy",
-      "name": "policy_organization_id_idx",
+      "name": "policy_organization_system_key_unique",
       "columns": [
         {
           "value": "organization_id",
           "isExpression": false
+        },
+        {
+          "value": "system_key",
+          "isExpression": false
         }
       ],
-      "isUnique": false,
+      "isUnique": true,
       "using": null,
       "algorithm": null,
       "lock": null,
@@ -29075,6 +29534,46 @@
       "columns": [
         {
           "value": "organization_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "using": null,
+      "algorithm": null,
+      "lock": null,
+      "nameExplicit": true,
+      "entityType": "indexes"
+    },
+    {
+      "table": "user_vpp_assignment",
+      "name": "user_vpp_assignment_apple_account_unique",
+      "columns": [
+        {
+          "value": "organization_id",
+          "isExpression": false
+        },
+        {
+          "value": "adam_id",
+          "isExpression": false
+        },
+        {
+          "value": "active_client_user_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": true,
+      "using": null,
+      "algorithm": null,
+      "lock": null,
+      "nameExplicit": true,
+      "entityType": "indexes"
+    },
+    {
+      "table": "user_vpp_assignment",
+      "name": "user_vpp_assignment_user_idx",
+      "columns": [
+        {
+          "value": "user_id",
           "isExpression": false
         }
       ],
