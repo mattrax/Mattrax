@@ -9,11 +9,13 @@ import {
 import type { VppApiConfig } from "./volumePurchase.js";
 import { VppError } from "./errors.js";
 import type {
+  VppAssetInsert,
   VppAssetPatch,
   VppAssetRecord,
   VppAssignmentInsert,
   VppAssignmentPatch,
   VppAssignmentRecord,
+  VppCatalogueInsert,
   VppCataloguePatch,
   VppDeviceRecord,
   VppStore,
@@ -33,6 +35,30 @@ import type {
  */
 
 const now = () => new Date();
+
+/**
+ * Rows per mirrored write. A chunk is one multi-row statement plus its
+ * checkpoint, which keeps a large catalogue's round trips bounded without
+ * holding a transaction open for the whole listing.
+ */
+const SYNC_CHUNK_SIZE = 200;
+
+/**
+ * Identify the inventory a checkpoint belongs to. The digest covers every
+ * remote Apple id, so a listing that changed between attempts cannot resume
+ * into the wrong chunk.
+ */
+const inventoryFingerprint = (adamIds: ReadonlyArray<string>) =>
+  Effect.promise(async () => {
+    const digest = await crypto.subtle.digest(
+      "SHA-256",
+      new TextEncoder().encode(adamIds.join("\n")),
+    );
+
+    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join(
+      "",
+    );
+  });
 
 const fail = (kind: VppError["kind"], message: string, cause?: unknown) =>
   new VppError({ kind, message, cause });
@@ -228,7 +254,18 @@ export const syncVppAssets = (input: {
       catalogue.flatMap((app) => (app.bundleId ? [[app.bundleId, app] as const] : [])),
     );
 
-    for (const asset of remote) {
+    // Deterministic order, so a checkpoint always describes the same prefix of
+    // the listing even when Apple returns the pages in another order.
+    const sorted = [...remote].sort((left, right) => left.adamId.localeCompare(right.adamId));
+
+    const catalogueUpdates: Array<{ id: string; patch: VppCataloguePatch }> = [];
+    /**
+     * Each remote asset with the catalogue entry it creates, if any. The pair
+     * keeps a chunk's assets and its new catalogue rows in one transaction.
+     */
+    const pairs: Array<{ asset: VppAssetInsert; catalogue?: VppCatalogueInsert }> = [];
+
+    for (const asset of sorted) {
       const existing = localByAdamId.get(asset.adamId);
       const metadata = input.appMetadata?.get(asset.adamId);
 
@@ -243,8 +280,10 @@ export const syncVppAssets = (input: {
       // the sync maintains the catalogue entry alongside the licence counts.
       // App Store ID is the stable identity Apple reports; an entry that already
       // has a different source (for example an uploaded build) is not rewritten.
+      let catalogueInsert: VppCatalogueInsert | undefined;
+
       if (!catalogueEntry) {
-        yield* input.store.insertCatalogue(input.organizationId, {
+        catalogueInsert = {
           name,
           bundleId,
           storeId: asset.adamId,
@@ -258,7 +297,7 @@ export const syncVppAssets = (input: {
           sha256: null,
           r2Key: null,
           notes: "Synced from Apple Apps and Books",
-        });
+        };
       } else {
         const patch: VppCataloguePatch = {};
 
@@ -266,8 +305,7 @@ export const syncVppAssets = (input: {
 
         if (bundleId && catalogueEntry.bundleId !== bundleId) patch.bundleId = bundleId;
 
-        if (Object.keys(patch).length > 0)
-          yield* input.store.updateCatalogue(input.organizationId, catalogueEntry.id, patch);
+        if (Object.keys(patch).length > 0) catalogueUpdates.push({ id: catalogueEntry.id, patch });
       }
 
       const patch: VppAssetPatch = {
@@ -286,30 +324,55 @@ export const syncVppAssets = (input: {
         updatedAt: now(),
       };
 
-      if (existing) {
-        yield* input.store.updateAsset(input.organizationId, asset.adamId, patch);
-      } else {
-        yield* input.store.insertAsset(input.organizationId, {
+      pairs.push({
+        asset: {
           adamId: asset.adamId,
-          createdAt: now(),
+          // Keep the original creation time when the row already exists.
+          createdAt: existing?.createdAt ?? now(),
           ...patch,
-        });
-      }
-    }
-
-    // Assets no longer reported keep their row (assignment history) but
-    // report zero availability so the UI cannot offer a stale licence.
-    for (const asset of local) {
-      if (remoteIds.has(asset.adamId)) continue;
-      yield* input.store.updateAsset(input.organizationId, asset.adamId, {
-        totalLicenses: 0,
-        availableLicenses: 0,
-        assignedLicenses: 0,
-        retiredLicenses: 0,
-        lastSyncedAt: now(),
-        updatedAt: now(),
+        },
+        ...(catalogueInsert ? { catalogue: catalogueInsert } : {}),
       });
     }
+
+    const fingerprint = yield* inventoryFingerprint(sorted.map((asset) => asset.adamId));
+
+    const chunks = chunk(pairs, SYNC_CHUNK_SIZE);
+
+    const checkpoint = row.syncCheckpoint;
+    const resumeFrom =
+      checkpoint && checkpoint.fingerprint === fingerprint
+        ? Math.min(checkpoint.completed, chunks.length)
+        : 0;
+
+    for (let index = resumeFrom; index < chunks.length; index++) {
+      const batch = chunks[index]!;
+
+      yield* input.store.writeAssetChunk(
+        input.organizationId,
+        {
+          assets: batch.map((pair) => pair.asset),
+          catalogue: batch.flatMap((pair) => (pair.catalogue ? [pair.catalogue] : [])),
+        },
+        { fingerprint, completed: index + 1 },
+      );
+    }
+
+    // Catalogue metadata moves rarely (a renamed App Store app), so the few
+    // patches are applied after the bulk write rather than widened into it.
+    for (const update of catalogueUpdates)
+      yield* input.store.updateCatalogue(input.organizationId, update.id, update.patch);
+
+    // Assets no longer reported keep their row (assignment history) but
+    // report zero availability so the UI cannot offer a stale licence. The set
+    // difference is computed in memory and applied with one statement.
+    const stale = local.filter((asset) => !remoteIds.has(asset.adamId));
+
+    if (stale.length > 0)
+      yield* input.store.markAssetsUnavailable(
+        input.organizationId,
+        stale.map((asset) => asset.adamId),
+      );
 
     const result = {
       assets: remote.length,
@@ -323,6 +386,8 @@ export const syncVppAssets = (input: {
       status: "active",
       lastSyncedAt: syncedAt,
       lastError: null,
+      // The run completed, so no future run should resume from it.
+      syncCheckpoint: null,
       updatedAt: syncedAt,
     });
 
@@ -541,7 +606,6 @@ export const assignVppLicence = (input: {
     mapVppError,
   );
 
-
 export type VppAssignBatchResult = {
   readonly assigned: ReadonlyArray<VppAssignResult>;
   readonly failed: ReadonlyArray<{
@@ -640,7 +704,10 @@ export const assignVppLicences = (input: {
       }
 
       if (!device.serial) {
-        failedMessages.set(device.id, "The device has no serial number; VPP licences are assigned by serial.");
+        failedMessages.set(
+          device.id,
+          "The device has no serial number; VPP licences are assigned by serial.",
+        );
         result.failed.push({
           deviceId: device.id,
           serial: null,
@@ -742,10 +809,8 @@ export const assignVppLicences = (input: {
         updatedAt: timestamp,
       };
 
-      if (assignmentByDevice.has(deviceId))
-        updates.push({ deviceId, patch });
-      else
-        inserts.push({ deviceId, adamId: assetId, createdAt: timestamp, ...patch });
+      if (assignmentByDevice.has(deviceId)) updates.push({ deviceId, patch });
+      else inserts.push({ deviceId, adamId: assetId, createdAt: timestamp, ...patch });
     }
 
     yield* input.store.insertAssignments(input.organizationId, inserts);

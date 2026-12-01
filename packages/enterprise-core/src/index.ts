@@ -67,6 +67,8 @@ export {
   R2,
   R2_IMMUTABLE_CACHE_CONTROL,
   R2_PRIVATE_CACHE_CONTROL,
+  toR2Error,
+  type R2Error,
   type R2Bucket,
   type R2GetOptions,
   type R2HttpMetadata,

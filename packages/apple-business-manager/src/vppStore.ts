@@ -25,8 +25,19 @@ export type VppTenantRecord = {
   readonly status: VppStatus;
   readonly lastSyncedAt: Date | null;
   readonly lastError: string | null;
+  readonly syncCheckpoint: VppSyncCheckpoint | null;
   readonly createdAt: Date;
   readonly updatedAt: Date;
+};
+
+/**
+ * Progress of a licence sync. The fingerprint identifies the remote inventory
+ * being applied, so a checkpoint is only reused for the same listing; the
+ * completed count is the number of chunks already written.
+ */
+export type VppSyncCheckpoint = {
+  readonly fingerprint: string;
+  readonly completed: number;
 };
 
 export type VppTenantPatch = Partial<{
@@ -36,6 +47,7 @@ export type VppTenantPatch = Partial<{
   status: VppStatus;
   lastSyncedAt: Date | null;
   lastError: string | null;
+  syncCheckpoint: VppSyncCheckpoint | null;
   updatedAt: Date;
 }>;
 
@@ -255,6 +267,33 @@ export interface VppStore {
   readonly insertAsset: (
     organizationId: string,
     asset: VppAssetInsert,
+  ) => Effect.Effect<void, unknown>;
+
+  /**
+   * Write one chunk of the licence inventory, any catalogue entries the chunk
+   * creates, and its checkpoint in one transaction.
+   *
+   * Assets are upserted on the tenant-scoped Apple id and catalogue rows are
+   * only created for apps that had none, so replaying a chunk is safe and an
+   * interrupted sync resumes after the last committed chunk.
+   */
+  readonly writeAssetChunk: (
+    organizationId: string,
+    chunk: {
+      readonly assets: ReadonlyArray<VppAssetInsert>;
+      readonly catalogue: ReadonlyArray<VppCatalogueInsert>;
+    },
+    checkpoint: VppSyncCheckpoint,
+  ) => Effect.Effect<void, unknown>;
+
+  /**
+   * Zero the availability of assets Apple no longer reports, in one statement.
+   * The rows stay so assignment history and device records keep their names,
+   * and a row already zeroed by an earlier sync is not rewritten.
+   */
+  readonly markAssetsUnavailable: (
+    organizationId: string,
+    adamIds: ReadonlyArray<string>,
   ) => Effect.Effect<void, unknown>;
 
   readonly updateAsset: (

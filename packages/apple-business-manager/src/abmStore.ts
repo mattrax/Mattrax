@@ -33,11 +33,18 @@ export type AbmTenantRecord = {
   readonly status: AbmStatus;
   readonly lastSyncedAt: Date | null;
   readonly lastError: string | null;
+  /** Progress of an interrupted inventory sync, cleared on completion. */
+  readonly syncCheckpoint: AbmSyncCheckpoint | null;
   readonly createdAt: Date;
   readonly updatedAt: Date;
 };
 
 /** Fields a caller may change on the tenant record. */
+export type AbmSyncCheckpoint = {
+  readonly fingerprint: string;
+  readonly completed: number;
+};
+
 export type AbmTenantPatch = Partial<{
   credentialType: AbmCredentialType;
   encryptedToken: string;
@@ -49,6 +56,7 @@ export type AbmTenantPatch = Partial<{
   status: AbmStatus;
   lastSyncedAt: Date | null;
   lastError: string | null;
+  syncCheckpoint: AbmSyncCheckpoint | null;
   updatedAt: Date;
 }>;
 
@@ -142,6 +150,30 @@ export interface AbmStore {
     organizationId: string,
     serial: string,
     patch: AbmDevicePatch,
+  ) => Effect.Effect<void, unknown>;
+
+  /**
+   * Write one chunk of remote devices and its checkpoint atomically.
+   *
+   * Rows are upserted on the tenant-scoped serial, so replaying a chunk (or a
+   * whole sync) is idempotent and an interrupted sync resumes after the last
+   * committed chunk. The checkpoint is only valid for the inventory whose
+   * fingerprint it records.
+   */
+  readonly writeDeviceChunk: (
+    organizationId: string,
+    devices: ReadonlyArray<AbmDeviceInsert>,
+    checkpoint: AbmSyncCheckpoint,
+  ) => Effect.Effect<void, unknown>;
+
+  /**
+   * Mark the given serials as removed in one statement. Serials already marked
+   * removed are left untouched, so the sync can report the same state again
+   * without churning its updated timestamp.
+   */
+  readonly markDevicesRemoved: (
+    organizationId: string,
+    serials: ReadonlyArray<string>,
   ) => Effect.Effect<void, unknown>;
 
   /** Map serials to the linked tenant `device` row ids; absent serials are omitted. */

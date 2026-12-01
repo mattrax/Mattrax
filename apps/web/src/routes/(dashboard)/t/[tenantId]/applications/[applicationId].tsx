@@ -4,7 +4,7 @@ import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useNavigate } from "~/lib/navigation";
 import { Match, Option, Schema } from "effect";
 import { ApplicationNode } from "@mattrax/enterprise-domain/client";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { Checkbox } from "@mattrax/ui";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import StaleWriteBanner from "~/components/stale-write-banner";
@@ -20,7 +20,12 @@ import {
   QueryError,
 } from "~/components/mdm/common";
 import TimeHoverCard from "~/components/time-hover-card";
-import VirtualSelectionList from "~/components/mdm/virtual-selection-list";
+import PagedPicker, {
+  PickerSelectionSummary,
+  createDebouncedSignal,
+  createPickerOptionIndex,
+  mergePickerOptions,
+} from "~/components/mdm/paged-picker";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
@@ -34,7 +39,7 @@ import {
   installerDraft,
 } from "~/lib/enterprise/application-save";
 import type { ApplicationSaveDraft, InstallerDraft } from "~/lib/enterprise/application-save";
-import type { ApplicationRow, DeviceRow, GroupRow } from "~/lib/enterprise";
+import type { ApplicationRow } from "~/lib/enterprise";
 import {
   combineRestores,
   optimisticallyRemoveCollectionItems,
@@ -181,22 +186,96 @@ export default function ApplicationDetailPage() {
   const writable = () => can("applications.write");
   const app = useQuery(() => enterpriseQueries.application(params.tenantId, params.applicationId));
 
-  const groups = useQuery(() => enterpriseQueries.list(params.tenantId, "group"));
-
-  const directory = useQuery(() => enterpriseQueries.directory(params.tenantId));
-
-  // The device picker is collapsed until opened: the fleet collection is not
-  // needed to render the application, and hovering or navigating here must not
-  // download every device.
+  // Each assignment picker loads one bounded, searchable page when opened.
+  // The application and its saved assignments are the only reads on mount.
+  const [groupPickerOpen, setGroupPickerOpen] = createSignal(false);
+  const [userGroupPickerOpen, setUserGroupPickerOpen] = createSignal(false);
   const [devicePickerOpen, setDevicePickerOpen] = createSignal(false);
-  const devices = useQuery(() => ({
-    ...enterpriseQueries.list(params.tenantId, "device"),
-    enabled: devicePickerOpen(),
+
+  const [groupSearch, setGroupSearch] = createSignal("");
+  const [userGroupSearch, setUserGroupSearch] = createSignal("");
+  const [deviceSearch, setDeviceSearch] = createSignal("");
+  const groupTerm = createDebouncedSignal(groupSearch);
+  const userGroupTerm = createDebouncedSignal(userGroupSearch);
+  const deviceTerm = createDebouncedSignal(deviceSearch);
+
+  const groups = useInfiniteQuery(() => ({
+    ...enterpriseQueries.searchGroups(params.tenantId, { q: groupTerm(), limit: 50 }),
+    enabled: writable() && groupPickerOpen(),
   }));
+
+  const userGroups = useInfiniteQuery(() => ({
+    ...enterpriseQueries.searchDirectoryGroups(params.tenantId, {
+      q: userGroupTerm(),
+      limit: 50,
+    }),
+    enabled: writable() && userGroupPickerOpen(),
+  }));
+
+  const devices = useInfiniteQuery(() => ({
+    ...enterpriseQueries.searchDevices(params.tenantId, {
+      q: deviceTerm(),
+      view: "options",
+      limit: 50,
+    }),
+    enabled: writable() && devicePickerOpen(),
+  }));
+
+  const groupOptions = createMemo(() =>
+    (groups.isSuccess ? groups.data.pages : []).flatMap((page) =>
+      page.groups.map((group) => ({ id: group.id, name: group.name, badge: group.kind })),
+    ),
+  );
+
+  const userGroupOptions = createMemo(() =>
+    (userGroups.isSuccess ? userGroups.data.pages : []).flatMap((page) =>
+      page.groups.map((group) => ({
+        id: group.id,
+        name: group.name,
+        detail: `${group.memberCount} member${group.memberCount === 1 ? "" : "s"}`,
+        badge: group.source,
+      })),
+    ),
+  );
+
+  const deviceOptions = createMemo(() =>
+    (devices.isSuccess ? devices.data.pages : []).flatMap((page) =>
+      page.devices.map((device) => ({
+        id: device.id,
+        name: device.name,
+        detail: device.serial ?? undefined,
+        badge: device.proto,
+      })),
+    ),
+  );
+
+  const groupIndex = createPickerOptionIndex();
+  const userGroupIndex = createPickerOptionIndex();
+  const deviceIndex = createPickerOptionIndex();
+
+  createEffect(
+    () => groupOptions(),
+    (options) => {
+      groupIndex.remember(options);
+    },
+  );
+  createEffect(
+    () => userGroupOptions(),
+    (options) => {
+      userGroupIndex.remember(options);
+    },
+  );
+  createEffect(
+    () => deviceOptions(),
+    (options) => {
+      deviceIndex.remember(options);
+    },
+  );
 
   const vpp = useQuery(() => enterpriseQueries.vpp(params.tenantId));
   const vppAssets = useQuery(() => enterpriseQueries.vppAssets(params.tenantId));
   const vppAssignments = useQuery(() => enterpriseQueries.vppAssignments(params.tenantId));
+  const directory = useQuery(() => enterpriseQueries.directory(params.tenantId));
 
   // The query's data proxy keeps its identity across responses, so decode by
   // the query's update counter rather than identity. Kept per component so
@@ -226,6 +305,30 @@ export default function ApplicationDetailPage() {
   const [userGroupIds, setUserGroupIds] = createSignal<Set<string>>(new Set());
   const [deviceIds, setDeviceIds] = createSignal<Set<string>>(new Set());
   const [vppUserIds, setVppUserIds] = createSignal<Set<string>>(new Set());
+
+  const groupPickerOptions = createMemo(() =>
+    mergePickerOptions(groupOptions(), groupIds(), groupIndex.known()),
+  );
+  const userGroupPickerOptions = createMemo(() =>
+    mergePickerOptions(userGroupOptions(), userGroupIds(), userGroupIndex.known()),
+  );
+  const devicePickerOptions = createMemo(() =>
+    mergePickerOptions(deviceOptions(), deviceIds(), deviceIndex.known()),
+  );
+
+  // The saved assignments are part of the application payload, so an assigned
+  // row keeps its name even when the current page or search excludes it.
+  createEffect(
+    () => row(),
+    (value) => {
+      if (!value) return;
+      groupIndex.remember(value.groups.map((group) => ({ id: group.id, name: group.name })));
+      userGroupIndex.remember(
+        value.userGroups.map((group) => ({ id: group.id, name: group.name })),
+      );
+      deviceIndex.remember(value.devices.map((device) => ({ id: device.id, name: device.name })));
+    },
+  );
   const [message, setMessage] = createSignal<string | null>(null);
 
   createEffect(
@@ -283,52 +386,42 @@ export default function ApplicationDetailPage() {
     return Option.getOrUndefined(Schema.decodeUnknownOption(ApplicationNode)(latest))?.updatedAt;
   };
 
-  /** Group relations for the checkboxes, named from the cached group list. */
+  /** Group relations for the checkboxes, named from the loaded rows and detail. */
   const optimisticGroups = () => {
-    const names = new Map(
-      (settledQueryData(groups)?.rows ?? []).map(
-        (group: GroupRow) => [group.id, group.name] as const,
-      ),
-    );
+    const names = new Map(groupIndex.known());
 
     for (const group of row()?.groups ?? [])
-      if (!names.has(group.id)) names.set(group.id, group.name);
+      if (!names.has(group.id)) names.set(group.id, { id: group.id, name: group.name });
 
     return [...groupIds()].map((id) => ({
       id: GroupId.fromParam(id),
-      name: names.get(GroupId.fromParam(id)) ?? id,
+      name: names.get(GroupId.fromParam(id))?.name ?? id,
     }));
   };
 
-  /** Directory group relations for the checkboxes, named from the directory. */
+  /** Directory group relations for the checkboxes, named from loaded rows and detail. */
   const optimisticUserGroups = () => {
-    const names = new Map(
-      (settledQueryData(directory)?.groups ?? []).map((group) => [group.id, group.name] as const),
-    );
+    const names = new Map(userGroupIndex.known());
 
     for (const group of row()?.userGroups ?? [])
-      if (!names.has(group.id)) names.set(group.id, group.name);
+      if (!names.has(group.id)) names.set(group.id, { id: group.id, name: group.name });
 
     return [...userGroupIds()].map((id) => ({
       id: GroupId.fromParam(id),
-      name: names.get(GroupId.fromParam(id)) ?? id,
+      name: names.get(GroupId.fromParam(id))?.name ?? id,
     }));
   };
 
-  /** Device relations for the checkboxes, named from the cached device list. */
+  /** Device relations for the checkboxes, named from loaded rows and detail. */
   const optimisticDevices = () => {
-    const names = new Map(
-      (settledQueryData(devices)?.rows ?? []).map(
-        (device: DeviceRow) => [device.id, device.name] as const,
-      ),
-    );
+    const names = new Map(deviceIndex.known());
 
     for (const device of row()?.devices ?? [])
-      if (!names.has(device.id)) names.set(device.id, device.name);
+      if (!names.has(device.id)) names.set(device.id, { id: device.id, name: device.name });
 
     return [...deviceIds()].map((id) => ({
       id: DeviceId.fromParam(id),
-      name: names.get(DeviceId.fromParam(id)) ?? id,
+      name: names.get(DeviceId.fromParam(id))?.name ?? id,
     }));
   };
 
@@ -1414,24 +1507,77 @@ export default function ApplicationDetailPage() {
                       <span class="tabular-nums">{groupIds().size}</span>
                     </p>
                     <Show
-                      when={(settledQueryData(groups)?.rows.length ?? 0) > 0}
-                      fallback={<p class="text-xs text-muted-foreground">No groups yet.</p>}
+                      when={writable()}
+                      fallback={
+                        <PickerSelectionSummary
+                          options={optimisticGroups().map((group) => ({
+                            id: group.id,
+                            name: group.name,
+                          }))}
+                          empty="No groups assigned."
+                        />
+                      }
                     >
-                      <div class="max-h-48 divide-y divide-border/60 overflow-auto rounded-lg border border-border">
-                        <For each={settledQueryData(groups)?.rows ?? []}>
-                          {(group: GroupRow) => (
-                            <label class="flex items-center gap-2 px-2.5 py-1.5 text-xs transition-colors duration-150 ease-swift hover:bg-muted/30">
+                      <Show
+                        when={groupPickerOpen()}
+                        fallback={
+                          <div class="flex items-center justify-between gap-3 rounded-lg border border-dashed border-border px-3 py-2.5">
+                            <p class="text-xs text-muted-foreground">
+                              Load the group list to change group assignments.
+                            </p>
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              disabled={!writable()}
+                              onClick={() => setGroupPickerOpen(true)}
+                            >
+                              Load groups
+                            </Button>
+                          </div>
+                        }
+                      >
+                        <PagedPicker
+                          options={groupPickerOptions()}
+                          total={groups.data?.pages.at(-1)?.total}
+                          search={groupSearch()}
+                          onSearch={setGroupSearch}
+                          label="Search groups"
+                          placeholder="Search groups…"
+                          loading={groups.isPending}
+                          fetching={groups.isFetching}
+                          error={groupOptions().length === 0 ? groups.error : undefined}
+                          onRetry={() => void groups.refetch()}
+                          hasMore={groups.hasNextPage}
+                          loadingMore={groups.isFetchingNextPage}
+                          loadMoreError={groups.isFetchNextPageError}
+                          onLoadMore={() => {
+                            if (groups.hasNextPage && !groups.isFetchingNextPage)
+                              void groups.fetchNextPage().catch(() => {});
+                          }}
+                          viewportHeight={192}
+                          rowHeight={32}
+                          empty={
+                            <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                              No groups match that search.
+                            </p>
+                          }
+                          emptyIdle={
+                            <p class="px-2.5 py-3 text-xs text-muted-foreground">No groups yet.</p>
+                          }
+                        >
+                          {(option) => (
+                            <label class="flex items-center gap-2 px-2.5 text-xs transition-colors duration-150 ease-swift hover:bg-muted/30">
                               <Checkbox
                                 class="size-3.5"
-                                checked={groupIds().has(group.id)}
+                                checked={groupIds().has(option.id)}
                                 disabled={!writable()}
-                                onCheckedChange={() => toggle(groupIds, setGroupIds, group.id)}
+                                onCheckedChange={() => toggle(groupIds, setGroupIds, option.id)}
                               />
-                              <span class="min-w-0 truncate">{group.name}</span>
+                              <span class="min-w-0 truncate">{option.name}</span>
                             </label>
                           )}
-                        </For>
-                      </div>
+                        </PagedPicker>
+                      </Show>
                     </Show>
                   </div>
                   <div>
@@ -1440,31 +1586,84 @@ export default function ApplicationDetailPage() {
                       <span class="tabular-nums">{userGroupIds().size}</span>
                     </p>
                     <Show
-                      when={(settledQueryData(directory)?.groups.length ?? 0) > 0}
+                      when={writable()}
                       fallback={
-                        <p class="text-xs text-muted-foreground">No directory groups synced yet.</p>
+                        <PickerSelectionSummary
+                          options={optimisticUserGroups().map((group) => ({
+                            id: group.id,
+                            name: group.name,
+                          }))}
+                          empty="No directory groups assigned."
+                        />
                       }
                     >
-                      <div class="max-h-48 divide-y divide-border/60 overflow-auto rounded-lg border border-border">
-                        <For each={settledQueryData(directory)?.groups ?? []}>
-                          {(group) => (
-                            <label class="flex items-center gap-2 px-2.5 py-1.5 text-xs transition-colors duration-150 ease-swift hover:bg-muted/30">
+                      <Show
+                        when={userGroupPickerOpen()}
+                        fallback={
+                          <div class="flex items-center justify-between gap-3 rounded-lg border border-dashed border-border px-3 py-2.5">
+                            <p class="text-xs text-muted-foreground">
+                              Load the directory to change directory-group assignments.
+                            </p>
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              disabled={!writable()}
+                              onClick={() => setUserGroupPickerOpen(true)}
+                            >
+                              Load directory groups
+                            </Button>
+                          </div>
+                        }
+                      >
+                        <PagedPicker
+                          options={userGroupPickerOptions()}
+                          total={userGroups.data?.pages.at(-1)?.total}
+                          search={userGroupSearch()}
+                          onSearch={setUserGroupSearch}
+                          label="Search directory groups"
+                          placeholder="Search directory groups…"
+                          loading={userGroups.isPending}
+                          fetching={userGroups.isFetching}
+                          error={userGroupOptions().length === 0 ? userGroups.error : undefined}
+                          onRetry={() => void userGroups.refetch()}
+                          hasMore={userGroups.hasNextPage}
+                          loadingMore={userGroups.isFetchingNextPage}
+                          loadMoreError={userGroups.isFetchNextPageError}
+                          onLoadMore={() => {
+                            if (userGroups.hasNextPage && !userGroups.isFetchingNextPage)
+                              void userGroups.fetchNextPage().catch(() => {});
+                          }}
+                          viewportHeight={192}
+                          rowHeight={32}
+                          empty={
+                            <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                              No directory groups match that search.
+                            </p>
+                          }
+                          emptyIdle={
+                            <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                              No directory groups synced yet.
+                            </p>
+                          }
+                        >
+                          {(option) => (
+                            <label class="flex items-center gap-2 px-2.5 text-xs transition-colors duration-150 ease-swift hover:bg-muted/30">
                               <Checkbox
                                 class="size-3.5"
-                                checked={userGroupIds().has(group.id)}
+                                checked={userGroupIds().has(option.id)}
                                 disabled={!writable()}
                                 onCheckedChange={() =>
-                                  toggle(userGroupIds, setUserGroupIds, group.id)
+                                  toggle(userGroupIds, setUserGroupIds, option.id)
                                 }
                               />
-                              <span class="min-w-0 flex-1 truncate">{group.name}</span>
+                              <span class="min-w-0 flex-1 truncate">{option.name}</span>
                               <span class="shrink-0 text-xs tabular-nums text-muted-foreground">
-                                {group.memberCount}
+                                {option.detail}
                               </span>
                             </label>
                           )}
-                        </For>
-                      </div>
+                        </PagedPicker>
+                      </Show>
                     </Show>
                     <p class="mt-1 text-xs leading-relaxed text-muted-foreground">
                       Members' linked devices receive the application. Directory group membership
@@ -1477,50 +1676,81 @@ export default function ApplicationDetailPage() {
                       <span class="tabular-nums">{deviceIds().size}</span>
                     </p>
                     <Show
-                      when={devicePickerOpen()}
+                      when={writable()}
                       fallback={
-                        <div class="flex items-center justify-between gap-3 rounded-lg border border-dashed border-border px-3 py-2.5">
-                          <p class="text-xs text-muted-foreground">
-                            Load the device list to change direct assignments.
-                          </p>
-                          <Button
-                            size="xs"
-                            variant="outline"
-                            onClick={() => setDevicePickerOpen(true)}
-                          >
-                            Load devices
-                          </Button>
-                        </div>
+                        <PickerSelectionSummary
+                          options={optimisticDevices().map((device) => ({
+                            id: device.id,
+                            name: device.name,
+                          }))}
+                          empty="No devices assigned."
+                        />
                       }
                     >
                       <Show
-                        when={(settledQueryData(devices)?.rows.length ?? 0) > 0}
+                        when={devicePickerOpen()}
                         fallback={
-                          <p class="text-xs text-muted-foreground">No devices enrolled yet.</p>
+                          <div class="flex items-center justify-between gap-3 rounded-lg border border-dashed border-border px-3 py-2.5">
+                            <p class="text-xs text-muted-foreground">
+                              Load the device list to change direct assignments.
+                            </p>
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              disabled={!writable()}
+                              onClick={() => setDevicePickerOpen(true)}
+                            >
+                              Load devices
+                            </Button>
+                          </div>
                         }
                       >
-                        <div class="rounded-lg border border-border">
-                          <VirtualSelectionList
-                            items={settledQueryData(devices)?.rows ?? []}
-                            viewportHeight={192}
-                            rowHeight={32}
-                          >
-                            {(device: DeviceRow) => (
-                              <label class="flex items-center gap-2 px-2.5 text-xs transition-colors duration-150 ease-swift hover:bg-muted/30">
-                                <Checkbox
-                                  class="size-3.5"
-                                  checked={deviceIds().has(device.id)}
-                                  disabled={!writable()}
-                                  onCheckedChange={() => toggle(deviceIds, setDeviceIds, device.id)}
-                                />
-                                <span class="min-w-0 flex-1 truncate">{device.name}</span>
-                                <span class="shrink-0 text-xs uppercase tracking-wide text-muted-foreground">
-                                  {device.proto}
-                                </span>
-                              </label>
-                            )}
-                          </VirtualSelectionList>
-                        </div>
+                        <PagedPicker
+                          options={devicePickerOptions()}
+                          total={devices.data?.pages.at(-1)?.total}
+                          search={deviceSearch()}
+                          onSearch={setDeviceSearch}
+                          label="Search devices"
+                          placeholder="Search devices…"
+                          loading={devices.isPending}
+                          fetching={devices.isFetching}
+                          error={deviceOptions().length === 0 ? devices.error : undefined}
+                          onRetry={() => void devices.refetch()}
+                          hasMore={devices.hasNextPage}
+                          loadingMore={devices.isFetchingNextPage}
+                          loadMoreError={devices.isFetchNextPageError}
+                          onLoadMore={() => {
+                            if (devices.hasNextPage && !devices.isFetchingNextPage)
+                              void devices.fetchNextPage().catch(() => {});
+                          }}
+                          viewportHeight={192}
+                          rowHeight={32}
+                          empty={
+                            <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                              No devices match that search.
+                            </p>
+                          }
+                          emptyIdle={
+                            <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                              No devices enrolled yet.
+                            </p>
+                          }
+                        >
+                          {(option) => (
+                            <label class="flex items-center gap-2 px-2.5 text-xs transition-colors duration-150 ease-swift hover:bg-muted/30">
+                              <Checkbox
+                                class="size-3.5"
+                                checked={deviceIds().has(option.id)}
+                                disabled={!writable()}
+                                onCheckedChange={() => toggle(deviceIds, setDeviceIds, option.id)}
+                              />
+                              <span class="min-w-0 flex-1 truncate">{option.name}</span>
+                              <span class="shrink-0 text-xs uppercase tracking-wide text-muted-foreground">
+                                {option.badge}
+                              </span>
+                            </label>
+                          )}
+                        </PagedPicker>
                       </Show>
                     </Show>
                   </div>

@@ -26,6 +26,7 @@ import {
   schema,
   makeTestR2,
   makeTestEnterpriseConfig,
+  publicWebhookAddressLookup,
 } from "./helpers.js";
 import { enterpriseSecurityHeaders } from "../../../apps/web/src/lib/enterprise-headers.ts";
 
@@ -214,6 +215,7 @@ const makeAuthHandler = async (
       r2: makeTestR2(),
       auth,
       authSecret,
+      webhookAddressLookup: publicWebhookAddressLookup,
     }),
   );
   const api = HttpApi.make("AccountAuthHttpTest")

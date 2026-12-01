@@ -71,6 +71,14 @@ export default function DirectorySyncPage() {
 
   const directoryUsers = () => directory.data?.users ?? [];
   const userGroups = () => directory.data?.groups ?? [];
+  /**
+   * The legacy directory endpoint serves one bounded page of people and
+   * groups. Selection and bulk actions therefore cover the page, not the whole
+   * directory; say so instead of implying completeness.
+   */
+  const directoryTruncated = () =>
+    (directory.data?.totalUsers ?? 0) > directoryUsers().length ||
+    (directory.data?.totalGroups ?? 0) > userGroups().length;
   const membersWritable = () => can("members.write");
   const usersSelectable = () => membersWritable() && userGroups().length > 0;
 
@@ -185,6 +193,10 @@ export default function DirectorySyncPage() {
     await qc.invalidateQueries({ queryKey: enterpriseKeys.directorySync(params.tenantId) });
     // A sync imports users and groups used by policy assignment pickers.
     await qc.invalidateQueries({ queryKey: enterpriseKeys.directory(params.tenantId) });
+    await qc.invalidateQueries({ queryKey: enterpriseKeys.userSearchPrefix(params.tenantId) });
+    await qc.invalidateQueries({
+      queryKey: enterpriseKeys.directoryGroupSearchPrefix(params.tenantId),
+    });
   };
 
   const toggle = useMutation(() => ({
@@ -250,6 +262,10 @@ export default function DirectorySyncPage() {
   const invalidateGoogle = async () => {
     await qc.invalidateQueries({ queryKey: enterpriseKeys.googleDirectorySync(params.tenantId) });
     await qc.invalidateQueries({ queryKey: enterpriseKeys.directory(params.tenantId) });
+    await qc.invalidateQueries({ queryKey: enterpriseKeys.userSearchPrefix(params.tenantId) });
+    await qc.invalidateQueries({
+      queryKey: enterpriseKeys.directoryGroupSearchPrefix(params.tenantId),
+    });
   };
 
   const googleToggle = useMutation(() => ({
@@ -933,6 +949,13 @@ export default function DirectorySyncPage() {
         title="Synced users and groups"
         description="Directory users are available for per-user policy assignment. Groups can be assigned policies as user groups. Adding users to a group is a manual change; a synced group is refreshed from its directory, so the provider may replace it."
       >
+        <Show when={directoryTruncated()}>
+          <p class="mb-3 rounded-lg border border-warning/30 bg-warning/[0.06] px-3 py-2 text-xs leading-relaxed text-warning-foreground">
+            Showing {directoryUsers().length} of {directory.data?.totalUsers} people and{" "}
+            {userGroups().length} of {directory.data?.totalGroups} groups. Selection covers this
+            page only; the directory and the API can page through the rest.
+          </p>
+        </Show>
         <Show
           when={directory.data}
           fallback={

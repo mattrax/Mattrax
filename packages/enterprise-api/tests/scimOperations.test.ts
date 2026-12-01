@@ -92,9 +92,7 @@ describe("ScimOperations users", () => {
   it("rejects a userName that is not an email address", async () => {
     const db = makeDb();
 
-    const error = await fail(
-      operations(db).createUser({ organizationId, userName: "ada" }),
-    );
+    const error = await fail(operations(db).createUser({ organizationId, userName: "ada" }));
 
     expect(error).toMatchObject({
       _tag: "ScimOperationError",
@@ -113,8 +111,11 @@ describe("ScimOperations users", () => {
     );
 
     expect(await run(ops.getUser({ organizationId, userId: other.user.id }))).toBeNull();
-    expect(await run(ops.listUsers({ organizationId }))).toEqual([]);
-    expect(await run(ops.listUsers({ organizationId: "tenant-beta" }))).toHaveLength(1);
+    expect(await run(ops.listUsers({ organizationId }))).toEqual({ items: [], total: 0 });
+    expect(await run(ops.listUsers({ organizationId: "tenant-beta" }))).toMatchObject({
+      total: 1,
+      items: [{ organizationId: "tenant-beta" }],
+    });
   });
 
   it("applies typed user patch instructions", async () => {
@@ -242,9 +243,7 @@ describe("ScimOperations users", () => {
   it("reports a missing user when deleting", async () => {
     const db = makeDb();
 
-    const error = await fail(
-      operations(db).deleteUser({ organizationId, userId: "missing-user" }),
-    );
+    const error = await fail(operations(db).deleteUser({ organizationId, userId: "missing-user" }));
 
     expect(error).toMatchObject({
       _tag: "ScimOperationError",
@@ -346,9 +345,7 @@ describe("ScimOperations groups", () => {
   it("rejects a group without a display name", async () => {
     const db = makeDb();
 
-    const error = await fail(
-      operations(db).createGroup({ organizationId, displayName: "   " }),
-    );
+    const error = await fail(operations(db).createGroup({ organizationId, displayName: "   " }));
 
     expect(error).toMatchObject({
       _tag: "ScimOperationError",
@@ -392,7 +389,7 @@ describe("ScimOperations groups", () => {
     );
     expect(removed.members).toEqual([]);
 
-    const listed = await run(ops.listGroups({ organizationId }));
+    const listed = (await run(ops.listGroups({ organizationId }))).items;
     expect(listed).toHaveLength(1);
     expect(listed[0]?.group.id).toBe(created.group.id);
   });
@@ -405,7 +402,7 @@ describe("ScimOperations groups", () => {
     );
 
     expect(await run(ops.getGroup({ organizationId, groupId: created.group.id }))).toBeNull();
-    expect(await run(ops.listGroups({ organizationId }))).toEqual([]);
+    expect(await run(ops.listGroups({ organizationId }))).toEqual({ items: [], total: 0 });
 
     const error = await fail(
       ops.patchGroup({

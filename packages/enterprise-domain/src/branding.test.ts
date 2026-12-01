@@ -17,4 +17,10 @@ describe("tenant branding validation", () => {
   it("keeps rejecting unsafe logo schemes before size is considered", () => {
     expect(validateTenantBranding({ logo: "javascript:alert(1)" }).logo).toContain("http(s) URL");
   });
+
+  it("rejects backslash-host paths the browser could treat as protocol-relative", () => {
+    expect(validateTenantBranding({ logo: String.raw`/\evil.example/icon.png` }).logo).toContain(
+      "http(s) URL",
+    );
+  });
 });

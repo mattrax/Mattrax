@@ -42,7 +42,11 @@ import { queryClient as appQueryClient } from "~/lib/query-client";
 import { cn } from "~/lib/utils";
 import { useCan } from "~/lib/permissions";
 import PinDashboardButton from "~/components/pin-dashboard-button";
+import DashboardIcon from "~/components/dashboard/dashboard-icon";
+import DashboardIconPicker from "~/components/dashboard/icon-picker";
+import type { DashboardIconValue } from "~/components/dashboard/icon-picker";
 import { routes } from "~/lib/routes";
+import { removePinnedDashboard } from "~/lib/sidebar-preference";
 import { resolveTenantId } from "~/lib/tenant";
 import { createDashboardLayoutResolver } from "./dashboard-layout";
 import type { DashboardLayout } from "./dashboard-layout";
@@ -316,6 +320,7 @@ export default function DashboardPage() {
   const [formError, setFormError] = createSignal<string | null>(null);
   const [name, setName] = createSignal("");
   const [description, setDescription] = createSignal("");
+  const [icon, setIcon] = createSignal<DashboardIconValue>({ icon: null, iconUrl: null });
   const [settingsError, setSettingsError] = createSignal<string | null>(null);
   const [makeDefaultError, setMakeDefaultError] = createSignal<unknown>(null);
   const [removeDashboardError, setRemoveDashboardError] = createSignal<unknown>(null);
@@ -339,6 +344,10 @@ export default function DashboardPage() {
       if (!data) return;
       setName(data.name);
       setDescription(data.description ?? "");
+      setIcon({
+        icon: (data.icon ?? null) as DashboardIconValue["icon"],
+        iconUrl: data.iconUrl ?? null,
+      });
       setLayout(
         Object.fromEntries(
           data.widgets.map((widget) => [
@@ -358,6 +367,10 @@ export default function DashboardPage() {
       }),
       queryClient.invalidateQueries({ queryKey: enterpriseKeys.dashboards(params.tenantId) }),
       queryClient.invalidateQueries({ queryKey: enterpriseKeys.overview(params.tenantId) }),
+      // A rename or new icon changes the pinned rail's cached label/artwork.
+      queryClient.invalidateQueries({
+        queryKey: enterpriseKeys.sidebarPreference(params.tenantId),
+      }),
     ]);
   };
 
@@ -367,15 +380,24 @@ export default function DashboardPage() {
       enterprise.patchDashboard(params.tenantId, params.dashboardId, {
         name: name(),
         description: description() || null,
+        icon: icon().icon,
+        iconUrl: icon().iconUrl,
       }),
     onMutate: async () => {
       setSettingsError(null);
 
-      const restore = await optimisticUpdate<{ name: string; description?: string | null }>(
-        queryClient,
-        enterpriseKeys.dashboard(params.tenantId, params.dashboardId),
-        (current) => ({ ...current, name: name(), description: description() || null }),
-      );
+      const restore = await optimisticUpdate<{
+        name: string;
+        description?: string | null;
+        icon?: string | null;
+        iconUrl?: string | null;
+      }>(queryClient, enterpriseKeys.dashboard(params.tenantId, params.dashboardId), (current) => ({
+        ...current,
+        name: name(),
+        description: description() || null,
+        icon: icon().icon,
+        iconUrl: icon().iconUrl,
+      }));
 
       return { restore };
     },
@@ -445,10 +467,25 @@ export default function DashboardPage() {
 
       return { restore };
     },
-    onSuccess: () => {
+    onSuccess: async () => {
       setRemoveDashboardError(null);
-      void queryClient.invalidateQueries({ queryKey: enterpriseKeys.dashboards(params.tenantId) });
-      void queryClient.invalidateQueries({ queryKey: enterpriseKeys.overview(params.tenantId) });
+      const saved = await removePinnedDashboard(
+        resolveTenantId(params.tenantId ?? "") ?? params.tenantId ?? "",
+        params.dashboardId!,
+      );
+
+      if (!saved)
+        toast.error("Could not remove the dashboard from the sidebar", {
+          description: "It may stay pinned until the page reloads.",
+        });
+
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: enterpriseKeys.dashboards(params.tenantId) }),
+        queryClient.invalidateQueries({ queryKey: enterpriseKeys.overview(params.tenantId) }),
+        queryClient.invalidateQueries({
+          queryKey: enterpriseKeys.sidebarPreference(params.tenantId),
+        }),
+      ]);
     },
     onError: (cause, _payload, context) => {
       context?.restore();
@@ -764,6 +801,11 @@ export default function DashboardPage() {
             ← Dashboards
           </a>
           <div class="mt-1 flex flex-wrap items-center gap-2">
+            <DashboardIcon
+              icon={settledQueryData(dashboard)?.icon}
+              iconUrl={settledQueryData(dashboard)?.iconUrl}
+              class="size-4 text-muted-foreground"
+            />
             <h1 class="truncate text-lg font-semibold tracking-tight">
               {settledQueryData(dashboard)?.name ?? "Dashboard"}
             </h1>
@@ -797,6 +839,8 @@ export default function DashboardPage() {
                 tenantId={resolveTenantId(params.tenantId) ?? params.tenantId ?? ""}
                 dashboardId={current().id}
                 name={current().name}
+                icon={current().icon}
+                iconUrl={current().iconUrl}
                 size="sm"
               />
             )}
@@ -867,6 +911,13 @@ export default function DashboardPage() {
             >
               Delete dashboard
             </Button>
+          </div>
+          <div class="mt-2 border-t border-border/70 pt-2">
+            <DashboardIconPicker
+              value={icon()}
+              disabled={saveSettings.isPending}
+              onChange={setIcon}
+            />
           </div>
           <Show when={settingsError()}>
             <p role="alert" class="mt-1.5 text-xs text-destructive">

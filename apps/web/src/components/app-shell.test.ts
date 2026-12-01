@@ -3,9 +3,30 @@ import { join } from "node:path";
 import { createComponent } from "solid-js";
 import { renderToString } from "@solidjs/web";
 import { describe, expect, it } from "vitest";
-import { DashboardContentGate } from "./app-shell";
+import { SIDEBAR_SECTION_IDS } from "@mattrax/enterprise-domain/client";
+import { DashboardContentGate, navSectionIds } from "./app-shell";
 
 const source = (file: string) => readFileSync(join(import.meta.dirname, file), "utf8");
+
+describe("sidebar edit controls", () => {
+  const shell = readFileSync(join(import.meta.dirname, "app-shell.tsx"), "utf8");
+
+  it("expands the rail before entering edit mode", () => {
+    expect(shell).toContain("if (next && sidebarCollapsed()) toggleSidebar();");
+  });
+
+  it("renders keyboard move controls alongside pin", () => {
+    expect(shell).toContain("aria-label={`Move ${item.label} up`}");
+    expect(shell).toContain("aria-label={`Move ${item.label} down`}");
+    expect(shell).toContain("onMoveItem={moveSidebarItemByStep}");
+  });
+});
+
+describe("sidebar section ids", () => {
+  it("matches the domain list used to validate saved layouts", () => {
+    expect(navSectionIds("tenant")).toEqual([...SIDEBAR_SECTION_IDS]);
+  });
+});
 
 describe("dashboard shell chrome", () => {
   it("styles the topbar search as a surface control, not the primary action", () => {

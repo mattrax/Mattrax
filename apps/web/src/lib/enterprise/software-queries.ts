@@ -57,22 +57,7 @@ export const createSoftwareQueries = (api: Enterprise) => {
       queryFn: () => api.getDeviceRestrictedSoftware(tenantId, id),
       enabled: Boolean(tenantId && id) && !isServer,
     }),
-  restrictedSoftwareTargets: (tenantId: RouteParam) =>
-    enterpriseQueryOptions({
-      queryKey: enterpriseKeys.restrictedSoftwareTargets(tenantId),
-      queryFn: async () => {
-        const [devices, groups] = await Promise.all([
-          api.list(tenantId, "device"),
-          api.list(tenantId, "group"),
-        ]);
 
-        return {
-          devices: devices.rows.map((row) => ({ id: row.id, name: row.name })),
-          groups: groups.rows.map((row) => ({ id: row.id, name: row.name })),
-        };
-      },
-      enabled: Boolean(tenantId) && !isServer,
-    }),
   script: (tenantId: RouteParam, id: RouteParam) =>
     enterpriseQueryOptions({
       queryKey: enterpriseKeys.script(tenantId, id),

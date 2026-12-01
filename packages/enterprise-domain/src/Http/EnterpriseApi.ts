@@ -90,6 +90,7 @@ import { DeviceHealthResponse } from "../Device.js";
 import { DeviceHealthSummaryResponse } from "../Device.js";
 import { DeviceIdentityRevokeResponse } from "../Device.js";
 import { DeviceListResponse } from "../Search.js";
+import { LegacyListQuery } from "../Search.js";
 import { DeviceLocalAdminResponse } from "../Device.js";
 import { DevicePreRegistrationImportRequest } from "../Search.js";
 import { DevicePreRegistrationImportResponse } from "../Search.js";
@@ -226,10 +227,6 @@ import { VppInstallRequest } from "../Apple.js";
 import { VppInstallResponse } from "../Apple.js";
 import { VppReleaseRequest } from "../Apple.js";
 import { VppReleaseResponse } from "../Apple.js";
-import { VppAssignUsersRequest } from "../Apple.js";
-import { VppAssignUsersResponse } from "../Apple.js";
-import { VppReleaseUsersRequest } from "../Apple.js";
-import { VppReleaseUsersResponse } from "../Apple.js";
 import { VppSyncResponse } from "../Apple.js";
 import { WebhookDeliveryQuery } from "../Common.js";
 import { CreateScimTokenRequest } from "../Scim.js";
@@ -1166,22 +1163,6 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
     }),
   )
   .add(
-    HttpApiEndpoint.post("assignVppUsers", "/v1/tenants/:tenantId/vpp/assets/:adamId/assign-users", {
-      error: EnterpriseAppleWriteErrors,
-      params: TenantAdamIdParam,
-      payload: VppAssignUsersRequest,
-      success: VppAssignUsersResponse,
-    }),
-  )
-  .add(
-    HttpApiEndpoint.post("releaseVppUsers", "/v1/tenants/:tenantId/vpp/assets/:adamId/release-users", {
-      error: EnterpriseAppleWriteErrors,
-      params: TenantAdamIdParam,
-      payload: VppReleaseUsersRequest,
-      success: VppReleaseUsersResponse,
-    }),
-  )
-  .add(
     HttpApiEndpoint.post("releaseVppAsset", "/v1/tenants/:tenantId/vpp/assets/:adamId/release", {
       error: EnterpriseAppleWriteErrors,
       params: TenantAdamIdParam,
@@ -1204,6 +1185,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
     HttpApiEndpoint.get("listDevices", "/v1/tenants/:tenantId/devices", {
       error: EnterpriseTenantReadErrors,
       params: TenantParam,
+      query: LegacyListQuery,
       success: DeviceListResponse,
     }),
   )
@@ -1575,6 +1557,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
     HttpApiEndpoint.get("listDirectory", "/v1/tenants/:tenantId/directory", {
       error: EnterpriseTenantReadErrors,
       params: TenantParam,
+      query: LegacyListQuery,
       success: DirectoryResponse,
     }),
   )
@@ -1604,6 +1587,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
     HttpApiEndpoint.get("listPolicies", "/v1/tenants/:tenantId/policies", {
       error: EnterpriseTenantReadErrors,
       params: TenantParam,
+      query: LegacyListQuery,
       success: PolicyListResponse,
     }),
   )
@@ -1657,6 +1641,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
     HttpApiEndpoint.get("listApplications", "/v1/tenants/:tenantId/applications", {
       error: EnterpriseTenantReadErrors,
       params: TenantParam,
+      query: LegacyListQuery,
       success: ApplicationListResponse,
     }),
   )

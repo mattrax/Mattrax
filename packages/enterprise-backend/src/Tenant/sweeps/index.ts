@@ -17,6 +17,7 @@ import { runArchiveRetentionSweep } from "./archiveRetention.ts";
 import { runDashboardReportSweep } from "./dashboardReports.ts";
 import { runEmailOutboxSweep } from "./emailOutbox.ts";
 import { runBillingUsageSweep } from "./billing.ts";
+import { runTenantJobSweep } from "./tenantJobs.ts";
 import type { MaintenanceSweepDefinition } from "./types.ts";
 
 export * from "./shared.ts";
@@ -38,6 +39,8 @@ export * from "./archiveRetention.ts";
 export * from "./dashboardReports.ts";
 export * from "./emailOutbox.ts";
 export * from "./billing.ts";
+
+export * from "./tenantJobs.ts";
 
 export * from "./entraConsent.ts";
 export * from "./types.ts";
@@ -101,4 +104,8 @@ export const ALL_MAINTENANCE_SWEEPS = Object.freeze([
   { name: "fleet-migrations", run: (options) => runFleetMigrationSweep(options) },
   { name: "archive-retention", run: (options) => runArchiveRetentionSweep(options) },
   { name: "billing-usage", run: (options) => runBillingUsageSweep(options) },
+  // Last: retries durable tenant jobs (backup/export/restore/cutover) whose
+  // background delivery was lost with an isolate. Each job resumes from its
+  // committed cursor.
+  { name: "tenant-jobs", run: (options) => runTenantJobSweep(options) },
 ] satisfies ReadonlyArray<MaintenanceSweepDefinition>);

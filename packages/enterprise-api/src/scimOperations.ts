@@ -1,10 +1,10 @@
 import { GroupId, UserId } from "@mattrax/crypto";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, asc, count, eq, inArray } from "drizzle-orm";
 import { Context, Data, DateTime, Effect, Layer, Option } from "effect";
 import type { HttpClient } from "effect/http";
 import { Db, schema } from "@mattrax/enterprise-core";
 import type { EnterpriseDb } from "@mattrax/enterprise-core";
-import { syncDirectoryGroupsForTenant } from "@mattrax/mdm-core";
+import { syncDirectoryGroupsForUsers } from "@mattrax/mdm-core";
 
 /**
  * Optional hook invoked after a SCIM mutation that changes a directory user or
@@ -120,10 +120,42 @@ const failure = (
  * required. The HTTP adapter performs those checks before resolving this
  * service; offline callers must enforce the same boundary themselves.
  */
+/** Default page size for a SCIM list response when the client asks for none. */
+export const SCIM_DEFAULT_PAGE_SIZE = 100;
+
+/** Largest page a SCIM client may request in one response. */
+export const SCIM_MAX_PAGE_SIZE = 200;
+
+/**
+ * A bounded slice of the tenant directory plus the total the client can page
+ * through. SCIM list responses carry startIndex/itemsPerPage/totalResults, so
+ * the adapter never materialises the whole directory for one request.
+ */
+export type ScimListPage<T> = {
+  readonly items: ReadonlyArray<T>;
+  readonly total: number;
+};
+
+const pageWindow = (startIndex: number | undefined, count: number | undefined) => {
+  const start = Math.max(1, Math.trunc(startIndex ?? 1));
+
+  // A client may ask for count=0 to read only totalResults.
+  const size = Math.min(
+    SCIM_MAX_PAGE_SIZE,
+    Math.max(0, Math.trunc(count ?? SCIM_DEFAULT_PAGE_SIZE)),
+  );
+
+  return { limit: size, offset: start - 1 };
+};
+
 export type ScimOperationsService = {
   readonly listUsers: (input: {
     readonly organizationId: string;
-  }) => Effect.Effect<ReadonlyArray<ScimUser>, ScimOperationFailure, HttpClient.HttpClient>;
+    /** SCIM startIndex; 1-based, defaults to the first page. */
+    readonly startIndex?: number;
+    /** SCIM count; bounded by SCIM_MAX_PAGE_SIZE. */
+    readonly count?: number;
+  }) => Effect.Effect<ScimListPage<ScimUser>, ScimOperationFailure, HttpClient.HttpClient>;
   readonly getUser: (input: {
     readonly organizationId: string;
     readonly userId: string;
@@ -142,7 +174,11 @@ export type ScimOperationsService = {
   }) => Effect.Effect<void, ScimOperationFailure, HttpClient.HttpClient>;
   readonly listGroups: (input: {
     readonly organizationId: string;
-  }) => Effect.Effect<ReadonlyArray<ScimGroupView>, ScimOperationFailure, HttpClient.HttpClient>;
+    /** SCIM startIndex; 1-based, defaults to the first page. */
+    readonly startIndex?: number;
+    /** SCIM count; bounded by SCIM_MAX_PAGE_SIZE. */
+    readonly count?: number;
+  }) => Effect.Effect<ScimListPage<ScimGroupView>, ScimOperationFailure, HttpClient.HttpClient>;
   readonly getGroup: (input: {
     readonly organizationId: string;
     readonly groupId: string;
@@ -204,12 +240,28 @@ const scimOperation = <A, E>(
     ),
   );
 
-const listUsers = (db: ScimDb, organizationId: string) =>
+const listUsers = (
+  db: ScimDb,
+  input: { organizationId: string; startIndex?: number; count?: number },
+) =>
   Effect.gen(function* () {
-    return yield* db
-      .select()
+    const { organizationId } = input;
+    const { limit, offset } = pageWindow(input.startIndex, input.count);
+
+    const [total] = yield* db
+      .select({ value: count() })
       .from(schema.user)
       .where(eq(schema.user.organizationId, organizationId));
+
+    const users = yield* db
+      .select()
+      .from(schema.user)
+      .where(eq(schema.user.organizationId, organizationId))
+      .orderBy(asc(schema.user.email), asc(schema.user.id))
+      .limit(limit)
+      .offset(offset);
+
+    return { items: users, total: Number(total?.value ?? 0) } satisfies ScimListPage<ScimUser>;
   });
 
 const findUser = (db: ScimDb, organizationId: string, userId: string) =>
@@ -337,9 +389,7 @@ const patchUser = (
             });
 
             if (conflict && conflict.id !== userId)
-              return yield* Effect.fail(
-                failure(409, "userName is already in use", "uniqueness"),
-              );
+              return yield* Effect.fail(failure(409, "userName is already in use", "uniqueness"));
 
             email = nextEmail;
           }
@@ -479,23 +529,41 @@ const groupMemberRows = (db: ScimDb, organizationId: string, groupIds?: Readonly
       .where(scope);
   });
 
-const listGroups = (db: ScimDb, organizationId: string) =>
+const listGroups = (
+  db: ScimDb,
+  input: { organizationId: string; startIndex?: number; count?: number },
+) =>
   Effect.gen(function* () {
-    const groups = yield* db
-      .select()
+    const { organizationId } = input;
+    const { limit, offset } = pageWindow(input.startIndex, input.count);
+
+    const [total] = yield* db
+      .select({ value: count() })
       .from(schema.userGroup)
       .where(eq(schema.userGroup.organizationId, organizationId));
 
+    const groups = yield* db
+      .select()
+      .from(schema.userGroup)
+      .where(eq(schema.userGroup.organizationId, organizationId))
+      .orderBy(asc(schema.userGroup.name), asc(schema.userGroup.id))
+      .limit(limit)
+      .offset(offset);
+
+    // Members are read for the page's groups only, not the whole directory.
     const members = yield* groupMemberRows(
       db,
       organizationId,
       groups.map((group) => group.id),
     );
 
-    return groups.map((group) => ({
-      group,
-      members: members.filter((member) => member.groupId === group.id),
-    })) satisfies ReadonlyArray<ScimGroupView>;
+    return {
+      items: groups.map((group) => ({
+        group,
+        members: members.filter((member) => member.groupId === group.id),
+      })),
+      total: Number(total?.value ?? 0),
+    } satisfies ScimListPage<ScimGroupView>;
   });
 
 const findGroup = (db: ScimDb, organizationId: string, groupId: string) =>
@@ -618,10 +686,7 @@ const replaceGroupMembers = (
 
     if (!updated) return yield* Effect.fail(failure(404, "Group not found"));
 
-    return mutation(
-      updated,
-      new Set([...previous.map((row) => row.userId), ...memberIds]),
-    );
+    return mutation(updated, new Set([...previous.map((row) => row.userId), ...memberIds]));
   });
 
 const applyGroupMembershipOperation = (
@@ -767,10 +832,7 @@ const deleteGroup = (db: EnterpriseDb, organizationId: string, groupId: string) 
             ),
           );
 
-        return mutation(
-          undefined,
-          new Set(members.map((row) => row.userId)),
-        );
+        return mutation(undefined, new Set(members.map((row) => row.userId)));
       }),
     );
 
@@ -783,9 +845,11 @@ const deleteGroup = (db: EnterpriseDb, organizationId: string, groupId: string) 
   });
 
 /**
- * Directory membership drives linked device groups. Re-materialise before
- * waking devices so group-targeted policies are already correct when they
- * check in; a failure is logged rather than failing the IdP's request.
+ * Directory membership drives linked device groups. Re-materialise the groups
+ * the changed people can affect before waking devices, so group-targeted
+ * policies are already correct when they check in; a failure is logged rather
+ * than failing the IdP's request. Only the touched groups are recomputed, not
+ * every directory-linked group in the tenant.
  */
 const reconcileMembership = (
   db: EnterpriseDb,
@@ -796,7 +860,12 @@ const reconcileMembership = (
   Effect.gen(function* () {
     if (changedUserIds.size === 0) return;
 
-    yield* syncDirectoryGroupsForTenant(db, organizationId).pipe(
+    yield* syncDirectoryGroupsForUsers(db, organizationId, [...changedUserIds], {
+      // A deleted person's device links cascade away with the user, so the
+      // recompute cannot find their groups from the remaining state. The
+      // devices captured before the delete name them instead.
+      deviceIds: [...changedDeviceIds],
+    }).pipe(
       Effect.catch((error) => Effect.logWarning("SCIM directory group refresh failed", error)),
     );
 
@@ -820,12 +889,12 @@ const reconcileMembership = (
  */
 export function makeScimOperations(db: EnterpriseDb): ScimOperationsService {
   return {
-    listUsers: (input) => scimOperation(listUsers(db, input.organizationId)),
+    listUsers: (input) => scimOperation(listUsers(db, input)),
     getUser: (input) => scimOperation(getUser(db, input.organizationId, input.userId)),
     createUser: (input) => scimOperation(createUser(db, input)),
     patchUser: (input) => scimOperation(patchUser(db, input)),
     deleteUser: (input) => scimOperation(deleteUser(db, input.organizationId, input.userId)),
-    listGroups: (input) => scimOperation(listGroups(db, input.organizationId)),
+    listGroups: (input) => scimOperation(listGroups(db, input)),
     getGroup: (input) => scimOperation(getGroup(db, input.organizationId, input.groupId)),
     createGroup: (input) => scimOperation(createGroup(db, input)),
     patchGroup: (input) => scimOperation(patchGroup(db, input)),

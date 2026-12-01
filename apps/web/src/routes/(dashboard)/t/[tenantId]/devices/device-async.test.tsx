@@ -32,7 +32,10 @@ const makeApi = () => ({
   searchDevices: recorder<unknown[], Promise<{ devices: DeviceRow[]; total: number }>>(
     async () => ({ devices: [], total: 0 }),
   ),
-  list: recorder<unknown[], Promise<{ rows: unknown[] }>>(async () => ({ rows: [] })),
+  list: recorder<unknown[], Promise<{ rows: unknown[]; total: number }>>(async () => ({
+    rows: [],
+    total: 0,
+  })),
   deviceHandoverImpact: recorder<unknown[], Promise<{ devices: unknown[]; canExport: boolean }>>(
     async () => ({ devices: [], canExport: true }),
   ),
@@ -74,6 +77,10 @@ const makeApi = () => ({
   listDirectory: recorder<unknown[], Promise<{ users: unknown[]; groups: unknown[] }>>(
     async () => ({ users: [], groups: [] }),
   ),
+  searchUsers: recorder<unknown[], Promise<{ users: unknown[]; total: number }>>(async () => ({
+    users: [],
+    total: 0,
+  })),
   getDeviceUsers: recorder<unknown[], Promise<{ users: unknown[] }>>(async () => ({ users: [] })),
   listDeviceAppleUsers: recorder<unknown[], Promise<{ users: unknown[]; enrollmentMode: string }>>(
     async () => ({ users: [], enrollmentMode: "device" }),
@@ -249,6 +256,15 @@ const makeDeps = (): DevicePageDeps =>
       listAttributes: api.listAttributes,
       listDeviceAttributeCollection: api.listDeviceAttributeCollection,
       listDirectory: api.listDirectory,
+      searchUsers: api.searchUsers,
+      searchGroups: async () => {
+        const result = await api.list();
+
+        return {
+          groups: result.rows,
+          total: result.rows.length,
+        } as Awaited<ReturnType<typeof realEnterprise.searchGroups>>;
+      },
       getDeviceUsers: api.getDeviceUsers,
       listDeviceAppleUsers: api.listDeviceAppleUsers,
       getAppleBusinessManager: api.getAppleBusinessManager,
@@ -295,6 +311,13 @@ const makeDeps = (): DevicePageDeps =>
           ],
           userAssignments: [],
         }),
+      searchUsers: (
+        tenantId: string | undefined,
+        query: Parameters<typeof realEnterpriseQueries.searchUsers>[1] = {},
+      ) => ({
+        ...realEnterpriseQueries.searchUsers(tenantId, query),
+        queryFn: async () => api.searchUsers(tenantId, query),
+      }),
       deviceAppleUsers: (tenantId: string | undefined, deviceId: string | undefined) =>
         settled(enterpriseKeys.deviceAppleUsers(tenantId, deviceId), {
           users: [],
@@ -616,6 +639,7 @@ describe("device detail async boundary", () => {
           updatedAt: at,
         },
       ],
+      total: 3,
     });
     const client = makeClient();
     const { host } = mount(() => <DeviceDetailPage />, client);
