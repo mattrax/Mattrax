@@ -21,7 +21,7 @@ import {
   WebhookUrlPolicyLive,
   webhookDeliveryConfig,
 } from "@mattrax/mdm-core";
-import { WebhookUrlPolicyTest } from "@mattrax/mdm-core/testing";
+import { WebhookDestinationPolicyTest, WebhookUrlPolicyTest } from "@mattrax/mdm-core/testing";
 import type { WebhookDeliveryConfigService, WebhookEndpointRow } from "@mattrax/mdm-core";
 import { dbRows, makeDb, tableName } from "./fake-db.js";
 
@@ -30,7 +30,12 @@ const authSecret = "webhook-test-secret";
 const now = new Date("2026-11-11T10:00:00.000Z");
 
 const run = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-  Effect.runPromise(effect.pipe(Effect.provide(HttpClientTest)) as Effect.Effect<A, E, never>);
+  Effect.runPromise(
+    effect.pipe(
+      Effect.provide(HttpClientTest),
+      Effect.provide(WebhookDestinationPolicyTest),
+    ) as Effect.Effect<A, E, never>,
+  );
 
 /** Fake platform fetch supplied through the shared Effect HTTP layer. */
 const transportLayer = (fetchImpl: typeof globalThis.fetch) =>
@@ -38,7 +43,10 @@ const transportLayer = (fetchImpl: typeof globalThis.fetch) =>
 
 const runWithFetch = <A, E>(effect: Effect.Effect<A, E, any>, fetchImpl: typeof globalThis.fetch) =>
   Effect.runPromise(
-    effect.pipe(Effect.provide(transportLayer(fetchImpl))) as Effect.Effect<A, E, never>,
+    effect.pipe(
+      Effect.provide(transportLayer(fetchImpl)),
+      Effect.provide(WebhookDestinationPolicyTest),
+    ) as Effect.Effect<A, E, never>,
   );
 
 /** Override the deployment-owned delivery tuning for one test. */
@@ -583,7 +591,10 @@ it("writes attempt-0 rows in one batched insert for every matching endpoint", as
       );
     });
     const provideClient = <A>(effect: Effect.Effect<A, unknown, HttpClient.HttpClient>) =>
-      effect.pipe(Effect.provideService(HttpClient.HttpClient, client));
+      effect.pipe(
+        Effect.provideService(HttpClient.HttpClient, client),
+        Effect.provide(WebhookDestinationPolicyTest),
+      );
     const [id] = await Effect.runPromise(
       provideClient(
         enqueueWebhookEvent(
@@ -688,7 +699,10 @@ it("writes attempt-0 rows in one batched insert for every matching endpoint", as
             webhookDb(db),
             { organizationId: "org-1", type: "device.enrolled" },
             { authSecret, now },
-          ).pipe(Effect.provide(transportLayer(fetch))),
+          ).pipe(
+            Effect.provide(transportLayer(fetch)),
+            Effect.provide(WebhookDestinationPolicyTest),
+          ),
           { startImmediately: true },
         );
         yield* Effect.promise(() => startedPromise);
@@ -820,6 +834,7 @@ describe("webhook backoff", () => {
           ).pipe(
             withDeliveryConfig({ attempts: 3, retryBaseDelayMs: 250 }),
             Effect.provide(transportLayer(fetch)),
+            Effect.provide(WebhookDestinationPolicyTest),
           ),
           { startImmediately: true },
         );

@@ -433,12 +433,20 @@ import {
   syncGroupInheritance,
   toWebhookEndpointInfo,
   webhookDeliveryConfig,
+  makeWebhookDestinationPolicy,
+  defaultWebhookDestinationCache,
+  WebhookDestinationCache,
   isLegacyKind,
   webhookEventForAuditAction,
   webhookSecretPrefix,
   writeSystemAudit,
 } from "@mattrax/mdm-core";
-import type { BackgroundDeliveryService, CommandPayload } from "@mattrax/mdm-core";
+import type {
+  BackgroundDeliveryService,
+  CommandPayload,
+  WebhookAddressLookup,
+  WebhookDestinationPolicyService,
+} from "@mattrax/mdm-core";
 import {
   certificateDeviceIdsFor,
   createWindowsTenantToken,
@@ -1077,6 +1085,18 @@ export type EnterpriseOperationsConfig = {
   readonly errorDiagnostics?: EnterpriseErrorDiagnostics["Service"];
   /** Per-attempt webhook delivery deadline. Defaults to 5s. */
   readonly webhookTimeoutMs?: number;
+  /**
+   * Platform DNS resolver for webhook destinations. Node self-host injects one
+   * backed by `dns`; a Worker leaves it unset and uses DNS-over-HTTPS.
+   */
+  readonly webhookAddressLookup?: WebhookAddressLookup;
+  /**
+   * Process-wide resolved-address cache. A host that caches its service graph
+   * passes one so the TTL survives across requests; a Worker graph may omit it.
+   */
+  readonly webhookDestinationCache?: WebhookDestinationCache;
+  /** Test/host override for the whole resolved-address policy. */
+  readonly webhookDestination?: WebhookDestinationPolicyService;
 };
 
 /**
@@ -2564,7 +2584,13 @@ const createEnterpriseServiceImpl = ({
     entraConsentRevocationTimeoutMs: configuredEntraConsentRevocationTimeoutMs,
   } = {},
   applications: { applicationStore } = {},
-  operations: { errorDiagnostics, webhookTimeoutMs } = {},
+  operations: {
+    errorDiagnostics,
+    webhookTimeoutMs,
+    webhookAddressLookup,
+    webhookDestinationCache,
+    webhookDestination: configuredWebhookDestination,
+  } = {},
 }: EnterpriseRuntimeConfig) => {
   const authService = authGroup.service;
   const authSecret = authGroup.secret;
@@ -2698,8 +2724,26 @@ const createEnterpriseServiceImpl = ({
   // Webhook delivery resolves the shared HttpClient from the Effect context;
   // there is no per-service fetch seam to configure. Deadlines are deployment
   // policy, so the configured deadline is provided once for this service.
+  //
+  // Every webhook path (create, patch, test, event delivery and retry) shares
+  // one destination policy, so the resolved-address check and its TTL cache
+  // cannot be bypassed by creating an endpoint through one path and delivering
+  // through another.
+  const webhookDestination =
+    configuredWebhookDestination ??
+    makeWebhookDestinationPolicy({
+      lookup: webhookAddressLookup,
+      // A host-supplied resolver must not share the module cache with the
+      // default DoH policy: an answer from one resolver is not evidence for the
+      // other. Tests inject a resolver per service graph, so this also keeps
+      // their fake answers isolated.
+      cache:
+        webhookDestinationCache ??
+        (webhookAddressLookup ? new WebhookDestinationCache() : defaultWebhookDestinationCache),
+    });
   const webhookOptions = {
     authSecret: authSecret ? authSecret : undefined,
+    destination: webhookDestination,
   };
   const webhookConfig = webhookDeliveryConfig({ timeoutMs: webhookTimeoutMs });
   const withWebhookConfig = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -4492,13 +4536,23 @@ const createEnterpriseServiceImpl = ({
     return trimmed;
   };
 
-  const requireWebhookUrl = (url: string): string => {
-    const problem = webhookUrlProblem(url);
+  const requireWebhookUrl = (
+    url: string,
+  ): Effect.Effect<string, EnterpriseBadRequest, HttpClient.HttpClient> =>
+    Effect.gen(function* () {
+      const problem = webhookUrlProblem(url);
 
-    if (problem) throw new EnterpriseBadRequest({ message: problem });
+      if (problem) return yield* Effect.fail(new EnterpriseBadRequest({ message: problem }));
 
-    return url.trim();
-  };
+      // Syntax is not enough: the hostname must resolve to public addresses
+      // now, not merely at delivery time. A DNS failure is a configuration
+      // error for the person entering the URL, so it is rejected here.
+      const check = yield* webhookDestination.check(url);
+
+      if (!check.ok) return yield* Effect.fail(new EnterpriseBadRequest({ message: check.message }));
+
+      return url.trim();
+    });
 
   const requireWebhookSigning = (): string => {
     if (!authSecret)
@@ -15775,21 +15829,17 @@ const createEnterpriseServiceImpl = ({
           enabled?: boolean;
         } = payload;
 
-        const validated = yield* Effect.try({
-          try: () => ({
-            url: requireWebhookUrl(body.url),
-            description: webhookDescription(body.description),
-          }),
-          catch: (cause) =>
-            cause instanceof EnterpriseBadRequest
-              ? cause
-              : new EnterpriseBadRequest({ message: "Invalid webhook endpoint" }),
+        const url = yield* requireWebhookUrl(body.url);
+        const description = yield* Effect.try({
+          try: () => webhookDescription(body.description),
+          catch: () =>
+            new EnterpriseBadRequest({ message: "Invalid webhook endpoint" }),
         });
 
         const { endpoint, secret } = yield* insertWebhookEndpoint({
           organizationId: ctx.organization.id,
-          url: validated.url,
-          description: validated.description,
+          url,
+          description,
           events: normalizeWebhookEvents(body.events),
           enabled: body.enabled ?? true,
         });
@@ -15814,25 +15864,21 @@ const createEnterpriseServiceImpl = ({
 
         const existing = yield* loadWebhookEndpoint(ctx.organization.id, webhookId);
 
-        const validated = yield* Effect.try({
-          try: () => ({
-            url: body.url === undefined ? undefined : requireWebhookUrl(body.url),
-            description:
-              body.description === undefined ? undefined : webhookDescription(body.description),
-          }),
-          catch: (cause) =>
-            cause instanceof EnterpriseBadRequest
-              ? cause
-              : new EnterpriseBadRequest({ message: "Invalid webhook endpoint" }),
+        const url =
+          body.url === undefined ? undefined : yield* requireWebhookUrl(body.url);
+        const description = yield* Effect.try({
+          try: () =>
+            body.description === undefined ? undefined : webhookDescription(body.description),
+          catch: () => new EnterpriseBadRequest({ message: "Invalid webhook endpoint" }),
         });
 
         const update: Partial<typeof schema.webhookEndpoint.$inferInsert> = {
           updatedAt: now(),
         };
 
-        if (validated.url !== undefined) update.url = validated.url;
+        if (url !== undefined) update.url = url;
 
-        if (validated.description !== undefined) update.description = validated.description;
+        if (description !== undefined) update.description = description;
 
         if (body.events !== undefined) update.eventFilters = normalizeWebhookEvents(body.events);
 

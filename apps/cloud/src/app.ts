@@ -112,7 +112,7 @@ import {
   BackgroundDeliveryKeepAlive,
   ScepRepositoryLive,
 } from "@mattrax/mdm-core";
-import type { BackgroundDeliveryService } from "@mattrax/mdm-core";
+import type { BackgroundDeliveryService, WebhookAddressLookup } from "@mattrax/mdm-core";
 import { WindowsCheckinPortFromManagementBackend } from "@mattrax/management-backend/windowsCheckinPort";
 import { managementWebhookOpenApi } from "@mattrax/management-backend-http";
 import {
@@ -1003,6 +1003,11 @@ const makeAppLayer = (
    * Node process supplies direct per-tenant HTTP/2 delivery.
    */
   apns: ApnsService.Service,
+  /**
+   * Host resolver for webhook destinations. Absent on a Worker, which falls
+   * back to DNS-over-HTTPS because it has no resolver API.
+   */
+  webhookAddressLookup?: WebhookAddressLookup,
   /** Self-hosted Ed25519 identity; absent on hosted Cloud. */
   deploymentIdentity?: DeploymentIdentityRuntime,
 ) => {
@@ -1274,6 +1279,9 @@ const makeAppLayer = (
     directory: {
       azureClientId: env.AZURE_CLIENT_ID,
       googleWorkspace: googleCredentials,
+    },
+    operations: {
+      webhookAddressLookup,
     },
   }).pipe(
     Layer.provide(billing ? BillingServiceLive(billing) : Layer.empty),
@@ -1549,10 +1557,19 @@ const getAppHandler = (
   httpClientLayer: Layer.Layer<HttpClient.HttpClient>,
   backgroundDelivery: BackgroundDeliveryService | undefined,
   apns: ApnsService.Service,
+  webhookAddressLookup?: WebhookAddressLookup,
   deploymentIdentity?: DeploymentIdentityRuntime,
 ) => {
   return HttpRouter.toWebHandler(
-    makeAppLayer(env, cryptoLayer, httpClientLayer, backgroundDelivery, apns, deploymentIdentity),
+    makeAppLayer(
+      env,
+      cryptoLayer,
+      httpClientLayer,
+      backgroundDelivery,
+      apns,
+      webhookAddressLookup,
+      deploymentIdentity,
+    ),
   );
 };
 
@@ -1696,6 +1713,12 @@ export const createApiRuntime = (
      * each tenant's certificate is attached to its own push.
      */
     readonly apns?: ApnsService.Service;
+    /**
+     * Platform DNS resolver for webhook destinations. A Node process supplies
+     * one backed by `node:dns`; the Worker omits it and falls back to DoH
+     * because Workers have no resolver API.
+     */
+    readonly webhookAddressLookup?: WebhookAddressLookup;
   } = {},
 ) => {
   const httpClientLayer = options.httpClientLayer ?? FetchHttpClient.layer;
@@ -1814,7 +1837,15 @@ export const createApiRuntime = (
     const delivery = await deliveryQueue();
 
     if (!options.cacheHandler)
-      return getAppHandler(env, cryptoLayer, httpClientLayer, delivery, apns, deploymentIdentity);
+      return getAppHandler(
+        env,
+        cryptoLayer,
+        httpClientLayer,
+        delivery,
+        apns,
+        options.webhookAddressLookup,
+        deploymentIdentity,
+      );
 
     let handler = handlers.get(env);
 
@@ -1825,6 +1856,7 @@ export const createApiRuntime = (
         httpClientLayer,
         delivery,
         apns,
+        options.webhookAddressLookup,
         deploymentIdentity,
       );
       handlers.set(env, handler);

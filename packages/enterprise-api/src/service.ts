@@ -66,7 +66,10 @@ export type EnterpriseServiceOptions = {
     "azureClientId" | "googleWorkspace" | "entraConsentRevocationTimeoutMs"
   >;
   readonly applications?: EnterpriseApplicationsConfig;
-  readonly operations?: Pick<EnterpriseOperationsConfig, "webhookTimeoutMs">;
+  readonly operations?: Pick<
+    EnterpriseOperationsConfig,
+    "webhookTimeoutMs" | "webhookAddressLookup" | "webhookDestinationCache" | "webhookDestination"
+  >;
 };
 
 type ServiceMethodRequirements<S> = {
@@ -188,6 +191,9 @@ export const EnterpriseService = (options: EnterpriseServiceOptions = {}) =>
         operations: {
           errorDiagnostics,
           webhookTimeoutMs: options.operations?.webhookTimeoutMs,
+          webhookAddressLookup: options.operations?.webhookAddressLookup,
+          webhookDestinationCache: options.operations?.webhookDestinationCache,
+          webhookDestination: options.operations?.webhookDestination,
         },
       };
 

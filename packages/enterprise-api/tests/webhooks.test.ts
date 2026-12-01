@@ -9,6 +9,8 @@ import {
   EnterpriseUnauthorized,
 } from "@mattrax/enterprise-domain";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
+import { WebhookAddressLookupError } from "@mattrax/mdm-core";
+import type { WebhookAddressLookup } from "@mattrax/mdm-core";
 import {
   makeDb,
   request,
@@ -16,6 +18,7 @@ import {
   schema,
   makeTestR2,
   makeTestEnterpriseConfig,
+  publicWebhookAddressLookup,
 } from "./helpers.js";
 
 const origin = "https://enterprise.test";
@@ -24,7 +27,9 @@ const authSecret = "enterprise-test-secret";
 
 const now = new Date("2026-11-11T10:00:00.000Z");
 
-const makeContext = (options: { role?: string } = {}) => {
+const makeContext = (
+  options: { role?: string; webhookAddressLookup?: WebhookAddressLookup } = {},
+) => {
   const db = makeDb();
   db.store.account.push({
     id: "user-1",
@@ -108,6 +113,7 @@ const makeContext = (options: { role?: string } = {}) => {
       // SAFETY: the fake only implements the auth methods these tests exercise.
       auth: auth as any,
       authSecret,
+      webhookAddressLookup: options.webhookAddressLookup ?? publicWebhookAddressLookup,
     }),
   );
 
@@ -174,6 +180,109 @@ describe("webhook endpoint CRUD", () => {
         EnterpriseBadRequest,
       );
     }
+  });
+
+  it("rejects a hostname that resolves to a private address", async () => {
+    const { service } = makeContext({
+      webhookAddressLookup: () =>
+        Effect.succeed([{ type: "A", value: "10.0.0.5", ttlSeconds: 60 }]),
+    });
+
+    await expect(
+      create(service, { url: "https://hooks.example.com/mattrax", events: [] }),
+    ).rejects.toMatchObject({
+      message: "Webhook URLs must not target a private address",
+    });
+  });
+
+  it("rejects a hostname with a mixed public and private answer", async () => {
+    const { service } = makeContext({
+      webhookAddressLookup: () =>
+        Effect.succeed([
+          { type: "A", value: "93.184.216.34", ttlSeconds: 60 },
+          { type: "AAAA", value: "fd00::1", ttlSeconds: 60 },
+        ]),
+    });
+
+    await expect(
+      create(service, { url: "https://hooks.example.com/mattrax", events: [] }),
+    ).rejects.toBeInstanceOf(EnterpriseBadRequest);
+  });
+
+  it("rejects a hostname whose DNS lookup fails", async () => {
+    const { service } = makeContext({
+      webhookAddressLookup: () =>
+        Effect.fail(new WebhookAddressLookupError({ message: "SERVFAIL" })),
+    });
+
+    await expect(
+      create(service, { url: "https://hooks.example.com/mattrax", events: [] }),
+    ).rejects.toMatchObject({ message: "Webhook URL hostname could not be resolved" });
+  });
+
+  it("rejects a patch that moves an endpoint to a private destination", async () => {
+    let privateAnswers = false;
+    const { db, service, headers } = makeContext({
+      webhookAddressLookup: () =>
+        Effect.succeed([
+          {
+            type: "A",
+            value: privateAnswers ? "192.168.1.10" : "93.184.216.34",
+            ttlSeconds: 0,
+          },
+        ]),
+    });
+
+    const created = await create(service, {
+      url: "https://hooks.example.com/a",
+      events: [],
+    });
+    privateAnswers = true;
+
+    await expect(
+      runEffect(
+        service.patchWebhookEndpoint(request(headers), "org-1", created.endpoint.id, {
+          url: "https://hooks.example.com/b",
+        }),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseBadRequest);
+    expect(db.store.webhook_endpoint[0]!.url).toBe("https://hooks.example.com/a");
+  });
+
+  it("re-checks the address before a test delivery", async () => {
+    let privateAnswers = false;
+    const { service, headers } = makeContext({
+      webhookAddressLookup: () =>
+        Effect.succeed([
+          {
+            type: "A",
+            value: privateAnswers ? "127.0.0.1" : "93.184.216.34",
+            ttlSeconds: 0,
+          },
+        ]),
+    });
+    const created = await create(service, {
+      url: "https://hooks.example.com/a",
+      events: [],
+    });
+    privateAnswers = true;
+    let requests = 0;
+    const fetch: typeof globalThis.fetch = async () => {
+      requests += 1;
+
+      return new Response("ok", { status: 200 });
+    };
+
+    const result = await runWithFetch(
+      service.testWebhookEndpoint(request(headers), "org-1", created.endpoint.id),
+      fetch,
+    );
+
+    expect(requests).toBe(0);
+    expect(result).toMatchObject({
+      status: "failed",
+      error: "Webhook URLs must not target a private address",
+    });
   });
 
   it("updates, rotates and deletes an endpoint", async () => {
