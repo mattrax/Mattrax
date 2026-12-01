@@ -6390,8 +6390,17 @@ const createEnterpriseServiceImpl = ({
     readonly organizationId: string;
   }) =>
     Effect.gen(function* () {
+      // Only the columns the repair reads: the payload can be large and the
+      // decision needs the lifecycle state and the status detail alone.
       const rows = yield* db
-        .select()
+        .select({
+          id: schema.deviceCommand.id,
+          requestType: schema.deviceCommand.requestType,
+          status: schema.deviceCommand.status,
+          createdAt: schema.deviceCommand.createdAt,
+          resultDetail: schema.deviceCommand.resultDetail,
+          resultStatus: schema.deviceCommand.resultStatus,
+        })
         .from(schema.deviceCommand)
         .where(
           and(
@@ -32049,27 +32058,36 @@ const createEnterpriseServiceImpl = ({
           )
           .limit(1);
 
-        yield* reconcileWindowsRotationExecs(device);
+        const activeRotations = () =>
+          db
+            .select({
+              requestType: schema.deviceCommand.requestType,
+              status: schema.deviceCommand.status,
+            })
+            .from(schema.deviceCommand)
+            .where(
+              and(
+                eq(schema.deviceCommand.deviceId, device.id),
+                inArray(schema.deviceCommand.requestType, [
+                  "WindowsLapsResetPassword",
+                  "WindowsLapsResetPasswordStatus",
+                  "WindowsBitLockerRotate",
+                  "WindowsBitLockerRotateStatus",
+                ]),
+                inArray(schema.deviceCommand.status, [...ACTIVE_COMMAND_STATUSES]),
+                or(isNull(schema.deviceCommand.expiresAt), gt(schema.deviceCommand.expiresAt, at)),
+              ),
+            );
 
-        const active = yield* db
-          .select({
-            requestType: schema.deviceCommand.requestType,
-            status: schema.deviceCommand.status,
-          })
-          .from(schema.deviceCommand)
-          .where(
-            and(
-              eq(schema.deviceCommand.deviceId, device.id),
-              inArray(schema.deviceCommand.requestType, [
-                "WindowsLapsResetPassword",
-                "WindowsLapsResetPasswordStatus",
-                "WindowsBitLockerRotate",
-                "WindowsBitLockerRotateStatus",
-              ]),
-              inArray(schema.deviceCommand.status, [...ACTIVE_COMMAND_STATUSES]),
-              or(isNull(schema.deviceCommand.expiresAt), gt(schema.deviceCommand.expiresAt, at)),
-            ),
-          );
+        // A device with no rotation in flight cannot need read-repair, so the
+        // expensive history scan only runs when there is a parent to repair.
+        // The repair can close the row, so the flags are re-read when it ran.
+        let active = yield* activeRotations();
+
+        if (active.length > 0) {
+          yield* reconcileWindowsRotationExecs(device);
+          active = yield* activeRotations();
+        }
 
         const lapsRotationInProgress = active.some(
           (row) =>

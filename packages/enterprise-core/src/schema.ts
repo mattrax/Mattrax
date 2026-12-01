@@ -3047,6 +3047,14 @@ export const deviceCommand = mysqlTable(
     // Command history (device detail, Apple/Windows check-in) reads one
     // device's commands oldest- or newest-first by creation.
     index("device_command_device_created_idx").on(table.deviceId, table.createdAt),
+    // Windows security read-repair scans one device's rotation commands by
+    // request type newest-first; without request_type the scan walks the whole
+    // per-device history.
+    index("device_command_device_request_created_idx").on(
+      table.deviceId,
+      table.requestType,
+      table.createdAt,
+    ),
     uniqueIndex("device_command_device_dedupe_unique").on(table.deviceId, table.dedupeKey),
     index("device_command_organization_idx").on(table.organizationId, table.createdAt),
     // Deployment-wide maintenance: expiry scans by deadline and retention
