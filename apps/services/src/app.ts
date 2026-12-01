@@ -7,6 +7,7 @@ import {
   billingWebhookRoutes,
   hostedBillingRoutes,
   licenseBillingRoutes,
+  entitlementTargetProblem,
   makeEntitlementSync,
   ServicesDbService,
   servicesSchema,
@@ -27,6 +28,8 @@ export type ServicesAppConfig = {
   readonly stripeKey?: string;
   readonly servicesToken?: string;
   readonly cloudUrl?: string;
+  /** Development-only opt-in for a plaintext loopback `cloudUrl`. */
+  readonly allowInsecureCloudUrl?: boolean;
   readonly deviceMonthlyPriceId?: string;
   readonly licensePriceId?: string;
   readonly webhookSecret?: string;
@@ -52,9 +55,27 @@ export const makeServicesLayer = (config: ServicesAppConfig) => {
     : FetchHttpClient.layer;
   const stripe = config.stripeKey ? StripeService.make(config.stripeKey) : undefined;
   const stripeLayer = stripe ? Layer.succeed(StripeService, stripe) : Layer.empty;
+  const cloudUrl = config.cloudUrl;
+  const servicesToken = config.servicesToken;
+  const allowInsecureHttp = config.allowInsecureCloudUrl
+    ? ("development-only" as const)
+    : undefined;
   const entitlementSync =
-    config.cloudUrl && config.servicesToken
-      ? makeEntitlementSync({ url: config.cloudUrl, token: config.servicesToken })
+    cloudUrl && servicesToken
+      ? (() => {
+          const problem = entitlementTargetProblem(
+            cloudUrl,
+            allowInsecureHttp === undefined ? {} : { allowInsecureHttp },
+          );
+
+          if (problem) throw new Error(problem);
+
+          return makeEntitlementSync({
+            url: cloudUrl,
+            token: servicesToken,
+            ...(allowInsecureHttp === undefined ? {} : { allowInsecureHttp }),
+          });
+        })()
       : undefined;
 
   const onApplied = (
