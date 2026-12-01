@@ -18,15 +18,17 @@ curl -X POST "$MATTRAX_URL/api/v1/tenants/$TENANT_ID/groups" \
 Add devices and policies:
 
 ```bash
-curl -X PATCH "$MATTRAX_URL/api/v1/tenants/$TENANT_ID/groups/$GROUP_ID/members" \
+curl -X PATCH "$MATTRAX_URL/api/v1/tenants/$TENANT_ID/groups/$GROUP_ID" \
   -H "Authorization: Bearer $MATTRAX_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
-    "assign": {
-      "devices": ["device_id"],
-      "policies": ["policy_id", { "id": "other_policy", "mode": "exclude" }]
-    },
-    "unassign": { "devices": [], "policies": [] }
+    "membership": {
+      "assign": {
+        "devices": ["device_id"],
+        "policies": ["policy_id", { "id": "other_policy", "mode": "exclude" }]
+      },
+      "unassign": { "devices": [], "policies": [] }
+    }
   }'
 ```
 
@@ -187,10 +189,10 @@ A group can contain other device groups. Membership is the transitive union of t
 group's own members and every child group's members, including children of children.
 
 ```bash
-curl -X PATCH "$MATTRAX_URL/api/v1/tenants/$TENANT_ID/groups/$PARENT_ID/members" \
+curl -X PATCH "$MATTRAX_URL/api/v1/tenants/$TENANT_ID/groups/$PARENT_ID" \
   -H "Authorization: Bearer $MATTRAX_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{ "assign": { "childGroups": ["child_group_id"] } }'
+  -d '{ "membership": { "assign": { "childGroups": ["child_group_id"] } } }'
 ```
 
 Inherited devices are materialised into `group_device` with `source = 'nested'`, so
@@ -215,12 +217,14 @@ Exclusions always win over manual membership, rule matches, directory-derived me
 and inherited membership.
 
 ```bash
-curl -X PATCH "$MATTRAX_URL/api/v1/tenants/$TENANT_ID/groups/$GROUP_ID/members" \
+curl -X PATCH "$MATTRAX_URL/api/v1/tenants/$TENANT_ID/groups/$GROUP_ID" \
   -H "Authorization: Bearer $MATTRAX_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
-    "exclude": { "devices": ["device_id"], "users": ["directory_user_id"] },
-    "unexclude": { "devices": [], "users": [] }
+    "membership": {
+      "exclude": { "devices": ["device_id"], "users": ["directory_user_id"] },
+      "unexclude": { "devices": [], "users": [] }
+    }
   }'
 ```
 
@@ -254,6 +258,28 @@ curl -X POST "$MATTRAX_URL/api/v1/tenants/$TENANT_ID/groups/sync" \
 
 Windows devices poll. Android policies are pushed directly when assignments change.
 
+## Save
+
+`PATCH /groups/:id` writes the header and membership in one transaction. Send only the
+changed header fields and an optional `membership` patch:
+
+```bash
+curl -X PATCH "$MATTRAX_URL/api/v1/tenants/$TENANT_ID/groups/$GROUP_ID" \
+  -H "Authorization: Bearer $MATTRAX_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{ "name": "Engineering",
+        "membership": {
+          "assign": { "devices": ["device_id"], "policies": ["policy_id"] },
+          "unassign": { "devices": [] }
+        } }'
+```
+
+Derived membership (dynamic rules, directory links, nesting and dependent groups) is
+recomputed from the final state inside the same transaction. A save that only changes
+`name` or `notes` recomputes nothing and wakes no devices. An optional
+`expectedUpdatedAt` returns `412` with the current record when the group changed since
+it was loaded.
+
 ## Duplicate and delete
 
 ```bash
@@ -283,14 +309,13 @@ Bulk delete returns `{ deleted, failed }`.
 
 ## API endpoints
 
-| Method             | Path                                             | Purpose                |
-| ------------------ | ------------------------------------------------ | ---------------------- |
-| `GET/POST`         | `/api/v1/tenants/:tenantId/groups`               | List / create          |
-| `GET/PATCH/DELETE` | `/api/v1/tenants/:tenantId/groups/:id`           | Read / update / delete |
-| `GET`              | `/api/v1/tenants/:tenantId/groups/:id/preview`   | Dynamic preview        |
-| `PATCH`            | `/api/v1/tenants/:tenantId/groups/:id/members`   | Assign/unassign        |
-| `POST`             | `/api/v1/tenants/:tenantId/groups/sync`          | Wake affected devices  |
-| `POST`             | `/api/v1/tenants/:tenantId/groups/:id/duplicate` | Duplicate              |
+| Method             | Path                                             | Purpose               |
+| ------------------ | ------------------------------------------------ | --------------------- |
+| `GET/POST`         | `/api/v1/tenants/:tenantId/groups`               | List / create         |
+| `GET/PATCH/DELETE` | `/api/v1/tenants/:tenantId/groups/:id`           | Read / save / delete  |
+| `GET`              | `/api/v1/tenants/:tenantId/groups/:id/preview`   | Dynamic preview       |
+| `POST`             | `/api/v1/tenants/:tenantId/groups/sync`          | Wake affected devices |
+| `POST`             | `/api/v1/tenants/:tenantId/groups/:id/duplicate` | Duplicate             |
 
 ## Next
 
