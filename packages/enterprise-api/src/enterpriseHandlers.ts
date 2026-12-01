@@ -8333,14 +8333,30 @@ const createEnterpriseServiceImpl = ({
    */
   const DEVICE_HEALTH_SCAN_MAX = 5_000;
 
-  /** One bounded candidate read shared by a page's health filter and sort. */
-  const healthCandidateRows = (where: SQL | undefined) =>
+  /**
+   * One bounded candidate read shared by a page's health filter and sort.
+   *
+   * The extra row proves whether more candidates exist, so callers can report
+   * a capped result instead of silently truncating. Export passes its own,
+   * larger bound so the CSV truncation flag stays truthful.
+   */
+  const healthCandidateRows = (
+    where: SQL | undefined,
+    limit: number = DEVICE_HEALTH_SCAN_MAX + 1,
+  ) =>
     db
       .select()
       .from(schema.device)
       .where(where)
       .orderBy(asc(schema.device.lastSeenAt), asc(schema.device.id))
-      .limit(DEVICE_HEALTH_SCAN_MAX);
+      .limit(limit);
+
+  /** Whether a structured query reads installed applications at all. */
+  const deviceQueryNeedsApplications = (query: DeviceSearchFilters["query"]) =>
+    query !== undefined &&
+    (query.all ?? [])
+      .concat(query.any ?? [], query.none ?? [])
+      .some((condition) => condition.field === "application");
 
   const healthMatchesFilter = (
     health: { readonly level: string; readonly stale: boolean },
@@ -8381,7 +8397,11 @@ const createEnterpriseServiceImpl = ({
           ? a - b
           : String(a).localeCompare(String(b), undefined, { numeric: true });
 
-      return comparison * direction || left.row.id.localeCompare(right.row.id);
+      return (
+        comparison * direction ||
+        left.row.name.localeCompare(right.row.name, undefined, { numeric: true }) ||
+        left.row.id.localeCompare(right.row.id)
+      );
     });
   };
 
@@ -30354,16 +30374,25 @@ const createEnterpriseServiceImpl = ({
           // dashboards, so derived fields (health, enrolled age, installed
           // apps) behave identically everywhere.
           const healthFilter = filters.health;
+          const boundedHealth = Boolean(healthFilter) || filters.sort === "health";
 
           // A health filter or health sort bounds the candidate set before
           // health is derived; the same snapshot then filters and sorts it,
           // so a 50-row attention page never evaluates the whole fleet.
-          const candidates = yield* (healthFilter || filters.sort === "health"
+          const rawCandidates = yield* (boundedHealth
             ? healthCandidateRows(where)
             : db.select().from(schema.device).where(where));
+          const healthScanCapped = boundedHealth && rawCandidates.length > DEVICE_HEALTH_SCAN_MAX;
+          const candidates = healthScanCapped
+            ? rawCandidates.slice(0, DEVICE_HEALTH_SCAN_MAX)
+            : rawCandidates;
 
           const matches = sortDeviceSnapshots(
-            (yield* loadDeviceSnapshots(db, ctx.organization.id, candidates)).filter(
+            (yield* loadDeviceSnapshots(db, ctx.organization.id, candidates, {
+              // Health-only scans do not need the installed-application read;
+              // a structured query does when it references applications.
+              includeApplications: deviceQueryNeedsApplications(filters.query),
+            })).filter(
               (snapshot) =>
                 (!healthFilter || healthMatchesFilter(snapshot.health, healthFilter)) &&
                 evaluateDeviceQuery(
@@ -30416,6 +30445,7 @@ const createEnterpriseServiceImpl = ({
               groups: groups.get(snapshot.row.id) ?? [],
             })),
             total: matches.length,
+            truncated: healthScanCapped,
           };
         }
 
@@ -30427,15 +30457,18 @@ const createEnterpriseServiceImpl = ({
         if (filters.health || filters.sort === "health") {
           const healthFilter = filters.health;
 
-          const [total, candidates] = yield* Effect.all(
-            [
-              healthFilter ? Effect.succeed(undefined) : queryEffect(totalQuery()),
-              queryEffect(healthCandidateRows(where)),
-            ],
-            { concurrency: "unbounded" },
-          );
+          const rawCandidates = yield* healthCandidateRows(where);
+          const healthScanCapped = rawCandidates.length > DEVICE_HEALTH_SCAN_MAX;
+          const candidates = healthScanCapped
+            ? rawCandidates.slice(0, DEVICE_HEALTH_SCAN_MAX)
+            : rawCandidates;
 
-          const snapshots = yield* loadDeviceSnapshots(db, ctx.organization.id, candidates);
+          const snapshots = yield* loadDeviceSnapshots(
+            db,
+            ctx.organization.id,
+            candidates,
+            { includeApplications: false },
+          );
 
           const matches = sortDeviceSnapshots(
             healthFilter
@@ -30480,9 +30513,11 @@ const createEnterpriseServiceImpl = ({
               health: normalizeDeviceHealth(snapshot.health),
               groups: groups.get(snapshot.row.id) ?? [],
             })),
-            // A health filter can only count the candidates it evaluated. A
-            // sort-only page still knows the full fleet size.
-            total: healthFilter ? matches.length : Number(total?.[0]?.value ?? 0),
+            // The total and the pageable set are the same bounded candidates;
+            // otherwise "page 200 of 400" would address rows this scan never
+            // read. The flag tells the table the fleet was capped.
+            total: matches.length,
+            truncated: healthScanCapped,
           };
         }
 
@@ -31492,14 +31527,26 @@ const createEnterpriseServiceImpl = ({
         let rows: Array<typeof schema.device.$inferSelect>;
 
         const healthFilter = filters.health;
+        // The health scan must be allowed to reach the export cap; the device
+        // page's smaller bound would silently turn 8,000 matching devices into
+        // 5,000 exported rows while still reporting `truncated: false`.
+        const exportCandidates = DEVICE_EXPORT_MAX_ROWS + 1;
+        let candidateTruncated = false;
 
         if (filters.query) {
-          const candidates = yield* (healthFilter
-            ? healthCandidateRows(where)
+          const bounded = healthFilter !== undefined || filters.sort === "health";
+          const rawCandidates = yield* (bounded
+            ? healthCandidateRows(where, exportCandidates)
             : db.select().from(schema.device).where(where));
+          candidateTruncated = bounded && rawCandidates.length > DEVICE_EXPORT_MAX_ROWS;
+          const candidates = candidateTruncated
+            ? rawCandidates.slice(0, DEVICE_EXPORT_MAX_ROWS)
+            : rawCandidates;
 
           const matches = sortDeviceSnapshots(
-            (yield* loadDeviceSnapshots(db, ctx.organization.id, candidates)).filter(
+            (yield* loadDeviceSnapshots(db, ctx.organization.id, candidates, {
+              includeApplications: deviceQueryNeedsApplications(filters.query),
+            })).filter(
               (snapshot) =>
                 (!healthFilter || healthMatchesFilter(snapshot.health, healthFilter)) &&
                 evaluateDeviceQuery(
@@ -31518,14 +31565,18 @@ const createEnterpriseServiceImpl = ({
           rows = matches.slice(0, DEVICE_EXPORT_MAX_ROWS + 1).map((snapshot) => snapshot.row);
         } else if (healthFilter) {
           // The health filter used to resolve every matching id inside the
-          // shared WHERE. Export now evaluates the same bounded candidate set
-          // the device page uses.
-          const candidates = yield* healthCandidateRows(where);
+          // shared WHERE. Export now evaluates a bounded candidate set sized
+          // for the export cap.
+          const rawCandidates = yield* healthCandidateRows(where, exportCandidates);
+          candidateTruncated = rawCandidates.length > DEVICE_EXPORT_MAX_ROWS;
+          const candidates = candidateTruncated
+            ? rawCandidates.slice(0, DEVICE_EXPORT_MAX_ROWS)
+            : rawCandidates;
 
           rows = sortDeviceSnapshots(
-            (yield* loadDeviceSnapshots(db, ctx.organization.id, candidates)).filter((snapshot) =>
-              healthMatchesFilter(snapshot.health, healthFilter),
-            ),
+            (yield* loadDeviceSnapshots(db, ctx.organization.id, candidates, {
+              includeApplications: false,
+            })).filter((snapshot) => healthMatchesFilter(snapshot.health, healthFilter)),
             filters,
           )
             .slice(0, DEVICE_EXPORT_MAX_ROWS + 1)
@@ -31539,7 +31590,7 @@ const createEnterpriseServiceImpl = ({
             .limit(DEVICE_EXPORT_MAX_ROWS + 1);
         }
 
-        const truncated = rows.length > DEVICE_EXPORT_MAX_ROWS;
+        const truncated = rows.length > DEVICE_EXPORT_MAX_ROWS || candidateTruncated;
         const exportedRows = truncated ? rows.slice(0, DEVICE_EXPORT_MAX_ROWS) : rows;
 
         const groups = yield* deviceGroupsFor(
@@ -33304,10 +33355,14 @@ const createEnterpriseServiceImpl = ({
         if (term) {
           const pattern = `%${escapeLike(term)}%`;
 
+          // Match with an explicit lower() rather than relying on the database
+          // collation, and on any device's reported row for the bundle. The
+          // displayed metadata comes from the newest report, so a search can
+          // surface a bundle whose older report matched the term.
           conditions.push(
             or(
-              like(schema.deviceApplication.bundleId, pattern),
-              like(schema.deviceApplication.name, pattern),
+              like(sql`lower(${schema.deviceApplication.bundleId})`, pattern),
+              like(sql`lower(${schema.deviceApplication.name})`, pattern),
             )!,
           );
         }
@@ -33315,12 +33370,6 @@ const createEnterpriseServiceImpl = ({
         const where = and(...conditions);
         const bundleId = schema.deviceApplication.bundleId;
         const highest = <T>(column: AnyColumn) => sql<T | null>`max(${column})`;
-        const name = highest<string>(schema.deviceApplication.name);
-        const version = highest<string>(schema.deviceApplication.version);
-        const shortVersion = highest<string>(schema.deviceApplication.shortVersion);
-        const publisher = highest<string>(schema.deviceApplication.publisher);
-        const bundleSize = highest<number>(schema.deviceApplication.bundleSize);
-        const dynamicSize = highest<number>(schema.deviceApplication.dynamicSize);
         const isManaged = highest<number>(schema.deviceApplication.isManaged);
         const hasUpdateAvailable = highest<number>(schema.deviceApplication.hasUpdateAvailable);
         const lastReportedAt = highest<Date>(schema.deviceApplication.lastReportedAt);
@@ -33340,12 +33389,9 @@ const createEnterpriseServiceImpl = ({
         const grouped = db
           .select({
             bundleId,
-            name,
-            version,
-            shortVersion,
-            publisher,
-            bundleSize,
-            dynamicSize,
+            // Only used to order groups by name; display metadata comes from
+            // the newest report below.
+            name: highest<string>(schema.deviceApplication.name),
             isManaged,
             hasUpdateAvailable,
             lastReportedAt,
@@ -33363,34 +33409,74 @@ const createEnterpriseServiceImpl = ({
           .limit(limit)
           .offset(offset);
 
-        // Total is the number of matching groups. The second read only selects
-        // bundle ids, so its payload is one short string per application.
-        const totalQuery = db
+        // Representative metadata comes from the newest report for each bundle
+        // on this page, not from max(): strings max() lexicographically, so
+        // "9.4" would beat "10.2" and an older version could be displayed.
+        const pageBundleIds = rows.map((row) => row.bundleId);
+
+        const representativeRows = pageBundleIds.length
+          ? yield* db
+              .select({
+                bundleId: schema.deviceApplication.bundleId,
+                lastReportedAt: schema.deviceApplication.lastReportedAt,
+                name: schema.deviceApplication.name,
+                version: schema.deviceApplication.version,
+                shortVersion: schema.deviceApplication.shortVersion,
+                publisher: schema.deviceApplication.publisher,
+                bundleSize: schema.deviceApplication.bundleSize,
+                dynamicSize: schema.deviceApplication.dynamicSize,
+              })
+              .from(schema.deviceApplication)
+              .where(
+                and(
+                  eq(schema.deviceApplication.organizationId, ctx.organization.id),
+                  inArray(schema.deviceApplication.bundleId, pageBundleIds),
+                ),
+              )
+              .orderBy(desc(schema.deviceApplication.lastReportedAt))
+          : [];
+
+        const representative = new Map<string, (typeof representativeRows)[number]>();
+
+        for (const row of representativeRows)
+          if (!representative.has(row.bundleId)) representative.set(row.bundleId, row);
+
+        // Count matching groups in SQL so a page does not transfer one row per
+        // application just to learn the total.
+        const totalGroups = db
           .select({ bundleId })
           .from(schema.deviceApplication)
           .where(where)
           .groupBy(bundleId);
 
-        const totals = yield* havingCondition
-          ? totalQuery.having(havingCondition)
-          : totalQuery;
+        const filteredGroups = havingCondition
+          ? totalGroups.having(havingCondition)
+          : totalGroups;
+
+        const [totalRow] = yield* db
+          .select({ value: count() })
+          .from(filteredGroups.as("inventory_groups"));
 
         return {
-          total: totals.length,
-          applications: rows.map((group) => ({
-            id: group.bundleId,
-            bundleId: group.bundleId,
-            name: group.name,
-            version: group.version,
-            shortVersion: group.shortVersion,
-            publisher: group.publisher,
-            bundleSize: group.bundleSize == null ? null : Number(group.bundleSize),
-            dynamicSize: group.dynamicSize == null ? null : Number(group.dynamicSize),
-            hasUpdateAvailable: Number(group.hasUpdateAvailable ?? 0) === 1,
-            isManaged: Number(group.isManaged ?? 0) === 1,
-            lastReportedAt: iso(group.lastReportedAt),
-            deviceCount: Number(group.deviceCount),
-          })),
+          total: Number(totalRow?.value ?? 0),
+          applications: rows.map((group) => {
+            const info = representative.get(group.bundleId);
+
+            return {
+              id: group.bundleId,
+              bundleId: group.bundleId,
+              name: info?.name ?? null,
+              version: info?.version ?? null,
+              shortVersion: info?.shortVersion ?? null,
+              publisher: info?.publisher ?? null,
+              bundleSize: info?.bundleSize == null ? null : Number(info.bundleSize),
+              dynamicSize: info?.dynamicSize == null ? null : Number(info.dynamicSize),
+              hasUpdateAvailable: Number(group.hasUpdateAvailable ?? 0) === 1,
+              isManaged: Number(group.isManaged ?? 0) === 1,
+              lastReportedAt: iso(group.lastReportedAt),
+              deviceCount: Number(group.deviceCount),
+            };
+          }),
         };
       }),
     getDeviceEffectivePolicy: (request, tenantId, deviceId) =>

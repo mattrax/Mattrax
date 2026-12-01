@@ -7185,6 +7185,67 @@ describe("enterprise policy validation and enrollment", () => {
     expect(exported.csv).not.toContain(",=HYPERLINK");
   });
 
+  it("exports every health-filtered row up to the export cap", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    const stale = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000);
+
+    for (let index = 0; index < 8_000; index++)
+      db.store.device.push({
+        id: `stale-${index}`,
+        organizationId: tenant.id,
+        proto: "apple",
+        status: "enrolled",
+        name: `Stale ${index}`,
+        enrolledAt: stale,
+        lastSeenAt: stale,
+      });
+
+    const exported = await runEffect(
+      service.exportDevices(request(headers), tenant.id, { health: "attention" }),
+    );
+
+    // The device page's 5,000-candidate cap must not leak into export: 8,000
+    // matching devices fit under the 10,000-row export cap and are all written.
+    expect(exported.truncated).toBe(false);
+    expect(exported.rowCount).toBe(8_000);
+  });
+
+  it("flags a capped health scan and keeps the total pageable", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    const stale = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000);
+
+    for (let index = 0; index < 5_001; index++)
+      db.store.device.push({
+        id: `stale-${index}`,
+        organizationId: tenant.id,
+        proto: "apple",
+        status: "enrolled",
+        name: `Stale ${index}`,
+        enrolledAt: stale,
+        lastSeenAt: stale,
+      });
+
+    const page = await runEffect(
+      service.searchDevices(request(headers), tenant.id, { health: "attention", limit: 5 }),
+    );
+
+    expect(page.truncated).toBe(true);
+    // The total describes the rows this scan can page through, not an
+    // unreachable fleet count.
+    expect(page.total).toBe(5_000);
+    expect(page.devices).toHaveLength(5);
+  });
+
   it("records enrollment attempts with a secret-free diagnostic", async () => {
     const { db, service, headers } = await makeContext();
 

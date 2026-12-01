@@ -384,29 +384,37 @@ describe("installed application inventory", () => {
       app("com.example.Note", "Notes", true, true),
     );
 
-    expect(
-      (
-        await runEffect(service.getApplicationInventory(request(headers), tenant.id, { q: "saf" }))
-      ).applications.map((row: any) => row.bundleId),
-    ).toEqual(["com.apple.Safari"]);
-    expect(
-      (
-        await runEffect(
-          service.getApplicationInventory(request(headers), tenant.id, {
-            managed: "managed",
-          }),
-        )
-      ).applications.map((row: any) => row.bundleId),
-    ).toEqual(["com.example.Note", "com.example.Slack"]);
-    expect(
-      (
-        await runEffect(
-          service.getApplicationInventory(request(headers), tenant.id, {
-            updates: "available",
-          }),
-        )
-      ).applications.map((row: any) => row.bundleId),
-    ).toEqual(["com.example.Note", "com.apple.Safari"]);
+    const search = await runEffect(
+      service.getApplicationInventory(request(headers), tenant.id, { q: "SAF" }),
+    );
+
+    expect(search.applications.map((row: any) => row.bundleId)).toEqual(["com.apple.Safari"]);
+    expect(search.total).toBe(1);
+
+    const managedOnly = await runEffect(
+      service.getApplicationInventory(request(headers), tenant.id, {
+        managed: "managed",
+      }),
+    );
+
+    expect(managedOnly.applications.map((row: any) => row.bundleId)).toEqual([
+      "com.example.Note",
+      "com.example.Slack",
+    ]);
+    // The grouped count over HAVING must see both matching groups.
+    expect(managedOnly.total).toBe(2);
+
+    const updates = await runEffect(
+      service.getApplicationInventory(request(headers), tenant.id, {
+        updates: "available",
+      }),
+    );
+
+    expect(updates.applications.map((row: any) => row.bundleId)).toEqual([
+      "com.example.Note",
+      "com.apple.Safari",
+    ]);
+    expect(updates.total).toBe(2);
   });
 
   it("paginates grouped inventory and counts distinct devices", async () => {
@@ -422,15 +430,21 @@ describe("installed application inventory", () => {
       deviceId: string,
       bundleId: string,
       name: string,
-      options: { reportedAt?: Date; managed?: boolean; update?: boolean } = {},
+      options: {
+        reportedAt?: Date;
+        managed?: boolean;
+        update?: boolean;
+        version?: string;
+        bundleSize?: number;
+      } = {},
     ) => ({
       deviceId,
       organizationId: tenant.id,
       bundleId,
       name,
-      version: "1.0",
-      shortVersion: "1.0",
-      bundleSize: 100,
+      version: options.version ?? "9.4",
+      shortVersion: options.version ?? "9.4",
+      bundleSize: options.bundleSize ?? 100,
       dynamicSize: 50,
       hasUpdateAvailable: options.update ?? false,
       isManaged: options.managed ?? true,
@@ -439,8 +453,11 @@ describe("installed application inventory", () => {
 
     db.store.device_application.push(
       app("device-1", "com.example.Alpha", "Alpha"),
+      // The newest report must win over max(version): "10.2" > "9.4".
       app("device-2", "com.example.Alpha", "Alpha", {
         reportedAt: new Date(now.getTime() + 60_000),
+        version: "10.2",
+        bundleSize: 900,
       }),
       // A duplicate pair must not inflate the device count.
       app("device-2", "com.example.Alpha", "Alpha"),
@@ -458,6 +475,9 @@ describe("installed application inventory", () => {
     expect(firstPage.applications.map((row: any) => row.name)).toEqual(["Alpha", "Beta"]);
     expect(firstPage.applications[0]).toMatchObject({
       bundleId: "com.example.Alpha",
+      // The newest report, not max("9.4", "10.2") = "9.4".
+      version: "10.2",
+      bundleSize: 900,
       deviceCount: 2,
       isManaged: true,
       hasUpdateAvailable: false,

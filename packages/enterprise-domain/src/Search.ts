@@ -298,6 +298,11 @@ export type DeviceSearchRow = typeof DeviceSearchRow.Type;
 export const DeviceSearchResponse = Schema.Struct({
   devices: Schema.Array(DeviceSearchRow),
   total: Schema.Number,
+  /**
+   * Set when derived-health filtering or sorting capped the candidate set.
+   * `total` and the rows then describe only the candidates that were read.
+   */
+  truncated: Schema.optional(Schema.Boolean),
 });
 
 export type DeviceSearchResponse = typeof DeviceSearchResponse.Type;

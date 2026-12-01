@@ -463,6 +463,18 @@ const matchesLeaf = (sql: string, params: any[], row: Row): boolean => {
     );
   }
 
+  // `lower("device_application"."name") like $1`.
+  const lowerLike = sql.match(/^lower\("([^"]+)"\."([^"]+)"\)\s+like\s+\$(\d+)$/i);
+
+  if (lowerLike) {
+    const actual = rowValue(row, lowerLike[1], lowerLike[2]);
+
+    return (
+      actual != null &&
+      likeRegex(String(params[Number(lowerLike[3]) - 1])).test(String(actual).toLowerCase())
+    );
+  }
+
   // A subquery bound as a single parameter (`in $1`, `not in $1`). The caller
   // resolves the parameter to the ids the subquery selects.
   const inParam = sql.match(/^(?:"([^"]+)"\.)?"([^"]+)"\s+(not\s+)?in\s+\$(\d+)$/i);
@@ -682,30 +694,77 @@ const groupedConditionMatches = (
     aggregates.set(normalizedSql(text), value === undefined ? null : value);
   }
 
-  return groupedConditionText(query.sql, query.params, aggregates);
+  return groupedConditionText(query.sql, query.params, aggregates, rows);
+};
+
+/**
+ * Evaluate an aggregate written in a `HAVING` clause. The total query selects
+ * only the group key, so the aggregate it filters on is not in `fields` and
+ * must be parsed out of the condition.
+ */
+const aggregateValueFromText = (
+  expression: string,
+  rows: ReadonlyArray<Row>,
+): RowValue => {
+  const text = normalizedSql(expression);
+  const distinct = /^count\(distinct\s+"([^"]+)"\."([^"]+)"\)$/.exec(text);
+
+  if (distinct)
+    return new Set(rows.map((row) => comparable(rowValue(row, distinct[1], distinct[2])))).size;
+
+  if (/^count\(/.test(text)) return rows.length;
+
+  const minMax = /^(max|min)\("([^"]+)"\."([^"]+)"\)$/.exec(text);
+
+  if (!minMax) return undefined;
+
+  const descending = minMax[1].toLowerCase() === "max";
+  let best: Comparable | undefined;
+  let bestValue: RowValue = null;
+
+  for (const row of rows) {
+    const value = rowValue(row, minMax[2], minMax[3]);
+    const normalized = comparable(value);
+
+    if (
+      best === undefined ||
+      (descending
+        ? compareComparable(normalized, best) > 0
+        : compareComparable(normalized, best) < 0)
+    ) {
+      best = normalized;
+      bestValue = value;
+    }
+  }
+
+  return bestValue;
 };
 
 const groupedConditionText = (
   text: string,
   params: ReadonlyArray<unknown>,
   aggregates: ReadonlyMap<string, RowValue>,
+  rows: ReadonlyArray<Row>,
 ): boolean => {
   const value = stripOuterParens(text);
   const orParts = splitTopLevel(value, " or ");
 
   if (orParts.length > 1)
-    return orParts.some((part) => groupedConditionText(part, params, aggregates));
+    return orParts.some((part) => groupedConditionText(part, params, aggregates, rows));
 
   const andParts = splitTopLevel(value, " and ");
 
   if (andParts.length > 1)
-    return andParts.every((part) => groupedConditionText(part, params, aggregates));
+    return andParts.every((part) => groupedConditionText(part, params, aggregates, rows));
 
   const comparison = value.match(/^(.*?)\s*(<=|>=|<|>|=)\s*\$(\d+)$/);
 
   if (!comparison) return true;
 
-  const actual = aggregates.get(normalizedSql(comparison[1]!));
+  const expression = normalizedSql(comparison[1]!);
+  const actual = aggregates.has(expression)
+    ? aggregates.get(expression)
+    : aggregateValueFromText(expression, rows);
   const expected = params[Number(comparison[3]) - 1];
   const operator = comparison[2]!;
 
@@ -825,6 +884,7 @@ class SelectBuilder {
   private order: Array<{ table: string; name: string; descending: boolean }> = [];
   private group: Array<{ table: string; name: string }> = [];
   private havingCondition: any;
+  private subquery?: SelectBuilder;
 
   constructor(store: Store, fields?: any) {
     this.store = store;
@@ -832,9 +892,20 @@ class SelectBuilder {
   }
 
   from(table: any) {
+    if (table?.__subquery) {
+      this.subquery = table.__subquery;
+
+      return this;
+    }
+
     this.table = tableName(table);
 
     return this;
+  }
+
+  /** Used as `select(...).from(select(...).groupBy(...).as("alias"))`. */
+  as(alias: string) {
+    return { __subquery: this, alias };
   }
 
   innerJoin(table: any, on?: any) {
@@ -923,6 +994,7 @@ class SelectBuilder {
   }
 
   private execute() {
+    const source = this.subquery ? this.subquery.execute() : (this.store[this.table] ?? []);
     let rows: Row[];
 
     if (
@@ -933,14 +1005,13 @@ class SelectBuilder {
     ) {
       rows = [
         {
-          value: (this.store[this.table] ?? []).filter((row) => matches(this.condition, row))
-            .length,
+          value: source.filter((row) => matches(this.condition, row)).length,
         },
       ];
     } else if (this.joins.length > 0) {
       rows = this.joinRows().filter((row) => matches(this.condition, row));
     } else {
-      rows = (this.store[this.table] ?? []).filter((row) => matches(this.condition, row));
+      rows = source.filter((row) => matches(this.condition, row));
     }
 
     if (this.group.length > 0) {
