@@ -123,13 +123,13 @@ describe("SCIM token revocation", () => {
     expect(token.revokedAt).toBeInstanceOf(Date);
     expect(scimAudits(context.db, tenant.id)).toHaveLength(1);
 
-    // Repeating the revocation is not a new active -> revoked transition, so
-    // it must not report success or add another success audit row.
+    // DELETE is idempotent: repeating the revocation succeeds, but it is not a
+    // new active -> revoked transition and must not add another audit row.
     await expect(
       runEffect(
         context.service.revokeScimToken(request(context.headers), tenant.id, "scim-1"),
       ),
-    ).rejects.toBeInstanceOf(EnterpriseNotFound);
+    ).resolves.toEqual({ status: "ok" });
     expect(scimAudits(context.db, tenant.id)).toHaveLength(1);
   });
 

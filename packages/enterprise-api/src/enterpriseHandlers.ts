@@ -14495,9 +14495,8 @@ const createEnterpriseServiceImpl = ({
         const timestamp = now();
 
         // Revocation is a one-way, tenant-scoped transition. Conditioning the
-        // update on the token still being active means a missing, foreign or
-        // already-revoked id cannot produce a success response or an audit row
-        // claiming a revocation that never happened.
+        // update on the token still being active means only a real
+        // active-to-revoked transition writes the audit row.
         const revoked = yield* db
           .update(schema.scimToken)
           .set({ revokedAt: timestamp, updatedAt: timestamp })
@@ -14509,10 +14508,27 @@ const createEnterpriseServiceImpl = ({
             ),
           );
 
-        if (revoked.affectedRows !== 1)
-          return yield* Effect.fail(
-            new EnterpriseNotFound({ message: "SCIM token not found or already revoked" }),
-          );
+        if (revoked.affectedRows !== 1) {
+          // DELETE is idempotent: a retry of a revocation that already
+          // committed succeeds without a second audit row. Only a token that
+          // is genuinely absent (or belongs to another tenant) is a 404, so the
+          // two cases stay indistinguishable to a caller probing ids.
+          const [existing] = yield* db
+            .select({ id: schema.scimToken.id })
+            .from(schema.scimToken)
+            .where(
+              and(
+                eq(schema.scimToken.id, tokenId),
+                eq(schema.scimToken.organizationId, ctx.organization.id),
+              ),
+            )
+            .limit(1);
+
+          if (!existing)
+            return yield* Effect.fail(new EnterpriseNotFound({ message: "SCIM token not found" }));
+
+          return ok;
+        }
 
         yield* audit(ctx, "scim.token_revoked", "scim_token", tokenId);
 
