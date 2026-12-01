@@ -2,7 +2,7 @@ import { For, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import QrCode from "~/components/mdm/qr-code";
 import { Button } from "@mattrax/ui";
-import { CheckCircle2, CircleAlert, Info } from "~/components/ui/app-icons";
+import { CircleAlert, Info } from "~/components/ui/app-icons";
 import { enrollmentLinkProblemCopy } from "~/lib/enrollment-presentation";
 import type {
   EnrollmentLinkProblemStatus,
@@ -63,23 +63,6 @@ export function EnrollmentNotice(props: {
   );
 }
 
-export function EnrollmentStatus(props: { available: boolean; label: string }) {
-  return (
-    <span
-      class="inline-flex items-center gap-1.5 rounded-full border border-border bg-muted/50 px-2.5 py-1 text-xs font-medium text-muted-foreground"
-      data-available={props.available ? "true" : "false"}
-    >
-      <Show
-        when={props.available}
-        fallback={<CircleAlert class="size-3.5" aria-hidden="true" />}
-      >
-        <CheckCircle2 class="size-3.5" aria-hidden="true" />
-      </Show>
-      {props.available ? `Ready to enroll` : `${props.label} unavailable`}
-    </span>
-  );
-}
-
 export function EnrollmentLinkProblem(props: {
   status: EnrollmentLinkProblemStatus;
   reloadHref: string;
@@ -106,7 +89,7 @@ export function EnrollmentDeviceLimitNotice(props: { limit?: number; supportEmai
       tone="warning"
       title={DEVICE_LIMIT_REACHED_TITLE}
       message={deviceLimitReachedMessage(props.limit)}
-      action={{ href: "mailto:" + props.supportEmail, label: "Contact administrator" }}
+      action={{ href: "mailto:" + props.supportEmail, label: "Contact your admin" }}
     />
   );
 }

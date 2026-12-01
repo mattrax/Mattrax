@@ -78,6 +78,12 @@ import { setCrossTabTenant } from "~/lib/cross-tab-sync";
 import BrandLogo from "~/components/brand-logo";
 import { ErrorPanel } from "~/components/error-boundary";
 import { IndeterminateBar, LoadingState, Skeleton } from "@mattrax/ui";
+import {
+  edgeSwipeAxis,
+  edgeSwipeOpensSidebar,
+  isEdgeSwipeBlockedTarget,
+  isEdgeSwipeStart,
+} from "~/lib/edge-swipe";
 
 type NavGroup = "tenant" | "pinned";
 
@@ -847,6 +853,77 @@ export function AppShell(props: {
   const [lastTenant, setLastTenant] = createSignal<string | undefined>();
   const [mobileNavOpen, setMobileNavOpen] = createSignal(false);
 
+  /**
+   * Swiping right from the left edge opens the navigation sheet on touch
+   * layouts. It starts only in a narrow edge strip and commits only once the
+   * movement is clearly horizontal, so vertical scrolling and horizontal
+   * scrollers keep their own gestures.
+   */
+  let shell: HTMLDivElement | undefined;
+
+  onSettled(() => {
+    let start: { x: number; y: number } | undefined;
+    const desktop = () => window.matchMedia?.("(min-width: 1024px)").matches === true;
+    const anotherDialogOpen = () => document.querySelector('[data-slot="dialog-content"]') !== null;
+
+    const begin = (event: TouchEvent) => {
+      start = undefined;
+
+      if (mobileNavOpen() || desktop() || anotherDialogOpen()) return;
+      if (event.touches.length !== 1) return;
+
+      const target = event.target instanceof Element ? event.target : null;
+
+      if (isEdgeSwipeBlockedTarget(target)) return;
+
+      const touch = event.touches[0];
+
+      if (!touch || !isEdgeSwipeStart(touch.clientX)) return;
+
+      start = { x: touch.clientX, y: touch.clientY };
+    };
+
+    const move = (event: TouchEvent) => {
+      if (!start) return;
+
+      const touch = event.touches[0];
+
+      if (!touch) return;
+
+      const deltaX = touch.clientX - start.x;
+      const deltaY = touch.clientY - start.y;
+
+      const axis = edgeSwipeAxis(deltaX, deltaY);
+
+      if (axis === "vertical" || axis === "cancelled") {
+        start = undefined;
+
+        return;
+      }
+
+      if (edgeSwipeOpensSidebar(deltaX, deltaY)) {
+        start = undefined;
+        setMobileNavOpen(true);
+      }
+    };
+
+    const end = () => {
+      start = undefined;
+    };
+
+    shell?.addEventListener("touchstart", begin, { passive: true });
+    shell?.addEventListener("touchmove", move, { passive: true });
+    shell?.addEventListener("touchend", end, { passive: true });
+    shell?.addEventListener("touchcancel", end, { passive: true });
+
+    return () => {
+      shell?.removeEventListener("touchstart", begin);
+      shell?.removeEventListener("touchmove", move);
+      shell?.removeEventListener("touchend", end);
+      shell?.removeEventListener("touchcancel", end);
+    };
+  });
+
   // A tenant switch is a document navigation; the destination shell takes
   // focus from this one-shot flag, matching the SPA focus behaviour.
   onSettled(() => {
@@ -1179,6 +1256,7 @@ export function AppShell(props: {
 
   return (
     <div
+      ref={shell}
       data-slot="app-shell"
       class="flex h-dvh overflow-hidden bg-background text-foreground selection:bg-brand/30 selection:text-foreground"
     >

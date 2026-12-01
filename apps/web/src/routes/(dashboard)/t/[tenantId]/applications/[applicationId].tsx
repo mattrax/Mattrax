@@ -24,7 +24,7 @@ import TimeHoverCard from "~/components/time-hover-card";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
-import { Input } from "@mattrax/ui";
+import { Input, NativeSelect } from "@mattrax/ui";
 import { CircleAlert } from "~/components/ui/app-icons";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
 import type { ApplicationRow, DeviceRow, GroupRow } from "~/lib/enterprise";
@@ -81,9 +81,6 @@ export const route = {
 
 const textareaClass =
   "min-h-24 w-full rounded-lg border border-input bg-transparent px-2.5 py-2 text-sm text-foreground outline-none transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 dark:bg-input/30";
-
-const selectClass =
-  "h-9 w-full rounded-lg border border-input bg-transparent px-2.5 text-xs text-foreground outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 dark:bg-input/30";
 
 type StorefrontDraft = {
   region: string;
@@ -1050,8 +1047,7 @@ export default function ApplicationDetailPage() {
                             </div>
                             <div class="grid gap-3 sm:grid-cols-2">
                               <Field label="Platform">
-                                <select
-                                  class={selectClass}
+                                <NativeSelect
                                   disabled={!writable()}
                                   value={installer.platform}
                                   onChange={(event) =>
@@ -1073,11 +1069,10 @@ export default function ApplicationDetailPage() {
                                   <option value="apple">Apple</option>
                                   <option value="win">Windows</option>
                                   <option value="android">Android</option>
-                                </select>
+                                </NativeSelect>
                               </Field>
                               <Field label="Source">
-                                <select
-                                  class={selectClass}
+                                <NativeSelect
                                   disabled={!writable()}
                                   value={installer.source}
                                   onChange={(event) =>
@@ -1099,7 +1094,7 @@ export default function ApplicationDetailPage() {
                                   <option value="manifest">Manifest / native</option>
                                   <option value="store">Store</option>
                                   <option value="upload">Uploaded file</option>
-                                </select>
+                                </NativeSelect>
                               </Field>
                               <Field label={identityFieldLabel(installer.platform)}>
                                 <Input

@@ -16,7 +16,7 @@ import TimeHoverCard from "~/components/time-hover-card";
 import { Checkbox, Progress } from "@mattrax/ui";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
-import { Input } from "@mattrax/ui";
+import { Input, NativeSelect } from "@mattrax/ui";
 import { toast, toastFailure } from "~/components/toast";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
 import type { FleetMigrationSummary } from "~/lib/enterprise";
@@ -33,9 +33,6 @@ export const route = {
     ]);
   },
 };
-
-const selectClass =
-  "h-9 w-full rounded-lg border border-input bg-transparent px-2.5 text-xs text-foreground outline-none transition-colors focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30";
 
 const textareaClass =
   "min-h-28 w-full rounded-lg border border-input bg-transparent p-2.5 font-mono text-xs text-foreground outline-none transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30";
@@ -231,8 +228,7 @@ export default function MigrationPage(props: { embedded?: boolean } = {}) {
               />
             </Field>
             <Field label="Leaving">
-              <select
-                class={selectClass}
+              <NativeSelect
                 value={source()}
                 onChange={(event) => {
                   // SAFETY: the select only renders the source options above.
@@ -242,7 +238,7 @@ export default function MigrationPage(props: { embedded?: boolean } = {}) {
                 <For each={sources}>
                   {(entry) => <option value={entry.value}>{entry.label}</option>}
                 </For>
-              </select>
+              </NativeSelect>
             </Field>
             <Field label="Target platforms">
               <div class="flex flex-wrap gap-3 pt-1.5">

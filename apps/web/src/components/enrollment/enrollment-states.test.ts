@@ -153,7 +153,7 @@ describe("enrollment device-limit SSR", () => {
     expect(html).toContain('role="alert"');
     expect(html).toContain("Device limit reached");
     expect(html).toContain("This plan allows 5 devices.");
-    expect(html).toContain("Contact administrator");
+    expect(html).toContain("Contact your admin");
     expect(html).toContain('href="mailto:help@example.com"');
   });
 

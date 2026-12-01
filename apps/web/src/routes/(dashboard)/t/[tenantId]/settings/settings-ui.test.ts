@@ -15,6 +15,14 @@ const mutationSource = (contents: string, start: string, end: string) => {
 };
 
 describe("settings UI contracts", () => {
+  it("puts the SCEP identity behind an advanced disclosure", () => {
+    const enrollment = source("enrollment.tsx");
+
+    expect(enrollment).toContain('title="Advanced"');
+    expect(enrollment).toContain("<summary");
+    expect(enrollment).toContain("SCEP identity");
+  });
+
   it("persistently labels the attribute CSV file input", () => {
     const attributes = source("attributes.tsx");
 
