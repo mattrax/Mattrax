@@ -230,17 +230,20 @@ Webhooks stream selected events to your HTTPS endpoint.
 
 ### Events
 
-| Event                        | Fires when                                              |
-| ---------------------------- | ------------------------------------------------------- |
-| `device.enrolled`            | Apple device completes its first authenticated check-in |
-| `device.unenrolled`          | Check-out, admin deletion or stale unenrollment         |
-| `device.command_failed`      | A command first moves to failed                         |
-| `device.declaration_invalid` | A declaration first reports invalid                     |
-| `device.push_invalid_token`  | APNs rejects a token for the first time since success   |
-| `device.compliance_changed`  | Derived health level changes                            |
-| `policy.deployment_failed`   | A policy applied but at least one APNs wake-up failed   |
-| `enrollment.attempt_failed`  | A public enrollment attempt failed                      |
-| `webhook.test`               | Sent by the test button                                 |
+| Event                           | Fires when                                              |
+| ------------------------------- | ------------------------------------------------------- |
+| `device.enrolled`               | Apple device completes its first authenticated check-in |
+| `device.unenrolled`             | Check-out, admin deletion or stale unenrollment         |
+| `device.command_failed`         | A command first moves to failed                         |
+| `device.declaration_invalid`    | A declaration first reports invalid                     |
+| `device.push_invalid_token`     | APNs rejects a token for the first time since success   |
+| `device.compliance_changed`     | Derived health level changes                            |
+| `policy.deployment_failed`      | A policy applied but at least one APNs wake-up failed   |
+| `enrollment.attempt_failed`     | A public enrollment attempt failed                      |
+| `restricted_software.violation` | A deny-listed application is detected                   |
+| `security.threat_detected`      | A new endpoint-protection detection is ingested         |
+| `security.agent_unhealthy`      | An endpoint agent is missing, stopped or stale          |
+| `webhook.test`                  | Sent by the test button                                 |
 
 An empty event filter subscribes to all events, including future ones.
 

@@ -31,6 +31,7 @@ import { enterpriseWindowsApi } from "./WindowsApi.js";
 import { fleetMigrationApi } from "./MigrationApi.js";
 import { restrictedSoftwareAgentApi, restrictedSoftwareApi } from "./RestrictedSoftwareApi.js";
 import { scriptAgentApi, scriptApi } from "./ScriptApi.js";
+import { securityApi, securityIngestApi } from "./SecurityApi.js";
 
 export * from "./AccountApi.js";
 
@@ -73,6 +74,8 @@ export * from "./Params.js";
 export * from "./ScriptApi.js";
 
 export * from "./RestrictedSoftwareApi.js";
+
+export * from "./SecurityApi.js";
 
 export * from "./MigrationApi.js";
 
@@ -148,6 +151,8 @@ export const enterpriseApiRoot: HttpApi.HttpApi<
   | typeof scriptAgentApi
   | typeof restrictedSoftwareApi
   | typeof restrictedSoftwareAgentApi
+  | typeof securityApi
+  | typeof securityIngestApi
   | typeof authHttpGroup
 > = HttpApi.make("Mattrax")
   .addHttpApi(enterpriseHttpApi)
@@ -157,6 +162,8 @@ export const enterpriseApiRoot: HttpApi.HttpApi<
     scriptAgentApi,
     restrictedSoftwareApi,
     restrictedSoftwareAgentApi,
+    securityApi,
+    securityIngestApi,
   )
   .add(authHttpGroup);
 

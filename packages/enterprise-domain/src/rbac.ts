@@ -27,6 +27,8 @@ export const PERMISSIONS = [
   "scripts.write",
   "restricted_software.read",
   "restricted_software.write",
+  "security.read",
+  "security.write",
   "dashboards.read",
   "dashboards.write",
   "enrollment.read",
@@ -157,6 +159,23 @@ export const PERMISSION_GROUPS: ReadonlyArray<{
         id: "restricted_software.write",
         label: "Manage restricted software",
         description: "Create, edit, scope and delete deny-list rules.",
+      },
+    ],
+  },
+  {
+    id: "security",
+    label: "Endpoint security",
+    description: "Endpoint-protection providers, detections and compliance.",
+    permissions: [
+      {
+        id: "security.read",
+        label: "View endpoint security",
+        description: "See agent state, detections and the fleet security view.",
+      },
+      {
+        id: "security.write",
+        label: "Manage endpoint security",
+        description: "Connect providers and change protection policy, retention and alerts.",
       },
     ],
   },

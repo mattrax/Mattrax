@@ -68,6 +68,8 @@ import type {
   restrictedSoftwareApi,
   scriptAgentApi,
   scriptApi,
+  securityApi,
+  securityIngestApi,
 } from "@mattrax/enterprise-domain";
 import {
   enterpriseDeviceHandoverApi,
@@ -311,6 +313,8 @@ import {
   LEGACY_LIST_DEFAULT_LIMIT,
   LEGACY_LIST_MAX_LIMIT,
   restrictedSoftwareAgentResultRejection,
+  securityAgentStatusProblem,
+  securityReportProblem,
 } from "@mattrax/enterprise-domain";
 import {
   newRegistrationNonce,
@@ -366,6 +370,7 @@ import {
   recordApplicationInstalls,
   reconcileRestrictedSoftwareForOrganization,
   recordRestrictedSoftwareEnforcement,
+  recordSecurityReport,
   resolveRestrictedSoftwareForDevice,
   restrictedSoftwareDeviceIds,
   tenantLimitForAccount,
@@ -479,6 +484,14 @@ import {
   loginAttemptEntry,
   normalizeEntityListQuery,
   redactAuditObjectKeys,
+  createSecurityProvider as connectSecurityProvider,
+  deleteSecurityProvider as disconnectSecurityProvider,
+  deviceSecurity,
+  ingestSecurityWebhook as ingestProviderSecurityWebhook,
+  listSecurityEvents as listSecurityEventsFromDb,
+  securityOverview,
+  updateSecurityProvider as patchSecurityProviderRow,
+  updateSecuritySettings,
 } from "@mattrax/enterprise-backend";
 import type {
   NormalizedEntityListQuery,
@@ -3806,7 +3819,6 @@ const createEnterpriseServiceImpl = ({
       } else yield* run;
     });
 
-
   type AuditContext = {
     readonly account: { readonly id: string; readonly email: string };
     readonly organization: { readonly id: string };
@@ -4627,7 +4639,8 @@ const createEnterpriseServiceImpl = ({
       // error for the person entering the URL, so it is rejected here.
       const check = yield* webhookDestination.check(url);
 
-      if (!check.ok) return yield* Effect.fail(new EnterpriseBadRequest({ message: check.message }));
+      if (!check.ok)
+        return yield* Effect.fail(new EnterpriseBadRequest({ message: check.message }));
 
       return url.trim();
     });
@@ -7885,6 +7898,18 @@ const createEnterpriseServiceImpl = ({
    * declarations (and ADE setup state) for the same ids. Device pages fetch
    * setup state anyway, so passing it here avoids a second `device_apple` read.
    */
+  const endpointProtectionRequiredFor = (organizationId: string) =>
+    Effect.map(
+      queryEffect(
+        db
+          .select({ requireEndpointProtection: schema.securitySettings.requireEndpointProtection })
+          .from(schema.securitySettings)
+          .where(eq(schema.securitySettings.organizationId, organizationId))
+          .limit(1),
+      ),
+      (rows) => rows[0]?.requireEndpointProtection ?? false,
+    );
+
   const deviceHealthFrom = (
     devices: ReadonlyArray<EnterpriseDevice>,
     declarations: ReadonlyArray<typeof schema.deviceDeclaration.$inferSelect>,
@@ -7901,6 +7926,7 @@ const createEnterpriseServiceImpl = ({
         }>
       >;
       readonly localAccountHealthEnabled?: boolean;
+      readonly endpointProtectionRequired?: boolean;
     } = {},
   ) => {
     const byDevice = new Map<string, Array<(typeof declarations)[number]>>();
@@ -7922,6 +7948,7 @@ const createEnterpriseServiceImpl = ({
             lostModeEnabled: options.lostModeByDevice?.get(device.id) ?? null,
             localAccounts: options.localAccountsByDevice?.get(device.id) ?? null,
             localAccountHealthEnabled: options.localAccountHealthEnabled,
+            endpointProtectionRequired: options.endpointProtectionRequired,
           },
         ),
       ]),
@@ -8934,11 +8961,7 @@ const createEnterpriseServiceImpl = ({
         detail: "Enrollment requires an account that is a member of this organization",
       };
 
-    if (
-      identity.kind === "authenticated" &&
-      requiredAccess === "directory" &&
-      !identity.directory
-    )
+    if (identity.kind === "authenticated" && requiredAccess === "directory" && !identity.directory)
       return {
         reason: "directory_link_required",
         outcome: "unauthorized",
@@ -13758,8 +13781,7 @@ const createEnterpriseServiceImpl = ({
           Effect.mapError(() => new EnterpriseDbError({ message: "Could not load the job" })),
         );
 
-        if (!row)
-          return yield* Effect.fail(new EnterpriseNotFound({ message: "Job not found" }));
+        if (!row) return yield* Effect.fail(new EnterpriseNotFound({ message: "Job not found" }));
 
         return tenantJobInfo(row);
       }),
@@ -13851,9 +13873,10 @@ const createEnterpriseServiceImpl = ({
           content: artifact.text,
           filename:
             artifact.manifest?.filename ??
-            `tenant-${safeFilename(ctx.organization.slug)}-backup-${iso(
-              run.startedAt,
-            ).slice(0, 10)}.json`,
+            `tenant-${safeFilename(ctx.organization.slug)}-backup-${iso(run.startedAt).slice(
+              0,
+              10,
+            )}.json`,
         };
       }),
     pinTenantBackup: (request, tenantId, backupId) =>
@@ -14129,9 +14152,7 @@ const createEnterpriseServiceImpl = ({
         }).pipe(
           // Rejecting a concurrent restore must not leave its staged bundle
           // behind in object storage.
-          Effect.tapError(() =>
-            r2.delete(inputKey).pipe(Effect.catch(() => Effect.void)),
-          ),
+          Effect.tapError(() => r2.delete(inputKey).pipe(Effect.catch(() => Effect.void))),
           Effect.mapError((cause) =>
             cause instanceof TenantJobConflict
               ? new EnterpriseConflict({ message: cause.message })
@@ -16551,8 +16572,7 @@ const createEnterpriseServiceImpl = ({
         const url = yield* requireWebhookUrl(body.url);
         const description = yield* Effect.try({
           try: () => webhookDescription(body.description),
-          catch: () =>
-            new EnterpriseBadRequest({ message: "Invalid webhook endpoint" }),
+          catch: () => new EnterpriseBadRequest({ message: "Invalid webhook endpoint" }),
         });
 
         const { endpoint, secret } = yield* insertWebhookEndpoint({
@@ -16583,8 +16603,7 @@ const createEnterpriseServiceImpl = ({
 
         const existing = yield* loadWebhookEndpoint(ctx.organization.id, webhookId);
 
-        const url =
-          body.url === undefined ? undefined : yield* requireWebhookUrl(body.url);
+        const url = body.url === undefined ? undefined : yield* requireWebhookUrl(body.url);
         const description = yield* Effect.try({
           try: () =>
             body.description === undefined ? undefined : webhookDescription(body.description),
@@ -20570,7 +20589,8 @@ const createEnterpriseServiceImpl = ({
           .update(schema.enterpriseEnrollment)
           .set({
             code: body.code !== undefined ? body.code : undefined,
-            enrollmentAccess: body.enrollmentAccess !== undefined ? body.enrollmentAccess : undefined,
+            enrollmentAccess:
+              body.enrollmentAccess !== undefined ? body.enrollmentAccess : undefined,
             directoryEnrollmentEnabled:
               body.directoryEnrollmentEnabled !== undefined
                 ? body.directoryEnrollmentEnabled
@@ -24332,6 +24352,229 @@ const createEnterpriseServiceImpl = ({
 
         return result;
       }),
+    getSecurityOverview: (request, tenantId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+
+        return yield* securityOverview({
+          db,
+          organizationId: ctx.organization.id,
+          now: now(),
+        });
+      }),
+    getDeviceSecurity: (request, tenantId, deviceId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+        const result = yield* deviceSecurity({
+          db,
+          organizationId: ctx.organization.id,
+          deviceId,
+          now: now(),
+        });
+
+        if (!result)
+          return yield* Effect.fail(new EnterpriseNotFound({ message: "Device not found" }));
+
+        return result;
+      }),
+    listSecurityEvents: (request, tenantId, query) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+
+        return yield* listSecurityEventsFromDb({
+          db,
+          organizationId: ctx.organization.id,
+          severity: query?.severity,
+          action: query?.action,
+          deviceId: query?.deviceId,
+          limit: query?.limit,
+        });
+      }),
+    patchSecuritySettings: (request, tenantId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+        yield* requireStepUp(auth, request, origin, "security-settings");
+        const result = yield* updateSecuritySettings({
+          db,
+          organizationId: ctx.organization.id,
+          accountId: ctx.account.id,
+          payload,
+          now: now(),
+        });
+
+        if ("problem" in result)
+          return yield* Effect.fail(new EnterpriseBadRequest({ message: result.problem }));
+
+        yield* audit(ctx, "security.settings_updated", "tenant", ctx.organization.id, {
+          requireEndpointProtection: result.settings.requireEndpointProtection,
+          retentionDays: result.settings.retentionDays,
+          notificationRecipients: result.settings.notificationEmails.length,
+        });
+
+        return result.settings;
+      }),
+    createSecurityProvider: (request, tenantId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+        yield* requireStepUp(auth, request, origin, "security-provider-change");
+        const result = yield* connectSecurityProvider({
+          db,
+          organizationId: ctx.organization.id,
+          accountId: ctx.account.id,
+          authSecret: authSecret ?? undefined,
+          payload,
+          now: now(),
+        });
+
+        if ("problem" in result)
+          return yield* Effect.fail(new EnterpriseBadRequest({ message: result.problem }));
+
+        yield* audit(ctx, "security.provider_connected", "security_provider", result.id, {
+          kind: payload.kind,
+          name: payload.name.trim(),
+          polling: Boolean(payload.pollUrl?.trim()),
+        });
+
+        return result;
+      }),
+    patchSecurityProvider: (request, tenantId, providerId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+        yield* requireStepUp(auth, request, origin, "security-provider-change");
+        const result = yield* patchSecurityProviderRow({
+          db,
+          organizationId: ctx.organization.id,
+          providerId,
+          accountId: ctx.account.id,
+          authSecret: authSecret ?? undefined,
+          payload,
+          now: now(),
+        });
+
+        if ("notFound" in result)
+          return yield* Effect.fail(
+            new EnterpriseNotFound({ message: "Security provider not found" }),
+          );
+
+        if ("problem" in result)
+          return yield* Effect.fail(new EnterpriseBadRequest({ message: result.problem }));
+
+        yield* audit(ctx, "security.provider_updated", "security_provider", providerId, {
+          fields: Object.keys(payload),
+        });
+
+        return { status: "ok" as const };
+      }),
+    deleteSecurityProvider: (request, tenantId, providerId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+        yield* requireStepUp(auth, request, origin, "security-provider-change");
+        const result = yield* disconnectSecurityProvider({
+          db,
+          organizationId: ctx.organization.id,
+          providerId,
+        });
+
+        if (!result.deleted)
+          return yield* Effect.fail(
+            new EnterpriseNotFound({ message: "Security provider not found" }),
+          );
+
+        yield* audit(ctx, "security.provider_disconnected", "security_provider", providerId);
+
+        return { status: "ok" as const };
+      }),
+    reportSecurityAgent: (request, payload) =>
+      Effect.gen(function* () {
+        if (!authSecret)
+          return yield* Effect.fail(
+            new EnterpriseInternal({
+              message: "Endpoint-security agent reports require a configured AUTH_SECRET.",
+            }),
+          );
+
+        const header = request.headers.authorization;
+        const token = header?.toLowerCase().startsWith("bearer ")
+          ? header.slice(7).trim()
+          : undefined;
+
+        if (!token)
+          return yield* Effect.fail(new EnterpriseUnauthorized({ message: "Unauthorized" }));
+
+        const deviceId = yield* Effect.promise(() => verifyScriptAgentToken(token, authSecret));
+
+        if (!deviceId)
+          return yield* Effect.fail(new EnterpriseUnauthorized({ message: "Unauthorized" }));
+
+        const device = yield* db.query.device.findFirst({ where: { id: deviceId } });
+
+        if (!device || device.status !== "enrolled")
+          return yield* Effect.fail(new EnterpriseUnauthorized({ message: "Unauthorized" }));
+
+        const agentProblem = securityAgentStatusProblem(payload, now());
+
+        if (agentProblem)
+          return yield* Effect.fail(new EnterpriseBadRequest({ message: agentProblem }));
+
+        const reportProblem = securityReportProblem(payload, now());
+
+        if (reportProblem)
+          return yield* Effect.fail(new EnterpriseBadRequest({ message: reportProblem }));
+
+        const result = yield* recordSecurityReport({
+          db,
+          organizationId: device.organizationId,
+          deviceId: device.id,
+          platform: device.proto,
+          agent: {
+            product: payload.product,
+            version: payload.version,
+            installed: payload.installed,
+            running: payload.running,
+            source: "mattrax-agent",
+            checkedInAt: payload.checkedInAt,
+          },
+          events: payload.events ?? [],
+          providerKind: "mattrax-agent",
+          now: now(),
+        });
+
+        return {
+          accepted: result.accepted,
+          duplicates: result.duplicates,
+          rejected: result.rejected,
+        };
+      }),
+    ingestSecurityWebhook: (request, payload) =>
+      Effect.gen(function* () {
+        const header = request.headers.authorization;
+        const token = header?.toLowerCase().startsWith("bearer ")
+          ? header.slice(7).trim()
+          : undefined;
+
+        if (!token)
+          return yield* Effect.fail(new EnterpriseUnauthorized({ message: "Unauthorized" }));
+
+        const result = yield* ingestProviderSecurityWebhook({
+          db,
+          token,
+          payload,
+          now: now(),
+        });
+
+        if (!result.ok) {
+          if (result.reason === "invalid_token")
+            return yield* Effect.fail(new EnterpriseUnauthorized({ message: "Unauthorized" }));
+
+          return yield* Effect.fail(new EnterpriseBadRequest({ message: result.reason }));
+        }
+
+        return {
+          accepted: result.accepted,
+          duplicates: result.duplicates,
+          rejected: result.rejected,
+        };
+      }),
     reportRestrictedSoftwareAgentResult: (request, payload) =>
       Effect.gen(function* () {
         if (!authSecret)
@@ -26487,19 +26730,21 @@ const createEnterpriseServiceImpl = ({
         if (!device)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Device not found" }));
 
-        const [declarations, certificates, apple, localAccounts] = yield* Effect.all(
-          [
-            queryEffect(deviceDeclarationsFor(device.id)),
-            queryEffect(deviceCertificatesFor(ctx.organization.id, device)),
-            queryEffect(
-              device.proto === "apple"
-                ? db.query.deviceApple.findFirst({ where: { deviceId: device.id } })
-                : Effect.succeed(undefined),
-            ),
-            queryEffect(deviceLocalAccountsFor([device.id])),
-          ],
-          { concurrency: "unbounded" },
-        );
+        const [declarations, certificates, apple, localAccounts, endpointProtectionRequired] =
+          yield* Effect.all(
+            [
+              queryEffect(deviceDeclarationsFor(device.id)),
+              queryEffect(deviceCertificatesFor(ctx.organization.id, device)),
+              queryEffect(
+                device.proto === "apple"
+                  ? db.query.deviceApple.findFirst({ where: { deviceId: device.id } })
+                  : Effect.succeed(undefined),
+              ),
+              queryEffect(deviceLocalAccountsFor([device.id])),
+              endpointProtectionRequiredFor(ctx.organization.id),
+            ],
+            { concurrency: "unbounded" },
+          );
 
         const inventoryCertificates = Schema.is(Schema.Array(Schema.Json))(
           device.managedCertificates,
@@ -26579,6 +26824,7 @@ const createEnterpriseServiceImpl = ({
               lostModeEnabled: apple?.lostModeEnabled ?? null,
               localAccounts: localAccounts.get(device.id) ?? null,
               localAccountHealthEnabled: ctx.organization.localAccountHealthEnabled,
+              endpointProtectionRequired,
             }),
           ),
           declarations: declarations.map(rowDeclaration),
@@ -33235,6 +33481,9 @@ const createEnterpriseServiceImpl = ({
         const ctx = yield* requireTenant(request, tenantId);
         const filters = normalizeDeviceSearchQuery(query);
         const where = and(yield* deviceSearchWhere(ctx.organization, filters));
+        const endpointProtectionRequired = yield* endpointProtectionRequiredFor(
+          ctx.organization.id,
+        );
 
         if (filters.query) {
           // Structured filters use the same evaluator as dynamic groups and
@@ -33400,6 +33649,7 @@ const createEnterpriseServiceImpl = ({
                   lostModeEnabled: null,
                   localAccounts: null,
                   localAccountHealthEnabled: ctx.organization.localAccountHealthEnabled,
+                  endpointProtectionRequired,
                 }),
               ),
               groups: [],
@@ -33450,6 +33700,7 @@ const createEnterpriseServiceImpl = ({
             lostModeByDevice: new Map([...setup].map(([id, row]) => [id, row.lostModeEnabled])),
             localAccountsByDevice: localAccounts,
             localAccountHealthEnabled: ctx.organization.localAccountHealthEnabled,
+            endpointProtectionRequired,
           },
         );
 
@@ -33473,6 +33724,7 @@ const createEnterpriseServiceImpl = ({
                     lostModeEnabled: setup.get(row.id)?.lostModeEnabled ?? null,
                     localAccounts: localAccounts.get(row.id) ?? null,
                     localAccountHealthEnabled: ctx.organization.localAccountHealthEnabled,
+                    endpointProtectionRequired,
                   }),
               ),
               groups: groups.get(row.id) ?? [],
@@ -39865,6 +40117,61 @@ export const restrictedSoftwareHandlers = (
     .handle("getDeviceRestrictedSoftware", ({ request, params }) =>
       Effect.flatMap(EnterpriseService, (service) =>
         service.getDeviceRestrictedSoftware(request, params.tenantId, params.id),
+      ),
+    );
+
+/**
+ * Endpoint-security configuration handlers. Registered against a dedicated
+ * group so the generated client type stays small.
+ */
+export const securityHandlers = (handlers: HttpApiBuilder.Handlers.FromGroup<typeof securityApi>) =>
+  handlers
+    .handle("getSecurityOverview", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getSecurityOverview(request, params.tenantId),
+      ),
+    )
+    .handle("getDeviceSecurity", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getDeviceSecurity(request, params.tenantId, params.id),
+      ),
+    )
+    .handle("listSecurityEvents", ({ request, params, query }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.listSecurityEvents(request, params.tenantId, query),
+      ),
+    )
+    .handle("patchSecuritySettings", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.patchSecuritySettings(request, params.tenantId, payload),
+      ),
+    )
+    .handle("createSecurityProvider", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.createSecurityProvider(request, params.tenantId, payload),
+      ),
+    )
+    .handle("patchSecurityProvider", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.patchSecurityProvider(request, params.tenantId, params.providerId, payload),
+      ),
+    )
+    .handle("deleteSecurityProvider", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.deleteSecurityProvider(request, params.tenantId, params.providerId),
+      ),
+    );
+
+export const securityIngestHandlers = (
+  handlers: HttpApiBuilder.Handlers.FromGroup<typeof securityIngestApi>,
+) =>
+  handlers
+    .handle("reportSecurityAgent", ({ request, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) => service.reportSecurityAgent(request, payload)),
+    )
+    .handle("ingestSecurityWebhook", ({ request, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.ingestSecurityWebhook(request, payload),
       ),
     );
 

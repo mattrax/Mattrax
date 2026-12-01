@@ -55,6 +55,8 @@ import {
   scriptHandlers,
   restrictedSoftwareHandlers,
   restrictedSoftwareAgentHandlers,
+  securityHandlers,
+  securityIngestHandlers,
   scimRoutes,
   ScimMembershipNotifier,
   appleBusinessManager,
@@ -89,6 +91,7 @@ import {
   billingEntitlementRoutes,
   drainEmailOutbox,
   notifyRestrictedSoftwareViolations,
+  notifySecuritySignals,
   sendTransactionalEmail,
   loadTrustedScepCaCertificates,
   runServerCertificateCheck,
@@ -458,6 +461,8 @@ const applicationHandlers = Layer.mergeAll(
   HttpApiBuilder.group(apiRoot, "ScriptAgentApi", scriptAgentHandlers),
   HttpApiBuilder.group(apiRoot, "RestrictedSoftwareApi", restrictedSoftwareHandlers),
   HttpApiBuilder.group(apiRoot, "RestrictedSoftwareAgentApi", restrictedSoftwareAgentHandlers),
+  HttpApiBuilder.group(apiRoot, "SecurityApi", securityHandlers),
+  HttpApiBuilder.group(apiRoot, "SecurityIngestApi", securityIngestHandlers),
   HttpApiBuilder.group(apiRoot, "AppleDM", appleMdmHandlers),
 ).pipe(authMiddleware);
 
@@ -797,6 +802,27 @@ const restrictedSoftwareNotificationsJob = (
     // The notification helper calls dispatchWebhookEvent directly, outside the
     // request graph; give it the same resolver as the API instead of the DoH
     // fallback.
+    Effect.provideService(WebhookDestinationPolicy, webhookDestination),
+    Effect.provide(Db.layer),
+    Effect.provide(databaseLayer(env)),
+  );
+
+/**
+ * Deliver new endpoint-security detections and unhealthy-agent alerts. The
+ * API write path marks each row pending; this sweep signs the webhook, queues
+ * the optional email, then records delivery.
+ */
+const securityNotificationsJob = (env: Env, webhookDestination: WebhookDestinationPolicyService) =>
+  Effect.gen(function* () {
+    const db = yield* Db;
+
+    return yield* notifySecuritySignals({
+      db,
+      authSecret: env.AUTH_SECRET,
+      email: resolveMailer(env).transport,
+    });
+  }).pipe(
+    Effect.orDie,
     Effect.provideService(WebhookDestinationPolicy, webhookDestination),
     Effect.provide(Db.layer),
     Effect.provide(databaseLayer(env)),
@@ -1430,9 +1456,7 @@ const makeAppLayer = (
     }).pipe(Layer.provide(HttpServer.layerServices)),
     // Authenticated, tenant-scoped SSE invalidation. Mounted as a raw route so
     // it can return a bounded streaming body instead of an HttpApi JSON value.
-    realtimeRoutes({ authSecret: env.AUTH_SECRET }).pipe(
-      Layer.provide(HttpServer.layerServices),
-    ),
+    realtimeRoutes({ authSecret: env.AUTH_SECRET }).pipe(Layer.provide(HttpServer.layerServices)),
   );
 
   const scimNotifierLayer = Layer.succeed(
@@ -1502,9 +1526,7 @@ const makeAppLayer = (
     // Raw MDM/audit paths (Windows check-ins in particular) dispatch webhooks
     // outside the API service graph, so the resolver must be in the request
     // fibre's context rather than only in layer construction.
-    Layer.provideMerge(
-      Layer.succeed(WebhookDestinationPolicy, webhookDestination),
-    ),
+    Layer.provideMerge(Layer.succeed(WebhookDestinationPolicy, webhookDestination)),
     Layer.provideMerge(telemetryLayer),
   );
 };
@@ -2218,6 +2240,14 @@ export const createApiRuntime = (
             (result) => {
               if (result.notified > 0)
                 console.log("Scheduled restricted software notifications complete", result);
+            },
+          ),
+          observeJob(
+            "Scheduled endpoint security notifications failed",
+            securityNotificationsJob(env, webhookDestination),
+            (result) => {
+              if (result.detections > 0 || result.unhealthy > 0)
+                console.log("Scheduled endpoint security notifications complete", result);
             },
           ),
           ...(graphConfigured
