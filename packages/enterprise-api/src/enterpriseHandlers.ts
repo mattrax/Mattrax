@@ -17202,7 +17202,7 @@ const createEnterpriseServiceImpl = ({
           .select({ id: schema.member.id })
           .from(schema.account)
           .innerJoin(schema.member, eq(schema.member.accountId, schema.account.id))
-          .where(and(eq(schema.member.organizationId, tenantId), eq(schema.account.email, email)))
+          .where(invitationMemberExistsWhere(schema, tenantId, email))
           .limit(1);
 
         if (existingMember)
@@ -17237,7 +17237,7 @@ const createEnterpriseServiceImpl = ({
             // One statement supersedes every live link for this address in the
             // tenant. The predicate is re-evaluated by the write, so a row
             // inserted since the lookup cannot survive alongside the new one.
-            const superseded = yield* tx
+            yield* tx
               .update(schema.invitation)
               .set({ status: "superseded", tokenHash: null, updatedAt: timestamp })
               .where(
@@ -17248,9 +17248,10 @@ const createEnterpriseServiceImpl = ({
                 ),
               );
 
-            // The cap bounds the number of live links a tenant can hold. The
-            // rows just superseded no longer count, so re-inviting an address
-            // is always possible while a fresh address can be refused.
+            // The cap bounds the number of live links a tenant can hold. This
+            // count is read after the supersede, so it already excludes the
+            // rows that just stopped being pending; subtracting them again
+            // would let an over-cap queue admit more invitations.
             const [pending] = yield* tx
               .select({ value: count() })
               .from(schema.invitation)
@@ -17261,9 +17262,7 @@ const createEnterpriseServiceImpl = ({
                 ),
               );
 
-            const remaining = Number(pending?.value ?? 0) - superseded.affectedRows;
-
-            if (remaining >= MAX_PENDING_INVITATIONS_PER_TENANT)
+            if (Number(pending?.value ?? 0) >= MAX_PENDING_INVITATIONS_PER_TENANT)
               return yield* Effect.fail(
                 new EnterpriseConflict({
                   message: `This tenant already has ${MAX_PENDING_INVITATIONS_PER_TENANT} pending invitations. Cancel one before sending another.`,

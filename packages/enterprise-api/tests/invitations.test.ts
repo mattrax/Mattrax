@@ -161,6 +161,35 @@ const addUser = (db: any, overrides: Partial<TestUser>) => {
 const invitationRow = (db: any, id: string) =>
   db.store.invitation.find((row: any) => row.id === id);
 
+const seedPendingInvitation = (
+  db: any,
+  tenantId: string,
+  id: string,
+  email: string,
+  inviterId: string,
+) => {
+  const at = new Date();
+
+  db.store.invitation.push({
+    id,
+    organizationId: tenantId,
+    inviterId,
+    email,
+    role: "member",
+    customRoleId: null,
+    status: "pending",
+    tokenHash: `token-${id}`,
+    expiresAt: new Date(at.getTime() + 60_000),
+    lastSentAt: null,
+    sendCount: 1,
+    acceptedAt: null,
+    createdAt: at,
+    updatedAt: at,
+  });
+};
+
+
+
 describe("tenant invitations", () => {
   it("creates a pending invitation and returns a one-time link", async () => {
     const owner = makeContext();
@@ -827,6 +856,54 @@ describe("tenant invitations", () => {
         (row: any) => row.email.startsWith("other-") && row.status === "pending",
       ),
     ).toHaveLength(40);
+  });
+
+  it("counts the queue after superseding and refuses an over-cap invite", async () => {
+    const owner = makeContext();
+    const tenant = await createTenant(owner, "acme");
+
+    // A queue already over the cap (legacy data or an earlier limit) with one
+    // live link for the target address. Superseding that link leaves 50
+    // pending rows, so the tenant is still full after the supersede.
+    for (let index = 0; index < 50; index++)
+      seedPendingInvitation(owner.db, tenant.id, `other-${index}`, `other-${index}@example.com`, owner.user.id);
+
+    seedPendingInvitation(owner.db, tenant.id, "target-live", "target@example.com", owner.user.id);
+
+    await expect(
+      invite(owner, tenant.id, { email: "target@example.com", role: "member" }),
+    ).rejects.toBeInstanceOf(EnterpriseConflict);
+
+    // The refused request rolled back its supersede with the rest of the
+    // transaction: the address keeps its live link and no new row exists.
+    expect(
+      owner.db.store.invitation.filter((row: any) => row.status === "pending"),
+    ).toHaveLength(51);
+    expect(invitationRow(owner.db, "target-live").status).toBe("pending");
+    expect(owner.db.store.invitation).toHaveLength(51);
+  });
+
+  it("lets an address at the cap replace its own live link", async () => {
+    const owner = makeContext();
+    const tenant = await createTenant(owner, "acme");
+
+    for (let index = 0; index < 49; index++)
+      seedPendingInvitation(owner.db, tenant.id, `other-${index}`, `other-${index}@example.com`, owner.user.id);
+
+    seedPendingInvitation(owner.db, tenant.id, "target-live", "target@example.com", owner.user.id);
+
+    const created = await invite(owner, tenant.id, {
+      email: "target@example.com",
+      role: "member",
+    });
+
+    const pending = owner.db.store.invitation.filter((row: any) => row.status === "pending");
+
+    // The old link was superseded first, freeing its slot, so the queue stays
+    // at the cap rather than exceeding it.
+    expect(pending).toHaveLength(50);
+    expect(pending.some((row: any) => row.id === created.id)).toBe(true);
+    expect(invitationRow(owner.db, "target-live").status).toBe("superseded");
   });
 
   it("lists invitations with status filtering, ordering, inviter and expiry", async () => {
