@@ -332,6 +332,36 @@ class IntersectionObserverMock {
   }
 }
 
+describe("MdmTable search adornment", () => {
+  it("renders the caller's control beside the search box", () => {
+    installTableGlobals();
+    const container = document.createElement("div");
+
+    document.body.append(container);
+    dispose = render(
+      () => (
+        <NavigateContext value={navigate}>
+          <MdmTable
+            rows={makeRows(3)}
+            columns={makeColumns(2)}
+            empty={<div>No rows</div>}
+            searchAdornment={
+              <select aria-label="Match mode">
+                <option value="prefix">Starts with</option>
+                <option value="substring">Contains</option>
+              </select>
+            }
+          />
+        </NavigateContext>
+      ),
+      container,
+    );
+    flush();
+
+    expect(container.querySelector('select[aria-label="Match mode"]')).not.toBeNull();
+  });
+});
+
 describe("MdmTable incremental pages", () => {
   it("virtualizes from the first page and keeps scroll and selection across a 50→100 append", () => {
     const errors: unknown[] = [];

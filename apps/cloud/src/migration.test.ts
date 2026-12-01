@@ -748,3 +748,34 @@ describe("enrollment access migration", () => {
     });
   });
 });
+
+describe("catalogue release feed migration", () => {
+  const names = migrationNames();
+  const createMigrations = names.filter((name) =>
+    readMigration(name).includes("CREATE TABLE `catalogue_release`"),
+  );
+
+  it("is created by exactly one migration", () => {
+    expect(createMigrations).toHaveLength(1);
+  });
+
+  it("is not recreated by the merge migration", () => {
+    for (const name of names.filter((candidate) => candidate > createMigrations[0]!))
+      expect(readMigration(name), name).not.toContain("CREATE TABLE `catalogue_release`");
+  });
+
+  it("ships the tables and indexes in the final snapshot", () => {
+    const snapshot = readSnapshot(names.at(-1)!);
+    const tables = new Set(
+      snapshot.ddl.filter((entry) => entry.entityType === "tables").map((entry) => entry.name),
+    );
+    const indexes = new Set(
+      snapshot.ddl.filter((entry) => entry.entityType === "indexes").map((entry) => entry.name),
+    );
+
+    expect(tables).toContain("catalogue_release");
+    expect(tables).toContain("catalogue_feed_run");
+    expect(indexes).toContain("catalogue_release_version_unique");
+    expect(indexes).toContain("catalogue_release_source_last_seen_idx");
+  });
+});

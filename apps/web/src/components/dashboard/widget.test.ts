@@ -17,7 +17,9 @@ import type {
   DashboardWidgetConfig,
 } from "@mattrax/enterprise-domain/client";
 import { asFake, recorder } from "../../../../../packages/config/testing/recorder.ts";
+import { installGlobals } from "../../../../../packages/config/testing/globals.ts";
 import {
+  WIDGET_TABLE_ROW_HEIGHT,
   createDashboardWidgetConfigResolver,
   DashboardWidgetBatchProvider,
   DashboardWidgetServicesProvider,
@@ -27,6 +29,7 @@ import {
   dashboardWidgetRequestChunks,
   useDashboardWidgetBatch,
 } from "./widget";
+import { TABLE_HEADER_HEIGHT } from "~/components/mdm/table-render-window";
 import type { DashboardWidgetServices } from "./widget";
 
 type CapturedQuery = {
@@ -238,7 +241,7 @@ describe("dashboard widget config decoding", () => {
     expect(decode).toHaveBeenCalledTimes(2);
   });
 
-  it("decodes once for a 200-row, nine-column table with no per-cell decode", () => {
+  it("bounds the mounted cells of a 200-row, nine-column table", () => {
     const probe = countedConfig();
 
     dashboardWidgetQueryRequest(widget({ config: probe.config }));
@@ -256,11 +259,160 @@ describe("dashboard widget config decoding", () => {
       ),
     );
 
-    expect(html.match(/<td/g)).toHaveLength(1_800);
+    // The card is clipped, so only the measured window is mounted. 24 rows is
+    // the hard cap; a nine-column table therefore stays far below 1,800 cells.
+    const cells = html.match(/<td/g) ?? [];
+
+    expect(cells.length).toBeGreaterThan(0);
+    expect(cells.length).toBeLessThanOrEqual(24 * COLUMNS.length);
     expect(html).toContain('scope="col"');
     expect(html).toContain("Devices matching this widget");
+    expect(html).toContain('aria-rowcount="201"');
     expect(text).toContain("200 of 200 rows");
     expect(accesses).toEqual(probe.accesses);
+  });
+
+  it("uses measured row heights when the observer reports taller rows", () => {
+    class StubResizeObserver {
+      static instances: StubResizeObserver[] = [];
+      readonly targets = new Set<Element>();
+
+      constructor(readonly callback: ResizeObserverCallback) {
+        StubResizeObserver.instances.push(this);
+      }
+
+      observe(target: Element) {
+        this.targets.add(target);
+      }
+
+      unobserve(target: Element) {
+        this.targets.delete(target);
+      }
+
+      disconnect() {
+        this.targets.clear();
+      }
+    }
+
+    const restore = installGlobals({ ResizeObserver: StubResizeObserver });
+    const container = document.createElement("div");
+
+    document.body.append(container);
+
+    try {
+      cleanups.push(
+        render(
+          () =>
+            withServices(() =>
+              createComponent(DashboardWidgetView, {
+                widget: widget(),
+                tenantId: "tenant-1",
+                batch,
+              }),
+            ),
+          container,
+        ),
+      );
+      flush();
+
+      const rowObserver = StubResizeObserver.instances.find((observer) =>
+        [...observer.targets].some(
+          (target) => (target as HTMLElement).dataset.widgetRowId !== undefined,
+        ),
+      );
+
+      expect(rowObserver).toBeTruthy();
+
+      // Every initially mounted row becomes 60px tall, as a wrapped cell would.
+      rowObserver!.callback(
+        [...rowObserver!.targets].map((target) =>
+          asFake<ResizeObserverEntry>({
+            target,
+            contentRect: asFake<DOMRectReadOnly>({
+              height: 60,
+              width: 200,
+              top: 0,
+              left: 0,
+              bottom: 60,
+              right: 200,
+              x: 0,
+              y: 0,
+            }),
+            borderBoxSize: [],
+            contentBoxSize: [],
+            devicePixelContentBoxSize: [],
+          }),
+        ),
+        asFake<ResizeObserver>(rowObserver!),
+      );
+      flush();
+
+      const viewport = container.querySelector<HTMLElement>("[data-widget-table-viewport]")!;
+
+      viewport.scrollTop = TABLE_HEADER_HEIGHT + 60 * 6;
+      viewport.dispatchEvent(new Event("scroll"));
+      flush();
+
+      const first = container.querySelector("tbody tr[aria-rowindex]");
+
+      // Six 60px rows scrolled away, four rows of overscan: row 2 is first.
+      // The 28px fallback would have placed the window much later (row 8).
+      expect(Number(first?.getAttribute("aria-rowindex"))).toBe(4);
+    } finally {
+      restore();
+      StubResizeObserver.instances = [];
+    }
+  });
+
+  it("keeps the row window aligned when the header scrolls away", () => {
+    const container = document.createElement("div");
+
+    document.body.append(container);
+    cleanups.push(
+      render(
+        () =>
+          withServices(() =>
+            createComponent(DashboardWidgetView, {
+              widget: widget(),
+              tenantId: "tenant-1",
+              batch,
+            }),
+          ),
+        container,
+      ),
+    );
+    flush();
+
+    const viewport = container.querySelector<HTMLElement>("[data-widget-table-viewport]");
+    expect(viewport).toBeTruthy();
+
+    // Scroll past the header and five rows. The window must start at row 1
+    // (five visible minus overscan), not row 2: the scroll offset includes the
+    // header but the row offsets do not.
+    viewport!.scrollTop = TABLE_HEADER_HEIGHT + WIDGET_TABLE_ROW_HEIGHT * 5;
+    viewport!.dispatchEvent(new Event("scroll"));
+    flush();
+
+    const first = container.querySelector("tbody tr[aria-rowindex]");
+
+    expect(Number(first?.getAttribute("aria-rowindex"))).toBe(3);
+  });
+
+  it("keeps every row mounted below the virtualization threshold", () => {
+    const small = rows.slice(0, 9);
+
+    const { html, text } = renderHtml(() =>
+      withServices(() =>
+        createComponent(DashboardWidgetView, {
+          widget: widget({ config: { dataset: "devices", columns: COLUMNS, limit: 9 } }),
+          tenantId: "tenant-1",
+          batch: batchOf({ total: 9, rows: small, buckets: [] }),
+        }),
+      ),
+    );
+
+    expect(html.match(/<td/g)).toHaveLength(9 * COLUMNS.length);
+    expect(text).toContain("9 of 9 rows");
   });
 
   it("degrades a widget whose stored config predates the typed fields", () => {

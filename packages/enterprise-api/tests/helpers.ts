@@ -256,6 +256,13 @@ export type TestDb = EnterpriseDb & {
   readonly query: any;
   /** Every write builder the service executed, from the pool or a transaction. */
   readonly writes: Array<{ readonly operation: WriteOperation; readonly table: string }>;
+  /** Every select the service executed, with the predicate and columns it asked for. */
+  readonly reads: Array<{
+    readonly table: string;
+    readonly sql: string;
+    readonly projection: string;
+    readonly params: ReadonlyArray<unknown>;
+  }>;
   /** Pool writes attempted while a transaction was open (a test failure). */
   readonly transactionViolations: Error[];
   failNextWrite(
@@ -1072,6 +1079,12 @@ const unprefix = (row: Row) =>
 class SelectBuilder {
   private readonly store: Store;
   private readonly fields?: any;
+  private readonly record?: (read: {
+    table: string;
+    sql: string;
+    projection: string;
+    params: ReadonlyArray<unknown>;
+  }) => void;
   private table = "";
   private joins: Array<{ table: string; on?: any; kind: "inner" | "left" }> = [];
   private condition: any;
@@ -1081,10 +1094,21 @@ class SelectBuilder {
   private group: Array<{ table: string; name: string }> = [];
   private havingCondition: any;
   private subquery?: SelectBuilder;
+  private setOperators: Array<{ builder: SelectBuilder; all: boolean }> = [];
 
-  constructor(store: Store, fields?: any) {
+  constructor(
+    store: Store,
+    fields?: any,
+    record?: (read: {
+      table: string;
+      sql: string;
+      projection: string;
+      params: ReadonlyArray<unknown>;
+    }) => void,
+  ) {
     this.store = store;
     this.fields = fields;
+    this.record = record;
   }
 
   from(table: any) {
@@ -1118,6 +1142,20 @@ class SelectBuilder {
 
   innerJoin(table: any, on?: any) {
     this.joins.push({ table: tableName(table), on, kind: "inner" });
+
+    return this;
+  }
+
+  /** `UNION` between two selects; the fake deduplicates the projected rows. */
+  union(builder: SelectBuilder) {
+    this.setOperators.push({ builder, all: false });
+
+    return this;
+  }
+
+  /** `UNION ALL` keeps duplicate projected rows, unlike {@link union}. */
+  unionAll(builder: SelectBuilder) {
+    this.setOperators.push({ builder, all: true });
 
     return this;
   }
@@ -1248,6 +1286,29 @@ class SelectBuilder {
   }
 
   private execute() {
+    // Record the compiled predicate and projection, not the in-memory scan.
+    // The fake always walks its arrays, so SQL shape is the only honest proxy
+    // for the work a real database would do.
+    const compiledCondition = queryFor(this.condition);
+
+    this.record?.({
+      table: this.table,
+      sql: compiledCondition?.sql ?? "",
+      params: compiledCondition?.params ?? [],
+      projection: this.fields
+        ? Object.values(this.fields)
+            .map((field: any) => {
+              const compiled = queryFor(field)?.sql;
+
+              if (compiled) return compiled;
+
+              return isColumnChunk(field) ? `"${columnTable(field)}"."${columnName(field)}"` : "";
+            })
+            .filter(Boolean)
+            .join(", ")
+        : "*",
+    });
+
     const source = this.subquery ? this.subquery.execute() : (this.store[this.table] ?? []);
     let rows: Row[];
 
@@ -1297,6 +1358,28 @@ class SelectBuilder {
 
         return projected;
       });
+    }
+
+    if (this.setOperators.length > 0) {
+      const combined = [...rows];
+
+      for (const operator of this.setOperators) combined.push(...operator.builder.execute());
+
+      // SQL UNION deduplicates the projected rows; UNION ALL keeps them. Only
+      // prefix search uses this, where every branch selects just `id`.
+      if (this.setOperators.some((operator) => !operator.all)) {
+        const seen = new Set<string>();
+
+        rows = combined.filter((row) => {
+          const key = JSON.stringify(row);
+
+          if (seen.has(key)) return false;
+
+          seen.add(key);
+
+          return true;
+        });
+      } else rows = combined;
     }
 
     if (this.order.length > 0)
@@ -1530,6 +1613,20 @@ export const makeDb = (initial: Partial<Store> = {}): TestDb => {
 
   const failures: Array<WriteFailureRule> = [];
   const writes: Array<{ readonly operation: WriteOperation; readonly table: string }> = [];
+  const reads: Array<{
+    readonly table: string;
+    readonly sql: string;
+    readonly projection: string;
+    readonly params: ReadonlyArray<unknown>;
+  }> = [];
+  const recordRead = (read: {
+    table: string;
+    sql: string;
+    projection: string;
+    params: ReadonlyArray<unknown>;
+  }) => {
+    reads.push(read);
+  };
   const beforeWrite: BeforeWrite = (operation, table) => {
     writes.push({ operation, table });
 
@@ -1562,7 +1659,7 @@ export const makeDb = (initial: Partial<Store> = {}): TestDb => {
     insert: (table: any) => new InsertBuilder(store, tableName(table), beforeWrite),
     update: (table: any) => new UpdateBuilder(store, tableName(table), beforeWrite),
     delete: (table: any) => new DeleteBuilder(store, tableName(table), beforeWrite),
-    select: (fields?: any) => new SelectBuilder(store, fields),
+    select: (fields?: any) => new SelectBuilder(store, fields, recordRead),
   };
 
   const runTransaction = <A, E, R>(
@@ -1588,6 +1685,7 @@ export const makeDb = (initial: Partial<Store> = {}): TestDb => {
   const tx: any = {
     store,
     query,
+    reads,
     ...writers,
     transaction: runTransaction,
   };
@@ -1620,6 +1718,7 @@ export const makeDb = (initial: Partial<Store> = {}): TestDb => {
     store,
     query: poolQuery,
     writes,
+    reads,
     transactionViolations: violations,
     insert: (table: any) => {
       poolWrite("insert");
@@ -1649,7 +1748,7 @@ export const makeDb = (initial: Partial<Store> = {}): TestDb => {
     },
     select: (fields?: any) => {
       poolRead("select");
-      return new SelectBuilder(store, fields);
+      return new SelectBuilder(store, fields, recordRead);
     },
     // The fake cannot execute arbitrary SQL. A caller that wants the set-based
     // policy aggregate must opt in explicitly; otherwise it uses the resolver.
