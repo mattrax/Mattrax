@@ -10,6 +10,7 @@
     "./paths": "./src/paths.ts",
     "./csv": "./src/csv.ts",
     "./admx": "./src/admx/index.ts",
+    "./http": "./src/Http/index.ts",
     "./package.json": "./package.json"
   },
   "dependencies": {
