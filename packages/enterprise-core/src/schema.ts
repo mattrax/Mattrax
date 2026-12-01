@@ -3545,9 +3545,13 @@ export const deviceApplication = mysqlTable(
   },
   (table) => [
     primaryKey({ columns: [table.deviceId, table.bundleId] }),
-    // Inventory lists group a tenant's rows by bundle id in SQL, so the
-    // tenant-wide aggregate needs the group column covered in the same index.
-    index("device_application_organization_bundle_idx").on(table.organizationId, table.bundleId),
+    // Inventory lists group by bundle id and pick each bundle's newest report,
+    // so the index carries the report timestamp after the group key.
+    index("device_application_organization_bundle_reported_idx").on(
+      table.organizationId,
+      table.bundleId,
+      table.lastReportedAt,
+    ),
   ],
 );
 

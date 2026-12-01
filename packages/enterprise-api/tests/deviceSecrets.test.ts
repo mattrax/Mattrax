@@ -349,6 +349,86 @@ describe("installed application inventory", () => {
     ).rejects.toBeInstanceOf(EnterpriseNotFound);
   });
 
+  it("reads one representative row per bundle and orders null names by id", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    const now = new Date("2026-11-01T12:00:00.000Z");
+
+    const app = (
+      deviceId: string,
+      bundleId: string,
+      name: string | null,
+      reportedAt: Date,
+      version: string,
+    ) => ({
+      deviceId,
+      organizationId: tenant.id,
+      bundleId,
+      name,
+      version,
+      shortVersion: version,
+      bundleSize: 100,
+      dynamicSize: 50,
+      hasUpdateAvailable: false,
+      isManaged: true,
+      lastReportedAt: reportedAt,
+    });
+
+    // Fifty reports per bundle: a representative read must still return one
+    // row per bundle, not one per device-application pair.
+    for (let index = 0; index < 50; index++) {
+      db.store.device_application.push(
+        app(`alpha-${index}`, "com.example.Alpha", "Alpha", now, "1.0"),
+        app(`zulu-${index}`, "com.example.Zulu", null, now, "2.0"),
+      );
+    }
+
+    db.store.device_application.push(
+      app("alpha-newest", "com.example.Alpha", "Alpha", new Date(now.getTime() + 60_000), "3.0"),
+    );
+
+    // Capture the size of the representative query (it selects version but is
+    // not the windowed subquery).
+    const representativeSizes: number[] = [];
+    const select = db.select.bind(db) as (fields?: any) => any;
+
+    (db as any).select = (fields?: any) => {
+      const builder = select(fields);
+      const execute = builder.execute.bind(builder);
+
+      builder.execute = () => {
+        const rows = execute();
+
+        if (fields && "version" in fields && !("rn" in fields))
+          representativeSizes.push(rows.length);
+
+        return rows;
+      };
+
+      return builder;
+    };
+
+    const inventory = await runEffect(
+      service.getApplicationInventory(request(headers), tenant.id, {}),
+    );
+
+    expect(inventory.total).toBe(2);
+    // Null-named bundles sort by their bundle id (after "Alpha"), not first.
+    expect(inventory.applications.map((row: any) => row.bundleId)).toEqual([
+      "com.example.Alpha",
+      "com.example.Zulu",
+    ]);
+    expect(inventory.applications[0]).toMatchObject({ name: "Alpha", version: "3.0" });
+    expect(inventory.applications[1]).toMatchObject({ name: null, version: "2.0" });
+
+    // One row per bundle, not fifty (or fifty-one).
+    expect(representativeSizes).toEqual([2]);
+  });
+
   it("supports search, managed and update filters", async () => {
     const { db, service, headers } = await makeContext();
 

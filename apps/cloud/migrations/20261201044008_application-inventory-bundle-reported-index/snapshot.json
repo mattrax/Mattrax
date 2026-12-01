@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "mysql",
-  "id": "66a5ec00-c0d7-42dc-9ab2-65e4b614f08b",
+  "id": "49ba395a-6797-4f41-bd23-e443dc9cb4f9",
   "prevIds": [
     "fd839c0b-d48b-4486-95b9-83a0b39f2dc6"
   ],
@@ -26152,7 +26152,7 @@
     },
     {
       "table": "device_application",
-      "name": "device_application_organization_bundle_idx",
+      "name": "device_application_organization_bundle_reported_idx",
       "columns": [
         {
           "value": "organization_id",
@@ -26160,6 +26160,10 @@
         },
         {
           "value": "bundle_id",
+          "isExpression": false
+        },
+        {
+          "value": "last_reported_at",
           "isExpression": false
         }
       ],

@@ -1,4 +1,5 @@
 import { Effect, Layer, Schema } from "effect";
+import { sql } from "drizzle-orm";
 import { HttpRouter, HttpServerRequest } from "effect/http";
 import { HttpClient } from "effect/http";
 import { R2 } from "@mattrax/enterprise-core";
@@ -644,6 +645,28 @@ const aggregateValue = (field: any, rows: Row[]): RowValue | undefined => {
   if (distinct)
     return new Set(rows.map((row) => comparable(rowValue(row, distinct[1], distinct[2])))).size;
 
+  // `max(coalesce(name, bundle_id))` is the inventory sort key, so unnamed
+  // bundles sort by their id rather than first.
+  const coalesced =
+    /^max\(coalesce\("([^"]+)"\."([^"]+)",\s*"([^"]+)"\."([^"]+)"\)\)$/i.exec(sql);
+
+  if (coalesced) {
+    let best: Comparable | undefined;
+    let bestValue: RowValue = null;
+
+    for (const row of rows) {
+      const value = rowValue(row, coalesced[1], coalesced[2]) ?? rowValue(row, coalesced[3], coalesced[4]);
+      const normalized = comparable(value);
+
+      if (best === undefined || compareComparable(normalized, best) > 0) {
+        best = normalized;
+        bestValue = value;
+      }
+    }
+
+    return bestValue;
+  }
+
   const minMax = /^(max|min)\("([^"]+)"\."([^"]+)"\)$/i.exec(sql);
 
   if (!minMax) return undefined;
@@ -757,24 +780,32 @@ const groupedConditionText = (
   if (andParts.length > 1)
     return andParts.every((part) => groupedConditionText(part, params, aggregates, rows));
 
-  const comparison = value.match(/^(.*?)\s*(<=|>=|<|>|=)\s*\$(\d+)$/);
+  const comparison = value.match(/^(.*?)\s*(<=|>=|<>|!=|<|>|=)\s*\$(\d+)$/);
 
-  if (!comparison) return true;
+  if (!comparison) throw new Error(`Unsupported grouped HAVING expression: ${value}`);
 
   const expression = normalizedSql(comparison[1]!);
-  const actual = aggregates.has(expression)
-    ? aggregates.get(expression)
-    : aggregateValueFromText(expression, rows);
+  let actual: RowValue | undefined;
+
+  if (aggregates.has(expression)) actual = aggregates.get(expression);
+  else {
+    actual = aggregateValueFromText(expression, rows);
+
+    if (actual === undefined)
+      throw new Error(`Unsupported grouped HAVING aggregate: ${expression}`);
+  }
+
   const expected = params[Number(comparison[3]) - 1];
   const operator = comparison[2]!;
 
-  if (operator === "=") {
-    if (actual === expected) return true;
+  if (operator === "=" || operator === "<>" || operator === "!=") {
+    const equal =
+      actual === expected ||
+      ((typeof actual === "boolean" || typeof expected === "boolean") &&
+        Number(actual) === Number(expected)) ||
+      compareComparable(comparable(actual), comparable(expected as RowValue)) === 0;
 
-    if (typeof actual === "boolean" || typeof expected === "boolean")
-      return Number(actual) === Number(expected);
-
-    return compareComparable(comparable(actual), comparable(expected as RowValue)) === 0;
+    return operator === "=" ? equal : !equal;
   }
 
   const order = compareComparable(comparable(actual), comparable(expected as RowValue));
@@ -905,7 +936,19 @@ class SelectBuilder {
 
   /** Used as `select(...).from(select(...).groupBy(...).as("alias"))`. */
   as(alias: string) {
-    return { __subquery: this, alias };
+    // Expose the projected fields like a Drizzle subquery does, so outer
+    // selects and conditions can name them (`ranked.rn`). Identifiers render
+    // as `"alias"."field"`, which the condition matcher understands.
+    return {
+      __subquery: this,
+      alias,
+      ...Object.fromEntries(
+        Object.keys(this.fields ?? {}).map((key) => [
+          key,
+          sql`${sql.identifier(alias)}.${sql.identifier(key)}`,
+        ]),
+      ),
+    };
   }
 
   innerJoin(table: any, on?: any) {
@@ -978,6 +1021,52 @@ class SelectBuilder {
     return this;
   }
 
+  /**
+   * Compute `ROW_NUMBER() OVER (PARTITION BY … ORDER BY … DESC)` fields over
+   * the filtered source rows. Only this window shape is used by the inventory
+   * representative query.
+   */
+  private windowRanks(rows: ReadonlyArray<Row>) {
+    const result = new Map<string, Map<Row, number>>();
+
+    for (const [key, field] of Object.entries(this.fields ?? {})) {
+      const text = normalizedSql(queryFor(field)?.sql ?? "");
+      const match =
+        /^row_number\(\) over \(partition by "([^"]+)"\."([^"]+)" order by "([^"]+)"\."([^"]+)" desc\)$/.exec(
+          text,
+        );
+
+      if (!match) continue;
+
+      const groups = new Map<string, Row[]>();
+
+      for (const row of rows) {
+        const groupKey = String(rowValue(row, match[1], match[2]));
+        const group = groups.get(groupKey) ?? [];
+
+        group.push(row);
+        groups.set(groupKey, group);
+      }
+
+      const ranks = new Map<Row, number>();
+
+      for (const group of groups.values()) {
+        const sorted = [...group].sort((left, right) =>
+          compareComparable(
+            comparable(rowValue(right, match[3], match[4])),
+            comparable(rowValue(left, match[3], match[4])),
+          ),
+        );
+
+        sorted.forEach((row, index) => ranks.set(row, index + 1));
+      }
+
+      result.set(key, ranks);
+    }
+
+    return result;
+  }
+
   /** Aggregate a bucket of rows for `groupBy`, keeping plain selected columns. */
   private projectGrouped(rows: Row[]) {
     const projected = project(this.fields, rows[0]);
@@ -1035,7 +1124,15 @@ class SelectBuilder {
           : [],
       );
     } else if (!(this.fields && "value" in this.fields && Object.keys(this.fields).length === 1)) {
-      rows = rows.map((row) => project(this.fields, row));
+      const windowRanks = this.windowRanks(rows);
+
+      rows = rows.map((row) => {
+        const projected = project(this.fields, row);
+
+        for (const [key, ranks] of windowRanks) projected[key] = ranks.get(row);
+
+        return projected;
+      });
     }
 
     if (this.order.length > 0)

@@ -7,6 +7,7 @@ import { Db, hasMfaFactor, schema as s } from "@mattrax/enterprise-core";
 import type { EnterpriseDb } from "@mattrax/enterprise-core";
 import {
   EnterpriseAuth,
+  hasPermission,
   REALTIME_SSE_CONTENT_TYPE,
   REALTIME_SSE_HEARTBEAT,
   encodeRealtimeSseEvent,
@@ -14,7 +15,6 @@ import {
   realtimeCursorFrom,
   realtimeEventFromRow,
 } from "@mattrax/enterprise-domain";
-import { hasPermission } from "@mattrax/enterprise-domain";
 import type { HeaderRecord, RealtimeEvent } from "@mattrax/enterprise-domain";
 import { loadTenantAccess } from "@mattrax/enterprise-identity";
 import { signToken, verifyToken } from "@mattrax/enterprise-tokens";

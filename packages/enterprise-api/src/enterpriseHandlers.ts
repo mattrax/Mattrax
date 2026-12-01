@@ -33386,12 +33386,16 @@ const createEnterpriseServiceImpl = ({
 
         const havingCondition = havingParts.length > 0 ? and(...havingParts) : undefined;
 
+        // Sort key, not display value: a null app name falls back to the
+        // bundle id so unnamed bundles do not sort ahead of named ones.
+        const sortName = sql<string | null>`max(coalesce(${schema.deviceApplication.name}, ${bundleId}))`;
+
         const grouped = db
           .select({
             bundleId,
-            // Only used to order groups by name; display metadata comes from
-            // the newest report below.
-            name: highest<string>(schema.deviceApplication.name),
+            // Used only for ordering; display metadata comes from the newest
+            // report below.
+            name: sortName,
             isManaged,
             hasUpdateAvailable,
             lastReportedAt,
@@ -33405,35 +33409,52 @@ const createEnterpriseServiceImpl = ({
         const pageQuery = havingCondition ? grouped.having(havingCondition) : grouped;
 
         const rows = yield* pageQuery
-          .orderBy(asc(sql`max(${schema.deviceApplication.name})`), asc(bundleId))
+          .orderBy(asc(sortName), asc(bundleId))
           .limit(limit)
           .offset(offset);
 
         // Representative metadata comes from the newest report for each bundle
         // on this page, not from max(): strings max() lexicographically, so
         // "9.4" would beat "10.2" and an older version could be displayed.
+        //
+        // ROW_NUMBER bounds the read to one row per bundle. Filtering the page
+        // bundle ids and then sorting every pair in application code would
+        // materialise the whole page's inventory again.
         const pageBundleIds = rows.map((row) => row.bundleId);
+
+        const rankedApplications = db
+          .select({
+            bundleId: schema.deviceApplication.bundleId,
+            name: schema.deviceApplication.name,
+            version: schema.deviceApplication.version,
+            shortVersion: schema.deviceApplication.shortVersion,
+            publisher: schema.deviceApplication.publisher,
+            bundleSize: schema.deviceApplication.bundleSize,
+            dynamicSize: schema.deviceApplication.dynamicSize,
+            rn: sql<number>`row_number() over (partition by ${bundleId} order by ${schema.deviceApplication.lastReportedAt} desc)`,
+          })
+          .from(schema.deviceApplication)
+          .where(
+            and(
+              eq(schema.deviceApplication.organizationId, ctx.organization.id),
+              inArray(bundleId, pageBundleIds),
+            ),
+          )
+          .as("ranked_applications");
 
         const representativeRows = pageBundleIds.length
           ? yield* db
               .select({
-                bundleId: schema.deviceApplication.bundleId,
-                lastReportedAt: schema.deviceApplication.lastReportedAt,
-                name: schema.deviceApplication.name,
-                version: schema.deviceApplication.version,
-                shortVersion: schema.deviceApplication.shortVersion,
-                publisher: schema.deviceApplication.publisher,
-                bundleSize: schema.deviceApplication.bundleSize,
-                dynamicSize: schema.deviceApplication.dynamicSize,
+                bundleId: rankedApplications.bundleId,
+                name: rankedApplications.name,
+                version: rankedApplications.version,
+                shortVersion: rankedApplications.shortVersion,
+                publisher: rankedApplications.publisher,
+                bundleSize: rankedApplications.bundleSize,
+                dynamicSize: rankedApplications.dynamicSize,
               })
-              .from(schema.deviceApplication)
-              .where(
-                and(
-                  eq(schema.deviceApplication.organizationId, ctx.organization.id),
-                  inArray(schema.deviceApplication.bundleId, pageBundleIds),
-                ),
-              )
-              .orderBy(desc(schema.deviceApplication.lastReportedAt))
+              .from(rankedApplications)
+              .where(eq(rankedApplications.rn, 1))
           : [];
 
         const representative = new Map<string, (typeof representativeRows)[number]>();
