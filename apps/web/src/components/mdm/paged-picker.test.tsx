@@ -30,7 +30,7 @@ describe("mergePickerOptions", () => {
   it("keeps assigned ids that are not on the current page, deduped", () => {
     const known = new Map([["device-9", option("device-9", "Off page")]]);
     const merged = mergePickerOptions(
-      [option("device-1"), option("device-2")],
+      [option("device-1"), option("device-2"), option("device-2")],
       new Set(["device-2", "device-9", "device-missing"]),
       known,
     );
@@ -43,6 +43,7 @@ describe("mergePickerOptions", () => {
     ]);
     expect(merged[1]?.name).toBe("Off page");
     expect(merged[0]?.name).toBe("device-missing");
+    expect(merged[0]?.pinned).toBe(true);
   });
 
   it("does not duplicate a selected row that is already on the page", () => {
@@ -61,7 +62,7 @@ describe("PagedPicker", () => {
         search=""
         onSearch={() => {}}
         label="Search devices"
-        empty={<p data-testid="empty">No devices</p>}
+        emptyIdle={<p data-testid="empty">No devices</p>}
         hasMore={false}
       >
         {() => null}

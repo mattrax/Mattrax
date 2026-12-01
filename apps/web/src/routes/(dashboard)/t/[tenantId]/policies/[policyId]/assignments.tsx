@@ -27,6 +27,19 @@ import { preloadPageWithPermissions } from "~/lib/route-preload";
 import { queryClient } from "~/lib/query-client";
 import { ReadOnlyNotice, useCan } from "~/lib/permissions";
 
+/** Diff one assignment map against the saved rows, including off-page ids. */
+export const assignmentChanges = (
+  previousEntries: ReadonlyArray<readonly [string, "include" | "exclude"]>,
+  next: ReadonlyMap<string, "include" | "exclude">,
+) => {
+  const previous = new Map(previousEntries);
+
+  return {
+    assign: [...next].flatMap(([id, mode]) => (previous.get(id) === mode ? [] : [{ id, mode }])),
+    unassign: [...previous.keys()].filter((id) => !next.has(id)),
+  };
+};
+
 const precedence = [
   "A direct device exclude removes the policy, including group and user assignments.",
   "A direct device include beats any group include or group exclude.",
@@ -87,12 +100,12 @@ export default function PolicyAssignmentsPage() {
       view: "options",
       limit: 50,
     }),
-    enabled: devicePickerOpen(),
+    enabled: writable() && devicePickerOpen(),
   }));
 
   const users = useInfiniteQuery(() => ({
     ...enterpriseQueries.searchUsers(params.tenantId, { q: userTerm(), limit: 50 }),
-    enabled: userPickerOpen(),
+    enabled: writable() && userPickerOpen(),
   }));
 
   const userGroups = useInfiniteQuery(() => ({
@@ -100,7 +113,7 @@ export default function PolicyAssignmentsPage() {
       q: userGroupTerm(),
       limit: 50,
     }),
-    enabled: userGroupPickerOpen(),
+    enabled: writable() && userGroupPickerOpen(),
   }));
 
   const memberDetail = (count: number) => `${count} member${count === 1 ? "" : "s"}`;
@@ -118,14 +131,12 @@ export default function PolicyAssignmentsPage() {
 
   const userOptions = createMemo(() =>
     (users.isSuccess ? users.data.pages : []).flatMap((page) =>
-      page.users
-        .filter((user) => !user.disabled)
-        .map((user) => ({
-          id: user.id,
-          name: user.name,
-          detail: user.email,
-          badge: user.source,
-        })),
+      page.users.map((user) => ({
+        id: user.id,
+        name: user.name,
+        detail: user.email,
+        badge: user.source,
+      })),
     ),
   );
 
@@ -222,18 +233,6 @@ export default function PolicyAssignmentsPage() {
       setDirty(false);
     },
   );
-
-  const assignmentChanges = (
-    previousEntries: ReadonlyArray<readonly [string, "include" | "exclude"]>,
-    next: ReadonlyMap<string, "include" | "exclude">,
-  ) => {
-    const previous = new Map(previousEntries);
-
-    return {
-      assign: [...next].flatMap(([id, mode]) => (previous.get(id) === mode ? [] : [{ id, mode }])),
-      unassign: [...previous.keys()].filter((id) => !next.has(id)),
-    };
-  };
 
   const save = useMutation(() => ({
     mutationFn: () => {
@@ -449,7 +448,12 @@ export default function PolicyAssignmentsPage() {
                       <p class="text-xs text-muted-foreground">
                         Load the device list to change direct assignments.
                       </p>
-                      <Button size="xs" variant="outline" onClick={() => setDevicePickerOpen(true)}>
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={!writable()}
+                        onClick={() => setDevicePickerOpen(true)}
+                      >
                         Load devices
                       </Button>
                     </div>
@@ -470,11 +474,7 @@ export default function PolicyAssignmentsPage() {
                     loadingMore={devices.isFetchingNextPage}
                     loadMoreError={devices.isFetchNextPageError}
                     onLoadMore={() => {
-                      if (
-                        devices.hasNextPage &&
-                        !devices.isFetchingNextPage &&
-                        !devices.isFetchNextPageError
-                      )
+                      if (devices.hasNextPage && !devices.isFetchingNextPage)
                         void devices.fetchNextPage().catch(() => {});
                     }}
                     viewportHeight={384}
@@ -482,6 +482,11 @@ export default function PolicyAssignmentsPage() {
                     empty={
                       <p class="px-2.5 py-3 text-xs text-muted-foreground">
                         No devices match that search.
+                      </p>
+                    }
+                    emptyIdle={
+                      <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                        No devices enrolled yet.
                       </p>
                     }
                   >
@@ -577,7 +582,12 @@ export default function PolicyAssignmentsPage() {
                       <p class="text-xs text-muted-foreground">
                         Load the directory to change user assignments.
                       </p>
-                      <Button size="xs" variant="outline" onClick={() => setUserPickerOpen(true)}>
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={!writable()}
+                        onClick={() => setUserPickerOpen(true)}
+                      >
                         Load people
                       </Button>
                     </div>
@@ -598,11 +608,7 @@ export default function PolicyAssignmentsPage() {
                     loadingMore={users.isFetchingNextPage}
                     loadMoreError={users.isFetchNextPageError}
                     onLoadMore={() => {
-                      if (
-                        users.hasNextPage &&
-                        !users.isFetchingNextPage &&
-                        !users.isFetchNextPageError
-                      )
+                      if (users.hasNextPage && !users.isFetchingNextPage)
                         void users.fetchNextPage().catch(() => {});
                     }}
                     viewportHeight={320}
@@ -610,6 +616,11 @@ export default function PolicyAssignmentsPage() {
                     empty={
                       <p class="px-2.5 py-3 text-xs text-muted-foreground">
                         No directory users match that search.
+                      </p>
+                    }
+                    emptyIdle={
+                      <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                        No directory users yet. Sync a directory provider to add people.
                       </p>
                     }
                   >
@@ -667,6 +678,7 @@ export default function PolicyAssignmentsPage() {
                     <Button
                       size="xs"
                       variant="outline"
+                      disabled={!writable()}
                       onClick={() => setUserGroupPickerOpen(true)}
                     >
                       Load groups
@@ -689,11 +701,7 @@ export default function PolicyAssignmentsPage() {
                   loadingMore={userGroups.isFetchingNextPage}
                   loadMoreError={userGroups.isFetchNextPageError}
                   onLoadMore={() => {
-                    if (
-                      userGroups.hasNextPage &&
-                      !userGroups.isFetchingNextPage &&
-                      !userGroups.isFetchNextPageError
-                    )
+                    if (userGroups.hasNextPage && !userGroups.isFetchingNextPage)
                       void userGroups.fetchNextPage().catch(() => {});
                   }}
                   viewportHeight={320}
@@ -701,6 +709,11 @@ export default function PolicyAssignmentsPage() {
                   empty={
                     <p class="px-2.5 py-3 text-xs text-muted-foreground">
                       No directory groups match that search.
+                    </p>
+                  }
+                  emptyIdle={
+                    <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                      No directory groups synced yet.
                     </p>
                   }
                 >

@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
 import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { Button, Input } from "@mattrax/ui";
+import { Badge, Button, Input } from "@mattrax/ui";
 import { Search } from "~/components/ui/app-icons";
 import { QueryError } from "./common";
 import VirtualSelectionList from "./virtual-selection-list";
@@ -41,6 +41,8 @@ export type PickerOption = {
   readonly detail?: string;
   /** A short trailing label such as a platform or source. */
   readonly badge?: string;
+  /** Set on an assigned/selected row merged in from outside the current page. */
+  readonly pinned?: boolean;
 };
 
 export type PickerOptionIndex = ReturnType<typeof createPickerOptionIndex>;
@@ -82,19 +84,31 @@ export const mergePickerOptions = (
   selectedIds: ReadonlySet<string>,
   known: ReadonlyMap<string, PickerOption>,
 ): PickerOption[] => {
-  const present = new Set(options.map((option) => option.id));
+  const seen = new Set<string>();
+  const page = options.filter((option) => {
+    if (seen.has(option.id)) return false;
+    seen.add(option.id);
+
+    return true;
+  });
   const selected: PickerOption[] = [];
 
   for (const id of selectedIds) {
-    if (present.has(id)) continue;
+    if (seen.has(id)) continue;
     const option = known.get(id);
 
-    selected.push({ id, name: option?.name ?? id, detail: option?.detail, badge: option?.badge });
+    selected.push({
+      id,
+      name: option?.name ?? id,
+      detail: option?.detail,
+      badge: option?.badge,
+      pinned: true,
+    });
   }
 
   selected.sort((left, right) => left.name.localeCompare(right.name));
 
-  return [...selected, ...options];
+  return [...selected, ...page];
 };
 
 /**
@@ -120,14 +134,28 @@ export default function PagedPicker(props: {
   readonly loadingMore?: boolean;
   readonly loadMoreError?: boolean;
   readonly onLoadMore?: () => void;
+  /** Shown when a search returns no rows. */
   readonly empty?: JSX.Element;
+  /** Shown when the search box is empty and there are no rows. */
+  readonly emptyIdle?: JSX.Element;
   readonly viewportHeight?: number;
   readonly rowHeight?: number;
   readonly footer?: JSX.Element;
   readonly children: (option: PickerOption) => JSX.Element;
 }) {
-  const shown = createMemo(() => props.options.length);
-  const total = createMemo(() => Math.max(props.total ?? 0, props.options.length));
+  const options = createMemo(() => {
+    const seen = new Set<string>();
+
+    return props.options.filter((option) => {
+      if (seen.has(option.id)) return false;
+      seen.add(option.id);
+
+      return true;
+    });
+  });
+  const shown = createMemo(() => options().length);
+  const total = createMemo(() => props.total ?? 0);
+  const pinned = createMemo(() => options().filter((option) => option.pinned).length);
   const filtered = createMemo(() => props.search.trim().length > 0);
 
   return (
@@ -153,44 +181,63 @@ export default function PagedPicker(props: {
         when={!props.loading || shown() > 0}
         fallback={<div class="h-24 animate-pulse rounded-lg bg-muted/40" />}
       >
-        <div class="rounded-lg border border-border">
-          <VirtualSelectionList
-            items={props.options}
-            viewportHeight={props.viewportHeight}
-            rowHeight={props.rowHeight}
-            empty={
-              props.empty ?? (
-                <p class="px-2.5 py-3 text-xs text-muted-foreground">
-                  {filtered() ? "No matches for that search." : "Nothing to choose from yet."}
-                </p>
-              )
-            }
-          >
-            {props.children}
-          </VirtualSelectionList>
-        </div>
-        <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-          <span aria-live="polite">
-            {shown() === total() ? `${total()} shown` : `${shown()} of ${total()} shown`}
-            <Show when={props.fetching && !props.loadingMore}>
-              <span class="ml-1.5">Searching…</span>
-            </Show>
-          </span>
-          <Show when={props.hasMore}>
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={props.loadingMore}
-              onClick={() => props.onLoadMore?.()}
+        <Show when={shown() > 0 || !props.error}>
+          <div class="rounded-lg border border-border">
+            <VirtualSelectionList
+              items={options()}
+              viewportHeight={props.viewportHeight}
+              rowHeight={props.rowHeight}
+              empty={
+                filtered()
+                  ? (props.empty ?? (
+                      <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                        No matches for that search.
+                      </p>
+                    ))
+                  : (props.emptyIdle ?? (
+                      <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                        Nothing to choose from yet.
+                      </p>
+                    ))
+              }
             >
-              {props.loadingMore ? "Loading…" : "Load more"}
-            </Button>
+              {(option) => (
+                <div class="flex w-full items-center gap-2">
+                  <div class="min-w-0 flex-1">{props.children(option)}</div>
+                  <Show when={option.pinned}>
+                    <Badge variant="outline" class="mr-2 shrink-0 text-xs">
+                      Selected
+                    </Badge>
+                  </Show>
+                </div>
+              )}
+            </VirtualSelectionList>
+          </div>
+          <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+            <span aria-live="polite">
+              {shown()} shown
+              <Show when={total() > shown()}> of {total()}</Show>
+              <Show when={pinned() > 0}> · {pinned()} selected</Show>
+              <Show when={props.fetching && !props.loadingMore}>
+                <span class="ml-1.5">Searching…</span>
+              </Show>
+            </span>
+            <Show when={props.hasMore}>
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={props.loadingMore}
+                onClick={() => props.onLoadMore?.()}
+              >
+                {props.loadingMore ? "Loading…" : props.loadMoreError ? "Retry" : "Load more"}
+              </Button>
+            </Show>
+          </div>
+          <Show when={props.loadMoreError}>
+            <p class="text-xs text-destructive">Could not load more rows. Try again.</p>
           </Show>
-        </div>
-        <Show when={props.loadMoreError}>
-          <p class="text-xs text-destructive">Could not load more rows. Try again.</p>
+          {props.footer}
         </Show>
-        {props.footer}
       </Show>
     </div>
   );

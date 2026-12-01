@@ -284,16 +284,17 @@ export default function NewGroupPage() {
                     loadingMore={directoryGroups.isFetchingNextPage}
                     loadMoreError={directoryGroups.isFetchNextPageError}
                     onLoadMore={() => {
-                      if (
-                        directoryGroups.hasNextPage &&
-                        !directoryGroups.isFetchingNextPage &&
-                        !directoryGroups.isFetchNextPageError
-                      )
+                      if (directoryGroups.hasNextPage && !directoryGroups.isFetchingNextPage)
                         void directoryGroups.fetchNextPage().catch(() => {});
                     }}
                     viewportHeight={192}
                     rowHeight={32}
                     empty={
+                      <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                        No directory groups match that search.
+                      </p>
+                    }
+                    emptyIdle={
                       <p class="px-2.5 py-3 text-xs text-muted-foreground">
                         No directory groups are synced yet. Connect Entra ID or SCIM in Settings
                         first.
@@ -328,6 +329,12 @@ export default function NewGroupPage() {
                     onChange={setRules}
                     groups={groupList.data?.pages[0]?.groups ?? []}
                   />
+                  <Show when={(groupList.data?.pages[0]?.total ?? 0) > 200}>
+                    <p class="mt-2 text-xs text-muted-foreground">
+                      The group picker offers the first 200 groups. Use the group's id in an
+                      advanced condition for a larger tenant.
+                    </p>
+                  </Show>
                 </div>
               </Show>
               <ErrorText error={create.error} />
@@ -401,11 +408,7 @@ export default function NewGroupPage() {
                       loadingMore={deviceList.isFetchingNextPage}
                       loadMoreError={deviceList.isFetchNextPageError}
                       onLoadMore={() => {
-                        if (
-                          deviceList.hasNextPage &&
-                          !deviceList.isFetchingNextPage &&
-                          !deviceList.isFetchNextPageError
-                        )
+                        if (deviceList.hasNextPage && !deviceList.isFetchingNextPage)
                           void deviceList.fetchNextPage().catch(() => {});
                       }}
                       viewportHeight={256}
@@ -413,6 +416,11 @@ export default function NewGroupPage() {
                       empty={
                         <p class="px-2.5 py-3 text-xs text-muted-foreground">
                           No devices match that search.
+                        </p>
+                      }
+                      emptyIdle={
+                        <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                          No devices enrolled yet.
                         </p>
                       }
                     >
@@ -474,11 +482,7 @@ export default function NewGroupPage() {
                     loadingMore={policyList.isFetchingNextPage}
                     loadMoreError={policyList.isFetchNextPageError}
                     onLoadMore={() => {
-                      if (
-                        policyList.hasNextPage &&
-                        !policyList.isFetchingNextPage &&
-                        !policyList.isFetchNextPageError
-                      )
+                      if (policyList.hasNextPage && !policyList.isFetchingNextPage)
                         void policyList.fetchNextPage().catch(() => {});
                     }}
                     viewportHeight={256}
@@ -487,6 +491,9 @@ export default function NewGroupPage() {
                       <p class="px-2.5 py-3 text-xs text-muted-foreground">
                         No policies match that search.
                       </p>
+                    }
+                    emptyIdle={
+                      <p class="px-2.5 py-3 text-xs text-muted-foreground">No policies yet.</p>
                     }
                   >
                     {(option) => (

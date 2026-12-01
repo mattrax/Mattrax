@@ -26,6 +26,11 @@ import { EffectivePolicyResponse } from "@mattrax/enterprise-domain/client";
 import type { DeviceCommandPayload } from "./command-payload";
 import type { LostModeState } from "./lost-mode";
 import { settledQueryData } from "~/lib/settled-query-data";
+import {
+  createDebouncedSignal,
+  createPickerOptionIndex,
+  mergePickerOptions,
+} from "~/components/mdm/paged-picker";
 
 const decodeEffectivePolicy = Schema.decodeUnknownOption(EffectivePolicyResponse);
 import type { GroupMembership, GroupMembershipState } from "./device-detail-ui";
@@ -52,10 +57,54 @@ export function useDeviceUsers(scope: DeviceControllerScope) {
     scope.enterpriseQueries.deviceUsers(scope.tenantId, scope.deviceId),
   );
 
-  const directory = useQuery(() => scope.enterpriseQueries.directory(scope.tenantId));
+  const [userSearch, setUserSearch] = createSignal("");
+  const userTerm = createDebouncedSignal(userSearch);
+  const directory = useInfiniteQuery(() => ({
+    ...scope.enterpriseQueries.searchUsers(scope.tenantId, {
+      q: userTerm(),
+      limit: 50,
+    }),
+    enabled: Boolean(scope.tenantId),
+  }));
   const [selectedUsers, setSelectedUsers] = createSignal<Set<string>>(new Set());
   const [usersMessage, setUsersMessage] = createSignal<string | null>(null);
   const [usersDirty, setUsersDirty] = createSignal(false);
+
+  const userOptions = createMemo(() =>
+    (directory.isSuccess ? directory.data.pages : []).flatMap((page) =>
+      page.users.map((user) => ({
+        id: user.id,
+        name: user.name,
+        detail: user.email,
+        badge: user.source,
+      })),
+    ),
+  );
+  const userIndex = createPickerOptionIndex();
+  createEffect(
+    () => userOptions(),
+    (options) => {
+      userIndex.remember(options);
+    },
+  );
+  createEffect(
+    () => settledQueryData(deviceUsers)?.users,
+    (users) => {
+      if (!users) return;
+      userIndex.remember(
+        users.map((user) => ({ id: user.id, name: user.name, detail: user.email })),
+      );
+    },
+  );
+
+  const directoryUsers = createMemo(() =>
+    mergePickerOptions(userOptions(), selectedUsers(), userIndex.known()),
+  );
+  const directoryTotal = () => directory.data?.pages.at(-1)?.total;
+  const loadMoreUsers = () => {
+    if (directory.hasNextPage && !directory.isFetchingNextPage)
+      void directory.fetchNextPage().catch(() => {});
+  };
 
   createEffect(
     () => settledQueryData(deviceUsers),
@@ -100,6 +149,11 @@ export function useDeviceUsers(scope: DeviceControllerScope) {
   return {
     deviceUsers,
     directory,
+    directoryUsers,
+    directoryTotal,
+    userSearch,
+    setUserSearch,
+    loadMoreUsers,
     selectedUsers,
     usersMessage,
     usersDirty,
@@ -1104,14 +1158,15 @@ export function useDeviceScope(
 
   const membershipState = () => optimisticMemberships() ?? settledQueryData(groupMemberships);
 
+  // One bounded, searchable page instead of the whole tenant group list.
   const groupDirectory = useQuery(() => ({
-    queryKey: enterpriseKeys.list(scope.tenantId, "group"),
-    queryFn: () => scope.enterprise.list(scope.tenantId, "group"),
+    queryKey: enterpriseKeys.entitySearch(scope.tenantId, "group", { limit: 200 }),
+    queryFn: () => scope.enterprise.searchGroups(scope.tenantId, { limit: 200 }),
     enabled: options.directoryEnabled(),
   }));
 
   const knownGroup = (id: string) =>
-    settledQueryData(groupDirectory)?.rows.find((group) => group.id === id);
+    settledQueryData(groupDirectory)?.groups.find((group) => group.id === id);
 
   const membershipRows = () =>
     (membershipState()?.groups ?? []).map((group) => ({
@@ -1122,7 +1177,7 @@ export function useDeviceScope(
   const assignedGroupIds = () => new Set((membershipState()?.groups ?? []).map((g) => g.id));
 
   const joinableGroups = () =>
-    (settledQueryData(groupDirectory)?.rows ?? []).filter(
+    (settledQueryData(groupDirectory)?.groups ?? []).filter(
       (group) =>
         group.kind !== "dynamic" && !group.directoryGroupId && !assignedGroupIds().has(group.id),
     );

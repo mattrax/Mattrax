@@ -54,6 +54,26 @@ import { enterpriseQueries } from "~/lib/enterprise";
 
 const decodeGroupNode = Schema.decodeUnknownOption(GroupNode);
 
+/** Directory membership is a mode of its own until a link is saved. */
+export const groupMembershipMode = (directoryMode: boolean, kind: DynamicGroupKind) =>
+  directoryMode ? ("directory" as const) : kind;
+
+/**
+ * The header field that links this group to a directory group, or an empty
+ * patch when the link did not change. A null value clears the link.
+ */
+export const directoryLinkPatch = (
+  currentId: string | null | undefined,
+  directoryMode: boolean,
+  nextId: string | null,
+): { readonly directoryGroupId?: string | null } => {
+  const current = currentId ?? null;
+
+  if (!directoryMode) return current === null ? {} : { directoryGroupId: null };
+
+  return nextId === current ? {} : { directoryGroupId: nextId };
+};
+
 const decodeAssignmentMode = Schema.decodeUnknownOption(Schema.Literals(["include", "exclude"]));
 
 /** Header fields a save sends, limited to the ones that actually changed. */
@@ -228,6 +248,8 @@ export default function GroupDetailPage() {
   const [notes, setNotes] = createSignal("");
   const [kind, setKind] = createSignal<DynamicGroupKind>("manual");
   const [directoryGroupId, setDirectoryGroupId] = createSignal<string | null>(null);
+  const [directoryMode, setDirectoryMode] = createSignal(false);
+  const [directoryAutoSelect, setDirectoryAutoSelect] = createSignal(false);
   const [rules, setRules] = createSignal<DynamicGroupRules>({ version: 1 });
   const [deviceIds, setDeviceIds] = createSignal<Set<string>>(new Set());
   const [policyModes, setPolicyModes] = createSignal<Map<string, "include" | "exclude">>(new Map());
@@ -266,6 +288,8 @@ export default function GroupDetailPage() {
         setNotes(row.notes ?? "");
         setKind(row.kind ?? "manual");
         setDirectoryGroupId(row.directoryGroupId ?? null);
+        setDirectoryMode(Boolean(row.directoryGroupId));
+        setDirectoryAutoSelect(false);
         setRules(row.rules ?? { version: 1 });
         setDeviceIds(savedManualDeviceIds());
         setChildGroupIds(savedChildGroupIds());
@@ -295,7 +319,7 @@ export default function GroupDetailPage() {
 
   const kindChanged = () => kind() !== (row()?.kind ?? "manual");
 
-  const membershipMode = () => (directoryGroupId() ? "directory" : kind());
+  const membershipMode = () => groupMembershipMode(directoryMode(), kind());
 
   const policies = useInfiniteQuery(() => ({
     ...enterpriseQueries.searchPolicies(params.tenantId, { q: policyTerm(), limit: 50 }),
@@ -316,6 +340,22 @@ export default function GroupDetailPage() {
     ...enterpriseQueries.searchGroups(params.tenantId, { limit: 200 }),
     enabled: kind() === "dynamic",
   }));
+
+  // Picking directory membership opens the picker and selects the first loaded
+  // group unless the operator already chose one. Without this the select would
+  // fall back to manual membership and the query would never load.
+  createEffect(
+    () => ({
+      auto: directoryAutoSelect(),
+      group: directoryGroups.isSuccess ? directoryGroups.data.pages[0]?.groups[0] : undefined,
+    }),
+    ({ auto, group }) => {
+      if (!auto || !group) return;
+
+      setDirectoryGroupId((current) => current ?? group.id);
+      setDirectoryAutoSelect(false);
+    },
+  );
 
   const policyOptions = createMemo(() =>
     (policies.isSuccess ? policies.data.pages : []).flatMap((page) =>
@@ -339,14 +379,12 @@ export default function GroupDetailPage() {
   );
   const excludeUserOptions = createMemo(() =>
     (excludeUsers.isSuccess ? excludeUsers.data.pages : []).flatMap((page) =>
-      page.users
-        .filter((user) => !user.disabled)
-        .map((user) => ({
-          id: user.id,
-          name: user.name,
-          detail: user.email,
-          badge: user.source,
-        })),
+      page.users.map((user) => ({
+        id: user.id,
+        name: user.name,
+        detail: user.email,
+        badge: user.source,
+      })),
     ),
   );
   const childGroupOptions = createMemo(() =>
@@ -354,7 +392,10 @@ export default function GroupDetailPage() {
       page.groups.map((group) => ({
         id: group.id,
         name: group.name,
-        detail: `${group.devicesCount ?? 0} device${(group.devicesCount ?? 0) === 1 ? "" : "s"}`,
+        detail:
+          (group.devicesCount ?? 0) < 0
+            ? "Rule-based"
+            : `${group.devicesCount ?? 0} device${(group.devicesCount ?? 0) === 1 ? "" : "s"}`,
         badge: group.kind,
       })),
     ),
@@ -393,7 +434,7 @@ export default function GroupDetailPage() {
           id: policy.id,
           name: policy.name,
           detail: `priority ${policy.priority ?? 0}`,
-          badge: policy.mode === "exclude" ? "excluded" : undefined,
+          badge: undefined,
         })),
       );
       if (value.directoryGroup)
@@ -524,7 +565,9 @@ export default function GroupDetailPage() {
       } else if (rulesChanged()) {
         header.rules = kind() === "dynamic" ? rules() : null;
       }
-      if (directoryChanged()) header.directoryGroupId = directoryGroupId();
+      const link = directoryLinkPatch(row()?.directoryGroupId, directoryMode(), directoryGroupId());
+
+      if (link.directoryGroupId !== undefined) header.directoryGroupId = link.directoryGroupId;
 
       if (Object.keys(header).length > 0)
         await enterprise.patchGroup(params.tenantId, params.groupId, {
@@ -812,7 +855,11 @@ export default function GroupDetailPage() {
             <>
               <Button
                 variant="outline"
-                disabled={save.isPending || !seeded()}
+                disabled={
+                  save.isPending ||
+                  !seeded() ||
+                  (membershipMode() === "directory" && !directoryGroupId())
+                }
                 onClick={() => (edit() ? (dirty() ? save.mutate() : setEdit(false)) : startEdit())}
               >
                 {!edit() ? "Edit" : dirty() ? "Save" : "Done"}
@@ -944,6 +991,8 @@ export default function GroupDetailPage() {
                       );
 
                       if (value === "dynamic") {
+                        setDirectoryMode(false);
+                        setDirectoryAutoSelect(false);
                         setDirectoryGroupId(null);
                         resetDeviceSelection("dynamic");
 
@@ -951,10 +1000,12 @@ export default function GroupDetailPage() {
                         setKind("dynamic");
                       } else if (value === "directory") {
                         setKind("manual");
+                        setDirectoryMode(true);
+                        setDirectoryAutoSelect(true);
                         resetDeviceSelection("directory");
-
-                        setDirectoryGroupId(directoryGroupId() ?? "");
                       } else if (value === "manual") {
+                        setDirectoryMode(false);
+                        setDirectoryAutoSelect(false);
                         setDirectoryGroupId(null);
                         resetDeviceSelection("manual");
                         setKind("manual");
@@ -989,11 +1040,7 @@ export default function GroupDetailPage() {
                     loadingMore={directoryGroups.isFetchingNextPage}
                     loadMoreError={directoryGroups.isFetchNextPageError}
                     onLoadMore={() => {
-                      if (
-                        directoryGroups.hasNextPage &&
-                        !directoryGroups.isFetchingNextPage &&
-                        !directoryGroups.isFetchNextPageError
-                      )
+                      if (directoryGroups.hasNextPage && !directoryGroups.isFetchingNextPage)
                         void directoryGroups.fetchNextPage().catch(() => {});
                     }}
                     viewportHeight={160}
@@ -1001,6 +1048,11 @@ export default function GroupDetailPage() {
                     empty={
                       <p class="px-2.5 py-3 text-xs text-muted-foreground">
                         No directory groups match that search.
+                      </p>
+                    }
+                    emptyIdle={
+                      <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                        No directory groups synced yet.
                       </p>
                     }
                   >
@@ -1050,6 +1102,12 @@ export default function GroupDetailPage() {
                     groups={(allGroups.isSuccess ? allGroups.data.pages[0]?.groups : []) ?? []}
                     groupId={params.groupId}
                   />
+                  <Show when={(allGroups.data?.pages[0]?.total ?? 0) > 200}>
+                    <p class="mt-2 text-xs text-muted-foreground">
+                      The group picker offers the first 200 groups. Use the group's id in an
+                      advanced condition for a larger tenant.
+                    </p>
+                  </Show>
                 </div>
               </Show>
               <ErrorText error={save.error || dup.error || del.error} />
@@ -1239,11 +1297,7 @@ export default function GroupDetailPage() {
                   loadingMore={childGroups.isFetchingNextPage}
                   loadMoreError={childGroups.isFetchNextPageError}
                   onLoadMore={() => {
-                    if (
-                      childGroups.hasNextPage &&
-                      !childGroups.isFetchingNextPage &&
-                      !childGroups.isFetchNextPageError
-                    )
+                    if (childGroups.hasNextPage && !childGroups.isFetchingNextPage)
                       void childGroups.fetchNextPage().catch(() => {});
                   }}
                   viewportHeight={176}
@@ -1252,6 +1306,9 @@ export default function GroupDetailPage() {
                     <p class="px-2.5 py-3 text-xs text-muted-foreground">
                       No groups match that search.
                     </p>
+                  }
+                  emptyIdle={
+                    <p class="px-2.5 py-3 text-xs text-muted-foreground">No groups yet.</p>
                   }
                 >
                   {(option) => (
@@ -1536,11 +1593,7 @@ export default function GroupDetailPage() {
                   onRefresh={() => void groupDevices.refetch()}
                   pageToken={groupDevices.data?.pages.length ?? 0}
                   onLoadMore={() => {
-                    if (
-                      groupDevices.hasNextPage &&
-                      !groupDevices.isFetchingNextPage &&
-                      !groupDevices.isFetchNextPageError
-                    )
+                    if (groupDevices.hasNextPage && !groupDevices.isFetchingNextPage)
                       void groupDevices.fetchNextPage().catch(() => {});
                   }}
                   hasMore={groupDevices.hasNextPage}
@@ -1780,11 +1833,7 @@ export default function GroupDetailPage() {
                     loadingMore={excludeUsers.isFetchingNextPage}
                     loadMoreError={excludeUsers.isFetchNextPageError}
                     onLoadMore={() => {
-                      if (
-                        excludeUsers.hasNextPage &&
-                        !excludeUsers.isFetchingNextPage &&
-                        !excludeUsers.isFetchNextPageError
-                      )
+                      if (excludeUsers.hasNextPage && !excludeUsers.isFetchingNextPage)
                         void excludeUsers.fetchNextPage().catch(() => {});
                     }}
                     viewportHeight={176}
@@ -1792,6 +1841,11 @@ export default function GroupDetailPage() {
                     empty={
                       <p class="px-2.5 py-3 text-xs text-muted-foreground">
                         No directory people match that search.
+                      </p>
+                    }
+                    emptyIdle={
+                      <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                        No directory people synced yet.
                       </p>
                     }
                   >
@@ -1858,11 +1912,7 @@ export default function GroupDetailPage() {
                 loadingMore={policies.isFetchingNextPage}
                 loadMoreError={policies.isFetchNextPageError}
                 onLoadMore={() => {
-                  if (
-                    policies.hasNextPage &&
-                    !policies.isFetchingNextPage &&
-                    !policies.isFetchNextPageError
-                  )
+                  if (policies.hasNextPage && !policies.isFetchingNextPage)
                     void policies.fetchNextPage().catch(() => {});
                 }}
                 viewportHeight={420}
@@ -1875,6 +1925,9 @@ export default function GroupDetailPage() {
                       group's members.
                     </p>
                   </div>
+                }
+                emptyIdle={
+                  <p class="px-2.5 py-3 text-xs text-muted-foreground">No policies yet.</p>
                 }
                 footer={
                   <Show when={edit()}>

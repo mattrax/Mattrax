@@ -251,20 +251,12 @@ function RestrictedSoftwareEditor() {
 
   const loadMoreTargets = () => {
     if (targetType() === "device") {
-      if (
-        targetDevices.hasNextPage &&
-        !targetDevices.isFetchingNextPage &&
-        !targetDevices.isFetchNextPageError
-      )
+      if (targetDevices.hasNextPage && !targetDevices.isFetchingNextPage)
         void targetDevices.fetchNextPage().catch(() => {});
       return;
     }
 
-    if (
-      targetGroups.hasNextPage &&
-      !targetGroups.isFetchingNextPage &&
-      !targetGroups.isFetchNextPageError
-    )
+    if (targetGroups.hasNextPage && !targetGroups.isFetchingNextPage)
       void targetGroups.fetchNextPage().catch(() => {});
   };
 
@@ -787,6 +779,11 @@ function RestrictedSoftwareEditor() {
                       empty={
                         <p class="px-2.5 py-3 text-xs text-muted-foreground">
                           No {targetType()}s match that search.
+                        </p>
+                      }
+                      emptyIdle={
+                        <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                          No {targetType()}s available.
                         </p>
                       }
                     >

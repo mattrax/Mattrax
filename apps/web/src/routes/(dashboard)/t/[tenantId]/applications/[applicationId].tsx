@@ -100,7 +100,7 @@ type InstallerDraft = {
 type ApplicationAssignmentPatch = PatchApplicationAssignmentsRequest;
 
 /** Diff against the loaded row before an optimistic write can hide the change. */
-const applicationAssignmentDiff = (
+export const applicationAssignmentDiff = (
   current:
     | {
         readonly groups: ReadonlyArray<{ readonly id: string }>;
@@ -352,7 +352,7 @@ export default function ApplicationDetailPage() {
 
   const groups = useInfiniteQuery(() => ({
     ...enterpriseQueries.searchGroups(params.tenantId, { q: groupTerm(), limit: 50 }),
-    enabled: groupPickerOpen(),
+    enabled: writable() && groupPickerOpen(),
   }));
 
   const userGroups = useInfiniteQuery(() => ({
@@ -360,7 +360,7 @@ export default function ApplicationDetailPage() {
       q: userGroupTerm(),
       limit: 50,
     }),
-    enabled: userGroupPickerOpen(),
+    enabled: writable() && userGroupPickerOpen(),
   }));
 
   const devices = useInfiniteQuery(() => ({
@@ -369,7 +369,7 @@ export default function ApplicationDetailPage() {
       view: "options",
       limit: 50,
     }),
-    enabled: devicePickerOpen(),
+    enabled: writable() && devicePickerOpen(),
   }));
 
   const groupOptions = createMemo(() =>
@@ -1540,6 +1540,7 @@ export default function ApplicationDetailPage() {
                           <Button
                             size="xs"
                             variant="outline"
+                            disabled={!writable()}
                             onClick={() => setGroupPickerOpen(true)}
                           >
                             Load groups
@@ -1562,11 +1563,7 @@ export default function ApplicationDetailPage() {
                         loadingMore={groups.isFetchingNextPage}
                         loadMoreError={groups.isFetchNextPageError}
                         onLoadMore={() => {
-                          if (
-                            groups.hasNextPage &&
-                            !groups.isFetchingNextPage &&
-                            !groups.isFetchNextPageError
-                          )
+                          if (groups.hasNextPage && !groups.isFetchingNextPage)
                             void groups.fetchNextPage().catch(() => {});
                         }}
                         viewportHeight={192}
@@ -1575,6 +1572,9 @@ export default function ApplicationDetailPage() {
                           <p class="px-2.5 py-3 text-xs text-muted-foreground">
                             No groups match that search.
                           </p>
+                        }
+                        emptyIdle={
+                          <p class="px-2.5 py-3 text-xs text-muted-foreground">No groups yet.</p>
                         }
                       >
                         {(option) => (
@@ -1606,6 +1606,7 @@ export default function ApplicationDetailPage() {
                           <Button
                             size="xs"
                             variant="outline"
+                            disabled={!writable()}
                             onClick={() => setUserGroupPickerOpen(true)}
                           >
                             Load directory groups
@@ -1628,11 +1629,7 @@ export default function ApplicationDetailPage() {
                         loadingMore={userGroups.isFetchingNextPage}
                         loadMoreError={userGroups.isFetchNextPageError}
                         onLoadMore={() => {
-                          if (
-                            userGroups.hasNextPage &&
-                            !userGroups.isFetchingNextPage &&
-                            !userGroups.isFetchNextPageError
-                          )
+                          if (userGroups.hasNextPage && !userGroups.isFetchingNextPage)
                             void userGroups.fetchNextPage().catch(() => {});
                         }}
                         viewportHeight={192}
@@ -1640,6 +1637,11 @@ export default function ApplicationDetailPage() {
                         empty={
                           <p class="px-2.5 py-3 text-xs text-muted-foreground">
                             No directory groups match that search.
+                          </p>
+                        }
+                        emptyIdle={
+                          <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                            No directory groups synced yet.
                           </p>
                         }
                       >
@@ -1681,6 +1683,7 @@ export default function ApplicationDetailPage() {
                           <Button
                             size="xs"
                             variant="outline"
+                            disabled={!writable()}
                             onClick={() => setDevicePickerOpen(true)}
                           >
                             Load devices
@@ -1703,11 +1706,7 @@ export default function ApplicationDetailPage() {
                         loadingMore={devices.isFetchingNextPage}
                         loadMoreError={devices.isFetchNextPageError}
                         onLoadMore={() => {
-                          if (
-                            devices.hasNextPage &&
-                            !devices.isFetchingNextPage &&
-                            !devices.isFetchNextPageError
-                          )
+                          if (devices.hasNextPage && !devices.isFetchingNextPage)
                             void devices.fetchNextPage().catch(() => {});
                         }}
                         viewportHeight={192}
@@ -1715,6 +1714,11 @@ export default function ApplicationDetailPage() {
                         empty={
                           <p class="px-2.5 py-3 text-xs text-muted-foreground">
                             No devices match that search.
+                          </p>
+                        }
+                        emptyIdle={
+                          <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                            No devices enrolled yet.
                           </p>
                         }
                       >

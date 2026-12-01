@@ -85,7 +85,16 @@ describe("useDeviceUsers", () => {
       enterprise: asFake<typeof enterprise>({ setDeviceUsers }),
       enterpriseQueries: asFake<typeof enterpriseQueries>({
         deviceUsers: () => settled(["device-users"], { users }),
-        directory: () => settled(["directory"], { users, groups: [] }),
+        searchUsers: () =>
+          infiniteQueryOptions({
+            queryKey: ["user-search"],
+            queryFn: async () => ({
+              users: users.map((user) => ({ ...user, source: "manual", disabled: false })),
+              total: users.length,
+            }),
+            initialPageParam: 0,
+            getNextPageParam: () => undefined,
+          }),
       }),
       toast: asFake<DeviceControllerScope["toast"]>(toastFake()),
     };

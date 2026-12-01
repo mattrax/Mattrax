@@ -135,7 +135,7 @@ export default function ScriptDetailPage() {
 
   const groups = useInfiniteQuery(() => ({
     ...enterpriseQueries.searchGroups(params.tenantId, { q: groupTerm(), limit: 50 }),
-    enabled: groupPickerOpen(),
+    enabled: writable() && groupPickerOpen(),
   }));
 
   const devices = useInfiniteQuery(() => ({
@@ -144,11 +144,12 @@ export default function ScriptDetailPage() {
       view: "options",
       limit: 50,
     }),
-    enabled: devicePickerOpen(),
+    enabled: writable() && devicePickerOpen(),
   }));
 
   const [groupIds, setGroupIds] = createSignal<Set<string>>(new Set());
   const [selectedDeviceIds, setSelectedDeviceIds] = createSignal<Set<string>>(new Set());
+  const [assignmentsDirty, setAssignmentsDirty] = createSignal(false);
 
   const groupOptions = createMemo(() =>
     (groups.isSuccess ? groups.data.pages : []).flatMap((page) =>
@@ -202,8 +203,10 @@ export default function ScriptDetailPage() {
   createEffect(
     () => assignments.data,
     (data) => {
-      setGroupIds(new Set(data?.groups.map((group) => group.id) ?? []));
-      setSelectedDeviceIds(new Set(data?.devices.map((device) => device.id) ?? []));
+      // A background refetch must not discard unsaved selection changes.
+      if (!data || assignmentsDirty()) return;
+      setGroupIds(new Set(data.groups.map((group) => group.id)));
+      setSelectedDeviceIds(new Set(data.devices.map((device) => device.id)));
     },
   );
 
@@ -360,10 +363,12 @@ export default function ScriptDetailPage() {
       );
     },
     onError: (_error, _variables, restore) => restore?.(),
-    onSuccess: () =>
+    onSuccess: () => {
+      setAssignmentsDirty(false);
       toast.success("Assignments saved", {
         description: "Devices receive the profile on their next check-in.",
-      }),
+      });
+    },
     onSettled: () => void invalidate(),
   }));
 
@@ -690,6 +695,7 @@ export default function ScriptDetailPage() {
                                 <Button
                                   size="xs"
                                   variant="outline"
+                                  disabled={!writable()}
                                   onClick={() => setGroupPickerOpen(true)}
                                 >
                                   Load groups
@@ -712,11 +718,7 @@ export default function ScriptDetailPage() {
                               loadingMore={groups.isFetchingNextPage}
                               loadMoreError={groups.isFetchNextPageError}
                               onLoadMore={() => {
-                                if (
-                                  groups.hasNextPage &&
-                                  !groups.isFetchingNextPage &&
-                                  !groups.isFetchNextPageError
-                                )
+                                if (groups.hasNextPage && !groups.isFetchingNextPage)
                                   void groups.fetchNextPage().catch(() => {});
                               }}
                               viewportHeight={208}
@@ -724,6 +726,11 @@ export default function ScriptDetailPage() {
                               empty={
                                 <p class="px-2.5 py-3 text-xs text-muted-foreground">
                                   No groups match that search.
+                                </p>
+                              }
+                              emptyIdle={
+                                <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                                  No groups yet.
                                 </p>
                               }
                             >
@@ -734,6 +741,7 @@ export default function ScriptDetailPage() {
                                     onCheckedChange={(checked) =>
                                       setGroupIds((current) => {
                                         const next = new Set(current);
+                                        setAssignmentsDirty(true);
 
                                         if (checked === true) next.add(option.id);
                                         else next.delete(option.id);
@@ -760,6 +768,7 @@ export default function ScriptDetailPage() {
                                 <Button
                                   size="xs"
                                   variant="outline"
+                                  disabled={!writable()}
                                   onClick={() => setDevicePickerOpen(true)}
                                 >
                                   Load devices
@@ -782,11 +791,7 @@ export default function ScriptDetailPage() {
                               loadingMore={devices.isFetchingNextPage}
                               loadMoreError={devices.isFetchNextPageError}
                               onLoadMore={() => {
-                                if (
-                                  devices.hasNextPage &&
-                                  !devices.isFetchingNextPage &&
-                                  !devices.isFetchNextPageError
-                                )
+                                if (devices.hasNextPage && !devices.isFetchingNextPage)
                                   void devices.fetchNextPage().catch(() => {});
                               }}
                               viewportHeight={240}
@@ -794,6 +799,11 @@ export default function ScriptDetailPage() {
                               empty={
                                 <p class="px-2.5 py-3 text-xs text-muted-foreground">
                                   No devices match that search.
+                                </p>
+                              }
+                              emptyIdle={
+                                <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                                  No devices enrolled yet.
                                 </p>
                               }
                             >
@@ -804,6 +814,7 @@ export default function ScriptDetailPage() {
                                     onCheckedChange={(checked) =>
                                       setSelectedDeviceIds((current) => {
                                         const next = new Set(current);
+                                        setAssignmentsDirty(true);
 
                                         if (checked === true) next.add(option.id);
                                         else next.delete(option.id);
