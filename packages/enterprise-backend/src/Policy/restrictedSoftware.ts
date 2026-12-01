@@ -777,14 +777,18 @@ export const listRestrictedSoftwareViolations = (
 
     // The summary describes the whole filtered set, not the capped page. A
     // tenant with more than 500 violations would otherwise see a small number
-    // that never matches the list below it.
-    const summaryRows = yield* db
-      .select({
-        status: s.restrictedSoftwareViolation.status,
-        enforcementState: s.restrictedSoftwareViolation.enforcementState,
-      })
+    // that never matches the list below it. Two grouped counts replace
+    // materialising every matching row in JavaScript.
+    const statusCounts = yield* db
+      .select({ status: s.restrictedSoftwareViolation.status, value: count() })
       .from(s.restrictedSoftwareViolation)
-      .where(where);
+      .where(where)
+      .groupBy(s.restrictedSoftwareViolation.status);
+    const enforcementCounts = yield* db
+      .select({ enforcementState: s.restrictedSoftwareViolation.enforcementState, value: count() })
+      .from(s.restrictedSoftwareViolation)
+      .where(where)
+      .groupBy(s.restrictedSoftwareViolation.enforcementState);
 
     const ruleIds = [...new Set(rows.map((row) => row.restrictedSoftwareId))];
     const deviceIds = [...new Set(rows.map((row) => row.deviceId))];
@@ -825,14 +829,12 @@ export const listRestrictedSoftwareViolations = (
     return {
       violations,
       summary: {
-        open: summaryRows.filter((violation) => violation.status === "open").length,
-        resolved: summaryRows.filter((violation) => violation.status === "resolved").length,
-        enforced: summaryRows.filter((violation) => violation.enforcementState === "enforced")
-          .length,
-        detectionOnly: summaryRows.filter(
-          (violation) => violation.enforcementState === "detection-only",
-        ).length,
-        failed: summaryRows.filter((violation) => violation.enforcementState === "failed").length,
+        open: statusCounts.find((row) => row.status === "open")?.value ?? 0,
+        resolved: statusCounts.find((row) => row.status === "resolved")?.value ?? 0,
+        enforced: enforcementCounts.find((row) => row.enforcementState === "enforced")?.value ?? 0,
+        detectionOnly:
+          enforcementCounts.find((row) => row.enforcementState === "detection-only")?.value ?? 0,
+        failed: enforcementCounts.find((row) => row.enforcementState === "failed")?.value ?? 0,
       },
     };
   });
