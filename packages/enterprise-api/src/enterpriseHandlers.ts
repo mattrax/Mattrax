@@ -244,6 +244,8 @@ import {
   osPolicyPlatformForDevice,
   osPolicyRuleFromRow,
   unsupportedAppleOsPolicyFamily,
+  ENTRA_COMPLIANCE_CAPABILITIES,
+  entraComplianceConfigProblem,
   APP_STORE_REFRESH_MAX_REGIONS,
   DEFAULT_STOREFRONT_REGION,
   normaliseStorefrontRegion,
@@ -597,6 +599,13 @@ import {
   scriptAgentSync,
   scriptAssignedDeviceIds,
   updateScript,
+} from "@mattrax/enterprise-backend";
+import {
+  entraComplianceCounts,
+  loadEntraComplianceConfig,
+  patchEntraComplianceConfig,
+  previewTenantEntraCompliance,
+  syncTenantEntraCompliance,
 } from "@mattrax/enterprise-backend";
 import { invitationEmail } from "@mattrax/enterprise-backend";
 import {
@@ -3735,7 +3744,6 @@ const createEnterpriseServiceImpl = ({
         if (!accepted) yield* run;
       } else yield* run;
     });
-
 
   type AuditContext = {
     readonly account: { readonly id: string; readonly email: string };
@@ -7146,6 +7154,51 @@ const createEnterpriseServiceImpl = ({
       capability: OS_POLICY_CAPABILITIES[rule.platform],
     })),
   });
+
+  /**
+   * Entra compliance status shared by GET and PATCH. Counts come from the
+   * same live preview the operator inspects, so a settings card cannot show a
+   * different fleet than the preview table.
+   */
+  const entraComplianceStatusFor = (organizationId: string) =>
+    Effect.gen(function* () {
+      const [loaded, linked, preview] = yield* Effect.all(
+        [
+          loadEntraComplianceConfig(db, organizationId),
+          queryEffect(
+            db
+              .select({ azureTenantId: schema.ssoConfig.azureTenantId })
+              .from(schema.ssoConfig)
+              .where(eq(schema.ssoConfig.organizationId, organizationId))
+              .limit(1),
+          ),
+          previewTenantEntraCompliance({ db, organizationId, limit: 10_000 }),
+        ],
+        { concurrency: "unbounded" },
+      );
+      const { row, config } = loaded;
+      const azureTenantId = linked[0]?.azureTenantId?.trim() || null;
+
+      return {
+        graphConfigured: Boolean(azureGraph),
+        entraLinked: azureTenantId !== null,
+        azureTenantId,
+        enabled: config.enabled,
+        platforms: config.platforms,
+        compliantHealthLevels: config.compliantHealthLevels,
+        includeOsPolicy: config.includeOsPolicy,
+        unknownIsNonCompliant: config.unknownIsNonCompliant,
+        gracePeriodMinutes: config.gracePeriodMinutes,
+        reportWebhook: config.reportWebhook,
+        reportWindowsGraph: config.reportWindowsGraph,
+        syncIntervalMinutes: config.syncIntervalMinutes,
+        nextSyncAt: row?.nextSyncAt ? iso(row.nextSyncAt) : null,
+        lastRunAt: row?.lastRunAt ? iso(row.lastRunAt) : null,
+        lastError: row?.lastError ?? null,
+        counts: entraComplianceCounts(preview.devices),
+        capabilities: Object.values(ENTRA_COMPLIANCE_CAPABILITIES),
+      };
+    });
 
   /** ADE setup state for a page of devices, keyed by device id. */
   const deviceSetupStateFor = (deviceIds: ReadonlyArray<string>) =>
@@ -13486,8 +13539,7 @@ const createEnterpriseServiceImpl = ({
           Effect.mapError(() => new EnterpriseDbError({ message: "Could not load the job" })),
         );
 
-        if (!row)
-          return yield* Effect.fail(new EnterpriseNotFound({ message: "Job not found" }));
+        if (!row) return yield* Effect.fail(new EnterpriseNotFound({ message: "Job not found" }));
 
         return tenantJobInfo(row);
       }),
@@ -13579,9 +13631,10 @@ const createEnterpriseServiceImpl = ({
           content: artifact.text,
           filename:
             artifact.manifest?.filename ??
-            `tenant-${safeFilename(ctx.organization.slug)}-backup-${iso(
-              run.startedAt,
-            ).slice(0, 10)}.json`,
+            `tenant-${safeFilename(ctx.organization.slug)}-backup-${iso(run.startedAt).slice(
+              0,
+              10,
+            )}.json`,
         };
       }),
     pinTenantBackup: (request, tenantId, backupId) =>
@@ -13857,9 +13910,7 @@ const createEnterpriseServiceImpl = ({
         }).pipe(
           // Rejecting a concurrent restore must not leave its staged bundle
           // behind in object storage.
-          Effect.tapError(() =>
-            r2.delete(inputKey).pipe(Effect.catch(() => Effect.void)),
-          ),
+          Effect.tapError(() => r2.delete(inputKey).pipe(Effect.catch(() => Effect.void))),
           Effect.mapError((cause) =>
             cause instanceof TenantJobConflict
               ? new EnterpriseConflict({ message: cause.message })
@@ -14860,6 +14911,84 @@ const createEnterpriseServiceImpl = ({
             objects: result.objectsDeleted,
             subscription: result.subscription,
           },
+        };
+      }),
+    getEntraCompliance: (request, tenantId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+
+        return yield* entraComplianceStatusFor(ctx.organization.id);
+      }),
+    patchEntraCompliance: (request, tenantId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+        const problem = entraComplianceConfigProblem(payload);
+
+        if (problem) return yield* Effect.fail(new EnterpriseBadRequest({ message: problem }));
+
+        yield* patchEntraComplianceConfig({
+          db,
+          organizationId: ctx.organization.id,
+          patch: payload,
+          now: now(),
+        });
+        yield* audit(ctx, "entra.compliance_updated", "entra", ctx.organization.id, {
+          enabled: payload.enabled ?? null,
+          platforms: payload.platforms ?? null,
+          includeOsPolicy: payload.includeOsPolicy ?? null,
+          gracePeriodMinutes: payload.gracePeriodMinutes ?? null,
+          reportWebhook: payload.reportWebhook ?? null,
+          reportWindowsGraph: payload.reportWindowsGraph ?? null,
+          syncIntervalMinutes: payload.syncIntervalMinutes ?? null,
+        });
+
+        return yield* entraComplianceStatusFor(ctx.organization.id);
+      }),
+    previewEntraCompliance: (request, tenantId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+
+        return yield* previewTenantEntraCompliance({
+          db,
+          organizationId: ctx.organization.id,
+          now: now(),
+        });
+      }),
+    syncEntraCompliance: (request, tenantId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+
+        const outcome = yield* syncTenantEntraCompliance({
+          db,
+          organizationId: ctx.organization.id,
+          graph: azureGraph,
+          authSecret,
+          now: now(),
+        });
+
+        if (outcome.status !== "ok") {
+          yield* audit(ctx, "entra.compliance_sync_failed", "entra", ctx.organization.id, {
+            message: outcome.message.slice(0, 500),
+          });
+
+          return yield* Effect.fail(new EnterpriseBadRequest({ message: outcome.message }));
+        }
+
+        yield* audit(ctx, "entra.compliance_sync_completed", "entra", ctx.organization.id, {
+          evaluated: outcome.evaluated,
+          changed: outcome.changed,
+          reported: outcome.reported,
+          failed: outcome.failed,
+          skipped: outcome.skipped,
+        });
+
+        return {
+          status: "ok" as const,
+          evaluated: outcome.evaluated,
+          changed: outcome.changed,
+          reported: outcome.reported,
+          failed: outcome.failed,
+          skipped: outcome.skipped,
         };
       }),
     getEntraDirectorySync: (request, tenantId) =>
@@ -39142,11 +39271,32 @@ export const enterpriseCutoverHandlers = (
 export const enterpriseIdentityHandlers = (
   handlers: HttpApiBuilder.Handlers.FromGroup<typeof enterpriseIdentityApi>,
 ) =>
-  handlers.handle("linkDirectoryUserSso", ({ request, params }) =>
-    Effect.flatMap(EnterpriseService, (service) =>
-      service.linkDirectoryUserSso(request, params.tenantId, params.id),
-    ),
-  );
+  handlers
+    .handle("linkDirectoryUserSso", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.linkDirectoryUserSso(request, params.tenantId, params.id),
+      ),
+    )
+    .handle("getEntraCompliance", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getEntraCompliance(request, params.tenantId),
+      ),
+    )
+    .handle("patchEntraCompliance", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.patchEntraCompliance(request, params.tenantId, payload),
+      ),
+    )
+    .handle("previewEntraCompliance", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.previewEntraCompliance(request, params.tenantId),
+      ),
+    )
+    .handle("syncEntraCompliance", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.syncEntraCompliance(request, params.tenantId),
+      ),
+    );
 
 /**
  * Script management handlers. Registered against `scriptApi`, a group separate

@@ -1,6 +1,15 @@
 import { Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
-import { EnterpriseStepUpRequired, EnterpriseTenantWriteErrors } from "../Errors.js";
+import {
+  EnterpriseStepUpRequired,
+  EnterpriseTenantReadErrors,
+  EnterpriseTenantWriteErrors,
+} from "../Errors.js";
+import { EntraCompliancePreviewResponse } from "../entraCompliance.js";
+import { EntraComplianceStatusResponse } from "../entraCompliance.js";
+import { EntraComplianceSyncResult } from "../entraCompliance.js";
+import { PatchEntraComplianceRequest } from "../entraCompliance.js";
+import { TenantParam } from "./Params.js";
 import { TenantDirectoryUserParam } from "./Params.js";
 
 /**
@@ -21,5 +30,38 @@ export const enterpriseIdentityApi = HttpApiGroup.make("EnterpriseIdentity")
         success: Schema.Struct({ status: Schema.Literal("ok") }),
       },
     ),
+  )
+  .add(
+    HttpApiEndpoint.get("getEntraCompliance", "/v1/tenants/:tenantId/identity/compliance", {
+      error: EnterpriseTenantReadErrors,
+      params: TenantParam,
+      success: EntraComplianceStatusResponse,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.patch("patchEntraCompliance", "/v1/tenants/:tenantId/identity/compliance", {
+      error: EnterpriseTenantWriteErrors,
+      params: TenantParam,
+      payload: PatchEntraComplianceRequest,
+      success: EntraComplianceStatusResponse,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.get(
+      "previewEntraCompliance",
+      "/v1/tenants/:tenantId/identity/compliance/preview",
+      {
+        error: EnterpriseTenantReadErrors,
+        params: TenantParam,
+        success: EntraCompliancePreviewResponse,
+      },
+    ),
+  )
+  .add(
+    HttpApiEndpoint.post("syncEntraCompliance", "/v1/tenants/:tenantId/identity/compliance/sync", {
+      error: EnterpriseTenantWriteErrors,
+      params: TenantParam,
+      success: EntraComplianceSyncResult,
+    }),
   )
   .prefix("/api");

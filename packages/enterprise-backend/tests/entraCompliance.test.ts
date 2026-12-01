@@ -1,0 +1,452 @@
+import { Effect } from "effect";
+import { describe, expect, it } from "vitest";
+import { AzureGraphRequestFailed } from "@mattrax/azure-graph";
+import type { EntraComplianceGraph } from "../src/Compliance/entraCompliance.ts";
+import {
+  ENTRA_COMPLIANCE_WEBHOOK_EVENT,
+  entraComplianceRetryDelayMs,
+  previewTenantEntraCompliance,
+  runScheduledEntraCompliance,
+  syncTenantEntraCompliance,
+} from "../src/Compliance/entraCompliance.ts";
+import { schema as s } from "../src/schema.ts";
+import type { EnterpriseDevice } from "../src/schema.ts";
+import { makeDb } from "./helpers.js";
+
+const now = new Date("2026-11-20T12:00:00.000Z");
+
+const device = (
+  db: ReturnType<typeof makeDb>,
+  organizationId: string,
+  overrides: Partial<EnterpriseDevice> = {},
+) =>
+  db.store.device.push({
+    id: "device-1",
+    organizationId,
+    proto: "win",
+    status: "enrolled",
+    name: "Laptop",
+    model: "Surface",
+    modelIdentifier: null,
+    serial: "SERIAL-1",
+    enrolledAt: now,
+    lastSeenAt: new Date(),
+    notes: null,
+    assetTag: null,
+    physicalName: null,
+    physicalNameAt: null,
+    namePushEnabled: null,
+    appliedName: null,
+    appliedNameAt: null,
+    lockScreenMessage: null,
+    lockScreenIncludeAssetTag: null,
+    appliedLockScreenMessage: null,
+    appliedLockScreenAssetTag: null,
+    appliedLockScreenName: null,
+    queuedLockScreenName: null,
+    queuedLockScreenDigest: null,
+    queuedLockScreenAt: null,
+    appliedLockScreenAt: null,
+    vendor: null,
+    osEdition: null,
+    osVersion: "11.0",
+    osBuild: "22631",
+    diskTotal: null,
+    diskUsed: null,
+    fileVaultEnabled: null,
+    batteryHealth: null,
+    capabilities: null,
+    passcodePresent: null,
+    passcodeCompliant: null,
+    osUpdateInstallState: null,
+    osUpdatePendingVersion: null,
+    osUpdatePendingBuild: null,
+    osUpdateFailureReason: null,
+    osUpdateFailureCount: null,
+    osUpdateFailedAt: null,
+    securityLockdownMode: null,
+    managedCertificateCount: null,
+    managedCertificates: null,
+    managementApps: null,
+    modelNumber: null,
+    bitLockerEnabled: true,
+    bitLockerStatus: 0,
+    tpmVersion: "2.0",
+    secureBootState: 1,
+    domainName: "corp.example",
+    entraDeviceId: "aad-device-1",
+    securityUpdatedAt: null,
+    ...overrides,
+  });
+
+const configure = (
+  db: ReturnType<typeof makeDb>,
+  organizationId: string,
+  overrides: Partial<typeof s.entraComplianceConfig.$inferSelect> = {},
+) => {
+  db.store.sso_config.push({
+    organizationId,
+    enabled: true,
+    azureTenantId: "11111111-1111-1111-1111-111111111111",
+    autoProvision: true,
+    requireMfa: false,
+    createdAt: now,
+    updatedAt: now,
+  });
+  db.store.entra_compliance_config.push({
+    organizationId,
+    enabled: true,
+    platforms: ["windows"],
+    compliantHealthLevels: ["healthy"],
+    includeOsPolicy: false,
+    unknownIsNonCompliant: false,
+    gracePeriodMinutes: 0,
+    reportWebhook: false,
+    reportWindowsGraph: true,
+    syncIntervalMinutes: 60,
+    lastRunAt: null,
+    lastError: null,
+    nextSyncAt: null,
+    lastCounts: null,
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  });
+};
+
+const fakeGraph = (
+  options: {
+    readonly match?: boolean;
+    readonly failure?: boolean;
+  } = {},
+) => {
+  const calls: Array<{ readonly tenantId: string; readonly deviceId: string }> = [];
+  const patches: Array<{
+    readonly tenantId: string;
+    readonly objectId: string;
+    readonly isCompliant: boolean;
+    readonly isManaged: boolean;
+  }> = [];
+
+  const graph: EntraComplianceGraph = {
+    findEntraDeviceByAzureAdDeviceId: (tenantId: string, azureAdDeviceId: string) =>
+      Effect.suspend(() => {
+        if (options.failure)
+          return Effect.fail(
+            new AzureGraphRequestFailed({ message: "Graph is down", status: 503 }),
+          );
+
+        calls.push({ tenantId, deviceId: azureAdDeviceId });
+
+        return Effect.succeed(options.match === false ? null : { id: "entra-object-1" });
+      }),
+    setEntraDeviceCompliance: (
+      tenantId: string,
+      objectId: string,
+      input: { readonly isCompliant: boolean; readonly isManaged: boolean },
+    ) =>
+      Effect.sync(() => {
+        patches.push({ tenantId, objectId, ...input });
+      }),
+  };
+
+  return { graph, calls, patches };
+};
+
+const run = <A, E>(effect: Effect.Effect<A, E, never>) => Effect.runPromise(effect);
+
+describe("Entra compliance reporting", () => {
+  it("does nothing for a tenant that never configured reporting", async () => {
+    const db = makeDb();
+    device(db, "org-1");
+    const { graph, calls, patches } = fakeGraph();
+
+    const outcome = await run(
+      syncTenantEntraCompliance({ db, organizationId: "org-1", graph, now }),
+    );
+
+    expect(outcome).toMatchObject({ status: "disabled" });
+    expect(calls).toEqual([]);
+    expect(patches).toEqual([]);
+    expect(db.store.entra_compliance_device).toEqual([]);
+  });
+
+  it("pushes a Windows transition to Graph once and records the state", async () => {
+    const db = makeDb();
+    configure(db, "org-1");
+    device(db, "org-1");
+    const { graph, calls, patches } = fakeGraph();
+
+    const first = await run(syncTenantEntraCompliance({ db, organizationId: "org-1", graph, now }));
+
+    expect(first).toMatchObject({ status: "ok", evaluated: 1, changed: 1, reported: 1, failed: 0 });
+    expect(calls).toEqual([{ tenantId: "org-1", deviceId: "aad-device-1" }]);
+    expect(patches).toEqual([
+      {
+        tenantId: "org-1",
+        objectId: "entra-object-1",
+        isCompliant: true,
+        isManaged: true,
+      },
+    ]);
+    expect(db.store.entra_compliance_device[0]).toMatchObject({
+      organizationId: "org-1",
+      deviceId: "device-1",
+      lastState: "compliant",
+      attempts: 0,
+    });
+    expect(
+      db.store.audit_log.filter((row: any) => row.action === "entra.compliance_reported"),
+    ).toHaveLength(1);
+
+    const second = await run(
+      syncTenantEntraCompliance({ db, organizationId: "org-1", graph, now }),
+    );
+
+    expect(second).toMatchObject({ status: "ok", changed: 0, reported: 0, skipped: 1 });
+    expect(patches).toHaveLength(1);
+  });
+
+  it("reports the downgrade when the device stops being managed", async () => {
+    const db = makeDb();
+    configure(db, "org-1");
+    device(db, "org-1");
+    const { graph, patches } = fakeGraph();
+
+    await run(syncTenantEntraCompliance({ db, organizationId: "org-1", graph, now }));
+    db.store.device[0]!.status = "unenrolled";
+
+    const outcome = await run(
+      syncTenantEntraCompliance({ db, organizationId: "org-1", graph, now }),
+    );
+
+    expect(outcome).toMatchObject({ changed: 1, reported: 1 });
+    expect(patches.at(-1)).toMatchObject({ isCompliant: false, isManaged: true });
+    expect(db.store.entra_compliance_device[0]!.lastState).toBe("non-compliant");
+  });
+
+  it("does not turn an unknown state into a Graph blocking update", async () => {
+    const db = makeDb();
+    configure(db, "org-1");
+    device(db, "org-1", { status: "mystery" });
+    const { graph, patches } = fakeGraph();
+
+    const outcome = await run(
+      syncTenantEntraCompliance({ db, organizationId: "org-1", graph, now }),
+    );
+
+    expect(outcome).toMatchObject({ status: "ok", skipped: 1, reported: 0 });
+    expect(patches).toEqual([]);
+    expect(db.store.entra_compliance_device).toEqual([]);
+  });
+
+  it("records a failed delivery and backs off before retrying", async () => {
+    const db = makeDb();
+    configure(db, "org-1");
+    device(db, "org-1");
+    const { graph } = fakeGraph({ failure: true });
+
+    const failed = await run(
+      syncTenantEntraCompliance({ db, organizationId: "org-1", graph, now }),
+    );
+
+    expect(failed).toMatchObject({ status: "ok", failed: 1, reported: 0 });
+    const row = db.store.entra_compliance_device[0]!;
+
+    expect(row.attempts).toBe(1);
+    expect(row.lastError).toContain("Graph");
+    expect(row.nextAttemptAt).toEqual(new Date(now.getTime() + entraComplianceRetryDelayMs(1)));
+
+    const early = await run(
+      syncTenantEntraCompliance({
+        db,
+        organizationId: "org-1",
+        graph,
+        now: new Date(now.getTime() + 1_000),
+      }),
+    );
+    expect(early).toMatchObject({ status: "ok", skipped: 1, failed: 0 });
+
+    const retried = await run(
+      syncTenantEntraCompliance({
+        db,
+        organizationId: "org-1",
+        graph,
+        now: new Date(now.getTime() + 31_000),
+      }),
+    );
+    expect(retried).toMatchObject({ status: "ok", failed: 1 });
+    expect(db.store.entra_compliance_device[0]!.attempts).toBe(2);
+  });
+
+  it("skips a Windows device with no Entra device object instead of claiming success", async () => {
+    const db = makeDb();
+    configure(db, "org-1");
+    device(db, "org-1");
+    const { graph, patches } = fakeGraph({ match: false });
+
+    const outcome = await run(
+      syncTenantEntraCompliance({ db, organizationId: "org-1", graph, now }),
+    );
+
+    expect(outcome).toMatchObject({ status: "ok", failed: 1, reported: 0 });
+    expect(patches).toEqual([]);
+    expect(db.store.entra_compliance_device[0]!.lastError).toContain("No Entra device object");
+  });
+
+  it("keeps tenants isolated in preview and scheduled runs", async () => {
+    const db = makeDb();
+    configure(db, "org-1");
+    configure(db, "org-2", { reportWebhook: false });
+    device(db, "org-1");
+    device(db, "org-2", {
+      id: "device-2",
+      name: "Other",
+      serial: "SERIAL-2",
+      entraDeviceId: "aad-2",
+    });
+    const { graph, calls } = fakeGraph();
+
+    const preview = await run(previewTenantEntraCompliance({ db, organizationId: "org-1", now }));
+
+    expect(preview.devices.map((item) => item.deviceId)).toEqual(["device-1"]);
+
+    const scheduled = await run(runScheduledEntraCompliance({ db, graph, now, concurrency: 1 }));
+
+    expect(scheduled).toMatchObject({ due: 2, succeeded: 2 });
+    expect(calls.map((call) => call.tenantId).sort()).toEqual(["org-1", "org-2"]);
+    expect(
+      db.store.entra_compliance_device.filter((row: any) => row.organizationId === "org-1"),
+    ).toHaveLength(1);
+    expect(
+      db.store.entra_compliance_device.filter((row: any) => row.organizationId === "org-2"),
+    ).toHaveLength(1);
+  });
+
+  it("resets the grace clock after a recovery so a later failure gets a fresh window", async () => {
+    const db = makeDb();
+    configure(db, "org-1", { gracePeriodMinutes: 60 });
+    device(db, "org-1", { status: "unenrolled" });
+    const { graph, patches } = fakeGraph();
+
+    const first = await run(syncTenantEntraCompliance({ db, organizationId: "org-1", graph, now }));
+    expect(first).toMatchObject({ reported: 1 });
+    expect(db.store.entra_compliance_device[0]!.lastState).toBe("compliant");
+    expect(db.store.entra_compliance_device[0]!.nonCompliantSince).toEqual(now);
+    const firstSince = db.store.entra_compliance_device[0]!.nonCompliantSince;
+
+    db.store.device[0]!.status = "enrolled";
+    const recovered = await run(
+      syncTenantEntraCompliance({
+        db,
+        organizationId: "org-1",
+        graph,
+        now: new Date(now.getTime() + 5 * 60_000),
+      }),
+    );
+    expect(recovered).toMatchObject({ changed: 0, reported: 0 });
+    expect(db.store.entra_compliance_device[0]!.nonCompliantSince).toBeNull();
+
+    db.store.device[0]!.status = "unenrolled";
+    const failedAgain = await run(
+      syncTenantEntraCompliance({
+        db,
+        organizationId: "org-1",
+        graph,
+        now: new Date(now.getTime() + 10 * 60_000),
+      }),
+    );
+
+    expect(failedAgain).toMatchObject({ reported: 0 });
+    expect(db.store.entra_compliance_device[0]!.lastState).toBe("compliant");
+    expect(db.store.entra_compliance_device[0]!.nonCompliantSince).not.toEqual(firstSince);
+
+    const afterGrace = await run(
+      syncTenantEntraCompliance({
+        db,
+        organizationId: "org-1",
+        graph,
+        now: new Date(now.getTime() + 71 * 60_000),
+      }),
+    );
+    expect(afterGrace).toMatchObject({ reported: 1 });
+    expect(db.store.entra_compliance_device[0]!.lastState).toBe("non-compliant");
+    expect(patches).toHaveLength(2);
+  });
+
+  it("publishes a transition to a subscribed webhook and stays quiet when unchanged", async () => {
+    const db = makeDb();
+    configure(db, "org-1", { reportWindowsGraph: false, reportWebhook: true });
+    device(db, "org-1");
+    db.store.webhook_endpoint.push({
+      id: "webhook-1",
+      organizationId: "org-1",
+      url: "https://hooks.example.com/entra",
+      secret: "sealed",
+      secretPrefix: "whsec_test",
+      description: null,
+      eventFilters: [ENTRA_COMPLIANCE_WEBHOOK_EVENT],
+      enabled: true,
+      lastDeliveryAt: null,
+      lastDeliveryStatus: null,
+      consecutiveFailures: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const first = await run(
+      syncTenantEntraCompliance({
+        db,
+        organizationId: "org-1",
+        authSecret: "test-secret",
+        now,
+      }),
+    );
+
+    expect(first).toMatchObject({ status: "ok", reported: 1 });
+    expect(db.store.webhook_delivery).toHaveLength(1);
+    expect(db.store.webhook_delivery[0]).toMatchObject({
+      event: ENTRA_COMPLIANCE_WEBHOOK_EVENT,
+      organizationId: "org-1",
+      status: "failed",
+      attempt: 0,
+    });
+    expect(db.store.webhook_delivery[0]!.payload).toMatchObject({
+      data: {
+        schemaVersion: 1,
+        compliance: { state: "compliant" },
+        device: { id: "device-1", platform: "windows" },
+      },
+    });
+
+    const second = await run(
+      syncTenantEntraCompliance({
+        db,
+        organizationId: "org-1",
+        authSecret: "test-secret",
+        now,
+      }),
+    );
+
+    expect(second).toMatchObject({ changed: 0, reported: 0, skipped: 1 });
+    expect(db.store.webhook_delivery).toHaveLength(1);
+  });
+
+  it("does not mark a report successful when no webhook subscribes and Graph is off", async () => {
+    const db = makeDb();
+    configure(db, "org-1", { reportWindowsGraph: false, reportWebhook: true });
+    device(db, "org-1");
+
+    const outcome = await run(
+      syncTenantEntraCompliance({
+        db,
+        organizationId: "org-1",
+        authSecret: "test-secret",
+        now,
+      }),
+    );
+
+    expect(outcome).toMatchObject({ status: "ok", reported: 0, skipped: 1 });
+    expect(db.store.entra_compliance_device).toEqual([]);
+  });
+});

@@ -1,0 +1,886 @@
+import { Effect } from "effect";
+import { and, asc, eq, gt } from "drizzle-orm";
+import {
+  DEFAULT_ENTRA_COMPLIANCE_CONFIG,
+  applyEntraComplianceGrace,
+  buildEntraComplianceReport,
+  deriveEntraCompliance,
+  entraComplianceStateChanged,
+  mergeEntraComplianceConfig,
+  osPolicyRuleFromRow,
+  deriveOsCompliance,
+} from "@mattrax/enterprise-domain";
+import type {
+  EntraComplianceConfig,
+  EntraComplianceDeviceStatus,
+  EntraComplianceState,
+  EntraComplianceSyncResult,
+  EntraCompliancePlatform,
+  OsPolicyRule,
+} from "@mattrax/enterprise-domain";
+import type { AzureGraphService } from "@mattrax/azure-graph";
+
+/**
+ * The Graph surface compliance reporting needs. Kept narrow so a host (and a
+ * test) can inject only these calls without faking the whole directory client.
+ */
+export type EntraComplianceGraph = Pick<
+  AzureGraphService,
+  "findEntraDeviceByAzureAdDeviceId" | "setEntraDeviceCompliance"
+>;
+import { enqueueWebhookEvent } from "@mattrax/mdm-core";
+import { systemAuditId, systemAuditValues } from "@mattrax/mdm-core";
+import { schema as s } from "../schema.ts";
+import type { EnterpriseDb, EnterpriseDevice } from "../schema.ts";
+import { loadDeviceSnapshots } from "../Dashboard/dashboardQuery.ts";
+
+/**
+ * Report Mattrax device compliance to Microsoft Entra ID.
+ *
+ * Evaluation is pure (see @mattrax/enterprise-domain/entraCompliance); this
+ * module owns persistence, transition detection, retries, tenant isolation and
+ * delivery. Delivery has two independent paths:
+ *
+ * - Windows: Microsoft Graph PATCH /devices/{id} with isCompliant and
+ *   isManaged, after matching the device's AADDeviceID to an Entra device
+ *   object. Graph accepts this only from Intune or an approved MDM app.
+ * - Everything else (and optionally Windows): a
+ *   device.entra_compliance_changed webhook carrying the provider-shaped
+ *   report. This is the operator bridge until Microsoft's Partner Compliance
+ *   Management onboarding exists; it is not Conditional Access by itself.
+ *
+ * Nothing is sent for a tenant whose config row is absent or disabled, and no
+ * query crosses an organisation boundary.
+ */
+
+export const ENTRA_COMPLIANCE_WEBHOOK_EVENT = "device.entra_compliance_changed" as const;
+
+/** First retry delay; doubles per consecutive failure, capped at an hour. */
+export const ENTRA_COMPLIANCE_RETRY_BASE_MS = 30_000;
+
+export const ENTRA_COMPLIANCE_RETRY_MAX_MS = 60 * 60_000;
+
+export const entraComplianceRetryDelayMs = (attempts: number): number =>
+  Math.min(
+    ENTRA_COMPLIANCE_RETRY_MAX_MS,
+    ENTRA_COMPLIANCE_RETRY_BASE_MS * 2 ** Math.max(0, Math.min(attempts - 1, 10)),
+  );
+
+type ConfigRow = typeof s.entraComplianceConfig.$inferSelect;
+
+type DeviceStateRow = typeof s.entraComplianceDevice.$inferSelect;
+
+/** Accept Drizzle's Effect driver and the in-memory test builder alike. */
+const queryEffect = <A, E, R>(builder: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+  Effect.gen(function* () {
+    return yield* builder;
+  });
+
+const PLATFORMS = new Set<EntraCompliancePlatform>([
+  "macos",
+  "ios",
+  "ipados",
+  "windows",
+  "android",
+]);
+
+const HEALTH_LEVELS = new Set(["healthy", "attention", "missing", "critical", "unknown"]);
+
+const stringArray = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+
+const configFromRow = (row: ConfigRow | undefined): EntraComplianceConfig => {
+  if (!row) return DEFAULT_ENTRA_COMPLIANCE_CONFIG;
+
+  // A missing column means "use the default"; an explicitly empty array means
+  // the operator disabled every platform/health level and must stay empty.
+  const platforms =
+    row.platforms === null || row.platforms === undefined
+      ? [...DEFAULT_ENTRA_COMPLIANCE_CONFIG.platforms]
+      : stringArray(row.platforms).filter((value): value is EntraCompliancePlatform =>
+          PLATFORMS.has(value as EntraCompliancePlatform),
+        );
+  const healthLevels =
+    row.compliantHealthLevels === null || row.compliantHealthLevels === undefined
+      ? [...DEFAULT_ENTRA_COMPLIANCE_CONFIG.compliantHealthLevels]
+      : stringArray(row.compliantHealthLevels).filter((value) => HEALTH_LEVELS.has(value));
+
+  return {
+    enabled: row.enabled,
+    platforms,
+    compliantHealthLevels: healthLevels as EntraComplianceConfig["compliantHealthLevels"],
+    includeOsPolicy: row.includeOsPolicy,
+    unknownIsNonCompliant: row.unknownIsNonCompliant,
+    gracePeriodMinutes: row.gracePeriodMinutes,
+    reportWebhook: row.reportWebhook,
+    reportWindowsGraph: row.reportWindowsGraph,
+    syncIntervalMinutes: row.syncIntervalMinutes,
+  };
+};
+
+export const loadEntraComplianceConfig = (
+  db: EnterpriseDb,
+  organizationId: string,
+): Effect.Effect<
+  { readonly row: ConfigRow | null; readonly config: EntraComplianceConfig },
+  unknown
+> =>
+  Effect.gen(function* () {
+    const rows = yield* db
+      .select()
+      .from(s.entraComplianceConfig)
+      .where(eq(s.entraComplianceConfig.organizationId, organizationId))
+      .limit(1);
+
+    return { row: rows[0] ?? null, config: configFromRow(rows[0]) };
+  });
+
+/** Persist a PATCH, creating the row when absent. */
+export const saveEntraComplianceConfig = (input: {
+  readonly db: EnterpriseDb;
+  readonly organizationId: string;
+  readonly row: ConfigRow | null;
+  readonly config: EntraComplianceConfig;
+  readonly now: Date;
+}): Effect.Effect<void, unknown> =>
+  Effect.gen(function* () {
+    const { db, organizationId, row, config, now } = input;
+    const nextSyncAt =
+      config.enabled && config.syncIntervalMinutes > 0
+        ? new Date(now.getTime() + config.syncIntervalMinutes * 60_000)
+        : null;
+
+    if (row)
+      yield* db
+        .update(s.entraComplianceConfig)
+        .set({
+          enabled: config.enabled,
+          platforms: [...config.platforms],
+          compliantHealthLevels: [...config.compliantHealthLevels],
+          includeOsPolicy: config.includeOsPolicy,
+          unknownIsNonCompliant: config.unknownIsNonCompliant,
+          gracePeriodMinutes: config.gracePeriodMinutes,
+          reportWebhook: config.reportWebhook,
+          reportWindowsGraph: config.reportWindowsGraph,
+          syncIntervalMinutes: config.syncIntervalMinutes,
+          nextSyncAt,
+          updatedAt: now,
+        })
+        .where(eq(s.entraComplianceConfig.organizationId, organizationId));
+    else
+      yield* db.insert(s.entraComplianceConfig).values({
+        organizationId,
+        enabled: config.enabled,
+        platforms: [...config.platforms],
+        compliantHealthLevels: [...config.compliantHealthLevels],
+        includeOsPolicy: config.includeOsPolicy,
+        unknownIsNonCompliant: config.unknownIsNonCompliant,
+        gracePeriodMinutes: config.gracePeriodMinutes,
+        reportWebhook: config.reportWebhook,
+        reportWindowsGraph: config.reportWindowsGraph,
+        syncIntervalMinutes: config.syncIntervalMinutes,
+        nextSyncAt,
+        createdAt: now,
+        updatedAt: now,
+      });
+  });
+
+/** A PATCH merged over the current row, validated by the API layer. */
+export const patchEntraComplianceConfig = (input: {
+  readonly db: EnterpriseDb;
+  readonly organizationId: string;
+  readonly patch: Parameters<typeof mergeEntraComplianceConfig>[1];
+  readonly now?: Date;
+}): Effect.Effect<
+  { readonly row: ConfigRow | null; readonly config: EntraComplianceConfig },
+  unknown
+> =>
+  Effect.gen(function* () {
+    const current = yield* loadEntraComplianceConfig(input.db, input.organizationId);
+    const config = mergeEntraComplianceConfig(current.config, input.patch);
+    const now = input.now ?? new Date();
+
+    yield* saveEntraComplianceConfig({
+      db: input.db,
+      organizationId: input.organizationId,
+      row: current.row,
+      config,
+      now,
+    });
+
+    return { row: current.row, config };
+  });
+
+const loadOsPolicyRules = (
+  db: EnterpriseDb,
+  organizationId: string,
+): Effect.Effect<ReadonlyArray<OsPolicyRule>, unknown> =>
+  Effect.map(
+    queryEffect(
+      db
+        .select({
+          platform: s.tenantOsPolicy.platform,
+          minimumVersion: s.tenantOsPolicy.minimumVersion,
+          enforcement: s.tenantOsPolicy.enforcement,
+          deferralDays: s.tenantOsPolicy.deferralDays,
+          updatedAt: s.tenantOsPolicy.updatedAt,
+        })
+        .from(s.tenantOsPolicy)
+        .where(eq(s.tenantOsPolicy.organizationId, organizationId)),
+    ),
+    (rows) => rows.map(osPolicyRuleFromRow),
+  );
+
+const loadDeviceState = (
+  db: EnterpriseDb,
+  organizationId: string,
+): Effect.Effect<ReadonlyMap<string, DeviceStateRow>, unknown> =>
+  Effect.map(
+    queryEffect(
+      db
+        .select()
+        .from(s.entraComplianceDevice)
+        .where(eq(s.entraComplianceDevice.organizationId, organizationId)),
+    ),
+    (rows) => new Map(rows.map((row) => [row.deviceId, row] as const)),
+  );
+
+type EvaluatedDevice = {
+  readonly device: EnterpriseDevice;
+  readonly status: EntraComplianceDeviceStatus;
+  readonly platform: EntraCompliancePlatform;
+  readonly reasons: ReturnType<typeof deriveEntraCompliance>["reasons"];
+  readonly mapping: ReturnType<typeof deriveEntraCompliance>["mapping"];
+};
+
+const evaluateTenantDevices = (input: {
+  readonly db: EnterpriseDb;
+  readonly organizationId: string;
+  readonly config: EntraComplianceConfig;
+  readonly now: Date;
+}): Effect.Effect<ReadonlyArray<EvaluatedDevice>, unknown> =>
+  Effect.gen(function* () {
+    const [snapshots, rules, stateByDevice] = yield* Effect.all(
+      [
+        loadDeviceSnapshots(input.db, input.organizationId),
+        loadOsPolicyRules(input.db, input.organizationId),
+        loadDeviceState(input.db, input.organizationId),
+      ],
+      { concurrency: "unbounded" },
+    );
+
+    return snapshots.flatMap((snapshot) => {
+      const row = snapshot.row;
+      const osCompliance = deriveOsCompliance(
+        {
+          proto: row.proto,
+          osVersion: row.osVersion,
+          osEdition: row.osEdition,
+          model: row.model,
+          osUpdateInstallState: row.osUpdateInstallState,
+          osUpdatePendingVersion: row.osUpdatePendingVersion,
+        },
+        rules,
+        null,
+      );
+      const result = deriveEntraCompliance({
+        device: row,
+        health: snapshot.health,
+        osCompliance,
+        config: input.config,
+      });
+
+      if (!result.platform) return [];
+
+      const previous = stateByDevice.get(row.id);
+      const grace = applyEntraComplianceGrace({
+        state: result.state,
+        nonCompliantSince: previous?.nonCompliantSince ?? null,
+        now: input.now,
+        gracePeriodMinutes: input.config.gracePeriodMinutes,
+      });
+
+      return [
+        {
+          device: row,
+          platform: result.platform,
+          reasons: result.reasons,
+          mapping: result.mapping,
+          status: {
+            deviceId: row.id,
+            name: row.name,
+            platform: result.platform,
+            state: result.state,
+            reportedState: grace.state,
+            reasons: result.reasons,
+            mapping: {
+              status: result.mapping.status,
+              method: result.mapping.method,
+              entraDeviceId: result.mapping.entraDeviceId,
+              serial: result.mapping.serial,
+            },
+            lastState: previous?.lastState ?? null,
+            lastReportedAt: previous?.lastReportedAt
+              ? new Date(previous.lastReportedAt).toISOString()
+              : null,
+            lastError: previous?.lastError ?? null,
+            nextAttemptAt: previous?.nextAttemptAt
+              ? new Date(previous.nextAttemptAt).toISOString()
+              : null,
+          } satisfies EntraComplianceDeviceStatus,
+        },
+      ];
+    });
+  });
+
+export type EntraCompliancePreview = {
+  readonly generatedAt: string;
+  readonly truncated: boolean;
+  readonly devices: ReadonlyArray<EntraComplianceDeviceStatus>;
+};
+
+/** "What would be sent", without writing or calling Graph/webhooks. */
+export const previewTenantEntraCompliance = (input: {
+  readonly db: EnterpriseDb;
+  readonly organizationId: string;
+  readonly now?: Date;
+  readonly limit?: number;
+}): Effect.Effect<EntraCompliancePreview, unknown> =>
+  Effect.gen(function* () {
+    const now = input.now ?? new Date();
+    const limit = Math.max(1, Math.min(input.limit ?? 200, 10_000));
+    const { config } = yield* loadEntraComplianceConfig(input.db, input.organizationId);
+    const evaluated = yield* evaluateTenantDevices({
+      db: input.db,
+      organizationId: input.organizationId,
+      config,
+      now,
+    });
+    const devices = evaluated
+      .map((item) => item.status)
+      .sort((left, right) => left.name.localeCompare(right.name));
+
+    return {
+      generatedAt: now.toISOString(),
+      truncated: devices.length > limit,
+      devices: devices.slice(0, limit),
+    };
+  });
+
+export const entraComplianceCounts = (devices: ReadonlyArray<EntraComplianceDeviceStatus>) => ({
+  total: devices.length,
+  compliant: devices.filter((device) => device.reportedState === "compliant").length,
+  nonCompliant: devices.filter((device) => device.reportedState === "non-compliant").length,
+  unknown: devices.filter((device) => device.reportedState === "unknown").length,
+  notApplicable: devices.filter((device) => device.reportedState === "not-applicable").length,
+});
+
+type DeliveryResult =
+  | { readonly status: "reported" }
+  | { readonly status: "skipped"; readonly reason: string }
+  | { readonly status: "failed"; readonly message: string };
+
+const auditEntraCompliance = (
+  db: EnterpriseDb,
+  input: {
+    readonly organizationId: string;
+    readonly action: string;
+    readonly deviceId: string;
+    readonly deviceName: string;
+    readonly state: EntraComplianceState;
+    readonly previous: EntraComplianceState | null;
+    readonly reasons: ReadonlyArray<{ readonly code: string }>;
+    readonly now: Date;
+  },
+): Effect.Effect<void, unknown> =>
+  Effect.gen(function* () {
+    yield* db.insert(s.auditLog).values({
+      id: systemAuditId(),
+      ...systemAuditValues(
+        {
+          organizationId: input.organizationId,
+          action: input.action,
+          targetType: "entra",
+          targetId: input.organizationId,
+          deviceId: input.deviceId,
+          category: "system",
+          metadata: {
+            device: input.deviceName.slice(0, 255),
+            state: input.state,
+            previous: input.previous,
+            reasons: input.reasons.map((item) => item.code).slice(0, 20),
+          },
+        },
+        { createdAt: input.now },
+      ),
+      createdAt: input.now,
+    });
+  });
+
+const deliverGraph = (input: {
+  readonly graph: EntraComplianceGraph | undefined;
+  readonly organizationId: string;
+  readonly device: EnterpriseDevice;
+  readonly state: EntraComplianceState;
+}): Effect.Effect<DeliveryResult> =>
+  Effect.gen(function* () {
+    if (!input.graph)
+      return {
+        status: "failed",
+        message: "Microsoft Graph is not configured for this deployment.",
+      } as const;
+
+    const entraDeviceId = input.device.entraDeviceId?.trim();
+
+    if (!entraDeviceId)
+      return {
+        status: "failed",
+        message: "The Windows device has not reported an Entra device id.",
+      } as const;
+
+    const match = yield* input.graph.findEntraDeviceByAzureAdDeviceId(
+      input.organizationId,
+      entraDeviceId,
+    );
+
+    if (!match)
+      return {
+        status: "failed",
+        message: "No Entra device object matches the reported AADDeviceID.",
+      } as const;
+
+    yield* input.graph.setEntraDeviceCompliance(input.organizationId, match.id, {
+      isCompliant: input.state === "compliant",
+      isManaged: true,
+    });
+
+    return { status: "reported" } as const;
+  }).pipe(
+    Effect.catch((error) =>
+      Effect.succeed({
+        status: "failed",
+        message:
+          "_tag" in error && typeof error._tag === "string"
+            ? "Microsoft Graph " + error._tag + "."
+            : "Microsoft Graph request failed.",
+      } as const),
+    ),
+  );
+
+const deliverWebhook = (input: {
+  readonly db: EnterpriseDb;
+  readonly organizationId: string;
+  readonly authSecret: string | undefined;
+  readonly device: EnterpriseDevice;
+  readonly platform: EntraCompliancePlatform;
+  readonly status: EntraComplianceDeviceStatus;
+  readonly reasons: ReturnType<typeof deriveEntraCompliance>["reasons"];
+  readonly mapping: ReturnType<typeof deriveEntraCompliance>["mapping"];
+  readonly now: Date;
+}): Effect.Effect<DeliveryResult, unknown> =>
+  Effect.gen(function* () {
+    if (!input.authSecret)
+      return {
+        status: "skipped",
+        reason: "No application secret is configured for webhooks.",
+      } as const;
+
+    const report = buildEntraComplianceReport({
+      device: input.device,
+      platform: input.platform,
+      mapping: input.mapping,
+      evaluatedState: input.status.state,
+      state: input.status.reportedState,
+      reasons: input.reasons,
+      now: input.now,
+    });
+    const deliveries = yield* enqueueWebhookEvent(
+      input.db,
+      {
+        organizationId: input.organizationId,
+        type: ENTRA_COMPLIANCE_WEBHOOK_EVENT,
+        occurredAt: input.now,
+        data: report as never,
+      },
+      { authSecret: input.authSecret, now: input.now },
+    );
+
+    return deliveries.length > 0
+      ? ({ status: "reported" } as const)
+      : ({
+          status: "skipped",
+          reason: "No enabled webhook endpoint subscribes to compliance events.",
+        } as const);
+  });
+
+const writeDeviceState = (input: {
+  readonly db: EnterpriseDb;
+  readonly organizationId: string;
+  readonly deviceId: string;
+  readonly device: EnterpriseDevice;
+  readonly previous: DeviceStateRow | undefined;
+  readonly status: EntraComplianceDeviceStatus;
+  readonly evaluatedState: EntraComplianceState;
+  readonly nonCompliantSince: Date | null;
+  readonly now: Date;
+  readonly outcome: "reported" | "failed";
+  readonly error?: string;
+}): Effect.Effect<void, unknown> =>
+  Effect.gen(function* () {
+    const { previous } = input;
+    const attempts = input.outcome === "failed" ? (previous?.attempts ?? 0) + 1 : 0;
+    const nextAttemptAt =
+      input.outcome === "failed"
+        ? new Date(input.now.getTime() + entraComplianceRetryDelayMs(attempts))
+        : null;
+    const values = {
+      organizationId: input.organizationId,
+      deviceId: input.deviceId,
+      entraDeviceId: input.device.entraDeviceId?.trim() || null,
+      mappingStatus: input.status.mapping.status,
+      mappingMethod: input.status.mapping.method,
+      lastEvaluatedState: input.evaluatedState,
+      lastReasons: input.status.reasons,
+      nonCompliantSince: input.nonCompliantSince,
+      lastAttemptedAt: input.now,
+      lastError:
+        input.outcome === "failed" ? (input.error ?? "Delivery failed.").slice(0, 2_000) : null,
+      attempts,
+      nextAttemptAt,
+      updatedAt: input.now,
+      ...(input.outcome === "reported"
+        ? { lastState: input.status.reportedState, lastReportedAt: input.now }
+        : {}),
+    };
+
+    if (previous)
+      yield* input.db
+        .update(s.entraComplianceDevice)
+        .set(values)
+        .where(
+          and(
+            eq(s.entraComplianceDevice.organizationId, input.organizationId),
+            eq(s.entraComplianceDevice.deviceId, input.deviceId),
+          ),
+        );
+    else
+      yield* input.db.insert(s.entraComplianceDevice).values({
+        ...values,
+        createdAt: input.now,
+      });
+  });
+
+export type EntraComplianceSyncOutcome =
+  | ({ readonly status: "ok" } & EntraComplianceSyncResult)
+  | { readonly status: "disabled" | "not_configured"; readonly message: string };
+
+/**
+ * Evaluate one tenant and push only the devices whose reported state changed.
+ *
+ * A failure never rolls back another device: each row has its own backoff, and
+ * a tenant-level failure is reported to the caller. Graph throttling surfaces
+ * as a recorded failure so the next run retries after the backoff.
+ */
+export const syncTenantEntraCompliance = (input: {
+  readonly db: EnterpriseDb;
+  readonly organizationId: string;
+  readonly graph?: EntraComplianceGraph;
+  readonly authSecret?: string;
+  readonly now?: Date;
+}): Effect.Effect<EntraComplianceSyncOutcome, unknown> =>
+  Effect.gen(function* () {
+    const now = input.now ?? new Date();
+    const { row, config } = yield* loadEntraComplianceConfig(input.db, input.organizationId);
+
+    if (!row || !config.enabled)
+      return { status: "disabled", message: "Entra compliance reporting is disabled." } as const;
+
+    const linked = yield* input.db
+      .select({ azureTenantId: s.ssoConfig.azureTenantId })
+      .from(s.ssoConfig)
+      .where(eq(s.ssoConfig.organizationId, input.organizationId))
+      .limit(1);
+
+    if (!linked[0]?.azureTenantId?.trim())
+      return {
+        status: "not_configured",
+        message: "Connect Microsoft Entra ID for this tenant before reporting compliance.",
+      } as const;
+
+    const evaluated = yield* evaluateTenantDevices({
+      db: input.db,
+      organizationId: input.organizationId,
+      config,
+      now,
+    });
+    const stateByDevice = yield* loadDeviceState(input.db, input.organizationId);
+
+    let changed = 0;
+    let reported = 0;
+    let failed = 0;
+    let skipped = 0;
+
+    for (const item of evaluated) {
+      const previous = stateByDevice.get(item.device.id);
+      const isTransition = entraComplianceStateChanged(
+        previous?.lastState ?? null,
+        item.status.reportedState,
+      );
+
+      // A device that has not changed does not need another Graph/webhook
+      // push. An explicit failure leaves lastState at the last success, so the
+      // next run still sees a transition.
+      if (!isTransition) {
+        // A grace window can start (or a recovery can clear it) without a
+        // push, because Entra still sees the previous reported state. Persist
+        // those clock changes so the next run uses the right window.
+        const clearGrace =
+          previous?.nonCompliantSince != null && item.status.state !== "non-compliant";
+        const startGrace =
+          previous?.nonCompliantSince == null && item.status.state === "non-compliant";
+
+        if (previous && (clearGrace || startGrace))
+          yield* input.db
+            .update(s.entraComplianceDevice)
+            .set({
+              nonCompliantSince: clearGrace ? null : now,
+              lastEvaluatedState: item.status.state,
+              lastReasons: item.status.reasons,
+              updatedAt: now,
+            })
+            .where(
+              and(
+                eq(s.entraComplianceDevice.organizationId, input.organizationId),
+                eq(s.entraComplianceDevice.deviceId, item.device.id),
+              ),
+            );
+
+        skipped++;
+        continue;
+      }
+
+      changed++;
+
+      const nextAttemptAt = previous?.nextAttemptAt
+        ? new Date(previous.nextAttemptAt).getTime()
+        : null;
+
+      if (nextAttemptAt !== null && nextAttemptAt > now.getTime()) {
+        skipped++;
+        continue;
+      }
+
+      const outcomes: DeliveryResult[] = [];
+
+      if (
+        item.platform === "windows" &&
+        config.reportWindowsGraph &&
+        (item.status.reportedState === "compliant" || item.status.reportedState === "non-compliant")
+      )
+        outcomes.push(
+          yield* deliverGraph({
+            graph: input.graph,
+            organizationId: input.organizationId,
+            device: item.device,
+            state: item.status.reportedState,
+          }),
+        );
+
+      if (config.reportWebhook)
+        outcomes.push(
+          yield* deliverWebhook({
+            db: input.db,
+            organizationId: input.organizationId,
+            authSecret: input.authSecret,
+            device: item.device,
+            platform: item.platform,
+            status: item.status,
+            reasons: item.reasons,
+            mapping: item.mapping,
+            now,
+          }),
+        );
+
+      if (outcomes.length === 0) {
+        skipped++;
+        continue;
+      }
+
+      const success = outcomes.some((outcome) => outcome.status === "reported");
+      const failure = outcomes.find((outcome) => outcome.status === "failed");
+
+      if (success) {
+        reported++;
+        yield* writeDeviceState({
+          db: input.db,
+          organizationId: input.organizationId,
+          deviceId: item.device.id,
+          device: item.device,
+          previous,
+          status: item.status,
+          evaluatedState: item.status.state,
+          nonCompliantSince:
+            previous?.nonCompliantSince ?? (item.status.state === "non-compliant" ? now : null),
+          now,
+          outcome: "reported",
+          ...(failure && "message" in failure ? { error: failure.message } : {}),
+        });
+        yield* auditEntraCompliance(input.db, {
+          organizationId: input.organizationId,
+          action: "entra.compliance_reported",
+          deviceId: item.device.id,
+          deviceName: item.device.name,
+          state: item.status.reportedState,
+          previous: previous?.lastState ?? null,
+          reasons: item.reasons,
+          now,
+        });
+      } else if (failure) {
+        failed++;
+        yield* writeDeviceState({
+          db: input.db,
+          organizationId: input.organizationId,
+          deviceId: item.device.id,
+          device: item.device,
+          previous,
+          status: item.status,
+          evaluatedState: item.status.state,
+          nonCompliantSince:
+            previous?.nonCompliantSince ?? (item.status.state === "non-compliant" ? now : null),
+          now,
+          outcome: "failed",
+          error: failure.message,
+        });
+        yield* auditEntraCompliance(input.db, {
+          organizationId: input.organizationId,
+          action: "entra.compliance_report_failed",
+          deviceId: item.device.id,
+          deviceName: item.device.name,
+          state: item.status.reportedState,
+          previous: previous?.lastState ?? null,
+          reasons: item.reasons,
+          now,
+        });
+      } else {
+        skipped++;
+      }
+    }
+
+    const nextSyncAt =
+      config.syncIntervalMinutes > 0
+        ? new Date(now.getTime() + config.syncIntervalMinutes * 60_000)
+        : null;
+
+    yield* input.db
+      .update(s.entraComplianceConfig)
+      .set({
+        lastRunAt: now,
+        lastError: null,
+        nextSyncAt,
+        lastCounts: {
+          evaluated: evaluated.length,
+          changed,
+          reported,
+          failed,
+          skipped,
+        },
+        updatedAt: now,
+      })
+      .where(eq(s.entraComplianceConfig.organizationId, input.organizationId));
+
+    return {
+      status: "ok",
+      evaluated: evaluated.length,
+      changed,
+      reported,
+      failed,
+      skipped,
+    } as const;
+  }).pipe(
+    Effect.catch((error) =>
+      Effect.gen(function* () {
+        const message = String(error).slice(0, 2_000);
+
+        yield* input.db
+          .update(s.entraComplianceConfig)
+          .set({ lastError: message, updatedAt: input.now ?? new Date() })
+          .where(eq(s.entraComplianceConfig.organizationId, input.organizationId))
+          .pipe(Effect.catch(() => Effect.void));
+
+        yield* Effect.logError("Entra compliance reporting failed", {
+          organizationId: input.organizationId,
+          message,
+        });
+
+        return { status: "disabled", message } as const;
+      }),
+    ),
+  );
+
+export type ScheduledEntraComplianceResult = {
+  readonly graphConfigured: boolean;
+  readonly due: number;
+  readonly succeeded: number;
+  readonly failed: number;
+  readonly disabled: number;
+};
+
+/**
+ * Scheduled sweep: evaluate tenants whose enabled config is due. A failure for
+ * one tenant never aborts the rest, and a tenant without a config row is not
+ * selected at all.
+ */
+export const runScheduledEntraCompliance = (input: {
+  readonly db: EnterpriseDb;
+  readonly graph?: EntraComplianceGraph;
+  readonly authSecret?: string;
+  readonly now?: Date;
+  readonly concurrency?: number;
+}): Effect.Effect<ScheduledEntraComplianceResult, unknown> =>
+  Effect.gen(function* () {
+    const now = input.now ?? new Date();
+    const rows = yield* input.db
+      .select()
+      .from(s.entraComplianceConfig)
+      .where(
+        and(
+          eq(s.entraComplianceConfig.enabled, true),
+          gt(s.entraComplianceConfig.syncIntervalMinutes, 0),
+        ),
+      )
+      .orderBy(asc(s.entraComplianceConfig.organizationId));
+
+    const due = rows.filter((row) => {
+      if (!row.nextSyncAt) return true;
+
+      return new Date(row.nextSyncAt).getTime() <= now.getTime();
+    });
+
+    const outcomes = yield* Effect.forEach(
+      due,
+      (row) =>
+        syncTenantEntraCompliance({
+          db: input.db,
+          organizationId: row.organizationId,
+          graph: input.graph,
+          authSecret: input.authSecret,
+          now,
+        }).pipe(
+          Effect.catch((error) =>
+            Effect.succeed({
+              status: "disabled" as const,
+              message: String(error),
+            }),
+          ),
+        ),
+      { concurrency: Math.max(1, input.concurrency ?? 2) },
+    );
+
+    return {
+      graphConfigured: input.graph !== undefined,
+      due: due.length,
+      succeeded: outcomes.filter((outcome) => outcome.status === "ok").length,
+      failed: outcomes.filter((outcome) => outcome.status === "ok" && outcome.failed > 0).length,
+      disabled: outcomes.filter((outcome) => outcome.status !== "ok").length,
+    };
+  });
