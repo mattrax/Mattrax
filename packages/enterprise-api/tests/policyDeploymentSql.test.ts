@@ -3,6 +3,7 @@ import { MySqlDialect } from "drizzle-orm/mysql-core";
 import {
   buildPolicyDeploymentCountsQuery,
   buildPolicyDeploymentDevicesQuery,
+  buildPolicyDeploymentFailedKindsQuery,
   policyDeploymentAggregate,
   policyDeploymentDeviceFromRow,
   policyDeploymentStateFromAggregate,
@@ -53,6 +54,18 @@ describe("policy deployment query shape", () => {
     expect(compiled.sql).toContain("AS scopedCount");
   });
 
+  it("fetches failing kinds for the page instead of aggregating them", () => {
+    const compiled = new MySqlDialect().sqlToQuery(
+      buildPolicyDeploymentFailedKindsQuery(input(), ["device-1", "device-2"]),
+    );
+
+    expect(compiled.sql).toContain("kind_status ks");
+    expect(compiled.sql).toContain("ks.outcome = 'failed'");
+    expect(compiled.sql).toContain("ORDER BY ks.device_id, ks.ordinal");
+    expect(compiled.sql).not.toContain("GROUP_CONCAT");
+    expect(compiled.params).toEqual(expect.arrayContaining(["device-1", "device-2"]));
+  });
+
   it("represents an empty configuration list as an empty CTE", () => {
     const compiled = new MySqlDialect().sqlToQuery(
       buildPolicyDeploymentDevicesQuery(input({ configurations: [] })),
@@ -75,9 +88,13 @@ describe("policy deployment SQL row mapping", () => {
           applicableKinds: 2,
           deliveredKinds: 1,
           lastEvidenceAt: new Date("2026-11-20T10:01:00.000Z"),
-          failedKinds: "mttx.apple.declaration.files",
         },
-        { declarableConfigurations: 2, deviceConfigurationCount: 2, hasUserScopedConfigurations: false },
+        {
+          declarableConfigurations: 2,
+          deviceConfigurationCount: 2,
+          hasUserScopedConfigurations: false,
+          failedKinds: ["mttx.apple.declaration.files"],
+        },
       ),
     ).toEqual({
       deviceId: "device-1",
@@ -100,7 +117,6 @@ describe("policy deployment SQL row mapping", () => {
       applicableKinds: 0,
       deliveredKinds: 0,
       lastEvidenceAt: null,
-      failedKinds: null,
     };
 
     expect(
@@ -131,9 +147,12 @@ describe("policy deployment SQL row mapping", () => {
           applicableKinds: 0,
           deliveredKinds: 0,
           lastEvidenceAt: null,
-          failedKinds: null,
         },
-        { declarableConfigurations: 2, deviceConfigurationCount: 2, hasUserScopedConfigurations: false },
+        {
+          declarableConfigurations: 2,
+          deviceConfigurationCount: 2,
+          hasUserScopedConfigurations: false,
+        },
       ),
     ).toMatchObject({
       platform: "apple",
@@ -151,9 +170,12 @@ describe("policy deployment SQL row mapping", () => {
           applicableKinds: 0,
           deliveredKinds: 0,
           lastEvidenceAt: null,
-          failedKinds: null,
         },
-        { declarableConfigurations: 0, deviceConfigurationCount: 0, hasUserScopedConfigurations: true },
+        {
+          declarableConfigurations: 0,
+          deviceConfigurationCount: 0,
+          hasUserScopedConfigurations: true,
+        },
       ),
     ).toMatchObject({
       platform: "windows",

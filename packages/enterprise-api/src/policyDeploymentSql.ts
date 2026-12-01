@@ -56,15 +56,20 @@ export type RawDeploymentValue =
 /** A raw row keyed by the aliases in the deployment queries. */
 export type RawDeploymentRow = Record<string, RawDeploymentValue>;
 
-/** Expressions that parse the `policyId:kind` declaration identifier. */
-const declarationPolicyId = sql`(CASE
-  WHEN LOCATE(':', identifier) = 0 THEN identifier
-  ELSE LEFT(identifier, LOCATE(':', identifier) - 1)
+/**
+ * Expressions that parse the `policyId:kind` declaration identifier.
+ *
+ * They take the identifier column explicitly so a correlated subquery can
+ * never resolve a bare `identifier` to the wrong table.
+ */
+const declarationPolicyId = (identifier: SQL): SQL => sql`(CASE
+  WHEN LOCATE(':', ${identifier}) = 0 THEN ${identifier}
+  ELSE LEFT(${identifier}, LOCATE(':', ${identifier}) - 1)
 END)`;
 
-const declarationKind = sql`(CASE
-  WHEN LOCATE(':', identifier) = 0 THEN ''
-  ELSE SUBSTRING(identifier, LOCATE(':', identifier) + 1)
+const declarationKind = (identifier: SQL): SQL => sql`(CASE
+  WHEN LOCATE(':', ${identifier}) = 0 THEN ''
+  ELSE SUBSTRING(${identifier}, LOCATE(':', ${identifier}) + 1)
 END)`;
 
 const configurationRows = (configurations: ReadonlyArray<DeploymentConfiguration>): SQL =>
@@ -91,7 +96,7 @@ const configurationRows = (configurations: ReadonlyArray<DeploymentConfiguration
  *   over another policy's, a token mismatch is unreported, a stale failure is
  *   ignored, and a kind provided by another policy is overridden.
  */
-const deploymentCtes = (input: DeploymentQueryInput): SQL => sql`
+const scopeCtes = (input: DeploymentQueryInput): SQL => sql`
 WITH tenant_devices AS (
   SELECT d.id AS device_id, d.name, d.proto, da.declaration_mode
   FROM device d
@@ -258,7 +263,7 @@ out_of_scope_devices AS (
     AND EXISTS (
       SELECT 1 FROM device_declaration d
       WHERE d.device_id = cd.device_id
-        AND BINARY ${declarationPolicyId} = BINARY ${input.policyId}
+        AND BINARY ${declarationPolicyId(sql`d.identifier`)} = BINARY ${input.policyId}
     )
 ),
 tracked_scoped_devices AS (
@@ -286,6 +291,10 @@ legacy_installs AS (
 configurations AS (
   ${configurationRows(input.configurations)}
 ),
+-- This mirrors resolveAppleDeviceDelivery rather than policySummary.ts's
+-- aggregate: the deployment view also needs out-of-scope evidence and legacy
+-- command times. Like the resolver's evidence map, declarations whose parsed
+-- policy id is empty are ignored, hence the explicit <> '' override check.
 kind_status AS (
   SELECT ed.device_id, c.kind, c.ordinal,
     CASE
@@ -293,9 +302,9 @@ kind_status AS (
         CASE WHEN EXISTS (
           SELECT 1 FROM device_declaration other
           WHERE other.device_id = ed.device_id
-            AND BINARY ${declarationKind} = BINARY c.kind
-            AND BINARY ${declarationPolicyId} <> BINARY ''
-            AND BINARY ${declarationPolicyId} <> BINARY ${input.policyId}
+            AND BINARY ${declarationKind(sql`other.identifier`)} = BINARY c.kind
+            AND BINARY ${declarationPolicyId(sql`other.identifier`)} <> BINARY ''
+            AND BINARY ${declarationPolicyId(sql`other.identifier`)} <> BINARY ${input.policyId}
         ) THEN 'overridden' ELSE 'unreported' END
       WHEN (c.is_legacy = 1
         OR c.has_variables = 1
@@ -320,8 +329,7 @@ device_delivery AS (
     SUM(outcome = 'failed') AS failed_kinds,
     SUM(outcome = 'delivered') AS delivered_kinds,
     SUM(outcome = 'overridden') AS overridden_kinds,
-    COUNT(*) AS total_kinds,
-    GROUP_CONCAT(CASE WHEN outcome = 'failed' THEN kind END ORDER BY ordinal SEPARATOR ',') AS failed_kind_list
+    COUNT(*) AS total_kinds
   FROM kind_status
   GROUP BY device_id
 ),
@@ -331,10 +339,15 @@ device_evidence AS (
   JOIN configurations c ON c.ordinal IS NOT NULL
   JOIN device_declaration d
     ON d.device_id = ed.device_id
-    AND BINARY ${declarationKind} = BINARY c.kind
-  WHERE BINARY ${declarationPolicyId} <> BINARY ''
+    AND BINARY ${declarationKind(sql`d.identifier`)} = BINARY c.kind
+  WHERE BINARY ${declarationPolicyId(sql`d.identifier`)} <> BINARY ''
   GROUP BY ed.device_id
-),
+)
+`;
+
+/** The device status/evidence rows, appended after {@link scopeCtes}. */
+const deviceRowsCte = (input: DeploymentQueryInput): SQL => sql`
+,
 device_rows AS (
   SELECT
     sd.device_id,
@@ -365,7 +378,6 @@ device_rows AS (
       WHEN ${input.configurations.length} = 0 THEN NULL
       ELSE ev.last_evidence_at
     END AS last_evidence_at,
-    dd.failed_kind_list,
     1 AS is_scoped,
     CASE
       WHEN td.proto = 'apple' AND (td.declaration_mode IS NULL OR td.declaration_mode <> 'legacy')
@@ -385,7 +397,6 @@ device_rows AS (
     0 AS applicable_kinds,
     COALESCE(dd.delivered_kinds, 0) AS delivered_kinds,
     ev.last_evidence_at,
-    dd.failed_kind_list,
     0 AS is_scoped,
     0 AS is_tracked
   FROM out_of_scope_devices ood
@@ -413,7 +424,7 @@ END`;
  * {@link buildPolicyDeploymentCountsQuery} from the same CTE.
  */
 export const buildPolicyDeploymentDevicesQuery = (input: DeploymentQueryInput): SQL => sql`
-${deploymentCtes(input)}
+${scopeCtes(input)}${deviceRowsCte(input)}
 SELECT
   device_id AS deviceId,
   name,
@@ -422,7 +433,6 @@ SELECT
   applicable_kinds AS applicableKinds,
   delivered_kinds AS deliveredKinds,
   last_evidence_at AS lastEvidenceAt,
-  failed_kind_list AS failedKinds,
   COUNT(*) OVER () AS totalCount,
   SUM(is_scoped) OVER () AS scopedCount,
   SUM(is_tracked) OVER () AS trackedCount,
@@ -433,19 +443,19 @@ SELECT
   SUM(status = 'untracked') OVER () AS untrackedCount,
   SUM(status = 'not-in-scope') OVER () AS notInScopeCount
 FROM device_rows
--- Action-needed first, then the resolver's case-insensitive name order. MySQL
--- has no ICU collation, so LOWER(name) is exact for ASCII names and the id
--- breaks ties deterministically; status order is always identical.
+-- Action-needed first, then the resolver's case/accent-insensitive name order.
+-- MySQL has no ICU collation, so pin the production collation explicitly; the
+-- fixture database is utf8mb4_bin while production defaults to 0900_ai_ci.
 ORDER BY
   ${statusOrder},
-  LOWER(name),
+  LOWER(name) COLLATE utf8mb4_0900_ai_ci,
   device_id
 LIMIT ${input.limit} OFFSET ${input.offset}
 `;
 
 /** Exact totals when the requested page is empty. */
 export const buildPolicyDeploymentCountsQuery = (input: DeploymentQueryInput): SQL => sql`
-${deploymentCtes(input)}
+${scopeCtes(input)}${deviceRowsCte(input)}
 SELECT
   COUNT(*) AS totalCount,
   SUM(is_scoped) AS scopedCount,
@@ -458,6 +468,54 @@ SELECT
   SUM(status = 'not-in-scope') AS notInScopeCount
 FROM device_rows
 `;
+
+/**
+ * Failed kinds for one page.
+ *
+ * `GROUP_CONCAT` silently truncates at `group_concat_max_len` (1024 bytes by
+ * default), which would cut a kind name out of the user-visible failure
+ * reason. Fetching the failing rows for the page keeps the exact order and is
+ * bounded by the page's devices rather than the fleet.
+ */
+export const buildPolicyDeploymentFailedKindsQuery = (
+  input: DeploymentQueryInput,
+  deviceIds: ReadonlyArray<string>,
+): SQL => sql`
+${scopeCtes(input)},
+page_devices AS (
+  ${
+    deviceIds.length === 0
+      ? sql`SELECT NULL AS device_id WHERE 1 = 0`
+      : sql.join(
+          deviceIds.map((deviceId) => sql`SELECT ${deviceId} AS device_id`),
+          sql` UNION ALL `,
+        )
+  }
+)
+SELECT ks.device_id AS deviceId, ks.kind AS kind
+FROM kind_status ks
+JOIN page_devices pd ON pd.device_id = ks.device_id
+WHERE ks.outcome = 'failed'
+ORDER BY ks.device_id, ks.ordinal
+`;
+
+/** Failed kinds grouped by device, preserving the snapshot's configuration order. */
+export const policyDeploymentFailedKindsByDevice = (
+  rows: ReadonlyArray<RawDeploymentRow>,
+): ReadonlyMap<string, ReadonlyArray<string>> => {
+  const byDevice = new Map<string, string[]>();
+
+  for (const row of rows) {
+    const deviceId = String(row.deviceId ?? "");
+    const kind = String(row.kind ?? "");
+    const kinds = byDevice.get(deviceId) ?? [];
+
+    kinds.push(kind);
+    byDevice.set(deviceId, kinds);
+  }
+
+  return byDevice;
+};
 
 const numberValue = (value: RawDeploymentValue): number => {
   const parsed = typeof value === "number" ? value : Number(value);
@@ -553,14 +611,6 @@ export const policyDeploymentStateFromAggregate = (input: {
   return "pending";
 };
 
-const failedKindsOf = (value: RawDeploymentValue) =>
-  value === null || value === undefined || value === ""
-    ? []
-    : String(value)
-        .split(",")
-        .map((kind) => kind.trim())
-        .filter(Boolean);
-
 /** One SQL page row mapped to the public contract. */
 export const policyDeploymentDeviceFromRow = (
   row: RawDeploymentRow,
@@ -569,6 +619,8 @@ export const policyDeploymentDeviceFromRow = (
     /** Device-scoped snapshot entries, including non-declarable kinds. */
     readonly deviceConfigurationCount: number;
     readonly hasUserScopedConfigurations: boolean;
+    /** Failing kinds for this device, in snapshot order. */
+    readonly failedKinds?: ReadonlyArray<string>;
   },
 ): PolicyDeploymentDevice => {
   const proto = String(row.proto ?? "");
@@ -581,7 +633,7 @@ export const policyDeploymentDeviceFromRow = (
   const reason = (() => {
     switch (status) {
       case "failed":
-        return deploymentDeviceReason.failed(failedKindsOf(row.failedKinds));
+        return deploymentDeviceReason.failed(input.failedKinds ?? []);
       case "delivered":
         return deploymentDeviceReason.delivered(input.declarableConfigurations);
       case "not-applicable":

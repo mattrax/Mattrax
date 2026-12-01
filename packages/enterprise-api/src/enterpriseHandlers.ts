@@ -325,8 +325,10 @@ import { resolvePolicyDeployment } from "./policyDeployment.js";
 import {
   buildPolicyDeploymentCountsQuery,
   buildPolicyDeploymentDevicesQuery,
+  buildPolicyDeploymentFailedKindsQuery,
   policyDeploymentAggregate,
   policyDeploymentDeviceFromRow,
+  policyDeploymentFailedKindsByDevice,
   policyDeploymentStateFromAggregate,
 } from "./policyDeploymentSql.js";
 import type { RawDeploymentRow } from "./policyDeploymentSql.js";
@@ -27928,11 +27930,29 @@ const createEnterpriseServiceImpl = ({
             );
 
           const aggregate = policyDeploymentAggregate(aggregateRow);
+
+          // Only a failed page needs its failing kinds, and only for the page's
+          // devices. Keeping them out of the aggregate avoids GROUP_CONCAT's
+          // silent `group_concat_max_len` truncation.
+          const failedKinds =
+            rows.some((row) => String(row.status) === "failed")
+              ? policyDeploymentFailedKindsByDevice(
+                  yield* db.execute<RawDeploymentRow>(
+                    buildPolicyDeploymentFailedKindsQuery(
+                      input,
+                      rows.map((row) => String(row.deviceId)),
+                    ),
+                    "objects",
+                  ),
+                )
+              : undefined;
+
           const devices = rows.map((row) =>
             policyDeploymentDeviceFromRow(row, {
               declarableConfigurations: declarable.length,
               deviceConfigurationCount: configurations.length,
               hasUserScopedConfigurations,
+              failedKinds: failedKinds?.get(String(row.deviceId)),
             }),
           );
 

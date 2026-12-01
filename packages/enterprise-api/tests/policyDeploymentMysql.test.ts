@@ -3,8 +3,10 @@ import { MySqlDialect } from "drizzle-orm/mysql-core";
 import {
   buildPolicyDeploymentCountsQuery,
   buildPolicyDeploymentDevicesQuery,
+  buildPolicyDeploymentFailedKindsQuery,
   policyDeploymentAggregate,
   policyDeploymentDeviceFromRow,
+  policyDeploymentFailedKindsByDevice,
   policyDeploymentStateFromAggregate,
   resolvePolicyDeployment,
   resolvePolicyScopes,
@@ -12,8 +14,10 @@ import {
 import type {
   DeploymentConfiguration,
   DeploymentQueryInput,
+  RawDeploymentRow,
 } from "@mattrax/enterprise-api";
 import { startMysqlFixture } from "../../enterprise-backend/tests/mysql.js";
+import { createPolicyDeploymentMysqlTables } from "./policyDeploymentMysqlSchema.js";
 import type { MysqlFixture } from "../../enterprise-backend/tests/mysql.js";
 
 const enabled = Boolean(process.env.TEST_MYSQL_URL?.trim());
@@ -25,6 +29,8 @@ type DeviceSeed = {
   id: string;
   proto: "apple" | "win" | "android";
   declarationMode?: "ddm" | "legacy";
+  /** Defaults to the lowercased id; set to exercise ordering. */
+  name?: string;
 };
 
 const devices: ReadonlyArray<DeviceSeed> = [
@@ -39,7 +45,7 @@ const devices: ReadonlyArray<DeviceSeed> = [
   { id: "d9", proto: "apple" },
   { id: "d10", proto: "apple" },
   { id: "d11", proto: "apple" },
-  { id: "d12", proto: "apple" },
+  { id: "d12", proto: "apple", name: "Éclair" },
   { id: "d13", proto: "apple" },
   { id: "d14", proto: "apple" },
   { id: "d15", proto: "apple" },
@@ -47,7 +53,7 @@ const devices: ReadonlyArray<DeviceSeed> = [
   { id: "d17", proto: "android" },
   { id: "d18", proto: "apple" },
   { id: "d19", proto: "apple" },
-  { id: "d20", proto: "apple" },
+  { id: "d20", proto: "apple", name: "eclair" },
 ];
 
 const k1 = "mttx.apple.declaration.k1";
@@ -137,35 +143,12 @@ const declarations: ReadonlyArray<DeclarationSeed> = [
   declaration("d20", "policy-2", "MTTX.APPLE.DECLARATION.K1", { token: "h1", minute: 34 }),
 ];
 
-const createTables = async (fixture: MysqlFixture) => {
-  const statements = [
-    `CREATE TABLE \`user\` (id varchar(255) PRIMARY KEY, organization_id varchar(255) NOT NULL, disabled boolean NOT NULL DEFAULT false)`,
-    "CREATE TABLE device (id varchar(255) PRIMARY KEY, organization_id varchar(255) NOT NULL, name varchar(255) NOT NULL, proto varchar(16) NOT NULL)",
-    "CREATE TABLE device_apple (device_id varchar(255) PRIMARY KEY, declaration_mode varchar(16))",
-    "CREATE TABLE device_declaration (device_id varchar(255) NOT NULL, identifier varchar(512) NOT NULL, valid varchar(32) NOT NULL, active boolean NOT NULL DEFAULT false, server_token text, updated_at datetime(3) NOT NULL, PRIMARY KEY (device_id, identifier))",
-    "CREATE TABLE device_command (device_id varchar(255) NOT NULL, request_type varchar(64) NOT NULL, status varchar(32) NOT NULL, updated_at datetime(3) NOT NULL)",
-    "CREATE TABLE enterprise_group (id varchar(255) PRIMARY KEY, organization_id varchar(255) NOT NULL)",
-    "CREATE TABLE group_device (group_id varchar(255) NOT NULL, device_id varchar(255) NOT NULL, PRIMARY KEY (group_id, device_id))",
-    "CREATE TABLE group_exclusion (group_id varchar(255) NOT NULL, target varchar(16) NOT NULL, target_id varchar(255) NOT NULL, PRIMARY KEY (group_id, target, target_id))",
-    "CREATE TABLE group_policy (group_id varchar(255) NOT NULL, policy_id varchar(255) NOT NULL, mode varchar(16) NOT NULL DEFAULT 'include', PRIMARY KEY (group_id, policy_id))",
-    "CREATE TABLE device_policy (device_id varchar(255) NOT NULL, policy_id varchar(255) NOT NULL, mode varchar(16) NOT NULL DEFAULT 'include', PRIMARY KEY (device_id, policy_id))",
-    "CREATE TABLE user_group_member (group_id varchar(255) NOT NULL, user_id varchar(255) NOT NULL, PRIMARY KEY (group_id, user_id))",
-    "CREATE TABLE user_group_policy (organization_id varchar(255) NOT NULL, group_id varchar(255) NOT NULL, policy_id varchar(255) NOT NULL, mode varchar(16) NOT NULL DEFAULT 'include', PRIMARY KEY (group_id, policy_id))",
-    "CREATE TABLE user_policy (organization_id varchar(255) NOT NULL, user_id varchar(255) NOT NULL, policy_id varchar(255) NOT NULL, mode varchar(16) NOT NULL DEFAULT 'include', PRIMARY KEY (user_id, policy_id))",
-    "CREATE TABLE device_user (organization_id varchar(255) NOT NULL, device_id varchar(255) NOT NULL, user_id varchar(255) NOT NULL, PRIMARY KEY (device_id, user_id))",
-  ];
-
-  for (const statement of statements) await fixture.query(statement);
-};
-
 const seed = async (fixture: MysqlFixture) => {
   for (const device of devices)
-    await fixture.query("INSERT INTO device (id, organization_id, name, proto) VALUES (?, ?, ?, ?)", [
-      device.id,
-      organizationId,
-      device.id.toLowerCase(),
-      device.proto,
-    ]);
+    await fixture.query(
+      "INSERT INTO device (id, organization_id, name, proto) VALUES (?, ?, ?, ?)",
+      [device.id, organizationId, device.name ?? device.id.toLowerCase(), device.proto],
+    );
 
   for (const device of devices)
     if (device.proto === "apple")
@@ -293,6 +276,25 @@ const queryInput = (limit: number, offset: number): DeploymentQueryInput => ({
   offset,
 });
 
+/** Failed kinds for a page, mirroring the handler's page-keyed read. */
+const failedKindsFor = async (
+  fixture: MysqlFixture,
+  input: DeploymentQueryInput,
+  rows: ReadonlyArray<RawDeploymentRow>,
+) => {
+  if (!rows.some((row) => String(row.status) === "failed")) return undefined;
+
+  const compiled = new MySqlDialect().sqlToQuery(
+    buildPolicyDeploymentFailedKindsQuery(
+      input,
+      rows.map((row) => String(row.deviceId)),
+    ),
+  );
+  const kinds = await fixture.query(compiled.sql, compiled.params);
+
+  return policyDeploymentFailedKindsByDevice(kinds);
+};
+
 /** The handler's in-memory input, assembled from the same seed. */
 const expectedResolution = () => {
   const known = new Set(devices.map((device) => device.id));
@@ -350,7 +352,7 @@ const expectedResolution = () => {
 
   const resolvedDevices = devices.map((device) => ({
     id: device.id,
-    name: device.id.toLowerCase(),
+    name: device.name ?? device.id.toLowerCase(),
     proto: device.proto,
     declarationMode: device.declarationMode,
   }));
@@ -369,9 +371,24 @@ const expectedResolution = () => {
         : [],
     ),
     commands: [
-      { deviceId: "d2", requestType: "InstallProfile", status: "succeeded", updatedAt: new Date(at(10) + "Z").toISOString() },
-      { deviceId: "d2", requestType: "InstallProfile", status: "failed", updatedAt: new Date(at(40) + "Z").toISOString() },
-      { deviceId: "d2", requestType: "InstallProfile", status: "succeeded", updatedAt: new Date(at(20) + "Z").toISOString() },
+      {
+        deviceId: "d2",
+        requestType: "InstallProfile",
+        status: "succeeded",
+        updatedAt: new Date(at(10) + "Z").toISOString(),
+      },
+      {
+        deviceId: "d2",
+        requestType: "InstallProfile",
+        status: "failed",
+        updatedAt: new Date(at(40) + "Z").toISOString(),
+      },
+      {
+        deviceId: "d2",
+        requestType: "InstallProfile",
+        status: "succeeded",
+        updatedAt: new Date(at(20) + "Z").toISOString(),
+      },
     ],
   });
 };
@@ -383,7 +400,7 @@ describe.skipIf(!enabled)("policy deployment set-based query on MySQL", () => {
     fixture = await startMysqlFixture();
     if (!fixture) return;
 
-    await createTables(fixture);
+    await createPolicyDeploymentMysqlTables(fixture);
     await seed(fixture);
   }, 60_000);
 
@@ -444,11 +461,13 @@ describe.skipIf(!enabled)("policy deployment set-based query on MySQL", () => {
       }
 
       const aggregate = policyDeploymentAggregate(aggregateRow);
+      const failedKinds = await failedKindsFor(fixture, queryInput(3, offset), rows);
       const devicesFromSql = rows.map((row) =>
         policyDeploymentDeviceFromRow(row, {
           declarableConfigurations: configurations.length,
           deviceConfigurationCount: configurations.length,
           hasUserScopedConfigurations: false,
+          failedKinds: failedKinds?.get(String(row.deviceId)),
         }),
       );
 
@@ -478,6 +497,7 @@ describe.skipIf(!enabled)("policy deployment set-based query on MySQL", () => {
       buildPolicyDeploymentDevicesQuery(queryInput(100, 0)),
     );
     const rows = await fixture.query(compiled.sql, compiled.params);
+    const failedKinds = await failedKindsFor(fixture, queryInput(100, 0), rows);
 
     expect(
       rows.map((row) =>
@@ -485,8 +505,64 @@ describe.skipIf(!enabled)("policy deployment set-based query on MySQL", () => {
           declarableConfigurations: configurations.length,
           deviceConfigurationCount: configurations.length,
           hasUserScopedConfigurations: false,
+          failedKinds: failedKinds?.get(String(row.deviceId)),
         }),
       ),
     ).toEqual(expected.devices.map((device) => ({ ...device, deviceId: String(device.deviceId) })));
+  });
+
+  it("returns every failing kind without GROUP_CONCAT truncation", async () => {
+    if (!fixture) throw new Error("MySQL fixture unavailable");
+
+    const widePolicyId = "policy-wide";
+    const wideConfigurations = Array.from({ length: 40 }, (_, index) => ({
+      kind: `mttx.apple.declaration.files.kind${String(index).padStart(2, "0")}`,
+      hash: `wide-hash-${index}`,
+      hasVariables: false,
+      legacy: false,
+    }));
+
+    await fixture.query(
+      "INSERT INTO device (id, organization_id, name, proto) VALUES ('wide-device', ?, 'wide-device', 'apple')",
+      [organizationId],
+    );
+    await fixture.query(
+      "INSERT INTO device_apple (device_id, declaration_mode) VALUES ('wide-device', 'ddm')",
+    );
+    await fixture.query(
+      "INSERT INTO device_policy (device_id, policy_id, mode) VALUES ('wide-device', ?, 'include')",
+      [widePolicyId],
+    );
+
+    for (const configuration of wideConfigurations)
+      await fixture.query(
+        "INSERT INTO device_declaration (device_id, identifier, valid, active, server_token, updated_at) VALUES ('wide-device', ?, 'invalid', 1, ?, ?)",
+        [`${widePolicyId}:${configuration.kind}`, configuration.hash, at(50)],
+      );
+
+    const input: DeploymentQueryInput = {
+      organizationId,
+      policyId: widePolicyId,
+      configurations: wideConfigurations,
+      limit: 10,
+      offset: 0,
+    };
+    const compiled = new MySqlDialect().sqlToQuery(buildPolicyDeploymentDevicesQuery(input));
+    const rows = await fixture.query(compiled.sql, compiled.params);
+    const failedKinds = await failedKindsFor(fixture, input, rows);
+    const [device] = rows.map((row) =>
+      policyDeploymentDeviceFromRow(row, {
+        declarableConfigurations: wideConfigurations.length,
+        deviceConfigurationCount: wideConfigurations.length,
+        hasUserScopedConfigurations: false,
+        failedKinds: failedKinds?.get(String(row.deviceId)),
+      }),
+    );
+
+    expect(device?.status).toBe("failed");
+    expect(device?.reason.length).toBeGreaterThan(1024);
+
+    for (const configuration of wideConfigurations)
+      expect(device?.reason).toContain(configuration.kind);
   });
 });
