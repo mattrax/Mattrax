@@ -87,6 +87,19 @@ const RETENTION_DAYS = 30;
 
 const MAX_ATTEMPTS = 3;
 
+/** Attempt-0 delivery rows written per multi-row insert. */
+const ENQUEUE_BATCH_SIZE = 100;
+
+/** Split values into fixed-size chunks for bounded multi-row statements. */
+const chunk = <T>(values: ReadonlyArray<T>, size: number): T[][] => {
+  const chunks: T[][] = [];
+
+  for (let index = 0; index < values.length; index += size)
+    chunks.push(values.slice(index, index + size));
+
+  return chunks;
+};
+
 /** First retry delay; each later attempt doubles it, with jitter. */
 const DEFAULT_RETRY_BASE_DELAY_MS = 250;
 
@@ -592,31 +605,32 @@ export const enqueueWebhookEvent = (
       );
     const matching = endpoints.filter((endpoint) => eventMatchesFilters(endpoint, payload.type));
     const now = options.now ?? new Date();
-    const ids = yield* Effect.forEach(
-      matching,
-      (endpoint) =>
-        Effect.gen(function* () {
-          const id = WebhookDeliveryId.make();
-          yield* db.insert(s.webhookDelivery).values({
-            id,
-            endpointId: endpoint.id,
-            organizationId: endpoint.organizationId,
-            event: payload.type,
-            eventId: payload.id,
-            payload,
-            status: "failed",
-            attempt: 0,
-            responseStatus: null,
-            error: null,
-            createdAt: now,
-          });
+    const rows = matching.map((endpoint) => ({
+      id: WebhookDeliveryId.make(),
+      endpointId: endpoint.id,
+      organizationId: endpoint.organizationId,
+      event: payload.type,
+      eventId: payload.id,
+      payload,
+      status: "failed" as const,
+      attempt: 0,
+      responseStatus: null,
+      error: null,
+      createdAt: now,
+    }));
 
-          return id;
+    // One multi-row insert per batch instead of one insert per endpoint, so
+    // the statement count grows with batches rather than the endpoint count.
+    yield* Effect.forEach(
+      chunk(rows, ENQUEUE_BATCH_SIZE),
+      (batch) =>
+        Effect.gen(function* () {
+          yield* db.insert(s.webhookDelivery).values(batch);
         }),
-      { concurrency: Math.max(1, Math.floor(enqueueConcurrency)) },
+      { concurrency: Math.max(1, Math.floor(enqueueConcurrency)), discard: true },
     );
 
-    return ids;
+    return rows.map((row) => row.id);
   });
 
 /** Deliver and complete a row previously written by {@link enqueueWebhookEvent}. */
@@ -626,23 +640,26 @@ export const deliverQueuedWebhook = (
   options: WebhookDeliveryOptions = {},
 ): Effect.Effect<void, unknown, HttpClient.HttpClient> =>
   Effect.gen(function* () {
-    const [row] = yield* db
-      .select()
+    // One joined read replaces the delivery query plus the endpoint query the
+    // job used to issue for every queued row.
+    const [found] = yield* db
+      .select({ delivery: s.webhookDelivery, endpoint: s.webhookEndpoint })
       .from(s.webhookDelivery)
+      .leftJoin(
+        s.webhookEndpoint,
+        and(
+          eq(s.webhookEndpoint.id, s.webhookDelivery.endpointId),
+          eq(s.webhookEndpoint.organizationId, s.webhookDelivery.organizationId),
+        ),
+      )
       .where(eq(s.webhookDelivery.id, deliveryId))
       .limit(1);
 
+    const row = found?.delivery;
+    const endpoint = found?.endpoint;
+
     if (!row || row.attempt !== 0) return;
-    const [endpoint] = yield* db
-      .select()
-      .from(s.webhookEndpoint)
-      .where(
-        and(
-          eq(s.webhookEndpoint.id, row.endpointId),
-          eq(s.webhookEndpoint.organizationId, row.organizationId),
-        ),
-      )
-      .limit(1);
+
     const payload = Schema.decodeUnknownOption(WebhookPayload)(row.payload);
 
     if (!endpoint || !endpoint.enabled || Option.isNone(payload)) return;
@@ -886,9 +903,18 @@ export const retryFailedWebhookDeliveries = (
     const limit = Math.max(1, Math.floor(options.limit ?? 100));
     const cutoff = new Date(now.getTime() - (options.maxAgeHours ?? 24) * 60 * 60 * 1000);
 
-    const rows = yield* db
-      .select()
+    // Join the endpoint up front: the retry pass previously issued one
+    // endpoint query per delivery row in addition to this read.
+    const found = yield* db
+      .select({ delivery: s.webhookDelivery, endpoint: s.webhookEndpoint })
       .from(s.webhookDelivery)
+      .leftJoin(
+        s.webhookEndpoint,
+        and(
+          eq(s.webhookEndpoint.id, s.webhookDelivery.endpointId),
+          eq(s.webhookEndpoint.organizationId, s.webhookDelivery.organizationId),
+        ),
+      )
       .where(
         and(
           eq(s.webhookDelivery.status, "failed"),
@@ -900,21 +926,10 @@ export const retryFailedWebhookDeliveries = (
       .limit(limit);
 
     yield* Effect.forEach(
-      rows,
-      (row) =>
+      found,
+      ({ delivery: row, endpoint }) =>
         Effect.gen(function* () {
-          const [endpoint] = yield* db
-            .select()
-            .from(s.webhookEndpoint)
-            .where(
-              and(
-                eq(s.webhookEndpoint.id, row.endpointId),
-                eq(s.webhookEndpoint.organizationId, row.organizationId),
-              ),
-            )
-            .limit(1);
-
-          if (!endpoint || !endpoint.enabled) return;
+          if (!row || !endpoint || !endpoint.enabled) return;
           const payload = Schema.decodeUnknownOption(WebhookPayload)(row.payload);
 
           if (Option.isNone(payload)) return;
@@ -953,7 +968,7 @@ export const retryFailedWebhookDeliveries = (
             .where(eq(s.webhookEndpoint.id, endpoint.id));
         }).pipe(
           recoverBestEffort<void>((cause) =>
-            Effect.logWarning(`Webhook retry failed for ${row.id}: ${String(cause)}`),
+            Effect.logWarning(`Webhook retry failed for ${row?.id ?? "unknown"}: ${String(cause)}`),
           ),
         ),
       {

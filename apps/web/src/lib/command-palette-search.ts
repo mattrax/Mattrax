@@ -29,6 +29,14 @@ export const SEARCH_GROUP_ORDER = [
 
 export type SearchGroup = (typeof SEARCH_GROUP_ORDER)[number];
 
+/**
+ * Position each row once per result set. A palette option needs its index for
+ * its id, `aria-selected` and active class; `indexOf` per lookup made every
+ * arrow key scan the whole list several times per row.
+ */
+export const indexCommands = <T>(rows: ReadonlyArray<T>): ReadonlyMap<T, number> =>
+  new Map(rows.map((row, index) => [row, index]));
+
 export const groupRank = (group: string) => {
   // SAFETY: the caller passes one of the groups this module defines; unknown
   // values have no rank and fall through to the length.

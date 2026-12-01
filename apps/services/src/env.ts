@@ -10,6 +10,8 @@ export type ServicesWorkerEnv = {
   readonly STRIPE_LICENSE_PRICE_ID?: string;
   readonly SERVICES_TOKEN?: string;
   readonly MATTRAX_CLOUD_URL?: string;
+  /** Development-only opt-in for a plaintext loopback `MATTRAX_CLOUD_URL`. */
+  readonly MATTRAX_ALLOW_INSECURE_CLOUD_URL?: string;
   readonly MATTRAX_PLAN_LIMITS?: string;
   readonly POSTHOG_KEY?: string;
   readonly POSTHOG_HOST?: string;
@@ -28,6 +30,8 @@ export type ServicesRuntimeConfig = {
   readonly webhookSecret?: string;
   readonly servicesToken?: string;
   readonly cloudUrl?: string;
+  /** True only when the deployment explicitly opts into loopback HTTP. */
+  readonly allowInsecureCloudUrl: boolean;
   readonly deviceMonthlyPriceId?: string;
   readonly licensePriceId?: string;
   readonly planLimits: PlanLimitsConfig | undefined;
@@ -55,6 +59,9 @@ export const servicesRuntimeConfig = (env: ServicesWorkerEnv): ServicesRuntimeCo
     webhookSecret: text(env.STRIPE_WEBHOOK_SECRET),
     servicesToken: text(env.SERVICES_TOKEN),
     cloudUrl: text(env.MATTRAX_CLOUD_URL),
+    allowInsecureCloudUrl: /^(1|true|yes|on)$/i.test(
+      env.MATTRAX_ALLOW_INSECURE_CLOUD_URL?.trim() ?? "",
+    ),
     deviceMonthlyPriceId: text(env.STRIPE_DEVICE_MONTHLY_PRICE_ID),
     licensePriceId: text(env.STRIPE_LICENSE_PRICE_ID),
     planLimits: parsePlanLimits(env.MATTRAX_PLAN_LIMITS),

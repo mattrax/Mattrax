@@ -14,14 +14,10 @@ import type { DashboardQueryRequest } from "@mattrax/enterprise-domain/client";
 import {
   DashboardDataset,
   DeviceQuery,
-  enterpriseAccountApi,
-  enterpriseApi,
-  enterpriseApplicationApi,
-  enterpriseApprovalApi,
-  enterpriseAttributeApi,
   McpContextResponse as McpContextResponseSchema,
 } from "@mattrax/enterprise-domain/client";
 import type { MeResponse } from "@mattrax/enterprise-domain/client";
+import { MCP_EXPOSED_TOOL_ENDPOINTS } from "@mattrax/enterprise-domain/mcpRoutes";
 import { SERVER_VERSION } from "~/lib/deployment";
 
 const API_BASE = "https://api.mattrax.internal";
@@ -280,74 +276,6 @@ const toolName = (identifier: string) => {
 const pathParameters = (path: string) =>
   [...path.matchAll(/:([A-Za-z][A-Za-z0-9]*)/g)].map((match) => match[1]);
 
-/** Split a REST path into whole, non-empty segments (ignoring any query string). */
-const pathSegments = (path: string) =>
-  (path.split("?")[0] ?? "").split("/").filter((segment) => segment.length > 0);
-
-const hasPathSegment = (path: string, segment: string) => pathSegments(path).includes(segment);
-
-const hasAdjacentPathSegments = (path: string, first: string, second: string) => {
-  const segments = pathSegments(path);
-
-  return segments.some((segment, index) => segment === first && segments[index + 1] === second);
-};
-
-/**
- * Exported for the MCP exposure test. Account paths are matched as substrings;
- * sensitive device and recovery endpoints use whole segments so a longer path
- * or a trailing slash cannot slip through.
- */
-export const shouldExposeMcpPath = (path: string) => {
-  if (path.includes("/account")) return false;
-
-  if (path.includes("/mcp/")) return false;
-
-  // Account deletion (and its preview) is personal lifecycle, never an MCP tool.
-  if (path.endsWith("/v1/me") || path.includes("/v1/me/") || path.endsWith("/v1/deleteMe"))
-    return false;
-
-  if (path.includes("email-change") || path.includes("email-verification")) return false;
-
-  if (path.includes("/answers")) return false;
-
-  // Per-device secret reads are privileged, step-up and audited operations.
-  // They are never part of the consent grant an MCP client receives, and a
-  // model must not be able to retrieve a recovery key or bypass code.
-  for (const blocked of ["recovery-key", "local-admin", "activation-lock-bypass-code"])
-    if (hasPathSegment(path, blocked)) return false;
-
-  // Approving an account recovery is an account-security decision, not a
-  // delegated fleet operation.
-  if (hasAdjacentPathSegments(path, "recovery", "approve")) return false;
-
-  // Credentials, secret material and administrator management are not part of
-  // the consent grant an MCP client receives, even when the signed-in account
-  // happens to hold the underlying permission.
-  for (const blocked of [
-    "/scim-tokens",
-    "/webhooks",
-    "/roles",
-    "/invitations",
-    "/accounts",
-    "/members",
-    "/abm",
-    "/vpp",
-    "/api-tokens",
-    "/backups",
-    // Approving and editing four-eyes policies is never delegated to an MCP
-    // client, even one that holds approvals.write.
-    "/approvals",
-    "/approval-policies",
-    // Handover archives contain every escrowed device secret and are not part
-    // of the consent grant an MCP client receives. The token-bearing download
-    // in particular must never be reachable through a generated tool.
-    "/devices/handover",
-  ])
-    if (path.includes(blocked)) return false;
-
-  return true;
-};
-
 /**
  * Build the tools this credential may call.
  *
@@ -410,21 +338,12 @@ const buildTools = (authorization: string, me: MeResponse, methods: ReadonlyArra
 
   const rest = new Map<string, { path: string; method: string }>();
 
-  for (const [identifier, endpoint] of Object.entries({
-    ...enterpriseAccountApi.endpoints,
-    ...enterpriseApi.endpoints,
-    // The application endpoints moved out of the main group to keep its
-    // generated declaration small; keep them in the same tool surface.
-    ...enterpriseApplicationApi.endpoints,
-    // Gated destructive endpoints now live on the approval group; the approval
-    // queue and policy administration themselves stay human-only (blocked in
-    // shouldExposeMcpPath).
-    ...enterpriseApprovalApi.endpoints,
-    ...enterpriseAttributeApi.endpoints,
-  })) {
+  // The catalogue and the OAuth route policy share this one value, so a route
+  // the policy denies can never be offered as a tool.
+  for (const [identifier, endpoint] of Object.entries(MCP_EXPOSED_TOOL_ENDPOINTS)) {
     const path = endpoint.path;
 
-    if (!shouldExposeMcpPath(path) || !allowed.has(identifier)) continue;
+    if (!allowed.has(identifier)) continue;
     const name = toolName(identifier);
 
     if (name === "list_tenants" || name === "query_data" || rest.has(name)) continue;

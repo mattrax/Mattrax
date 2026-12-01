@@ -1,0 +1,24 @@
+{
+  "label": "enterprise typed-client construction",
+  "generatedAt": "2026-12-01T03:58:57.151Z",
+  "iterationsPerRun": 50,
+  "runs": 5,
+  "results": [
+    {
+      "name": "uncached build",
+      "medianNsPerClient": 4852548,
+      "medianMsPerClient": 4.8525,
+      "minNsPerClient": 4387883,
+      "maxNsPerClient": 5042528
+    },
+    {
+      "name": "cached lookup",
+      "medianNsPerClient": 45,
+      "medianMsPerClient": 0,
+      "minNsPerClient": 41,
+      "maxNsPerClient": 370
+    }
+  ],
+  "speedup": 107834,
+  "note": "No requests are sent; this measures synchronous client/codec setup only."
+}

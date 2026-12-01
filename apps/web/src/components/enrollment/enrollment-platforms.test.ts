@@ -50,14 +50,12 @@ describe("enrollment platform panels", () => {
     expect(html).toContain(
       "/api/v1/enrollment/enrollment-id/apple.mobileconfig?code=secret%20code",
     );
-    expect(html).toContain("Ready to enroll");
+    expect(html).toContain("Ready");
     expect(html).toContain('data-available="true"');
   });
 
   it("uses dark text on a light tenant brand colour", () => {
-    const html = renderOptions(
-      enrollment({ apple: { profile: "plist" }, brandColor: "#facc15" }),
-    );
+    const html = renderOptions(enrollment({ apple: { profile: "plist" }, brandColor: "#facc15" }));
 
     expect(html).toContain("--enroll-button-bg:#facc15");
     expect(html).toContain("--enroll-button-fg:black");
@@ -133,7 +131,23 @@ describe("enrollment platform panels", () => {
     expect(html).not.toContain("Install Apple profile");
     expect(html).not.toContain("Copy Windows discovery URL");
     expect(html).toContain('data-available="false"');
-    expect(html).toContain("You do not need to erase or reset your device");
+    expect(html).toContain("Contact your admin");
+    // The notice is the only explanation, and the tab badge the only status
+    // indicator: the old pane chip and generic erase paragraph are gone.
+    expect(html).not.toContain("Ready to enroll");
+    expect(html).not.toContain("You do not need to erase or reset your device");
+    expect(html.match(/data-available=/g)).toHaveLength(3);
+  });
+
+  it("keeps the manual platform picker collapsed by default", () => {
+    const html = renderOptions(enrollment({ apple: { profile: "plist" } }));
+
+    expect(html).toContain("<details");
+    expect(html).toContain("Setting up a different device?");
+    expect(html).not.toContain("<details open");
+    // The selected platform's instructions are still visible above the fold.
+    expect(html).toContain("Enroll an Apple device");
+    expect(html).toContain('role="tablist"');
   });
 
   it("uses a figure caption instead of labelling the code element directly", () => {

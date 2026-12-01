@@ -1,11 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
   captureSessionContext,
   listUserSessions,
+  resetSessionContextCache,
   revokeAllUserSessions,
   revokeUserSession,
 } from "../src/Account/sessions.ts";
 import { makeDb, runEffect } from "./helpers.js";
+
+// The capture cache is module state so it can survive requests on a Worker.
+beforeEach(() => resetSessionContextCache());
 
 // Session expiry is compared with the real clock, so fixtures must be too.
 const now = Date.now();
@@ -81,6 +85,54 @@ describe("session client descriptors", () => {
     );
     expect(db.store.account_session_context).toHaveLength(1);
     expect(db.store.account_session_context[0]!.lastUsedAt).toEqual(new Date(now + 6 * 60_000));
+  });
+
+  it("serves a warm session from the isolate cache through a new database handle", async () => {
+    const at = new Date(now);
+    const first = makeDb();
+
+    await runEffect(
+      captureSessionContext(first, {
+        sessionId: "session-1",
+        accountId: "user-1",
+        descriptor,
+        now: at,
+      }),
+    );
+
+    // The Cloudflare entry rebuilds the database handle per request, so the
+    // cache cannot be tied to the handle; the row is the same database state.
+    const second = makeDb({
+      account_session_context: [
+        {
+          sessionId: "session-1",
+          accountId: "user-1",
+          ...descriptor,
+          createdAt: at,
+          lastUsedAt: at,
+        },
+      ],
+    });
+    const originalFindFirst = second.query.accountSessionContext.findFirst;
+    let reads = 0;
+    second.query.accountSessionContext.findFirst = (args: any) => {
+      reads += 1;
+
+      return originalFindFirst(args);
+    };
+
+    const result = await runEffect(
+      captureSessionContext(second, {
+        sessionId: "session-1",
+        accountId: "user-1",
+        descriptor,
+        now: new Date(now + 60_000),
+      }),
+    );
+
+    expect(result).toEqual({ created: false });
+    expect(reads).toBe(0);
+    expect(second.store.account_session_context[0]!.lastUsedAt).toEqual(at);
   });
 
   it("ignores a descriptor for a session owned by another account", async () => {

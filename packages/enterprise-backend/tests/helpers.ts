@@ -265,6 +265,23 @@ const matchesLeaf = (sql: string, params: any[], row: Row): boolean => {
     return values.includes(rowValue(row, inList[1], inList[2]));
   }
 
+  // Column-to-column comparison, as a join's ON clause renders it.
+  const columnComparison = sql.match(
+    /^(?:"([^"]+)"\.)?"([^"]+)"\s*(=|<>|!=)\s*(?:"([^"]+)"\.)?"([^"]+)"$/i,
+  );
+
+  if (columnComparison) {
+    const left = rowValue(row, columnComparison[1], columnComparison[2]);
+    const right = rowValue(row, columnComparison[4], columnComparison[5]);
+
+    // SQL comparisons against NULL are never true.
+    if (left == null || right == null) return false;
+
+    const equal = compareComparable(comparable(left), comparable(right)) === 0;
+
+    return columnComparison[3] === "=" ? equal : !equal;
+  }
+
   const comparison = sql.match(/^(?:"([^"]+)"\.)?"([^"]+)"\s*(<=|>=|<|>|=|like)\s*\$(\d+)$/i);
 
   // Unknown leaf (e.g. a generated literal): do not exclude the row.
@@ -372,15 +389,11 @@ const project = (fields: any, row: Row) => {
 
       if (nested) {
         const prefix = `${nested}.`;
+        const entries = Object.entries(row)
+          .filter(([name]) => name.startsWith(prefix))
+          .map(([name, value]) => [name.slice(prefix.length), value]);
 
-        return [
-          key,
-          Object.fromEntries(
-            Object.entries(row)
-              .filter(([name]) => name.startsWith(prefix))
-              .map(([name, value]) => [name.slice(prefix.length), value]),
-          ),
-        ];
+        return [key, entries.length === 0 ? undefined : Object.fromEntries(entries)];
       }
 
       if (field?.table) {
@@ -417,6 +430,8 @@ class SelectBuilder {
   private readonly fields?: any;
   private table = "";
   private joined?: string;
+  private joinCondition?: any;
+  private joinKind: "inner" | "left" = "inner";
   private condition: any;
   private limitCount?: number;
   private offsetCount?: number;
@@ -433,8 +448,18 @@ class SelectBuilder {
     return this;
   }
 
-  innerJoin(table: any) {
+  innerJoin(table: any, condition?: any) {
     this.joined = tableName(table);
+    this.joinCondition = condition;
+    this.joinKind = "inner";
+
+    return this;
+  }
+
+  leftJoin(table: any, condition?: any) {
+    this.joined = tableName(table);
+    this.joinCondition = condition;
+    this.joinKind = "left";
 
     return this;
   }
@@ -541,16 +566,27 @@ class SelectBuilder {
     const rows: Row[] = [];
 
     for (const a of left) {
+      let matched = false;
+
       for (const b of right) {
-        if (this.table === "member" && this.joined === "organization" && a.organizationId === b.id)
-          rows.push({ ...prefix(this.table, a), ...prefix(this.joined, b) });
+        const joined = { ...prefix(this.table, a), ...prefix(this.joined!, b) };
+        // Callers that predate explicit ON clauses rely on the fixed
+        // membership/account links this fake was built around.
+        const legacyMatch =
+          this.joinCondition === undefined &&
+          ((this.table === "member" &&
+            this.joined === "organization" &&
+            a.organizationId === b.id) ||
+            (this.table === "member" && this.joined === "account" && a.accountId === b.id) ||
+            (this.table === "account" && this.joined === "member" && b.accountId === a.id));
 
-        if (this.table === "member" && this.joined === "account" && a.accountId === b.id)
-          rows.push({ ...prefix(this.table, a), ...prefix(this.joined, b) });
-
-        if (this.table === "account" && this.joined === "member" && b.accountId === a.id)
-          rows.push({ ...prefix(this.table, a), ...prefix(this.joined, b) });
+        if (this.joinCondition === undefined ? legacyMatch : matches(this.joinCondition, joined)) {
+          rows.push(joined);
+          matched = true;
+        }
       }
+
+      if (!matched && this.joinKind === "left") rows.push(prefix(this.table, a));
     }
 
     return rows;
@@ -561,6 +597,16 @@ type ConflictConfig = {
   readonly target?: { readonly name?: string } | ReadonlyArray<{ readonly name?: string }>;
   readonly set?: Row;
 };
+
+/**
+ * Unique columns for the tables whose `INSERT … ON DUPLICATE KEY UPDATE` the
+ * fake must model. A MySQL upsert has no conflict target, so the columns come
+ * from the schema rather than the query.
+ */
+const UNIQUE_COLUMNS = new Map<string, ReadonlyArray<string>>([
+  // The audit fold's nullable unique key; null rows never conflict.
+  ["audit_log", ["coalesceKey"]],
+]);
 
 const conflictColumns = (target: ConflictConfig["target"]): string[] => {
   if (!target) return [];
@@ -611,11 +657,14 @@ class InsertBuilder {
   }
 
   onDuplicateKeyUpdate(config: ConflictConfig) {
-    return this.onConflictDoUpdate(config);
+    return this.upsert(config, [...(UNIQUE_COLUMNS.get(this.table) ?? [])]);
   }
 
   onConflictDoUpdate(config: ConflictConfig) {
-    const columns = conflictColumns(config.target);
+    return this.upsert(config, conflictColumns(config.target));
+  }
+
+  private upsert(config: ConflictConfig, columns: ReadonlyArray<string>) {
     const set = config.set ?? {};
 
     if (columns.length === 0) return this;
@@ -623,13 +672,21 @@ class InsertBuilder {
     const inserted = new Set(this.rows);
 
     for (const row of this.rows) {
+      if (columns.some((column) => row[column] == null)) continue;
+
       const existing = this.store[this.table].find(
-        (other) => !inserted.has(other) && columns.every((column) => other[column] === row[column]),
+        (other) =>
+          !inserted.has(other) && columns.every((column) => other[column] === row[column]),
       );
 
       if (!existing) continue;
 
-      Object.assign(existing, set);
+      for (const [key, value] of Object.entries(set)) {
+        if (value === undefined) continue;
+
+        existing[key] = resolveSqlValue(value, existing, key, row);
+      }
+
       this.store[this.table] = this.store[this.table].filter((other) => other !== row);
     }
     this.rows = this.rows.filter((row) => this.store[this.table].includes(row));
@@ -646,11 +703,22 @@ class InsertBuilder {
   }
 }
 
-/** Resolve the arithmetic SQL expressions the billing code uses in `set`. */
+/** The JSON object stored in a `json` column (or an empty one). */
+const jsonObject = (value: RowValue | undefined): Row =>
+  value && typeof value === "object" && !Array.isArray(value) && !(value instanceof Date)
+    ? (value as Row)
+    : {};
+
+/**
+ * Resolve the SQL expressions used in `set`: the billing arithmetic and the
+ * check-in fold's `json_set` (increment `checkIns`, advance `lastSeenAt`).
+ * `incoming` is the row the upsert tried to insert.
+ */
 const resolveSqlValue = (
   value: RowValue | undefined,
   row: Row,
   fallbackKey: string,
+  incoming?: Row,
 ): RowValue | undefined => {
   if (value === null || typeof value !== "object" || Array.isArray(value) || value instanceof Date)
     return value;
@@ -658,6 +726,27 @@ const resolveSqlValue = (
   const chunks = (value as { readonly queryChunks?: ReadonlyArray<unknown> }).queryChunks;
 
   if (!chunks) return value;
+
+  const text = chunks
+    .map((chunk) => {
+      if (isColumnChunk(chunk)) return "";
+
+      const literal = (chunk as { readonly value?: unknown }).value;
+
+      return typeof literal === "string" ? literal : "";
+    })
+    .join("");
+
+  if (text.includes("json_set")) {
+    const current = jsonObject(row[fallbackKey]);
+    const next = jsonObject(incoming?.[fallbackKey]);
+
+    return {
+      ...current,
+      checkIns: (typeof current.checkIns === "number" ? current.checkIns : 1) + 1,
+      lastSeenAt: next.lastSeenAt ?? current.lastSeenAt ?? null,
+    };
+  }
 
   let base: RowValue | undefined;
   let delta = 0;

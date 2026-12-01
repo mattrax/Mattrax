@@ -26,6 +26,7 @@ const handlerFor = (env: ServicesWorkerEnv, config: ReturnType<typeof servicesRu
     stripeKey: config.stripeKey,
     servicesToken: config.servicesToken,
     cloudUrl: config.cloudUrl,
+    allowInsecureCloudUrl: config.allowInsecureCloudUrl,
     deviceMonthlyPriceId: config.deviceMonthlyPriceId,
     licensePriceId: config.licensePriceId,
     webhookSecret: config.webhookSecret,

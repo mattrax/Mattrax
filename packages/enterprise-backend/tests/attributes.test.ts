@@ -1,4 +1,6 @@
+import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
+import { claimEnrollmentAnswers } from "@mattrax/mdm-core";
 import type { AttributeDefinition } from "../src/Policy/attributes.ts";
 import {
   attributeCsvCells,
@@ -284,7 +286,7 @@ describe("attribute sources and script bindings", () => {
         key: "antivirus",
         label: "Antivirus",
         type: "text",
-        source: "directory",
+        source: "manual",
         scriptOutputKey: "product",
       }),
     ).toMatch(/output key/);
@@ -569,5 +571,91 @@ describe("script attribute collection", () => {
 
     expect(result).toEqual({ written: [], errors: [] });
     expect(db.store.attribute_collection).toEqual([]);
+  });
+});
+
+describe("claimEnrollmentAnswers", () => {
+  const seed = () => {
+    const db = makeDb({
+      device: [{ id: "device-1", organizationId: "tenant-1", serial: "SERIAL-1" }],
+      attribute_definition: [definition()],
+      enrollment_answer: [
+        {
+          id: "answer-1",
+          organizationId: "tenant-1",
+          enrollmentId: "enrollment-1",
+          serial: "SERIAL-1",
+          attributeId: "attr-1",
+          value: "EMEA",
+          createdAt: new Date("2026-11-01T00:00:00Z"),
+        },
+      ],
+    });
+
+    return db;
+  };
+
+  it("applies an answer once and consumes it", async () => {
+    const db = seed();
+
+    await runEffect(claimEnrollmentAnswers(db, "tenant-1", [{ id: "device-1", serial: "SERIAL-1" }]));
+
+    expect(db.store.enrollment_answer).toEqual([]);
+    expect(db.store.device_attribute).toEqual([
+      expect.objectContaining({
+        deviceId: "device-1",
+        attributeId: "attr-1",
+        organizationId: "tenant-1",
+        value: "EMEA",
+        updatedByAccountId: null,
+      }),
+    ]);
+    expect(db.store.audit_log).toEqual([
+      expect.objectContaining({
+        organizationId: "tenant-1",
+        action: "device.attributes_updated",
+        targetType: "device",
+        targetId: "device-1",
+        actorType: "system",
+      }),
+    ]);
+
+    // A second claim after the answer is gone must not write anything.
+    await runEffect(claimEnrollmentAnswers(db, "tenant-1", [{ id: "device-1", serial: "SERIAL-1" }]));
+
+    expect(db.store.device_attribute).toHaveLength(1);
+    expect(db.store.audit_log).toHaveLength(1);
+  });
+
+  it("does not audit when another claim already consumed the answers", async () => {
+    const db = seed();
+
+    // The winner removed the answers after this caller read them, so a real
+    // MySQL delete affects zero rows and must not produce a second audit.
+    const deleteBuilder = db.delete.bind(db);
+
+    db.delete = ((table: never) =>
+      Object.assign(deleteBuilder(table), {
+        where: () => Effect.succeed({ affectedRows: 0 }),
+      })) as typeof db.delete;
+
+    await runEffect(
+      claimEnrollmentAnswers(db, "tenant-1", [{ id: "device-1", serial: "SERIAL-1" }]),
+    );
+
+    expect(db.store.device_attribute).toHaveLength(1);
+    expect(db.store.audit_log).toEqual([]);
+  });
+
+  it("ignores devices whose serial does not match", async () => {
+    const db = seed();
+
+    await runEffect(
+      claimEnrollmentAnswers(db, "tenant-1", [{ id: "device-2", serial: "OTHER-SERIAL" }]),
+    );
+
+    expect(db.store.enrollment_answer).toHaveLength(1);
+    expect(db.store.device_attribute).toEqual([]);
+    expect(db.store.audit_log).toEqual([]);
   });
 });

@@ -51,11 +51,22 @@ tenant id to the other tools.
 
 `search` performs a cross-entity lookup across devices, groups, policies and
 people. `get_openapi` returns the tenant REST API's OpenAPI document. The remaining
-tools are generated from that API: devices, groups, policies, applications,
-dashboards, enrollment, identity, webhooks, billing and audit all have a tool.
-Path parameters are named exactly as they appear in the API path
-(`tenantId`, `id`, `dashboardId`, …); use `queryParams` for query strings and
-`body` for JSON payloads.
+tools are generated from the core tenant API: devices, policies, applications,
+dashboards, attributes, enrollment, audit, billing and branding all have a tool.
+There is no tool for sensitive administration: account settings, webhooks,
+SCIM/API tokens, roles, invitations, members, Apple Business Manager, Apps and
+Books, backups, approvals, handover archives and per-device secrets are not part
+of the consent grant. Path parameters are named exactly as they appear in the API
+path (`tenantId`, `id`, `dashboardId`, …); use `queryParams` for query strings
+and `body` for JSON payloads.
+
+The REST API enforces the same policy for OAuth credentials: a route that the
+catalogue would never expose (for example `/webhooks`, `/backups`, a LAPS or
+BitLocker reveal, or cutover export) is rejected with `403` even when the
+connection's permission grant includes it, so an agent cannot bypass the tool
+list by calling REST directly. Access tokens are not yet bound to an
+audience/resource value; this route policy is the current enforcement point for
+the `/mcp` resource.
 
 ## Audit and revocation
 

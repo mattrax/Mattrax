@@ -75,14 +75,6 @@ export const route = {
         load: () => queryClient.ensureQueryData(enterpriseQueries.item(tenantId, "group", groupId)),
       },
       {
-        permission: "policies.read",
-        load: () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "policy")),
-      },
-      {
-        permission: "members.read",
-        load: () => queryClient.ensureQueryData(enterpriseQueries.directory(tenantId)),
-      },
-      {
         permission: "groups.read",
         load: () =>
           queryClient.ensureQueryData({
@@ -402,7 +394,7 @@ export default function GroupDetailPage() {
           ...header,
           expectedUpdatedAt: guard.expectedUpdatedAt(),
         });
-      const membership = {
+      const membershipPatch = {
         assign: {
           devices: nextDevices.filter((id) => !oldDevices.includes(id)),
           policies: [...nextPolicies].flatMap(([id, mode]) =>
@@ -425,17 +417,26 @@ export default function GroupDetailPage() {
         },
       };
 
-      // The membership endpoint recomputes the graph and wakes devices, so an
-      // empty patch must never be sent.
-      if (
-        [
-          ...Object.values(membership.assign),
-          ...Object.values(membership.unassign),
-          ...Object.values(membership.exclude),
-          ...Object.values(membership.unexclude),
-        ].some((list) => list.length > 0)
-      )
-        await enterprise.patchGroupMembers(params.tenantId, params.groupId, membership);
+      // A metadata-only save must not send an empty membership patch: the
+      // request recomputes every affected device's policy.
+      const membershipChanged =
+        membershipPatch.assign.devices.length > 0 ||
+        membershipPatch.assign.policies.length > 0 ||
+        membershipPatch.assign.childGroups.length > 0 ||
+        membershipPatch.unassign.devices.length > 0 ||
+        membershipPatch.unassign.policies.length > 0 ||
+        membershipPatch.unassign.childGroups.length > 0 ||
+        membershipPatch.exclude.devices.length > 0 ||
+        membershipPatch.exclude.users.length > 0 ||
+        membershipPatch.unexclude.devices.length > 0 ||
+        membershipPatch.unexclude.users.length > 0;
+
+      if (membershipChanged)
+        await enterprise.patchGroupMembers(
+          params.tenantId,
+          params.groupId,
+          membershipPatch,
+        );
     },
     onMutate: async () => {
       const nextDevices = membershipMode() === "manual" ? deviceIds() : undefined;

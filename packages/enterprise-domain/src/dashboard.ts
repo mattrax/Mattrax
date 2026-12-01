@@ -165,6 +165,12 @@ export const DashboardSummary = Schema.Struct({
    * The detail endpoint keeps the full list in `widgets`.
    */
   previewWidgets: Schema.optional(Schema.Array(DashboardWidget)),
+  /**
+   * Full widgets for the dashboard the overview opens by default. Returning
+   * them with the list lets the overview render its grid without a second
+   * round trip; the gallery and other rows omit the field.
+   */
+  widgets: Schema.optional(Schema.Array(DashboardWidget)),
   createdAt: Schema.String,
   updatedAt: Schema.String,
 });

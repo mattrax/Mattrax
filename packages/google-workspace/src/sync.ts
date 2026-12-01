@@ -1,7 +1,12 @@
 import { Cause, Effect, Exit, Option, Schema } from "effect";
 import { and, eq, gt, lt, ne } from "drizzle-orm";
 import { openSecret } from "@mattrax/crypto";
-import { isDirectorySyncDue, nextDirectorySyncAt, syncDirectory } from "@mattrax/directory-sync";
+import {
+  isDirectorySyncDue,
+  nextDirectorySyncAt,
+  recordDirectorySyncAudit,
+  syncDirectory,
+} from "@mattrax/directory-sync";
 import type { DirectorySyncScheduleState } from "@mattrax/directory-sync";
 import { schema } from "@mattrax/enterprise-core";
 import type { EnterpriseDb } from "@mattrax/enterprise-core";
@@ -397,6 +402,20 @@ export const runGoogleDirectorySyncForTenant = <R = never>(options: {
         })
         .where(eq(schema.googleDirectorySync.organizationId, organizationId));
 
+      // A scheduled run has no request account, so the audit row identifies
+      // the system actor. Manual runs are audited by their HTTP handler with
+      // the requesting account and must not gain a second row here.
+      if (trigger === "scheduled")
+        yield* recordDirectorySyncAudit({
+          db,
+          organizationId,
+          action: "google.sync_failed",
+          targetType: "google",
+          targetId: organizationId,
+          metadata: { message: error.message.slice(0, 500) },
+          at: timestamp,
+        });
+
       return { status: "error", message: error.message } as const;
     }
 
@@ -424,6 +443,17 @@ export const runGoogleDirectorySyncForTenant = <R = never>(options: {
         updatedAt: timestamp,
       })
       .where(eq(schema.googleDirectorySync.organizationId, organizationId));
+
+    if (trigger === "scheduled")
+      yield* recordDirectorySyncAudit({
+        db,
+        organizationId,
+        action: "google.sync_completed",
+        targetType: "google",
+        targetId: organizationId,
+        metadata: { users: result.users, groups: result.groups },
+        at: timestamp,
+      });
 
     return { status: "ok", users: result.users, groups: result.groups } as const;
   }).pipe(
