@@ -1,5 +1,5 @@
 import { For, Show } from "solid-js";
-import type { AppleDeviceUsersResponse, DirectoryUser } from "@mattrax/enterprise-domain/client";
+import type { AppleDeviceUsersResponse } from "@mattrax/enterprise-domain/client";
 import { Badge, Button, Checkbox, NativeSelect } from "@mattrax/ui";
 import TimeHoverCard from "~/components/time-hover-card";
 import {
@@ -11,6 +11,8 @@ import {
   appleUserPushLabel,
   appleUserPushTone,
 } from "~/lib/device-apple-users";
+import PagedPicker from "~/components/mdm/paged-picker";
+import type { PickerOption } from "~/components/mdm/paged-picker";
 import { useDevicePageDeps } from "../../device-page-deps";
 import { Chip, DetailCard } from "../device-detail-ui";
 
@@ -22,8 +24,16 @@ type AppleUser = AppleDeviceUsersResponse["users"][number];
  * state and callbacks, so it can render with plain data in a test.
  */
 export default function UsersPanel(props: {
-  directoryLoaded: boolean;
-  directoryUsers: ReadonlyArray<DirectoryUser>;
+  directoryUsers: ReadonlyArray<PickerOption>;
+  directoryTotal: number | undefined;
+  directorySearch: string;
+  onDirectorySearch: (value: string) => void;
+  directoryLoading: boolean;
+  directoryFetching: boolean;
+  directoryHasMore: boolean;
+  directoryLoadingMore: boolean;
+  directoryLoadMoreError: boolean;
+  onLoadMoreDirectory: () => void;
   directoryIsError: boolean;
   directoryError: unknown;
   onRetryDirectory: () => void;
@@ -56,7 +66,26 @@ export default function UsersPanel(props: {
   const deps = useDevicePageDeps();
   const { ErrorText, QueryError, SkeletonRows } = deps.common;
   const ReadOnlyNotice = deps.permissions.ReadOnlyNotice;
-  const activeDirectoryUsers = () => props.directoryUsers.filter((user) => !user.disabled);
+  // A channel bound to a person outside the loaded page still needs its own
+  // option, otherwise the select renders blank for the current binding.
+  const identityChoices = () => {
+    const choices = new Map<string, PickerOption>(
+      props.directoryUsers.map((option) => [option.id, option]),
+    );
+
+    for (const channel of props.appleUsers) {
+      const identity = channel.identity;
+
+      if (identity)
+        choices.set(identity.userId, {
+          id: identity.userId,
+          name: identity.name,
+          detail: identity.email,
+        });
+    }
+
+    return [...choices.values()];
+  };
 
   return (
     <DetailCard
@@ -70,44 +99,53 @@ export default function UsersPanel(props: {
           Apple user channel below. Windows applies device settings on its next check-in and has no
           per-login channel.
         </p>
-        <Show
-          when={props.directoryLoaded}
-          fallback={
-            <Show when={props.directoryIsError} fallback={<SkeletonRows rows={4} />}>
-              <QueryError error={props.directoryError} onRetry={props.onRetryDirectory} />
-            </Show>
+        <PagedPicker
+          options={props.directoryUsers}
+          total={props.directoryTotal}
+          search={props.directorySearch}
+          onSearch={props.onDirectorySearch}
+          label="Search directory people"
+          placeholder="Search people by name or email…"
+          loading={props.directoryLoading}
+          fetching={props.directoryFetching}
+          error={props.directoryError}
+          onRetry={props.onRetryDirectory}
+          hasMore={props.directoryHasMore}
+          loadingMore={props.directoryLoadingMore}
+          loadMoreError={props.directoryLoadMoreError}
+          onLoadMore={props.onLoadMoreDirectory}
+          viewportHeight={256}
+          rowHeight={40}
+          empty={
+            <p class="px-2.5 py-3 text-xs text-muted-foreground">
+              No directory users match that search.
+            </p>
+          }
+          emptyIdle={
+            <p class="px-2.5 py-3 text-xs text-muted-foreground">
+              No directory users. Sync Entra or SCIM first.
+            </p>
           }
         >
-          <Show
-            when={activeDirectoryUsers().length > 0}
-            fallback={
-              <p class="text-xs text-muted-foreground">
-                No directory users. Sync Entra or SCIM first.
-              </p>
-            }
-          >
-            <div class="max-h-64 divide-y divide-border overflow-auto">
-              <For each={activeDirectoryUsers()}>
-                {(user) => (
-                  <label class="flex items-center gap-2.5 px-2.5 py-1.5 text-xs transition-colors duration-140 ease-swift hover:bg-muted/30">
-                    <Checkbox
-                      checked={props.selectedUsers.has(user.id)}
-                      disabled={!props.writable}
-                      onCheckedChange={() => props.onToggleUser(user.id)}
-                    />
-                    <span class="min-w-0 flex-1">
-                      <span class="block truncate text-foreground">{user.name}</span>
-                      <span class="block truncate text-xs text-muted-foreground">{user.email}</span>
-                    </span>
-                    <Badge variant="outline" class="shrink-0">
-                      {user.source}
-                    </Badge>
-                  </label>
-                )}
-              </For>
-            </div>
-          </Show>
-        </Show>
+          {(option) => (
+            <label class="flex items-center gap-2.5 px-2.5 text-xs transition-colors duration-140 ease-swift hover:bg-muted/30">
+              <Checkbox
+                checked={props.selectedUsers.has(option.id)}
+                disabled={!props.writable}
+                onCheckedChange={() => props.onToggleUser(option.id)}
+              />
+              <span class="min-w-0 flex-1">
+                <span class="block truncate text-foreground">{option.name}</span>
+                <span class="block truncate text-xs text-muted-foreground">{option.detail}</span>
+              </span>
+              <Show when={option.badge}>
+                <Badge variant="outline" class="shrink-0">
+                  {option.badge}
+                </Badge>
+              </Show>
+            </label>
+          )}
+        </PagedPicker>
         <ErrorText error={props.saveError} />
         <Show when={props.usersMessage}>
           {(text) => (
@@ -216,10 +254,10 @@ export default function UsersPanel(props: {
                             }}
                           >
                             <option value="">No directory identity</option>
-                            <For each={activeDirectoryUsers()}>
+                            <For each={identityChoices()}>
                               {(person) => (
                                 <option value={person.id}>
-                                  {person.name} — {person.email}
+                                  {person.name} — {person.detail}
                                 </option>
                               )}
                             </For>

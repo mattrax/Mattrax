@@ -916,6 +916,11 @@ function DeviceDetailContent() {
   const localAccounts = () => decodeAccounts(appleState()?.localAccounts) ?? [];
   const {
     directory,
+    directoryUsers,
+    directoryTotal,
+    userSearch,
+    setUserSearch,
+    loadMoreUsers,
     selectedUsers,
     usersMessage,
     usersDirty,
@@ -1086,6 +1091,7 @@ function DeviceDetailContent() {
     groupMemberships,
     membershipState,
     groupDirectory,
+    groupDirectoryTotal,
     membershipRows,
     joinableGroups,
     selectedGroupId,
@@ -2618,8 +2624,16 @@ function DeviceDetailContent() {
                     </Show>
                   </DetailCard>
                   <UsersPanel
-                    directoryLoaded={settledQueryData(directory) !== undefined}
-                    directoryUsers={settledQueryData(directory)?.users ?? []}
+                    directoryUsers={directoryUsers()}
+                    directoryTotal={directoryTotal()}
+                    directorySearch={userSearch()}
+                    onDirectorySearch={setUserSearch}
+                    directoryLoading={directory.isPending}
+                    directoryFetching={directory.isFetching}
+                    directoryHasMore={directory.hasNextPage}
+                    directoryLoadingMore={directory.isFetchingNextPage}
+                    directoryLoadMoreError={directory.isFetchNextPageError}
+                    onLoadMoreDirectory={loadMoreUsers}
                     directoryIsError={directory.isError}
                     directoryError={directory.error}
                     onRetryDirectory={() => void directory.refetch()}
@@ -2829,6 +2843,7 @@ function DeviceDetailContent() {
                   membershipBusy={membershipBusy()}
                   onRemove={startRemoveFromGroup}
                   directoryLoaded={settledQueryData(groupDirectory) !== undefined}
+                  groupsTotal={groupDirectoryTotal()}
                   joinableGroups={joinableGroups()}
                   selectedGroupId={selectedGroupId()}
                   onSelectGroupId={setSelectedGroupId}

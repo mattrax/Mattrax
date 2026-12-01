@@ -1650,6 +1650,11 @@ export type EnterpriseServiceContract<R> = {
     tenantId: ParamOf<"searchDevices", "tenantId">,
     query: QueryOf<"searchDevices">,
   ) => ServiceEffect<"searchDevices", R>;
+  searchDirectoryGroups: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"searchDirectoryGroups", "tenantId">,
+    query: QueryOf<"searchDirectoryGroups">,
+  ) => ServiceEffect<"searchDirectoryGroups", R>;
   searchGroups: (
     request: HttpServerRequest,
     tenantId: ParamOf<"searchGroups", "tenantId">,
@@ -1665,6 +1670,11 @@ export type EnterpriseServiceContract<R> = {
     tenantId: ParamOf<"searchSoftwareCatalogue", "tenantId">,
     query: QueryOf<"searchSoftwareCatalogue">,
   ) => ServiceEffect<"searchSoftwareCatalogue", R>;
+  searchUsers: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"searchUsers", "tenantId">,
+    query: QueryOf<"searchUsers">,
+  ) => ServiceEffect<"searchUsers", R>;
   sendDashboardReport: (
     request: HttpServerRequest,
     tenantId: ParamOf<"sendDashboardReport", "tenantId">,

@@ -44,6 +44,29 @@ test.describe("group membership", () => {
       .toEqual(["Alpha Policy:include"]);
   });
 
+  test("switches a group to directory membership and blocks saving without a link", async ({
+    page,
+  }) => {
+    const { tenant } = await bootstrapSession(page, "Directory Membership");
+
+    const group = await api<{ id: string }>(page, `/api/v1/tenants/${tenant.id}/groups`, {
+      method: "POST",
+      body: JSON.stringify({ name: "Directory Membership Group" }),
+    });
+
+    await gotoHydrated(page, `/t/${tenant.slug}/groups/${group.id}`);
+    await page.getByRole("button", { name: /^Edit$/ }).click();
+    await page.getByLabel("Membership").selectOption("directory");
+
+    // The picker appears and loads the bounded directory-group page rather
+    // than silently falling back to manual membership.
+    await expect(page.getByLabel("Search directory groups")).toBeVisible();
+    await expect(
+      page.getByText(/No directory groups (are )?synced yet|No directory groups match/),
+    ).toBeVisible();
+    await expect(page.getByRole("button", { name: /^(Save|Done)$/ })).toBeDisabled();
+  });
+
   test("pages device membership and searches serial and asset tag", async ({ page }) => {
     const { tenant } = await bootstrapSession(page, "Membership Devices");
 
