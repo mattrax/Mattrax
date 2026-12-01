@@ -1,14 +1,13 @@
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
-import { Schema } from "effect";
 import {
   CutoverExportRequest,
   CutoverImportRequest,
-  CutoverImportResponse,
   CutoverPreflightQuery,
   CutoverPreflightReport,
   CutoverPreview,
   CutoverPreviewRequest,
 } from "../Cutover.js";
+import { TenantJobStarted } from "../Job.js";
 import {
   EnterpriseApprovalRequired,
   EnterpriseBadRequest,
@@ -39,9 +38,7 @@ export const enterpriseCutoverApi = HttpApiGroup.make("EnterpriseCutover")
       ],
       params: TenantParam,
       payload: CutoverExportRequest,
-      success: Schema.String.pipe(
-        HttpApiSchema.asText({ contentType: "application/json; charset=utf-8" }),
-      ),
+      success: TenantJobStarted,
     }),
   )
   .add(
@@ -55,7 +52,7 @@ export const enterpriseCutoverApi = HttpApiGroup.make("EnterpriseCutover")
     HttpApiEndpoint.post("importTenantCutover", "/v1/tenants/cutover/import", {
       error: [...EnterpriseTenantImportErrors, ...EnterpriseStepUpRequired],
       payload: CutoverImportRequest,
-      success: CutoverImportResponse,
+      success: TenantJobStarted,
     }),
   )
   .add(

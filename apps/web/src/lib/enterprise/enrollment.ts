@@ -159,6 +159,8 @@ export const createEnrollmentClient = () => ({
       Pick<
         TenantEnrollmentInfo,
         | "code"
+        | "enrollmentAccess"
+        | "directoryEnrollmentEnabled"
         | "enabledApple"
         | "enabledWindows"
         | "enabledAndroid"

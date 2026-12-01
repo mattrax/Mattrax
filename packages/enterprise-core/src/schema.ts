@@ -21,6 +21,8 @@ import type {
   AuthClaims,
   DeviceViewQuery,
   DynamicGroupRules,
+  TenantJobCursor,
+  TenantJobProgress,
 } from "@mattrax/enterprise-domain";
 import { defineRelations, desc, sql } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
@@ -2247,6 +2249,70 @@ export const backupRun = mysqlTable(
   ],
 );
 
+/**
+ * One durable tenant job. The row is the queue entry, the progress log and the
+ * idempotency key for a resumed attempt: a background runner claims it, writes
+ * its checkpoint after every chunk, and a maintenance sweep retries a stale or
+ * queued row after a crash.
+ *
+ * This deliberately does not reuse `email_outbox`: the outbox models a
+ * deliverable message with its own dedupe/retry semantics, while a job models
+ * a long multi-step operation whose steps must resume from `cursor`.
+ */
+export const tenantJob = mysqlTable(
+  "tenant_job",
+  {
+    id: id().primaryKey(),
+    organizationId: id("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    kind: varchar("kind", {
+      length: 16,
+      enum: ["backup", "export", "restore", "cutover"],
+    }).notNull(),
+    status: varchar("status", {
+      length: 16,
+      enum: ["queued", "running", "succeeded", "failed", "cancelled"],
+    })
+      .notNull()
+      .default("queued"),
+    /** Failure count; bounded by `TENANT_JOB_MAX_ATTEMPTS`. */
+    attempts: int("attempts").notNull().default(0),
+    /**
+     * Claim/resume counter. Every claim increments it and it is the fencing
+     * token for writes, so an interrupted run does not consume the failure
+     * budget and a superseded worker cannot commit.
+     */
+    claims: int("claims").notNull().default(0),
+    /** Kind-specific parameters captured when the job was queued. */
+    input: json("input"),
+    /** Resume checkpoint. Never contains secrets: only phases, offsets and ids. */
+    cursor: json("cursor").$type<TenantJobCursor>(),
+    /** `{ phase, processed, total }` for the settings UI. */
+    progress: json("progress").$type<TenantJobProgress>(),
+    /** Kind-specific success summary (restore counts, artifact bytes...). */
+    result: json("result"),
+    /** Truncated, secret-free failure description. */
+    lastError: text("last_error"),
+    /** Earliest time the sweep may claim the row (queued) or retry it. */
+    nextAttemptAt: timestamp("next_attempt_at").notNull(),
+    /** Account that asked for a manual job; null for scheduled work. */
+    requestedByAccountId: id("requested_by_account_id"),
+    /** Completed artifact (manifest) in the deployment bucket. */
+    artifactKey: text("artifact_key"),
+    /** Related entity (for example the source backup of a restore). */
+    subjectId: id("subject_id"),
+    createdAt: timestamp("created_at").notNull(),
+    startedAt: timestamp("started_at"),
+    completedAt: timestamp("completed_at"),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (table) => [
+    index("tenant_job_organization_created_idx").on(table.organizationId, table.createdAt),
+    index("tenant_job_status_next_attempt_idx").on(table.status, table.nextAttemptAt),
+  ],
+);
+
 /** One reclamation step of a tenant teardown, persisted for support. */
 export type TenantDeletionStep = {
   readonly step: "devices" | "subscription" | "storage" | "tenant";
@@ -2324,7 +2390,17 @@ export const enrollmentAttempt = mysqlTable(
       .default("unknown"),
     outcome: varchar("outcome", {
       length: 16,
-      enum: ["ok", "bad_code", "disabled", "limit", "no_apns", "scep_error", "other"],
+      enum: [
+        "ok",
+        "unauthorized",
+        "reauth_required",
+        "bad_code",
+        "disabled",
+        "limit",
+        "no_apns",
+        "scep_error",
+        "other",
+      ],
     }).notNull(),
     /** Short, secret-free explanation suitable for the activity list. */
     detail: shortText("detail"),
@@ -2346,6 +2422,21 @@ export const enterpriseEnrollment = mysqlTable("enterprise_enrollment", {
     .notNull()
     .references(() => organization.id, { onDelete: "cascade" }),
   code: shortText("code"),
+  /**
+   * Who may start an enrollment: open self-service, a signed-in tenant member,
+   * or a member linked to the tenant's directory provider. New tenants require
+   * an authenticated member by default; `open` is an explicit opt-in. The
+   * migration keeps existing rows on `open` so an upgrade does not break a
+   * running deployment's enrollment link.
+   */
+  enrollmentAccess: varchar("enrollment_access", {
+    length: 16,
+    enum: ["open", "account", "directory"],
+  })
+    .notNull()
+    .default("account"),
+  /** Admins can withdraw directory sign-in even while directory sync is on. */
+  directoryEnrollmentEnabled: boolean("directory_enrollment_enabled").notNull().default(true),
   enabledApple: boolean("enabled_apple").notNull().default(true),
   enabledWindows: boolean("enabled_windows").notNull().default(true),
   enabledAndroid: boolean("enabled_android").notNull().default(false),
@@ -4149,6 +4240,39 @@ export const enterpriseGroup = mysqlTable(
 );
 
 /**
+ * One member's sidebar layout for one tenant.
+ *
+ * The preference is personal, not tenant data: `order` lists the built-in
+ * sections in the main rail and `pinned` lists the tokens in the pinned area
+ * (`section:<id>` or `dashboard:<id>`). A missing row means the default rail.
+ */
+export const accountSidebarPreference = mysqlTable(
+  "account_sidebar_preference",
+  {
+    id: id().primaryKey(),
+    accountId: id("account_id")
+      .notNull()
+      .references(() => account.id, { onDelete: "cascade" }),
+    organizationId: id("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    /** Built-in section order in the main rail. */
+    order: json("order").$type<string[]>().notNull(),
+    /** Ordered pinned tokens (`section:<id>` or `dashboard:<id>`). */
+    pinned: json("pinned").$type<string[]>().notNull(),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("account_sidebar_preference_member_unique").on(
+      table.accountId,
+      table.organizationId,
+    ),
+    index("account_sidebar_preference_organization_idx").on(table.organizationId),
+  ],
+);
+
+/**
  * A tenant-shared dashboard. Widgets live in `dashboard_widget` so a layout
  * drag only touches the widgets it moves, and two administrators editing
  * different widgets do not overwrite each other's work.
@@ -4162,6 +4286,10 @@ export const dashboard = mysqlTable(
       .references(() => organization.id, { onDelete: "cascade" }),
     name: shortText("name").notNull(),
     description: text("description"),
+    /** One of the built-in icon names, or null when the dashboard has no icon. */
+    icon: varchar("icon", { length: 16 }),
+    /** A custom image URL or data URL; custom artwork wins over `icon`. */
+    iconUrl: text("icon_url"),
     /** Exactly one dashboard per tenant is rendered at `/t/:id`. */
     isDefault: boolean("is_default").notNull().default(false),
     createdByAccountId: id("created_by_account_id").references(() => account.id, {

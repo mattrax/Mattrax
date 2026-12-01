@@ -6,11 +6,11 @@ import type { MysqlFixture } from "../../../packages/enterprise-backend/tests/my
 const enabled = Boolean(process.env.TEST_MYSQL_URL?.trim());
 
 const ddlSql = readFileSync(
-  new URL("../migrations/20261201102853_nice_rachel_grey/migration.sql", import.meta.url),
+  new URL("../migrations/20261201131313_omniscient_zarek/migration.sql", import.meta.url),
   "utf8",
 );
 const dataSql = readFileSync(
-  new URL("../migrations/20261201105500_os-policy-backfill/migration.sql", import.meta.url),
+  new URL("../migrations/20261201131400_os-policy-backfill/migration.sql", import.meta.url),
   "utf8",
 );
 

@@ -145,6 +145,8 @@ test.describe("application catalogue", () => {
       },
     );
 
+    // Groups load on demand (#701): open the bounded picker before selecting.
+    await page.getByRole("button", { name: "Load groups", exact: true }).click();
     const assignment = page.getByRole("checkbox", { name: "Deployment group", exact: true });
     await assignment.check();
     await page.getByRole("button", { name: "Save changes" }).click();
@@ -160,6 +162,7 @@ test.describe("application catalogue", () => {
     ]);
 
     await page.reload();
+    await page.getByRole("button", { name: "Load groups", exact: true }).click();
     await expect(assignment).toBeChecked();
     await expect(
       page.getByRole("button", { name: "Install on assigned devices", exact: true }),

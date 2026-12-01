@@ -123,7 +123,9 @@ test.describe("device enrollment", () => {
       const tenant = await createTenant(page, "Locked Tenant");
       await api(page, `/api/v1/tenants/${tenant.id}/enrollment`, {
         method: "PATCH",
-        body: JSON.stringify({ code: "secret-code" }),
+        // Password-form coverage targets the explicit open policy; the default
+        // account policy now renders the sign-in prompt instead.
+        body: JSON.stringify({ code: "secret-code", enrollmentAccess: "open" }),
       });
       const enrollment = await api<{ id: string }>(page, `/api/v1/tenants/${tenant.id}/enrollment`);
 
@@ -176,6 +178,32 @@ test.describe("device enrollment", () => {
 
         await noJs.goto(`/enroll/${enrollment.id}?code=wrong`);
         await expect(noJs.getByRole("alert")).toContainText(/invalid/i);
+      } finally {
+        await context.close();
+      }
+    }
+
+    // anonymous visitors cannot open an account-gated enrollment
+    {
+      const tenant = await createTenant(page, "Account Gate Tenant");
+      const enrollment = await api<{ id: string }>(page, `/api/v1/tenants/${tenant.id}/enrollment`);
+
+      const browser = page.context().browser();
+      expect(browser).not.toBeNull();
+      const context = await browser!.newContext({ javaScriptEnabled: false });
+      const anonymous = await context.newPage();
+
+      try {
+        await anonymous.goto(`/enroll/${enrollment.id}`);
+        await expect(
+          anonymous.getByText(
+            "This organization requires a Mattrax account. Sign in with an account that belongs to it.",
+          ),
+        ).toBeVisible();
+        await expect(
+          anonymous.getByRole("link", { name: "Sign in to continue" }),
+        ).toBeVisible();
+        await expect(anonymous.getByLabel("Enrollment password")).toHaveCount(0);
       } finally {
         await context.close();
       }

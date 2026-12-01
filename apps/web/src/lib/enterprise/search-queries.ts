@@ -6,7 +6,7 @@ import { infiniteQueryOptions, keepPreviousData } from "@tanstack/solid-query";
 import type { InfiniteData } from "@tanstack/solid-query";
 import { isServer } from "@solidjs/web";
 import { DEVICE_SEARCH_MAX_OFFSET } from "@mattrax/enterprise-domain/client";
-import type { ApplicationSearchQuery, ApplicationSearchResponse, CatalogueSearchQuery, CatalogueSearchResponse, DeviceSearchQuery, DeviceSearchResponse, Entity, GroupSearchQuery, GroupSearchResponse, PolicySearchQuery, PolicySearchResponse } from "@mattrax/enterprise-domain/client";
+import type { ApplicationSearchQuery, ApplicationSearchResponse, CatalogueSearchQuery, CatalogueSearchResponse, DeviceSearchQuery, DeviceSearchResponse, DirectoryGroupSearchQuery, DirectoryGroupSearchResponse, Entity, GroupSearchQuery, GroupSearchResponse, PolicySearchQuery, PolicySearchResponse, UserSearchQuery, UserSearchResponse } from "@mattrax/enterprise-domain/client";
 
 import type { Enterprise } from "./clients";
 
@@ -96,6 +96,49 @@ export const createSearchQueries = (api: Enterprise) => {
           next <= DEVICE_SEARCH_MAX_OFFSET
           ? next
           : undefined;
+      },
+      placeholderData: keepPreviousData,
+      enabled: Boolean(tenantId) && !isServer,
+    }),
+  /** Server-paginated directory people for assignment pickers. */
+  searchUsers: (tenantId: RouteParam, filters: UserSearchQuery = {}) =>
+    infiniteQueryOptions<
+      UserSearchResponse,
+      Error,
+      InfiniteData<UserSearchResponse>,
+      readonly unknown[],
+      number
+    >({
+      queryKey: enterpriseKeys.userSearch(tenantId, filters),
+      queryFn: ({ pageParam }) => api.searchUsers(tenantId, { ...filters, offset: pageParam }),
+      initialPageParam: 0,
+      getNextPageParam: (_last, pages) => {
+        const loaded = pages.reduce((count, page) => count + page.users.length, 0);
+        const total = pages.at(-1)?.total ?? 0;
+
+        return loaded < total ? loaded : undefined;
+      },
+      placeholderData: keepPreviousData,
+      enabled: Boolean(tenantId) && !isServer,
+    }),
+  /** Server-paginated directory (IdP) groups for user-assignment pickers. */
+  searchDirectoryGroups: (tenantId: RouteParam, filters: DirectoryGroupSearchQuery = {}) =>
+    infiniteQueryOptions<
+      DirectoryGroupSearchResponse,
+      Error,
+      InfiniteData<DirectoryGroupSearchResponse>,
+      readonly unknown[],
+      number
+    >({
+      queryKey: enterpriseKeys.directoryGroupSearch(tenantId, filters),
+      queryFn: ({ pageParam }) =>
+        api.searchDirectoryGroups(tenantId, { ...filters, offset: pageParam }),
+      initialPageParam: 0,
+      getNextPageParam: (_last, pages) => {
+        const loaded = pages.reduce((count, page) => count + page.groups.length, 0);
+        const total = pages.at(-1)?.total ?? 0;
+
+        return loaded < total ? loaded : undefined;
       },
       placeholderData: keepPreviousData,
       enabled: Boolean(tenantId) && !isServer,

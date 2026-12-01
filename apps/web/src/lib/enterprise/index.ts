@@ -14,6 +14,7 @@ export type { ApplicationInstallerPayload } from "./applications";
 export { createAccountClient } from "./account";
 export { createTenantsClient } from "./tenants";
 export { createSearchClient } from "./search";
+export { createSidebarClient } from "./sidebar";
 export { createDashboardsClient } from "./dashboards";
 export { createDevicesClient } from "./devices";
 export { createGroupsClient } from "./groups";

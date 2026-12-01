@@ -46,7 +46,7 @@ export default function AbmPanel(props: {
                     : "This serial is not in the tenant's Apple Business Manager inventory."}{" "}
                   <a
                     class="font-medium text-foreground underline underline-offset-2"
-                    href={`/t/${props.tenantId}/settings/management`}
+                    href={`/t/${props.tenantId}/settings/management/apple`}
                   >
                     Open Apple Business Manager settings
                   </a>

@@ -13,7 +13,12 @@ import type {
   SoftwareUpdateCache,
 } from "@mattrax/enterprise-backend";
 import type { ApnsService } from "@mattrax/apns";
-import type { BackgroundDeliveryService } from "@mattrax/mdm-core";
+import type {
+  BackgroundDeliveryService,
+  WebhookAddressLookup,
+  WebhookDestinationCache,
+  WebhookDestinationPolicyService,
+} from "@mattrax/mdm-core";
 import type { AzureGraphService } from "@mattrax/azure-graph";
 import type { AppleApiConfig } from "@mattrax/apple-business-manager";
 import type { ApnsIdentityClient, BillingOperations } from "@mattrax/enterprise-billing";
@@ -28,6 +33,13 @@ import type {
 import type { EnterpriseAnalytics, EnterpriseRuntimeConfig } from "@mattrax/enterprise-api";
 
 export const schema = createEnterpriseSchema();
+
+/**
+ * Deterministic DNS answer for tests that create or deliver webhooks. The
+ * resolver is a seam precisely so a unit test never dials public DNS.
+ */
+export const publicWebhookAddressLookup: WebhookAddressLookup = () =>
+  Effect.succeed([{ type: "A", value: "93.184.216.34", ttlSeconds: 60 }]);
 
 /**
  * A sentinel bucket for tests that only construct the service. Any storage
@@ -45,6 +57,52 @@ export const makeTestR2Bucket = (): R2Bucket => {
     put: async () => unexpected("put"),
     delete: async () => unexpected("delete"),
     list: async () => unexpected("list"),
+  };
+};
+
+/** A minimal working bucket for tests that exercise artifacts end to end. */
+export const makeMemoryR2Bucket = (now = new Date()): R2Bucket => {
+  const objects = new Map<string, string>();
+
+  return {
+    put: async (key, value) => {
+      const body = String(value);
+      objects.set(key, body);
+
+      return {
+        key,
+        version: "1",
+        size: body.length,
+        etag: "etag",
+        httpEtag: "etag",
+        uploaded: now,
+      };
+    },
+    get: async (key) => {
+      const body = objects.get(key);
+
+      if (body === undefined) return null;
+
+      return {
+        key,
+        version: "1",
+        size: body.length,
+        etag: "etag",
+        httpEtag: "etag",
+        uploaded: now,
+        body: new ReadableStream(),
+        bodyUsed: false,
+        text: async () => body,
+        arrayBuffer: async () => new TextEncoder().encode(body).buffer,
+        json: async () => JSON.parse(body),
+        blob: async () => new Blob([body]),
+      };
+    },
+    head: async () => null,
+    delete: async (keys) => {
+      for (const key of Schema.is(Schema.String)(keys) ? [keys] : keys) objects.delete(key);
+    },
+    list: async () => ({ objects: [], truncated: false, delimitedPrefixes: [] }),
   };
 };
 
@@ -103,6 +161,10 @@ export type FlatEnterpriseTestConfig = {
   readonly entraConsentRevocationTimeoutMs?: number;
   readonly errorDiagnostics?: EnterpriseErrorDiagnostics["Service"];
   readonly webhookTimeoutMs?: number;
+  /** Deterministic DNS answers for webhook destination checks. */
+  readonly webhookAddressLookup?: WebhookAddressLookup;
+  readonly webhookDestinationCache?: WebhookDestinationCache;
+  readonly webhookDestination?: WebhookDestinationPolicyService;
 };
 
 export const makeTestEnterpriseConfig = (
@@ -163,6 +225,9 @@ export const makeTestEnterpriseConfig = (
   operations: {
     errorDiagnostics: input.errorDiagnostics,
     webhookTimeoutMs: input.webhookTimeoutMs,
+    webhookAddressLookup: input.webhookAddressLookup,
+    webhookDestinationCache: input.webhookDestinationCache,
+    webhookDestination: input.webhookDestination,
   },
 });
 

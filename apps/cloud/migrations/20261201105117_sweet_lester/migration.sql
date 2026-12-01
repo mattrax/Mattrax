@@ -1,1 +1,0 @@
-DROP INDEX `policy_organization_id_idx` ON `policy`;

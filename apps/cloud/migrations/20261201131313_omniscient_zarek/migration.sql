@@ -25,4 +25,18 @@ SET @mattrax_sql = (
 );--> statement-breakpoint
 PREPARE mattrax_stmt FROM @mattrax_sql;--> statement-breakpoint
 EXECUTE mattrax_stmt;--> statement-breakpoint
+DEALLOCATE PREPARE mattrax_stmt;--> statement-breakpoint
+SET @mattrax_sql = (
+  SELECT IF(
+    COUNT(*) = 0,
+    'SELECT 1',
+    'DROP INDEX `policy_organization_id_idx` ON `policy`'
+  )
+  FROM information_schema.statistics
+  WHERE table_schema = DATABASE()
+    AND table_name = 'policy'
+    AND index_name = 'policy_organization_id_idx'
+);--> statement-breakpoint
+PREPARE mattrax_stmt FROM @mattrax_sql;--> statement-breakpoint
+EXECUTE mattrax_stmt;--> statement-breakpoint
 DEALLOCATE PREPARE mattrax_stmt;

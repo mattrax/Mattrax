@@ -305,6 +305,7 @@ jobs:
           mysqladmin -h127.0.0.1 -uroot -proot ping
           mysql -h127.0.0.1 -uroot -proot -e 'CREATE DATABASE IF NOT EXISTS mattrax_test'
           npx vitest run \
+            apps/cloud/src/osPolicyMigration.mysql.test.ts \
             apps/docker/src/cronLock.mysql.test.ts \
             packages/enterprise-api/tests/policySummaryMysql.test.ts \
             packages/enterprise-api/tests/policyDeploymentMysql.test.ts \
@@ -324,6 +325,7 @@ jobs:
             const path = require("node:path");
             const report = require(path.join(process.env.RUNNER_TEMP, "mysql-report.json"));
             const expected = [
+              "osPolicyMigration.mysql.test.ts",
               "cronLock.mysql.test.ts",
               "policySummaryMysql.test.ts",
               "policyDeploymentMysql.test.ts",

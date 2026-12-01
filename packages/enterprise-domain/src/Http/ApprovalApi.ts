@@ -28,14 +28,13 @@ import {
 import { BulkOperationResult, IdResponse, IdsRequest } from "../Common.js";
 import {
   BackupRestoreRequest,
-  BackupRestoreResponse,
   BackupUploadRestorePreviewRequest,
   BackupUploadRestorePreviewResponse,
   BackupUploadRestoreRequest,
-  BackupUploadRestoreResponse,
   DeleteTenantResponse,
   TenantExportQuery,
 } from "../Backup.js";
+import { TenantJobStarted } from "../Job.js";
 import { DeviceActionRequest, DeviceActionResponse } from "../Device.js";
 import {
   TenantApprovalParam,
@@ -155,9 +154,7 @@ export const enterpriseApprovalApi = HttpApiGroup.make("EnterpriseApproval")
       ],
       params: TenantParam,
       query: TenantExportQuery,
-      success: Schema.String.pipe(
-        HttpApiSchema.asText({ contentType: "application/json; charset=utf-8" }),
-      ),
+      success: TenantJobStarted,
     }),
   )
   .add(
@@ -187,7 +184,7 @@ export const enterpriseApprovalApi = HttpApiGroup.make("EnterpriseApproval")
       ],
       params: TenantBackupParam,
       payload: BackupRestoreRequest,
-      success: BackupRestoreResponse,
+      success: TenantJobStarted,
     }),
   )
   .add(
@@ -217,7 +214,7 @@ export const enterpriseApprovalApi = HttpApiGroup.make("EnterpriseApproval")
       ],
       params: TenantParam,
       payload: BackupUploadRestoreRequest,
-      success: BackupUploadRestoreResponse,
+      success: TenantJobStarted,
     }),
   )
   .add(

@@ -10,6 +10,7 @@ import { createGroupsQueries } from "./groups-queries";
 import { createIntegrationsQueries } from "./integrations-queries";
 import { createPoliciesQueries } from "./policies-queries";
 import { createSearchQueries } from "./search-queries";
+import { createSidebarQueries } from "./sidebar-queries";
 import { createSoftwareQueries } from "./software-queries";
 import { createTenantsQueries } from "./tenants-queries";
 import { buildMeQueryOptions } from "~/lib/me-options";
@@ -26,6 +27,7 @@ export const createEnterpriseQueries = (api: Enterprise) => {
     ...createAccountQueries(api),
     ...createTenantsQueries(api),
     ...createSearchQueries(api),
+    ...createSidebarQueries(api),
     ...createDashboardsQueries(api),
     ...createDevicesQueries(api),
     ...createGroupsQueries(api),

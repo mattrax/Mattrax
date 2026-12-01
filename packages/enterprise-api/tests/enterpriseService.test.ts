@@ -7404,6 +7404,7 @@ describe("enterprise policy validation and enrollment", () => {
     );
 
     Object.assign(db.store.enterprise_enrollment[0], {
+      enrollmentAccess: "open",
       enabledApple: true,
       enabledWindows: true,
       enabledAndroid: false,
@@ -7457,6 +7458,7 @@ describe("enterprise policy validation and enrollment", () => {
     );
 
     Object.assign(db.store.enterprise_enrollment[0], {
+      enrollmentAccess: "open",
       enabledApple: true,
       enabledWindows: true,
       enabledAndroid: false,
@@ -7510,6 +7512,7 @@ describe("enterprise policy validation and enrollment", () => {
     );
 
     Object.assign(db.store.enterprise_enrollment[0], {
+      enrollmentAccess: "open",
       enabledApple: true,
       maxDevices: 100,
     });
@@ -7547,6 +7550,7 @@ describe("enterprise policy validation and enrollment", () => {
 
     // A finite cap of 1 is already used, so enrollment is blocked.
     Object.assign(db.store.enterprise_enrollment[0], {
+      enrollmentAccess: "open",
       enabledWindows: true,
       maxDevices: 1,
     });
@@ -7558,7 +7562,7 @@ describe("enterprise policy validation and enrollment", () => {
     });
 
     // 0 means unlimited, even with devices already enrolled.
-    Object.assign(db.store.enterprise_enrollment[0], { maxDevices: 0 });
+    Object.assign(db.store.enterprise_enrollment[0], { enrollmentAccess: "open", maxDevices: 0 });
     const unlimited = await runEffect(service.getEnrollment(tenant.id, undefined));
 
     if (!unlimited.authenticated) throw new Error("expected authenticated enrollment");
@@ -7994,6 +7998,7 @@ describe("enterprise policy validation and enrollment", () => {
 
     const enrollment = await runEffect(service.getTenantEnrollment(request(headers), tenant.id));
     Object.assign(db.store.enterprise_enrollment[0], {
+      enrollmentAccess: "open",
       enabledApple: true,
       enabledWindows: true,
       maxDevices: 100,
@@ -8102,6 +8107,7 @@ describe("enterprise policy validation and enrollment", () => {
 
     const enrollment = await runEffect(service.getTenantEnrollment(request(headers), tenant.id));
     Object.assign(db.store.enterprise_enrollment[0], {
+      enrollmentAccess: "open",
       code: "secret-code",
       enabledApple: true,
       enabledWindows: true,
@@ -8118,7 +8124,7 @@ describe("enterprise policy validation and enrollment", () => {
     await runEffect(service.getEnrollment(enrollment.id, "secret-code", { platform: "apple" }));
     expect(db.store.enrollment_attempt.at(-1)).toMatchObject({ outcome: "no_apns" });
 
-    Object.assign(db.store.enterprise_enrollment[0], { enabledWindows: false });
+    Object.assign(db.store.enterprise_enrollment[0], { enrollmentAccess: "open", enabledWindows: false });
     await runEffect(service.getEnrollment(enrollment.id, "secret-code", { platform: "win" }));
     expect(db.store.enrollment_attempt.at(-1)).toMatchObject({
       outcome: "disabled",
@@ -8135,7 +8141,7 @@ describe("enterprise policy validation and enrollment", () => {
       enrolledAt: now,
       lastSeenAt: now,
     });
-    Object.assign(db.store.enterprise_enrollment[0], { maxDevices: 1 });
+    Object.assign(db.store.enterprise_enrollment[0], { enrollmentAccess: "open", maxDevices: 1 });
     await runEffect(service.getEnrollment(enrollment.id, "secret-code", { platform: "win" }));
     expect(db.store.enrollment_attempt.at(-1)).toMatchObject({ outcome: "limit" });
   });
@@ -8217,6 +8223,7 @@ describe("Apple enrollment profile download", () => {
     );
 
     Object.assign(context.db.store.enterprise_enrollment[0], {
+        enrollmentAccess: "open",
       enabledApple: true,
       maxDevices: 100,
     });
@@ -8331,7 +8338,7 @@ describe("Apple enrollment profile download", () => {
 
   it("rejects a bad password and disabled/APNs-missing enrollments", async () => {
     const { db, service, enrollment } = await setupEnrollment();
-    Object.assign(db.store.enterprise_enrollment[0], { code: "secret" });
+    Object.assign(db.store.enterprise_enrollment[0], { enrollmentAccess: "open", code: "secret" });
     await expect(
       runEffect(
         service.getAppleEnrollmentProfile(enrollment.id, "wrong", { ip: "profile-bad-code" }),
@@ -8346,7 +8353,7 @@ describe("Apple enrollment profile download", () => {
       ),
     ).rejects.toBeInstanceOf(EnterpriseBadRequest);
 
-    Object.assign(db.store.enterprise_enrollment[0], { enabledApple: false });
+    Object.assign(db.store.enterprise_enrollment[0], { enrollmentAccess: "open", enabledApple: false });
     await expect(
       runEffect(
         service.getAppleEnrollmentProfile(enrollment.id, "secret", { ip: "profile-disabled" }),
@@ -8769,7 +8776,11 @@ describe("tenant SCEP CA", () => {
       (row: any) => row.organizationId === tenant.id,
     )!;
 
-    Object.assign(enrollmentRow, { enabledApple: true, maxDevices: 100 });
+    Object.assign(enrollmentRow, {
+      enrollmentAccess: "open",
+      enabledApple: true,
+      maxDevices: 100,
+    });
     context.db.store.apple_push_certificate.push({
       organizationId: tenant.id,
       email: `admin@${slug}.test`,

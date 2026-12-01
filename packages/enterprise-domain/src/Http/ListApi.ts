@@ -7,13 +7,17 @@ import { PolicySearchQuery } from "../Search.js";
 import { PolicySearchResponse } from "../Search.js";
 import { ApplicationSearchQuery } from "../Search.js";
 import { ApplicationSearchResponse } from "../Search.js";
+import { UserSearchQuery } from "../Search.js";
+import { DirectoryGroupSearchQuery } from "../Search.js";
+import { UserSearchResponse } from "../User.js";
+import { DirectoryGroupSearchResponse } from "../User.js";
 
 /**
- * Server-paginated catalogue lists.
+ * Server-paginated catalogue and directory lists.
  *
- * The unpaginated `listGroups`/`listPolicies`/`listApplications` endpoints stay
- * in `EnterpriseApi` for pickers and the command palette that genuinely need
- * every row. These paginated variants live in their own group because
+ * The unpaginated collection endpoints stay in their original groups for
+ * consumers that genuinely need every row; assignment pickers use these
+ * bounded, searchable variants. They live in their own group because
  * `EnterpriseApi` is already at the size the declaration emitter can
  * serialise — the same reason dashboards, attributes and scripts have groups.
  */
@@ -40,6 +44,22 @@ export const enterpriseListApi = HttpApiGroup.make("EnterpriseList")
       params: TenantParam,
       query: ApplicationSearchQuery,
       success: ApplicationSearchResponse,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.get("searchUsers", "/v1/tenants/:tenantId/users/search", {
+      error: EnterpriseTenantReadErrors,
+      params: TenantParam,
+      query: UserSearchQuery,
+      success: UserSearchResponse,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.get("searchDirectoryGroups", "/v1/tenants/:tenantId/directory-groups/search", {
+      error: EnterpriseTenantReadErrors,
+      params: TenantParam,
+      query: DirectoryGroupSearchQuery,
+      success: DirectoryGroupSearchResponse,
     }),
   )
   .prefix("/api");
