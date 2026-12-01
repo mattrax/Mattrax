@@ -43,7 +43,6 @@ const ROUTE_LABELS = new Map<string, string>([
   ["android", "Android"],
   ["integration", "Integrations"],
   ["integrations", "Integrations"],
-  ["delivery", "Delivery"],
   ["audit", "Audit log"],
   ["billing", "Billing"],
   ["administrators", "Administrators"],

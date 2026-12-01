@@ -51,9 +51,17 @@ export default function ManagementSettingsPage(props: { section: ManagementSecti
   const { can } = useCan();
   const writable = () => can("management.write");
 
-  const apns = useQuery(() => enterpriseQueries.apns(params.tenantId));
+  /** Keep each platform page from mounting every other platform's queries. */
+  const sectionQuery = <T extends { readonly enabled?: unknown }>(
+    query: T,
+    section: ManagementSection,
+  ): T => ({ ...query, enabled: query.enabled === false ? false : props.section === section }) as T;
 
-  const apnsIdentity = useQuery(() => enterpriseQueries.apnsIdentity(params.tenantId));
+  const apns = useQuery(() => sectionQuery(enterpriseQueries.apns(params.tenantId), "apple"));
+
+  const apnsIdentity = useQuery(() =>
+    sectionQuery(enterpriseQueries.apnsIdentity(params.tenantId), "apple"),
+  );
 
   const identityNotice = () => {
     const identity = apnsIdentity.data;
@@ -61,17 +69,25 @@ export default function ManagementSettingsPage(props: { section: ManagementSecti
     return identity?.available && identity.state !== "approved" ? identity : undefined;
   };
 
-  const android = useQuery(() => enterpriseQueries.android(params.tenantId));
+  const android = useQuery(() =>
+    sectionQuery(enterpriseQueries.android(params.tenantId), "android"),
+  );
 
-  const abm = useQuery(() => enterpriseQueries.abm(params.tenantId));
+  const abm = useQuery(() => sectionQuery(enterpriseQueries.abm(params.tenantId), "apple"));
 
-  const vpp = useQuery(() => enterpriseQueries.vpp(params.tenantId));
+  const vpp = useQuery(() => sectionQuery(enterpriseQueries.vpp(params.tenantId), "apple"));
 
-  const autopilot = useQuery(() => enterpriseQueries.autopilot(params.tenantId));
+  const autopilot = useQuery(() =>
+    sectionQuery(enterpriseQueries.autopilot(params.tenantId), "windows"),
+  );
 
-  const autopilotDevices = useQuery(() => enterpriseQueries.autopilotDevices(params.tenantId));
+  const autopilotDevices = useQuery(() =>
+    sectionQuery(enterpriseQueries.autopilotDevices(params.tenantId), "windows"),
+  );
 
-  const autopilotProfiles = useQuery(() => enterpriseQueries.autopilotProfiles(params.tenantId));
+  const autopilotProfiles = useQuery(() =>
+    sectionQuery(enterpriseQueries.autopilotProfiles(params.tenantId), "windows"),
+  );
 
   const connectAndroid = useMutation(() => ({
     meta: { inlineError: true },

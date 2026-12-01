@@ -228,6 +228,10 @@ export function permissionForTenantPath(path: string, tenantId: string): Permiss
     // the generic section-denied card.
     if (sub === "backups") return undefined;
 
+    // Delivery is a legacy redirect into Management now; gate it with the
+    // destination rather than the tenant-read fallback for unknown tabs.
+    if (sub === "delivery") return settingsTabPermission("management");
+
     return settingsTabPermission(sub);
   }
 

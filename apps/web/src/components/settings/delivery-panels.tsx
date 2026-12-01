@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/solid-query";
 import { For, Show } from "solid-js";
 import { Panel, QueryError } from "~/components/mdm/common";
 import TimeHoverCard from "~/components/time-hover-card";
-import { Badge, Button, LoadingState } from "@mattrax/ui";
+import { Badge, LoadingState } from "@mattrax/ui";
 import { CheckCircle2, CircleAlert, MonitorSmartphone } from "~/components/ui/app-icons";
 import { enterpriseQueries } from "~/lib/enterprise";
 import { cn } from "~/lib/utils";
@@ -67,16 +67,6 @@ export function ApplePushDeliveryPanel() {
       <Panel
         title="Apple push delivery"
         description="Diagnose APNs wake-ups. Push is a hint: devices still poll, so a failed push does not by itself make a device unhealthy."
-        actions={
-          <Button
-            as="a"
-            size="sm"
-            variant="outline"
-            href={`/t/${tenantId()}/settings/management/apple`}
-          >
-            Push setup
-          </Button>
-        }
       >
         <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
           <Badge variant={apns.data?.configured ? "success" : "warning"}>

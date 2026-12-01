@@ -7,7 +7,7 @@ export default function DeliverySettingsRedirect() {
   const params = useParams();
 
   const navigate = useNavigate();
-  onSettled(() => navigate(`/t/${params.tenantId}/settings/management/apple`, { replace: true }));
+  onSettled(() => navigate(`/t/${params.tenantId}/settings/management`, { replace: true }));
 
   return null;
 }
