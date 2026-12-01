@@ -150,6 +150,25 @@ export default function SoftwareCataloguePage() {
                 Catalogue checked {formatCatalogueVerifiedAt(catalogue.data?.pages[0]?.verifiedAt)}
               </span>
             </Show>
+            <Show when={catalogue.data?.pages[0]?.releaseFeed?.checkedAt}>
+              <span class="text-muted-foreground/40" aria-hidden="true">
+                ·
+              </span>
+              <span>
+                macOS feed checked{" "}
+                {formatCatalogueVerifiedAt(catalogue.data?.pages[0]?.releaseFeed?.checkedAt)}
+                {catalogue.data?.pages[0]?.releaseFeed?.stale ? " (stale)" : ""}
+              </span>
+            </Show>
+            <Show when={(catalogue.data?.pages[0]?.catalogueUsage?.devicesBehind ?? 0) > 0}>
+              <span class="text-muted-foreground/40" aria-hidden="true">
+                ·
+              </span>
+              <span class="tabular-nums">
+                {catalogue.data?.pages[0]?.catalogueUsage?.devicesBehind} device
+                {catalogue.data?.pages[0]?.catalogueUsage?.devicesBehind === 1 ? "" : "s"} behind
+              </span>
+            </Show>
           </Show>
         }
         actions={

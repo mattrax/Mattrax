@@ -52,6 +52,9 @@ export default {
           "packages/enterprise-domain/src/admx/index.ts", // "./admx"
           "packages/enterprise-domain/src/Http/index.ts", // "./http"
           "apps/cloud/src/app.ts", // "@mattrax/cloud/runtime"
+          // The ambient type entry for `@mattrax/scripts`: its `types` export is
+          // this declaration file, and a .d.ts cannot own runtime bindings.
+          "packages/scripts/global.d.ts",
           // The docs API generator's only job is to publish these SDKs.
           "packages/docs-api/sdk.ts",
           // Rspress requires the theme entry to republish the default theme and

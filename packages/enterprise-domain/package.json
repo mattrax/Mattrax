@@ -11,9 +11,11 @@
     "./csv": "./src/csv.ts",
     "./admx": "./src/admx/index.ts",
     "./http": "./src/Http/index.ts",
+    "./scriptCompiler": "./src/scriptCompiler.ts",
     "./package.json": "./package.json"
   },
   "dependencies": {
+    "@babel/parser": "catalog:",
     "@mattrax/crypto": "workspace:*",
     "@mattrax/management-backend": "workspace:*",
     "@mattrax/software": "workspace:*",

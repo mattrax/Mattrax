@@ -13,9 +13,19 @@ import {
   DashboardWidgetConfig as DashboardWidgetConfigSchema,
 } from "@mattrax/enterprise-domain/client";
 import { Match, Option, Schema } from "effect";
-import { For, Show, createContext, createMemo, createSignal, useContext } from "solid-js";
+import {
+  For,
+  Show,
+  createContext,
+  createMemo,
+  createSignal,
+  onCleanup,
+  onSettled,
+  useContext,
+} from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { isServer } from "@solidjs/web";
+import { TABLE_HEADER_HEIGHT, getTableRenderWindow } from "~/components/mdm/table-render-window";
 import TimeHoverCard from "~/components/time-hover-card";
 import Markdown from "~/components/dashboard/markdown";
 import { useEnterprise } from "~/lib/enterprise/context";
@@ -581,6 +591,26 @@ export function DashboardWidgetView(props: {
   );
 }
 
+/** Fallback row height until the card's rows have been measured. */
+export const WIDGET_TABLE_ROW_HEIGHT = 28;
+
+/** Cards are small, so the window starts here until the card measures itself. */
+const WIDGET_TABLE_DEFAULT_VIEWPORT = 240;
+
+/** Hard ceiling on mounted rows even if a card somehow measures as huge. */
+const WIDGET_TABLE_MAX_RENDERED_ROWS = 24;
+
+/** Below this, every row stays mounted so the table reads as plain markup. */
+const WIDGET_TABLE_VIRTUALIZE_THRESHOLD = 20;
+
+/**
+ * A dashboard widget table whose DOM is bounded by the card, not the query.
+ *
+ * A table widget may request up to 500 rows, while the card only shows a
+ * handful. Mounting every cell made a dashboard with several tables spend most
+ * of its render time on rows nobody can see. Rows outside the measured window
+ * are replaced with one spacer row, matching the fleet table's approach.
+ */
 function WidgetTable(props: {
   rows: ReadonlyArray<DashboardQueryRow>;
   columns: ReadonlyArray<string>;
@@ -588,13 +618,124 @@ function WidgetTable(props: {
   total: number;
   pending: boolean;
 }) {
+  const [scrollTop, setScrollTop] = createSignal(0);
+  const [viewportHeight, setViewportHeight] = createSignal(WIDGET_TABLE_DEFAULT_VIEWPORT);
+  const [rowHeights, setRowHeights] = createSignal<Record<string, number>>({});
+  let viewportRef: HTMLDivElement | undefined;
+  let rowResizeObserver: ResizeObserver | undefined;
+
+  const virtualized = () => props.rows.length > WIDGET_TABLE_VIRTUALIZE_THRESHOLD;
+
+  /** Prefix sums over measured row heights, like the fleet table. */
+  const rowOffsets = createMemo(() => {
+    const heights = rowHeights();
+    const offsets = new Array<number>(props.rows.length + 1);
+    offsets[0] = 0;
+
+    for (let index = 0; index < props.rows.length; index++)
+      offsets[index + 1] =
+        offsets[index]! + (heights[props.rows[index]!.id] ?? WIDGET_TABLE_ROW_HEIGHT);
+
+    return offsets;
+  });
+
+  const renderWindow = createMemo(() =>
+    virtualized()
+      ? getTableRenderWindow({
+          rowCount: props.rows.length,
+          offsets: rowOffsets(),
+          // The scroll container includes the sticky header. Row offsets start
+          // at the first body row, so both ends of the viewport shed it.
+          scrollTop: Math.max(0, scrollTop() - TABLE_HEADER_HEIGHT),
+          viewportHeight: Math.max(1, viewportHeight() - TABLE_HEADER_HEIGHT),
+          overscan: 4,
+          maxRows: WIDGET_TABLE_MAX_RENDERED_ROWS,
+        })
+      : { start: 0, end: props.rows.length, top: 0, bottom: 0 },
+  );
+  const rendered = createMemo(() => props.rows.slice(renderWindow().start, renderWindow().end));
+
+  /**
+   * Measure rendered rows so a wrapped cell does not desynchronise the window
+   * from the scroll offset. Only mounted rows are observed; the observer is
+   * created lazily and disconnected with the card.
+   */
+  const observeRow = () => {
+    let element: HTMLTableRowElement | undefined;
+
+    // Registered in the row factory (the For item owner), not in the ref
+    // callback: Solid 2 does not allow cleanup registration from a ref.
+    onCleanup(() => {
+      if (element) rowResizeObserver?.unobserve(element);
+    });
+
+    return (next: HTMLTableRowElement) => {
+      element = next;
+
+      if (typeof ResizeObserver === "undefined") return;
+
+      rowResizeObserver ??= new ResizeObserver((entries) => {
+        const updates: Record<string, number> = {};
+
+        for (const entry of entries) {
+          const id = (entry.target as HTMLElement).dataset.widgetRowId;
+          const height = Math.max(WIDGET_TABLE_ROW_HEIGHT, Math.ceil(entry.contentRect.height));
+
+          if (id && height > 0) updates[id] = height;
+        }
+
+        if (Object.keys(updates).length === 0) return;
+
+        setRowHeights((previous) => {
+          let changed = false;
+          const next = { ...previous };
+
+          for (const [id, height] of Object.entries(updates)) {
+            if (next[id] === height) continue;
+
+            next[id] = height;
+            changed = true;
+          }
+
+          return changed ? next : previous;
+        });
+      });
+
+      rowResizeObserver.observe(next);
+    };
+  };
+
+  onSettled(() => {
+    const element = viewportRef;
+
+    if (!element || typeof ResizeObserver === "undefined") return;
+
+    const observer = new ResizeObserver(() => {
+      if (element.clientHeight > 0) setViewportHeight(element.clientHeight);
+    });
+
+    observer.observe(element);
+
+    return () => {
+      observer.disconnect();
+      rowResizeObserver?.disconnect();
+      rowResizeObserver = undefined;
+    };
+  });
+
   return (
-    <>
-      <div class="overflow-x-auto" aria-busy={props.pending ? "true" : undefined}>
-        <table class="w-full text-xs">
+    <div class="flex h-full min-h-0 flex-col">
+      <div
+        ref={viewportRef}
+        data-widget-table-viewport=""
+        class="min-h-0 flex-1 overflow-auto overscroll-contain"
+        aria-busy={props.pending ? "true" : undefined}
+        onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
+      >
+        <table class="w-full text-xs" aria-rowcount={props.rows.length + 1}>
           <caption class="sr-only">{datasetRowsLabel(props.dataset)} matching this widget</caption>
           <thead class="text-left text-xs uppercase tracking-widest text-muted-foreground">
-            <tr>
+            <tr aria-rowindex="1">
               <For each={props.columns}>
                 {(column) => (
                   <th scope="col" class="whitespace-nowrap px-1.5 py-1.5 font-medium">
@@ -605,9 +746,23 @@ function WidgetTable(props: {
             </tr>
           </thead>
           <tbody class="divide-y divide-border">
-            <For each={props.rows}>
-              {(row) => (
-                <tr class="transition-colors duration-150 ease-swift hover:bg-hover">
+            <Show when={renderWindow().top > 0}>
+              <tr
+                aria-hidden="true"
+                class="h-(--widget-table-gap)"
+                style={{ "--widget-table-gap": `${renderWindow().top}px` }}
+              >
+                <td colspan={Math.max(props.columns.length, 1)} class="p-0" />
+              </tr>
+            </Show>
+            <For each={rendered()}>
+              {(row, index) => (
+                <tr
+                  ref={observeRow()}
+                  data-widget-row-id={row.id}
+                  aria-rowindex={renderWindow().start + index() + 2}
+                  class="transition-colors duration-150 ease-swift hover:bg-hover"
+                >
                   <For each={props.columns}>
                     {(column) => (
                       <td class="max-w-48 px-1.5 py-1.5 text-muted-foreground">
@@ -618,13 +773,22 @@ function WidgetTable(props: {
                 </tr>
               )}
             </For>
+            <Show when={renderWindow().bottom > 0}>
+              <tr
+                aria-hidden="true"
+                class="h-(--widget-table-gap)"
+                style={{ "--widget-table-gap": `${renderWindow().bottom}px` }}
+              >
+                <td colspan={Math.max(props.columns.length, 1)} class="p-0" />
+              </tr>
+            </Show>
           </tbody>
         </table>
       </div>
       <p role="status" class="mt-1.5 text-xs text-muted-foreground">
         {props.rows.length} of {props.total} rows
       </p>
-    </>
+    </div>
   );
 }
 

@@ -17,13 +17,16 @@ import {
 } from "~/components/mdm/common";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
-import { Input } from "@mattrax/ui";
+import { Input, NativeSelect } from "@mattrax/ui";
 import { ArrowUpRight, CheckCircle2, CircleAlert, Info, Package } from "~/components/ui/app-icons";
 import { formatCatalogueVerifiedAt } from "~/lib/catalogue-date";
 import { enterprise } from "~/lib/enterprise/clients";
 import { enterpriseKeys } from "~/lib/enterprise/keys";
 import { enterpriseQueries } from "~/lib/enterprise/queries";
-import type { CatalogueTitleResponse } from "@mattrax/enterprise-domain/client";
+import type {
+  CatalogueReleaseView,
+  CatalogueTitleResponse,
+} from "@mattrax/enterprise-domain/client";
 import type { CatalogueDeployment } from "@mattrax/software";
 import { optimisticUpdate } from "~/lib/optimistic";
 import { AccessDenied, ReadOnlyNotice, useCan } from "~/lib/permissions";
@@ -70,6 +73,7 @@ type Availability =
   | { status: "ready"; label: string }
   | { status: "needs-product-code"; label: string }
   | { status: "needs-upload"; label: string }
+  | { status: "needs-release"; label: string }
   | { status: "unsupported"; label: string; reason: string };
 
 /**
@@ -84,6 +88,9 @@ const availability = (method: CatalogueDeployment): Availability => {
     case "apple-app-store":
       return { status: "ready", label: "App Store install" };
     case "apple-pkg":
+      if (method.requiresRelease && !method.url)
+        return { status: "needs-release", label: "Versioned catalogue feed" };
+
       return { status: "ready", label: "Vendor PKG install" };
     case "apple-upload":
       return { status: "needs-upload", label: "Requires a signed package upload" };
@@ -130,6 +137,8 @@ const statusBadge = (value: Availability) => {
       return <Badge variant="secondary">ProductCode needed</Badge>;
     case "needs-upload":
       return <Badge variant="secondary">Upload needed</Badge>;
+    case "needs-release":
+      return <Badge variant="secondary">Release needed</Badge>;
     default:
       return <Badge variant="outline">Not yet supported</Badge>;
   }
@@ -175,11 +184,28 @@ export default function SoftwareCatalogueTitlePage() {
   const [selected, setSelected] = createSignal<ReadonlyArray<string>>([]);
   const [productCodes, setProductCodes] = createSignal<Record<string, string>>({});
   const [versions, setVersions] = createSignal<Record<string, string>>({});
+  const [releaseChannels, setReleaseChannels] = createSignal<
+    Record<string, "latest" | "pinned">
+  >({});
+  const [releaseIds, setReleaseIds] = createSignal<Record<string, string>>({});
 
   const title = () => detail.data?.title;
 
   const additions = () => detail.data?.additions ?? [];
   const addedMethods = createMemo(() => new Set(additions().map((row) => row.methodId)));
+  const releases = createMemo(() => detail.data?.releases ?? []);
+
+  const releasesFor = (methodId: string): ReadonlyArray<CatalogueReleaseView> =>
+    releases()
+      .filter((release) => release.methodId === methodId)
+      .sort((left, right) =>
+        right.version.localeCompare(left.version, "en", { numeric: true }),
+      );
+
+  const latestInstallable = (methodId: string) =>
+    releasesFor(methodId).find((release) => release.installable);
+
+  const channelFor = (methodId: string) => releaseChannels()[methodId] ?? "latest";
 
   const toggle = (methodId: string) => {
     setSelected((current) =>
@@ -187,7 +213,14 @@ export default function SoftwareCatalogueTitlePage() {
     );
   };
 
-  const selectable = (method: CatalogueDeployment) => availability(method).status !== "unsupported";
+  const selectable = (method: CatalogueDeployment) => {
+    const state = availability(method);
+
+    if (state.status === "unsupported") return false;
+    if (state.status === "needs-release") return Boolean(latestInstallable(method.id));
+
+    return true;
+  };
 
   const canSubmit = () => {
     if (selected().length === 0) return false;
@@ -196,7 +229,16 @@ export default function SoftwareCatalogueTitlePage() {
       const method = title()?.deployments.find((deployment) => deployment.id === methodId);
 
       if (!method) return false;
-      if (availability(method).status !== "needs-product-code") return true;
+
+      const state = availability(method);
+      const feedMethod = releasesFor(methodId).length > 0 || state.status === "needs-release";
+
+      if (feedMethod && channelFor(methodId) === "pinned" && !releaseIds()[methodId])
+        return false;
+
+      if (state.status === "needs-release" && !latestInstallable(methodId)) return false;
+
+      if (state.status !== "needs-product-code") return true;
 
       return (productCodes()[methodId] ?? "").trim().length > 0;
     });
@@ -244,11 +286,25 @@ export default function SoftwareCatalogueTitlePage() {
     },
     mutationFn: () =>
       enterprise.addSoftwareCatalogueTitle(params.tenantId, params.titleId, {
-        methods: selected().map((methodId) => ({
-          methodId,
-          productCode: productCodes()[methodId]?.trim() || null,
-          version: versions()[methodId]?.trim() || null,
-        })),
+        methods: selected().map((methodId) => {
+          const deployment = title()?.deployments.find(
+            (candidate) => candidate.id === methodId,
+          );
+          const feedMethod =
+            releasesFor(methodId).length > 0 || deployment?.requiresRelease === true;
+          const channel = channelFor(methodId);
+
+          return {
+            methodId,
+            productCode: productCodes()[methodId]?.trim() || null,
+            version: versions()[methodId]?.trim() || null,
+            channel: feedMethod ? channel : undefined,
+            releaseId:
+              feedMethod && channel === "pinned"
+                ? releaseIds()[methodId]?.trim() || undefined
+                : undefined,
+          };
+        }),
       }),
     onSuccess: (result) => {
       const created = result.applications.filter((application) => application.created).length;
@@ -269,6 +325,8 @@ export default function SoftwareCatalogueTitlePage() {
       setSelected([]);
       setProductCodes({});
       setVersions({});
+      setReleaseChannels({});
+      setReleaseIds({});
       void qc.invalidateQueries({
         queryKey: enterpriseKeys.softwareCataloguePrefix(params.tenantId),
       });
@@ -419,9 +477,56 @@ export default function SoftwareCatalogueTitlePage() {
                                     {method.note}
                                   </p>
                                 </Show>
+                                <Show when={releasesFor(method.id)[0]}>
+                                  {(release) => (
+                                    <div class="max-w-3xl space-y-1 rounded-md border border-border bg-surface px-2.5 py-2">
+                                      <div class="flex flex-wrap items-center gap-1.5">
+                                        <Badge variant="outline">
+                                          Feed {release().version}
+                                        </Badge>
+                                        <Badge variant="outline">
+                                          {release().artifact.toUpperCase()}
+                                        </Badge>
+                                        <Show when={release().minOsVersion}>
+                                          <Badge variant="outline">
+                                            macOS {release().minOsVersion}+
+                                          </Badge>
+                                        </Show>
+                                        <Show when={release().installable} fallback={
+                                          <Badge variant="secondary">Not installable</Badge>
+                                        }>
+                                          <Badge variant="secondary">Hash-pinned</Badge>
+                                        </Show>
+                                        <Show when={release().stale}>
+                                          <Badge variant="outline">Stale</Badge>
+                                        </Show>
+                                        <Show when={release().autoUpdates}>
+                                          <Badge variant="outline">Self-updating</Badge>
+                                        </Show>
+                                      </div>
+                                      <p class="font-mono text-xs leading-4 text-muted-foreground">
+                                        SHA-256 {release().sha256?.slice(0, 16) ?? "unpublished"}… ·
+                                        Team {release().signingTeamId ?? "unpublished"}
+                                      </p>
+                                      <Show when={!release().installable && release().unavailableReason}>
+                                        <p class="text-xs leading-4 text-muted-foreground">
+                                          {release().unavailableReason}
+                                        </p>
+                                      </Show>
+                                      <Show when={releasesFor(method.id).length > 1}>
+                                        <p class="text-xs text-muted-foreground">
+                                          {releasesFor(method.id).length} releases recorded; the
+                                          newest installable one is selected by default.
+                                        </p>
+                                      </Show>
+                                    </div>
+                                  )}
+                                </Show>
                                 <Show
                                   when={
-                                    method.kind === "apple-pkg" || method.kind === "windows-msi"
+                                    (method.kind === "apple-pkg" &&
+                                      releasesFor(method.id).length === 0) ||
+                                    method.kind === "windows-msi"
                                   }
                                 >
                                   <p class="max-w-3xl rounded-md border border-warning/25 bg-warning/[0.06] px-2.5 py-1.5 text-xs leading-5 text-warning-foreground">
@@ -445,6 +550,38 @@ export default function SoftwareCatalogueTitlePage() {
                         </For>
                       </ul>
                     </Panel>
+
+                    <Show when={releases().length > 0 ? detail.data?.releaseFeed : undefined}>
+                      {(feed) => (
+                        <Panel title="Release feed">
+                          <div class="space-y-2 text-xs leading-5 text-muted-foreground">
+                            <p>
+                              {feed().source.name} ({feed().source.license}) ·{" "}
+                              {feed().origin === "live" ? "live" : "bundled snapshot"}
+                              <Show when={feed().checkedAt}>
+                                {" "}
+                                · checked {formatCatalogueVerifiedAt(feed().checkedAt)}
+                              </Show>
+                            </p>
+                            <p>
+                              Status {feed().status}
+                              <Show when={feed().stale}>
+                                {" "}
+                                · stale: the refresh has failed or has not run for more than{" "}
+                                {feed().staleAfterDays} days
+                              </Show>
+                              . Releases are kept for audit; a new install only accepts a current,
+                              hash-pinned PKG.
+                            </p>
+                            <p>
+                              Uninstall hints from the vendor are recorded, but Mattrax cannot
+                              uninstall a catalogue title yet (issue 562). Installing a version does
+                              not promise that Mattrax can remove it later.
+                            </p>
+                          </div>
+                        </Panel>
+                      )}
+                    </Show>
 
                     <Show when={current().notes}>
                       <Panel title="Notes and limits">
@@ -510,6 +647,85 @@ export default function SoftwareCatalogueTitlePage() {
                                         </span>
                                       </span>
                                     </label>
+                                    <Show
+                                      when={
+                                        checked() &&
+                                        (releasesFor(method.id).length > 0 ||
+                                          state.status === "needs-release")
+                                      }
+                                    >
+                                      <div class="space-y-2 px-3 pb-3 pl-10">
+                                        <div>
+                                          <label
+                                            for={"release-channel-" + method.id}
+                                            class="mb-1 block text-xs font-medium text-muted-foreground"
+                                          >
+                                            Release channel
+                                          </label>
+                                          <NativeSelect
+                                            id={"release-channel-" + method.id}
+                                            value={channelFor(method.id)}
+                                            onChange={(event) =>
+                                              setReleaseChannels((current) => ({
+                                                ...current,
+                                                [method.id]: event.currentTarget
+                                                  .value as "latest" | "pinned",
+                                              }))
+                                            }
+                                          >
+                                            <option value="latest">
+                                              Latest installable
+                                              {latestInstallable(method.id)
+                                                ? " (" + latestInstallable(method.id)!.version + ")"
+                                                : " (none)"}
+                                            </option>
+                                            <option value="pinned">Pin a version</option>
+                                          </NativeSelect>
+                                        </div>
+                                        <Show when={channelFor(method.id) === "pinned"}>
+                                          <div>
+                                            <label
+                                              for={"release-version-" + method.id}
+                                              class="mb-1 block text-xs font-medium text-muted-foreground"
+                                            >
+                                              Release
+                                            </label>
+                                            <NativeSelect
+                                              id={"release-version-" + method.id}
+                                              value={releaseIds()[method.id] ?? ""}
+                                              onChange={(event) =>
+                                                setReleaseIds((current) => ({
+                                                  ...current,
+                                                  [method.id]: event.currentTarget.value,
+                                                }))
+                                              }
+                                            >
+                                              <option value="">Choose a version</option>
+                                              <For
+                                                each={releasesFor(method.id).filter(
+                                                  (release) => release.installable,
+                                                )}
+                                              >
+                                                {(release) => (
+                                                  <option value={release.id}>
+                                                    {release.version} · {release.artifact} ·{" "}
+                                                    {release.minOsVersion
+                                                      ? "macOS " + release.minOsVersion + "+"
+                                                      : "any macOS"}
+                                                  </option>
+                                                )}
+                                              </For>
+                                            </NativeSelect>
+                                          </div>
+                                        </Show>
+                                        <p class="text-xs leading-4 text-muted-foreground">
+                                          The feed records the vendor's SHA-256 and expected
+                                          Developer ID team. "Latest" is resolved when you add the
+                                          title; automatic updates after that are patch management
+                                          (issue 561), not this catalogue.
+                                        </p>
+                                      </div>
+                                    </Show>
                                     <Show when={state.status === "needs-product-code" && checked()}>
                                       <div class="space-y-2 px-3 pb-3 pl-10">
                                         <div>
@@ -609,9 +825,22 @@ export default function SoftwareCatalogueTitlePage() {
                                     <span class="truncate">{addition.name}</span>
                                   </a>
                                 </Show>
-                                <Badge variant="outline" class="shrink-0">
-                                  {label(MDM_LABELS, addition.platform)}
-                                </Badge>
+                                <span class="flex shrink-0 items-center gap-1.5">
+                                  <Show when={(addition.behindCount ?? 0) > 0}>
+                                    <Badge variant="secondary">
+                                      {addition.behindCount} behind
+                                    </Badge>
+                                  </Show>
+                                  <Show when={addition.deviceCount !== undefined}>
+                                    <Badge variant="outline">
+                                      {addition.deviceCount} device
+                                      {addition.deviceCount === 1 ? "" : "s"}
+                                    </Badge>
+                                  </Show>
+                                  <Badge variant="outline">
+                                    {label(MDM_LABELS, addition.platform)}
+                                  </Badge>
+                                </span>
                               </li>
                             )}
                           </For>

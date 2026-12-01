@@ -90,6 +90,7 @@ import {
   billingEntitlementRoutes,
   drainEmailOutbox,
   notifyRestrictedSoftwareViolations,
+  refreshCatalogueReleases,
   sendTransactionalEmail,
   loadTrustedScepCaCertificates,
   runServerCertificateCheck,
@@ -2378,6 +2379,28 @@ export const createApiRuntime = (
         if (Exit.isFailure(consentCleanup))
           console.error("Entra consent reconciliation failed", consentCleanup.cause);
 
+        // Refresh the versioned software-catalogue feed. This is independent of
+        // maintenance: a failed Homebrew/Installomator fetch keeps the last
+        // known releases and is recorded as a failed run, so the dashboard can
+        // show them as stale rather than claiming they are current.
+        const catalogueFeed = yield* Effect.exit(
+          Effect.gen(function* () {
+            const client = yield* HttpClient.HttpClient;
+
+            return yield* refreshCatalogueReleases({ db, httpClient: client });
+          }),
+        );
+
+        if (Exit.isFailure(catalogueFeed))
+          console.error("Scheduled catalogue feed refresh failed", catalogueFeed.cause);
+        else
+          console.log("Scheduled catalogue feed refresh complete", {
+            status: catalogueFeed.value.status,
+            titles: catalogueFeed.value.titles,
+            releases: catalogueFeed.value.releases,
+            failures: catalogueFeed.value.failures,
+          });
+
         // Onboarding email runs after maintenance. The welcome sweep is a
         // bounded backstop for a lost verification hook; the one-week follow-up
         // is disabled by `MAINTENANCE_ONBOARDING_EMAILS=false`. Neither can
@@ -2442,7 +2465,7 @@ export const createApiRuntime = (
           googleSyncEffect(db, env, apiEnv.MAINTENANCE_GOOGLE_SYNC_CONCURRENCY, refreshMemberships),
         );
 
-        return { maintenance, onboarding, backups, entra, google };
+        return { maintenance, onboarding, catalogueFeed, backups, entra, google };
       }).pipe(Effect.provide(scheduledRuntimeLayer(databaseLayerFor(env), httpClientLayer)));
 
       if (!graphConfigured)

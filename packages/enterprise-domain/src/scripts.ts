@@ -13,7 +13,7 @@ import type { TransitionTable } from "./stateMachine.js";
  * a valid script, an expired run and a redacted result.
  */
 
-export const SCRIPT_LANGUAGES = ["bash", "zsh", "sh", "pwsh"] as const;
+export const SCRIPT_LANGUAGES = ["bash", "zsh", "sh", "pwsh", "typescript"] as const;
 
 export const ScriptLanguage = Schema.Literals(SCRIPT_LANGUAGES);
 
@@ -281,7 +281,7 @@ export const scriptProblem = (draft: ScriptDraft): string | null => {
     return `Description must be at most ${SCRIPT_DESCRIPTION_MAX_LENGTH} characters`;
 
   if (!SCRIPT_LANGUAGES.some((language) => language === draft.language))
-    return "Shell must be bash, zsh, sh or pwsh";
+    return "Language must be bash, zsh, sh, pwsh or typescript";
 
   if (!SCRIPT_RUN_AS.some((runAs) => runAs === draft.runAs)) return "Run-as must be root or user";
 
@@ -657,6 +657,7 @@ export type ScriptListResponse = typeof ScriptListResponse.Type;
 
 export const ScriptDetail = Schema.Struct({
   script: ScriptInfo,
+  /** The body the operator wrote. TypeScript is compiled separately. */
   body: Schema.String,
 });
 
@@ -810,6 +811,7 @@ export const ScriptAgentScript = Schema.Struct({
   id: ScriptId.schema,
   name: Schema.String,
   language: ScriptLanguage,
+  /** JavaScript to execute; TypeScript is compiled at save time. */
   body: Schema.String,
   runAs: ScriptRunAs,
   timeoutSeconds: Schema.Number,

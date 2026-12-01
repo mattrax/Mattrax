@@ -1,3 +1,23 @@
+export {
+  CATALOGUE_RELEASE_FETCH_TIMEOUT_MS,
+  CATALOGUE_RELEASE_MAX_CASK_BYTES,
+  CATALOGUE_RELEASE_MAX_LABEL_BYTES,
+  applyCatalogueReleaseRefresh,
+  loadCatalogueReleases,
+  refreshCatalogueReleases,
+  selectCatalogueRelease,
+} from "./Catalogue/releases.ts";
+
+export type {
+  CatalogueReleaseFeedState,
+  CatalogueReleaseLoad,
+  CatalogueReleaseRecord,
+  CatalogueReleaseRefreshFailure,
+  CatalogueReleaseRefreshInput,
+  CatalogueReleaseRefreshResult,
+  CatalogueReleaseView,
+} from "./Catalogue/releases.ts";
+
 export { billingEntitlementRoutes } from "./billingEntitlement.ts";
 export type { BillingEntitlementConfig } from "./billingEntitlement.ts";
 
@@ -386,6 +406,7 @@ export {
   drainEmailOutbox,
   emailOutboxBackoffMs,
   enqueueEmail,
+  enqueueEmailAtomic,
   purgeEmailOutbox,
   sendTransactionalEmail,
 } from "./Mail/emailOutbox.ts";
@@ -895,6 +916,7 @@ export {
 
 export {
   DEVICE_EXPORT_MAX_ROWS,
+  deviceSearchMatchMode,
   deviceSearchPlatforms,
   deviceSearchStatuses,
   deviceSearchTimestampFormats,
@@ -903,6 +925,7 @@ export {
   platformLabel,
   toCsv,
   type DeviceSearchFilters,
+  type DeviceSearchMatch,
 } from "./Device/deviceSearch.ts";
 
 export {

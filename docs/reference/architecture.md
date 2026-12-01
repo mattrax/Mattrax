@@ -72,12 +72,42 @@ The allowlist in `oxlint.config.ts` is limited to declared public entry points:
   `./client`, `./admx` and `./http` subpath exports.
 - `apps/cloud/src/app.ts` — the `@mattrax/cloud/runtime` export.
 - `packages/docs-api/sdk.ts` — the generated docs API surface.
+- `packages/scripts/global.d.ts` — the ambient `types` entry for `@mattrax/scripts`;
+  a declaration file cannot own runtime bindings.
 - `docs/.config/theme/index.tsx` — Rspress requires the theme entry to republish
   the default theme.
 
 Application-level barrels (for example the former
 `apps/web/src/lib/enterprise`) are not entry points: import the module that
 defines the symbol.
+
+### Solid primitives
+
+Browser-only reactive plumbing uses the official `solid-primitives` packages where
+they replace an in-house helper without changing cleanup or SSR behaviour. The
+packages are pinned to their Solid 2-compatible majors in the workspace catalog
+(`@solid-primitives/*` `latest` still targets Solid 1 for some packages).
+
+- `@solid-primitives/scheduled`: `createDebounced` backs the shared picker search
+  helper and the account-activity search; `debounce` is used directly for the
+  command-palette search and policy-designer autosave, where the callback form
+  fits better than a derived accessor.
+- `@solid-primitives/storage`: `lib/persisted-signal.ts` wraps `makePersisted`
+  for the command-palette recents and persisted table columns. The wrapper keeps
+  the existing schema decode and treats an unavailable or quota-full store as an
+  in-memory signal, so a preference can never break a page.
+- `@solid-primitives/event-listener`: dashboard presence focus/visibility, the
+  unsaved-changes `beforeunload` guard, the policy editor's Escape shortcut and
+  the settings section-tab resize listener.
+- `@solid-primitives/resize-observer`: the settings section-tab band.
+- `@solid-primitives/media`: the theme's `prefers-color-scheme` listener uses the
+  imperative `makeMediaQueryListener` form because `installTheme` can run from an
+  effect when the signed-in account changes.
+
+The realtime client remains Effect-native. Its cursor, stream token, exponential
+backoff, visibility pause and polling fallback are one state machine; replacing it
+with a websocket/SSE primitive would lose those guarantees rather than remove
+plumbing. Landing motion likewise keeps its single scroll/RAF loop.
 
 ## Cloud topology
 
