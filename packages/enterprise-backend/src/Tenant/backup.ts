@@ -2,9 +2,14 @@ import { AuditId, BackupId } from "@mattrax/crypto";
 import type { Schema } from "effect";
 import { Data, Effect } from "effect";
 import { and, desc, eq, inArray, lt } from "drizzle-orm";
-import { R2, R2_PRIVATE_CACHE_CONTROL, schema } from "@mattrax/enterprise-core";
-import { buildTenantExport } from "./tenantExport.ts";
-import type { EnterpriseDb } from "../schema.ts";
+import { R2, schema } from "@mattrax/enterprise-core";
+import { artifactManifestKey, deleteArtifact, readArtifact } from "./artifact.ts";
+import { initialExportWriteState, writeExportStep } from "./tenantExportWriter.ts";
+import type { ExportWriteState } from "./tenantExportWriter.ts";
+import { exportTotals } from "./tenantExportStream.ts";
+import { enqueueTenantJob, runTenantJob } from "./jobs.ts";
+import type { TenantJobRow } from "./jobs.ts";
+import type { EnterpriseDb, EnterpriseOrganization } from "../schema.ts";
 
 /** Default age after which a non-pinned run and its R2 object are deleted. */
 export const BACKUP_RUN_RETENTION_DAYS = 30;
@@ -108,13 +113,29 @@ export type RunTenantBackupOptions = {
 };
 
 /**
- * Deterministic, tenant-scoped object key. ISO timestamps contain `:` and `.`,
- * which are valid in R2 keys but awkward in tooling, so they are normalised.
+ * Deterministic, tenant-scoped object prefix. The job writes bounded parts
+ * under this prefix and finishes with `manifest.json`, so the row's `r2Key`
+ * is always a key a reader can hand to {@link readArtifact}.
  */
-export const backupObjectKey = (organizationId: string, startedAt: Date, runId?: string): string =>
+export const backupObjectPrefix = (
+  organizationId: string,
+  startedAt: Date,
+  runId?: string,
+): string =>
   `backups/${organizationId}/${startedAt.toISOString().replaceAll(/[:.]/g, "-")}${
     runId ? `-${runId}` : ""
-  }.json`;
+  }`;
+
+export const backupObjectKey = (organizationId: string, startedAt: Date, runId?: string): string =>
+  artifactManifestKey(backupObjectPrefix(organizationId, startedAt, runId));
+
+/** Download name shown for a run; the settings page uses the manifest's value. */
+export const backupFilename = (organization: EnterpriseOrganization, startedAt: Date): string =>
+  `tenant-${organization.slug
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9._-]+/g, "-")
+    .replaceAll(/^-+|-+$/g, "")
+    .slice(0, 64) || "tenant"}-backup-${startedAt.toISOString().slice(0, 10)}.json`;
 
 /**
  * Redact the obvious secrets before a failure is persisted. The same rules as
@@ -144,7 +165,6 @@ const recordAudit = (
       organizationId,
       actorAccountId: actor?.accountId ?? null,
       actorEmail: actor?.email ?? null,
-      // A background run has no account; an operator-triggered one does.
       actorType: actor ? "account" : "system",
       category: actor ? "account" : "system",
       action,
@@ -162,20 +182,19 @@ const recordAudit = (
     Effect.asVoid,
   );
 
-/**
- * Back up one tenant by reusing the versioned export bundle builder and writing
- * it to R2. A failed bundle/upload is recorded as a failed run instead of
- * failing the caller, so a scheduled sweep can skip one broken tenant and
- * continue. Only an inability to record the run itself can fail the effect.
- */
-export const runTenantBackup = (
+export type CreatedBackupRun = {
+  readonly run: TenantBackupRun;
+  readonly row: typeof schema.backupRun.$inferSelect;
+};
+
+/** Insert the run row before any work so the settings page shows the attempt. */
+export const createTenantBackupRun = (
   db: EnterpriseDb,
   organizationId: string,
   trigger: BackupTrigger,
   options: RunTenantBackupOptions = {},
-): Effect.Effect<TenantBackupResult, unknown, R2> =>
+): Effect.Effect<CreatedBackupRun, unknown> =>
   Effect.gen(function* () {
-    const r2 = yield* R2;
     const startedAt = options.now ?? new Date();
     const retention = options.retention ?? "default";
     const runId = BackupId.make();
@@ -193,29 +212,141 @@ export const runTenantBackup = (
       retention,
     });
 
-    const finish = (patch: {
-      readonly status: "succeeded" | "failed";
-      readonly r2Key: string | null;
-      readonly sizeBytes: number | null;
-      readonly completedAt: Date;
-      readonly error: string | null;
-    }) =>
-      Effect.gen(function* () {
-        yield* db.update(schema.backupRun).set(patch).where(eq(schema.backupRun.id, runId));
+    return {
+      row: {
+        id: runId,
+        organizationId,
+        status: "running" as const,
+        r2Key: null,
+        sizeBytes: null,
+        startedAt,
+        completedAt: null,
+        error: null,
+        trigger,
+        retention,
+      },
+      run: backupRunFromRow({
+        id: runId,
+        status: "running",
+        trigger,
+        retention,
+        r2Key: null,
+        sizeBytes: null,
+        startedAt,
+        completedAt: null,
+        error: null,
+      }),
+    };
+  });
 
-        return {
-          id: runId,
-          organizationId,
-          status: patch.status,
-          trigger,
-          retention,
-          r2Key: patch.r2Key,
-          sizeBytes: patch.sizeBytes,
-          startedAt,
-          completedAt: patch.completedAt,
-          error: patch.error,
-        } satisfies TenantBackupResult;
-      });
+const finishRun = (
+  db: EnterpriseDb,
+  organizationId: string,
+  run: TenantBackupRun,
+  patch: {
+    readonly status: "succeeded" | "failed";
+    readonly r2Key: string | null;
+    readonly sizeBytes: number | null;
+    readonly completedAt: Date;
+    readonly error: string | null;
+  },
+): Effect.Effect<TenantBackupResult, unknown> =>
+  Effect.gen(function* () {
+    yield* db
+      .update(schema.backupRun)
+      .set({
+        status: patch.status,
+        r2Key: patch.r2Key,
+        sizeBytes: patch.sizeBytes,
+        completedAt: patch.completedAt,
+        error: patch.error,
+      })
+      .where(eq(schema.backupRun.id, run.id));
+
+    return {
+      id: run.id,
+      organizationId,
+      status: patch.status,
+      trigger: run.trigger,
+      retention: run.retention,
+      r2Key: patch.r2Key,
+      sizeBytes: patch.sizeBytes,
+      startedAt: run.startedAt,
+      completedAt: patch.completedAt,
+      error: patch.error,
+    } satisfies TenantBackupResult;
+  });
+
+type BackupArtifactState = {
+  readonly artifactKey: string;
+  readonly sizeBytes: number;
+  readonly export: ExportWriteState;
+};
+
+/**
+ * Stream the bundle to R2 in bounded parts. `onStep` lets a job persist its
+ * checkpoint after each part; the synchronous helper omits it and simply keeps
+ * looping, which is what existing callers expect.
+ */
+export const runBackupArtifact = (
+  db: EnterpriseDb,
+  organization: EnterpriseOrganization,
+  run: TenantBackupRun,
+  options: {
+    readonly now?: Date;
+    readonly state?: ExportWriteState;
+    readonly onStep?: (state: ExportWriteState) => Effect.Effect<void, unknown>;
+  } = {},
+): Effect.Effect<BackupArtifactState, unknown, R2> =>
+  Effect.gen(function* () {
+    const r2 = yield* R2;
+    const prefix = backupObjectPrefix(organization.id, run.startedAt, run.id);
+    let state =
+      options.state ??
+      initialExportWriteState(
+        organization,
+        options.now ?? new Date(),
+        backupFilename(organization, run.startedAt),
+      );
+
+    for (;;) {
+      const step = yield* writeExportStep(
+        db,
+        organization,
+        {},
+        r2,
+        prefix,
+        state,
+        options.now ?? new Date(),
+      );
+
+      state = step.state;
+
+      if (options.onStep) yield* options.onStep(state);
+
+      if (step.done) break;
+    }
+
+    return {
+      artifactKey: artifactManifestKey(prefix),
+      sizeBytes: state.bytes,
+      export: state,
+    };
+  });
+
+/**
+ * Back up one tenant. Kept as a synchronous helper for existing callers and
+ * tests; the durable HTTP/scheduled path queues a job that calls
+ * {@link runTenantBackupJob} instead.
+ */
+export const runTenantBackup = (
+  db: EnterpriseDb,
+  organizationId: string,
+  trigger: BackupTrigger,
+  options: RunTenantBackupOptions = {},
+): Effect.Effect<TenantBackupResult, unknown, R2> =>
+  Effect.gen(function* () {
+    const created = yield* createTenantBackupRun(db, organizationId, trigger, options);
 
     const organization = yield* db.query.organization.findFirst({
       where: { id: organizationId },
@@ -224,8 +355,7 @@ export const runTenantBackup = (
     if (!organization) {
       const completedAt = options.now ?? new Date();
       const error = "Tenant not found";
-
-      const result = yield* finish({
+      const result = yield* finishRun(db, organizationId, created.run, {
         status: "failed",
         r2Key: null,
         sizeBytes: null,
@@ -238,8 +368,10 @@ export const runTenantBackup = (
       return result;
     }
 
-    const built = yield* buildTenantExport(db, organization, { now: startedAt }).pipe(
-      Effect.map((bundle) => ({ ok: true as const, bundle })),
+    const built = yield* runBackupArtifact(db, organization, created.run, {
+      now: options.now,
+    }).pipe(
+      Effect.map((value) => ({ ok: true as const, value })),
       Effect.catch((error) =>
         Effect.succeed({ ok: false as const, error: describeBackupError(error) }),
       ),
@@ -247,8 +379,7 @@ export const runTenantBackup = (
 
     if (!built.ok) {
       const completedAt = options.now ?? new Date();
-
-      const result = yield* finish({
+      const result = yield* finishRun(db, organizationId, created.run, {
         status: "failed",
         r2Key: null,
         sizeBytes: null,
@@ -267,57 +398,11 @@ export const runTenantBackup = (
       return result;
     }
 
-    const key = backupObjectKey(organizationId, startedAt, runId);
-    const body = built.bundle.body;
-    const sizeBytes = new TextEncoder().encode(body).byteLength;
-
-    const upload = yield* r2
-      .put(key, body, {
-        httpMetadata: {
-          contentType: "application/json; charset=utf-8",
-          cacheControl: R2_PRIVATE_CACHE_CONTROL,
-        },
-        customMetadata: {
-          tenantId: organizationId,
-          version: String(built.bundle.version),
-          trigger,
-        },
-      })
-      .pipe(
-        Effect.map(() => ({ ok: true as const })),
-        Effect.catch((error) =>
-          Effect.succeed({ ok: false as const, error: describeBackupError(error) }),
-        ),
-      );
-
-    if (!upload.ok) {
-      const completedAt = options.now ?? new Date();
-
-      const result = yield* finish({
-        status: "failed",
-        r2Key: null,
-        sizeBytes: null,
-        completedAt,
-        error: upload.error,
-      });
-
-      yield* recordAudit(
-        db,
-        organizationId,
-        "backup.failed",
-        { trigger, error: upload.error },
-        options.actor,
-      );
-
-      return result;
-    }
-
     const completedAt = options.now ?? new Date();
-
-    const result = yield* finish({
+    const result = yield* finishRun(db, organizationId, created.run, {
       status: "succeeded",
-      r2Key: key,
-      sizeBytes,
+      r2Key: built.value.artifactKey,
+      sizeBytes: built.value.sizeBytes,
       completedAt,
       error: null,
     });
@@ -326,11 +411,129 @@ export const runTenantBackup = (
       db,
       organizationId,
       "backup.succeeded",
-      { trigger, sizeBytes, key },
+      { trigger, sizeBytes: built.value.sizeBytes, key: built.value.artifactKey },
       options.actor,
     );
 
     return result;
+  });
+
+const markRunRunning = (db: EnterpriseDb, runId: string): Effect.Effect<void, unknown> =>
+  Effect.gen(function* () {
+    yield* db
+      .update(schema.backupRun)
+      .set({ status: "running", error: null })
+      .where(eq(schema.backupRun.id, runId));
+  });
+
+const markRunFailed = (
+  db: EnterpriseDb,
+  runId: string,
+  error: string,
+  now: Date,
+): Effect.Effect<void, unknown> =>
+  Effect.gen(function* () {
+    yield* db
+      .update(schema.backupRun)
+      .set({ status: "failed", error, completedAt: now })
+      .where(eq(schema.backupRun.id, runId));
+  });
+
+/**
+ * Drive one durable backup job from its checkpoint. Each loop iteration writes
+ * one bounded page and commits the job cursor, so a restart re-reads only the
+ * page that was in flight.
+ */
+export const runTenantBackupJob = (
+  db: EnterpriseDb,
+  job: TenantJobRow,
+  now: Date,
+): Effect.Effect<{ artifactKey: string; backupId: string; sizeBytes: number }, unknown, R2> =>
+  Effect.gen(function* () {
+    const runId = job.subjectId;
+    const [runRow] = runId
+      ? yield* db.select().from(schema.backupRun).where(eq(schema.backupRun.id, runId)).limit(1)
+      : [];
+
+    if (!runRow) throw new Error("The backup run row is missing");
+
+    const organization = yield* db.query.organization.findFirst({
+      where: { id: job.organizationId },
+    });
+
+    if (!organization) throw new Error("Tenant not found");
+
+    yield* markRunRunning(db, runRow.id);
+
+    const input = (job.input ?? {}) as { readonly trigger?: BackupTrigger; readonly retention?: BackupRetention };
+    const run = backupRunFromRow({
+      ...runRow,
+      trigger: input.trigger ?? runRow.trigger,
+      retention: input.retention ?? runRow.retention,
+      status: "running",
+    });
+
+    const cursorState = (job.cursor as { readonly state?: { readonly export?: ExportWriteState } } | null)
+      ?.state?.export;
+
+    const totals = yield* exportTotals(db, organization.id);
+
+    const built = yield* runBackupArtifact(db, organization, run, {
+      now,
+      ...(cursorState ? { state: cursorState } : {}),
+      onStep: (state) =>
+        Effect.gen(function* () {
+          yield* db
+            .update(schema.tenantJob)
+            .set({
+              cursor: { phase: "export", parts: state.parts, bytes: state.bytes, state: { export: state } },
+              progress: {
+                phase: state.section,
+                processed: state.processed,
+                total: totals.total,
+                updatedAt: now.toISOString(),
+              },
+              updatedAt: now,
+            })
+            .where(eq(schema.tenantJob.id, job.id));
+        }),
+    }).pipe(
+      Effect.tapError((error) => markRunFailed(db, run.id, describeBackupError(error), now)),
+    );
+
+    yield* db
+      .update(schema.backupRun)
+      .set({
+        status: "succeeded",
+        r2Key: built.artifactKey,
+        sizeBytes: built.sizeBytes,
+        completedAt: now,
+        error: null,
+      })
+      .where(eq(schema.backupRun.id, run.id));
+
+    return { artifactKey: built.artifactKey, backupId: run.id, sizeBytes: built.sizeBytes };
+  });
+
+/** Queue a backup and return the job id plus the run the UI lists. */
+export const enqueueTenantBackup = (
+  db: EnterpriseDb,
+  organizationId: string,
+  trigger: BackupTrigger,
+  options: RunTenantBackupOptions = {},
+): Effect.Effect<{ jobId: string; run: TenantBackupRun }, unknown> =>
+  Effect.gen(function* () {
+    const created = yield* createTenantBackupRun(db, organizationId, trigger, options);
+    const job = yield* enqueueTenantJob(db, {
+      organizationId,
+      kind: "backup",
+      input: { trigger, retention: created.run.retention },
+      requestedByAccountId: options.actor?.accountId ?? null,
+      subjectId: created.run.id,
+      ...(options.now === undefined ? {} : { now: options.now }),
+    });
+
+    return { jobId: job.id, run: created.run };
   });
 
 export type PruneBackupsResult = {
@@ -371,23 +574,28 @@ export const pruneBackups = (
     const keys = stale.flatMap((run) => (run.r2Key ? [run.r2Key] : []));
 
     for (const batch of chunk(keys, 50)) {
-      const removed = yield* r2.delete(batch).pipe(
-        Effect.as(batch.length),
-        // Keep the rows when the object cannot be removed so a later sweep can
-        // retry instead of silently losing track of the bytes.
-        Effect.catch((error) =>
-          Effect.logError("Backup object retention failed", { error }).pipe(
-            Effect.tap(() =>
-              Effect.sync(() => {
-                objectDeleteFailed = true;
-              }),
+      const removed = yield* Effect.forEach(
+        batch,
+        (key) =>
+          deleteArtifact(r2, key).pipe(
+            Effect.as(1),
+            // Keep the rows when the object cannot be removed so a later sweep
+            // can retry instead of silently losing track of the bytes.
+            Effect.catch((error) =>
+              Effect.logError("Backup object retention failed", { error }).pipe(
+                Effect.tap(() =>
+                  Effect.sync(() => {
+                    objectDeleteFailed = true;
+                  }),
+                ),
+                Effect.as(0),
+              ),
             ),
-            Effect.as(0),
           ),
-        ),
+        { concurrency: 4 },
       );
 
-      objectsDeleted += removed;
+      objectsDeleted += removed.reduce((total, value) => total + value, 0);
     }
 
     // A partial object deletion leaves rows in place; the next daily sweep
@@ -413,8 +621,9 @@ export type ScheduledBackupsResult = {
 };
 
 /**
- * Daily sweep: back up every tenant with bounded concurrency, never letting one
- * tenant abort the others, then apply age-based retention.
+ * Daily sweep: queue a durable backup per tenant and run the queued jobs with
+ * bounded concurrency. A crash leaves a queued/running row for the job sweep,
+ * rather than losing the tenant entirely.
  */
 export const runScheduledBackups = (
   db: EnterpriseDb,
@@ -444,22 +653,41 @@ export const runScheduledBackups = (
       .select({ id: schema.organization.id })
       .from(schema.organization);
 
-    const results = yield* Effect.forEach(
+    const queued = yield* Effect.forEach(
       organizations,
       (organization) =>
-        runTenantBackup(db, organization.id, "scheduled", { now }).pipe(
-          Effect.map((result) => ({ ok: result.status === "succeeded" })),
+        enqueueTenantBackup(db, organization.id, "scheduled", { now }).pipe(
+          Effect.map((value) => value.jobId),
           Effect.catch((error) =>
-            Effect.logError("Scheduled tenant backup failed", {
+            Effect.logError("Could not queue a scheduled tenant backup", {
               organizationId: organization.id,
               error,
-            }).pipe(Effect.as({ ok: false })),
+            }).pipe(Effect.as(null)),
           ),
         ),
       { concurrency: options.concurrency ?? BACKUP_CONCURRENCY },
     );
 
-    const succeeded = results.filter((result) => result.ok).length;
+    const jobIds = queued.filter((id): id is string => id !== null);
+
+    const results = yield* Effect.forEach(
+      jobIds,
+      (jobId) =>
+        runTenantJob(db, jobId, {
+          now,
+          handlers: { backup: (job) => runTenantBackupJob(db, job, now) },
+        }).pipe(
+          Effect.map((job) => job?.status === "succeeded"),
+          Effect.catch((error) =>
+            Effect.logError("Scheduled tenant backup job failed", { jobId, error }).pipe(
+              Effect.as(false),
+            ),
+          ),
+        ),
+      { concurrency: options.concurrency ?? BACKUP_CONCURRENCY },
+    );
+
+    const succeeded = results.filter(Boolean).length;
     const failed = results.length - succeeded;
 
     const pruned = yield* pruneBackups(db, {
@@ -573,7 +801,7 @@ export const deleteBackupRun = (
       );
 
     if (run.r2Key)
-      yield* r2.delete(run.r2Key).pipe(
+      yield* deleteArtifact(r2, run.r2Key).pipe(
         Effect.mapError(
           (cause) =>
             new BackupActionError({
@@ -602,7 +830,8 @@ export const deleteBackupRun = (
 
 /**
  * Read a restorable run's bundle. The caller has already checked tenant
- * ownership of the run; this only loads and decodes the bytes.
+ * ownership of the run; this only loads and decodes the bytes (including every
+ * part of a chunked artifact).
  */
 export const readTenantBackup = (
   db: EnterpriseDb,
@@ -628,7 +857,7 @@ export const readTenantBackup = (
         }),
       );
 
-    const object = yield* r2.get(run.r2Key).pipe(
+    const read = yield* readArtifact(r2, run.r2Key).pipe(
       Effect.mapError((cause) =>
         cause._tag === "R2FileNotFound"
           ? new BackupActionError({
@@ -642,14 +871,5 @@ export const readTenantBackup = (
       ),
     );
 
-    const text = yield* Effect.tryPromise({
-      try: () => object.text(),
-      catch: (cause) =>
-        new BackupActionError({
-          reason: "storage",
-          message: `Could not read the backup object: ${describeBackupError(cause)}`,
-        }),
-    });
-
-    return { run: backupRunFromRow(run), text };
+    return { run: backupRunFromRow(run), text: read.text };
   }).pipe(Effect.mapError(toBackupActionError));

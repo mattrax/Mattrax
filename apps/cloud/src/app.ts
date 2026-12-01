@@ -39,6 +39,7 @@ import {
   appleByodRoutes,
   enterpriseApplicationHandlers,
   enterpriseCutoverHandlers,
+  enterpriseJobHandlers,
   enterpriseSoftwareUpdateHandlers,
   enterpriseOsPolicyHandlers,
   enterpriseIdentityHandlers,
@@ -67,6 +68,7 @@ import {
   runMaintenanceSweeps,
   runOnboardingEmails,
   runScheduledBackups,
+  runTenantJobSweep,
   runScheduledEntraSync,
   runScheduledReports,
   runScheduledGoogleSync,
@@ -440,6 +442,7 @@ const applicationHandlers = Layer.mergeAll(
   HttpApiBuilder.group(apiRoot, "EnterpriseSoftwareCatalogue", enterpriseSoftwareCatalogueHandlers),
   HttpApiBuilder.group(apiRoot, "EnterpriseWindows", enterpriseWindowsHandlers),
   HttpApiBuilder.group(apiRoot, "EnterpriseApproval", enterpriseApprovalHandlers),
+  HttpApiBuilder.group(apiRoot, "EnterpriseJob", enterpriseJobHandlers),
   HttpApiBuilder.group(apiRoot, "FleetMigration", fleetMigrationHandlers),
   HttpApiBuilder.group(apiRoot, "ScriptApi", scriptHandlers),
   HttpApiBuilder.group(apiRoot, "ScriptAgentApi", scriptAgentHandlers),
@@ -2129,6 +2132,16 @@ export const createApiRuntime = (
             if (result.queued > 0 || result.failed > 0)
               console.log("Scheduled dashboard reports complete", result);
           }),
+          observeJob(
+            "Scheduled tenant job sweep failed",
+            runTenantJobSweep({ authSecret: apiEnv.AUTH_SECRET }).pipe(
+              Effect.provideService(R2, R2.make(storageBucketFor(env))),
+            ),
+            (result) => {
+              if (result.tenantJobsClaimed > 0 || result.tenantJobsRecovered > 0)
+                console.log("Scheduled tenant job sweep complete", result);
+            },
+          ),
           observeJob(
             "Scheduled restricted software notifications failed",
             restrictedSoftwareNotificationsJob(env),
