@@ -7,6 +7,15 @@
  * never per headers: headers are applied per call by the transport wrapper, so
  * a cached client cannot carry another request's cookies.
  */
+const buildsByScope = new WeakMap<WeakKey, number>();
+
+/**
+ * Test diagnostic: how many clients a cache built for a transport scope.
+ * Production never reads this; it lets the reuse test prove the wiring without
+ * replacing the module under test.
+ */
+export const clientCacheBuilds = (scope: WeakKey): number => buildsByScope.get(scope) ?? 0;
+
 export const createClientCache = () => {
   const byScope = new WeakMap<WeakKey, Map<string, unknown>>();
 
@@ -24,6 +33,7 @@ export const createClientCache = () => {
 
     const client = build();
     byKey.set(key, client);
+    buildsByScope.set(scope, (buildsByScope.get(scope) ?? 0) + 1);
 
     return client;
   };
