@@ -619,4 +619,40 @@ describe("native-router account authentication", () => {
     expect(allowed.status).toBe(200);
   });
 
+  it("refreshes MCP OAuth usage timestamps at most once per window", async () => {
+    const { handler, db, rawOAuthToken } = await makeAuthHandler({
+      credential: "oauth",
+      tenant: true,
+    });
+    const recent = new Date(Date.now() - 60_000);
+    const stale = new Date(Date.now() - 60 * 60_000);
+
+    db.store.mcp_oauth_token[0]!.lastUsedAt = recent;
+    db.store.mcp_oauth_connection[0]!.lastUsedAt = stale;
+
+    const call = () =>
+      handler(
+        new Request("http://localhost/api/v1/tenants/tenant-1/security", {
+          headers: bearerHeaders(rawOAuthToken),
+        }),
+      );
+
+    expect((await call()).status).toBe(200);
+
+    // The recent token timestamp is not rewritten; the stale connection one is.
+    expect(db.store.mcp_oauth_token[0]!.lastUsedAt).toEqual(recent);
+    expect(db.store.mcp_oauth_connection[0]!.lastUsedAt.getTime()).toBeGreaterThan(
+      stale.getTime(),
+    );
+
+    // Now only the token is stale, so only its row moves.
+    const connectionUsedAt = db.store.mcp_oauth_connection[0]!.lastUsedAt;
+    db.store.mcp_oauth_token[0]!.lastUsedAt = stale;
+
+    expect((await call()).status).toBe(200);
+
+    expect(db.store.mcp_oauth_token[0]!.lastUsedAt.getTime()).toBeGreaterThan(stale.getTime());
+    expect(db.store.mcp_oauth_connection[0]!.lastUsedAt).toEqual(connectionUsedAt);
+  });
+
 });

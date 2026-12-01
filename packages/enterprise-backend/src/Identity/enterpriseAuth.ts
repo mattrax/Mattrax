@@ -258,6 +258,14 @@ export const EMAIL_CODE_TTL_MS = 15 * 60 * 1000;
  */
 export const API_TOKEN_USED_REFRESH_MILLIS = 5 * 60 * 1000;
 
+/**
+ * The same floor for an MCP OAuth access token and the connection it belongs
+ * to. A single tool call resolves the credential for the catalogue and again
+ * for the REST call, so writing both rows on every lookup turned reads into
+ * timestamp churn on shared MCP connections.
+ */
+export const MCP_OAUTH_USED_REFRESH_MILLIS = 5 * 60 * 1000;
+
 /** An email change must complete within the hour, like a password reset link. */
 const EMAIL_CHANGE_TTL_MS = 60 * 60 * 1000;
 
@@ -561,6 +569,8 @@ export const makeEnterpriseAuthLive = (options: EnterpriseAuthOptions) =>
               clientId: schema.mcpOAuthClient.id,
               clientName: schema.mcpOAuthClient.name,
               scopes: schema.mcpOAuthConnection.scopes,
+              tokenLastUsedAt: schema.mcpOAuthToken.lastUsedAt,
+              connectionLastUsedAt: schema.mcpOAuthConnection.lastUsedAt,
             })
             .from(schema.mcpOAuthToken)
             .innerJoin(
@@ -583,14 +593,24 @@ export const makeEnterpriseAuthLive = (options: EnterpriseAuthOptions) =>
             .limit(1);
 
           if (!row) return undefined;
-          yield* db
-            .update(schema.mcpOAuthToken)
-            .set({ lastUsedAt: now })
-            .where(eq(schema.mcpOAuthToken.id, row.tokenId));
-          yield* db
-            .update(schema.mcpOAuthConnection)
-            .set({ lastUsedAt: now })
-            .where(eq(schema.mcpOAuthConnection.id, row.connectionId));
+
+          // Both timestamps are operator metadata, not authorization inputs.
+          // Refreshing them only once per window keeps a tool call from
+          // write-amplifying every credential lookup.
+          const stale = (value: Date | null | undefined) =>
+            value == null || now.getTime() - value.getTime() >= MCP_OAUTH_USED_REFRESH_MILLIS;
+
+          if (stale(row.tokenLastUsedAt))
+            yield* db
+              .update(schema.mcpOAuthToken)
+              .set({ lastUsedAt: now })
+              .where(eq(schema.mcpOAuthToken.id, row.tokenId));
+
+          if (stale(row.connectionLastUsedAt))
+            yield* db
+              .update(schema.mcpOAuthConnection)
+              .set({ lastUsedAt: now })
+              .where(eq(schema.mcpOAuthConnection.id, row.connectionId));
 
           return {
             accountId: row.accountId,
