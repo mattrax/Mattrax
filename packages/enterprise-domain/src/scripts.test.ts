@@ -34,6 +34,7 @@ const draft = (overrides: Partial<ScriptDraft> = {}): ScriptDraft => ({
 describe("script validation", () => {
   it("accepts a valid script", () => {
     expect(scriptProblem(draft())).toBeNull();
+    expect(scriptProblem(draft({ language: "typescript", body: "console.log(1);" }))).toBeNull();
   });
 
   it("rejects an empty or oversized body", () => {
@@ -44,7 +45,7 @@ describe("script validation", () => {
   it("bounds timeout, language and run-as", () => {
     expect(scriptProblem(draft({ timeoutSeconds: 0 }))).toMatch(/Timeout/);
     expect(scriptProblem(draft({ timeoutSeconds: 86_401 }))).toMatch(/Timeout/);
-    expect(scriptProblem(draft({ language: "fish" }))).toMatch(/bash, zsh, sh or pwsh/);
+    expect(scriptProblem(draft({ language: "fish" }))).toMatch(/bash, zsh, sh, pwsh or typescript/);
     expect(scriptProblem(draft({ runAs: "daemon" }))).toMatch(/root or user/);
   });
 

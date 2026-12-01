@@ -206,6 +206,95 @@ describe("script persistence", () => {
   });
 });
 
+describe("TypeScript scripts", () => {
+  const typescriptScript = {
+    ...scriptValues,
+    name: "Typed inventory",
+    language: "typescript" as const,
+    body: [
+      "interface Report { hostname: string }",
+      "const report: Report = { hostname: \"mac-1\" };",
+      "console.log(JSON.stringify(report));",
+    ].join("\n"),
+  };
+
+  it("stores the source and the compiled JavaScript at save time", async () => {
+    const db = await seed();
+    const result = await runEffect(
+      createScript(db, orgId, user.id, typescriptScript, now),
+    );
+
+    if (!("id" in result)) throw new Error(result.problem);
+
+    const row = db.store.script.find((entry: any) => entry.id === result.id);
+
+    expect(row.body).toBe(typescriptScript.body);
+    expect(row.language).toBe("typescript");
+    expect(row.compiledBody).toContain("const report =");
+    expect(row.compiledBody).not.toContain("interface Report");
+    expect(row.compiledBody).not.toContain(": Report");
+  });
+
+  it("rejects a TypeScript body that does not compile without saving it", async () => {
+    const db = await seed();
+    const { id } = await create(db);
+
+    const result = await runEffect(
+      updateScript(
+        db,
+        orgId,
+        id,
+        { language: "typescript", body: "const answer: number = ;" },
+        now,
+      ),
+    );
+
+    expect(result).toMatchObject({ problem: expect.stringContaining("TypeScript line 1") });
+    expect(db.store.script.find((row: any) => row.id === id)?.language).toBe("bash");
+  });
+
+  it("clears the compiled body when a script switches back to a shell", async () => {
+    const db = await seed();
+    const result = await runEffect(
+      createScript(db, orgId, user.id, typescriptScript, now),
+    );
+
+    if (!("id" in result)) throw new Error(result.problem);
+
+    expect(db.store.script.find((row: any) => row.id === result.id)?.compiledBody).toBeTruthy();
+
+    await runEffect(updateScript(db, orgId, result.id, { language: "bash", body: "echo hi" }, now));
+
+    const row = db.store.script.find((entry: any) => entry.id === result.id);
+
+    expect(row.language).toBe("bash");
+    expect(row.compiledBody).toBeNull();
+  });
+
+  it("delivers the compiled body to the agent, never the source", async () => {
+    const db = await seed();
+    const result = await runEffect(
+      createScript(db, orgId, user.id, typescriptScript, now),
+    );
+
+    if (!("id" in result)) throw new Error(result.problem);
+
+    db.store.script_assignment.push({
+      scriptId: result.id,
+      organizationId: orgId,
+      targetType: "device",
+      targetId: "dv_device-1",
+      createdAt: now,
+    });
+
+    const sync = await runEffect(scriptAgentSync(db, orgId, "dv_device-1", now));
+
+    expect(sync.scripts[0]?.language).toBe("typescript");
+    expect(sync.scripts[0]?.body).toContain("const report =");
+    expect(sync.scripts[0]?.body).not.toContain("interface Report");
+  });
+});
+
 describe("assignments", () => {
   it("resolves direct and group assignments", async () => {
     const db = await seed();

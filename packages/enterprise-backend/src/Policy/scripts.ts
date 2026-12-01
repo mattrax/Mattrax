@@ -37,6 +37,7 @@ import type {
 } from "@mattrax/enterprise-domain";
 import type { EnterpriseDb } from "../schema.ts";
 import { collectScriptAttributeValues } from "./attributes.ts";
+import { compileScriptBody, scriptLanguageNeedsCompilation } from "@mattrax/enterprise-domain/scriptCompiler";
 
 /**
  * Script persistence and execution queue.
@@ -59,7 +60,14 @@ export const sha256Hex = async (value: string): Promise<string> =>
 
 const sha256Effect = (value: string) => Effect.promise(() => sha256Hex(value));
 
-/** Digest of everything a device runs; a change re-runs `install` triggers. */
+/**
+ * Digest of everything a device runs; a change re-runs `install` triggers.
+ *
+ * For TypeScript this hashes the source, not the compiled output: an operator
+ * sees the revision they edited, and a change to the compiler itself does not
+ * make every device re-run an install trigger. The profile is still replaced
+ * when the compiled body changes, because it is part of the profile bytes.
+ */
 export const scriptDigest = async (script: {
   readonly id: string;
   readonly language: string;
@@ -407,6 +415,12 @@ const draftValues = (draft: ScriptDraftInput) => {
 
   if (problem) return { problem } as const;
 
+  const compiled = scriptLanguageNeedsCompilation(draft.language)
+    ? compileScriptBody(draft.body)
+    : null;
+
+  if (compiled && !compiled.ok) return { problem: compiled.problem } as const;
+
   const trigger = normalizeScriptTrigger(draft.trigger);
 
   return {
@@ -415,6 +429,7 @@ const draftValues = (draft: ScriptDraftInput) => {
       description: draft.description?.trim() || null,
       language: Schema.decodeUnknownSync(ScriptLanguage)(draft.language),
       body: draft.body,
+      compiledBody: compiled?.ok ? compiled.code : null,
       runAs: Schema.decodeUnknownSync(ScriptRunAs)(draft.runAs),
       timeoutSeconds: Math.trunc(draft.timeoutSeconds),
       environment: draft.environment ? [...draft.environment] : null,
@@ -1203,7 +1218,8 @@ export const scriptAgentSync = (
         id: ScriptId.fromParam(script.id),
         name: script.name,
         language: script.language,
-        body: script.body,
+        // The agent executes JavaScript; the source stays server-side.
+        body: script.compiledBody ?? script.body,
         runAs: script.runAs,
         timeoutSeconds: script.timeoutSeconds,
         environment: [...environmentOf(script)],
