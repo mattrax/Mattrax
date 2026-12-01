@@ -45,7 +45,11 @@ import {
 } from "@mattrax/mdm-core";
 import type { EnterpriseDb } from "../schema.ts";
 import { collectScriptAttributeValues } from "./attributes.ts";
-import { compileScriptBody, scriptLanguageNeedsCompilation } from "@mattrax/enterprise-domain/scriptCompiler";
+import {
+  SCRIPT_COMPILER_VERSION,
+  compileScriptBody,
+  scriptLanguageNeedsCompilation,
+} from "@mattrax/enterprise-domain/scriptCompiler";
 
 /**
  * Script persistence and execution queue.
@@ -87,8 +91,8 @@ export const scriptDigest = async (script: {
   readonly intervalSeconds: number | null;
   readonly cronExpression: string | null;
 }): Promise<string> =>
-  sha256Hex(
-    JSON.stringify([
+  {
+    const fields: unknown[] = [
       script.id,
       script.language,
       script.body,
@@ -98,8 +102,14 @@ export const scriptDigest = async (script: {
       script.triggerType,
       script.intervalSeconds,
       script.cronExpression,
-    ]),
-  );
+    ];
+
+    // Keep shell digests byte-identical to 1.0; a compiler fix only needs to
+    // invalidate the scripts whose compiled output can change.
+    if (script.language === "typescript") fields.push(`compiler:${SCRIPT_COMPILER_VERSION}`);
+
+    return sha256Hex(JSON.stringify(fields));
+  };
 
 const iso = (value: Date | null | undefined) => (value ? value.toISOString() : null);
 
