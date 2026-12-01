@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import { claimEnrollmentAnswers } from "@mattrax/mdm-core";
 import type { AttributeDefinition } from "../src/Policy/attributes.ts";
@@ -624,6 +625,26 @@ describe("claimEnrollmentAnswers", () => {
 
     expect(db.store.device_attribute).toHaveLength(1);
     expect(db.store.audit_log).toHaveLength(1);
+  });
+
+  it("does not audit when another claim already consumed the answers", async () => {
+    const db = seed();
+
+    // The winner removed the answers after this caller read them, so a real
+    // MySQL delete affects zero rows and must not produce a second audit.
+    const deleteBuilder = db.delete.bind(db);
+
+    db.delete = ((table: never) =>
+      Object.assign(deleteBuilder(table), {
+        where: () => Effect.succeed({ affectedRows: 0 }),
+      })) as typeof db.delete;
+
+    await runEffect(
+      claimEnrollmentAnswers(db, "tenant-1", [{ id: "device-1", serial: "SERIAL-1" }]),
+    );
+
+    expect(db.store.device_attribute).toHaveLength(1);
+    expect(db.store.audit_log).toEqual([]);
   });
 
   it("ignores devices whose serial does not match", async () => {

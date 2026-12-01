@@ -130,7 +130,6 @@ const foldAuditMetadata = (existing: RowValue, incoming: RowValue) => {
 
   return {
     ...current,
-    ...next,
     checkIns: (typeof current.checkIns === "number" ? current.checkIns : 1) + 1,
     lastSeenAt: next.lastSeenAt ?? current.lastSeenAt ?? null,
   };
@@ -528,14 +527,20 @@ class DeleteBuilder {
 
   where(condition: any) {
     const rows = this.rows();
+    let affectedRows = 0;
 
     for (let index = rows.length - 1; index >= 0; index--) {
       const row = rows[index];
 
-      if (row.__table === this.table && matches(condition, row)) rows.splice(index, 1);
+      if (row.__table === this.table && matches(condition, row)) {
+        rows.splice(index, 1);
+        affectedRows++;
+      }
     }
 
-    return Effect.succeed([]);
+    // MySQL resolves a delete to a result header; parity here lets callers
+    // (such as the enrollment-answer claim) observe a zero-row delete.
+    return Effect.succeed({ affectedRows });
   }
 
   [Symbol.iterator]() {

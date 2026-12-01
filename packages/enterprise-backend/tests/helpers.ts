@@ -707,7 +707,6 @@ const resolveSqlValue = (
 
     return {
       ...current,
-      ...next,
       checkIns: (typeof current.checkIns === "number" ? current.checkIns : 1) + 1,
       lastSeenAt: next.lastSeenAt ?? current.lastSeenAt ?? null,
     };

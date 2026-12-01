@@ -26,15 +26,6 @@ export const DEVICE_SEARCH_MAX_LIMIT = 200;
 /** Hard ceiling for CSV exports so a bad request cannot buffer an entire fleet. */
 export const DEVICE_EXPORT_MAX_ROWS = 10_000;
 
-/**
- * Hard ceiling for offset paging. Deep offsets make the database walk and
- * discard every skipped row, so a URL cannot ask the list to scan an unbounded
- * slice of a tenant. Requests beyond it are rejected instead of clamped: the
- * web table appends offset pages, and a silently clamped page would repeat a
- * slice forever. Re-exported from the domain contract so the client shares it.
- */
-export { DEVICE_SEARCH_MAX_OFFSET };
-
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
 export type DeviceHealthFilter =

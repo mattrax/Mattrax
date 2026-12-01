@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { DEVICE_SEARCH_MAX_OFFSET } from "@mattrax/enterprise-domain";
 import type { DeviceSearchQuery } from "@mattrax/enterprise-domain";
 import {
   DEVICE_EXPORT_MAX_ROWS,
   DEVICE_SEARCH_DEFAULT_LIMIT,
   DEVICE_SEARCH_MAX_LIMIT,
-  DEVICE_SEARCH_MAX_OFFSET,
   csvEscape,
   deviceSearchPlatforms,
   deviceSearchStatuses,
