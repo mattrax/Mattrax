@@ -103,6 +103,61 @@ If you do not want Graph directory sync, use SCIM 2.0:
 
 See [Identity and access](/admin/identity) for the full SCIM surface.
 
+## Device compliance reporting
+
+Mattrax can publish each managed device's compliance state to Entra ID so
+Conditional Access can require a compliant device.
+
+1. Connect Entra SSO for the tenant (Settings → Identity).
+2. Grant the Graph permissions below.
+3. Open **Settings → Identity → Entra compliance**.
+4. Choose the platforms, the health levels that count as compliant, whether the
+   tenant OS minimum is included, the grace period and the schedule.
+5. Preview **What would be sent** before enabling reporting.
+
+The state is derived from the same evidence as the device page: enrollment
+status, derived health reasons, the tenant OS minimum, and the device's
+management state. Unknown evidence is reported as `unknown` unless the tenant
+chooses to treat it as non-compliant. Only a state change is pushed; a
+reason-only change stays in the audit trail.
+
+### Delivery paths
+
+| Platform           | Mechanism                                                  | Status                                                                                                                         |
+| ------------------ | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Windows            | Graph `PATCH /devices/{id}` with `isCompliant`/`isManaged` | Implemented. Requires an Entra-joined device and Microsoft approval for Mattrax as an MDM app for Windows.                     |
+| macOS, iOS, iPadOS | Microsoft Partner Compliance Management API                | Requires partner onboarding. Until then the transition is exported to webhooks for an operator bridge, not Conditional Access. |
+| Android            | Microsoft Partner Compliance Management API                | Same partner onboarding limitation.                                                                                            |
+
+Windows matching uses the `AADDeviceID` the device reports, which is the Entra
+device object's `deviceId`. Apple and Android MDM payloads do not carry the
+Entra object id, so the export includes the hardware serial and lets the
+partner/bridge resolve it.
+
+### Extra Graph permission
+
+| Permission             | Used for                                                       |
+| ---------------------- | -------------------------------------------------------------- |
+| `Device.ReadWrite.All` | Reading the Entra device and setting `isCompliant`/`isManaged` |
+
+This is an application permission with admin consent. A missing permission
+surfaces as `ConsentRequired`; a device with no matching Entra object is
+recorded as a retryable failure rather than reported as compliant.
+
+### Endpoints
+
+```text
+GET   /api/v1/tenants/:tenantId/identity/compliance
+PATCH /api/v1/tenants/:tenantId/identity/compliance
+GET   /api/v1/tenants/:tenantId/identity/compliance/preview
+POST  /api/v1/tenants/:tenantId/identity/compliance/sync
+```
+
+Reads need `identity.read`; configuration and manual sync need
+`identity.write`. The hourly cron evaluates due tenants. A failed delivery
+backs off exponentially from 30 seconds to one hour, and retries on the next
+run without treating the device as already reported.
+
 ## Windows federated enrollment
 
 By default Windows uses `OnPremise` authentication and WSTEP certificates. Federated mode
@@ -147,8 +202,9 @@ the deployment profile and assigns it to an Entra group.
 - Dashboard SSO is Entra OIDC only. SAML is not implemented.
 - There is no IdP group-to-role mapping; SCIM/Graph groups are for visibility and device
   targeting, not for tenant roles.
-- Conditional access, compliance-based access and device registration management are not
-  modelled.
+- Conditional Access itself is configured in Entra, not modelled here. Windows compliance
+  reporting needs Microsoft MDM-app approval; Apple and Android need Partner Compliance
+  Management onboarding. Device registration management is not modelled.
 - Federated WSTEP and Autopilot OOBE need real-hardware validation.
 - Directory sync is application-side; large tenants may take multiple pages and runs.
 
