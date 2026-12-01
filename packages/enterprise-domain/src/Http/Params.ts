@@ -12,6 +12,7 @@ import {
   GroupId,
   InstallerId,
   InvitationId,
+  JobId,
   MigrationEntryId,
   PolicyId,
   PreRegistrationId,
@@ -35,6 +36,11 @@ export { AppleUserActionName };
 export const IdParam = { id: Schema.String };
 
 export const TenantParam = { tenantId: TenantId.schema };
+
+export const TenantJobParam = {
+  tenantId: TenantId.schema,
+  jobId: JobId.schema,
+};
 
 export const TenantDeviceParam = {
   tenantId: TenantId.schema,
