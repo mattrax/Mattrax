@@ -2,7 +2,7 @@ import { ViewId } from "@mattrax/crypto";
 import type { RouteParam, EnterpriseRequestContext } from "./transport";
 import { required, endpoint, listEndpoint } from "./transport";
 import { Effect } from "effect";
-import type { ApplicationSearchQuery, AddCatalogueTitleRequest, CatalogueSearchQuery, DeviceSearchQuery, DeviceViewQuery, Entity, GroupSearchQuery, LegacyListQuery, PolicySearchQuery, RowFor } from "@mattrax/enterprise-domain/client";
+import type { ApplicationSearchQuery, AddCatalogueTitleRequest, CatalogueSearchQuery, DeviceSearchQuery, DeviceViewQuery, DirectoryGroupSearchQuery, Entity, GroupSearchQuery, LegacyListQuery, PolicySearchQuery, RowFor, UserSearchQuery } from "@mattrax/enterprise-domain/client";
 import { COMPLETE_LIST_PAGE } from "./complete-list";
 
 /**
@@ -131,6 +131,16 @@ export const createSearchClient = () => ({
   searchApplications: (tenantId: RouteParam, query: ApplicationSearchQuery = {}) =>
     listEndpoint((api) =>
       api.searchApplications({ params: { tenantId: required(tenantId, "tenantId") }, query }),
+    ),
+  /** Server-paginated directory people for assignment pickers. */
+  searchUsers: (tenantId: RouteParam, query: UserSearchQuery = {}) =>
+    listEndpoint((api) =>
+      api.searchUsers({ params: { tenantId: required(tenantId, "tenantId") }, query }),
+    ),
+  /** Server-paginated directory (IdP) groups for user-assignment pickers. */
+  searchDirectoryGroups: (tenantId: RouteParam, query: DirectoryGroupSearchQuery = {}) =>
+    listEndpoint((api) =>
+      api.searchDirectoryGroups({ params: { tenantId: required(tenantId, "tenantId") }, query }),
     ),
   /** Server-paginated curated software catalogue. */
   searchSoftwareCatalogue: (tenantId: RouteParam, query: CatalogueSearchQuery = {}) =>

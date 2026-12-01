@@ -1,13 +1,9 @@
 {
   "version": "6",
   "dialect": "mysql",
-  "id": "feb7b714-1034-4e86-8dad-f94cc05c61b5",
+  "id": "6fdc6b85-9380-4e5e-921e-bd088b730b8c",
   "prevIds": [
-    "43c8875f-b208-4e83-ad7e-78db6933958b",
-    "49ba395a-6797-4f41-bd23-e443dc9cb4f9",
-    "5373105b-ad34-48c9-9e08-b4b613c5ed18",
-    "6e43fd62-65e1-4dcf-b171-d531e8d3976b",
-    "f6e57d6d-caea-43d9-ac09-6452b80c134a"
+    "eb945b22-74d9-4093-8d70-491bc01caa8b"
   ],
   "ddl": [
     {
@@ -160,10 +156,6 @@
     },
     {
       "name": "autopilot_profile",
-      "entityType": "tables"
-    },
-    {
-      "name": "autopilot_sync",
       "entityType": "tables"
     },
     {
@@ -460,6 +452,10 @@
     },
     {
       "name": "tenant_deletion",
+      "entityType": "tables"
+    },
+    {
+      "name": "tenant_job",
       "entityType": "tables"
     },
     {
@@ -2398,20 +2394,6 @@
       "table": "apple_business_manager",
       "name": "last_error",
       "type": "text",
-      "notNull": false,
-      "autoIncrement": false,
-      "default": null,
-      "onUpdateNow": false,
-      "onUpdateNowFsp": null,
-      "charSet": null,
-      "collation": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "apple_business_manager",
-      "name": "sync_checkpoint",
-      "type": "json",
       "notNull": false,
       "autoIncrement": false,
       "default": null,
@@ -6783,104 +6765,6 @@
       "notNull": true,
       "autoIncrement": false,
       "default": null,
-      "onUpdateNow": false,
-      "onUpdateNowFsp": null,
-      "charSet": null,
-      "collation": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "autopilot_sync",
-      "name": "organization_id",
-      "type": "varchar(255)",
-      "notNull": true,
-      "autoIncrement": false,
-      "default": null,
-      "onUpdateNow": false,
-      "onUpdateNowFsp": null,
-      "charSet": null,
-      "collation": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "autopilot_sync",
-      "name": "next_link",
-      "type": "text",
-      "notNull": true,
-      "autoIncrement": false,
-      "default": null,
-      "onUpdateNow": false,
-      "onUpdateNowFsp": null,
-      "charSet": null,
-      "collation": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "autopilot_sync",
-      "name": "started_at",
-      "type": "datetime(3)",
-      "notNull": true,
-      "autoIncrement": false,
-      "default": null,
-      "onUpdateNow": false,
-      "onUpdateNowFsp": null,
-      "charSet": null,
-      "collation": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "autopilot_sync",
-      "name": "updated_at",
-      "type": "datetime(3)",
-      "notNull": true,
-      "autoIncrement": false,
-      "default": null,
-      "onUpdateNow": false,
-      "onUpdateNowFsp": null,
-      "charSet": null,
-      "collation": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "autopilot_sync",
-      "name": "synced",
-      "type": "int",
-      "notNull": true,
-      "autoIncrement": false,
-      "default": "0",
-      "onUpdateNow": false,
-      "onUpdateNowFsp": null,
-      "charSet": null,
-      "collation": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "autopilot_sync",
-      "name": "linked",
-      "type": "int",
-      "notNull": true,
-      "autoIncrement": false,
-      "default": "0",
-      "onUpdateNow": false,
-      "onUpdateNowFsp": null,
-      "charSet": null,
-      "collation": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "autopilot_sync",
-      "name": "pages",
-      "type": "int",
-      "notNull": true,
-      "autoIncrement": false,
-      "default": "0",
       "onUpdateNow": false,
       "onUpdateNowFsp": null,
       "charSet": null,
@@ -18607,6 +18491,272 @@
       "entityType": "columns"
     },
     {
+      "table": "tenant_job",
+      "name": "id",
+      "type": "varchar(255)",
+      "notNull": true,
+      "autoIncrement": false,
+      "default": null,
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "tenant_job",
+      "name": "organization_id",
+      "type": "varchar(255)",
+      "notNull": true,
+      "autoIncrement": false,
+      "default": null,
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "tenant_job",
+      "name": "kind",
+      "type": "varchar(16)",
+      "notNull": true,
+      "autoIncrement": false,
+      "default": null,
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "tenant_job",
+      "name": "status",
+      "type": "varchar(16)",
+      "notNull": true,
+      "autoIncrement": false,
+      "default": "'queued'",
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "tenant_job",
+      "name": "attempts",
+      "type": "int",
+      "notNull": true,
+      "autoIncrement": false,
+      "default": "0",
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "tenant_job",
+      "name": "claims",
+      "type": "int",
+      "notNull": true,
+      "autoIncrement": false,
+      "default": "0",
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "tenant_job",
+      "name": "input",
+      "type": "json",
+      "notNull": false,
+      "autoIncrement": false,
+      "default": null,
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "tenant_job",
+      "name": "cursor",
+      "type": "json",
+      "notNull": false,
+      "autoIncrement": false,
+      "default": null,
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "tenant_job",
+      "name": "progress",
+      "type": "json",
+      "notNull": false,
+      "autoIncrement": false,
+      "default": null,
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "tenant_job",
+      "name": "result",
+      "type": "json",
+      "notNull": false,
+      "autoIncrement": false,
+      "default": null,
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "tenant_job",
+      "name": "last_error",
+      "type": "text",
+      "notNull": false,
+      "autoIncrement": false,
+      "default": null,
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "tenant_job",
+      "name": "next_attempt_at",
+      "type": "datetime(3)",
+      "notNull": true,
+      "autoIncrement": false,
+      "default": null,
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "tenant_job",
+      "name": "requested_by_account_id",
+      "type": "varchar(255)",
+      "notNull": false,
+      "autoIncrement": false,
+      "default": null,
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "tenant_job",
+      "name": "artifact_key",
+      "type": "text",
+      "notNull": false,
+      "autoIncrement": false,
+      "default": null,
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "tenant_job",
+      "name": "subject_id",
+      "type": "varchar(255)",
+      "notNull": false,
+      "autoIncrement": false,
+      "default": null,
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "tenant_job",
+      "name": "created_at",
+      "type": "datetime(3)",
+      "notNull": true,
+      "autoIncrement": false,
+      "default": null,
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "tenant_job",
+      "name": "started_at",
+      "type": "datetime(3)",
+      "notNull": false,
+      "autoIncrement": false,
+      "default": null,
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "tenant_job",
+      "name": "completed_at",
+      "type": "datetime(3)",
+      "notNull": false,
+      "autoIncrement": false,
+      "default": null,
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "tenant_job",
+      "name": "updated_at",
+      "type": "datetime(3)",
+      "notNull": true,
+      "autoIncrement": false,
+      "default": null,
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
       "table": "tenant_os_policy",
       "name": "organization_id",
       "type": "varchar(255)",
@@ -19742,20 +19892,6 @@
     },
     {
       "table": "vpp_token",
-      "name": "sync_checkpoint",
-      "type": "json",
-      "notNull": false,
-      "autoIncrement": false,
-      "default": null,
-      "onUpdateNow": false,
-      "onUpdateNowFsp": null,
-      "charSet": null,
-      "collation": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "vpp_token",
       "name": "created_at",
       "type": "datetime(3)",
       "notNull": true,
@@ -20774,14 +20910,6 @@
       "entityType": "pks"
     },
     {
-      "table": "autopilot_sync",
-      "name": "PRIMARY",
-      "columns": [
-        "organization_id"
-      ],
-      "entityType": "pks"
-    },
-    {
       "table": "backup_run",
       "name": "PRIMARY",
       "columns": [
@@ -21215,6 +21343,14 @@
     },
     {
       "table": "tenant_deletion",
+      "name": "PRIMARY",
+      "columns": [
+        "id"
+      ],
+      "entityType": "pks"
+    },
+    {
+      "table": "tenant_job",
       "name": "PRIMARY",
       "columns": [
         "id"
@@ -22188,21 +22324,6 @@
     {
       "table": "autopilot_profile",
       "name": "autopilot_profile_organization_id_organization_id_fkey",
-      "columns": [
-        "organization_id"
-      ],
-      "tableTo": "organization",
-      "columnsTo": [
-        "id"
-      ],
-      "onUpdate": "NO ACTION",
-      "onDelete": "CASCADE",
-      "nameExplicit": false,
-      "entityType": "fks"
-    },
-    {
-      "table": "autopilot_sync",
-      "name": "autopilot_sync_organization_id_organization_id_fkey",
       "columns": [
         "organization_id"
       ],
@@ -24037,6 +24158,21 @@
         "account_id"
       ],
       "tableTo": "account",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "tenant_job",
+      "name": "tenant_job_organization_id_organization_id_fkey",
+      "columns": [
+        "organization_id"
+      ],
+      "tableTo": "organization",
       "columnsTo": [
         "id"
       ],
@@ -28429,6 +28565,46 @@
         },
         {
           "value": "updated_at",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "using": null,
+      "algorithm": null,
+      "lock": null,
+      "nameExplicit": true,
+      "entityType": "indexes"
+    },
+    {
+      "table": "tenant_job",
+      "name": "tenant_job_organization_created_idx",
+      "columns": [
+        {
+          "value": "organization_id",
+          "isExpression": false
+        },
+        {
+          "value": "created_at",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "using": null,
+      "algorithm": null,
+      "lock": null,
+      "nameExplicit": true,
+      "entityType": "indexes"
+    },
+    {
+      "table": "tenant_job",
+      "name": "tenant_job_status_next_attempt_idx",
+      "columns": [
+        {
+          "value": "status",
+          "isExpression": false
+        },
+        {
+          "value": "next_attempt_at",
           "isExpression": false
         }
       ],

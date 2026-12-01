@@ -193,6 +193,10 @@ export default function DirectorySyncPage() {
     await qc.invalidateQueries({ queryKey: enterpriseKeys.directorySync(params.tenantId) });
     // A sync imports users and groups used by policy assignment pickers.
     await qc.invalidateQueries({ queryKey: enterpriseKeys.directory(params.tenantId) });
+    await qc.invalidateQueries({ queryKey: enterpriseKeys.userSearchPrefix(params.tenantId) });
+    await qc.invalidateQueries({
+      queryKey: enterpriseKeys.directoryGroupSearchPrefix(params.tenantId),
+    });
   };
 
   const toggle = useMutation(() => ({
@@ -258,6 +262,10 @@ export default function DirectorySyncPage() {
   const invalidateGoogle = async () => {
     await qc.invalidateQueries({ queryKey: enterpriseKeys.googleDirectorySync(params.tenantId) });
     await qc.invalidateQueries({ queryKey: enterpriseKeys.directory(params.tenantId) });
+    await qc.invalidateQueries({ queryKey: enterpriseKeys.userSearchPrefix(params.tenantId) });
+    await qc.invalidateQueries({
+      queryKey: enterpriseKeys.directoryGroupSearchPrefix(params.tenantId),
+    });
   };
 
   const googleToggle = useMutation(() => ({

@@ -91,7 +91,7 @@ export const isLogoUrl = (value: string): boolean => {
   return (
     HTTP_URL.test(trimmed) ||
     LOGO_DATA_URL.test(trimmed) ||
-    (trimmed.startsWith("/") && !trimmed.startsWith("//"))
+    (trimmed.startsWith("/") && !trimmed.startsWith("//") && !trimmed.startsWith("/\\"))
   );
 };
 

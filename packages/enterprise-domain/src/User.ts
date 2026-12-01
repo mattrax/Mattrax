@@ -53,6 +53,48 @@ export const UserListResponse = Schema.Struct({
 
 export type UserListResponse = typeof UserListResponse.Type;
 
+/**
+ * The light row a paged people picker renders.
+ *
+ * Counts and SSO-link state belong to the full directory view; an assignment
+ * picker only needs a stable id, the name and the identity the operator
+ * searches by, so it avoids the grouped count reads the list endpoint runs.
+ */
+export const DirectoryUserSearchRow = Schema.Struct({
+  id: UserId.schema,
+  name: Schema.String,
+  email: Schema.String,
+  externalId: Schema.optional(NullableString),
+  source: UserSource,
+  disabled: Schema.Boolean,
+});
+
+export type DirectoryUserSearchRow = typeof DirectoryUserSearchRow.Type;
+
+export const UserSearchResponse = Schema.Struct({
+  users: Schema.Array(DirectoryUserSearchRow),
+  total: Schema.Number,
+});
+
+export type UserSearchResponse = typeof UserSearchResponse.Type;
+
+/** One directory group in a paged picker, with its member count. */
+export const DirectoryGroupSearchRow = Schema.Struct({
+  id: GroupId.schema,
+  name: Schema.String,
+  source: UserGroupSource,
+  memberCount: Schema.Number,
+});
+
+export type DirectoryGroupSearchRow = typeof DirectoryGroupSearchRow.Type;
+
+export const DirectoryGroupSearchResponse = Schema.Struct({
+  groups: Schema.Array(DirectoryGroupSearchRow),
+  total: Schema.Number,
+});
+
+export type DirectoryGroupSearchResponse = typeof DirectoryGroupSearchResponse.Type;
+
 /** A directory group the user belongs to. */
 export const UserGroupRef = Schema.Struct({
   id: GroupId.schema,

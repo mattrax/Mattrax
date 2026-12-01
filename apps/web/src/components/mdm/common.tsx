@@ -408,32 +408,6 @@ export function Field(props: { label: string; children: JSX.Element; hint?: stri
   );
 }
 
-/**
- * Tells the reader that a picker or list loaded only the first page of a
- * tenant collection. A capped list must never look complete.
- */
-export function CappedListNotice(props: {
-  label: string;
-  loaded: number;
-  total: number;
-  class?: string;
-}) {
-  return (
-    <Show when={props.loaded < props.total}>
-      <p
-        role="status"
-        class={
-          props.class ??
-          "rounded-lg border border-warning/30 bg-warning/[0.06] px-2.5 py-1.5 text-xs leading-relaxed text-warning-foreground"
-        }
-      >
-        Showing the first {props.loaded} of {props.total} {props.label}; this picker loads one
-        page.
-      </p>
-    </Show>
-  );
-}
-
 export function ErrorText(props: { error: unknown }) {
   const presentation = () => errorPresentation(raisedFailure(props.error));
   const showTitle = () => !["validation", "server"].includes(presentation().variant);

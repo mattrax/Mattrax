@@ -259,6 +259,7 @@ export function MergeUsersDialog(props: {
 
       await Promise.all([
         qc.invalidateQueries({ queryKey: enterpriseKeys.users(params.tenantId) }),
+        qc.invalidateQueries({ queryKey: enterpriseKeys.userSearchPrefix(params.tenantId) }),
         qc.invalidateQueries({ queryKey: enterpriseKeys.user(params.tenantId, targetId()) }),
         qc.invalidateQueries({
           queryKey: enterpriseKeys.userMergeCandidates(params.tenantId, targetId()),
@@ -305,9 +306,7 @@ export function MergeUsersDialog(props: {
             <h3 class="text-xs font-medium text-foreground">Likely duplicates</h3>
             <Show
               when={!candidates.isPending}
-              fallback={
-                <p class="mt-1 text-xs text-muted-foreground">Looking for matches…</p>
-              }
+              fallback={<p class="mt-1 text-xs text-muted-foreground">Looking for matches…</p>}
             >
               <Show
                 when={candidateRows().length > 0}

@@ -27,9 +27,7 @@ export default function GroupsPanel(props: {
   membershipBusy: boolean;
   onRemove: (groupId: string) => void;
   directoryLoaded: boolean;
-  /** Rows loaded from the group page versus the tenant total. */
-  directoryLoadedCount: number;
-  directoryTotal: number;
+  groupsTotal: number;
   joinableGroups: ReadonlyArray<{ id: string; name: string }>;
   selectedGroupId: string;
   onSelectGroupId: (id: string) => void;
@@ -129,17 +127,13 @@ export default function GroupsPanel(props: {
           }
         >
           <Show when={props.directoryLoaded} fallback={<SkeletonRows rows={1} />}>
-            <Show when={props.directoryLoadedCount < props.directoryTotal}>
-              <p class="border-t border-border pt-3 text-xs leading-relaxed text-warning-foreground">
-                Showing the first {props.directoryLoadedCount} of {props.directoryTotal} groups;
-                this picker loads one page.
-              </p>
-            </Show>
             <Show
               when={props.joinableGroups.length > 0}
               fallback={
                 <p class="border-t border-border pt-3 text-xs text-muted-foreground">
-                  Every manual group already includes this device.
+                  {props.groupsTotal > 200
+                    ? "The first 200 groups contain no manual group this device can join."
+                    : "Every manual group already includes this device."}
                 </p>
               }
             >
@@ -167,6 +161,11 @@ export default function GroupsPanel(props: {
                   {props.addPending ? "Adding…" : "Add"}
                 </Button>
               </div>
+            </Show>
+            <Show when={props.groupsTotal > 200}>
+              <p class="text-xs text-muted-foreground">
+                The group picker offers the first 200 groups.
+              </p>
             </Show>
           </Show>
         </Show>

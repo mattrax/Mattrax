@@ -77,6 +77,10 @@ const makeApi = () => ({
   listDirectory: recorder<unknown[], Promise<{ users: unknown[]; groups: unknown[] }>>(
     async () => ({ users: [], groups: [] }),
   ),
+  searchUsers: recorder<unknown[], Promise<{ users: unknown[]; total: number }>>(async () => ({
+    users: [],
+    total: 0,
+  })),
   getDeviceUsers: recorder<unknown[], Promise<{ users: unknown[] }>>(async () => ({ users: [] })),
   listDeviceAppleUsers: recorder<unknown[], Promise<{ users: unknown[]; enrollmentMode: string }>>(
     async () => ({ users: [], enrollmentMode: "device" }),
@@ -252,6 +256,15 @@ const makeDeps = (): DevicePageDeps =>
       listAttributes: api.listAttributes,
       listDeviceAttributeCollection: api.listDeviceAttributeCollection,
       listDirectory: api.listDirectory,
+      searchUsers: api.searchUsers,
+      searchGroups: async () => {
+        const result = await api.list();
+
+        return {
+          groups: result.rows,
+          total: result.rows.length,
+        } as Awaited<ReturnType<typeof realEnterprise.searchGroups>>;
+      },
       getDeviceUsers: api.getDeviceUsers,
       listDeviceAppleUsers: api.listDeviceAppleUsers,
       getAppleBusinessManager: api.getAppleBusinessManager,
@@ -283,6 +296,13 @@ const makeDeps = (): DevicePageDeps =>
         settled(enterpriseKeys.deviceUsers(tenantId, deviceId), { users: [] }),
       directory: (tenantId: string | undefined) =>
         settled(enterpriseKeys.directory(tenantId), { users: [], groups: [] }),
+      searchUsers: (
+        tenantId: string | undefined,
+        query: Parameters<typeof realEnterpriseQueries.searchUsers>[1] = {},
+      ) => ({
+        ...realEnterpriseQueries.searchUsers(tenantId, query),
+        queryFn: async () => api.searchUsers(tenantId, query),
+      }),
       deviceAppleUsers: (tenantId: string | undefined, deviceId: string | undefined) =>
         settled(enterpriseKeys.deviceAppleUsers(tenantId, deviceId), {
           users: [],

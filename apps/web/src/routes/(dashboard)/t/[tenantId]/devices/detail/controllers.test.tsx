@@ -6,6 +6,8 @@ import {
   QueryClientProvider,
   infiniteQueryOptions,
   queryOptions,
+  useInfiniteQuery,
+  useQuery,
 } from "@tanstack/solid-query";
 import { Show, createSignal, flush } from "solid-js";
 import { Button } from "@mattrax/ui";
@@ -66,6 +68,45 @@ const settled = <T,>(key: readonly unknown[], data: NonNullable<T>) =>
 
 const toastFake = () => ({ success: recorder(), error: recorder(), warning: recorder() });
 
+describe("device scope group keys", () => {
+  it("mounts the infinite group table and the scope page against one client", () => {
+    const client = makeClient();
+
+    const GroupTable = () => {
+      const query = useInfiniteQuery(() => ({
+        queryKey: enterpriseKeys.entitySearch("tenant-1", "group", { limit: 200 }),
+        queryFn: async () => ({ groups: [], total: 0 }),
+        initialPageParam: 0,
+        getNextPageParam: () => undefined,
+        initialData: { pages: [{ groups: [{ id: "table-group" }], total: 1 }], pageParams: [0] },
+      }));
+
+      return <span data-testid="table">{query.data?.pages[0]?.groups[0]?.id ?? "none"}</span>;
+    };
+
+    const ScopeDirectory = () => {
+      const query = useQuery(() => ({
+        queryKey: enterpriseKeys.deviceGroupScopeDirectory("tenant-1"),
+        queryFn: async () => ({ groups: [], total: 0 }),
+        initialData: { groups: [{ id: "scope-group", name: "Scope" }], total: 1 },
+      }));
+
+      return <span data-testid="scope">{query.data?.groups[0]?.id ?? "none"}</span>;
+    };
+
+    const host = mount(client, () => (
+      <>
+        <GroupTable />
+        <ScopeDirectory />
+      </>
+    ));
+
+    flush();
+    expect(host.querySelector('[data-testid="table"]')?.textContent).toBe("table-group");
+    expect(host.querySelector('[data-testid="scope"]')?.textContent).toBe("scope-group");
+  });
+});
+
 describe("useDeviceUsers", () => {
   it("seeds the selection, tracks edits and saves through the injected API", async () => {
     const client = makeClient();
@@ -85,7 +126,16 @@ describe("useDeviceUsers", () => {
       enterprise: asFake<typeof enterprise>({ setDeviceUsers }),
       enterpriseQueries: asFake<typeof enterpriseQueries>({
         deviceUsers: () => settled(["device-users"], { users }),
-        directory: () => settled(["directory"], { users, groups: [] }),
+        searchUsers: () =>
+          infiniteQueryOptions({
+            queryKey: ["user-search"],
+            queryFn: async () => ({
+              users: users.map((user) => ({ ...user, source: "manual", disabled: false })),
+              total: users.length,
+            }),
+            initialPageParam: 0,
+            getNextPageParam: () => undefined,
+          }),
       }),
       toast: asFake<DeviceControllerScope["toast"]>(toastFake()),
     };

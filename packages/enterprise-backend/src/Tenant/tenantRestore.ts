@@ -1,19 +1,8 @@
+import { AuditId } from "@mattrax/crypto";
+import { Effect, Option, Schema } from "effect";
+import { eq } from "drizzle-orm";
+import { TenantRestoreError, invalidRestore } from "./restoreError.ts";
 import {
-  ApplicationId,
-  AuditId,
-  DeploymentId,
-  EnrollmentId,
-  GroupId,
-  InstallerId,
-  PolicyId,
-  PreRegistrationId,
-  UserId,
-} from "@mattrax/crypto";
-import { Data, Effect, Option, Schema } from "effect";
-import { eq, inArray } from "drizzle-orm";
-import {
-  POLICY_SNAPSHOT_ENABLED_KEY,
-  POLICY_SNAPSHOT_SCOPES_KEY,
   TENANT_EXPORT_MAX_ROWS,
   TENANT_EXPORT_VERSION,
   TENANT_IMPORT_MAX_BYTES,
@@ -21,24 +10,33 @@ import {
   isSupportedDynamicGroupRulesVersion,
   isTenantApplicationObjectKey,
   tenantApplicationObjectPrefix,
-  remapDynamicGroupRuleGroups,
   validateTenantBranding,
 } from "@mattrax/enterprise-domain";
 import type { TenantExportGroup } from "@mattrax/enterprise-domain";
-import { syncDirectoryGroupsForTenant, syncGroupInheritance } from "@mattrax/mdm-core";
 import { validateConfiguration } from "@mattrax/mdm-apple";
 import { R2, schema } from "@mattrax/enterprise-core";
 import { loadTenantEscrowKey } from "../Device/fdeEscrow.ts";
-import { chunk } from "../bounded.ts";
 import { readTenantBackup, runTenantBackup } from "./backup.ts";
 import type { BackupActionError, BackupActor } from "./backup.ts";
+import {
+  applyRestoreBundle,
+  initialRestoreCursor,
+  newRestoreSeed,
+  restoreApplied,
+  runRestoreStep,
+} from "./tenantRestoreApply.ts";
+import type { RestoreCursor } from "./tenantRestoreApply.ts";
+import {
+  assertNoActiveTenantTransfer,
+  enqueueTenantJob,
+  updateTenantJobStep,
+  withTenantJobHeartbeat,
+} from "./jobs.ts";
+import type { TenantJobConflict, TenantJobRow } from "./jobs.ts";
 import type { EnterpriseDb, EnterpriseOrganization } from "../schema.ts";
 
 /** Restore obeys the same bundle size limit as a fresh import. */
 export const TENANT_RESTORE_MAX_BYTES = TENANT_IMPORT_MAX_BYTES;
-
-/** Rows per INSERT so a large tenant does not exceed the placeholder limit. */
-const RESTORE_INSERT_CHUNK_SIZE = 200;
 
 // The guard lives in the domain package so the delivery sinks (including
 // mdm-apple) can apply it without depending on this module.
@@ -89,10 +87,7 @@ export const redactAuditObjectKeys = (value: unknown, depth = 0): AuditJson => {
   return output;
 };
 
-export class TenantRestoreError extends Data.TaggedError("TenantRestoreError")<{
-  readonly reason: "invalid_bundle" | "snapshot_failed" | "write_failed";
-  readonly message: string;
-}> {}
+export { TenantRestoreError } from "./restoreError.ts";
 
 export type TenantRestoreResult = {
   readonly backupId: string;
@@ -129,7 +124,7 @@ export type TenantRestoreResult = {
  */
 export type TenantBundleRestoreResult = Omit<TenantRestoreResult, "backupId">;
 
-type ParsedBundle = {
+export type ParsedBundle = {
   name: string;
   branding: {
     displayName: string | null;
@@ -233,7 +228,7 @@ type ParsedBundle = {
   auditLog: number;
 };
 
-const invalid = (message: string) => new TenantRestoreError({ reason: "invalid_bundle", message });
+const invalid = invalidRestore;
 
 const text = (value: string | null | undefined, max: number): string | null => {
   const trimmed = value?.trim();
@@ -729,15 +724,6 @@ export const parseTenantRestoreBundle = (
     ),
   );
 
-const hashJson = (value: Schema.Json) =>
-  Effect.promise(() =>
-    crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(value))),
-  ).pipe(
-    Effect.map((digest) =>
-      Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join(""),
-    ),
-  );
-
 /**
  * Replace this tenant's configuration with a backup's, keeping members,
  * devices, certificates and audit history. The existing `policy`, group,
@@ -751,6 +737,7 @@ const hashJson = (value: Schema.Json) =>
  * reused: they live under this tenant's `a/<tenant>/` prefix and were not
  * touched by the restore.
  */
+/** The subset of the database surface a restore needs. */
 /** The subset of the database surface a restore needs. */
 export type TenantRestoreTransaction = Pick<
   EnterpriseDb,
@@ -773,12 +760,20 @@ export type TenantRestoreApplied = {
   };
 };
 
+const toApplied = (applied: ReturnType<typeof restoreApplied>): TenantRestoreApplied => ({
+  counts: applied.counts,
+  skippedDevices: applied.skippedDevices,
+  skippedDeviceAssignments: applied.skippedDeviceAssignments,
+  skippedDirectoryLinks: applied.skippedDirectoryLinks,
+  applicationsWithoutFiles: applied.applicationsWithoutFiles,
+  ids: applied.ids,
+});
+
 /**
- * Apply a parsed bundle inside an existing transaction (or any db-like handle).
- *
- * Exported so a deployment cutover writes devices, members and the SCEP CA in
- * the same transaction as the configuration. Prefer {@link applyBundle} for an
- * in-place restore, which owns its transaction.
+ * Apply a parsed bundle inside an existing transaction (or any db-like
+ * handle). A cutover that wants the whole configuration in one transaction can
+ * call this; the resumable job path calls {@link runRestoreStep} chunk by chunk
+ * instead.
  */
 export const applyTenantBundle = (
   tx: TenantRestoreTransaction,
@@ -786,793 +781,25 @@ export const applyTenantBundle = (
   bundle: ParsedBundle,
   actor: BackupActor,
   timestamp: Date,
+  options: { readonly seed?: string } = {},
 ): Effect.Effect<TenantRestoreApplied, unknown, never> =>
   Effect.gen(function* () {
-    const existingDevices = yield* tx
-      .select({ id: schema.device.id, serial: schema.device.serial })
-      .from(schema.device)
-      .where(eq(schema.device.organizationId, organization.id));
-
-    const deviceIds = new Set(existingDevices.map((device) => device.id));
-
-    const serials = new Map(
-      existingDevices.flatMap((device) =>
-        device.serial ? [[device.serial.toLowerCase(), device.id] as const] : [],
-      ),
-    );
-
-    /**
-     * Resolve an exported device to a device that still exists. The stable id
-     * is authoritative; the serial is the fallback for a bundle captured before
-     * the device was re-enrolled (which mints a new id).
-     */
-    const resolveDevice = (key: string, serial: string | null | undefined) =>
-      (deviceIds.has(key) ? key : undefined) ??
-      (serial ? serials.get(serial.toLowerCase()) : undefined);
-
-    const enrollment = yield* tx.query.enterpriseEnrollment.findFirst({
-      where: { organizationId: organization.id },
+    const seed = options.seed ?? newRestoreSeed();
+    const applied = yield* applyRestoreBundle(tx, {
+      organization,
+      bundle,
+      actor,
+      timestamp,
+      seed,
     });
 
-    const existingPolicies = yield* tx
-      .select({ id: schema.policy.id })
-      .from(schema.policy)
-      .where(eq(schema.policy.organizationId, organization.id));
-
-    const existingGroups = yield* tx
-      .select({ id: schema.enterpriseGroup.id })
-      .from(schema.enterpriseGroup)
-      .where(eq(schema.enterpriseGroup.organizationId, organization.id));
-
-    const existingDirectoryGroups = yield* tx
-      .select({ id: schema.userGroup.id })
-      .from(schema.userGroup)
-      .where(eq(schema.userGroup.organizationId, organization.id));
-
-    const existingDirectoryGroupIds = new Set(existingDirectoryGroups.map((row) => row.id));
-
-    const existingApplications = yield* tx
-      .select({ id: schema.application.id })
-      .from(schema.application)
-      .where(eq(schema.application.organizationId, organization.id));
-
-    const policyIds = existingPolicies.map((row) => row.id);
-    const groupIds = existingGroups.map((row) => row.id);
-    const applicationIds = existingApplications.map((row) => row.id);
-
-    const applied = yield* Effect.gen(function* () {
-      // Children first. Production cascades these from the parent rows, but
-      // deleting explicitly keeps the order visible and measurable in tests.
-      yield* tx
-        .delete(schema.devicePreRegistration)
-        .where(eq(schema.devicePreRegistration.organizationId, organization.id));
-
-      if (applicationIds.length > 0) {
-        yield* tx
-          .delete(schema.applicationGroup)
-          .where(inArray(schema.applicationGroup.applicationId, applicationIds));
-        yield* tx
-          .delete(schema.applicationDevice)
-          .where(inArray(schema.applicationDevice.applicationId, applicationIds));
-        yield* tx
-          .delete(schema.userGroupApplication)
-          .where(inArray(schema.userGroupApplication.applicationId, applicationIds));
-      }
-
-      if (groupIds.length > 0) {
-        yield* tx.delete(schema.groupPolicy).where(inArray(schema.groupPolicy.groupId, groupIds));
-        yield* tx.delete(schema.groupDevice).where(inArray(schema.groupDevice.groupId, groupIds));
-      }
-
-      if (policyIds.length > 0) {
-        yield* tx
-          .delete(schema.configuration)
-          .where(inArray(schema.configuration.policyId, policyIds));
-        yield* tx
-          .delete(schema.policyDeployment)
-          .where(inArray(schema.policyDeployment.policyId, policyIds));
-        yield* tx
-          .delete(schema.devicePolicy)
-          .where(inArray(schema.devicePolicy.policyId, policyIds));
-      }
-
-      yield* tx
-        .delete(schema.application)
-        .where(eq(schema.application.organizationId, organization.id));
-      yield* tx
-        .delete(schema.enterpriseGroup)
-        .where(eq(schema.enterpriseGroup.organizationId, organization.id));
-      yield* tx.delete(schema.policy).where(eq(schema.policy.organizationId, organization.id));
-
-      const policyIdByKey = new Map<string, string>();
-
-      for (const policy of bundle.policies) policyIdByKey.set(policy.key, PolicyId.make());
-
-      const policyValues: Array<typeof schema.policy.$inferInsert> = [];
-      const configurationValues: Array<typeof schema.configuration.$inferInsert> = [];
-      const deploymentValues: Array<typeof schema.policyDeployment.$inferInsert> = [];
-
-      for (const policy of bundle.policies) {
-        const policyId = policyIdByKey.get(policy.key)!;
-
-        policyValues.push({
-          id: policyId,
-          organizationId: organization.id,
-          name: policy.name,
-          notes: policy.notes,
-          enabled: policy.enabled ?? true,
-          createdAt: timestamp,
-          updatedAt: timestamp,
-        });
-
-        for (const [kind, data] of policy.configurations)
-          configurationValues.push({
-            policyId,
-            kind,
-            scope: policy.configurationScopes[kind] ?? "device",
-            data,
-            hash: yield* hashJson(data),
-          });
-
-        deploymentValues.push({
-          id: DeploymentId.make(),
-          organizationId: organization.id,
-          policyId,
-          version: 1,
-          snapshot: {
-            ...Object.fromEntries(policy.configurations),
-            ...(Object.keys(policy.configurationScopes).length > 0
-              ? { [POLICY_SNAPSHOT_SCOPES_KEY]: policy.configurationScopes }
-              : {}),
-            ...(policy.enabled === false ? { [POLICY_SNAPSHOT_ENABLED_KEY]: false } : {}),
-          },
-          createdByAccountId: actor.accountId,
-          createdAt: timestamp,
-        });
-      }
-
-      // Chunked bulk writes: a large restore no longer pays one statement per
-      // row, while each statement stays under the placeholder limit.
-      for (const batch of chunk(policyValues, RESTORE_INSERT_CHUNK_SIZE))
-        yield* tx.insert(schema.policy).values(batch);
-
-      for (const batch of chunk(configurationValues, RESTORE_INSERT_CHUNK_SIZE))
-        yield* tx.insert(schema.configuration).values(batch);
-
-      for (const batch of chunk(deploymentValues, RESTORE_INSERT_CHUNK_SIZE))
-        yield* tx.insert(schema.policyDeployment).values(batch);
-
-      const groupIdByKey = new Map<string, string>();
-      let skippedDirectoryLinks = 0;
-
-      // Ids are generated up front so a rule can reference a group that is
-      // inserted later in the same backup.
-      for (const group of bundle.groups) groupIdByKey.set(group.key, GroupId.make());
-
-      const groupValues: Array<typeof schema.enterpriseGroup.$inferInsert> = [];
-
-      for (const group of bundle.groups) {
-        const groupId = groupIdByKey.get(group.key)!;
-
-        const dynamic = group.kind === "dynamic";
-
-        // Group ids are regenerated by the restore. A `group` criterion must
-        // be rewritten to the new id, or it would point at the id from the
-        // source tenant (and be reported as a missing reference forever).
-        const remapped = dynamic
-          ? remapDynamicGroupRuleGroups(group.rules ?? null, (id) => groupIdByKey.get(id))
-          : { rules: null, missing: [] as ReadonlyArray<string> };
-
-        if (remapped.missing.length > 0)
-          return yield* Effect.fail(
-            new TenantRestoreError({
-              reason: "invalid_bundle",
-              message: `Group "${group.name}" references group ids that are not in this backup (${remapped.missing.join(", ")}).`,
-            }),
-          );
-
-        const directoryGroupId =
-          !dynamic &&
-          group.directoryGroupId &&
-          existingDirectoryGroupIds.has(group.directoryGroupId)
-            ? group.directoryGroupId
-            : null;
-
-        if (group.directoryGroupId && !directoryGroupId) skippedDirectoryLinks++;
-
-        groupValues.push({
-          id: groupId,
-          organizationId: organization.id,
-          name: text(group.name, 255)!,
-          notes: text(group.notes, 10_000),
-          kind: dynamic ? "dynamic" : "manual",
-          rules: remapped.rules,
-          // Restore is in-place: directory groups survive it, so re-link only
-          // when the exported directory group still exists. An older bundle
-          // has no link and restores an unlinked group; a dynamic group can
-          // never carry one.
-          directoryGroupId,
-          createdAt: timestamp,
-          updatedAt: timestamp,
-        });
-      }
-
-      for (const batch of chunk(groupValues, RESTORE_INSERT_CHUNK_SIZE))
-        yield* tx.insert(schema.enterpriseGroup).values(batch);
-
-      const groupPolicyValues: Array<{ groupId: string; policyId: string }> = [];
-
-      for (const group of bundle.groups) {
-        const groupId = groupIdByKey.get(group.key)!;
-
-        for (const policyKey of group.policyKeys) {
-          const policyId = policyIdByKey.get(policyKey);
-
-          if (policyId) groupPolicyValues.push({ groupId, policyId });
-        }
-      }
-
-      for (const batch of chunk(groupPolicyValues, RESTORE_INSERT_CHUNK_SIZE))
-        yield* tx.insert(schema.groupPolicy).ignore().values(batch);
-
-      // Deleting and recreating policies cascades their user and user-group
-      // assignments away. Restore directory users first, then re-link the
-      // assignments by their stable email and the directory group id, which
-      // the restore does not replace. Older bundles have no directoryUsers
-      // array, so assignments still create the missing manual user.
-      const existingDirectoryUsers = yield* tx
-        .select({ id: schema.user.id, email: schema.user.email })
-        .from(schema.user)
-        .where(eq(schema.user.organizationId, organization.id));
-
-      const userIdByEmail = new Map(
-        existingDirectoryUsers.map((user) => [user.email.toLowerCase(), user.id]),
-      );
-
-      const directoryUsersToCreate = new Map<string, ParsedBundle["directoryUsers"][number]>();
-
-      for (const user of bundle.directoryUsers) {
-        if (!userIdByEmail.has(user.email)) directoryUsersToCreate.set(user.email, user);
-      }
-
-      for (const assignment of bundle.userAssignments) {
-        if (!userIdByEmail.has(assignment.email) && !directoryUsersToCreate.has(assignment.email))
-          directoryUsersToCreate.set(assignment.email, {
-            email: assignment.email,
-            name: assignment.email,
-            externalId: null,
-            source: "manual",
-            disabled: false,
-          });
-      }
-
-      const userValues: Array<typeof schema.user.$inferInsert> = [];
-
-      for (const user of directoryUsersToCreate.values()) {
-        const id = UserId.make();
-        userValues.push({
-          id,
-          organizationId: organization.id,
-          name: user.name,
-          email: user.email,
-          externalId: user.externalId,
-          source: user.source,
-          disabled: user.disabled,
-          createdAt: timestamp,
-          updatedAt: timestamp,
-        });
-        userIdByEmail.set(user.email, id);
-      }
-
-      for (const batch of chunk(userValues, RESTORE_INSERT_CHUNK_SIZE))
-        yield* tx.insert(schema.user).values(batch);
-
-      const userPolicyValues: Array<{
-        organizationId: string;
-        userId: string;
-        policyId: string;
-        mode: "include" | "exclude";
-        createdAt: Date;
-      }> = [];
-
-      for (const assignment of bundle.userAssignments) {
-        const userId = userIdByEmail.get(assignment.email);
-
-        if (!userId) continue;
-
-        for (const policyKey of assignment.policyKeys) {
-          const policyId = policyIdByKey.get(policyKey);
-
-          if (policyId)
-            userPolicyValues.push({
-              organizationId: organization.id,
-              userId,
-              policyId,
-              mode: "include",
-              createdAt: timestamp,
-            });
-        }
-
-        for (const policyKey of assignment.excludedPolicyKeys) {
-          const policyId = policyIdByKey.get(policyKey);
-
-          if (policyId)
-            userPolicyValues.push({
-              organizationId: organization.id,
-              userId,
-              policyId,
-              mode: "exclude",
-              createdAt: timestamp,
-            });
-        }
-      }
-
-      for (const batch of chunk(userPolicyValues, RESTORE_INSERT_CHUNK_SIZE))
-        yield* tx.insert(schema.userPolicy).ignore().values(batch);
-
-      const directoryGroups = yield* tx
-        .select({ id: schema.userGroup.id })
-        .from(schema.userGroup)
-        .where(eq(schema.userGroup.organizationId, organization.id));
-
-      const directoryGroupIds = new Set(directoryGroups.map((group) => group.id));
-
-      const userGroupPolicyValues: Array<{
-        organizationId: string;
-        groupId: string;
-        policyId: string;
-        mode: "include" | "exclude";
-        createdAt: Date;
-      }> = [];
-
-      for (const assignment of bundle.userGroupAssignments) {
-        if (!directoryGroupIds.has(assignment.groupId)) continue;
-
-        for (const policyKey of assignment.policyKeys) {
-          const policyId = policyIdByKey.get(policyKey);
-
-          if (policyId)
-            userGroupPolicyValues.push({
-              organizationId: organization.id,
-              groupId: assignment.groupId,
-              policyId,
-              mode: "include",
-              createdAt: timestamp,
-            });
-        }
-
-        for (const policyKey of assignment.excludedPolicyKeys) {
-          const policyId = policyIdByKey.get(policyKey);
-
-          if (policyId)
-            userGroupPolicyValues.push({
-              organizationId: organization.id,
-              groupId: assignment.groupId,
-              policyId,
-              mode: "exclude",
-              createdAt: timestamp,
-            });
-        }
-      }
-
-      for (const batch of chunk(userGroupPolicyValues, RESTORE_INSERT_CHUNK_SIZE))
-        yield* tx.insert(schema.userGroupPolicy).ignore().values(batch);
-
-      let skippedDevices = 0;
-
-      const groupDeviceValues: Array<{
-        groupId: string;
-        deviceId: string;
-        source: "manual" | "dynamic" | "directory";
-      }> = [];
-
-      const seenMemberships = new Set<string>();
-
-      for (const group of bundle.groups) {
-        const groupId = groupIdByKey.get(group.key)!;
-
-        for (const device of group.devices ?? []) {
-          const deviceId = resolveDevice(device.key, device.serial);
-
-          if (!deviceId) {
-            skippedDevices++;
-            continue;
-          }
-
-          const membership = `${groupId}:${deviceId}`;
-
-          if (seenMemberships.has(membership)) continue;
-          seenMemberships.add(membership);
-          groupDeviceValues.push({
-            groupId,
-            deviceId,
-            source: group.kind === "dynamic" ? "dynamic" : (device.source ?? "manual"),
-          });
-        }
-      }
-
-      for (const batch of chunk(groupDeviceValues, RESTORE_INSERT_CHUNK_SIZE))
-        yield* tx.insert(schema.groupDevice).ignore().values(batch);
-
-      // Nested groups are restored from their child edges. Inherited rows
-      // were not exported, so they are re-derived below instead of trusting a
-      // stale snapshot of a parent's membership.
-      const childEdgeValues: Array<{
-        parentGroupId: string;
-        childGroupId: string;
-        createdAt: Date;
-      }> = [];
-
-      for (const group of bundle.groups) {
-        const parentGroupId = groupIdByKey.get(group.key);
-
-        if (!parentGroupId) continue;
-
-        for (const childKey of group.childGroupKeys ?? []) {
-          const childGroupId = groupIdByKey.get(childKey);
-
-          if (!childGroupId || childGroupId === parentGroupId) continue;
-          childEdgeValues.push({ parentGroupId, childGroupId, createdAt: timestamp });
-        }
-      }
-
-      for (const batch of chunk(childEdgeValues, RESTORE_INSERT_CHUNK_SIZE))
-        yield* tx.insert(schema.groupGroup).ignore().values(batch);
-
-      const exclusionValues: Array<{
-        groupId: string;
-        target: "device" | "user";
-        targetId: string;
-        createdAt: Date;
-      }> = [];
-
-      for (const group of bundle.groups) {
-        const groupId = groupIdByKey.get(group.key);
-
-        if (!groupId) continue;
-
-        for (const deviceKey of group.excludedDeviceKeys ?? []) {
-          const deviceId = resolveDevice(deviceKey, null);
-
-          if (deviceId)
-            exclusionValues.push({
-              groupId,
-              target: "device",
-              targetId: deviceId,
-              createdAt: timestamp,
-            });
-        }
-
-        for (const email of group.excludedUserEmails ?? []) {
-          const userId = userIdByEmail.get(email.toLowerCase());
-
-          if (userId)
-            exclusionValues.push({
-              groupId,
-              target: "user",
-              targetId: userId,
-              createdAt: timestamp,
-            });
-        }
-      }
-
-      for (const batch of chunk(exclusionValues, RESTORE_INSERT_CHUNK_SIZE))
-        yield* tx.insert(schema.groupExclusion).ignore().values(batch);
-
-      // Every restored group needs its inherited rows materialised. Each
-      // refresh also walks its ancestors, so a child processed last still
-      // corrects a parent that read it early.
-      for (const groupId of groupIdByKey.values())
-        yield* syncGroupInheritance(tx, organization.id, groupId);
-
-      // Directory-linked groups are restored from live directory membership,
-      // not from the exported device list: an in-place restore keeps directory
-      // groups and their memberships. This also sweeps derived rows whose link
-      // disappeared while the bundle was taken.
-      yield* syncDirectoryGroupsForTenant(tx, organization.id, {
-        now: timestamp,
-      });
-
-      const applicationIdByKey = new Map<string, string>();
-      let applicationsWithoutFiles = 0;
-
-      const applicationValues: Array<typeof schema.application.$inferInsert> = [];
-      const installerValues: Array<typeof schema.applicationInstaller.$inferInsert> = [];
-
-      for (const application of bundle.applications) {
-        const applicationId = ApplicationId.make();
-        applicationIdByKey.set(application.key, applicationId);
-
-        // A bundle can only reference objects this tenant owns. Restore and
-        // cutover both pass through here, so a foreign key is never persisted:
-        // the row is kept (so assignments survive) with the object reference
-        // stripped and the file reported for re-upload.
-        const primaryR2Key = isTenantApplicationObjectKey(organization.id, application.r2Key)
-          ? application.r2Key
-          : null;
-
-        applicationValues.push({
-          id: applicationId,
-          organizationId: organization.id,
-          name: application.name,
-          platform: application.platform,
-          bundleId: application.bundleId,
-          version: application.version,
-          source: application.source,
-          manifestUrl: application.manifestUrl,
-          storeId: application.storeId,
-          fileName: application.fileName,
-          contentType: application.contentType,
-          size: application.size,
-          sha256: application.sha256,
-          // Same tenant, so the object under `a/<tenant>/` still exists. A key
-          // under another prefix is dropped rather than trusted.
-          r2Key: primaryR2Key,
-          notes: application.notes,
-          catalogueTitleId: application.catalogueTitleId ?? null,
-          catalogueMethodId: application.catalogueMethodId ?? null,
-          catalogueTarget: application.catalogueTarget ?? null,
-          catalogueKind: application.catalogueKind ?? null,
-          removeOnUnassign: application.removeOnUnassign ?? false,
-          createdAt: timestamp,
-          updatedAt: timestamp,
-        });
-
-        const installerInputs = application.installers?.length
-          ? application.installers
-          : [
-              {
-                platform: application.platform,
-                source: application.source,
-                bundleId: application.bundleId,
-                version: application.version,
-                manifestUrl: application.manifestUrl,
-                storeId: application.storeId,
-                fileName: application.fileName,
-                contentType: application.contentType,
-                size: application.size,
-                sha256: application.sha256,
-                r2Key: application.r2Key,
-                minOsVersion: null,
-                requiredCapability: null,
-                priority: 0,
-              },
-            ];
-
-        // A primary upload with no object is also a file the operator must
-        // supply again, not just a missing installer.
-        let missingObject = application.source === "upload" && primaryR2Key === null;
-
-        for (const installer of installerInputs) {
-          const installerR2Key = isTenantApplicationObjectKey(organization.id, installer.r2Key)
-            ? installer.r2Key
-            : null;
-
-          if (installer.source === "upload" && installerR2Key === null) missingObject = true;
-
-          installerValues.push({
-            id: InstallerId.make(),
-            organizationId: organization.id,
-            applicationId,
-            platform: installer.platform,
-            source: installer.source,
-            bundleId: installer.bundleId ?? null,
-            version: installer.version ?? null,
-            manifestUrl: installer.manifestUrl ?? null,
-            storeId: installer.storeId ?? null,
-            fileName: installer.fileName ?? null,
-            contentType: installer.contentType ?? null,
-            size: installer.size ?? null,
-            sha256: installer.sha256 ?? null,
-            r2Key: installerR2Key,
-            minOsVersion: installer.minOsVersion ?? null,
-            requiredCapability: installer.requiredCapability ?? null,
-            priority: installer.priority ?? 0,
-            provisioningExpiresAt: installer.provisioningExpiresAt
-              ? new Date(installer.provisioningExpiresAt)
-              : null,
-            createdAt: timestamp,
-            updatedAt: timestamp,
-          });
-        }
-
-        if (missingObject) applicationsWithoutFiles++;
-      }
-
-      for (const batch of chunk(applicationValues, RESTORE_INSERT_CHUNK_SIZE))
-        yield* tx.insert(schema.application).values(batch);
-
-      for (const batch of chunk(installerValues, RESTORE_INSERT_CHUNK_SIZE))
-        yield* tx.insert(schema.applicationInstaller).values(batch);
-
-      const applicationGroupValues: Array<{ groupId: string; applicationId: string }> = [];
-
-      for (const application of bundle.applications) {
-        const applicationId = applicationIdByKey.get(application.key)!;
-
-        for (const groupKey of application.groupKeys) {
-          const groupId = groupIdByKey.get(groupKey);
-
-          if (groupId) applicationGroupValues.push({ groupId, applicationId });
-        }
-      }
-
-      for (const batch of chunk(applicationGroupValues, RESTORE_INSERT_CHUNK_SIZE))
-        yield* tx.insert(schema.applicationGroup).ignore().values(batch);
-
-      const applicationUserGroupValues: Array<{
-        organizationId: string;
-        groupId: string;
-        applicationId: string;
-        createdAt: Date;
-      }> = [];
-
-      for (const application of bundle.applications) {
-        const applicationId = applicationIdByKey.get(application.key)!;
-
-        for (const groupId of application.userGroupIds ?? []) {
-          // Directory groups are not part of a bundle. Re-link only when the
-          // restore target already has that group; otherwise drop the
-          // assignment rather than pointing at an id the tenant does not own.
-          if (!existingDirectoryGroupIds.has(groupId)) continue;
-
-          applicationUserGroupValues.push({
-            organizationId: organization.id,
-            groupId,
-            applicationId,
-            createdAt: timestamp,
-          });
-        }
-      }
-
-      for (const batch of chunk(applicationUserGroupValues, RESTORE_INSERT_CHUNK_SIZE))
-        yield* tx.insert(schema.userGroupApplication).ignore().values(batch);
-
-      // Device-level assignments are part of the configuration, not the
-      // device: the device itself survives a restore. A bundle entry whose
-      // device has since been deleted is skipped and reported rather than
-      // failing the whole restore.
-      let skippedDeviceAssignments = 0;
-
-      const devicePolicyValues: Array<{
-        deviceId: string;
-        policyId: string;
-        mode: "include" | "exclude";
-      }> = [];
-
-      const applicationDeviceValues: Array<{ deviceId: string; applicationId: string }> = [];
-
-      for (const assignment of bundle.deviceAssignments) {
-        const deviceId = resolveDevice(assignment.deviceKey, assignment.deviceSerial);
-
-        if (!deviceId) {
-          skippedDeviceAssignments++;
-          continue;
-        }
-
-        for (const policyKey of assignment.policyKeys)
-          // SAFETY: parseTenantRestoreBundle rejected unknown policy keys.
-          devicePolicyValues.push({
-            deviceId,
-            policyId: policyIdByKey.get(policyKey)!,
-            mode: "include",
-          });
-
-        for (const policyKey of assignment.excludedPolicyKeys)
-          // SAFETY: parseTenantRestoreBundle rejected unknown policy keys.
-          devicePolicyValues.push({
-            deviceId,
-            policyId: policyIdByKey.get(policyKey)!,
-            mode: "exclude",
-          });
-
-        for (const applicationKey of assignment.applicationKeys)
-          // SAFETY: parseTenantRestoreBundle rejected unknown application keys.
-          applicationDeviceValues.push({
-            deviceId,
-            applicationId: applicationIdByKey.get(applicationKey)!,
-          });
-      }
-
-      for (const batch of chunk(devicePolicyValues, RESTORE_INSERT_CHUNK_SIZE))
-        yield* tx.insert(schema.devicePolicy).ignore().values(batch);
-
-      for (const batch of chunk(applicationDeviceValues, RESTORE_INSERT_CHUNK_SIZE))
-        yield* tx.insert(schema.applicationDevice).ignore().values(batch);
-
-      const preRegistrationValues: Array<typeof schema.devicePreRegistration.$inferInsert> = [];
-
-      for (const row of bundle.preRegistrations) {
-        // A consumed serial must stay consumed. If its device is gone, drop
-        // the row rather than reopening an enrollment that already happened.
-        const consumedDeviceId = row.consumedDeviceKey
-          ? resolveDevice(row.consumedDeviceKey, null)
-          : undefined;
-
-        if (row.consumedDeviceKey && !consumedDeviceId) continue;
-
-        preRegistrationValues.push({
-          id: PreRegistrationId.make(),
-          organizationId: organization.id,
-          serial: row.serial,
-          name: row.name,
-          assetTag: row.assetTag,
-          notes: row.notes,
-          groupId: row.groupKey ? (groupIdByKey.get(row.groupKey) ?? null) : null,
-          consumedDeviceId: consumedDeviceId ?? null,
-          createdAt: timestamp,
-          updatedAt: timestamp,
-        });
-      }
-
-      for (const batch of chunk(preRegistrationValues, RESTORE_INSERT_CHUNK_SIZE))
-        yield* tx.insert(schema.devicePreRegistration).values(batch);
-
-      if (bundle.enrollment) {
-        const value = {
-          code: bundle.enrollment.code,
-          enabledApple: bundle.enrollment.enabledApple,
-          enabledWindows: bundle.enrollment.enabledWindows,
-          enabledAndroid: bundle.enrollment.enabledAndroid,
-          enabledAssetTag: bundle.enrollment.enabledAssetTag,
-          maxDevices: bundle.enrollment.maxDevices,
-          updatedAt: timestamp,
-        };
-
-        if (enrollment)
-          yield* tx
-            .update(schema.enterpriseEnrollment)
-            .set(value)
-            .where(eq(schema.enterpriseEnrollment.organizationId, organization.id));
-        else
-          yield* tx.insert(schema.enterpriseEnrollment).values({
-            id: EnrollmentId.make(),
-            organizationId: organization.id,
-            ...value,
-            createdAt: timestamp,
-          });
-      }
-
-      yield* tx
-        .update(schema.organization)
-        .set({
-          name: bundle.name,
-          displayName: bundle.branding.displayName,
-          logo: bundle.branding.logo,
-          supportEmail: bundle.branding.supportEmail,
-          brandColor: bundle.branding.brandColor,
-          metadata: bundle.metadata,
-          updatedAt: timestamp,
-        })
-        .where(eq(schema.organization.id, organization.id));
-
-      return {
-        counts: {
-          groups: bundle.groups.length,
-          policies: bundle.policies.length,
-          applications: bundle.applications.length,
-          preRegistrations: bundle.preRegistrations.length,
-          devices: groupDeviceValues.length,
-          deviceAssignments: devicePolicyValues.length + applicationDeviceValues.length,
-        },
-        skippedDevices,
-        skippedDeviceAssignments,
-        skippedDirectoryLinks,
-        applicationsWithoutFiles,
-        ids: {
-          groups: groupIdByKey,
-          policies: policyIdByKey,
-          applications: applicationIdByKey,
-        },
-      };
-    });
-
-    return applied;
+    return toApplied(applied);
   });
 
 /**
- * Restore one bundle in its own transaction. The cutover import calls
- * {@link applyTenantBundle} directly so it can compose a larger write.
+ * Restore one bundle in its own chunked transactions: every phase chunk
+ * commits separately, so the lock window is bounded by one page rather than
+ * the whole tenant.
  */
 const applyBundle = (
   db: EnterpriseDb,
@@ -1580,7 +807,22 @@ const applyBundle = (
   bundle: ParsedBundle,
   actor: BackupActor,
   timestamp: Date,
-) => db.transaction((tx) => applyTenantBundle(tx, organization, bundle, actor, timestamp));
+  seed: string = newRestoreSeed(),
+) =>
+  Effect.gen(function* () {
+    const context = { organization, bundle, actor, timestamp, seed };
+    let cursor = initialRestoreCursor();
+
+    for (;;) {
+      const step = yield* db.transaction((tx) => runRestoreStep(tx, context, cursor));
+      cursor = step.cursor;
+
+      if (step.done) break;
+    }
+
+    return toApplied(restoreApplied(bundle, cursor, seed));
+  });
+
 
 type RestoreSource =
   | { readonly kind: "backup"; readonly backupId: string }
@@ -1623,7 +865,8 @@ export const validateTenantRestoreBundle = (
 /**
  * Restore one decoded bundle into its own tenant. A pinned snapshot is taken
  * first so the operator can restore the pre-restore state if the bundle turns
- * out to be the wrong one. The restore itself is a single transaction.
+ * out to be the wrong one. The restore then runs in chunked transactions; the
+ * HTTP path uses `runTenantRestoreJob` so a crash resumes from the cursor.
  */
 const restoreTenantFromText = (
   db: EnterpriseDb,
@@ -1796,4 +1039,261 @@ export const restoreTenantFromUploadedBundle = (
     actor: options.actor,
     ...(options.now === undefined ? {} : { now: options.now }),
     confirm: options.confirm,
+  });
+
+/** Object key for a staged uploaded restore bundle. */
+export const tenantRestoreInputKey = (organizationId: string, jobId: string): string =>
+  `jobs/${organizationId}/${jobId}/input.json`;
+
+export type TenantRestoreJobInput = {
+  readonly source: "backup" | "upload";
+  readonly backupId?: string;
+  /** R2 key of the staged bundle for an uploaded restore. */
+  readonly inputKey?: string;
+  readonly confirm: string;
+};
+
+export type EnqueueTenantRestoreOptions = {
+  readonly id?: string;
+  readonly organizationId: string;
+  readonly actor: BackupActor;
+  readonly input: TenantRestoreJobInput;
+  readonly now?: Date;
+};
+
+/** Queue a restore job. The caller has already validated the bundle/approval. */
+export const enqueueTenantRestore = (
+  db: EnterpriseDb,
+  options: EnqueueTenantRestoreOptions,
+): Effect.Effect<{ jobId: string }, TenantJobConflict | unknown> =>
+  Effect.gen(function* () {
+    yield* assertNoActiveTenantTransfer(db, options.organizationId);
+
+    const job = yield* enqueueTenantJob(db, {
+      ...(options.id === undefined ? {} : { id: options.id }),
+      organizationId: options.organizationId,
+      kind: "restore",
+      input: {
+        source: options.input.source,
+        ...(options.input.backupId === undefined
+          ? {}
+          : { backupId: options.input.backupId }),
+        ...(options.input.inputKey === undefined ? {} : { inputKey: options.input.inputKey }),
+        confirm: options.input.confirm,
+      },
+      requestedByAccountId: options.actor.accountId,
+      subjectId: options.input.backupId ?? null,
+      ...(options.now === undefined ? {} : { now: options.now }),
+    });
+
+    return { jobId: job.id };
+  });
+
+const restoreKeyTotal = (bundle: ParsedBundle): number =>
+  bundle.policies.length +
+  bundle.groups.length * 5 +
+  bundle.directoryUsers.length +
+  bundle.userAssignments.length +
+  bundle.userGroupAssignments.length +
+  bundle.applications.length +
+  bundle.deviceAssignments.length +
+  bundle.preRegistrations.length +
+  4;
+
+/**
+ * Drive one durable restore job. The first attempt takes the pinned snapshot,
+ * parses and validates the bundle, then every later chunk commits its rows and
+ * its cursor in one transaction.
+ */
+export const runTenantRestoreJob = (
+  db: EnterpriseDb,
+  job: TenantJobRow,
+  now: Date,
+): Effect.Effect<TenantBundleRestoreResult, unknown, R2> =>
+  Effect.gen(function* () {
+    const organization = yield* db.query.organization.findFirst({
+      where: { id: job.organizationId },
+    });
+
+    if (!organization) throw new TenantRestoreError({
+      reason: "write_failed",
+      message: "Tenant not found",
+    });
+
+    const input = (job.input ?? {}) as Partial<TenantRestoreJobInput>;
+
+    if (input.source !== "backup" && input.source !== "upload")
+      throw new TenantRestoreError({ reason: "invalid_bundle", message: "Missing restore source" });
+
+    const accountRows = job.requestedByAccountId
+      ? yield* db
+          .select({ email: schema.account.email })
+          .from(schema.account)
+          .where(eq(schema.account.id, job.requestedByAccountId))
+          .limit(1)
+      : [];
+
+    const actor: BackupActor = {
+      accountId: job.requestedByAccountId ?? "system",
+      email: accountRows[0]?.email ?? "",
+    };
+
+    const state = job.cursor?.state;
+    const storedCursor = state?.restore as RestoreCursor | undefined;
+    const storedPreRestoreBackupId =
+      (state?.preRestoreBackupId as string | null | undefined) ??
+      storedCursor?.preRestoreBackupId ??
+      null;
+
+    // Validate the source before the pinned snapshot: a missing backup id or a
+    // malformed uploaded bundle must not burn a retention-exempt snapshot.
+    const text = input.source === "backup"
+      ? (yield* readTenantBackup(db, organization.id, input.backupId ?? "")).text
+      : yield* Effect.gen(function* () {
+          if (!input.inputKey)
+            return yield* Effect.fail(
+              new TenantRestoreError({
+                reason: "invalid_bundle",
+                message: "The uploaded restore input is missing",
+              }),
+            );
+
+          const r2 = yield* R2;
+          const object = yield* r2.get(input.inputKey);
+          return yield* Effect.tryPromise(() => object.text());
+        });
+
+    const bundle = yield* parseBundleForTenant(db, organization, text);
+
+    if ((input.confirm ?? "") !== organization.slug)
+      return yield* Effect.fail(
+        new TenantRestoreError({
+          reason: "invalid_bundle",
+          message: "Type the tenant slug to confirm this restore",
+        }),
+      );
+
+    // The snapshot is the only irreversible side effect before the first data
+    // chunk; remember it across attempts so a crash does not create a second.
+    let preRestoreBackupId = storedPreRestoreBackupId;
+
+    if (!preRestoreBackupId) {
+      const snapshot = yield* withTenantJobHeartbeat(
+        db,
+        job,
+        runTenantBackup(db, organization.id, "manual", {
+          retention: "pinned",
+          actor,
+          now,
+        }),
+      );
+
+      if (snapshot.status !== "succeeded")
+        throw new TenantRestoreError({
+          reason: "snapshot_failed",
+          message: `Could not take a pre-restore snapshot: ${
+            snapshot.error ?? "the backup run failed"
+          }`,
+        });
+
+      preRestoreBackupId = snapshot.id;
+    }
+
+    const seed = job.id;
+    const context = { organization, bundle, actor, timestamp: now, seed };
+    let cursor = storedCursor ?? initialRestoreCursor(preRestoreBackupId);
+
+    // Persist the prepared state before the first write chunk: the snapshot id
+    // must survive a crash even if the process dies during `reset`.
+    yield* updateTenantJobStep(
+      db,
+      job,
+      {
+        phase: "restore",
+        offset: 0,
+        parts: 0,
+        bytes: 0,
+        state: { restore: cursor },
+      },
+      { phase: cursor.phase, processed: 0, total: restoreKeyTotal(bundle) },
+      now,
+    );
+
+    for (;;) {
+      const step = yield* db.transaction((tx) =>
+        Effect.gen(function* () {
+          const value = yield* runRestoreStep(tx, context, cursor);
+
+          // The row write is fenced on this worker's claim and shares the
+          // chunk's transaction, so a superseded worker rolls its data back.
+          yield* updateTenantJobStep(
+            tx,
+            job,
+            {
+              phase: "restore",
+              offset: value.cursor.offset,
+              parts: 0,
+              bytes: 0,
+              state: { restore: value.cursor },
+            },
+            {
+              phase: value.cursor.phase,
+              processed: value.cursor.offset,
+              total: restoreKeyTotal(bundle),
+            },
+            now,
+          );
+
+          return value;
+        }),
+      );
+
+      cursor = step.cursor;
+
+      if (step.done) break;
+    }
+
+    const applied = restoreApplied(bundle, cursor, seed);
+
+    yield* db.insert(schema.auditLog).values({
+      id: AuditId.make(),
+      organizationId: organization.id,
+      actorAccountId: actor.accountId === "system" ? null : actor.accountId,
+      actorEmail: actor.email || null,
+      action: "tenant.restored",
+      targetType: "tenant",
+      targetId: organization.id,
+      metadata: {
+        jobId: job.id,
+        ...(input.source === "backup"
+          ? { backupId: input.backupId ?? null }
+          : { source: "upload" }),
+        preRestoreBackupId,
+        counts: applied.counts,
+        skipped: {
+          members: bundle.members,
+          devices: applied.skippedDevices,
+          deviceAssignments: applied.skippedDeviceAssignments,
+          directoryLinks: applied.skippedDirectoryLinks,
+          certificates: bundle.certificates,
+          auditLog: bundle.auditLog,
+        },
+      },
+      createdAt: now,
+    });
+
+    return {
+      preRestoreBackupId,
+      restoredAt: now.toISOString(),
+      counts: applied.counts,
+      skipped: {
+        members: bundle.members,
+        devices: applied.skippedDevices,
+        deviceAssignments: applied.skippedDeviceAssignments,
+        directoryLinks: applied.skippedDirectoryLinks,
+        certificates: bundle.certificates,
+        auditLog: bundle.auditLog,
+      },
+      applicationsWithoutFiles: applied.applicationsWithoutFiles,
+    };
   });

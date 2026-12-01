@@ -359,7 +359,6 @@ export const routes = {
           | "enrollment"
           | "management"
           | "migration"
-          | "delivery"
           | "integrations"
           | "audit"
           | "os-updates"
