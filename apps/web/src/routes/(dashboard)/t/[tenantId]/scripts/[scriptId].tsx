@@ -617,6 +617,12 @@ export default function ScriptDetailPage() {
                       <div class="space-y-4">
                         <div>
                           <p class="mb-2 text-xs font-medium text-foreground">Groups</p>
+                          <Show when={(groups.data?.rows.length ?? 0) < (groups.data?.total ?? 0)}>
+                            <p class="mb-2 text-xs leading-relaxed text-warning-foreground">
+                              Showing the first {groups.data?.rows.length} of {groups.data?.total}{" "}
+                              groups; this picker loads one page.
+                            </p>
+                          </Show>
                           <div class="max-h-52 space-y-1.5 overflow-y-auto">
                             <For each={groups.data?.rows ?? []}>
                               {(group) => (
@@ -642,6 +648,14 @@ export default function ScriptDetailPage() {
                         </div>
                         <div>
                           <p class="mb-2 text-xs font-medium text-foreground">Devices</p>
+                          <Show
+                            when={(devices.data?.rows.length ?? 0) < (devices.data?.total ?? 0)}
+                          >
+                            <p class="mb-2 text-xs leading-relaxed text-warning-foreground">
+                              Showing the first {devices.data?.rows.length} of {devices.data?.total}{" "}
+                              devices; this picker loads one page.
+                            </p>
+                          </Show>
                           <div class="max-h-60 space-y-1.5 overflow-y-auto">
                             <For each={devices.data?.rows ?? []}>
                               {(device) => (

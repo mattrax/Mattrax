@@ -249,6 +249,12 @@ function ScopeGroupsAction(props: {
       </Button>
       <Show when={open()}>
         <div class="fixed bottom-24 left-1/2 z-50 max-h-3/5 w-80 max-w-svw -translate-x-1/2 overflow-y-auto rounded-lg border border-border bg-popover p-1.5 text-popover-foreground shadow-2xl">
+          <Show when={groupRows().length < (groups.data?.total ?? 0)}>
+            <p class="px-2 py-1.5 text-xs leading-relaxed text-warning-foreground">
+              Showing the first {groupRows().length} of {groups.data?.total} groups; this picker
+              loads one page.
+            </p>
+          </Show>
           <For each={groupRows()}>
             {(group) => (
               <Button

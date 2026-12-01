@@ -52,6 +52,34 @@ describe("Mattrax HttpClient", () => {
     expect(requests.every((params) => params.limit === "500")).toBe(true);
   });
 
+  it("fails instead of returning a partial collection past the row ceiling", async () => {
+    const at = "2026-01-01T00:00:00.000Z";
+    const rows = Array.from({ length: 500 }, (_, index) => ({
+      id: `gr_${String(index).padStart(20, "x")}`,
+      name: `Group ${index}`,
+      kind: "manual",
+      createdAt: at,
+      updatedAt: at,
+    }));
+
+    const client = HttpClient.make((request) =>
+      Effect.sync(() =>
+        HttpClientResponse.fromWeb(
+          request,
+          new Response(JSON.stringify({ rows, total: 20_000 }), {
+            headers: { "content-type": "application/json" },
+          }),
+        ),
+      ),
+    );
+
+    const failure = await Effect.runPromise(
+      Effect.flip(createHttpApi(client, origin, token).listGroups("tenant-1")),
+    );
+
+    expect(failure.message).toContain("more than the 10000 a command reads");
+  });
+
   it("sends authenticated requests and decodes responses", async () => {
     let authorization: string | undefined;
     let accept: string | undefined;

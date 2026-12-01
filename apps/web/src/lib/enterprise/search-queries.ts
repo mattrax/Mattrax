@@ -8,6 +8,7 @@ import { isServer } from "@solidjs/web";
 import { DEVICE_SEARCH_MAX_OFFSET } from "@mattrax/enterprise-domain/client";
 import type { ApplicationSearchQuery, ApplicationSearchResponse, CatalogueSearchQuery, CatalogueSearchResponse, DeviceSearchQuery, DeviceSearchResponse, Entity, GroupSearchQuery, GroupSearchResponse, LegacyListQuery, PolicySearchQuery, PolicySearchResponse } from "@mattrax/enterprise-domain/client";
 
+import { legacyListWindow } from "./complete-list";
 import type { Enterprise } from "./clients";
 
 /** Cross-entity search, device views and the software catalogue search. */
@@ -21,7 +22,7 @@ export const createSearchQueries = (api: Enterprise) => {
     query?: LegacyListQuery,
   ) =>
     enterpriseQueryOptions({
-      queryKey: enterpriseKeys.list(tenantId, entity, group),
+      queryKey: [...enterpriseKeys.list(tenantId, entity, group), ...legacyListWindow(query)],
       queryFn: () => api.list(tenantId, entity, group, context, query),
       onData: (data, client) => cacheEntityRows(client, tenantId, entity, data.rows),
       enabled: Boolean(tenantId),

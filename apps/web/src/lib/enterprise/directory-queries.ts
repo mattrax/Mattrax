@@ -5,6 +5,7 @@ import { isServer } from "@solidjs/web";
 
 import type { LegacyListQuery } from "@mattrax/enterprise-domain/client";
 
+import { legacyListWindow } from "./complete-list";
 import type { Enterprise } from "./clients";
 
 /** Directory users, Apple identities, SSO, SCIM and directory sync. */
@@ -18,13 +19,13 @@ export const createDirectoryQueries = (api: Enterprise) => {
     }),
   directory: (tenantId: RouteParam, query?: LegacyListQuery) =>
     enterpriseQueryOptions({
-      queryKey: enterpriseKeys.directory(tenantId),
+      queryKey: [...enterpriseKeys.directory(tenantId), ...legacyListWindow(query)],
       queryFn: () => api.listDirectory(tenantId, query),
       enabled: Boolean(tenantId) && !isServer,
     }),
   users: (tenantId: RouteParam, query?: LegacyListQuery) =>
     enterpriseQueryOptions({
-      queryKey: enterpriseKeys.users(tenantId),
+      queryKey: [...enterpriseKeys.users(tenantId), ...legacyListWindow(query)],
       queryFn: () => api.listUsers(tenantId, query),
       enabled: Boolean(tenantId) && !isServer,
     }),

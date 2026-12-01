@@ -1,6 +1,6 @@
 import { useParams } from "@solidjs/router";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
+import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { Option, Schema } from "effect";
 import { TENANT_IMPORT_MAX_BYTES, TenantExportEnvelope } from "@mattrax/enterprise-domain/client";
 import type {
@@ -24,6 +24,7 @@ import { Input } from "@mattrax/ui";
 import { useTenantProfileDraft } from "~/components/settings/tenant-profile-draft";
 import StatusChip from "~/components/settings/status-chip";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
+import { collectAllPages } from "~/lib/enterprise/complete-list";
 import type { BackupRunInfo } from "~/lib/enterprise";
 import {
   optimisticallyRemoveCollectionItems,
@@ -388,22 +389,60 @@ export default function BackupsSettingsPage() {
   }));
 
   // The diff only needs the current rows once a file has been chosen, and only
-  // for collections this role can read.
-  const compareGroups = useQuery(() => ({
-    ...enterpriseQueries.list(params.tenantId, "group"),
-    enabled: restoreBundle() !== null && can("groups.read"),
-    retry: false,
-  }));
-  const comparePolicies = useQuery(() => ({
-    ...enterpriseQueries.list(params.tenantId, "policy"),
-    enabled: restoreBundle() !== null && can("policies.read"),
-    retry: false,
-  }));
-  const compareApplications = useQuery(() => ({
-    ...enterpriseQueries.applications(params.tenantId),
-    enabled: restoreBundle() !== null && can("applications.read"),
-    retry: false,
-  }));
+  // for collections this role can read. A comparison is only meaningful over
+  // the whole collection, so these read every page (bounded) instead of the
+  // single capped page the rest of the UI shows.
+  const compareGroups = useQuery(() =>
+    queryOptions({
+      queryKey: [...enterpriseKeys.list(params.tenantId, "group"), "restore-compare"],
+      queryFn: () =>
+        collectAllPages(async (offset, limit) => {
+          const page = await enterprise.list(
+            params.tenantId,
+            "group",
+            undefined,
+            {},
+            { limit, offset },
+          );
+
+          return { items: page.rows, total: page.total };
+        }),
+      enabled: restoreBundle() !== null && can("groups.read"),
+      retry: false,
+    }),
+  );
+  const comparePolicies = useQuery(() =>
+    queryOptions({
+      queryKey: [...enterpriseKeys.list(params.tenantId, "policy"), "restore-compare"],
+      queryFn: () =>
+        collectAllPages(async (offset, limit) => {
+          const page = await enterprise.list(
+            params.tenantId,
+            "policy",
+            undefined,
+            {},
+            { limit, offset },
+          );
+
+          return { items: page.rows, total: page.total };
+        }),
+      enabled: restoreBundle() !== null && can("policies.read"),
+      retry: false,
+    }),
+  );
+  const compareApplications = useQuery(() =>
+    queryOptions({
+      queryKey: [...enterpriseKeys.applications(params.tenantId), "restore-compare"],
+      queryFn: () =>
+        collectAllPages(async (offset, limit) => {
+          const page = await enterprise.listApplications(params.tenantId, { limit, offset });
+
+          return { items: page.applications, total: page.total };
+        }),
+      enabled: restoreBundle() !== null && can("applications.read"),
+      retry: false,
+    }),
+  );
   const comparePreRegistrations = useQuery(() => ({
     ...enterpriseQueries.devicePreRegistrations(params.tenantId),
     enabled: restoreBundle() !== null && can("devices.read"),
@@ -421,12 +460,15 @@ export default function BackupsSettingsPage() {
 
     if (!bundle) return undefined;
 
+    // Only a complete read can be diffed. An incomplete one is handed over as
+    // missing so the preview reports "cannot compare" instead of mislabelling
+    // every row past the page as added.
     return previewTenantRestore(bundle, {
       organizationId: tenant.data?.id,
       profile: tenant.data ?? null,
-      groups: compareGroups.data?.rows,
-      policies: comparePolicies.data?.rows,
-      applications: compareApplications.data?.applications,
+      groups: compareGroups.data?.complete ? compareGroups.data.rows : undefined,
+      policies: comparePolicies.data?.complete ? comparePolicies.data.rows : undefined,
+      applications: compareApplications.data?.complete ? compareApplications.data.rows : undefined,
       preRegistrations: comparePreRegistrations.data?.rows,
       policyConfigurationChanges: changedPolicies(),
     });
