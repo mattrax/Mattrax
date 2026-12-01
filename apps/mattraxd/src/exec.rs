@@ -270,19 +270,6 @@ pub fn execute(script: &InstalledScript, trigger: &str) -> ScriptResult {
         }
     };
 
-    if body_on_stdin {
-        if let Some(mut stdin) = child.stdin.take() {
-            if let Err(error) = stdin.write_all(script.body.as_bytes()) {
-                let _ = child.kill();
-                let _ = child.wait();
-
-                return skipped(format!(
-                    "The JavaScript runtime could not receive the script: {error}"
-                ));
-            }
-        }
-    }
-
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
     let stdout_reader = stdout_pipe.map(|mut pipe| {
@@ -300,11 +287,27 @@ pub fn execute(script: &InstalledScript, trigger: &str) -> ScriptResult {
         })
     });
 
+    // Writing a large body must not delay the deadline. The child may not read
+    // stdin until it has started, and a broken pipe must not block the daemon;
+    // the writer is a thread and the timeout clock starts here.
+    let stdin_writer = if body_on_stdin {
+        child.stdin.take().map(|mut stdin| {
+            let body = script.body.clone();
+
+            std::thread::spawn(move || stdin.write_all(body.as_bytes()))
+        })
+    } else {
+        None
+    };
+
     let timed_out = wait_with_timeout(
         &mut child,
         Duration::from_secs(script.timeout_seconds.max(1) as u64),
     );
     let status = child.wait().ok();
+    let write_error = stdin_writer
+        .and_then(|writer| writer.join().ok())
+        .and_then(Result::err);
 
     let stdout = stdout_reader
         .and_then(|reader| reader.join().ok())
@@ -325,7 +328,15 @@ pub fn execute(script: &InstalledScript, trigger: &str) -> ScriptResult {
         duration_ms: started_instant.elapsed().as_millis() as i64,
         started_at: iso(started),
         finished_at: iso(Utc::now()),
-        detail: timed_out.then(|| TIMEOUT_DETAIL.to_owned()),
+        detail: if timed_out {
+            Some(TIMEOUT_DETAIL.to_owned())
+        } else if status.is_none() {
+            write_error.map(|error| {
+                format!("The JavaScript runtime could not receive the script: {error}")
+            })
+        } else {
+            None
+        },
         timed_out,
     }
 }

@@ -172,7 +172,7 @@ fn install(context: &mut Context, environment: &[(String, String)]) -> JsResult<
         )
         .build();
 
-    context.register_global_property(js_string!("console"), console_object, Attribute::all())?;
+    context.register_global_property(js_string!("console"), console_object, Attribute::READONLY)?;
 
     let mut environment_object = ObjectInitializer::new(context);
 
@@ -180,7 +180,7 @@ fn install(context: &mut Context, environment: &[(String, String)]) -> JsResult<
         environment_object.property(
             JsString::from(name.as_str()),
             JsString::from(value.as_str()),
-            Attribute::all(),
+            Attribute::READONLY,
         );
     }
 
@@ -212,7 +212,7 @@ fn install(context: &mut Context, environment: &[(String, String)]) -> JsResult<
         .function(NativeFunction::from_fn_ptr(exit), js_string!("exit"), 1)
         .build();
 
-    context.register_global_property(js_string!("mattrax"), host, Attribute::all())?;
+    context.register_global_property(js_string!("mattrax"), host, Attribute::READONLY)?;
 
     Ok(())
 }
@@ -338,6 +338,21 @@ mod tests {
 
         assert_eq!(outcome.stdout, "tick\n");
         assert_eq!(outcome.exit_code, 0);
+    }
+
+    #[test]
+    fn the_host_bindings_are_read_only() {
+        let environment = [("MATTRAX_TEST".to_owned(), "value".to_owned())];
+        let outcome = run_with_environment(
+            r#"console.log(
+              String(Object.getOwnPropertyDescriptor(globalThis, "console").writable),
+              String(Object.getOwnPropertyDescriptor(globalThis, "mattrax").writable),
+              String(Object.getOwnPropertyDescriptor(mattrax.env, "MATTRAX_TEST").writable),
+            );"#,
+            &environment,
+        );
+
+        assert_eq!(outcome.stdout, "false false false\n");
     }
 
     #[test]
