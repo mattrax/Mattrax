@@ -5,6 +5,7 @@ import {
   PkcsCertificateConfiguration,
   PfxCertificateConfiguration,
   WINDOWS_LAPS_CONFIGURATION_KIND,
+  WINDOWS_UPDATE_CONFIGURATION_KIND,
   certificateKeyLocationValue,
   parseCertificateConfigurationKind,
   parseOsUpdateConfigurationKind,
@@ -52,6 +53,8 @@ export type ConfigurationKind =
   | { readonly type: "application"; readonly id: string }
   | { readonly type: "windows"; readonly id: string }
   | { readonly type: "windows-laps" }
+  /** A scoped Windows Update for Business ring stored as policy configuration. */
+  | { readonly type: "windowsUpdate" }
   | { readonly type: "android"; readonly id: string }
   | { readonly type: "lockScreenMessage" }
   | { readonly type: "osUpdate"; readonly platform: OsPolicyPlatform }
@@ -82,6 +85,7 @@ export const parseConfigurationKind = (kind: string): ConfigurationKind => {
   if (windows?.[1] && IDENTIFIER_PATTERN.test(windows[1]))
     return { type: "windows", id: windows[1] };
   if (kind === WINDOWS_LAPS_CONFIGURATION_KIND) return { type: "windows-laps" };
+  if (kind === WINDOWS_UPDATE_CONFIGURATION_KIND) return { type: "windowsUpdate" };
 
   // Certificate profiles share a parsed family across three platforms. Apple's
   // historical trusted-root kind keeps its name for compatibility.
@@ -107,8 +111,7 @@ export const parseConfigurationKind = (kind: string): ConfigurationKind => {
 
   const mail = /^mttx\.apple\.mail\.(.+)$/.exec(kind);
 
-  if (mail?.[1] && IDENTIFIER_PATTERN.test(mail[1]))
-    return { type: "appleMail", id: mail[1] };
+  if (mail?.[1] && IDENTIFIER_PATTERN.test(mail[1])) return { type: "appleMail", id: mail[1] };
   const match = /^mttx\.apple\.(custom|declaration|application)\.(.+)$/.exec(kind);
 
   if (!match) return { type: "unknown" };
@@ -269,9 +272,10 @@ export type WindowsPolicyNode = {
  * under it; deleting a leaf leaves the private key and certificate behind.
  */
 export const windowsPfxCertInstallParent = (uri: string): string | null => {
-  const match = /^(\.\/(?:Device|User)\/Vendor\/MSFT\/ClientCertificateInstall\/PFXCertInstall\/[^/]+)(?:\/|$)/.exec(
-    uri,
-  );
+  const match =
+    /^(\.\/(?:Device|User)\/Vendor\/MSFT\/ClientCertificateInstall\/PFXCertInstall\/[^/]+)(?:\/|$)/.exec(
+      uri,
+    );
 
   return match?.[1] ?? null;
 };
@@ -282,9 +286,8 @@ export const windowsPfxCertInstallParent = (uri: string): string | null => {
  * SHA-1 here is an identifier, not a security decision.
  */
 const sha1Hex = async (bytes: Uint8Array): Promise<string> =>
-  Array.from(
-    new Uint8Array(await crypto.subtle.digest("SHA-1", bytes as BufferSource)),
-    (byte) => byte.toString(16).padStart(2, "0"),
+  Array.from(new Uint8Array(await crypto.subtle.digest("SHA-1", bytes as BufferSource)), (byte) =>
+    byte.toString(16).padStart(2, "0"),
   )
     .join("")
     .toUpperCase();
@@ -416,6 +419,10 @@ export const windowsPolicyNodes = async (
     configuration.type === "pfx"
   )
     return windowsCertificateNodes(row, material);
+
+  // A scoped update ring is carried by the OS policy compiler, which overlays
+  // it on the tenant default. It is not an OMA-URI fragment of its own.
+  if (configuration.type === "windowsUpdate") return [];
 
   if (configuration.type !== "windows") return [];
 

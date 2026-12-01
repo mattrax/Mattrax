@@ -5,6 +5,7 @@ import {
   DeviceQuery,
   deviceQueryProblem,
   EnterpriseBadRequest,
+  LicenceComplianceStatus,
 } from "@mattrax/enterprise-domain";
 import type {
   DashboardQueryBucket,
@@ -69,13 +70,18 @@ const datasetValue = (value: Schema.Json | undefined): DashboardDataset => {
   const dataset = Option.getOrUndefined(Schema.decodeUnknownOption(DashboardDataset)(value));
 
   if (dataset === undefined)
-    throw new EnterpriseBadRequest({ message: "Choose a devices, software or users dataset" });
+    throw new EnterpriseBadRequest({
+      message: "Choose a devices, software, users or usage dataset",
+    });
 
   return dataset;
 };
 
 const userFilterValue = (value: Schema.Json | undefined) =>
   Option.getOrUndefined(Schema.decodeUnknownOption(DashboardUserFilter)(value));
+
+const licenceStatusValue = (value: Schema.Json | undefined) =>
+  Option.getOrUndefined(Schema.decodeUnknownOption(LicenceComplianceStatus)(value));
 
 const columnsValue = (value: Schema.Json | undefined) => {
   if (value === undefined) return undefined;
@@ -113,11 +119,13 @@ export const normalizeWidgetConfig = (
         Schema.decodeUnknownOption(Schema.String)(config.label),
       )?.trim();
       const userFilter = userFilterValue(config.userFilter);
+      const licenceStatus = licenceStatusValue(config.licenceStatus);
 
       const stat: DashboardStatConfig = {
         dataset: datasetValue(config.dataset),
         query: queryValue(config.query),
         ...(userFilter ? { userFilter } : {}),
+        ...(licenceStatus ? { licenceStatus } : {}),
       };
 
       return label ? { ...stat, label: label.slice(0, 80) } : stat;
@@ -125,22 +133,26 @@ export const normalizeWidgetConfig = (
 
     case "pie": {
       const userFilter = userFilterValue(config.userFilter);
+      const licenceStatus = licenceStatusValue(config.licenceStatus);
 
       return {
         dataset: datasetValue(config.dataset),
         query: queryValue(config.query),
         dimension: text(config.dimension, "Dimension", 80),
         ...(userFilter ? { userFilter } : {}),
+        ...(licenceStatus ? { licenceStatus } : {}),
       };
     }
     case "table": {
       const columns = columnsValue(config.columns);
       const userFilter = userFilterValue(config.userFilter);
+      const licenceStatus = licenceStatusValue(config.licenceStatus);
 
       const table: DashboardTableConfig = {
         dataset: datasetValue(config.dataset),
         query: queryValue(config.query),
         ...(userFilter ? { userFilter } : {}),
+        ...(licenceStatus ? { licenceStatus } : {}),
         ...(columns ? { columns } : {}),
         ...(config.limit === undefined
           ? {}

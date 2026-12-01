@@ -101,6 +101,10 @@ export default function GeneralSettingsPage() {
     setAppStoreRegion,
     autoUnlink,
     setAutoUnlink,
+    applicationUsageEnabled,
+    setApplicationUsageEnabled,
+    applicationUsageRetentionDays,
+    setApplicationUsageRetentionDays,
     appleWatchEnrollmentEnabled,
     setAppleWatchEnrollmentEnabled,
     brandingErrors,
@@ -405,6 +409,39 @@ export default function GeneralSettingsPage() {
                   />
                 </Loading>
               </Show>
+            </FieldRow>
+            <FieldRow
+              label="Application usage telemetry"
+              hint="When on, enrolled macOS devices report aggregate foreground time per application. No window titles or document names are collected. Turn it off to discard new usage reports; installed inventory and licence comparisons still work."
+            >
+              <label class="flex items-center gap-2 text-xs text-foreground">
+                <Checkbox
+                  disabled={!canWrite()}
+                  checked={applicationUsageEnabled()}
+                  onCheckedChange={(checked) => setApplicationUsageEnabled(checked === true)}
+                />
+                Collect per-application usage
+              </label>
+            </FieldRow>
+            <FieldRow
+              label="Usage retention"
+              hint="Days per-application usage is kept before the daily maintenance sweep deletes it. Between 30 and 730 days."
+            >
+              <Input
+                type="number"
+                min="30"
+                max="730"
+                disabled={!canWrite()}
+                value={applicationUsageRetentionDays()}
+                onInput={(e) =>
+                  setApplicationUsageRetentionDays(
+                    Math.min(
+                      730,
+                      Math.max(30, Number.parseInt(e.currentTarget.value || "365", 10) || 365),
+                    ),
+                  )
+                }
+              />
             </FieldRow>
             <FieldRow
               label="Apple Watch enrollment"

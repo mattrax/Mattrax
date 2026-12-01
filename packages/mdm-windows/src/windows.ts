@@ -7,8 +7,12 @@ import {
   osPolicyRuleFromConfiguration,
   osUpdateConfigurationKind,
   parseCertificateConfigurationKind,
+  resolveWindowsUpdateSettings,
+  WINDOWS_UPDATE_CONFIGURATION_KIND,
   windowsOsUpdatePolicyNodes,
   windowsRotationTerminalOutcome,
+  windowsUpdateSettingsDefaultsForRule,
+  windowsUpdateSettingsFromRow,
 } from "@mattrax/enterprise-domain";
 import {
   certificateMaterialKey,
@@ -2685,7 +2689,50 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
               })
             : null;
 
-          for (const node of windowsOsUpdatePolicyNodes(osPolicyRule)) {
+          // Feature, driver and expedite settings are separate from the
+          // minimum-version rule. A tenant that has never saved them keeps the
+          // legacy ring generated from the OS policy alone.
+          const windowsSettingsRows = yield* db
+            .select({
+              qualityDeferralDays: s.windowsUpdatePolicy.qualityDeferralDays,
+              qualityDeadlineDays: s.windowsUpdatePolicy.qualityDeadlineDays,
+              qualityGraceDays: s.windowsUpdatePolicy.qualityGraceDays,
+              qualityPauseUntil: s.windowsUpdatePolicy.qualityPauseUntil,
+              featureTargetVersion: s.windowsUpdatePolicy.featureTargetVersion,
+              featureTargetProduct: s.windowsUpdatePolicy.featureTargetProduct,
+              featureDeferralDays: s.windowsUpdatePolicy.featureDeferralDays,
+              featureDeadlineDays: s.windowsUpdatePolicy.featureDeadlineDays,
+              featureGraceDays: s.windowsUpdatePolicy.featureGraceDays,
+              featureRolloutStartAt: s.windowsUpdatePolicy.featureRolloutStartAt,
+              featurePauseUntil: s.windowsUpdatePolicy.featurePauseUntil,
+              driverMode: s.windowsUpdatePolicy.driverMode,
+              expediteKbId: s.windowsUpdatePolicy.expediteKbId,
+              expediteStartsAt: s.windowsUpdatePolicy.expediteStartsAt,
+              expediteEndsAt: s.windowsUpdatePolicy.expediteEndsAt,
+              expediteDeadlineDays: s.windowsUpdatePolicy.expediteDeadlineDays,
+            })
+            .from(s.windowsUpdatePolicy)
+            .where(eq(s.windowsUpdatePolicy.organizationId, device.organizationId))
+            .limit(1);
+
+          const windowsSettings = windowsSettingsRows[0]
+            ? windowsUpdateSettingsFromRow(windowsSettingsRows[0])
+            : null;
+
+          const scopedWindowsUpdate = sorted.some(
+            (configuration) => configuration.kind === WINDOWS_UPDATE_CONFIGURATION_KIND,
+          )
+            ? resolveWindowsUpdateSettings(
+                windowsSettings ?? windowsUpdateSettingsDefaultsForRule(osPolicyRule),
+                sorted,
+              )
+            : windowsSettings;
+
+          for (const node of windowsOsUpdatePolicyNodes(
+            osPolicyRule,
+            scopedWindowsUpdate,
+            timestamp,
+          )) {
             const hash = yield* Effect.promise(() =>
               windowsPolicyNodeHash(node.value, node.format),
             );

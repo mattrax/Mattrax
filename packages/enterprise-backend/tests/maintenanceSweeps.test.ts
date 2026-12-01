@@ -26,7 +26,7 @@ import { runServerCertificateSweep } from "../src/Tenant/sweeps/serverCertificat
 import { runStaleDeviceSweep } from "../src/Tenant/sweeps/staleDevices.ts";
 import { runVppSyncSweep, VPP_CLIENT_LOAD_FAILED } from "../src/Tenant/sweeps/vpp.ts";
 import { runWebhookSweep } from "../src/Tenant/sweeps/webhooks.ts";
-import { makeDb, makeTestR2, runEffect } from "./helpers.js";
+import { makeDb, makeOrganization, makeTestR2, runEffect } from "./helpers.js";
 import type { HttpClient } from "effect/http";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -244,6 +244,32 @@ describe("retention sweep", () => {
       { id: "failure-old", createdAt: new Date(now.getTime() - 40 * DAY) },
       { id: "failure-fresh", createdAt: fresh },
     );
+    db.store.organization.push(
+      makeOrganization({
+        id: "org-1",
+        name: "Acme",
+        slug: "acme",
+        applicationUsageRetentionDays: 90,
+      }),
+    );
+    db.store.application_usage_daily.push(
+      {
+        deviceId: "device-1",
+        organizationId: "org-1",
+        bundleId: "com.example.old",
+        day: "2026-06-01",
+        activeSeconds: 60,
+        lastReportedAt: old,
+      },
+      {
+        deviceId: "device-1",
+        organizationId: "org-1",
+        bundleId: "com.example.fresh",
+        day: "2026-11-01",
+        activeSeconds: 60,
+        lastReportedAt: fresh,
+      },
+    );
 
     const result = await run(
       db,
@@ -263,7 +289,11 @@ describe("retention sweep", () => {
       purgedEnrollmentAttempts: 1,
       purgedAndroidPubSubMessages: 1,
       purgedWindowsFailures: 1,
+      purgedApplicationUsageRows: 1,
     });
+    expect(db.store.application_usage_daily.map((row: any) => row.bundleId)).toEqual([
+      "com.example.fresh",
+    ]);
     expect(db.store.approval_request.map((row: any) => row.id).sort()).toEqual([
       "approval-fresh",
       "approval-pending",

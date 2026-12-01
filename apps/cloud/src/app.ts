@@ -57,6 +57,8 @@ import {
   patchPolicyHandlers,
   restrictedSoftwareHandlers,
   restrictedSoftwareAgentHandlers,
+  softwareComplianceHandlers,
+  applicationUsageAgentHandlers,
   scimRoutes,
   ScimMembershipNotifier,
   appleBusinessManager,
@@ -463,6 +465,8 @@ const applicationHandlers = Layer.mergeAll(
   HttpApiBuilder.group(apiRoot, "RestrictedSoftwareApi", restrictedSoftwareHandlers),
   HttpApiBuilder.group(apiRoot, "PatchPolicyApi", patchPolicyHandlers),
   HttpApiBuilder.group(apiRoot, "RestrictedSoftwareAgentApi", restrictedSoftwareAgentHandlers),
+  HttpApiBuilder.group(apiRoot, "SoftwareComplianceApi", softwareComplianceHandlers),
+  HttpApiBuilder.group(apiRoot, "ApplicationUsageAgentApi", applicationUsageAgentHandlers),
   HttpApiBuilder.group(apiRoot, "AppleDM", appleMdmHandlers),
 ).pipe(authMiddleware);
 

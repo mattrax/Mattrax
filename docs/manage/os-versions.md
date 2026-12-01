@@ -111,8 +111,83 @@ The UI repeats these limitations next to every rule. In particular:
   device's next check-in.
 - The Windows settings are an update ring and deadline, not "refuse to run below
   version X". The minimum remains a compliance check.
+- Windows drivers can be included or excluded from quality updates, but
+  per-driver approval is not an OMA-DM setting. Mattrax does not call the
+  Microsoft Graph Windows Update for Business deployment service.
+- An expedited Windows update accelerates the whole quality ring for its
+  window. Windows MDM cannot target a single KB; the KB number is stored for
+  the audit trail, and every device on that ring receives the reduced deferral
+  until the window ends.
 - Android's system update policy supports `AUTO`, `WINDOWED` and `POSTPONE`.
   Mattrax uses `AUTO` for enforcement; deferral is not expressible there.
+
+## Windows update rings
+
+Windows has four update controls beyond the minimum-version rule. They are
+delivered as Windows Update for Business CSP settings on the next SyncML
+check-in, and only while the Windows OS rule's enforcement is `enforce`. The
+minimum version in that rule remains a compliance signal; Windows has no CSP
+that refuses to run below a build.
+
+There are two places to author a ring:
+
+- **Settings → OS updates → Windows default update ring** is the tenant
+  default. Every Windows device that no policy overrides receives it.
+- **A policy → Policy editor → Update rings** writes a **scoped ring**
+  (`mttx.windows.update`). A scoped ring is a complete settings payload, not a
+  patch: when it wins, it replaces every field of the default ring for the
+  devices the policy reaches.
+
+Assignment uses the normal policy graph. A ring can be assigned to a group or
+directly to a device, and includes and excludes resolve exactly like every
+other configuration kind:
+
+1. A direct device **exclude** removes the policy, including group includes.
+2. A direct device **include** beats a group include and a group exclusion.
+3. A group **exclude** vetoes that policy for every member of the group.
+4. Among the included policies that provide `mttx.windows.update`, the highest
+   conflict **priority** wins; ties fall back to the most recently updated
+   policy, then the smallest policy id.
+5. A device with no scoped ring, or whose scoped payload is invalid, keeps the
+   tenant default. An invalid payload is ignored rather than withdrawing every
+   setting.
+
+The scoped-ring editor validates the same cross-field rules as the API and
+shows a readable summary before save, so the raw JSON view is not required. The
+default and scoped rings link to each other: the settings card names the
+policy authoring path, and a policy's ring section links back to the default.
+Scoped rings are device-scoped; a user-scoped `mttx.windows.update` configuration
+is rejected.
+
+| Control               | What is delivered                                                                                                                                       | Limit                                                                                                                                                                                                                                                                                                               |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Quality ring          | Deferral (0–30 days), deadline (0–30 days), restart grace (0–7) and an optional pause                                                                   | Windows caps a pause at 35 days. While the configured pause date is in the future the node is re-armed on each check-in, so it behaves as a rolling hold rather than an exact calendar date. Windows ignores the ring when updates are disabled by another policy                                                   |
+| Feature update target | `TargetReleaseVersion` + `ProductVersion`, deferral (0–365 days), deadline (0–30 days), restart grace (0–7), a rollout hold and an optional pause       | Only known release markers (21H2–25H2) are accepted; exact build numbers are rejected. A target below the installed release does not downgrade a device; Windows then offers no feature updates until the target changes. A pause is re-armed daily while its date is in the future, subject to Windows' 60-day cap |
+| Driver policy         | Include drivers in quality updates, or exclude them (`ExcludeWUDriversInQualityUpdate`)                                                                 | Per-driver approval and driver inventory come from the Graph deployment service, which Mattrax does not integrate. Include/exclude is the whole control                                                                                                                                                             |
+| Expedite              | A KB id, a future start and end date, and a deadline. An active window clears the quality deferral, pause and grace period for the devices on that ring | There is no per-KB CSP. The KB is audit metadata; the whole ring is accelerated. A window that has already ended, or a partial window, is rejected. Windows does not report per-KB install state                                                                                                                    |
+
+The Windows update-ring card reports progress **per effective ring**, not just
+for the tenant default. Each device is resolved through the same assignment,
+exclusion and priority path the check-in uses, then grouped by its ring and by
+the build it reports. Each row shows how many devices are at or above the
+target, below it, or unknown, plus the reported versions that make up those
+counts. The default row only counts devices whose effective ring is still the
+default; a scoped override appears under its policy name and priority. A device
+is counted once, under the ring that actually wins.
+
+Mattrax maps the common release markers (`21H2`–`25H2`) to their first build.
+A target it cannot map is reported as **unknown** for every device on that ring
+rather than assumed complete. A device with no reported build is also unknown.
+Live build mapping is a reporting aid: the CSP still sends the release marker
+Windows expects.
+
+The page states the same limits. There is no way to express "install this
+exact KB" over OMA-DM: a zero-day response is "expedite the ring now, with a
+short deadline", and the audit entry names the KB the operator intended.
+Driver approval, per-KB deployment state and driver inventory need the
+Microsoft Graph Windows Update for Business deployment service; Mattrax does
+not call it. A scoped ring also does not create a compliance rule of its own.
+Use the tenant minimum version for compliance and the ring for delivery.
 
 ## Remediating devices
 

@@ -136,6 +136,8 @@ import {
   enterpriseAttributeApi,
   enterpriseSoftwareUpdateApi,
   enterpriseOsPolicyApi,
+  softwareComplianceApi,
+  applicationUsageAgentApi,
   deriveDeploymentId,
   TENANT_EXPORT_MAX_ROWS,
   TENANT_EXPORT_VERSION,
@@ -256,6 +258,23 @@ import {
   OS_UPDATE_SYSTEM_POLICY_KEY,
   OS_UPDATE_SYSTEM_POLICY_NAME,
   unsupportedAppleOsPolicyFamily,
+  WINDOWS_UPDATE_CAPABILITY,
+  WINDOWS_UPDATE_CONFIGURATION_KIND,
+  windowsFeatureTargetProgress,
+  windowsFeatureTargetVersionBuckets,
+  windowsUpdateSettingsFromConfiguration,
+  windowsUpdatePayloadProblem,
+  windowsUpdatePolicyProblem,
+  windowsUpdateSettingsDefaultsForRule,
+  windowsUpdateSettingsFromPayload,
+  windowsUpdateSettingsFromRow,
+  windowsUpdateSettingsPayload,
+  APPLICATION_USAGE_MAX_RETENTION_DAYS,
+  APPLICATION_USAGE_MIN_RETENTION_DAYS,
+  licensedSoftwareInput,
+  licensedSoftwareProblem,
+  normaliseApplicationUsageReport,
+  softwareComplianceCsv,
   APP_STORE_REFRESH_MAX_REGIONS,
   DEFAULT_STOREFRONT_REGION,
   normaliseStorefrontRegion,
@@ -310,6 +329,8 @@ import type {
   OsPolicyPlatform,
   OsPolicyRule,
   UpdateTenantOsPolicyEntry,
+  UpdateWindowsUpdatePolicyRequest,
+  LicensedSoftwareInput,
   CatalogueSearchQuery,
   CatalogueAddition,
   LegacyListQuery,
@@ -450,6 +471,7 @@ import {
   planCommandQueueing,
   previewDynamicGroup,
   replayWebhookDelivery as redeliverWebhook,
+  resolveEffectivePoliciesForDevices,
   resolveEffectivePolicy,
   resolveEffectivePolicyForDevice,
   resolveGroupScope,
@@ -664,6 +686,7 @@ import {
   reportCsv,
   reportPdf,
   reportScheduleProblem,
+  loadSoftwareComplianceReport,
   rowDeviceHealth,
   runDashboardQuery,
   runDashboardQueryBatch,
@@ -2357,6 +2380,16 @@ const cutoverFailure = (error: TenantCutoverError) => {
   if (error.reason === "internal") return new EnterpriseInternal({ message: error.message });
 
   return new EnterpriseBadRequest({ message: error.message });
+};
+
+/** MySQL unique conflict, normalised across driver error shapes. */
+const isDuplicateKeyError = (cause: unknown): boolean => {
+  const message =
+    cause && typeof cause === "object" && "message" in cause
+      ? String((cause as { message?: unknown }).message)
+      : String(cause);
+
+  return /duplicate entry|er_dup_entry|unique constraint/i.test(message);
 };
 
 const exportHeaders = (
@@ -7516,6 +7549,499 @@ const createEnterpriseServiceImpl = ({
     })),
   });
 
+  /** The tenant's saved Windows-specific update settings, or null. */
+  const loadWindowsUpdatePolicyRow = (organizationId: string) =>
+    Effect.map(
+      queryEffect(
+        db
+          .select({
+            qualityDeferralDays: schema.windowsUpdatePolicy.qualityDeferralDays,
+            qualityDeadlineDays: schema.windowsUpdatePolicy.qualityDeadlineDays,
+            qualityGraceDays: schema.windowsUpdatePolicy.qualityGraceDays,
+            qualityPauseUntil: schema.windowsUpdatePolicy.qualityPauseUntil,
+            featureTargetVersion: schema.windowsUpdatePolicy.featureTargetVersion,
+            featureTargetProduct: schema.windowsUpdatePolicy.featureTargetProduct,
+            featureDeferralDays: schema.windowsUpdatePolicy.featureDeferralDays,
+            featureDeadlineDays: schema.windowsUpdatePolicy.featureDeadlineDays,
+            featureGraceDays: schema.windowsUpdatePolicy.featureGraceDays,
+            featureRolloutStartAt: schema.windowsUpdatePolicy.featureRolloutStartAt,
+            featurePauseUntil: schema.windowsUpdatePolicy.featurePauseUntil,
+            driverMode: schema.windowsUpdatePolicy.driverMode,
+            expediteKbId: schema.windowsUpdatePolicy.expediteKbId,
+            expediteStartsAt: schema.windowsUpdatePolicy.expediteStartsAt,
+            expediteEndsAt: schema.windowsUpdatePolicy.expediteEndsAt,
+            expediteDeadlineDays: schema.windowsUpdatePolicy.expediteDeadlineDays,
+            updatedAt: schema.windowsUpdatePolicy.updatedAt,
+          })
+          .from(schema.windowsUpdatePolicy)
+          .where(eq(schema.windowsUpdatePolicy.organizationId, organizationId))
+          .limit(1),
+      ),
+      (rows) => rows[0] ?? null,
+    );
+
+  /**
+   * Resolve the winning windows update ring for every enrolled Windows device.
+   *
+   * Assignment and priority precedence already lives in resolveEffectivePolicy.
+   * This loads the tenant's assignment graph once and runs that same resolver
+   * per device, so progress reflects a scoped ring instead of assuming the
+   * tenant default applies to the whole fleet.
+   */
+  const windowsUpdateRingsForFleet = (organizationId: string) =>
+    Effect.gen(function* () {
+      const [
+        policies,
+        devices,
+        groups,
+        userGroups,
+        users,
+        groupDeviceRows,
+        groupExclusionRows,
+        groupPolicyRows,
+        devicePolicyRows,
+        deviceUserRows,
+        userGroupMemberRows,
+        userPolicyRows,
+        userGroupPolicyRows,
+      ] = yield* Effect.all(
+        [
+          queryEffect(
+            db
+              .select({
+                id: schema.policy.id,
+                name: schema.policy.name,
+                priority: schema.policy.priority,
+                enabled: schema.policy.enabled,
+                updatedAt: schema.policy.updatedAt,
+              })
+              .from(schema.policy)
+              .where(eq(schema.policy.organizationId, organizationId)),
+          ),
+          queryEffect(
+            db
+              .select({
+                id: schema.device.id,
+                name: schema.device.name,
+                osVersion: schema.device.osVersion,
+                osBuild: schema.device.osBuild,
+              })
+              .from(schema.device)
+              .where(
+                and(
+                  eq(schema.device.organizationId, organizationId),
+                  eq(schema.device.proto, "win"),
+                  eq(schema.device.status, "enrolled"),
+                ),
+              ),
+          ),
+          queryEffect(
+            db
+              .select({ id: schema.enterpriseGroup.id, name: schema.enterpriseGroup.name })
+              .from(schema.enterpriseGroup)
+              .where(eq(schema.enterpriseGroup.organizationId, organizationId)),
+          ),
+          queryEffect(
+            db
+              .select({ id: schema.userGroup.id, name: schema.userGroup.name })
+              .from(schema.userGroup)
+              .where(eq(schema.userGroup.organizationId, organizationId)),
+          ),
+          queryEffect(
+            db
+              .select({ id: schema.user.id, name: schema.user.name, email: schema.user.email })
+              .from(schema.user)
+              .where(
+                and(
+                  eq(schema.user.organizationId, organizationId),
+                  eq(schema.user.disabled, false),
+                ),
+              ),
+          ),
+          queryEffect(
+            db
+              .select({
+                groupId: schema.groupDevice.groupId,
+                deviceId: schema.groupDevice.deviceId,
+              })
+              .from(schema.groupDevice)
+              .innerJoin(
+                schema.enterpriseGroup,
+                eq(schema.enterpriseGroup.id, schema.groupDevice.groupId),
+              )
+              .where(eq(schema.enterpriseGroup.organizationId, organizationId)),
+          ),
+          queryEffect(
+            db
+              .select({
+                groupId: schema.groupExclusion.groupId,
+                target: schema.groupExclusion.target,
+                targetId: schema.groupExclusion.targetId,
+              })
+              .from(schema.groupExclusion)
+              .innerJoin(
+                schema.enterpriseGroup,
+                eq(schema.enterpriseGroup.id, schema.groupExclusion.groupId),
+              )
+              .where(eq(schema.enterpriseGroup.organizationId, organizationId)),
+          ),
+          queryEffect(
+            db
+              .select({
+                groupId: schema.groupPolicy.groupId,
+                policyId: schema.groupPolicy.policyId,
+                mode: schema.groupPolicy.mode,
+              })
+              .from(schema.groupPolicy)
+              .innerJoin(
+                schema.enterpriseGroup,
+                eq(schema.enterpriseGroup.id, schema.groupPolicy.groupId),
+              )
+              .where(eq(schema.enterpriseGroup.organizationId, organizationId)),
+          ),
+          queryEffect(
+            db
+              .select({
+                deviceId: schema.devicePolicy.deviceId,
+                policyId: schema.devicePolicy.policyId,
+                mode: schema.devicePolicy.mode,
+              })
+              .from(schema.devicePolicy)
+              .innerJoin(schema.device, eq(schema.device.id, schema.devicePolicy.deviceId))
+              .where(eq(schema.device.organizationId, organizationId)),
+          ),
+          queryEffect(
+            db
+              .select({
+                deviceId: schema.deviceUser.deviceId,
+                userId: schema.deviceUser.userId,
+              })
+              .from(schema.deviceUser)
+              .where(eq(schema.deviceUser.organizationId, organizationId)),
+          ),
+          queryEffect(
+            db
+              .select({
+                groupId: schema.userGroupMember.groupId,
+                userId: schema.userGroupMember.userId,
+              })
+              .from(schema.userGroupMember)
+              .innerJoin(schema.userGroup, eq(schema.userGroup.id, schema.userGroupMember.groupId))
+              .where(eq(schema.userGroup.organizationId, organizationId)),
+          ),
+          queryEffect(
+            db
+              .select({
+                userId: schema.userPolicy.userId,
+                policyId: schema.userPolicy.policyId,
+                mode: schema.userPolicy.mode,
+              })
+              .from(schema.userPolicy)
+              .where(eq(schema.userPolicy.organizationId, organizationId)),
+          ),
+          queryEffect(
+            db
+              .select({
+                groupId: schema.userGroupPolicy.groupId,
+                policyId: schema.userGroupPolicy.policyId,
+                mode: schema.userGroupPolicy.mode,
+              })
+              .from(schema.userGroupPolicy)
+              .where(eq(schema.userGroupPolicy.organizationId, organizationId)),
+          ),
+        ],
+        { concurrency: "unbounded" },
+      );
+
+      const policyIds = new Set(policies.map((policy) => policy.id));
+      const groupIds = new Set(groups.map((group) => group.id));
+      const userGroupIds = new Set(userGroups.map((group) => group.id));
+      const deviceIds = new Set(devices.map((device) => device.id));
+      const userIds = new Set(users.map((user) => user.id));
+
+      const groupDeviceExclusions = new Set(
+        groupExclusionRows
+          .filter((row) => row.target === "device")
+          .map((row) => row.groupId + ":" + row.targetId),
+      );
+
+      const groupMembers = groupDeviceRows.filter(
+        (row) =>
+          groupIds.has(row.groupId) &&
+          deviceIds.has(row.deviceId) &&
+          !groupDeviceExclusions.has(row.groupId + ":" + row.deviceId),
+      );
+
+      const linkedUsers = deviceUserRows.filter(
+        (row) => deviceIds.has(row.deviceId) && userIds.has(row.userId),
+      );
+
+      const configurationRows = policyIds.size
+        ? yield* queryEffect(
+            db
+              .select({
+                policyId: schema.configuration.policyId,
+                kind: schema.configuration.kind,
+                scope: schema.configuration.scope,
+                data: schema.configuration.data,
+              })
+              .from(schema.configuration)
+              .where(
+                and(
+                  inArray(schema.configuration.policyId, [...policyIds]),
+                  eq(schema.configuration.kind, WINDOWS_UPDATE_CONFIGURATION_KIND),
+                ),
+              ),
+          )
+        : [];
+
+      const configurations = configurationRows.flatMap((configuration) => {
+        const data = Option.getOrUndefined(
+          Schema.decodeUnknownOption(Schema.Json)(configuration.data),
+        );
+
+        return data === undefined ? [] : [{ ...configuration, data }];
+      });
+
+      const input = {
+        policies,
+        configurations,
+        devices: devices.map((device) => ({ ...device, proto: "win" as const })),
+        groups,
+        groupAssignments: groupPolicyRows
+          .filter((row) => groupIds.has(row.groupId) && policyIds.has(row.policyId))
+          .map((row) => ({
+            groupId: row.groupId,
+            policyId: row.policyId,
+            mode: row.mode === "exclude" ? ("exclude" as const) : ("include" as const),
+          })),
+        groupMembers,
+        groupUserExclusions: groupExclusionRows
+          .filter((row) => row.target === "user" && groupIds.has(row.groupId))
+          .map((row) => ({ groupId: row.groupId, userId: row.targetId })),
+        deviceAssignments: devicePolicyRows
+          .filter((row) => deviceIds.has(row.deviceId) && policyIds.has(row.policyId))
+          .map((row) => ({
+            deviceId: row.deviceId,
+            policyId: row.policyId,
+            mode: row.mode === "exclude" ? ("exclude" as const) : ("include" as const),
+          })),
+        users,
+        deviceUsers: linkedUsers,
+        userGroups,
+        userGroupMembers: userGroupMemberRows.filter(
+          (row) => userGroupIds.has(row.groupId) && userIds.has(row.userId),
+        ),
+        userAssignments: userPolicyRows.filter((row) => policyIds.has(row.policyId)),
+        userGroupAssignments: userGroupPolicyRows.filter(
+          (row) => userGroupIds.has(row.groupId) && policyIds.has(row.policyId),
+        ),
+      };
+
+      return {
+        devices,
+        effective: resolveEffectivePoliciesForDevices(input, input.devices),
+      };
+    });
+
+  /** The Windows settings payload plus target progress, shared by GET/PATCH. */
+  const windowsUpdatePolicyResponse = (
+    organizationId: string,
+    rules: ReadonlyArray<OsPolicyRule>,
+  ) =>
+    Effect.gen(function* () {
+      const row = yield* loadWindowsUpdatePolicyRow(organizationId);
+      const rule = rules.find((entry) => entry.platform === "windows") ?? null;
+      const settings = row
+        ? windowsUpdateSettingsFromRow(row)
+        : windowsUpdateSettingsDefaultsForRule(rule);
+
+      // Most tenants have no scoped ring. Keep that path to one grouped read
+      // instead of loading the assignment graph and resolving every device.
+      const scopedConfiguration = yield* queryEffect(
+        db
+          .select({ policyId: schema.configuration.policyId })
+          .from(schema.configuration)
+          .innerJoin(schema.policy, eq(schema.policy.id, schema.configuration.policyId))
+          .where(
+            and(
+              eq(schema.policy.organizationId, organizationId),
+              eq(schema.configuration.kind, WINDOWS_UPDATE_CONFIGURATION_KIND),
+            ),
+          )
+          .limit(1),
+      );
+
+      if (scopedConfiguration.length === 0) {
+        const grouped = settings.featureTargetVersion
+          ? yield* queryEffect(
+              db
+                .select({
+                  osVersion: schema.device.osVersion,
+                  osBuild: schema.device.osBuild,
+                  value: count(),
+                })
+                .from(schema.device)
+                .where(
+                  and(
+                    eq(schema.device.organizationId, organizationId),
+                    eq(schema.device.proto, "win"),
+                    eq(schema.device.status, "enrolled"),
+                  ),
+                )
+                .groupBy(schema.device.osVersion, schema.device.osBuild),
+            )
+          : [];
+
+        const buckets = grouped.map((device) => ({
+          osVersion: device.osVersion,
+          osBuild: device.osBuild,
+          count: Number(device.value) || 0,
+        }));
+        const progress = windowsFeatureTargetProgress(buckets, settings);
+
+        return {
+          settings: windowsUpdateSettingsPayload(settings),
+          updatedAt: row ? row.updatedAt.toISOString() : null,
+          applies: rule?.enforcement === "enforce",
+          capability: WINDOWS_UPDATE_CAPABILITY,
+          featureTarget: progress,
+          featureTargets: progress
+            ? [
+                {
+                  source: "default" as const,
+                  policyId: null,
+                  policyName: null,
+                  priority: null,
+                  ...progress,
+                  versions: windowsFeatureTargetVersionBuckets(buckets, settings),
+                },
+              ]
+            : [],
+        };
+      }
+
+      const { devices, effective } = yield* windowsUpdateRingsForFleet(organizationId);
+
+      type Ring = {
+        source: "default" | "scoped";
+        policyId: string | null;
+        policyName: string | null;
+        priority: number | null;
+        settings: typeof settings;
+        devices: Map<string, { osVersion: string | null; osBuild: string | null; count: number }>;
+      };
+
+      const rings = new Map<string, Ring>();
+      const defaultRing: Ring = {
+        source: "default",
+        policyId: null,
+        policyName: null,
+        priority: null,
+        settings,
+        devices: new Map(),
+      };
+
+      for (const device of devices) {
+        const configuration = effective
+          .get(device.id)
+          ?.configurations.find((entry) => entry.kind === WINDOWS_UPDATE_CONFIGURATION_KIND);
+
+        const scoped = configuration
+          ? windowsUpdateSettingsFromConfiguration(configuration.data)
+          : null;
+
+        const key = scoped && configuration ? configuration.policyId : "default";
+        let ring = rings.get(key);
+
+        if (!ring) {
+          ring =
+            scoped && configuration
+              ? {
+                  source: "scoped",
+                  policyId: configuration.policyId,
+                  policyName: configuration.policyName,
+                  priority: configuration.priority,
+                  settings: scoped,
+                  devices: new Map(),
+                }
+              : defaultRing;
+
+          rings.set(key, ring);
+        }
+
+        if (!ring.settings.featureTargetVersion) continue;
+
+        const bucketKey = (device.osVersion ?? "") + "\u0000" + (device.osBuild ?? "");
+        const existing = ring.devices.get(bucketKey);
+
+        if (existing) existing.count += 1;
+        else
+          ring.devices.set(bucketKey, {
+            osVersion: device.osVersion,
+            osBuild: device.osBuild,
+            count: 1,
+          });
+      }
+
+      const featureTargets = [...rings.values()]
+        .filter((ring) => ring.settings.featureTargetVersion)
+        .sort((left, right) => {
+          if (left.source !== right.source) return left.source === "default" ? -1 : 1;
+
+          const priority = (right.priority ?? 0) - (left.priority ?? 0);
+
+          if (priority !== 0) return priority;
+
+          return (left.policyName ?? "").localeCompare(right.policyName ?? "");
+        })
+        .flatMap((ring) => {
+          const buckets = [...ring.devices.values()];
+          const progress = windowsFeatureTargetProgress(buckets, ring.settings);
+
+          if (!progress) return [];
+
+          return [
+            {
+              source: ring.source,
+              policyId: ring.policyId,
+              policyName: ring.policyName,
+              priority: ring.priority,
+              ...progress,
+              versions: windowsFeatureTargetVersionBuckets(buckets, ring.settings),
+            },
+          ];
+        });
+
+      const defaultProgress =
+        windowsFeatureTargetProgress([...defaultRing.devices.values()], defaultRing.settings) ??
+        null;
+
+      return {
+        settings: windowsUpdateSettingsPayload(settings),
+        updatedAt: row ? row.updatedAt.toISOString() : null,
+        applies: rule?.enforcement === "enforce",
+        capability: WINDOWS_UPDATE_CAPABILITY,
+        featureTarget: defaultProgress,
+        featureTargets,
+      };
+    });
+
+  /**
+   * Tenant-wide application usage and licence compliance.
+   *
+   * Installed inventory is aggregated in SQL by bundle and platform; usage is
+   * read for the two report windows. Only the comparison runs in TypeScript, so
+   * the response is bounded by distinct applications rather than fleet size.
+   */
+  const softwareComplianceReportFor = (
+    organization: {
+      readonly id: string;
+      readonly applicationUsageEnabled?: boolean | null;
+      readonly applicationUsageRetentionDays?: number | null;
+    },
+    at: Date,
+  ) => loadSoftwareComplianceReport(db, organization, at);
   /** ADE setup state for a page of devices, keyed by device id. */
   const deviceSetupStateFor = (deviceIds: ReadonlyArray<string>) =>
     Effect.gen(function* () {
@@ -16306,6 +16832,21 @@ const createEnterpriseServiceImpl = ({
           }
         }
 
+        if (body.applicationUsageRetentionDays !== undefined) {
+          const days = body.applicationUsageRetentionDays;
+
+          if (
+            !Number.isFinite(days) ||
+            days < APPLICATION_USAGE_MIN_RETENTION_DAYS ||
+            days > APPLICATION_USAGE_MAX_RETENTION_DAYS
+          )
+            return yield* Effect.fail(
+              new EnterpriseBadRequest({
+                message: `Usage retention must be between ${APPLICATION_USAGE_MIN_RETENTION_DAYS} and ${APPLICATION_USAGE_MAX_RETENTION_DAYS} days.`,
+              }),
+            );
+        }
+
         if (body.slug) {
           const claimed = yield* db.query.organization.findFirst({
             where: { slug: body.slug },
@@ -16342,6 +16883,11 @@ const createEnterpriseServiceImpl = ({
             appStoreRegion,
             autoUnlinkUnavailableApplications: body.autoUnlinkUnavailableApplications,
             localAccountHealthEnabled: body.localAccountHealthEnabled,
+            applicationUsageEnabled: body.applicationUsageEnabled,
+            applicationUsageRetentionDays:
+              body.applicationUsageRetentionDays === undefined
+                ? undefined
+                : Math.trunc(body.applicationUsageRetentionDays),
             appleWatchEnrollmentEnabled: body.appleWatchEnrollmentEnabled,
             localAdminRotationDays: body.localAdminRotationDays,
             updatedAt: now(),
@@ -28678,6 +29224,366 @@ const createEnterpriseServiceImpl = ({
 
         return tenantOsPolicyResponse(yield* loadOsPolicyRules(ctx.organization.id));
       }),
+    getWindowsUpdatePolicy: (request, tenantId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+
+        return yield* windowsUpdatePolicyResponse(
+          ctx.organization.id,
+          yield* loadOsPolicyRules(ctx.organization.id),
+        );
+      }),
+    patchWindowsUpdatePolicy: (request, tenantId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+        yield* requireStepUp(auth, request, origin, "device-command");
+
+        const payloadProblem = windowsUpdatePayloadProblem(
+          payload as UpdateWindowsUpdatePolicyRequest,
+        );
+
+        if (payloadProblem)
+          return yield* Effect.fail(new EnterpriseBadRequest({ message: payloadProblem }));
+
+        const settings = windowsUpdateSettingsFromPayload(
+          payload as UpdateWindowsUpdatePolicyRequest,
+        );
+
+        if (!settings)
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message: "A date in the Windows update policy is invalid.",
+            }),
+          );
+
+        const problem = windowsUpdatePolicyProblem(settings, now());
+
+        if (problem) return yield* Effect.fail(new EnterpriseBadRequest({ message: problem }));
+
+        const timestamp = now();
+
+        yield* db
+          .insert(schema.windowsUpdatePolicy)
+          .values({
+            organizationId: ctx.organization.id,
+            qualityDeferralDays: settings.qualityDeferralDays,
+            qualityDeadlineDays: settings.qualityDeadlineDays,
+            qualityGraceDays: settings.qualityGraceDays,
+            qualityPauseUntil: settings.qualityPauseUntil,
+            featureTargetVersion: settings.featureTargetVersion,
+            featureTargetProduct: settings.featureTargetProduct,
+            featureDeferralDays: settings.featureDeferralDays,
+            featureDeadlineDays: settings.featureDeadlineDays,
+            featureGraceDays: settings.featureGraceDays,
+            featureRolloutStartAt: settings.featureRolloutStartAt,
+            featurePauseUntil: settings.featurePauseUntil,
+            driverMode: settings.driverMode,
+            expediteKbId: settings.expedite?.kbId ?? null,
+            expediteStartsAt: settings.expedite?.startsAt ?? null,
+            expediteEndsAt: settings.expedite?.endsAt ?? null,
+            expediteDeadlineDays: settings.expedite?.deadlineDays ?? null,
+            createdAt: timestamp,
+            updatedAt: timestamp,
+          })
+          .onDuplicateKeyUpdate({
+            set: {
+              qualityDeferralDays: settings.qualityDeferralDays,
+              qualityDeadlineDays: settings.qualityDeadlineDays,
+              qualityGraceDays: settings.qualityGraceDays,
+              qualityPauseUntil: settings.qualityPauseUntil,
+              featureTargetVersion: settings.featureTargetVersion,
+              featureTargetProduct: settings.featureTargetProduct,
+              featureDeferralDays: settings.featureDeferralDays,
+              featureDeadlineDays: settings.featureDeadlineDays,
+              featureGraceDays: settings.featureGraceDays,
+              featureRolloutStartAt: settings.featureRolloutStartAt,
+              featurePauseUntil: settings.featurePauseUntil,
+              driverMode: settings.driverMode,
+              expediteKbId: settings.expedite?.kbId ?? null,
+              expediteStartsAt: settings.expedite?.startsAt ?? null,
+              expediteEndsAt: settings.expedite?.endsAt ?? null,
+              expediteDeadlineDays: settings.expedite?.deadlineDays ?? null,
+              updatedAt: timestamp,
+            },
+          });
+
+        yield* audit(
+          ctx,
+          "tenant.windows_update_policy_updated",
+          "organization",
+          ctx.organization.id,
+          {
+            featureTargetVersion: settings.featureTargetVersion,
+            driverMode: settings.driverMode,
+            expediteKbId: settings.expedite?.kbId ?? null,
+          },
+        );
+
+        return yield* windowsUpdatePolicyResponse(
+          ctx.organization.id,
+          yield* loadOsPolicyRules(ctx.organization.id),
+        );
+      }),
+    getSoftwareCompliance: (request, tenantId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+
+        return yield* softwareComplianceReportFor(ctx.organization, now());
+      }),
+    getApplicationCompliance: (request, tenantId, applicationId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+        const report = yield* softwareComplianceReportFor(ctx.organization, now());
+        const application =
+          report.applications.find(
+            (row) => row.applicationId.toLowerCase() === applicationId.toLowerCase(),
+          ) ?? null;
+        const licence = application?.licence
+          ? (report.licences.find((row) => row.id === application.licence!.id) ?? null)
+          : null;
+
+        return { application, licence };
+      }),
+    exportSoftwareCompliance: (request, tenantId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+        const report = yield* softwareComplianceReportFor(ctx.organization, now());
+
+        return softwareComplianceCsv(report);
+      }),
+    createLicensedSoftware: (request, tenantId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+
+        const input = payload as LicensedSoftwareInput;
+        const problem = licensedSoftwareProblem(input);
+
+        if (problem) return yield* Effect.fail(new EnterpriseBadRequest({ message: problem }));
+
+        const id = crypto.randomUUID();
+        const timestamp = now();
+
+        yield* db.insert(schema.licensedSoftware).values({
+          id,
+          organizationId: ctx.organization.id,
+          ...licensedSoftwareInput(input),
+          createdByAccountId: ctx.account.id,
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        });
+
+        yield* audit(ctx, "licensed_software.created", "licensed_software", id, {
+          name: input.name.trim(),
+          platform: input.platform,
+          seatsOwned: input.seatsOwned,
+        });
+
+        return { id };
+      }).pipe(
+        Effect.catchIf(isDuplicateKeyError, () =>
+          Effect.fail(
+            new EnterpriseConflict({
+              message:
+                "A licence record already exists for this title and identifier in this tenant.",
+            }),
+          ),
+        ),
+      ),
+    patchLicensedSoftware: (request, tenantId, id, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+
+        const existing = yield* queryEffect(
+          db
+            .select()
+            .from(schema.licensedSoftware)
+            .where(
+              and(
+                eq(schema.licensedSoftware.id, id),
+                eq(schema.licensedSoftware.organizationId, ctx.organization.id),
+              ),
+            )
+            .limit(1),
+        ).pipe(Effect.map((rows) => rows[0] ?? null));
+
+        if (!existing)
+          return yield* Effect.fail(
+            new EnterpriseNotFound({ message: "Licensed software not found" }),
+          );
+
+        const input = payload as LicensedSoftwareInput;
+        const problem = licensedSoftwareProblem(input);
+
+        if (problem) return yield* Effect.fail(new EnterpriseBadRequest({ message: problem }));
+
+        yield* db
+          .update(schema.licensedSoftware)
+          .set({
+            ...licensedSoftwareInput(input),
+            updatedAt: now(),
+          })
+          .where(
+            and(
+              eq(schema.licensedSoftware.id, id),
+              eq(schema.licensedSoftware.organizationId, ctx.organization.id),
+            ),
+          );
+
+        yield* audit(ctx, "licensed_software.updated", "licensed_software", id, {
+          name: input.name.trim(),
+          seatsOwned: input.seatsOwned,
+        });
+
+        return { status: "ok" as const };
+      }).pipe(
+        Effect.catchIf(isDuplicateKeyError, () =>
+          Effect.fail(
+            new EnterpriseConflict({
+              message:
+                "Another licence record already uses this title and identifier in this tenant.",
+            }),
+          ),
+        ),
+      ),
+    deleteLicensedSoftware: (request, tenantId, id) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+
+        const existing = yield* queryEffect(
+          db
+            .select()
+            .from(schema.licensedSoftware)
+            .where(
+              and(
+                eq(schema.licensedSoftware.id, id),
+                eq(schema.licensedSoftware.organizationId, ctx.organization.id),
+              ),
+            )
+            .limit(1),
+        ).pipe(Effect.map((rows) => rows[0] ?? null));
+
+        if (!existing)
+          return yield* Effect.fail(
+            new EnterpriseNotFound({ message: "Licensed software not found" }),
+          );
+
+        yield* db
+          .delete(schema.licensedSoftware)
+          .where(
+            and(
+              eq(schema.licensedSoftware.id, id),
+              eq(schema.licensedSoftware.organizationId, ctx.organization.id),
+            ),
+          );
+
+        yield* audit(ctx, "licensed_software.deleted", "licensed_software", id, {
+          name: existing.name,
+        });
+
+        return { status: "ok" as const };
+      }),
+    reportApplicationUsage: (request, payload) =>
+      Effect.gen(function* () {
+        if (!authSecret)
+          return yield* Effect.fail(
+            new EnterpriseInternal({
+              message: "Application usage reports require a configured AUTH_SECRET.",
+            }),
+          );
+
+        const header = request.headers.authorization;
+
+        const token = header?.toLowerCase().startsWith("bearer ")
+          ? header.slice(7).trim()
+          : undefined;
+
+        if (!token)
+          return yield* Effect.fail(new EnterpriseUnauthorized({ message: "Unauthorized" }));
+
+        const deviceId = yield* Effect.promise(() => verifyScriptAgentToken(token, authSecret));
+
+        if (!deviceId)
+          return yield* Effect.fail(new EnterpriseUnauthorized({ message: "Unauthorized" }));
+
+        const device = yield* db.query.device.findFirst({ where: { id: deviceId } });
+
+        if (!device || device.status !== "enrolled")
+          return yield* Effect.fail(new EnterpriseUnauthorized({ message: "Unauthorized" }));
+
+        // Only macOS has a usage sampler. Accepting a report from a platform
+        // Mattrax does not sample would make the capability table a lie and
+        // could turn "no telemetry" into a fabricated usage figure.
+        if (device.proto !== "apple" || !(device.osEdition ?? "").toLowerCase().startsWith("mac"))
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message:
+                "Application usage is reported by the macOS agent only. Windows, Android and iOS/iPadOS do not report foreground usage.",
+            }),
+          );
+
+        const normalised = normaliseApplicationUsageReport(payload, now());
+
+        if ("problem" in normalised)
+          return yield* Effect.fail(new EnterpriseBadRequest({ message: normalised.problem }));
+
+        const organization = yield* db.query.organization.findFirst({
+          where: { id: device.organizationId },
+        });
+
+        if (!organization)
+          return yield* Effect.fail(new EnterpriseUnauthorized({ message: "Unauthorized" }));
+
+        if (organization.applicationUsageEnabled === false)
+          return {
+            status: "ok" as const,
+            day: normalised.report.day,
+            stored: 0,
+            disabled: true,
+          };
+
+        const timestamp = now();
+        // Only the macOS branch above reaches here.
+        const platform = "apple" as const;
+
+        // A report is the whole day for this device. Delete the day first so an
+        // app omitted from a retry cannot linger, then insert in bounded
+        // chunks. The transaction keeps a failed insert from leaving a partial
+        // day behind.
+        yield* db.transaction((tx) =>
+          Effect.gen(function* () {
+            yield* tx
+              .delete(schema.applicationUsageDaily)
+              .where(
+                and(
+                  eq(schema.applicationUsageDaily.organizationId, device.organizationId),
+                  eq(schema.applicationUsageDaily.deviceId, device.id),
+                  eq(schema.applicationUsageDaily.day, normalised.report.day),
+                ),
+              );
+
+            const rows = normalised.report.rows.map((row) => ({
+              deviceId: device.id,
+              organizationId: device.organizationId,
+              bundleId: row.applicationId,
+              name: row.name,
+              platform,
+              day: normalised.report.day,
+              activeSeconds: row.activeSeconds,
+              lastReportedAt: timestamp,
+            }));
+
+            for (let index = 0; index < rows.length; index += 100)
+              yield* tx.insert(schema.applicationUsageDaily).values(rows.slice(index, index + 100));
+          }),
+        );
+
+        return {
+          status: "ok" as const,
+          day: normalised.report.day,
+          stored: normalised.report.rows.length,
+          disabled: false,
+        };
+      }),
     getOsFleet: (request, tenantId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
@@ -35570,7 +36476,12 @@ const createEnterpriseServiceImpl = ({
             }),
           );
 
-        return yield* runDashboardQuery(db, ctx.organization.id, payload);
+        return yield* runDashboardQuery(
+          db,
+          ctx.organization.id,
+          payload,
+          hasPermission(ctx.permissions, "applications.read"),
+        );
       }),
     queryDashboardBatch: (request, tenantId, payload: DashboardQueryBatchRequest) =>
       Effect.gen(function* () {
@@ -35586,7 +36497,13 @@ const createEnterpriseServiceImpl = ({
             }),
           );
 
-        return yield* runDashboardQueryBatch(db, ctx.organization.id, payload.queries);
+        return yield* runDashboardQueryBatch(
+          db,
+          ctx.organization.id,
+          payload.queries,
+          undefined,
+          hasPermission(ctx.permissions, "applications.read"),
+        );
       }),
     getTenantOverview: (request, tenantId) =>
       Effect.gen(function* () {
@@ -35651,10 +36568,8 @@ const createEnterpriseServiceImpl = ({
         // Patch compliance is patch-management data, not ordinary dashboard
         // data. A dashboards-only role still gets its patches: they render an
         // empty patch widget instead of leaking title/version state.
-        const overviewQueries: ReadonlyArray<DashboardQueryRequest> = hasPermission(
-          ctx.permissions,
-          "applications.read",
-        )
+        const canReadApplications = hasPermission(ctx.permissions, "applications.read");
+        const overviewQueries: ReadonlyArray<DashboardQueryRequest> = canReadApplications
           ? queries
           : queries.map((query) =>
               query.dataset === "patch"
@@ -35673,6 +36588,7 @@ const createEnterpriseServiceImpl = ({
           ctx.organization.id,
           overviewQueries,
           snapshots,
+          canReadApplications,
         );
 
         return {
@@ -39442,6 +40358,60 @@ export const enterpriseOsPolicyHandlers = (
     )
     .handle("getOsFleet", ({ request, params }) =>
       Effect.flatMap(EnterpriseService, (service) => service.getOsFleet(request, params.tenantId)),
+    )
+    .handle("getWindowsUpdatePolicy", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getWindowsUpdatePolicy(request, params.tenantId),
+      ),
+    )
+    .handle("patchWindowsUpdatePolicy", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.patchWindowsUpdatePolicy(request, params.tenantId, payload),
+      ),
+    );
+
+/** Application usage and software licence compliance. */
+export const softwareComplianceHandlers = (
+  handlers: HttpApiBuilder.Handlers.FromGroup<typeof softwareComplianceApi>,
+) =>
+  handlers
+    .handle("getApplicationCompliance", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getApplicationCompliance(request, params.tenantId, params.applicationId),
+      ),
+    )
+    .handle("getSoftwareCompliance", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getSoftwareCompliance(request, params.tenantId),
+      ),
+    )
+    .handleRaw("exportSoftwareCompliance", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        Effect.map(service.exportSoftwareCompliance(request, params.tenantId), (body: string) =>
+          HttpServerResponse.text(body, {
+            contentType: "text/csv; charset=utf-8",
+            headers: exportHeaders(
+              `software-licences-${new Date().toISOString().slice(0, 10)}.csv`,
+              { rowCount: body.split("\n").length - 1, truncated: false },
+            ),
+          }),
+        ),
+      ),
+    )
+    .handle("createLicensedSoftware", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.createLicensedSoftware(request, params.tenantId, payload),
+      ),
+    )
+    .handle("patchLicensedSoftware", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.patchLicensedSoftware(request, params.tenantId, params.id, payload),
+      ),
+    )
+    .handle("deleteLicensedSoftware", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.deleteLicensedSoftware(request, params.tenantId, params.id),
+      ),
     );
 
 /**
@@ -41447,6 +42417,15 @@ export const scriptAgentHandlers = (
         service.reportWindowsActivation(request, payload),
       ),
     );
+
+export const applicationUsageAgentHandlers = (
+  handlers: HttpApiBuilder.Handlers.FromGroup<typeof applicationUsageAgentApi>,
+) =>
+  handlers.handle("reportApplicationUsage", ({ request, payload }) =>
+    Effect.flatMap(EnterpriseService, (service) =>
+      service.reportApplicationUsage(request, payload),
+    ),
+  );
 
 /** Durable tenant job status/artifact handlers; registered as their own group. */
 export const enterpriseJobHandlers = (

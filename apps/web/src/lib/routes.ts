@@ -341,6 +341,7 @@ export const routes = {
       newApplication: () => `${base}/applications/new`,
       application: (applicationId: string) => `${base}/applications/${segment(applicationId)}`,
       softwareCatalogue: () => `${base}/applications/catalogue`,
+      softwareLicences: () => `${base}/applications/licences`,
       softwareCatalogueTitle: (titleId: string) =>
         `${base}/applications/catalogue/${segment(titleId)}`,
       scripts: () => `${base}/scripts`,

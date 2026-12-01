@@ -1103,6 +1103,12 @@ export {
 
 export type { DeviceActivityPage } from "./Device/deviceActivity.ts";
 
+export {
+  loadSoftwareComplianceOrganization,
+  loadSoftwareComplianceReport,
+} from "./Software/complianceReport.ts";
+export type { SoftwareComplianceOrganization } from "./Software/complianceReport.ts";
+
 export type { RecoveryRequestResult, RecoveryVerifyResult } from "./Account/recovery.ts";
 
 export type { TenantBundleRestoreResult, TenantRestoreResult } from "./Tenant/tenantRestore.ts";

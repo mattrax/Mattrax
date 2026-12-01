@@ -33,6 +33,7 @@ import { enterpriseWindowsApi } from "./WindowsApi.js";
 import { fleetMigrationApi } from "./MigrationApi.js";
 import { restrictedSoftwareAgentApi, restrictedSoftwareApi } from "./RestrictedSoftwareApi.js";
 import { scriptAgentApi, scriptApi } from "./ScriptApi.js";
+import { applicationUsageAgentApi, softwareComplianceApi } from "./SoftwareComplianceApi.js";
 
 export * from "./AccountApi.js";
 
@@ -78,6 +79,8 @@ export * from "./RestrictedSoftwareApi.js";
 
 export * from "./PatchPolicyApi.js";
 
+export * from "./SoftwareComplianceApi.js";
+
 export * from "./MigrationApi.js";
 
 export * from "./ApprovalApi.js";
@@ -107,6 +110,7 @@ export const enterpriseHttpApi: HttpApi.HttpApi<
   | typeof enterpriseSoftwareCatalogueApi
   | typeof enterpriseWindowsApi
   | typeof enterpriseApprovalApi
+  | typeof softwareComplianceApi
   | typeof enterpriseJobApi
   | typeof enterpriseVppUserApi
 > = HttpApi.make("MattraxEnterprise")
@@ -129,6 +133,7 @@ export const enterpriseHttpApi: HttpApi.HttpApi<
   .add(enterpriseSoftwareCatalogueApi)
   .add(enterpriseWindowsApi)
   .add(enterpriseApprovalApi)
+  .add(softwareComplianceApi)
   .add(enterpriseJobApi)
   .add(enterpriseVppUserApi);
 
@@ -157,6 +162,7 @@ export const enterpriseApiRoot: HttpApi.HttpApi<
   | typeof restrictedSoftwareApi
   | typeof restrictedSoftwareAgentApi
   | typeof patchPolicyApi
+  | typeof applicationUsageAgentApi
   | typeof authHttpGroup
 > = HttpApi.make("Mattrax")
   .addHttpApi(enterpriseHttpApi)
@@ -167,6 +173,7 @@ export const enterpriseApiRoot: HttpApi.HttpApi<
     restrictedSoftwareApi,
     restrictedSoftwareAgentApi,
     patchPolicyApi,
+    applicationUsageAgentApi,
   )
   .add(authHttpGroup);
 
@@ -255,6 +262,7 @@ export type EnterpriseClient = HttpApiClient.Client<typeof enterpriseAccountApi>
   HttpApiClient.Client<typeof enterpriseSoftwareCatalogueApi> &
   HttpApiClient.Client<typeof enterpriseWindowsApi> &
   HttpApiClient.Client<typeof enterpriseApprovalApi> &
+  HttpApiClient.Client<typeof softwareComplianceApi> &
   HttpApiClient.Client<typeof enterpriseJobApi> &
   HttpApiClient.Client<typeof enterpriseVppUserApi>;
 

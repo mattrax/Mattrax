@@ -83,6 +83,12 @@ enum AgentCommand {
     /// Run a compiled TypeScript body from stdin (the script runtime).
     #[command(name = "js", hide = true)]
     Js,
+
+    /// Print one foreground-application sample as JSON. Used by the daemon
+    /// through launchctl asuser when its system context cannot see the user's
+    /// WindowServer session.
+    #[command(name = "usage-sample")]
+    UsageSample,
 }
 
 fn main() -> ExitCode {
@@ -115,6 +121,10 @@ fn main() -> ExitCode {
         Command::Agent { command } => match command {
             AgentCommand::Once => {
                 Agent::system().run_once();
+                ExitCode::SUCCESS
+            }
+            AgentCommand::UsageSample => {
+                mattraxd::usage::print_current_sample();
                 ExitCode::SUCCESS
             }
             AgentCommand::Run => Agent::system().run_forever(),
