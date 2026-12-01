@@ -39,16 +39,32 @@ Authorization: Bearer <device token>
 The bearer token is the signed agent token already used by the script channel,
 so a device can only report for itself.
 
-The endpoint accepts authenticated macOS devices only. This build ships no
-sampler, so an operator must provide one before usage appears. A report from
-Windows, Android or iOS/iPadOS is rejected: storing one would turn "no
-telemetry" into a fabricated usage figure.
+The endpoint accepts authenticated macOS devices only. The mattraxd agent
+ships the sampler: it reads the frontmost application every 15 seconds, keeps
+active seconds per bundle id per day in a private bounded state file, and
+reports each completed UTC day. A report from Windows, Android or iOS/iPadOS is
+rejected: storing one would turn "no telemetry" into a fabricated usage figure.
+
+The sampler only reports bundle ids on its whitelist: the identifiers delivered
+in an optional `com.mattrax.application-usage` profile, or the app bundles
+installed in the standard application roots when that payload is absent. Helper
+processes, background agents and `loginwindow` are therefore never reported.
+Sampling pauses while the screen is asleep or the user is idle for five minutes,
+and elapsed time comes from a monotonic clock with a per-sample cap, so a clock
+change or a suspended machine cannot fabricate usage. A backwards clock at
+midnight merges into the existing pending day instead of double-counting.
+
+The agent reads its server URL and device token from the optional usage payload
+or, when that is absent, from an installed script or restricted-software profile
+for the same device. A tenant with no agent credentials reports nothing and the
+page keeps saying usage is unknown rather than zero. Local tests and self-hosted
+deployments can also set `MATTRAX_APPLICATION_USAGE=off` on the device.
 
 ## What each platform reports
 
 | Platform | Usage | Why |
 | --- | --- | --- |
-| macOS | Ingestion ready; no sampler ships | The server contract accepts a frontmost-application aggregate, but this build does not include a macOS sampler. A tenant with no reporting device sees usage as unknown, not zero. |
+| macOS | Yes, by `mattraxd` | The agent samples the frontmost application's bundle id and reports daily active seconds. An opted-out tenant or a device without agent credentials sees usage as unknown, not zero. |
 | Windows | No | Inventory reports installed applications, not foreground time, and no Windows usage sampler ships yet. The report shows usage as unavailable, not zero. |
 | Android | No | The Android Management API reports install and state information, not foreground usage. Mattrax does not request usage access. |
 | iOS/iPadOS | No | No endpoint agent runs on those platforms. |

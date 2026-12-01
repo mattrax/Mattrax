@@ -588,7 +588,7 @@ pub fn find_bundle_paths(identifier: &str, roots: &[PathBuf], by_bundle_id: bool
         .collect()
 }
 
-fn bundle_snapshot(roots: &[PathBuf]) -> Vec<BundleSnapshot> {
+pub(crate) fn bundle_snapshot(roots: &[PathBuf]) -> Vec<BundleSnapshot> {
     let mut found = Vec::new();
 
     for root in roots {

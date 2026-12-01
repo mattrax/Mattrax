@@ -54,7 +54,7 @@ export const APPLICATION_USAGE_CAPABILITIES: ReadonlyArray<ApplicationUsageCapab
     label: "macOS",
     reportsUsage: true,
     reason:
-      "The macOS usage ingestion contract is implemented, but no macOS sampler ships in this build. Reports contain only active seconds per bundle id per day, never window titles or document names. Usage stays unknown until a device actually reports.",
+      "The mattraxd agent samples the frontmost application every 15 seconds and reports active seconds per bundle id per day. It pauses while the screen is asleep or the user is idle, and never sends window titles or document names. Usage stays unknown until a device with agent credentials actually reports.",
   },
   {
     platform: "windows",
