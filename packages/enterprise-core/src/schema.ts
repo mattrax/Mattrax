@@ -4149,6 +4149,39 @@ export const enterpriseGroup = mysqlTable(
 );
 
 /**
+ * One member's sidebar layout for one tenant.
+ *
+ * The preference is personal, not tenant data: `order` lists the built-in
+ * sections in the main rail and `pinned` lists the tokens in the pinned area
+ * (`section:<id>` or `dashboard:<id>`). A missing row means the default rail.
+ */
+export const accountSidebarPreference = mysqlTable(
+  "account_sidebar_preference",
+  {
+    id: id().primaryKey(),
+    accountId: id("account_id")
+      .notNull()
+      .references(() => account.id, { onDelete: "cascade" }),
+    organizationId: id("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    /** Built-in section order in the main rail. */
+    order: json("order").$type<string[]>().notNull(),
+    /** Ordered pinned tokens (`section:<id>` or `dashboard:<id>`). */
+    pinned: json("pinned").$type<string[]>().notNull(),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("account_sidebar_preference_member_unique").on(
+      table.accountId,
+      table.organizationId,
+    ),
+    index("account_sidebar_preference_organization_idx").on(table.organizationId),
+  ],
+);
+
+/**
  * A tenant-shared dashboard. Widgets live in `dashboard_widget` so a layout
  * drag only touches the widgets it moves, and two administrators editing
  * different widgets do not overwrite each other's work.

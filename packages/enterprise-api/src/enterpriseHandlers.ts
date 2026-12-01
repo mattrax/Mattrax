@@ -148,6 +148,9 @@ import {
   dashboardQueryForWidget,
   dashboardIconProblem,
   DashboardWidgetConfig,
+  emptySidebarPreference,
+  sidebarPreferenceProblem,
+  SIDEBAR_DASHBOARD_PREFIX,
   DirectorySyncCounts,
   DASHBOARD_REPORTS_PER_DASHBOARD,
   DASHBOARD_LAYOUT_MAX_CHANGES,
@@ -256,6 +259,7 @@ import { DEVICE_HANDOVER_SECRET_KINDS } from "@mattrax/enterprise-domain";
 import { MCP_EXPOSED_TOOL_ENDPOINTS } from "@mattrax/enterprise-domain/mcpRoutes";
 import type { DeviceHandoverSecretKind } from "@mattrax/enterprise-domain";
 import type { HeaderRecord } from "@mattrax/enterprise-domain";
+import type { SidebarPinnedDashboard, SidebarPreference } from "@mattrax/enterprise-domain";
 import type {
   AttributeSource,
   DevicePreRegistrationImportResponse,
@@ -9898,6 +9902,50 @@ const createEnterpriseServiceImpl = ({
       return row;
     });
 
+  /** Names and artwork for the dashboards a member pinned to their rail. */
+  const sidebarPinnedDashboards = (
+    organizationId: string,
+    preference: { readonly pinned: ReadonlyArray<string> },
+  ) => {
+    const ids = preference.pinned
+      .filter((token) => token.startsWith(SIDEBAR_DASHBOARD_PREFIX))
+      .map((token) => token.slice(SIDEBAR_DASHBOARD_PREFIX.length));
+
+    if (ids.length === 0) return Effect.succeed([]);
+
+    return db
+      .select({
+        id: schema.dashboard.id,
+        name: schema.dashboard.name,
+        icon: schema.dashboard.icon,
+        iconUrl: schema.dashboard.iconUrl,
+      })
+      .from(schema.dashboard)
+      .where(
+        and(eq(schema.dashboard.organizationId, organizationId), inArray(schema.dashboard.id, ids)),
+      )
+      .pipe(
+        Effect.map((rows) => {
+          const byId = new Map(rows.map((row) => [row.id, row]));
+
+          return ids.flatMap((id) => {
+            const row = byId.get(id);
+
+            return row
+              ? [
+                  {
+                    id: row.id,
+                    name: row.name,
+                    icon: (row.icon ?? null) as "devices" | "it" | "school" | "business" | null,
+                    iconUrl: row.iconUrl ?? null,
+                  } satisfies SidebarPinnedDashboard,
+                ]
+              : [];
+          });
+        }),
+      );
+  };
+
   const loadDashboardWidgets = (dashboardId: string) =>
     db
       .select()
@@ -15381,6 +15429,87 @@ const createEnterpriseServiceImpl = ({
         const ctx = yield* requireTenant(request, tenantId);
 
         return { requireMfa: ctx.organization.requireMfa };
+      }),
+    getSidebarPreference: (request, tenantId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+        const [row] = yield* db
+          .select({
+            order: schema.accountSidebarPreference.order,
+            pinned: schema.accountSidebarPreference.pinned,
+          })
+          .from(schema.accountSidebarPreference)
+          .where(
+            and(
+              eq(schema.accountSidebarPreference.accountId, ctx.account.id),
+              eq(schema.accountSidebarPreference.organizationId, ctx.organization.id),
+            ),
+          )
+          .limit(1);
+
+        const preference: SidebarPreference = row ?? emptySidebarPreference();
+
+        return {
+          preference,
+          dashboards: yield* sidebarPinnedDashboards(ctx.organization.id, preference),
+        };
+      }),
+    saveSidebarPreference: (request, tenantId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+        const preference: SidebarPreference = {
+          order: [...payload.order],
+          pinned: [...payload.pinned],
+        };
+        const problem = sidebarPreferenceProblem(preference);
+
+        if (problem) return yield* Effect.fail(new EnterpriseBadRequest({ message: problem }));
+
+        const dashboardIds = preference.pinned
+          .filter((token) => token.startsWith(SIDEBAR_DASHBOARD_PREFIX))
+          .map((token) => token.slice(SIDEBAR_DASHBOARD_PREFIX.length));
+
+        if (dashboardIds.length > 0) {
+          const rows = yield* db
+            .select({ id: schema.dashboard.id })
+            .from(schema.dashboard)
+            .where(
+              and(
+                eq(schema.dashboard.organizationId, ctx.organization.id),
+                inArray(schema.dashboard.id, dashboardIds),
+              ),
+            );
+
+          if (rows.length !== dashboardIds.length)
+            return yield* Effect.fail(
+              new EnterpriseBadRequest({ message: "A pinned dashboard no longer exists." }),
+            );
+        }
+
+        const timestamp = now();
+        yield* db
+          .insert(schema.accountSidebarPreference)
+          .values({
+            id: crypto.randomUUID(),
+            accountId: ctx.account.id,
+            organizationId: ctx.organization.id,
+            order: [...preference.order],
+            pinned: [...preference.pinned],
+            createdAt: timestamp,
+            updatedAt: timestamp,
+          })
+          .onDuplicateKeyUpdate({
+            set: {
+              order: [...preference.order],
+              pinned: [...preference.pinned],
+              updatedAt: timestamp,
+            },
+          });
+
+        return {
+          preference,
+          dashboards: yield* sidebarPinnedDashboards(ctx.organization.id, preference),
+        };
       }),
     patchTenantSecurity: (request, tenantId, payload) =>
       Effect.gen(function* () {
@@ -33110,9 +33239,7 @@ const createEnterpriseServiceImpl = ({
         // no dashboard. Evaluating it here keeps the first visit to one
         // request instead of sending the preview widgets through the batch
         // endpoint straight after this response.
-        const queries = (
-          selected ? widgetRows : defaultOverviewWidgets()
-        ).flatMap((widget) =>
+        const queries = (selected ? widgetRows : defaultOverviewWidgets()).flatMap((widget) =>
           widget.type === "markdown" ? [] : [dashboardQueryForWidget(widget)],
         );
 
@@ -33120,8 +33247,7 @@ const createEnterpriseServiceImpl = ({
         // every widget. Applications are loaded only when a widget filter
         // actually reads them.
         const includeApplications = queries.some(
-          (query) =>
-            query.dataset === "devices" && deviceQueryNeedsApplications(query.query),
+          (query) => query.dataset === "devices" && deviceQueryNeedsApplications(query.query),
         );
 
         const canReadDevices = hasPermission(ctx.permissions, "devices.read");
@@ -33138,12 +33264,7 @@ const createEnterpriseServiceImpl = ({
           { concurrency: "unbounded" },
         );
 
-        const results = yield* runDashboardQueryBatch(
-          db,
-          ctx.organization.id,
-          queries,
-          snapshots,
-        );
+        const results = yield* runDashboardQueryBatch(db, ctx.organization.id, queries, snapshots);
 
         return {
           // A dashboards-only role still gets the dashboard and its widgets;
@@ -37641,6 +37762,16 @@ export const enterpriseHandlers = (
     .handle("getTenantSecurity", ({ request, params }) =>
       Effect.flatMap(EnterpriseService, (service) =>
         service.getTenantSecurity(request, params.tenantId),
+      ),
+    )
+    .handle("getSidebarPreference", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getSidebarPreference(request, params.tenantId),
+      ),
+    )
+    .handle("saveSidebarPreference", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.saveSidebarPreference(request, params.tenantId, payload),
       ),
     )
     .handle("patchTenantSecurity", ({ request, params, payload }) =>

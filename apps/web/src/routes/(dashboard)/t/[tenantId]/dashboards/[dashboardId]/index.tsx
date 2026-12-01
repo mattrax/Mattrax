@@ -819,6 +819,8 @@ export default function DashboardPage() {
                 tenantId={resolveTenantId(params.tenantId) ?? params.tenantId ?? ""}
                 dashboardId={current().id}
                 name={current().name}
+                icon={current().icon}
+                iconUrl={current().iconUrl}
                 size="sm"
               />
             )}

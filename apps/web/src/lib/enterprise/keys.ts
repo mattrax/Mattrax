@@ -1,7 +1,18 @@
 import type { RouteParam } from "./transport";
 import { ME_QUERY_KEY } from "~/lib/me-keys";
 import { resolveTenantId } from "~/lib/tenant";
-import type { ApplicationInventoryQuery, ApplicationSearchQuery, CatalogueSearchQuery, AuditSearchQuery, DeviceSearchQuery, DashboardQueryRequest, Entity, GroupSearchQuery, PolicySearchQuery, ApprovalRequestQuery } from "@mattrax/enterprise-domain/client";
+import type {
+  ApplicationInventoryQuery,
+  ApplicationSearchQuery,
+  CatalogueSearchQuery,
+  AuditSearchQuery,
+  DeviceSearchQuery,
+  DashboardQueryRequest,
+  Entity,
+  GroupSearchQuery,
+  PolicySearchQuery,
+  ApprovalRequestQuery,
+} from "@mattrax/enterprise-domain/client";
 
 export const keyTenant = (tenantId: RouteParam) =>
   tenantId ? (resolveTenantId(tenantId) ?? tenantId) : "";
@@ -109,6 +120,8 @@ export const enterpriseKeys = {
     ["enterprise", "search", keyTenant(tenantId), term, limit] as const,
   mcpConnections: () => ["enterprise", "mcp-connections"] as const,
   dashboards: (tenantId: RouteParam) => ["enterprise", "dashboards", keyTenant(tenantId)] as const,
+  sidebarPreference: (tenantId: RouteParam) =>
+    ["enterprise", "sidebar-preference", keyTenant(tenantId)] as const,
   /** The single overview response: dashboard, widgets and health rollups. */
   overview: (tenantId: RouteParam) => ["enterprise", "overview", keyTenant(tenantId)] as const,
   onboarding: (tenantId: RouteParam) => ["enterprise", "onboarding", keyTenant(tenantId)] as const,
