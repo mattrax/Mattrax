@@ -255,15 +255,24 @@ const describe = (kind: string, data: Schema.Json | undefined) => {
       platforms: ["apple"],
     };
 
-  if (kind === "mttx.windows.update")
+  if (kind === "mttx.windows.update") {
+    const target =
+      isString(record.featureTargetProduct) && isString(record.featureTargetVersion)
+        ? `${record.featureTargetProduct} ${record.featureTargetVersion}`
+        : isString(record.featureTargetVersion)
+          ? record.featureTargetVersion
+          : null;
+
     return {
       title: "Windows update ring",
-      subtitle: isString(record.featureTargetVersion)
-        ? `Feature target ${record.featureTargetVersion}`
-        : "Scoped quality/feature ring",
+      subtitle: [
+        target ? `Feature target ${target}` : "Scoped ring, no feature target",
+        record.driverMode === "defer" ? "drivers excluded" : "drivers included",
+      ].join(" · "),
       collections: [],
-      platforms: ["win"],
+      platforms: ["windows"],
     };
+  }
   if (kind === "mttx.windows.laps")
     return {
       title: "Windows LAPS",

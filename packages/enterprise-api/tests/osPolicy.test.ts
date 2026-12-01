@@ -951,10 +951,7 @@ describe("OS policy migration and per-device compliance", () => {
     const configs = db.store.configuration.filter((row: any) => row.policyId === policy!.id);
     const kinds = configs.map((row: any) => row.kind).sort();
 
-    expect(kinds).toEqual([
-      "mttx.apple.osUpdate.ios",
-      "mttx.apple.osUpdate.macos",
-    ]);
+    expect(kinds).toEqual(["mttx.apple.osUpdate.ios", "mttx.apple.osUpdate.macos"]);
 
     // The migrated macOS rule keeps its old anchor; the iOS save only moves
     // its own platform.
@@ -1252,9 +1249,7 @@ describe("Windows update policy API", () => {
       service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
     );
 
-    const policy = await runEffect(
-      service.getWindowsUpdatePolicy(request(headers), tenant.id),
-    );
+    const policy = await runEffect(service.getWindowsUpdatePolicy(request(headers), tenant.id));
 
     expect(policy.updatedAt).toBeNull();
     expect(policy.applies).toBe(false);
@@ -1287,9 +1282,7 @@ describe("Windows update policy API", () => {
       }),
     );
 
-    const policy = await runEffect(
-      service.getWindowsUpdatePolicy(request(headers), tenant.id),
-    );
+    const policy = await runEffect(service.getWindowsUpdatePolicy(request(headers), tenant.id));
 
     expect(policy.updatedAt).toBeNull();
     expect(policy.settings).toMatchObject({
@@ -1367,9 +1360,7 @@ describe("Windows update policy API", () => {
       ]),
     );
 
-    const reread = await runEffect(
-      service.getWindowsUpdatePolicy(request(headers), tenant.id),
-    );
+    const reread = await runEffect(service.getWindowsUpdatePolicy(request(headers), tenant.id));
 
     expect(reread.settings.driverMode).toBe("defer");
   });
@@ -1410,23 +1401,339 @@ describe("Windows update policy API", () => {
     );
 
     await expect(
-      runEffect(
-        service.patchWindowsUpdatePolicy(request(headers), tenant.id, payload()),
-      ),
+      runEffect(service.patchWindowsUpdatePolicy(request(headers), tenant.id, payload())),
     ).rejects.toMatchObject({ _tag: "StepUpRequired" });
   });
 
   it("requires manage permission, not just read", async () => {
-    const { service, headers } = await makeContext();
+    const { db, service, headers } = await makeContext();
 
     const tenant = await runEffect(
       service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
     );
 
-    // The creator is an owner. A read-only member is covered by the shared RBAC
-    // suite; this asserts the write path is not reachable with a missing session.
+    const membership = db.store.member.find(
+      (row: any) => row.organizationId === tenant.id && row.accountId === "user-1",
+    )!;
+
+    membership.role = "member";
+
+    await expect(
+      runEffect(service.patchWindowsUpdatePolicy(request(headers), tenant.id, payload())),
+    ).rejects.toBeInstanceOf(EnterprisePermissionDenied);
+
+    // The ring and its progress are fleet inventory, so reading stays allowed.
+    await expect(
+      runEffect(service.getWindowsUpdatePolicy(request(headers), tenant.id)),
+    ).resolves.toBeTruthy();
+
     await expect(
       runEffect(service.patchWindowsUpdatePolicy(request({}), tenant.id, payload())),
     ).rejects.toBeInstanceOf(EnterpriseUnauthorized);
+  });
+
+  it("resolves a scoped ring through a group and honours an exclusion", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    await runEffect(
+      service.patchTenantOsPolicy(request(headers), tenant.id, {
+        platforms: [
+          {
+            platform: "windows",
+            minimumVersion: "10.0.22631",
+            enforcement: "enforce",
+            deferralDays: 0,
+          },
+        ],
+      }),
+    );
+
+    const pilot = await runEffect(
+      service.createPolicy(request(headers), tenant.id, { name: "Pilot", priority: 5 }),
+    );
+    const group = await runEffect(
+      service.createGroup(request(headers), tenant.id, { name: "Pilot group" }),
+    );
+
+    db.store.configuration.push({
+      policyId: pilot.id,
+      kind: "mttx.windows.update",
+      scope: "device",
+      hash: "pilot-ring",
+      data: payload({
+        featureTargetVersion: "25H2",
+        featureTargetProduct: "Windows 11",
+        driverMode: "defer",
+      }),
+    });
+    db.store.group_policy.push({ groupId: group.id, policyId: pilot.id, mode: "include" });
+    db.store.group_device.push(
+      { groupId: group.id, deviceId: "win-1", source: "manual" },
+      { groupId: group.id, deviceId: "win-2", source: "manual" },
+    );
+    // A group exclusion wins over the group include, so win-2 falls back to the
+    // tenant default ring.
+    db.store.group_exclusion.push({
+      groupId: group.id,
+      target: "device",
+      targetId: "win-2",
+      createdAt: now,
+    });
+
+    for (const [id, osVersion] of [
+      ["win-1", "10.0.22631"],
+      ["win-2", "10.0.26100"],
+      ["win-3", "10.0.26200"],
+    ] as const)
+      seedDevice(db, tenant.id, { id, proto: "win", osVersion });
+
+    await runEffect(service.patchWindowsUpdatePolicy(request(headers), tenant.id, payload()));
+
+    const policy = await runEffect(service.getWindowsUpdatePolicy(request(headers), tenant.id));
+    const scoped = required(policy.featureTargets.find((ring: any) => ring.source === "scoped"));
+    const fallback = required(policy.featureTargets.find((ring: any) => ring.source === "default"));
+
+    expect(scoped).toMatchObject({
+      policyId: pilot.id,
+      policyName: "Pilot",
+      priority: 5,
+      targetVersion: "25H2",
+      reached: 0,
+      below: 1,
+      unknown: 0,
+    });
+    expect(scoped.versions).toEqual([{ version: "10.0.22631", status: "below", count: 1 }]);
+    // win-2 is excluded from the group and win-3 was never assigned.
+    expect(fallback).toMatchObject({ targetVersion: "24H2", reached: 2, below: 0, unknown: 0 });
+  });
+
+  it("lets a direct device include override a group exclusion", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    const pilot = await runEffect(
+      service.createPolicy(request(headers), tenant.id, { name: "Pilot" }),
+    );
+    const group = await runEffect(
+      service.createGroup(request(headers), tenant.id, { name: "Pilot group" }),
+    );
+
+    db.store.configuration.push({
+      policyId: pilot.id,
+      kind: "mttx.windows.update",
+      scope: "device",
+      hash: "pilot-ring",
+      data: payload({ featureTargetVersion: "25H2" }),
+    });
+    db.store.group_policy.push({ groupId: group.id, policyId: pilot.id, mode: "include" });
+    db.store.group_device.push({ groupId: group.id, deviceId: "win-1", source: "manual" });
+    db.store.group_exclusion.push({
+      groupId: group.id,
+      target: "device",
+      targetId: "win-1",
+      createdAt: now,
+    });
+    db.store.device_policy.push({ deviceId: "win-1", policyId: pilot.id, mode: "include" });
+
+    seedDevice(db, tenant.id, { id: "win-1", proto: "win", osVersion: "10.0.26100" });
+    await runEffect(
+      service.patchWindowsUpdatePolicy(
+        request(headers),
+        tenant.id,
+        payload({ featureTargetVersion: null, featureTargetProduct: null }),
+      ),
+    );
+
+    const policy = await runEffect(service.getWindowsUpdatePolicy(request(headers), tenant.id));
+
+    expect(policy.featureTargets).toEqual([
+      expect.objectContaining({
+        source: "scoped",
+        policyId: pilot.id,
+        targetVersion: "25H2",
+        reached: 0,
+        below: 1,
+        unknown: 0,
+      }),
+    ]);
+  });
+
+  it("uses policy priority and a direct exclude to pick each device's ring", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    const low = await runEffect(
+      service.createPolicy(request(headers), tenant.id, { name: "Broad", priority: 0 }),
+    );
+    const high = await runEffect(
+      service.createPolicy(request(headers), tenant.id, { name: "Pilot", priority: 10 }),
+    );
+    const group = await runEffect(
+      service.createGroup(request(headers), tenant.id, { name: "Pilot group" }),
+    );
+
+    db.store.configuration.push(
+      {
+        policyId: low.id,
+        kind: "mttx.windows.update",
+        scope: "device",
+        hash: "broad-ring",
+        data: payload({ featureTargetVersion: "24H2" }),
+      },
+      {
+        policyId: high.id,
+        kind: "mttx.windows.update",
+        scope: "device",
+        hash: "pilot-ring",
+        data: payload({ featureTargetVersion: "25H2" }),
+      },
+    );
+    db.store.group_policy.push(
+      { groupId: group.id, policyId: low.id, mode: "include" },
+      { groupId: group.id, policyId: high.id, mode: "include" },
+    );
+    db.store.group_device.push(
+      { groupId: group.id, deviceId: "win-1", source: "manual" },
+      { groupId: group.id, deviceId: "win-2", source: "manual" },
+    );
+    // A direct exclude removes the high-priority policy; the group include of
+    // the broad ring still applies.
+    db.store.device_policy.push({ deviceId: "win-2", policyId: high.id, mode: "exclude" });
+
+    seedDevice(db, tenant.id, { id: "win-1", proto: "win", osVersion: "10.0.26100" });
+    seedDevice(db, tenant.id, { id: "win-2", proto: "win", osVersion: "10.0.26100" });
+
+    await runEffect(
+      service.patchWindowsUpdatePolicy(
+        request(headers),
+        tenant.id,
+        payload({ featureTargetVersion: null, featureTargetProduct: null }),
+      ),
+    );
+
+    const policy = await runEffect(service.getWindowsUpdatePolicy(request(headers), tenant.id));
+
+    expect(policy.featureTargets).toHaveLength(2);
+    expect(policy.featureTargets[0]).toMatchObject({
+      source: "scoped",
+      policyName: "Pilot",
+      priority: 10,
+      targetVersion: "25H2",
+      below: 1,
+    });
+    expect(policy.featureTargets[1]).toMatchObject({
+      source: "scoped",
+      policyName: "Broad",
+      priority: 0,
+      targetVersion: "24H2",
+      reached: 1,
+    });
+  });
+
+  it("falls back to the default ring for an invalid or missing scoped payload", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    const broken = await runEffect(
+      service.createPolicy(request(headers), tenant.id, { name: "Broken", priority: 100 }),
+    );
+
+    db.store.configuration.push({
+      policyId: broken.id,
+      kind: "mttx.windows.update",
+      scope: "device",
+      hash: "broken-ring",
+      // Missing every other field the ring needs, so delivery must ignore it.
+      data: { featureTargetVersion: "25H2" },
+    });
+    db.store.device_policy.push({ deviceId: "win-1", policyId: broken.id, mode: "include" });
+
+    seedDevice(db, tenant.id, { id: "win-1", proto: "win", osVersion: "10.0.22631" });
+    seedDevice(db, tenant.id, { id: "win-2", proto: "win", osVersion: "10.0.26100" });
+
+    await runEffect(service.patchWindowsUpdatePolicy(request(headers), tenant.id, payload()));
+
+    const policy = await runEffect(service.getWindowsUpdatePolicy(request(headers), tenant.id));
+
+    expect(policy.featureTargets).toHaveLength(1);
+    expect(policy.featureTargets[0]).toMatchObject({
+      source: "default",
+      targetVersion: "24H2",
+      reached: 1,
+      below: 1,
+    });
+    expect(policy.featureTarget).toMatchObject({
+      targetVersion: "24H2",
+      reached: 1,
+      below: 1,
+    });
+  });
+
+  it("saves a scoped ring as a policy configuration and rejects an invalid one", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    const policy = await runEffect(
+      service.createPolicy(request(headers), tenant.id, { name: "Pilot" }),
+    );
+
+    await runEffect(
+      service.patchPolicy(request(headers), tenant.id, policy.id, {
+        configurations: {
+          "mttx.windows.update": payload({
+            featureTargetVersion: "25H2",
+            featureTargetProduct: "Windows 11",
+          }),
+        },
+      }),
+    );
+
+    expect(db.store.configuration).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          policyId: policy.id,
+          kind: "mttx.windows.update",
+          scope: "device",
+        }),
+      ]),
+    );
+
+    await expect(
+      runEffect(
+        service.patchPolicy(request(headers), tenant.id, policy.id, {
+          configurations: {
+            "mttx.windows.update": payload({
+              featureTargetVersion: "24H2",
+              featureTargetProduct: null,
+            }),
+          },
+        }),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseBadRequest);
+
+    await expect(
+      runEffect(
+        service.patchPolicy(request(headers), tenant.id, policy.id, {
+          configurations: { "mttx.windows.update": payload() },
+          configurationScopes: { "mttx.windows.update": "user" },
+        }),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseBadRequest);
   });
 });

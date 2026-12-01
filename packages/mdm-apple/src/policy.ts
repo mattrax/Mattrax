@@ -21,6 +21,7 @@ import {
   APPLE_LOCK_SCREEN_MESSAGE_CONFIGURATION_KIND,
   APPLE_LOCK_SCREEN_MESSAGE_MAX_LENGTH,
   AppleMailConfiguration,
+  WindowsUpdateSettingsSchema,
   PkcsCertificateConfiguration,
   PfxCertificateConfiguration,
   APPLE_SOFTWARE_UPDATE_ENFORCEMENT_TYPE,
@@ -34,10 +35,11 @@ import {
   osPolicyRuleFromConfiguration,
   parseWindowsLapsPolicy,
   windowsLapsPolicyProblem,
+  windowsUpdatePayloadProblem,
+  windowsUpdatePolicyProblem,
+  windowsUpdateSettingsFromPayload,
 } from "@mattrax/enterprise-domain";
-import {
-  isAppleCertificateKind,
-} from "@mattrax/mdm-core";
+import { isAppleCertificateKind } from "@mattrax/mdm-core";
 import { isPlistObject, plistText } from "@mattrax/mdm-core";
 import type { PlistObject } from "@mattrax/mdm-core";
 import type { PolicyCertificateMaterial } from "@mattrax/mdm-core";
@@ -554,8 +556,7 @@ const pemProblem = (kind: string, record: Record<string, Schema.Json>): string |
   const begins = record.pem.match(/-----BEGIN CERTIFICATE-----/g)?.length ?? 0;
   const ends = record.pem.match(/-----END CERTIFICATE-----/g)?.length ?? 0;
 
-  if (begins !== 1 || ends !== 1)
-    return `"${kind}.pem" must contain exactly one PEM certificate`;
+  if (begins !== 1 || ends !== 1) return `"${kind}.pem" must contain exactly one PEM certificate`;
 
   return null;
 };
@@ -613,7 +614,7 @@ export const validateConfiguration = (
     switch (parsed.type) {
       case "unknown":
         return yield* Effect.fail(
-          `Unknown configuration kind "${kind}". Supported kinds are mttx.apple.device, mttx.apple.custom.<id>, mttx.apple.certificate.<id>, mttx.apple.pkcs.<id>, mttx.apple.pfx.<id>, mttx.apple.mail.<id>, mttx.apple.declaration.<id>, mttx.apple.script.<id>, mttx.apple.osUpdate.<family>, mttx.windows.custom.<id>, mttx.windows.laps, mttx.windows.certificate.<id>, mttx.windows.pkcs.<id>, mttx.windows.pfx.<id>, mttx.windows.osUpdate, mttx.android.policy.<id>, mttx.android.certificate.<id> and mttx.android.osUpdate.`,
+          `Unknown configuration kind "${kind}". Supported kinds are mttx.apple.device, mttx.apple.custom.<id>, mttx.apple.certificate.<id>, mttx.apple.pkcs.<id>, mttx.apple.pfx.<id>, mttx.apple.mail.<id>, mttx.apple.declaration.<id>, mttx.apple.script.<id>, mttx.apple.osUpdate.<family>, mttx.windows.custom.<id>, mttx.windows.laps, mttx.windows.update, mttx.windows.certificate.<id>, mttx.windows.pkcs.<id>, mttx.windows.pfx.<id>, mttx.windows.osUpdate, mttx.android.policy.<id>, mttx.android.certificate.<id> and mttx.android.osUpdate.`,
         );
       case "application": {
         if (scope === "user")
@@ -626,6 +627,39 @@ export const validateConfiguration = (
           return yield* Effect.fail(
             `"${kind}" must reference an applicationId or describe an installable Apple app: either a policy-uploaded .pkg (source "upload" with sha256, fileName, bundleId and version), an HTTPS manifest (source "manifest" with manifestUrl, bundleId and version) or a numeric App Store id (source "store" with storeId).`,
           );
+
+        return;
+      }
+
+      case "windowsUpdate": {
+        if (scope === "user")
+          return yield* Effect.fail(
+            `"${kind}" is a Windows update ring and cannot be user-scoped.`,
+          );
+
+        const payload = Option.getOrUndefined(
+          Schema.decodeUnknownOption(WindowsUpdateSettingsSchema)(data),
+        );
+
+        if (!payload)
+          return yield* Effect.fail(
+            `"${kind}" must contain the full Windows update settings shape: quality and feature deferrals, deadlines and grace, driver mode, an optional feature target, pause dates and an optional expedited window.`,
+          );
+
+        const partialExpedite = windowsUpdatePayloadProblem(payload);
+
+        if (partialExpedite) return yield* Effect.fail(`"${kind}": ${partialExpedite}`);
+
+        const settings = windowsUpdateSettingsFromPayload(payload);
+
+        if (!settings)
+          return yield* Effect.fail(
+            `"${kind}" contains an unparseable date. Clear the field or use a valid ISO timestamp.`,
+          );
+
+        const problem = windowsUpdatePolicyProblem(settings);
+
+        if (problem) return yield* Effect.fail(`"${kind}": ${problem}`);
 
         return;
       }
@@ -981,9 +1015,7 @@ export const validateConfiguration = (
               configuration.renewalThresholdPercent < 1 ||
               configuration.renewalThresholdPercent > 90)
           )
-            return yield* Effect.fail(
-              `"${kind}.renewalThresholdPercent" must be between 1 and 90`,
-            );
+            return yield* Effect.fail(`"${kind}.renewalThresholdPercent" must be between 1 and 90`);
         }
 
         return;
@@ -1017,7 +1049,10 @@ export const validateConfiguration = (
 
           const certificate = parseConfigurationKind(certificateKind);
 
-          if (!isAppleCertificateKind(certificateKind) || !isIdentityCertificateKind(certificateKind))
+          if (
+            !isAppleCertificateKind(certificateKind) ||
+            !isIdentityCertificateKind(certificateKind)
+          )
             return `"${kind}.smime.${direction}.certificateKind" must reference an Apple PKCS or PFX identity in this policy`;
 
           if (siblings.size > 0 && !siblings.has(certificateKind))
@@ -1089,6 +1124,7 @@ const declarationTypeFor = (row: PolicyConfigurationRow): string | null => {
     case "androidCertificate":
     case "windows":
     case "windows-laps":
+    case "windowsUpdate":
     case "android":
       return null;
     case "declaration": {
@@ -1743,8 +1779,7 @@ export const buildLegacyProfile = async (
       if (signing) mailPayload.SMIMESigningCertificateUUID = signing.uuid;
 
       if (configuration.smime.signing.userOverrideable !== undefined)
-        mailPayload.SMIMESigningUserOverrideable =
-          configuration.smime.signing.userOverrideable;
+        mailPayload.SMIMESigningUserOverrideable = configuration.smime.signing.userOverrideable;
 
       if (configuration.smime.signing.identityUserOverrideable !== undefined)
         mailPayload.SMIMESigningCertificateUUIDUserOverrideable =
@@ -1930,4 +1965,3 @@ export const verifyAssetRequestToken = (
   token
     ? verifyAppleAssetToken(authSecret, token, { policyId: row.policyId, kind: row.kind }, now)
     : Promise.resolve(null);
-

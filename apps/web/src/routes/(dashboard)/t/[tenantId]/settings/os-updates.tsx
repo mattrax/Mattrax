@@ -2,11 +2,7 @@ import { useParams } from "@solidjs/router";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { createEffect, createSignal, For, Show } from "solid-js";
-import type {
-  OsPolicyPlatform,
-  TenantOsPolicyPlatform,
-  WindowsUpdateSettingsPayload,
-} from "@mattrax/enterprise-domain/client";
+import type { OsPolicyPlatform, TenantOsPolicyPlatform } from "@mattrax/enterprise-domain/client";
 import { Badge, NativeSelect } from "@mattrax/ui";
 import { ErrorText, Field, Panel, QueryError } from "~/components/mdm/common";
 import TimeHoverCard from "~/components/time-hover-card";
@@ -19,6 +15,13 @@ import { preloadPage } from "~/lib/page-data";
 import { queryClient } from "~/lib/query-client";
 import { ReadOnlyNotice, useCan } from "~/lib/permissions";
 import { toast } from "~/components/toast";
+import {
+  emptyWindowsUpdateRingDraft,
+  windowsUpdateRingDraftFrom,
+  windowsUpdateRingPayloadFromDraft,
+  windowsUpdateRingProblem,
+} from "~/lib/windows-update-ring";
+import type { WindowsUpdateRingDraft } from "~/lib/windows-update-ring";
 
 export const route = {
   preload: ({ params, intent }: RoutePreloadFuncArgs) => {
@@ -37,75 +40,12 @@ type Draft = {
 };
 
 /**
- * Windows-specific settings. Kept as strings while editing so a half-typed
- * number does not become zero behind the operator's back; the save handler
- * converts and the API clamps the ranges.
+ * The tenant default ring.
+ *
+ * A policy can carry a scoped mttx.windows.update ring; that editor reuses the
+ * same draft helpers so both paths validate and serialise identically.
  */
-type WindowsDraft = {
-  qualityDeferralDays: string;
-  qualityDeadlineDays: string;
-  qualityGraceDays: string;
-  qualityPauseUntil: string;
-  featureTargetVersion: string;
-  featureTargetProduct: string;
-  featureDeferralDays: string;
-  featureDeadlineDays: string;
-  featureGraceDays: string;
-  featureRolloutStartAt: string;
-  featurePauseUntil: string;
-  driverMode: "automatic" | "defer";
-  expediteKbId: string;
-  expediteStartsAt: string;
-  expediteEndsAt: string;
-  expediteDeadlineDays: string;
-};
-
-/** Render an ISO instant for a `datetime-local` input in the browser zone. */
-const localDateTime = (value: string | null) => {
-  if (!value) return "";
-
-  const date = new Date(value);
-  if (!Number.isFinite(date.getTime())) return "";
-
-  const pad = (part: number) => String(part).padStart(2, "0");
-
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
-    date.getHours(),
-  )}:${pad(date.getMinutes())}`;
-};
-
-/** A blank `datetime-local` means "no date", not "the epoch". */
-const isoDateTime = (value: string) => {
-  const trimmed = value.trim();
-  if (!trimmed) return null;
-
-  const date = new Date(trimmed);
-  return Number.isFinite(date.getTime()) ? date.toISOString() : null;
-};
-
-const windowsDraftFrom = (settings: WindowsUpdateSettingsPayload): WindowsDraft => ({
-  qualityDeferralDays: String(settings.qualityDeferralDays),
-  qualityDeadlineDays: String(settings.qualityDeadlineDays),
-  qualityGraceDays: String(settings.qualityGraceDays),
-  qualityPauseUntil: localDateTime(settings.qualityPauseUntil),
-  featureTargetVersion: settings.featureTargetVersion ?? "",
-  featureTargetProduct: settings.featureTargetProduct ?? "",
-  featureDeferralDays: String(settings.featureDeferralDays),
-  featureDeadlineDays: String(settings.featureDeadlineDays),
-  featureGraceDays: String(settings.featureGraceDays),
-  featureRolloutStartAt: localDateTime(settings.featureRolloutStartAt),
-  featurePauseUntil: localDateTime(settings.featurePauseUntil),
-  driverMode: settings.driverMode,
-  expediteKbId: settings.expediteKbId ?? "",
-  expediteStartsAt: localDateTime(settings.expediteStartsAt),
-  expediteEndsAt: localDateTime(settings.expediteEndsAt),
-  expediteDeadlineDays: String(settings.expediteDeadlineDays ?? 0),
-});
-
-const numberOrZero = (value: string) => {
-  const parsed = Number.parseInt(value || "0", 10);
-  return Number.isFinite(parsed) ? parsed : 0;
-};
+const windowsSettingsFallback = emptyWindowsUpdateRingDraft();
 
 const draftFrom = (platform: TenantOsPolicyPlatform): Draft => ({
   minimumVersion: platform.minimumVersion ?? "",
@@ -181,70 +121,30 @@ export default function OsUpdateSettingsPage() {
 
   const policy = useQuery(() => enterpriseQueries.osPolicy(params.tenantId));
 
-  const windowsPolicy = useQuery(() =>
-    enterpriseQueries.windowsUpdatePolicy(params.tenantId),
-  );
+  const windowsPolicy = useQuery(() => enterpriseQueries.windowsUpdatePolicy(params.tenantId));
 
-  const [windowsDraft, setWindowsDraft] = createSignal<WindowsDraft | null>(null);
+  const [windowsDraft, setWindowsDraft] = createSignal<WindowsUpdateRingDraft | null>(null);
 
   createEffect(
     () => windowsPolicy.data,
     (data) => {
       if (!data) return;
 
-      setWindowsDraft(windowsDraftFrom(data.settings));
+      setWindowsDraft(windowsUpdateRingDraftFrom(data.settings));
     },
   );
 
-  const draftWindows = (): WindowsDraft =>
-    windowsDraft() ??
-    windowsDraftFrom({
-      qualityDeferralDays: 0,
-      qualityDeadlineDays: 0,
-      qualityGraceDays: 0,
-      qualityPauseUntil: null,
-      featureTargetVersion: null,
-      featureTargetProduct: null,
-      featureDeferralDays: 0,
-      featureDeadlineDays: 0,
-      featureGraceDays: 0,
-      featureRolloutStartAt: null,
-      featurePauseUntil: null,
-      driverMode: "automatic",
-      expediteKbId: null,
-      expediteStartsAt: null,
-      expediteEndsAt: null,
-      expediteDeadlineDays: null,
-    });
+  const draftWindows = (): WindowsUpdateRingDraft => windowsDraft() ?? windowsSettingsFallback;
 
-  const updateWindowsDraft = (patch: Partial<WindowsDraft>) =>
+  const updateWindowsDraft = (patch: Partial<WindowsUpdateRingDraft>) =>
     setWindowsDraft({ ...draftWindows(), ...patch });
 
   const saveWindows = useMutation(() => ({
-    mutationFn: () => {
-      const draft = draftWindows();
-
-      return enterprise.patchWindowsUpdatePolicy(params.tenantId, {
-        qualityDeferralDays: numberOrZero(draft.qualityDeferralDays),
-        qualityDeadlineDays: numberOrZero(draft.qualityDeadlineDays),
-        qualityGraceDays: numberOrZero(draft.qualityGraceDays),
-        qualityPauseUntil: isoDateTime(draft.qualityPauseUntil),
-        featureTargetVersion: draft.featureTargetVersion.trim() || null,
-        featureTargetProduct: draft.featureTargetProduct.trim() || null,
-        featureDeferralDays: numberOrZero(draft.featureDeferralDays),
-        featureDeadlineDays: numberOrZero(draft.featureDeadlineDays),
-        featureGraceDays: numberOrZero(draft.featureGraceDays),
-        featureRolloutStartAt: isoDateTime(draft.featureRolloutStartAt),
-        featurePauseUntil: isoDateTime(draft.featurePauseUntil),
-        driverMode: draft.driverMode,
-        expediteKbId: draft.expediteKbId.trim() || null,
-        expediteStartsAt: isoDateTime(draft.expediteStartsAt),
-        expediteEndsAt: isoDateTime(draft.expediteEndsAt),
-        expediteDeadlineDays: draft.expediteKbId.trim()
-          ? numberOrZero(draft.expediteDeadlineDays)
-          : null,
-      });
-    },
+    mutationFn: () =>
+      enterprise.patchWindowsUpdatePolicy(
+        params.tenantId,
+        windowsUpdateRingPayloadFromDraft(draftWindows()),
+      ),
     onSuccess: async () => {
       toast.success("Windows update policy saved");
       await qc.invalidateQueries({
@@ -442,12 +342,12 @@ export default function OsUpdateSettingsPage() {
         {(windows) => {
           const draft = () => draftWindows();
           const capability = () => windows().capability;
-          const target = () => windows().featureTarget;
+          const problem = () => windowsUpdateRingProblem(draft());
 
           return (
             <Panel
-              title="Windows update rings"
-              description="One tenant-wide ring with no group or device priority: feature updates, drivers and an expedited quality window. These are delivered as Windows Update for Business CSP settings on the next check-in; the minimum version above remains a compliance check."
+              title="Windows default update ring"
+              description="The tenant default ring: feature updates, drivers and an expedited quality window for every Windows device that no policy overrides. A policy can carry a scoped mttx.windows.update ring; the normal assignment, exclusion and priority rules decide which ring wins. These are delivered as Windows Update for Business CSP settings on the next check-in; the minimum version above remains a compliance check."
               actions={
                 <Badge variant={windows().applies ? "info" : "outline"}>
                   {windows().applies ? "Applied" : "Not applied — enforce Windows above"}
@@ -470,7 +370,10 @@ export default function OsUpdateSettingsPage() {
                     }
                   />
                 </Field>
-                <Field label="Quality deadline (days)" hint="0 installs as soon as the update is offered.">
+                <Field
+                  label="Quality deadline (days)"
+                  hint="0 installs as soon as the update is offered."
+                >
                   <Input
                     type="number"
                     min="0"
@@ -497,7 +400,10 @@ export default function OsUpdateSettingsPage() {
                     }
                   />
                 </Field>
-                <Field label="Pause quality updates until" hint="At most 35 days from now. Windows caps a pause at 35 days, so an active window is re-armed while it remains in the future.">
+                <Field
+                  label="Pause quality updates until"
+                  hint="At most 35 days from now. Windows caps a pause at 35 days, so an active window is re-armed while it remains in the future."
+                >
                   <Input
                     type="datetime-local"
                     value={draft().qualityPauseUntil}
@@ -520,7 +426,9 @@ export default function OsUpdateSettingsPage() {
                         updateWindowsDraft({ driverMode: value });
                     }}
                   >
-                    <option value="automatic">Automatic — include drivers in quality updates</option>
+                    <option value="automatic">
+                      Automatic — include drivers in quality updates
+                    </option>
                     <option value="defer">Defer — exclude drivers from quality updates</option>
                   </NativeSelect>
                 </Field>
@@ -537,7 +445,10 @@ export default function OsUpdateSettingsPage() {
                     }
                   />
                 </Field>
-                <Field label="Feature target product" hint="Windows 11 or Windows 10. Required with the version.">
+                <Field
+                  label="Feature target product"
+                  hint="Windows 11 or Windows 10. Required with the version."
+                >
                   <NativeSelect
                     value={draft().featureTargetProduct}
                     disabled={!writable()}
@@ -550,7 +461,10 @@ export default function OsUpdateSettingsPage() {
                     <option value="Windows 10">Windows 10</option>
                   </NativeSelect>
                 </Field>
-                <Field label="Feature deferral (days)" hint="0–365 days before the feature update is offered.">
+                <Field
+                  label="Feature deferral (days)"
+                  hint="0–365 days before the feature update is offered."
+                >
                   <Input
                     type="number"
                     min="0"
@@ -562,7 +476,10 @@ export default function OsUpdateSettingsPage() {
                     }
                   />
                 </Field>
-                <Field label="Feature deadline (days)" hint="0–30 days after the update is offered.">
+                <Field
+                  label="Feature deadline (days)"
+                  hint="0–30 days after the update is offered."
+                >
                   <Input
                     type="number"
                     min="0"
@@ -602,7 +519,10 @@ export default function OsUpdateSettingsPage() {
                     }
                   />
                 </Field>
-                <Field label="Pause feature updates until" hint="At most 60 days. Do not combine with a rollout start.">
+                <Field
+                  label="Pause feature updates until"
+                  hint="At most 60 days. Do not combine with a rollout start."
+                >
                   <Input
                     type="datetime-local"
                     value={draft().featurePauseUntil}
@@ -617,8 +537,9 @@ export default function OsUpdateSettingsPage() {
               <div class="border-t border-border p-4">
                 <h3 class="text-sm font-medium text-foreground">Expedited security update</h3>
                 <p class="mt-1 text-xs leading-relaxed text-muted-foreground">
-                  Windows MDM cannot target a single KB. An active window accelerates the whole quality ring by
-                  clearing the deferral, pause and grace period; the KB is recorded for the audit trail.
+                  Windows MDM cannot target a single KB. An active window accelerates the whole
+                  quality ring by clearing the deferral, pause and grace period; the KB is recorded
+                  for the audit trail.
                 </p>
                 <div class="mt-3 grid gap-4 sm:grid-cols-2">
                   <Field label="KB number" hint="For example KB5040442.">
@@ -666,21 +587,101 @@ export default function OsUpdateSettingsPage() {
                 </div>
               </div>
 
-              <Show when={target()}>
-                {(progress) => (
-                  <div class="border-t border-border bg-surface px-4 py-3 text-xs text-muted-foreground">
-                    <span class="font-medium text-foreground">Feature target progress. </span>
-                    {progress().reached} at or above {progress().targetVersion}
-                    {progress().minimumBuild ? ` (build ${progress().minimumBuild})` : ""} ·{" "}
-                    {progress().below} below · {progress().unknown} unknown.
-                    <Show when={progress().minimumBuild === null}>
-                      {" "}
-                      Mattrax has no build mapping for this marker, so every device is unknown rather
-                      than assumed behind.
-                    </Show>
+              <div class="border-t border-border bg-surface px-4 py-3">
+                <div class="flex flex-wrap items-baseline justify-between gap-2">
+                  <h3 class="text-sm font-medium text-foreground">Feature target progress</h3>
+                  <span class="text-xs text-muted-foreground">Grouped by effective ring</span>
+                </div>
+                <Show
+                  when={windows().featureTargets.length > 0}
+                  fallback={
+                    <p class="mt-1 text-xs leading-relaxed text-muted-foreground">
+                      No effective ring pins a feature update. Set a target on the default ring
+                      above, or add a scoped mttx.windows.update ring to a{" "}
+                      <a class="underline" href={"/t/" + params.tenantId + "/policies"}>
+                        policy
+                      </a>
+                      .
+                    </p>
+                  }
+                >
+                  <div class="mt-2 grid gap-2">
+                    <For each={windows().featureTargets}>
+                      {(ring) => (
+                        <div class="rounded-lg border border-border bg-background/50 p-3">
+                          <div class="flex flex-wrap items-start justify-between gap-2">
+                            <div class="min-w-0">
+                              <p class="truncate text-xs font-medium text-foreground">
+                                {ring.source === "default"
+                                  ? "Tenant default ring"
+                                  : (ring.policyName ?? "Scoped ring")}
+                              </p>
+                              <p class="mt-0.5 text-xs text-muted-foreground">
+                                {ring.targetProduct ?? "Windows"} {ring.targetVersion}
+                                <Show when={ring.minimumBuild}>
+                                  {(build) => <> · build {build()}</>}
+                                </Show>
+                                <Show when={ring.source === "scoped"}>
+                                  {" "}
+                                  · priority {ring.priority ?? 0}
+                                </Show>
+                              </p>
+                            </div>
+                            <div class="flex flex-wrap items-center gap-1.5">
+                              <Badge variant="success" dot="success">
+                                {ring.reached} reached
+                              </Badge>
+                              <Badge variant="warning" dot="warning">
+                                {ring.below} below
+                              </Badge>
+                              <Badge variant="outline">{ring.unknown} unknown</Badge>
+                            </div>
+                          </div>
+                          <Show when={ring.minimumBuild === null}>
+                            <p class="mt-1.5 text-xs leading-relaxed text-warning-foreground">
+                              Mattrax has no build mapping for this marker, so every device is
+                              unknown rather than assumed behind.
+                            </p>
+                          </Show>
+                          <div class="mt-2 space-y-1">
+                            <For each={ring.versions}>
+                              {(bucket) => (
+                                <div class="flex items-center justify-between gap-3 rounded-md border border-border/70 px-2 py-1">
+                                  <div class="flex min-w-0 items-center gap-2">
+                                    <span class="font-mono text-xs text-foreground">
+                                      {bucket.version ?? "Not reported"}
+                                    </span>
+                                    <Badge
+                                      variant={
+                                        bucket.status === "reached"
+                                          ? "success"
+                                          : bucket.status === "below"
+                                            ? "warning"
+                                            : "outline"
+                                      }
+                                    >
+                                      {bucket.status}
+                                    </Badge>
+                                  </div>
+                                  <span class="text-xs tabular-nums text-muted-foreground">
+                                    {bucket.count}
+                                  </span>
+                                </div>
+                              )}
+                            </For>
+                          </div>
+                        </div>
+                      )}
+                    </For>
                   </div>
-                )}
-              </Show>
+                  <Show when={windows().featureTargets.some((ring) => ring.source === "default")}>
+                    <p class="mt-2 text-xs leading-relaxed text-muted-foreground">
+                      The tenant default row only counts devices whose effective ring is still the
+                      default; a device with a scoped override is reported under that policy.
+                    </p>
+                  </Show>
+                </Show>
+              </div>
 
               <div class="border-t border-border bg-surface px-4 py-3">
                 <p class="text-xs leading-relaxed text-muted-foreground">
@@ -696,11 +697,14 @@ export default function OsUpdateSettingsPage() {
               <div class="flex items-center gap-2 border-t border-border p-4">
                 <Button
                   size="sm"
-                  disabled={!writable() || saveWindows.isPending}
+                  disabled={!writable() || saveWindows.isPending || Boolean(problem())}
                   onClick={() => saveWindows.mutate()}
                 >
-                  Save Windows update policy
+                  Save default ring
                 </Button>
+                <Show when={problem()}>
+                  {(message) => <p class="text-xs text-destructive">{message()}</p>}
+                </Show>
                 <Show when={saveWindows.error}>
                   <ErrorText error={saveWindows.error} />
                 </Show>

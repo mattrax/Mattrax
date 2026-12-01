@@ -32,10 +32,7 @@ import { enterpriseWindowsApi } from "./WindowsApi.js";
 import { fleetMigrationApi } from "./MigrationApi.js";
 import { restrictedSoftwareAgentApi, restrictedSoftwareApi } from "./RestrictedSoftwareApi.js";
 import { scriptAgentApi, scriptApi } from "./ScriptApi.js";
-import {
-  applicationUsageAgentApi,
-  softwareComplianceApi,
-} from "./SoftwareComplianceApi.js";
+import { applicationUsageAgentApi, softwareComplianceApi } from "./SoftwareComplianceApi.js";
 
 export * from "./AccountApi.js";
 

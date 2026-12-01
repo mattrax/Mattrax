@@ -1,5 +1,9 @@
 import { useParams } from "@solidjs/router";
-import { PolicyRow } from "@mattrax/enterprise-domain/client";
+import {
+  PolicyRow,
+  WINDOWS_UPDATE_CONFIGURATION_KIND,
+  WindowsUpdateSettingsSchema,
+} from "@mattrax/enterprise-domain/client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { Option, Schema } from "effect";
 import {
@@ -10,6 +14,7 @@ import {
   Match,
   Show,
   Switch,
+  untrack,
 } from "solid-js";
 import { createEventListener } from "@solid-primitives/event-listener";
 import { ErrorText, Page, PageHeader, Panel, QueryError } from "~/components/mdm/common";
@@ -40,6 +45,15 @@ import { handleStaleWriteWithToast } from "~/lib/stale-write-toast";
 import { useUnsavedChanges } from "~/lib/unsaved-changes";
 import { decodePolicyConfiguration, decodePolicyConfigurationOrEmpty } from "~/lib/policy-config";
 import type { PolicyConfiguration } from "~/lib/policy-config";
+import {
+  emptyWindowsUpdateRingDraft,
+  windowsUpdateRingDraftFrom,
+  windowsUpdateRingPayloadFromDraft,
+  windowsUpdateRingProblem,
+  windowsUpdateRingSummary,
+  windowsUpdateRingTarget,
+} from "~/lib/windows-update-ring";
+import type { WindowsUpdateRingDraft } from "~/lib/windows-update-ring";
 
 const keys = {
   app: "mttx.apple.application.default",
@@ -89,6 +103,7 @@ const sections = [
   { id: "security", label: "Certificates", hint: "PKCS/PFX" },
   { id: "mail", label: "Mail", hint: "S/MIME" },
   { id: "device", label: "Restrictions", hint: "Apple" },
+  { id: "updates", label: "Update rings", hint: "Windows" },
   { id: "windows", label: "Windows", hint: "OMA-URI" },
   { id: "raw", label: "JSON", hint: "Raw" },
 ] as const;
@@ -409,6 +424,13 @@ export default function PolicyConfigurationEditor() {
               <Match when={active() === "device"}>
                 <DeviceSection config={config()} setKey={setKey} />
               </Match>
+              <Match when={active() === "updates"}>
+                <WindowsUpdateRingSection
+                  config={config()}
+                  setKey={setKey}
+                  tenantId={params.tenantId ?? ""}
+                />
+              </Match>
               <Match when={active() === "windows"}>
                 <WindowsSection
                   config={config()}
@@ -507,6 +529,8 @@ function activeTitle(active: string) {
 
   if (active === "device") return "Device restrictions";
 
+  if (active === "updates") return "Windows update ring";
+
   if (active === "windows") return "Windows configuration";
 
   if (active === "raw") return "JSON";
@@ -521,6 +545,9 @@ function sectionDescription(active: string) {
     return "Upload .mobileconfig profiles. Signed profiles deploy exactly as supplied.";
 
   if (active === "device") return "Restrictions applied to every device in scope.";
+
+  if (active === "updates")
+    return "A scoped Windows update ring for the devices this policy wins on.";
 
   if (active === "windows") return "SyncML policy nodes for Windows devices.";
 
@@ -653,6 +680,367 @@ function DeviceSection(props: {
           }
         />
       </label>
+    </div>
+  );
+}
+
+const decodeWindowsUpdateRing = Schema.decodeUnknownOption(WindowsUpdateSettingsSchema);
+
+/**
+ * Scoped Windows update ring.
+ *
+ * The settings card owns the tenant default. This editor writes a complete
+ * mttx.windows.update payload onto the policy, which replaces the default for
+ * every device this policy wins on through the normal assignment and priority
+ * rules. Invalid drafts stay local: the last valid ring is what the policy
+ * saves, so a malformed field cannot withdraw every setting.
+ */
+function WindowsUpdateRingSection(props: {
+  config: PolicyConfiguration;
+  setKey: (key: string, value: Schema.Json) => void;
+  tenantId: string;
+}) {
+  const defaultRing = useQuery(() => ({
+    queryKey: enterpriseKeys.windowsUpdatePolicy(props.tenantId),
+    queryFn: () => enterprise.getWindowsUpdatePolicy(props.tenantId),
+    enabled: Boolean(props.tenantId),
+  }));
+
+  const configured = () => {
+    const value = props.config[WINDOWS_UPDATE_CONFIGURATION_KIND];
+
+    return value !== undefined && value !== null;
+  };
+
+  const stored = () =>
+    Option.getOrUndefined(decodeWindowsUpdateRing(props.config[WINDOWS_UPDATE_CONFIGURATION_KIND]));
+
+  const [draft, setDraft] = createSignal<WindowsUpdateRingDraft | null>(
+    stored() ? windowsUpdateRingDraftFrom(stored()!) : null,
+  );
+
+  // A top-level discard or reload replaces the stored payload. Reseed the form
+  // then, but leave a draft that already matches it (including our own valid
+  // edits) alone so typing is never overwritten.
+  createEffect(
+    () => props.config[WINDOWS_UPDATE_CONFIGURATION_KIND],
+    () => {
+      const value = stored();
+      const current = untrack(draft);
+      const currentPayload = current ? windowsUpdateRingPayloadFromDraft(current) : null;
+
+      if (!value) {
+        if (!configured() && current !== null) setDraft(null);
+        return;
+      }
+
+      if (JSON.stringify(value) !== JSON.stringify(currentPayload))
+        setDraft(windowsUpdateRingDraftFrom(value));
+    },
+  );
+
+  const problem = () => {
+    const current = draft();
+
+    return current ? windowsUpdateRingProblem(current) : undefined;
+  };
+
+  const commit = (next: WindowsUpdateRingDraft) => {
+    setDraft(next);
+
+    if (!windowsUpdateRingProblem(next))
+      props.setKey(WINDOWS_UPDATE_CONFIGURATION_KIND, windowsUpdateRingPayloadFromDraft(next));
+  };
+
+  const update = (patch: Partial<WindowsUpdateRingDraft>) => {
+    const current = draft();
+
+    if (!current) return;
+
+    commit({ ...current, ...patch });
+  };
+
+  const startFromDefault = () => {
+    const settings = defaultRing.data?.settings;
+
+    const next = settings ? windowsUpdateRingDraftFrom(settings) : emptyWindowsUpdateRingDraft();
+
+    setDraft(next);
+    props.setKey(WINDOWS_UPDATE_CONFIGURATION_KIND, windowsUpdateRingPayloadFromDraft(next));
+  };
+
+  const remove = () => {
+    setDraft(null);
+    props.setKey(WINDOWS_UPDATE_CONFIGURATION_KIND, null);
+  };
+
+  return (
+    <div class="space-y-4">
+      <p class="text-xs leading-relaxed text-muted-foreground">
+        This is a <strong class="font-medium text-foreground">scoped ring</strong>, not the tenant
+        default. It replaces every Windows update field for devices this policy wins on; devices
+        this policy loses on, or that have no scoped ring, keep the default. See{" "}
+        <a class="underline" href={"/t/" + props.tenantId + "/settings/os-updates"}>
+          the tenant default ring
+        </a>
+        . Assignment, group exclusion and priority decide the winner, exactly as they do for any
+        other configuration kind.
+      </p>
+
+      <Show
+        when={draft()}
+        fallback={
+          <div class="space-y-3 rounded-lg border border-dashed border-border bg-muted/20 p-3">
+            <Show
+              when={!configured()}
+              fallback={
+                <p class="text-xs leading-relaxed text-destructive">
+                  The stored mttx.windows.update payload is not valid. Replace it with the tenant
+                  default or remove it.
+                </p>
+              }
+            >
+              <p class="text-xs leading-relaxed text-muted-foreground">
+                This policy has no scoped ring, so its devices use the tenant default. A scoped ring
+                is a complete payload; start from the default so every field is explicit.
+              </p>
+            </Show>
+            <div class="flex flex-wrap gap-2">
+              <Button size="sm" disabled={defaultRing.isPending} onClick={startFromDefault}>
+                {defaultRing.isPending ? "Loading default…" : "Start from tenant default"}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  const next = emptyWindowsUpdateRingDraft();
+                  setDraft(next);
+                  props.setKey(
+                    WINDOWS_UPDATE_CONFIGURATION_KIND,
+                    windowsUpdateRingPayloadFromDraft(next),
+                  );
+                }}
+              >
+                Start empty
+              </Button>
+              <Show when={configured()}>
+                <Button size="sm" variant="outline" onClick={remove}>
+                  Remove scoped ring
+                </Button>
+              </Show>
+            </div>
+          </div>
+        }
+      >
+        {(current) => (
+          <div class="space-y-5">
+            <div class="flex flex-wrap items-start justify-between gap-2">
+              <p class="text-xs font-medium text-foreground">
+                {windowsUpdateRingTarget(current()) ?? "No feature target pinned"}
+              </p>
+              <Button size="xs" variant="outline" onClick={remove}>
+                Remove scoped ring
+              </Button>
+            </div>
+
+            <div class="grid gap-4 sm:grid-cols-2">
+              <label class="space-y-1.5 text-sm">
+                <span class="text-xs font-medium text-foreground/90">Quality deferral (days)</span>
+                <Input
+                  type="number"
+                  min="0"
+                  max="30"
+                  value={current().qualityDeferralDays}
+                  onInput={(event) => update({ qualityDeferralDays: event.currentTarget.value })}
+                />
+              </label>
+              <label class="space-y-1.5 text-sm">
+                <span class="text-xs font-medium text-foreground/90">Quality deadline (days)</span>
+                <Input
+                  type="number"
+                  min="0"
+                  max="30"
+                  value={current().qualityDeadlineDays}
+                  onInput={(event) => update({ qualityDeadlineDays: event.currentTarget.value })}
+                />
+              </label>
+              <label class="space-y-1.5 text-sm">
+                <span class="text-xs font-medium text-foreground/90">
+                  Quality restart grace (days)
+                </span>
+                <Input
+                  type="number"
+                  min="0"
+                  max="7"
+                  value={current().qualityGraceDays}
+                  onInput={(event) => update({ qualityGraceDays: event.currentTarget.value })}
+                />
+              </label>
+              <label class="space-y-1.5 text-sm">
+                <span class="text-xs font-medium text-foreground/90">
+                  Pause quality updates until
+                </span>
+                <Input
+                  type="datetime-local"
+                  value={current().qualityPauseUntil}
+                  onInput={(event) => update({ qualityPauseUntil: event.currentTarget.value })}
+                />
+              </label>
+              <label class="space-y-1.5 text-sm">
+                <span class="text-xs font-medium text-foreground/90">Driver policy</span>
+                <NativeSelect
+                  value={current().driverMode}
+                  onChange={(event) => {
+                    const value = event.currentTarget.value;
+
+                    if (value === "automatic" || value === "defer") update({ driverMode: value });
+                  }}
+                >
+                  <option value="automatic">Include drivers in quality updates</option>
+                  <option value="defer">Exclude drivers from quality updates</option>
+                </NativeSelect>
+              </label>
+              <label class="space-y-1.5 text-sm">
+                <span class="text-xs font-medium text-foreground/90">Feature target version</span>
+                <Input
+                  placeholder="24H2"
+                  value={current().featureTargetVersion}
+                  onInput={(event) => update({ featureTargetVersion: event.currentTarget.value })}
+                />
+              </label>
+              <label class="space-y-1.5 text-sm">
+                <span class="text-xs font-medium text-foreground/90">Feature target product</span>
+                <NativeSelect
+                  value={current().featureTargetProduct}
+                  onChange={(event) => update({ featureTargetProduct: event.currentTarget.value })}
+                >
+                  <option value="">None</option>
+                  <option value="Windows 11">Windows 11</option>
+                  <option value="Windows 10">Windows 10</option>
+                </NativeSelect>
+              </label>
+              <label class="space-y-1.5 text-sm">
+                <span class="text-xs font-medium text-foreground/90">Feature deferral (days)</span>
+                <Input
+                  type="number"
+                  min="0"
+                  max="365"
+                  value={current().featureDeferralDays}
+                  onInput={(event) => update({ featureDeferralDays: event.currentTarget.value })}
+                />
+              </label>
+              <label class="space-y-1.5 text-sm">
+                <span class="text-xs font-medium text-foreground/90">Feature deadline (days)</span>
+                <Input
+                  type="number"
+                  min="0"
+                  max="30"
+                  value={current().featureDeadlineDays}
+                  onInput={(event) => update({ featureDeadlineDays: event.currentTarget.value })}
+                />
+              </label>
+              <label class="space-y-1.5 text-sm">
+                <span class="text-xs font-medium text-foreground/90">
+                  Feature restart grace (days)
+                </span>
+                <Input
+                  type="number"
+                  min="0"
+                  max="7"
+                  value={current().featureGraceDays}
+                  onInput={(event) => update({ featureGraceDays: event.currentTarget.value })}
+                />
+              </label>
+              <label class="space-y-1.5 text-sm">
+                <span class="text-xs font-medium text-foreground/90">
+                  Hold feature updates until
+                </span>
+                <Input
+                  type="datetime-local"
+                  value={current().featureRolloutStartAt}
+                  onInput={(event) => update({ featureRolloutStartAt: event.currentTarget.value })}
+                />
+              </label>
+              <label class="space-y-1.5 text-sm">
+                <span class="text-xs font-medium text-foreground/90">
+                  Pause feature updates until
+                </span>
+                <Input
+                  type="datetime-local"
+                  value={current().featurePauseUntil}
+                  onInput={(event) => update({ featurePauseUntil: event.currentTarget.value })}
+                />
+              </label>
+            </div>
+
+            <div class="space-y-3 border-t border-border pt-4">
+              <p class="text-xs font-medium text-foreground">Expedited security update</p>
+              <p class="text-xs leading-relaxed text-muted-foreground">
+                Windows MDM cannot target one KB. An active window accelerates this whole scoped
+                ring by clearing the quality deferral, deadline grace and pause; the KB is kept for
+                the audit trail.
+              </p>
+              <div class="grid gap-4 sm:grid-cols-2">
+                <label class="space-y-1.5 text-sm">
+                  <span class="text-xs font-medium text-foreground/90">KB number</span>
+                  <Input
+                    placeholder="KB5040442"
+                    value={current().expediteKbId}
+                    onInput={(event) => update({ expediteKbId: event.currentTarget.value })}
+                  />
+                </label>
+                <label class="space-y-1.5 text-sm">
+                  <span class="text-xs font-medium text-foreground/90">
+                    Expedite deadline (days)
+                  </span>
+                  <Input
+                    type="number"
+                    min="0"
+                    max="30"
+                    value={current().expediteDeadlineDays}
+                    onInput={(event) => update({ expediteDeadlineDays: event.currentTarget.value })}
+                  />
+                </label>
+                <label class="space-y-1.5 text-sm">
+                  <span class="text-xs font-medium text-foreground/90">Window starts</span>
+                  <Input
+                    type="datetime-local"
+                    value={current().expediteStartsAt}
+                    onInput={(event) => update({ expediteStartsAt: event.currentTarget.value })}
+                  />
+                </label>
+                <label class="space-y-1.5 text-sm">
+                  <span class="text-xs font-medium text-foreground/90">Window ends</span>
+                  <Input
+                    type="datetime-local"
+                    value={current().expediteEndsAt}
+                    onInput={(event) => update({ expediteEndsAt: event.currentTarget.value })}
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div class="rounded-lg border border-border bg-muted/15 p-3">
+              <p class="text-xs font-medium text-foreground">What this ring does</p>
+              <ul class="mt-1.5 space-y-1 text-xs leading-relaxed text-muted-foreground">
+                <For each={windowsUpdateRingSummary(current())}>{(line) => <li>{line}</li>}</For>
+              </ul>
+            </div>
+
+            <Show when={problem()}>
+              {(message) => (
+                <p role="alert" class="text-xs text-destructive">
+                  {message()}
+                </p>
+              )}
+            </Show>
+            <p class="text-xs leading-relaxed text-muted-foreground">
+              Invalid fields stay in this form but are not written to the policy. The policy keeps
+              the last valid ring, and the top-level Save persists it.
+            </p>
+          </div>
+        )}
+      </Show>
     </div>
   );
 }

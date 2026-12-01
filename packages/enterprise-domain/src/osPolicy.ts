@@ -1329,6 +1329,85 @@ export type WindowsFeatureTargetProgress = {
   readonly unknown: number;
 };
 
+export type WindowsFeatureTargetDeviceStatus = "reached" | "below" | "unknown";
+
+/**
+ * Classify one reported Windows build against a feature target.
+ *
+ * This is the single decision `windowsFeatureTargetProgress` and the fleet
+ * grouping share. Windows inventory stores `osVersion` as the product version
+ * (`10.0.22631`) and `osBuild` without the product prefix (`22631.4890`), so a
+ * build is only accepted as a fallback when it is a full dotted version.
+ */
+export const windowsFeatureTargetDeviceStatus = (
+  device: { readonly osVersion?: string | null; readonly osBuild?: string | null },
+  settings: Pick<WindowsUpdateSettings, "featureTargetProduct" | "featureTargetVersion">,
+): WindowsFeatureTargetDeviceStatus => {
+  const targetVersion = settings.featureTargetVersion?.trim();
+
+  if (!targetVersion) return "unknown";
+
+  const minimumBuild = windowsFeatureTargetBuild(settings.featureTargetProduct, targetVersion);
+
+  if (!minimumBuild) return "unknown";
+
+  const version = device.osVersion?.trim() || "";
+  const build = device.osBuild?.trim() || "";
+  const reported = version || (build.split(".").filter(Boolean).length >= 3 ? build : "");
+  const order = reported ? compareVersionStrings(reported, minimumBuild) : null;
+
+  if (order === null) return "unknown";
+
+  return order >= 0 ? "reached" : "below";
+};
+
+export type WindowsFeatureTargetVersionBucket = {
+  readonly version: string | null;
+  readonly status: WindowsFeatureTargetDeviceStatus;
+  readonly count: number;
+};
+
+/**
+ * Group devices by the version they report and their status against a target.
+ *
+ * The fleet page already groups devices by version; this is the same idea for
+ * one ring, so the progress card shows which builds make up each count instead
+ * of only a total.
+ */
+export const windowsFeatureTargetVersionBuckets = (
+  devices: ReadonlyArray<{
+    readonly osVersion?: string | null;
+    readonly osBuild?: string | null;
+    readonly count?: number;
+  }>,
+  settings: Pick<WindowsUpdateSettings, "featureTargetProduct" | "featureTargetVersion">,
+): ReadonlyArray<WindowsFeatureTargetVersionBucket> => {
+  const buckets = new Map<
+    string,
+    { version: string | null; status: WindowsFeatureTargetDeviceStatus; count: number }
+  >();
+
+  for (const device of devices) {
+    const version = device.osVersion?.trim() || device.osBuild?.trim() || null;
+    const status = windowsFeatureTargetDeviceStatus(device, settings);
+    const key = `${version ?? "\u0000unknown"}:\u0000${status}`;
+    const existing = buckets.get(key);
+
+    if (existing) existing.count += device.count ?? 1;
+    else buckets.set(key, { version, status, count: device.count ?? 1 });
+  }
+
+  return [...buckets.values()].sort((left, right) => {
+    const version = (right.version ?? "").localeCompare(left.version ?? "", undefined, {
+      numeric: true,
+    });
+
+    if (version !== 0) return version;
+
+    return left.status.localeCompare(right.status);
+  });
+};
+
 /**
  * Count Windows devices against a feature target.
  *
@@ -1349,10 +1428,7 @@ export const windowsFeatureTargetProgress = (
 
   if (!targetVersion) return null;
 
-  const minimumBuild = windowsFeatureTargetBuild(
-    settings.featureTargetProduct,
-    targetVersion,
-  );
+  const minimumBuild = windowsFeatureTargetBuild(settings.featureTargetProduct, targetVersion);
 
   if (!minimumBuild)
     return {
@@ -1370,20 +1446,11 @@ export const windowsFeatureTargetProgress = (
 
   for (const device of devices) {
     const value = device.count ?? 1;
-    const version = device.osVersion?.trim() || "";
-    const build = device.osBuild?.trim() || "";
-    // Windows inventory stores osVersion as the product version
-    // (`10.0.22631`) and osBuild without the product prefix
-    // (`22631.4890`). Comparing that build to a target build compares 22631
-    // with 10 and calls every device reached. Prefer the product version and
-    // only accept a build as a fallback when it is a full dotted version.
-    const reported =
-      version || (build.split(".").filter(Boolean).length >= 3 ? build : "");
-    const order = reported ? compareVersionStrings(reported, minimumBuild) : null;
+    const status = windowsFeatureTargetDeviceStatus(device, settings);
 
-    if (order === null) unknown += value;
-    else if (order >= 0) reached += value;
-    else below += value;
+    if (status === "reached") reached += value;
+    else if (status === "below") below += value;
+    else unknown += value;
   }
 
   return {
@@ -1407,6 +1474,7 @@ export const windowsFeatureTargetProgress = (
 export const windowsUpdatePolicyProblem = (
   settings: WindowsUpdateSettings,
   now: Date = new Date(),
+  options: { readonly allowPastExpedite?: boolean } = {},
 ): string | undefined => {
   const targetVersion = settings.featureTargetVersion?.trim() || null;
   const targetProduct = settings.featureTargetProduct?.trim() || null;
@@ -1440,7 +1508,7 @@ export const windowsUpdatePolicyProblem = (
     if (expedite.endsAt <= expedite.startsAt)
       return "The expedited window must end after it starts.";
 
-    if (expedite.endsAt <= now)
+    if (expedite.endsAt <= now && options.allowPastExpedite !== true)
       return "The expedited window is already over. Choose a future end date.";
 
     if (expedite.endsAt.getTime() - expedite.startsAt.getTime() > 35 * DAY_MS)
@@ -1467,11 +1535,7 @@ export const windowsUpdatePayloadProblem = (
 
   if (!hasAny) return undefined;
 
-  if (
-    !payload.expediteKbId?.trim() ||
-    !payload.expediteStartsAt ||
-    !payload.expediteEndsAt
-  )
+  if (!payload.expediteKbId?.trim() || !payload.expediteStartsAt || !payload.expediteEndsAt)
     return "Set the KB number, start and end of an expedited window, or clear all four fields.";
 
   return undefined;
@@ -1558,11 +1622,7 @@ export const windowsOsUpdatePolicyNodes = (
     );
     set(
       "./Device/Vendor/MSFT/Policy/Config/Update/ConfigureDeadlineGracePeriodForFeatureUpdates",
-      String(
-        active
-          ? clampInt(active.featureGraceDays, 0, 7)
-          : clampInt(rule.deferralDays, 0, 7),
-      ),
+      String(active ? clampInt(active.featureGraceDays, 0, 7) : clampInt(rule.deferralDays, 0, 7)),
       "int",
     );
   }
@@ -1570,11 +1630,7 @@ export const windowsOsUpdatePolicyNodes = (
   if (qualityDeferralDays > 0 || (active && active.qualityDeadlineDays > 0)) {
     set(
       "./Device/Vendor/MSFT/Policy/Config/Update/ConfigureDeadlineGracePeriod",
-      String(
-        active
-          ? clampInt(active.qualityGraceDays, 0, 7)
-          : clampInt(rule.deferralDays, 0, 7),
-      ),
+      String(active ? clampInt(active.qualityGraceDays, 0, 7) : clampInt(rule.deferralDays, 0, 7)),
       "int",
     );
   }
@@ -1631,11 +1687,7 @@ export const windowsOsUpdatePolicyNodes = (
     );
 
     if (active.expedite && active.expedite.startsAt <= now && now < active.expedite.endsAt) {
-      set(
-        "./Device/Vendor/MSFT/Policy/Config/Update/DeferQualityUpdatesPeriodInDays",
-        "0",
-        "int",
-      );
+      set("./Device/Vendor/MSFT/Policy/Config/Update/DeferQualityUpdatesPeriodInDays", "0", "int");
       set(
         "./Device/Vendor/MSFT/Policy/Config/Update/ConfigureDeadlineForQualityUpdates",
         String(clampInt(active.expedite.deadlineDays, 0, 30)),
@@ -1895,11 +1947,36 @@ export const WindowsUpdateSettingsSchema = Schema.Struct({
 
 export type WindowsUpdateSettingsPayload = typeof WindowsUpdateSettingsSchema.Type;
 
+/** One effective ring's feature-target progress, grouped for the settings card. */
+export const WindowsFeatureTargetRingSchema = Schema.Struct({
+  source: Schema.Literals(["default", "scoped"]),
+  /** Null for the tenant default ring. */
+  policyId: Schema.NullOr(Schema.String),
+  policyName: Schema.NullOr(Schema.String),
+  priority: Schema.NullOr(Schema.Finite),
+  targetVersion: Schema.String,
+  targetProduct: Schema.NullOr(Schema.String),
+  minimumBuild: Schema.NullOr(Schema.String),
+  reached: Schema.Finite,
+  below: Schema.Finite,
+  unknown: Schema.Finite,
+  versions: Schema.Array(
+    Schema.Struct({
+      version: Schema.NullOr(Schema.String),
+      status: Schema.Literals(["reached", "below", "unknown"]),
+      count: Schema.Finite,
+    }),
+  ),
+});
+
+export type WindowsFeatureTargetRing = typeof WindowsFeatureTargetRingSchema.Type;
+
 export const WindowsUpdatePolicyResponse = Schema.Struct({
   settings: WindowsUpdateSettingsSchema,
   updatedAt: Schema.NullOr(Schema.String),
   applies: Schema.Boolean,
   capability: WindowsUpdateCapabilitySchema,
+  /** Progress for the tenant default ring only, among devices it still owns. */
   featureTarget: Schema.NullOr(
     Schema.Struct({
       targetVersion: Schema.String,
@@ -1910,6 +1987,8 @@ export const WindowsUpdatePolicyResponse = Schema.Struct({
       unknown: Schema.Finite,
     }),
   ),
+  /** One entry per effective ring that pins a feature target. */
+  featureTargets: Schema.Array(WindowsFeatureTargetRingSchema),
 });
 
 export type WindowsUpdatePolicyResponse = typeof WindowsUpdatePolicyResponse.Type;
@@ -1942,7 +2021,13 @@ export const windowsUpdateSettingsFromConfiguration = (
 
   if (!settings) return null;
 
-  return windowsUpdatePolicyProblem(settings) ? null : settings;
+  // An expedite window that has ended is normal once its dates pass; delivery
+  // simply stops expediting. Only reject a payload whose structure can never
+  // be delivered, otherwise a valid ring would disappear on the day the window
+  // closed.
+  return windowsUpdatePolicyProblem(settings, new Date(), { allowPastExpedite: true })
+    ? null
+    : settings;
 };
 
 /** Pick the first resolved scoped ring, or fall back to the tenant default. */

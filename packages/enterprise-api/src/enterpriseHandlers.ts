@@ -258,7 +258,10 @@ import {
   OS_UPDATE_SYSTEM_POLICY_NAME,
   unsupportedAppleOsPolicyFamily,
   WINDOWS_UPDATE_CAPABILITY,
+  WINDOWS_UPDATE_CONFIGURATION_KIND,
   windowsFeatureTargetProgress,
+  windowsFeatureTargetVersionBuckets,
+  windowsUpdateSettingsFromConfiguration,
   windowsUpdatePayloadProblem,
   windowsUpdatePolicyProblem,
   windowsUpdateSettingsDefaultsForRule,
@@ -466,6 +469,7 @@ import {
   planCommandQueueing,
   previewDynamicGroup,
   replayWebhookDelivery as redeliverWebhook,
+  resolveEffectivePoliciesForDevices,
   resolveEffectivePolicy,
   resolveEffectivePolicyForDevice,
   resolveGroupScope,
@@ -3689,11 +3693,7 @@ const createEnterpriseServiceImpl = ({
    * policies and rolled-back snapshots all pass through here so a stale or
    * hostile timestamp cannot survive a write.
    */
-  const stampOsUpdateAnchor = (
-    kind: string,
-    data: Schema.Json,
-    timestamp: Date,
-  ): Schema.Json => {
+  const stampOsUpdateAnchor = (kind: string, data: Schema.Json, timestamp: Date): Schema.Json => {
     if (!isOsUpdateConfigurationKind(kind)) return data;
 
     const record = Schema.is(Schema.JsonObject)(data) ? data : null;
@@ -3920,7 +3920,6 @@ const createEnterpriseServiceImpl = ({
         if (!accepted) yield* run;
       } else yield* run;
     });
-
 
   type AuditContext = {
     readonly account: { readonly id: string; readonly email: string };
@@ -4784,7 +4783,8 @@ const createEnterpriseServiceImpl = ({
       // error for the person entering the URL, so it is rejected here.
       const check = yield* webhookDestination.check(url);
 
-      if (!check.ok) return yield* Effect.fail(new EnterpriseBadRequest({ message: check.message }));
+      if (!check.ok)
+        return yield* Effect.fail(new EnterpriseBadRequest({ message: check.message }));
 
       return url.trim();
     });
@@ -7570,6 +7570,270 @@ const createEnterpriseServiceImpl = ({
       (rows) => rows[0] ?? null,
     );
 
+  /**
+   * Resolve the winning windows update ring for every enrolled Windows device.
+   *
+   * Assignment and priority precedence already lives in resolveEffectivePolicy.
+   * This loads the tenant's assignment graph once and runs that same resolver
+   * per device, so progress reflects a scoped ring instead of assuming the
+   * tenant default applies to the whole fleet.
+   */
+  const windowsUpdateRingsForFleet = (organizationId: string) =>
+    Effect.gen(function* () {
+      const [
+        policies,
+        devices,
+        groups,
+        userGroups,
+        users,
+        groupDeviceRows,
+        groupExclusionRows,
+        groupPolicyRows,
+        devicePolicyRows,
+        deviceUserRows,
+        userGroupMemberRows,
+        userPolicyRows,
+        userGroupPolicyRows,
+      ] = yield* Effect.all(
+        [
+          queryEffect(
+            db
+              .select({
+                id: schema.policy.id,
+                name: schema.policy.name,
+                priority: schema.policy.priority,
+                enabled: schema.policy.enabled,
+                updatedAt: schema.policy.updatedAt,
+              })
+              .from(schema.policy)
+              .where(eq(schema.policy.organizationId, organizationId)),
+          ),
+          queryEffect(
+            db
+              .select({
+                id: schema.device.id,
+                name: schema.device.name,
+                osVersion: schema.device.osVersion,
+                osBuild: schema.device.osBuild,
+              })
+              .from(schema.device)
+              .where(
+                and(
+                  eq(schema.device.organizationId, organizationId),
+                  eq(schema.device.proto, "win"),
+                  eq(schema.device.status, "enrolled"),
+                ),
+              ),
+          ),
+          queryEffect(
+            db
+              .select({ id: schema.enterpriseGroup.id, name: schema.enterpriseGroup.name })
+              .from(schema.enterpriseGroup)
+              .where(eq(schema.enterpriseGroup.organizationId, organizationId)),
+          ),
+          queryEffect(
+            db
+              .select({ id: schema.userGroup.id, name: schema.userGroup.name })
+              .from(schema.userGroup)
+              .where(eq(schema.userGroup.organizationId, organizationId)),
+          ),
+          queryEffect(
+            db
+              .select({ id: schema.user.id, name: schema.user.name, email: schema.user.email })
+              .from(schema.user)
+              .where(
+                and(
+                  eq(schema.user.organizationId, organizationId),
+                  eq(schema.user.disabled, false),
+                ),
+              ),
+          ),
+          queryEffect(
+            db
+              .select({
+                groupId: schema.groupDevice.groupId,
+                deviceId: schema.groupDevice.deviceId,
+              })
+              .from(schema.groupDevice)
+              .innerJoin(
+                schema.enterpriseGroup,
+                eq(schema.enterpriseGroup.id, schema.groupDevice.groupId),
+              )
+              .where(eq(schema.enterpriseGroup.organizationId, organizationId)),
+          ),
+          queryEffect(
+            db
+              .select({
+                groupId: schema.groupExclusion.groupId,
+                target: schema.groupExclusion.target,
+                targetId: schema.groupExclusion.targetId,
+              })
+              .from(schema.groupExclusion)
+              .innerJoin(
+                schema.enterpriseGroup,
+                eq(schema.enterpriseGroup.id, schema.groupExclusion.groupId),
+              )
+              .where(eq(schema.enterpriseGroup.organizationId, organizationId)),
+          ),
+          queryEffect(
+            db
+              .select({
+                groupId: schema.groupPolicy.groupId,
+                policyId: schema.groupPolicy.policyId,
+                mode: schema.groupPolicy.mode,
+              })
+              .from(schema.groupPolicy)
+              .innerJoin(
+                schema.enterpriseGroup,
+                eq(schema.enterpriseGroup.id, schema.groupPolicy.groupId),
+              )
+              .where(eq(schema.enterpriseGroup.organizationId, organizationId)),
+          ),
+          queryEffect(
+            db
+              .select({
+                deviceId: schema.devicePolicy.deviceId,
+                policyId: schema.devicePolicy.policyId,
+                mode: schema.devicePolicy.mode,
+              })
+              .from(schema.devicePolicy)
+              .innerJoin(schema.device, eq(schema.device.id, schema.devicePolicy.deviceId))
+              .where(eq(schema.device.organizationId, organizationId)),
+          ),
+          queryEffect(
+            db
+              .select({
+                deviceId: schema.deviceUser.deviceId,
+                userId: schema.deviceUser.userId,
+              })
+              .from(schema.deviceUser)
+              .where(eq(schema.deviceUser.organizationId, organizationId)),
+          ),
+          queryEffect(
+            db
+              .select({
+                groupId: schema.userGroupMember.groupId,
+                userId: schema.userGroupMember.userId,
+              })
+              .from(schema.userGroupMember)
+              .innerJoin(schema.userGroup, eq(schema.userGroup.id, schema.userGroupMember.groupId))
+              .where(eq(schema.userGroup.organizationId, organizationId)),
+          ),
+          queryEffect(
+            db
+              .select({
+                userId: schema.userPolicy.userId,
+                policyId: schema.userPolicy.policyId,
+                mode: schema.userPolicy.mode,
+              })
+              .from(schema.userPolicy)
+              .where(eq(schema.userPolicy.organizationId, organizationId)),
+          ),
+          queryEffect(
+            db
+              .select({
+                groupId: schema.userGroupPolicy.groupId,
+                policyId: schema.userGroupPolicy.policyId,
+                mode: schema.userGroupPolicy.mode,
+              })
+              .from(schema.userGroupPolicy)
+              .where(eq(schema.userGroupPolicy.organizationId, organizationId)),
+          ),
+        ],
+        { concurrency: "unbounded" },
+      );
+
+      const policyIds = new Set(policies.map((policy) => policy.id));
+      const groupIds = new Set(groups.map((group) => group.id));
+      const userGroupIds = new Set(userGroups.map((group) => group.id));
+      const deviceIds = new Set(devices.map((device) => device.id));
+      const userIds = new Set(users.map((user) => user.id));
+
+      const groupDeviceExclusions = new Set(
+        groupExclusionRows
+          .filter((row) => row.target === "device")
+          .map((row) => row.groupId + ":" + row.targetId),
+      );
+
+      const groupMembers = groupDeviceRows.filter(
+        (row) =>
+          groupIds.has(row.groupId) &&
+          deviceIds.has(row.deviceId) &&
+          !groupDeviceExclusions.has(row.groupId + ":" + row.deviceId),
+      );
+
+      const linkedUsers = deviceUserRows.filter(
+        (row) => deviceIds.has(row.deviceId) && userIds.has(row.userId),
+      );
+
+      const configurationRows = policyIds.size
+        ? yield* queryEffect(
+            db
+              .select({
+                policyId: schema.configuration.policyId,
+                kind: schema.configuration.kind,
+                scope: schema.configuration.scope,
+                data: schema.configuration.data,
+              })
+              .from(schema.configuration)
+              .where(
+                and(
+                  inArray(schema.configuration.policyId, [...policyIds]),
+                  eq(schema.configuration.kind, WINDOWS_UPDATE_CONFIGURATION_KIND),
+                ),
+              ),
+          )
+        : [];
+
+      const configurations = configurationRows.flatMap((configuration) => {
+        const data = Option.getOrUndefined(
+          Schema.decodeUnknownOption(Schema.Json)(configuration.data),
+        );
+
+        return data === undefined ? [] : [{ ...configuration, data }];
+      });
+
+      const input = {
+        policies,
+        configurations,
+        devices: devices.map((device) => ({ ...device, proto: "win" as const })),
+        groups,
+        groupAssignments: groupPolicyRows
+          .filter((row) => groupIds.has(row.groupId) && policyIds.has(row.policyId))
+          .map((row) => ({
+            groupId: row.groupId,
+            policyId: row.policyId,
+            mode: row.mode === "exclude" ? ("exclude" as const) : ("include" as const),
+          })),
+        groupMembers,
+        groupUserExclusions: groupExclusionRows
+          .filter((row) => row.target === "user" && groupIds.has(row.groupId))
+          .map((row) => ({ groupId: row.groupId, userId: row.targetId })),
+        deviceAssignments: devicePolicyRows
+          .filter((row) => deviceIds.has(row.deviceId) && policyIds.has(row.policyId))
+          .map((row) => ({
+            deviceId: row.deviceId,
+            policyId: row.policyId,
+            mode: row.mode === "exclude" ? ("exclude" as const) : ("include" as const),
+          })),
+        users,
+        deviceUsers: linkedUsers,
+        userGroups,
+        userGroupMembers: userGroupMemberRows.filter(
+          (row) => userGroupIds.has(row.groupId) && userIds.has(row.userId),
+        ),
+        userAssignments: userPolicyRows.filter((row) => policyIds.has(row.policyId)),
+        userGroupAssignments: userGroupPolicyRows.filter(
+          (row) => userGroupIds.has(row.groupId) && policyIds.has(row.policyId),
+        ),
+      };
+
+      return {
+        devices,
+        effective: resolveEffectivePoliciesForDevices(input, input.devices),
+      };
+    });
+
   /** The Windows settings payload plus target progress, shared by GET/PATCH. */
   const windowsUpdatePolicyResponse = (
     organizationId: string,
@@ -7582,44 +7846,174 @@ const createEnterpriseServiceImpl = ({
         ? windowsUpdateSettingsFromRow(row)
         : windowsUpdateSettingsDefaultsForRule(rule);
 
-      // Grouping by the reported build keeps this independent of fleet size.
-      // A target that only names a release marker resolves to a build floor in
-      // the domain module; when it cannot, every device is reported unknown.
-      const grouped = settings.featureTargetVersion
-        ? yield* queryEffect(
-            db
-              .select({
-                osVersion: schema.device.osVersion,
-                osBuild: schema.device.osBuild,
-                value: count(),
-              })
-              .from(schema.device)
-              .where(
-                and(
-                  eq(schema.device.organizationId, organizationId),
-                  eq(schema.device.proto, "win"),
-                  eq(schema.device.status, "enrolled"),
-                ),
-              )
-              .groupBy(schema.device.osVersion, schema.device.osBuild),
+      // Most tenants have no scoped ring. Keep that path to one grouped read
+      // instead of loading the assignment graph and resolving every device.
+      const scopedConfiguration = yield* queryEffect(
+        db
+          .select({ policyId: schema.configuration.policyId })
+          .from(schema.configuration)
+          .innerJoin(schema.policy, eq(schema.policy.id, schema.configuration.policyId))
+          .where(
+            and(
+              eq(schema.policy.organizationId, organizationId),
+              eq(schema.configuration.kind, WINDOWS_UPDATE_CONFIGURATION_KIND),
+            ),
           )
-        : [];
+          .limit(1),
+      );
 
-      const progress = windowsFeatureTargetProgress(
-        grouped.map((device) => ({
+      if (scopedConfiguration.length === 0) {
+        const grouped = settings.featureTargetVersion
+          ? yield* queryEffect(
+              db
+                .select({
+                  osVersion: schema.device.osVersion,
+                  osBuild: schema.device.osBuild,
+                  value: count(),
+                })
+                .from(schema.device)
+                .where(
+                  and(
+                    eq(schema.device.organizationId, organizationId),
+                    eq(schema.device.proto, "win"),
+                    eq(schema.device.status, "enrolled"),
+                  ),
+                )
+                .groupBy(schema.device.osVersion, schema.device.osBuild),
+            )
+          : [];
+
+        const buckets = grouped.map((device) => ({
           osVersion: device.osVersion,
           osBuild: device.osBuild,
           count: Number(device.value) || 0,
-        })),
+        }));
+        const progress = windowsFeatureTargetProgress(buckets, settings);
+
+        return {
+          settings: windowsUpdateSettingsPayload(settings),
+          updatedAt: row ? row.updatedAt.toISOString() : null,
+          applies: rule?.enforcement === "enforce",
+          capability: WINDOWS_UPDATE_CAPABILITY,
+          featureTarget: progress,
+          featureTargets: progress
+            ? [
+                {
+                  source: "default" as const,
+                  policyId: null,
+                  policyName: null,
+                  priority: null,
+                  ...progress,
+                  versions: windowsFeatureTargetVersionBuckets(buckets, settings),
+                },
+              ]
+            : [],
+        };
+      }
+
+      const { devices, effective } = yield* windowsUpdateRingsForFleet(organizationId);
+
+      type Ring = {
+        source: "default" | "scoped";
+        policyId: string | null;
+        policyName: string | null;
+        priority: number | null;
+        settings: typeof settings;
+        devices: Map<string, { osVersion: string | null; osBuild: string | null; count: number }>;
+      };
+
+      const rings = new Map<string, Ring>();
+      const defaultRing: Ring = {
+        source: "default",
+        policyId: null,
+        policyName: null,
+        priority: null,
         settings,
-      );
+        devices: new Map(),
+      };
+
+      for (const device of devices) {
+        const configuration = effective
+          .get(device.id)
+          ?.configurations.find((entry) => entry.kind === WINDOWS_UPDATE_CONFIGURATION_KIND);
+
+        const scoped = configuration
+          ? windowsUpdateSettingsFromConfiguration(configuration.data)
+          : null;
+
+        const key = scoped && configuration ? configuration.policyId : "default";
+        let ring = rings.get(key);
+
+        if (!ring) {
+          ring =
+            scoped && configuration
+              ? {
+                  source: "scoped",
+                  policyId: configuration.policyId,
+                  policyName: configuration.policyName,
+                  priority: configuration.priority,
+                  settings: scoped,
+                  devices: new Map(),
+                }
+              : defaultRing;
+
+          rings.set(key, ring);
+        }
+
+        if (!ring.settings.featureTargetVersion) continue;
+
+        const bucketKey = (device.osVersion ?? "") + "\u0000" + (device.osBuild ?? "");
+        const existing = ring.devices.get(bucketKey);
+
+        if (existing) existing.count += 1;
+        else
+          ring.devices.set(bucketKey, {
+            osVersion: device.osVersion,
+            osBuild: device.osBuild,
+            count: 1,
+          });
+      }
+
+      const featureTargets = [...rings.values()]
+        .filter((ring) => ring.settings.featureTargetVersion)
+        .sort((left, right) => {
+          if (left.source !== right.source) return left.source === "default" ? -1 : 1;
+
+          const priority = (right.priority ?? 0) - (left.priority ?? 0);
+
+          if (priority !== 0) return priority;
+
+          return (left.policyName ?? "").localeCompare(right.policyName ?? "");
+        })
+        .flatMap((ring) => {
+          const buckets = [...ring.devices.values()];
+          const progress = windowsFeatureTargetProgress(buckets, ring.settings);
+
+          if (!progress) return [];
+
+          return [
+            {
+              source: ring.source,
+              policyId: ring.policyId,
+              policyName: ring.policyName,
+              priority: ring.priority,
+              ...progress,
+              versions: windowsFeatureTargetVersionBuckets(buckets, ring.settings),
+            },
+          ];
+        });
+
+      const defaultProgress =
+        windowsFeatureTargetProgress([...defaultRing.devices.values()], defaultRing.settings) ??
+        null;
 
       return {
         settings: windowsUpdateSettingsPayload(settings),
         updatedAt: row ? row.updatedAt.toISOString() : null,
         applies: rule?.enforcement === "enforce",
         capability: WINDOWS_UPDATE_CAPABILITY,
-        featureTarget: progress,
+        featureTarget: defaultProgress,
+        featureTargets,
       };
     });
 
@@ -8479,7 +8873,9 @@ const createEnterpriseServiceImpl = ({
 
       if (sha256 && !/^[0-9a-f]{64}$/.test(sha256))
         return yield* Effect.fail(
-          new EnterpriseBadRequest({ message: "Installer SHA-256 must be 64 hexadecimal characters" }),
+          new EnterpriseBadRequest({
+            message: "Installer SHA-256 must be 64 hexadecimal characters",
+          }),
         );
 
       if (sha256 && !(input.platform === "apple" && source === "manifest"))
@@ -9415,11 +9811,7 @@ const createEnterpriseServiceImpl = ({
         detail: "Enrollment requires an account that is a member of this organization",
       };
 
-    if (
-      identity.kind === "authenticated" &&
-      requiredAccess === "directory" &&
-      !identity.directory
-    )
+    if (identity.kind === "authenticated" && requiredAccess === "directory" && !identity.directory)
       return {
         reason: "directory_link_required",
         outcome: "unauthorized",
@@ -9807,21 +10199,19 @@ const createEnterpriseServiceImpl = ({
     normalized: string,
   ) =>
     Effect.gen(function* () {
-      const [probe] = yield* db
-        .select({ value: count() })
-        .from(
-          db
-            .select({ id: schema.device.id })
-            .from(schema.device)
-            .where(
-              and(
-                eq(schema.device.organizationId, organizationId),
-                deviceFullTextMatchCondition(normalizedOrganizationId, normalized),
-              ),
-            )
-            .limit(FULLTEXT_PROBE_LIMIT)
-            .as("device_fulltext_probe"),
-        );
+      const [probe] = yield* db.select({ value: count() }).from(
+        db
+          .select({ id: schema.device.id })
+          .from(schema.device)
+          .where(
+            and(
+              eq(schema.device.organizationId, organizationId),
+              deviceFullTextMatchCondition(normalizedOrganizationId, normalized),
+            ),
+          )
+          .limit(FULLTEXT_PROBE_LIMIT)
+          .as("device_fulltext_probe"),
+      );
 
       // Zero means no device-text benefit; keep LIKE so a group or
       // attribute-only search does not materialise a large membership set.
@@ -9851,9 +10241,7 @@ const createEnterpriseServiceImpl = ({
         const pattern = match === "prefix" ? `${escapeLike(query)}%` : `%${escapeLike(query)}%`;
 
         if (match === "prefix") {
-          conditions.push(
-            devicePrefixSearchCondition(schema, db, organizationId, pattern),
-          );
+          conditions.push(devicePrefixSearchCondition(schema, db, organizationId, pattern));
         } else {
           // The eleven management columns are the FULLTEXT-verified set; every
           // other branch (platform, status, groups, attributes, local accounts
@@ -10017,8 +10405,7 @@ const createEnterpriseServiceImpl = ({
                 .select({ id: schema.device.id })
                 .from(schema.device)
                 .where(eq(schema.device.id, "__mattrax_no_search_branch__"));
-            const branch = (hits: SQLWrapper | undefined) =>
-              deviceIdBranch(hits ?? neverHits());
+            const branch = (hits: SQLWrapper | undefined) => deviceIdBranch(hits ?? neverHits());
 
             const branches = [
               branch(groupHits),
@@ -10039,12 +10426,7 @@ const createEnterpriseServiceImpl = ({
 
             const matched = hits.as("device_search_hits");
 
-            conditions.push(
-              inArray(
-                schema.device.id,
-                db.select({ id: matched.id }).from(matched),
-              ),
-            );
+            conditions.push(inArray(schema.device.id, db.select({ id: matched.id }).from(matched)));
           } else {
             // Broad terms keep the historical plan: the ordered name index can
             // stop once it has a page, while FULLTEXT would materialise every
@@ -12064,7 +12446,9 @@ const createEnterpriseServiceImpl = ({
                 // Only OS rules need their payload for declarability. Keeping
                 // other configuration bodies out of the page projection avoids
                 // transferring every policy's full JSON just for counts.
-                data: sql<unknown | null>`CASE WHEN ${schema.configuration.kind} LIKE 'mttx.apple.osUpdate.%' THEN ${schema.configuration.data} ELSE NULL END`,
+                data: sql<
+                  unknown | null
+                >`CASE WHEN ${schema.configuration.kind} LIKE 'mttx.apple.osUpdate.%' THEN ${schema.configuration.data} ELSE NULL END`,
                 // JSON_SEARCH only walks string values, which is exactly what
                 // `containsPolicyVariables` does; the payload never leaves SQL.
                 hasVariables: sql<number>`JSON_SEARCH(${schema.configuration.data}, 'one', '%\${%') IS NOT NULL`,
@@ -14399,8 +14783,7 @@ const createEnterpriseServiceImpl = ({
           Effect.mapError(() => new EnterpriseDbError({ message: "Could not load the job" })),
         );
 
-        if (!row)
-          return yield* Effect.fail(new EnterpriseNotFound({ message: "Job not found" }));
+        if (!row) return yield* Effect.fail(new EnterpriseNotFound({ message: "Job not found" }));
 
         return tenantJobInfo(row);
       }),
@@ -14492,9 +14875,10 @@ const createEnterpriseServiceImpl = ({
           content: artifact.text,
           filename:
             artifact.manifest?.filename ??
-            `tenant-${safeFilename(ctx.organization.slug)}-backup-${iso(
-              run.startedAt,
-            ).slice(0, 10)}.json`,
+            `tenant-${safeFilename(ctx.organization.slug)}-backup-${iso(run.startedAt).slice(
+              0,
+              10,
+            )}.json`,
         };
       }),
     pinTenantBackup: (request, tenantId, backupId) =>
@@ -14770,9 +15154,7 @@ const createEnterpriseServiceImpl = ({
         }).pipe(
           // Rejecting a concurrent restore must not leave its staged bundle
           // behind in object storage.
-          Effect.tapError(() =>
-            r2.delete(inputKey).pipe(Effect.catch(() => Effect.void)),
-          ),
+          Effect.tapError(() => r2.delete(inputKey).pipe(Effect.catch(() => Effect.void))),
           Effect.mapError((cause) =>
             cause instanceof TenantJobConflict
               ? new EnterpriseConflict({ message: cause.message })
@@ -15254,10 +15636,7 @@ const createEnterpriseServiceImpl = ({
                 // Script kinds are delivery edges owned by the Scripts page;
                 // an imported ordinary policy must not carry one.
                 .filter(([kind]) => !parseScriptConfigurationKind(kind))
-                .map(([kind, data]) => [
-                  kind,
-                  stampOsUpdateAnchor(kind, data, timestamp),
-                ] as const);
+                .map(([kind, data]) => [kind, stampOsUpdateAnchor(kind, data, timestamp)] as const);
               const scopes = policyConfigurationScopes.get(policy.key) ?? {};
 
               if (configurations.length > 0) {
@@ -17220,8 +17599,7 @@ const createEnterpriseServiceImpl = ({
         const url = yield* requireWebhookUrl(body.url);
         const description = yield* Effect.try({
           try: () => webhookDescription(body.description),
-          catch: () =>
-            new EnterpriseBadRequest({ message: "Invalid webhook endpoint" }),
+          catch: () => new EnterpriseBadRequest({ message: "Invalid webhook endpoint" }),
         });
 
         const { endpoint, secret } = yield* insertWebhookEndpoint({
@@ -17252,8 +17630,7 @@ const createEnterpriseServiceImpl = ({
 
         const existing = yield* loadWebhookEndpoint(ctx.organization.id, webhookId);
 
-        const url =
-          body.url === undefined ? undefined : yield* requireWebhookUrl(body.url);
+        const url = body.url === undefined ? undefined : yield* requireWebhookUrl(body.url);
         const description = yield* Effect.try({
           try: () =>
             body.description === undefined ? undefined : webhookDescription(body.description),
@@ -21285,7 +21662,8 @@ const createEnterpriseServiceImpl = ({
           .update(schema.enterpriseEnrollment)
           .set({
             code: body.code !== undefined ? body.code : undefined,
-            enrollmentAccess: body.enrollmentAccess !== undefined ? body.enrollmentAccess : undefined,
+            enrollmentAccess:
+              body.enrollmentAccess !== undefined ? body.enrollmentAccess : undefined,
             directoryEnrollmentEnabled:
               body.directoryEnrollmentEnabled !== undefined
                 ? body.directoryEnrollmentEnabled
@@ -22841,27 +23219,27 @@ const createEnterpriseServiceImpl = ({
             queryEffect(
               db
                 .select({
-                userId: schema.userVppAssignment.userId,
-                adamId: schema.userVppAssignment.adamId,
-                clientUserId: schema.userVppAssignment.clientUserId,
-                state: schema.userVppAssignment.state,
-                eventId: schema.userVppAssignment.eventId,
-                lastError: schema.userVppAssignment.lastError,
-                updatedAt: schema.userVppAssignment.updatedAt,
-                userName: schema.user.name,
-                userEmail: schema.user.email,
-                applicationName: schema.application.name,
-              })
-              .from(schema.userVppAssignment)
-              .leftJoin(schema.user, eq(schema.user.id, schema.userVppAssignment.userId))
-              .leftJoin(
-                schema.application,
-                and(
-                  eq(schema.application.organizationId, schema.userVppAssignment.organizationId),
-                  eq(schema.application.storeId, schema.userVppAssignment.adamId),
-                ),
-              )
-              .where(eq(schema.userVppAssignment.organizationId, ctx.organization.id)),
+                  userId: schema.userVppAssignment.userId,
+                  adamId: schema.userVppAssignment.adamId,
+                  clientUserId: schema.userVppAssignment.clientUserId,
+                  state: schema.userVppAssignment.state,
+                  eventId: schema.userVppAssignment.eventId,
+                  lastError: schema.userVppAssignment.lastError,
+                  updatedAt: schema.userVppAssignment.updatedAt,
+                  userName: schema.user.name,
+                  userEmail: schema.user.email,
+                  applicationName: schema.application.name,
+                })
+                .from(schema.userVppAssignment)
+                .leftJoin(schema.user, eq(schema.user.id, schema.userVppAssignment.userId))
+                .leftJoin(
+                  schema.application,
+                  and(
+                    eq(schema.application.organizationId, schema.userVppAssignment.organizationId),
+                    eq(schema.application.storeId, schema.userVppAssignment.adamId),
+                  ),
+                )
+                .where(eq(schema.userVppAssignment.organizationId, ctx.organization.id)),
             ),
           ],
           { concurrency: "unbounded" },
@@ -23150,10 +23528,7 @@ const createEnterpriseServiceImpl = ({
         const failed = Predicate.isTagged(licenceOutcome, "Success")
           ? licenceOutcome.success.failed.length
           : activeUsers.length;
-        const skipped = Math.max(
-          0,
-          userIds.length - assignedUserIds.length - pending - failed,
-        );
+        const skipped = Math.max(0, userIds.length - assignedUserIds.length - pending - failed);
 
         const linkedDevices = assignedUserIds.length
           ? yield* db
@@ -24686,10 +25061,7 @@ const createEnterpriseServiceImpl = ({
         // check-in; push now so disabling takes effect without a manual sync.
         // Policy-delivered scripts have no shim row, so resolve both sources.
         if (!payload.enabled) {
-          const deviceIds = yield* scriptDeliveryDeviceIdsForTenant(
-            db,
-            ctx.organization.id,
-          );
+          const deviceIds = yield* scriptDeliveryDeviceIdsForTenant(db, ctx.organization.id);
 
           yield* applePush.pushAppleDevices(deviceIds, {
             organizationId: ctx.organization.id,
@@ -25624,7 +25996,8 @@ const createEnterpriseServiceImpl = ({
           const effectiveRules = osPolicyRulesFromConfigurations(effective.configurations);
           // Devices that predate the policy model still follow their tenant's
           // default rule until the next save migrates it.
-          const fallbackRules = effectiveRules.length > 0 ? [] : yield* loadOsPolicyRules(ctx.organization.id);
+          const fallbackRules =
+            effectiveRules.length > 0 ? [] : yield* loadOsPolicyRules(ctx.organization.id);
           const rules = effectiveRules.length > 0 ? effectiveRules : fallbackRules;
           const rule = platform
             ? (rules.find((entry) => entry.platform === platform) ?? null)
@@ -27893,7 +28266,9 @@ const createEnterpriseServiceImpl = ({
 
         if (!settings)
           return yield* Effect.fail(
-            new EnterpriseBadRequest({ message: "A date in the Windows update policy is invalid." }),
+            new EnterpriseBadRequest({
+              message: "A date in the Windows update policy is invalid.",
+            }),
           );
 
         const problem = windowsUpdatePolicyProblem(settings, now());
@@ -27947,11 +28322,17 @@ const createEnterpriseServiceImpl = ({
             },
           });
 
-        yield* audit(ctx, "tenant.windows_update_policy_updated", "organization", ctx.organization.id, {
-          featureTargetVersion: settings.featureTargetVersion,
-          driverMode: settings.driverMode,
-          expediteKbId: settings.expedite?.kbId ?? null,
-        });
+        yield* audit(
+          ctx,
+          "tenant.windows_update_policy_updated",
+          "organization",
+          ctx.organization.id,
+          {
+            featureTargetVersion: settings.featureTargetVersion,
+            driverMode: settings.driverMode,
+            expediteKbId: settings.expedite?.kbId ?? null,
+          },
+        );
 
         return yield* windowsUpdatePolicyResponse(
           ctx.organization.id,
@@ -28207,9 +28588,7 @@ const createEnterpriseServiceImpl = ({
             }));
 
             for (let index = 0; index < rows.length; index += 100)
-              yield* tx
-                .insert(schema.applicationUsageDaily)
-                .values(rows.slice(index, index + 100));
+              yield* tx.insert(schema.applicationUsageDaily).values(rows.slice(index, index + 100));
           }),
         );
 
@@ -28257,12 +28636,8 @@ const createEnterpriseServiceImpl = ({
         const deviceEvaluations = deviceRows.map((device) => {
           const platform = osPolicyPlatformForDevice(device);
           const input = tenantInputs.inputFor(device.id);
-          const effective = input
-            ? resolveEffectivePolicy({ ...input, channel: "device" })
-            : null;
-          const rulesForDevice = osPolicyRulesFromConfigurations(
-            effective?.configurations ?? [],
-          );
+          const effective = input ? resolveEffectivePolicy({ ...input, channel: "device" }) : null;
+          const rulesForDevice = osPolicyRulesFromConfigurations(effective?.configurations ?? []);
           const info = platform
             ? osComplianceFor(device, rulesForDevice, softwareUpdates.catalog, at)
             : null;
@@ -28286,9 +28661,7 @@ const createEnterpriseServiceImpl = ({
         for (const evaluation of deviceEvaluations) {
           if (!evaluation.platform || !evaluation.info) continue;
 
-          const rule = evaluation.rules.find(
-            (entry) => entry.platform === evaluation.platform,
-          );
+          const rule = evaluation.rules.find((entry) => entry.platform === evaluation.platform);
           const ruleKey = rule
             ? [
                 rule.platform,
@@ -28566,14 +28939,15 @@ const createEnterpriseServiceImpl = ({
                     left.name.localeCompare(right.name),
                 );
 
-              const contributingRules = new Map<string, (typeof deviceEvaluations)[number]["rules"][number]>();
+              const contributingRules = new Map<
+                string,
+                (typeof deviceEvaluations)[number]["rules"][number]
+              >();
 
               for (const evaluation of deviceEvaluations) {
                 if (evaluation.platform !== platform) continue;
 
-                const deviceRule = evaluation.rules.find(
-                  (entry) => entry.platform === platform,
-                );
+                const deviceRule = evaluation.rules.find((entry) => entry.platform === platform);
 
                 if (!deviceRule) continue;
 
@@ -29846,7 +30220,8 @@ const createEnterpriseServiceImpl = ({
         if (policy.systemKey)
           return yield* Effect.fail(
             new EnterpriseBadRequest({
-              message: "A system policy is edited through its owning feature, not the policy editor.",
+              message:
+                "A system policy is edited through its owning feature, not the policy editor.",
             }),
           );
 
@@ -34574,7 +34949,9 @@ const createEnterpriseServiceImpl = ({
           .where(eq(schema.configuration.policyId, policyId));
 
         if (
-          configurations.some((configuration) => parseScriptConfigurationKind(configuration.kind)) &&
+          configurations.some((configuration) =>
+            parseScriptConfigurationKind(configuration.kind),
+          ) &&
           !hasPermission(ctx.permissions, "scripts.write")
         )
           return yield* Effect.fail(
@@ -39729,11 +40106,7 @@ export const softwareComplianceHandlers = (
   handlers
     .handle("getApplicationCompliance", ({ request, params }) =>
       Effect.flatMap(EnterpriseService, (service) =>
-        service.getApplicationCompliance(
-          request,
-          params.tenantId,
-          params.applicationId,
-        ),
+        service.getApplicationCompliance(request, params.tenantId, params.applicationId),
       ),
     )
     .handle("getSoftwareCompliance", ({ request, params }) =>
@@ -39743,16 +40116,14 @@ export const softwareComplianceHandlers = (
     )
     .handleRaw("exportSoftwareCompliance", ({ request, params }) =>
       Effect.flatMap(EnterpriseService, (service) =>
-        Effect.map(
-          service.exportSoftwareCompliance(request, params.tenantId),
-          (body: string) =>
-            HttpServerResponse.text(body, {
-              contentType: "text/csv; charset=utf-8",
-              headers: exportHeaders(
-                `software-licences-${new Date().toISOString().slice(0, 10)}.csv`,
-                { rowCount: body.split("\n").length - 1, truncated: false },
-              ),
-            }),
+        Effect.map(service.exportSoftwareCompliance(request, params.tenantId), (body: string) =>
+          HttpServerResponse.text(body, {
+            contentType: "text/csv; charset=utf-8",
+            headers: exportHeaders(
+              `software-licences-${new Date().toISOString().slice(0, 10)}.csv`,
+              { rowCount: body.split("\n").length - 1, truncated: false },
+            ),
+          }),
         ),
       ),
     )

@@ -211,6 +211,7 @@ const platformOf = (kind: ConfigurationKind): PolicyPlatform | null => {
       return "android";
     case "windows":
     case "windows-laps":
+    case "windowsUpdate":
       return "windows";
     case "application":
     case "certificate":
@@ -595,6 +596,28 @@ const resolutionFor = (
   facts.results.set(key, result);
 
   return result;
+};
+
+/**
+ * Resolve one channel for a bounded set of devices from a tenant-wide input.
+ *
+ * The loader reads the assignment graph once; this keeps the cost linear in
+ * devices instead of one query round per device. It is the same
+ * resolveEffectivePolicy the delivery path runs, so a reporting view cannot
+ * drift from what a device receives.
+ */
+export const resolveEffectivePoliciesForDevices = (
+  input: PolicyScopeResolutionInput,
+  devices: ReadonlyArray<PolicyScopeDevice>,
+  channel: PolicyChannel = "device",
+): ReadonlyMap<string, EffectivePolicy> => {
+  const index = scopeIndex(input);
+  const results = new Map<string, EffectivePolicy>();
+
+  for (const device of devices)
+    results.set(device.id, resolutionFor(input, factsFor(index, device), channel));
+
+  return results;
 };
 
 const overrideReason = (reason: string): PolicyScopeReason => {
