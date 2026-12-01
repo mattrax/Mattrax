@@ -2,68 +2,7 @@ import { Effect, Logger } from "effect";
 import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { describe, expect, it } from "vitest";
 import { ApiClient } from "./api-client";
-import { isMcpCredentialRouteAllowed } from "@mattrax/enterprise-domain";
-import { fetchMcpApi, handleMcpRequestEffect, shouldExposeMcpPath } from "./mcp.ts";
-
-describe("MCP path exposure", () => {
-  it("never exposes device handover, including the token download", () => {
-    expect(shouldExposeMcpPath("/api/v1/tenants/:tenantId/devices/handover")).toBe(false);
-    expect(
-      shouldExposeMcpPath("/api/v1/tenants/:tenantId/devices/handover/:archiveId/download"),
-    ).toBe(false);
-    // The impact read shares the prefix, so it is blocked by the same rule.
-    expect(shouldExposeMcpPath("/api/v1/tenants/:tenantId/devices/handover-impact")).toBe(false);
-  });
-
-  it("never exposes approval administration or decision endpoints", () => {
-    expect(shouldExposeMcpPath("/api/v1/tenants/:tenantId/approvals")).toBe(false);
-    expect(shouldExposeMcpPath("/api/v1/tenants/:tenantId/approvals/:approvalId/approve")).toBe(
-      false,
-    );
-    expect(shouldExposeMcpPath("/api/v1/tenants/:tenantId/approval-policies")).toBe(false);
-  });
-
-  it("never exposes per-device secret reads", () => {
-    for (const path of [
-      "/api/v1/tenants/:tenantId/devices/:id/recovery-key",
-      "/api/v1/tenants/:tenantId/devices/:id/local-admin",
-      "/api/v1/tenants/:tenantId/devices/:id/activation-lock-bypass-code",
-    ]) {
-      expect(shouldExposeMcpPath(path)).toBe(false);
-      // Whole-segment matching, so a trailing slash or extra segment is denied too.
-      expect(shouldExposeMcpPath(`${path}/`)).toBe(false);
-      expect(shouldExposeMcpPath(`${path}/extra`)).toBe(false);
-    }
-  });
-
-  it("never exposes account-recovery approval", () => {
-    expect(shouldExposeMcpPath("/api/v1/tenants/:tenantId/recovery/approve")).toBe(false);
-    expect(shouldExposeMcpPath("/api/v1/tenants/:tenantId/recovery/approve/")).toBe(false);
-  });
-
-  it("allows the gateway's own bootstrap but not the hidden routes", () => {
-    // The gateway calls this with the delegated bearer before it builds tools.
-    expect(isMcpCredentialRouteAllowed("/api/v1/mcp/context")).toBe(true);
-    expect(isMcpCredentialRouteAllowed("/API/V1/MCP/CONTEXT/")).toBe(true);
-
-    // The REST API enforces the same list the tool catalogue hides.
-    expect(isMcpCredentialRouteAllowed("/api/v1/tenants/:tenantId/webhooks")).toBe(false);
-    expect(isMcpCredentialRouteAllowed("/api/v1/tenants/:tenantId/backups")).toBe(false);
-    expect(isMcpCredentialRouteAllowed("/api/v1/tenants/:tenantId/devices")).toBe(true);
-  });
-
-  it("still exposes ordinary device reads and commands", () => {
-    expect(shouldExposeMcpPath("/api/v1/me")).toBe(false);
-    expect(shouldExposeMcpPath("/api/v1/me/deletion")).toBe(false);
-    expect(shouldExposeMcpPath("/api/v1/tenants/:tenantId/devices")).toBe(true);
-    expect(shouldExposeMcpPath("/api/v1/tenants/:tenantId/devices/:id")).toBe(true);
-    expect(shouldExposeMcpPath("/api/v1/tenants/:tenantId/devices/:id/action")).toBe(true);
-    expect(shouldExposeMcpPath("/api/v1/tenants/:tenantId/devices/:id/applications")).toBe(true);
-    expect(shouldExposeMcpPath("/api/v1/tenants/:tenantId/devices/:id/effective-policy")).toBe(
-      true,
-    );
-  });
-});
+import { fetchMcpApi, handleMcpRequestEffect } from "./mcp.ts";
 
 describe("MCP request logging", () => {
   it("logs a failed context lookup without the request headers", async () => {

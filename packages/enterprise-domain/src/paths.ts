@@ -26,7 +26,7 @@ export const normalisePath = (pathname: string): string => {
 };
 
 /** Split a REST path into whole, non-empty segments (ignoring any query string). */
-const pathSegments = (path: string) =>
+export const pathSegments = (path: string) =>
   (path.split("?")[0] ?? "").split("/").filter((segment) => segment.length > 0);
 
 const hasPathSegment = (path: string, segment: string) => pathSegments(path).includes(segment);
@@ -95,15 +95,3 @@ export const shouldExposeMcpPath = (path: string) => {
 
   return true;
 };
-
-/** The gateway's own bootstrap route, which is not a generated tool. */
-export const MCP_GATEWAY_CONTEXT_PATH = "/api/v1/mcp/context";
-
-/**
- * Whether a delegated MCP credential may call a route directly.
- *
- * The gateway needs its context endpoint with the same bearer it forwards to
- * tools; everything else follows the exposure policy exactly.
- */
-export const isMcpCredentialRouteAllowed = (path: string) =>
-  shouldExposeMcpPath(path) || normalisePath(path) === MCP_GATEWAY_CONTEXT_PATH;

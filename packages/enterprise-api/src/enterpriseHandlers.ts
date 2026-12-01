@@ -249,6 +249,7 @@ import {
   ownershipTransferPreviewState,
 } from "@mattrax/enterprise-domain";
 import { DEVICE_HANDOVER_SECRET_KINDS } from "@mattrax/enterprise-domain";
+import { MCP_EXPOSED_TOOL_ENDPOINTS } from "@mattrax/enterprise-domain/mcpRoutes";
 import type { DeviceHandoverSecretKind } from "@mattrax/enterprise-domain";
 import type { HeaderRecord } from "@mattrax/enterprise-domain";
 import type {
@@ -11246,14 +11247,10 @@ const createEnterpriseServiceImpl = ({
           ? new Set([...granted].filter((permission) => roleUnion.has(permission)))
           : roleUnion;
 
-        const methods = [
-          ...Object.keys(enterpriseApi.endpoints),
-          ...Object.keys(enterpriseApplicationApi.endpoints),
-          ...Object.keys(enterpriseGroupApi.endpoints),
-          ...Object.keys(enterpriseAttributeApi.endpoints),
-          ...Object.keys(enterpriseSoftwareUpdateApi.endpoints),
-          ...Object.keys(enterpriseOsPolicyApi.endpoints),
-        ].filter((method) => {
+        // Advertise exactly the catalogue the gateway may build tools from.
+        // The same value derives the OAuth route policy, so a method that is
+        // hidden there is never advertised here either.
+        const methods = Object.keys(MCP_EXPOSED_TOOL_ENDPOINTS).filter((method) => {
           const permission = permissionForMethod(method);
 
           return permission !== undefined && effective.has(permission);

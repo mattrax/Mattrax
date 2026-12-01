@@ -20,7 +20,6 @@ import {
   credentialPermissions,
   hasAnyWritePermission,
   hasUnrestrictedCredential,
-  isMcpCredentialRouteAllowed,
   normalisePath,
   normalizeCredentialPermissions,
   permissionLabel,
@@ -33,6 +32,7 @@ import type {
   StepUpMethod,
 } from "@mattrax/enterprise-domain";
 import { Db, authIdentifiers, schema } from "@mattrax/enterprise-core";
+import { isMcpCredentialRouteAllowed } from "@mattrax/enterprise-domain/mcpRoutes";
 import { ACCOUNT_AUDIT, clientDescriptor, recordAccountAudit } from "../Account/accountAudit.ts";
 import { sessionCookie } from "../Account/auth.ts";
 import type { AppAuthService } from "../Account/auth.ts";
@@ -686,6 +686,20 @@ export const makeEnterpriseAuthLive = (options: EnterpriseAuthOptions) =>
               ),
             );
 
+          // A header-only caller has no route to evaluate: the synthetic
+          // request is https://auth.invalid, so the policy would see "/". An
+          // OAuth credential must be bound to the route it calls, so fail
+          // closed rather than treating the synthetic path as allowed.
+          if (oauth && !(requestLike instanceof Request))
+            return yield* Effect.fail(
+              diagnoseError(
+                new EnterpriseForbidden({
+                  message: "MCP tokens cannot call this endpoint.",
+                }),
+                { code: "mcp_route_scope" },
+              ),
+            );
+
           // The MCP gateway hides administrator routes from its tool catalogue,
           // but the same bearer is accepted by the REST API. Enforce that policy
           // here so a delegated client cannot create a webhook (or reach any
@@ -748,6 +762,9 @@ export const makeEnterpriseAuthLive = (options: EnterpriseAuthOptions) =>
        * the same headers. The API hands both checks the same `Request`, so
        * memoise the resolution against that request object and replay it
        * instead of repeating the session/token/account lookups.
+       *
+       * Only reuse this within one request, before any handler changes the
+       * account: it is a point-in-time snapshot, not a durable auth cache.
        */
       const resolutions = new WeakMap<Request, ReturnType<typeof requireUserUncached>>();
 

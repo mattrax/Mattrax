@@ -14,15 +14,10 @@ import type { DashboardQueryRequest } from "@mattrax/enterprise-domain/client";
 import {
   DashboardDataset,
   DeviceQuery,
-  enterpriseAccountApi,
-  enterpriseApi,
-  enterpriseApplicationApi,
-  enterpriseApprovalApi,
-  enterpriseAttributeApi,
   McpContextResponse as McpContextResponseSchema,
 } from "@mattrax/enterprise-domain/client";
 import type { MeResponse } from "@mattrax/enterprise-domain/client";
-import { shouldExposeMcpPath } from "@mattrax/enterprise-domain";
+import { MCP_EXPOSED_TOOL_ENDPOINTS } from "@mattrax/enterprise-domain/mcpRoutes";
 import { SERVER_VERSION } from "~/lib/deployment";
 
 const API_BASE = "https://api.mattrax.internal";
@@ -281,9 +276,6 @@ const toolName = (identifier: string) => {
 const pathParameters = (path: string) =>
   [...path.matchAll(/:([A-Za-z][A-Za-z0-9]*)/g)].map((match) => match[1]);
 
-/** Re-exported so the tool catalogue and the API boundary share one policy. */
-export { shouldExposeMcpPath };
-
 /**
  * Build the tools this credential may call.
  *
@@ -346,21 +338,12 @@ const buildTools = (authorization: string, me: MeResponse, methods: ReadonlyArra
 
   const rest = new Map<string, { path: string; method: string }>();
 
-  for (const [identifier, endpoint] of Object.entries({
-    ...enterpriseAccountApi.endpoints,
-    ...enterpriseApi.endpoints,
-    // The application endpoints moved out of the main group to keep its
-    // generated declaration small; keep them in the same tool surface.
-    ...enterpriseApplicationApi.endpoints,
-    // Gated destructive endpoints now live on the approval group; the approval
-    // queue and policy administration themselves stay human-only (blocked in
-    // shouldExposeMcpPath).
-    ...enterpriseApprovalApi.endpoints,
-    ...enterpriseAttributeApi.endpoints,
-  })) {
+  // The catalogue and the OAuth route policy share this one value, so a route
+  // the policy denies can never be offered as a tool.
+  for (const [identifier, endpoint] of Object.entries(MCP_EXPOSED_TOOL_ENDPOINTS)) {
     const path = endpoint.path;
 
-    if (!shouldExposeMcpPath(path) || !allowed.has(identifier)) continue;
+    if (!allowed.has(identifier)) continue;
     const name = toolName(identifier);
 
     if (name === "list_tenants" || name === "query_data" || rest.has(name)) continue;

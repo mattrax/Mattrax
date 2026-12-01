@@ -5,9 +5,11 @@ import { describe, expect, it } from "vitest";
 import { Db } from "@mattrax/enterprise-core";
 import {
   EnterpriseAuth,
+  EnterpriseForbidden,
   EnterpriseService,
   enterpriseAccountApi,
   enterpriseApi,
+  enterpriseWindowsApi,
 } from "@mattrax/enterprise-domain";
 import { makeEnterpriseAuthLive } from "@mattrax/enterprise-backend";
 import { signStepUpGrant } from "../../enterprise-backend/src/Account/stepUp.ts";
@@ -15,6 +17,7 @@ import {
   createEnterpriseService,
   enterpriseAccountHandlers,
   enterpriseHandlers,
+  enterpriseWindowsHandlers,
 } from "@mattrax/enterprise-api";
 import {
   makeDb,
@@ -209,13 +212,21 @@ const makeAuthHandler = async (
       authSecret,
     }),
   );
-  const api = HttpApi.make("AccountAuthHttpTest").add(enterpriseApi).add(enterpriseAccountApi);
+  const api = HttpApi.make("AccountAuthHttpTest")
+    .add(enterpriseApi)
+    .add(enterpriseAccountApi)
+    // Mounted so the OAuth route policy is exercised on the real Windows
+    // secret endpoints (LAPS, BitLocker), not just the deny-list examples.
+    .add(enterpriseWindowsApi);
   const layer = HttpApiBuilder.layer(api).pipe(
     Layer.provide(
       Layer.mergeAll(
         HttpApiBuilder.group(api, "EnterpriseApi", (handlers) => enterpriseHandlers(handlers)),
         HttpApiBuilder.group(api, "EnterpriseAccount", (handlers) =>
           enterpriseAccountHandlers(handlers),
+        ),
+        HttpApiBuilder.group(api, "EnterpriseWindows", (handlers) =>
+          enterpriseWindowsHandlers(handlers),
         ),
       ),
     ),
@@ -226,6 +237,7 @@ const makeAuthHandler = async (
 
   return {
     handler: makeHttpHandler(layer),
+    realAuth,
     db,
     calls,
     rawToken,
@@ -666,6 +678,90 @@ describe("native-router account authentication", () => {
     );
 
     expect(allowed.status).toBe(200);
+  });
+
+  it("rejects a header-only OAuth lookup that has no route to evaluate", async () => {
+    const { realAuth, rawOAuthToken } = await makeAuthHandler({
+      credential: "oauth",
+      tenant: true,
+    });
+
+    // Raw (header-only) callers have no Request, so the synthetic path is "/".
+    // A delegated credential must be bound to the route it calls: fail closed.
+    await expect(
+      Effect.runPromise(
+        realAuth.requireUser({
+          headers: { authorization: `Bearer ${rawOAuthToken}` },
+        }),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseForbidden);
+  });
+
+  it("denies an MCP OAuth credential a per-device secret route", async () => {
+    const { handler, db, rawOAuthToken } = await makeAuthHandler({
+      credential: "oauth",
+      tenant: true,
+      // The credential is explicitly granted the reveal permission; the route
+      // policy is what keeps the secret out of the MCP surface.
+      oauthScopes: ["devices.recovery_key"],
+    });
+
+    const response = await handler(
+      new Request(
+        "http://localhost/api/v1/tenants/tenant-1/devices/device-1/laps-password",
+        { headers: bearerHeaders(rawOAuthToken) },
+      ),
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({ _tag: "EnterpriseForbidden" });
+    expect(db.store.device).toHaveLength(0);
+  });
+
+  it("keeps the MCP context bootstrap reachable with an OAuth credential", async () => {
+    const { handler, rawOAuthToken } = await makeAuthHandler({ credential: "oauth", tenant: true });
+
+    const response = await handler(
+      new Request("http://localhost/api/v1/mcp/context", {
+        headers: bearerHeaders(rawOAuthToken),
+      }),
+    );
+
+    expect(response.status).toBe(200);
+
+    const body = (await response.json()) as {
+      readonly me: unknown;
+      readonly methods: ReadonlyArray<string>;
+    };
+    expect(body.me).toEqual(expect.any(Object));
+    // Advertised methods follow the catalogue, so the gateway never offers a
+    // tool the route policy would reject.
+    expect(body.methods).toContain("listDevices");
+    expect(body.methods).not.toContain("createWebhookEndpoint");
+    expect(body.methods).not.toContain("getDeviceLapsPassword");
+  });
+
+  it("allows a browser session to create a webhook the OAuth policy blocks", async () => {
+    const { handler, db } = await makeAuthHandler({ credential: "session", tenant: true });
+
+    const response = await handler(
+      new Request("http://localhost/api/v1/tenants/tenant-1/webhooks", {
+        method: "POST",
+        headers: jsonHeaders(sessionHeaders("POST")),
+        body: JSON.stringify({
+          url: "https://hooks.example.com/mattrax",
+          events: ["device.enrolled"],
+          enabled: true,
+        }),
+      }),
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      endpoint: expect.any(Object),
+      secret: expect.stringMatching(/^whsec_/),
+    });
+    expect(db.store.webhook_endpoint).toHaveLength(1);
   });
 
   it("refreshes MCP OAuth usage timestamps at most once per window", async () => {
