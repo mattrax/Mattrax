@@ -28,7 +28,14 @@ import type {
 } from "./enterpriseHandlers.js";
 import { BillingService } from "@mattrax/enterprise-billing";
 import { AzureGraph } from "@mattrax/azure-graph";
-import { SoftwareUpdateCache } from "@mattrax/enterprise-backend";
+import { SoftwareUpdateCache, StorageUsageCache } from "@mattrax/enterprise-backend";
+
+/**
+ * A Worker rebuilds the service graph per request, so a cache owned by the
+ * graph never hits. Keep the scan cache at module scope; it is tenant-keyed and
+ * bounded, and is shared by every request in the isolate/process.
+ */
+const processStorageUsageCache = new StorageUsageCache();
 
 /**
  * Deployment-owned options, grouped by the same concerns as the assembled
@@ -145,13 +152,13 @@ export const EnterpriseService = (options: EnterpriseServiceOptions = {}) =>
 
       const runtimeConfig: EnterpriseRuntimeConfig = {
         deployment: { mode, origin: env.origin },
-        database: { db, schema },
+        database: { db, schema, supportsSetBasedPolicySummary: true },
         auth: {
           mode,
           service: auth,
           secret: authSecret,
         },
-        storage: { r2 },
+        storage: { r2, usageCache: processStorageUsageCache },
         billing: {
           operations: billing ?? options.billing?.operations,
           planLimits: options.billing?.planLimits,

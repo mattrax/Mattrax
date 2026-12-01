@@ -3,8 +3,13 @@ import { required, endpoint } from "./transport";
 
 /** Tenant storage and billing. */
 export const createBillingClient = () => ({
-  storageUsage: (tenantId: RouteParam) =>
-    endpoint((api) => api.storageUsage({ params: { tenantId: required(tenantId, "tenantId") } })),
+  storageUsage: (tenantId: RouteParam, refresh = false) =>
+    endpoint((api) =>
+      api.storageUsage({
+        params: { tenantId: required(tenantId, "tenantId") },
+        query: refresh ? { refresh: true } : {},
+      }),
+    ),
   billing: (tenantId: RouteParam) =>
     endpoint((api) => api.billing({ params: { tenantId: required(tenantId, "tenantId") } })),
   billingPortal: (tenantId: RouteParam, returnUrl: string) =>

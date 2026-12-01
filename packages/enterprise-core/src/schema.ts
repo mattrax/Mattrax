@@ -2040,10 +2040,11 @@ export const auditLog = mysqlTable(
     // use an index).
     index("audit_log_actor_action_idx").on(table.actorAccountId, table.action, table.createdAt),
     // Audit retention deletes by age across every tenant. The cross-tenant
-    // onboarding cooldown (`action = ? AND created_at >= ?`) can use this to
-    // bound its scan to the cooldown window, but `(action, created_at)` would
-    // be the exact shape for it; the prune is what this index exists for.
+    // onboarding cooldown (`action = ? AND created_at >= ?`) and the Entra
+    // consent journal (`action = ? AND created_at >= ?` newest-first) use the
+    // action-leading index; the prune still uses the age-only one.
     index("audit_log_created_idx").on(table.createdAt),
+    index("audit_log_action_created_idx").on(table.action, table.createdAt),
   ],
 );
 

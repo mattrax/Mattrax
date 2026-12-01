@@ -192,7 +192,7 @@ export default function IdentitySettingsPage() {
   const [ssoSaved, setSsoSaved] = createSignal(false);
 
   const [consentNotice, setConsentNotice] = createSignal<{
-    tone: "success" | "warning";
+    tone: "success" | "warning" | "info";
     text: string;
   } | null>(null);
 
@@ -237,6 +237,15 @@ export default function IdentitySettingsPage() {
       const revocation = result.consentRevocation;
 
       if (!revocation) return;
+
+      if (revocation.status === "pending") {
+        setConsentNotice({
+          tone: "info",
+          text: "Microsoft Entra tenant unlinked. Consent revocation is running in the background, so this page did not wait for Microsoft Graph.",
+        });
+
+        return;
+      }
 
       if (revocation.status === "revoked") {
         const count = revocation.grantsRemoved ?? 0;
@@ -663,7 +672,11 @@ export default function IdentitySettingsPage() {
               <p
                 role="status"
                 class={`pt-3 text-xs${
-                  notice().tone === "success" ? "text-success" : "text-warning-foreground"
+                  notice().tone === "success"
+                    ? "text-success"
+                    : notice().tone === "info"
+                      ? "text-muted-foreground"
+                      : "text-warning-foreground"
                 }`}
               >
                 {notice().text}

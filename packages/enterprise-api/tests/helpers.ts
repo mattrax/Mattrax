@@ -4,7 +4,7 @@ import { HttpRouter, HttpServerRequest } from "effect/http";
 import { HttpClient } from "effect/http";
 import { R2 } from "@mattrax/enterprise-core";
 import type { PlanLimitsConfig, R2Bucket } from "@mattrax/enterprise-core";
-import { createEnterpriseSchema } from "@mattrax/enterprise-backend";
+import { createEnterpriseSchema, StorageUsageCache } from "@mattrax/enterprise-backend";
 import type {
   AndroidDeliveryConfig,
   EnterpriseDb,
@@ -20,6 +20,7 @@ import type { ApnsIdentityClient, BillingOperations } from "@mattrax/enterprise-
 import type { EmailTransport } from "@mattrax/email";
 import type { GoogleWorkspaceCredentials } from "@mattrax/google-workspace";
 import type { AppleProfileSigningConfig } from "@mattrax/dm-apple";
+import type { BackgroundDeliveryService } from "@mattrax/mdm-core";
 import type {
   ApplicationStoreService,
   EnterpriseAuth,
@@ -61,6 +62,7 @@ export type FlatEnterpriseTestConfig = {
   readonly schema: EnterpriseSchema;
   readonly origin: string;
   readonly r2: R2["Service"];
+  readonly usageCache?: StorageUsageCache;
   readonly auth: EnterpriseAuth["Service"];
   readonly authSecret?: string;
   readonly billing?: BillingOperations;
@@ -72,6 +74,7 @@ export type FlatEnterpriseTestConfig = {
   readonly appleApi?: AppleApiConfig;
   readonly applicationStore?: ApplicationStoreService["Service"];
   readonly appleProfileSigning?: AppleProfileSigningConfig;
+  readonly backgroundDelivery?: BackgroundDeliveryService;
   readonly enrollmentProfileTtlSeconds?: number;
   readonly cloudAppleVendorCert?: string;
   readonly cloudAppleVendorKey?: string;
@@ -112,7 +115,7 @@ export const makeTestEnterpriseConfig = (
     service: input.auth,
     secret: input.authSecret,
   },
-  storage: { r2: input.r2 },
+  storage: { r2: input.r2, usageCache: input.usageCache },
   billing: { operations: input.billing, planLimits: input.planLimits },
   apple: {
     apns: input.apns,
@@ -124,6 +127,7 @@ export const makeTestEnterpriseConfig = (
     cloudAppleVendorCert: input.cloudAppleVendorCert,
     cloudAppleVendorKey: input.cloudAppleVendorKey,
     apnsIdentity: input.apnsIdentity,
+    backgroundDelivery: input.backgroundDelivery,
   },
   windows: {
     federated: input.windowsFederated,
@@ -1453,6 +1457,11 @@ export const makeDb = (initial: Partial<Store> = {}): TestDb => {
       return db;
     },
     select: (fields?: any) => new SelectBuilder(store, fields),
+    // The fake cannot execute arbitrary SQL. A caller that wants the set-based
+    // policy aggregate must opt in explicitly; otherwise it uses the resolver.
+    execute: () => {
+      throw new Error("raw SQL not supported by the in-memory test store");
+    },
     // The production Db wraps this work in one transaction. The fake applies
     // writes lazily and restores the previous rows on failure, so rollback and
     // failure-injection paths are observable without a database.

@@ -73,7 +73,7 @@ import { BillingInvoicesResponse } from "../Billing.js";
 import { BillingPortalRequest } from "../Billing.js";
 import { BillingPortalResponse } from "../Billing.js";
 import { BillingSummary } from "../Tenant.js";
-import { StorageUsageResponse } from "../storageUsage.js";
+import { StorageUsageQuery, StorageUsageResponse } from "../storageUsage.js";
 import { BulkOperationResult } from "../Common.js";
 import { CreateApplicationRequest } from "../Application.js";
 import { CreateAutopilotProfileRequest } from "../Autopilot.js";
@@ -1777,6 +1777,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
     HttpApiEndpoint.get("storageUsage", "/v1/tenants/:tenantId/storage", {
       error: EnterpriseTenantReadErrors,
       params: TenantParam,
+      query: StorageUsageQuery,
       success: StorageUsageResponse,
     }),
   )

@@ -16,6 +16,8 @@ export * from "./policyDeployment.js";
 
 export * from "./policyList.js";
 
+export * from "./policySummary.js";
+
 export * from "./realtimeRoutes.js";
 
 export * from "./scim.js";

@@ -292,6 +292,7 @@ import type {
   EnterpriseAuthUser,
   MeResponse,
   TenantInfo,
+  SsoConsentRevocation,
 } from "@mattrax/enterprise-domain";
 import { restrictedSoftwareAgentResultRejection } from "@mattrax/enterprise-domain";
 import {
@@ -311,7 +312,13 @@ import {
   planCatalogueAddition,
   searchCatalogue,
 } from "@mattrax/software";
-import { derivePolicyDelivery, resolvePolicyScopes } from "./policyList.js";
+import { derivePolicyDelivery, isDeclarableAppleKind, resolvePolicyScopes } from "./policyList.js";
+import type { PolicySummaryConfiguration, RawPolicyAggregateRow } from "./policySummary.js";
+import {
+  buildPolicySummaryQuery,
+  policyAggregateRow,
+  policySummariesFromAggregate,
+} from "./policySummary.js";
 import { resolvePolicyDeployment } from "./policyDeployment.js";
 import {
   assertTenantOwnsIds,
@@ -403,6 +410,7 @@ import {
   resolveEffectivePolicyForDevice,
   resolveGroupScope,
   resolvePolicyScope,
+  BackgroundDeliveryKeepAlive,
   ScepRepositoryLive,
   sendTestWebhook,
   setAutoAdminPasswordPayload,
@@ -414,6 +422,7 @@ import {
   syncGroupInheritance,
   toWebhookEndpointInfo,
   webhookDeliveryConfig,
+  isLegacyKind,
   webhookEventForAuditAction,
   webhookSecretPrefix,
   writeSystemAudit,
@@ -760,7 +769,11 @@ import {
   windowsMsiInstallPayload,
 } from "@mattrax/enterprise-backend";
 import { AndroidManagement } from "@mattrax/dm-android";
-import { buildTenantExport, collectTenantStorageUsage } from "@mattrax/enterprise-backend";
+import {
+  buildTenantExport,
+  collectTenantStorageUsage,
+  StorageUsageCache,
+} from "@mattrax/enterprise-backend";
 import {
   buildTenantCutover,
   importTenantCutover,
@@ -892,6 +905,13 @@ export type EnterpriseDeploymentConfig = {
 export type EnterpriseDatabaseConfig = {
   readonly db: EnterpriseDb;
   readonly schema: EnterpriseSchema;
+  /**
+   * Whether the database can execute the set-based policy summary aggregate.
+   * Production MySQL sets this explicitly; the in-memory test store does not
+   * implement raw SQL, so its `execute` throws and the handler keeps the
+   * resolver path.
+   */
+  readonly supportsSetBasedPolicySummary?: boolean;
 };
 
 export type EnterpriseAuthConfig =
@@ -908,6 +928,12 @@ export type EnterpriseAuthConfig =
 
 export type EnterpriseStorageConfig = {
   readonly r2: R2["Service"];
+  /**
+   * Process-lifetime storage scan cache. A Worker builds a fresh service graph
+   * per request, so the production wiring supplies this from module scope; omit
+   * it to give the service its own cache (tests).
+   */
+  readonly usageCache?: StorageUsageCache;
 };
 
 export type EnterpriseBillingConfig = {
@@ -2487,10 +2513,10 @@ const securityInfoIsStale = (updatedAt: Date | null, at: Date): boolean =>
   at.getTime() - updatedAt.getTime() > DEVICE_SECURITY_INFO_STALE_AFTER_DAYS * 24 * 60 * 60 * 1000;
 
 const createEnterpriseServiceImpl = ({
-  database: { db, schema },
+  database: { db, schema, supportsSetBasedPolicySummary = false },
   deployment: { mode, origin },
   auth: authGroup,
-  storage: { r2 },
+  storage: { r2, usageCache: configuredStorageUsageCache },
   billing: { operations: providedBilling, planLimits } = {},
   apple: {
     cloudAppleVendorCert,
@@ -2543,6 +2569,13 @@ const createEnterpriseServiceImpl = ({
 
   /** Per-device cooldown for force refreshes; survives across requests. */
   const bitlockerForcedSyncAt = new Map<string, number>();
+
+  /**
+   * Recent storage scans, so reopening settings does not repeat up to 20 R2
+   * list calls for a tenant whose bucket has not changed. The response carries
+   * the scan time, so the dashboard can show how old the snapshot is.
+   */
+  const storageUsageCache = configuredStorageUsageCache ?? new StorageUsageCache();
 
   const entraConsentRevocationTimeoutMs = configuredEntraConsentRevocationTimeoutMs ?? 20_000;
 
@@ -4701,6 +4734,64 @@ const createEnterpriseServiceImpl = ({
         Effect.logWarning(`Billing usage report failed for ${organizationId}: ${String(cause)}`),
       ),
     );
+
+  /**
+   * Run best-effort work without holding the response open.
+   *
+   * A cached host supplies a process-lifetime queue, so a mutation returns
+   * after the local commit and the queue drains the provider call. A host that
+   * rebuilds its graph per request (Worker) still supplies
+   * `BackgroundDeliveryKeepAlive`; registering the detached promise with
+   * `waitUntil` keeps the isolate alive until it settles. Without either, the
+   * work runs detached on the current runtime. Every caller swallows its own
+   * failures, so this cannot delay or fail the mutation.
+   */
+  const runInBackground = <E, R>(
+    name: string,
+    organizationId: string,
+    work: Effect.Effect<void, E, R>,
+  ) =>
+    Effect.gen(function* () {
+      // A queued job outlives this request, so close over the services it
+      // needs (for example the HTTP client audit uses) instead of leaving
+      // them as requirements the queue cannot satisfy.
+      const context = yield* Effect.context<R>();
+      const detached = work.pipe(Effect.provideContext(context));
+
+      if (backgroundDelivery) {
+        const accepted = yield* backgroundDelivery.enqueue(name, detached, { organizationId });
+
+        if (accepted) return;
+
+        // The queue is full or closing. Keep the mutation responsive but make
+        // the drop visible instead of silently losing provider cleanup.
+        yield* Effect.logWarning(
+          `Background job ${name} was dropped by the delivery queue for tenant ${organizationId}`,
+        );
+      }
+
+      const keepAlive = yield* Effect.serviceOption(BackgroundDeliveryKeepAlive);
+
+      if (Option.isSome(keepAlive)) {
+        // A shutdown or layer interrupt rejects the run promise. Observe it so
+        // waitUntil never receives an unhandled rejection.
+        keepAlive.value.track(Effect.runPromise(detached).catch(() => undefined));
+
+        return;
+      }
+
+      yield* Effect.forkDetach(detached);
+    });
+
+  /**
+   * A seat snapshot is idempotent (it reports current counts), so it is safe
+   * to report it after the local device write has been committed and the
+   * response has been sent. A billing outage no longer adds its deadline to
+   * delete or unenroll latency; the nightly billing sweep reports a fresh
+   * snapshot regardless.
+   */
+  const reportSeatsInBackground = (organizationId: string, accountId: string) =>
+    runInBackground("billing.usage-report", organizationId, reportSeats(organizationId, accountId));
 
   const listTenantInfo = (userId: string) =>
     Effect.gen(function* () {
@@ -10676,6 +10767,90 @@ const createEnterpriseServiceImpl = ({
       }));
     });
 
+  /**
+   * Set-based variant of {@link policyRowsFor} for the paginated search.
+   *
+   * It returns the same public row shape from one grouped query instead of
+   * expanding the assignment graph in memory. Configuration payloads are not
+   * selected at all: `hasVariables` is derived by the database, so the bytes
+   * transferred scale with the number of configuration kinds on the page rather
+   * than their JSON size.
+   */
+  const policyRowsAggregated = (organizationId: string, rows: EnterprisePolicy[]) =>
+    Effect.gen(function* () {
+      if (rows.length === 0) return [];
+
+      const policyIds = rows.map((row: EnterprisePolicy) => row.id);
+
+      const [configurationRows, deployments] = yield* Effect.all(
+        [
+          queryEffect(
+            db
+              .select({
+                policyId: schema.configuration.policyId,
+                kind: schema.configuration.kind,
+                scope: schema.configuration.scope,
+                hash: schema.configuration.hash,
+                // JSON_SEARCH only walks string values, which is exactly what
+                // `containsPolicyVariables` does; the payload never leaves SQL.
+                hasVariables: sql<number>`JSON_SEARCH(${schema.configuration.data}, 'one', '%\${%') IS NOT NULL`,
+              })
+              .from(schema.configuration)
+              .where(inArray(schema.configuration.policyId, policyIds)),
+          ),
+          queryEffect(
+            db
+              .select({
+                policyId: schema.policyDeployment.policyId,
+                value: max(schema.policyDeployment.version),
+              })
+              .from(schema.policyDeployment)
+              .where(inArray(schema.policyDeployment.policyId, policyIds))
+              .groupBy(schema.policyDeployment.policyId),
+          ),
+        ],
+        { concurrency: "unbounded" },
+      );
+
+      const configurationsByPolicy = new Map<string, Array<PolicySummaryConfiguration>>();
+
+      for (const configuration of configurationRows) {
+        if (configuration.scope === "user") continue;
+
+        if (!isDeclarableAppleKind(configuration.kind)) continue;
+
+        const list = configurationsByPolicy.get(configuration.policyId) ?? [];
+
+        list.push({
+          policyId: configuration.policyId,
+          kind: configuration.kind,
+          hash: configuration.hash,
+          hasVariables: Number(configuration.hasVariables) === 1,
+          legacy: isLegacyKind(configuration.kind),
+        });
+        configurationsByPolicy.set(configuration.policyId, list);
+      }
+
+      const aggregateRows = yield* db.execute<RawPolicyAggregateRow>(
+        buildPolicySummaryQuery({
+          organizationId,
+          policyIds,
+          configurations: [...configurationsByPolicy.values()].flat(),
+        }),
+        "objects",
+      );
+
+      const baseRows = yield* Effect.all(rows.map((row: EnterprisePolicy) => rowPolicy(row)));
+
+      return policySummariesFromAggregate({
+        policyIds,
+        baseRows,
+        configurationRows,
+        deployments,
+        aggregates: aggregateRows.map(policyAggregateRow),
+      });
+    });
+
   const groupRowsFor = (organizationId: string, rows: EnterpriseGroup[]) =>
     Effect.gen(function* () {
       const ids = rows.map((row) => row.id);
@@ -14045,18 +14220,23 @@ const createEnterpriseServiceImpl = ({
           })
           .where(eq(schema.organization.id, tenantId));
 
-        // Keep the billing customer label in step with the tenant. Billing is
-        // never allowed to fail a rename; the nightly sweep retries.
+        // Keep the billing customer label in step with the tenant. The local
+        // profile update is already committed, so the remote rename is queued:
+        // its 15-second deadline must not make a saved settings form look stuck.
         if (name)
-          yield* billing
-            .renameTenant({ tenantId, name })
-            .pipe(
-              catchCausePreservingInterrupts((cause) =>
-                Effect.logWarning(
-                  `Billing customer rename failed for ${tenantId}: ${String(cause)}`,
+          yield* runInBackground(
+            "billing.tenant-rename",
+            tenantId,
+            billing
+              .renameTenant({ tenantId, name })
+              .pipe(
+                catchCausePreservingInterrupts((cause) =>
+                  Effect.logWarning(
+                    `Billing customer rename failed for ${tenantId}: ${String(cause)}`,
+                  ),
                 ),
               ),
-            );
+          );
 
         yield* audit(ctx, "tenant.updated", "tenant", tenantId, { fields: Object.keys(body) });
 
@@ -15213,10 +15393,49 @@ const createEnterpriseServiceImpl = ({
 
         // The local unlink is already committed. Anything below is best-effort
         // so a Graph outage cannot trap the tenant in a link it wants removed.
-        const consentRevocation =
-          previousAzureTenantId && tenantChanged
-            ? yield* revokeEntraConsent(ctx, previousAzureTenantId, previousLinkVerified)
-            : undefined;
+        //
+        // Local preconditions are decided inline (they cost no network call),
+        // but the Graph revocation itself is handed to the background queue so
+        // its 20-second deadline cannot hold the settings response open. The
+        // queued audit entry is the observable state until the worker records
+        // the terminal outcome.
+        let consentRevocation: SsoConsentRevocation | undefined;
+
+        if (previousAzureTenantId && tenantChanged) {
+          const providedGraph = Option.getOrUndefined(yield* Effect.serviceOption(AzureGraph));
+          const graphConfigured = providedGraph !== undefined || azureGraph !== undefined;
+
+          if (!graphConfigured || !previousLinkVerified) {
+            consentRevocation = yield* revokeEntraConsent(
+              ctx,
+              previousAzureTenantId,
+              previousLinkVerified,
+            );
+          } else {
+            yield* audit(ctx, "sso.consent_revocation_queued", "sso", ctx.organization.id, {
+              azureTenantId: previousAzureTenantId,
+              result: "pending",
+            }).pipe(
+              catchCausePreservingInterrupts((cause) =>
+                Effect.logWarning(`Entra consent queue audit write failed: ${String(cause)}`),
+              ),
+            );
+
+            yield* runInBackground(
+              "sso.consent-revocation",
+              ctx.organization.id,
+              revokeEntraConsent(ctx, previousAzureTenantId, previousLinkVerified).pipe(
+                Effect.asVoid,
+              ),
+            );
+
+            consentRevocation = {
+              status: "pending",
+              reason:
+                "Microsoft Entra is being unlinked. Consent revocation runs in the background; check the audit log for the result.",
+            };
+          }
+        }
 
         const config = yield* db.query.ssoConfig.findFirst({
           where: { organizationId: ctx.organization.id },
@@ -21532,7 +21751,7 @@ const createEnterpriseServiceImpl = ({
           destroyedSecretKinds,
         });
         // Deleting devices frees seats on the per-device plan.
-        yield* reportSeats(ctx.organization.id, ctx.account.id);
+        yield* reportSeatsInBackground(ctx.organization.id, ctx.account.id);
 
         return ok;
       }),
@@ -25122,7 +25341,7 @@ const createEnterpriseServiceImpl = ({
               revokedCertificates: revoked,
               platform: "android",
             });
-            yield* reportSeats(ctx.organization.id, ctx.account.id);
+            yield* reportSeatsInBackground(ctx.organization.id, ctx.account.id);
 
             return ok;
           });
@@ -25200,7 +25419,7 @@ const createEnterpriseServiceImpl = ({
         });
         // A device on its way out no longer costs a seat; the nightly sweep
         // catches devices that stop reporting without an explicit unenrol.
-        yield* reportSeats(ctx.organization.id, ctx.account.id);
+        yield* reportSeatsInBackground(ctx.organization.id, ctx.account.id);
 
         return ok;
       }),
@@ -27522,8 +27741,16 @@ const createEnterpriseServiceImpl = ({
         const ctx = yield* requireTenant(request, tenantId);
         yield* assertTenantPolicies(ctx.organization.id, [policyId]);
 
+        // The history row only needs these four columns. Selecting the whole
+        // row makes the database transfer up to 100 full configuration
+        // snapshots that are immediately discarded when the summary is built.
         const deployments = yield* db
-          .select()
+          .select({
+            id: schema.policyDeployment.id,
+            version: schema.policyDeployment.version,
+            createdAt: schema.policyDeployment.createdAt,
+            createdByAccountId: schema.policyDeployment.createdByAccountId,
+          })
           .from(schema.policyDeployment)
           .where(eq(schema.policyDeployment.policyId, policyId))
           .orderBy(desc(schema.policyDeployment.version))
@@ -27853,6 +28080,9 @@ const createEnterpriseServiceImpl = ({
                 and(
                   inArray(schema.deviceCommand.deviceId, legacyDeviceIds),
                   eq(schema.deviceCommand.requestType, "InstallProfile"),
+                  // The resolver only uses a successful install as evidence,
+                  // so failed/queued history is not worth transferring.
+                  eq(schema.deviceCommand.status, "succeeded"),
                 ),
               )
           : [];
@@ -35147,7 +35377,12 @@ const createEnterpriseServiceImpl = ({
         );
 
         return {
-          policies: yield* policyRowsFor(ctx.organization.id, rows),
+          // The real database computes one grouped row per policy; the
+          // in-memory test store has no joins, so it keeps using the resolver,
+          // which is also the source of truth for the aggregate parity tests.
+          policies: supportsSetBasedPolicySummary
+            ? yield* policyRowsAggregated(ctx.organization.id, rows)
+            : yield* policyRowsFor(ctx.organization.id, rows),
           total: Number(total?.value ?? 0),
         };
       }),
@@ -35201,11 +35436,21 @@ const createEnterpriseServiceImpl = ({
           resolveGroupScope(input, groupId, { apple: applePolicySupport }),
         );
       }),
-    storageUsage: (request, tenantId) =>
+    storageUsage: (request, tenantId, query) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
+        const scannedAt = now();
+        const usage = yield* collectTenantStorageUsage(
+          ctx.organization.id,
+          scannedAt,
+          query.refresh === true ? undefined : storageUsageCache,
+        );
 
-        return yield* collectTenantStorageUsage(ctx.organization.id);
+        // A manual refresh bypasses the cached snapshot but seeds the next
+        // settings visit with the value it just produced.
+        if (query.refresh === true) storageUsageCache.set(ctx.organization.id, usage, scannedAt);
+
+        return usage;
       }),
     billing: (request, tenantId) =>
       Effect.gen(function* () {
@@ -37720,9 +37965,9 @@ export const enterpriseHandlers = (
         service.duplicatePolicy(request, params.tenantId, params.id, payload),
       ),
     )
-    .handle("storageUsage", ({ request, params }) =>
+    .handle("storageUsage", ({ request, params, query }) =>
       Effect.flatMap(EnterpriseService, (service) =>
-        service.storageUsage(request, params.tenantId),
+        service.storageUsage(request, params.tenantId, query),
       ),
     )
     .handle("billing", ({ request, params }) =>

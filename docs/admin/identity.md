@@ -32,9 +32,12 @@ Clearing the Entra tenant id (or replacing it with another directory) unlinks th
 and, best-effort, revokes this app's delegated admin consent in the old directory. Mattrax
 finds its own service principal by app id and deletes only the OAuth2 permission grants
 whose client is that service principal; a missing service principal or grant counts as
-already revoked. The local unlink succeeds even if Graph rejects the cleanup, and the
-dashboard reports whether consent was revoked, skipped (no Graph credentials, or the link
-was never verified by a sync or sign-in) or failed. The service-principal lookup uses
+already revoked. The local unlink succeeds even if Graph rejects the cleanup. While the
+provider call is in flight the dashboard reports `pending`; the terminal outcome is written
+to the tenant audit log as `sso.consent_revoked`, `sso.consent_revocation_skipped` (no Graph
+credentials, or the link was never verified by a sync or sign-in) or
+`sso.consent_revocation_failed`. A queued entry without a terminal entry is retried by the
+daily maintenance run. The service-principal lookup uses
 `Directory.Read.All` (already required for directory sync) or `Application.Read.All`; the
 deletion uses `DelegatedPermissionGrant.ReadWrite.All`. Consent granted to a different
 application, application role assignments and tenant-wide policies cannot be revoked this
