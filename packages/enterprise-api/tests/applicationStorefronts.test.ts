@@ -418,6 +418,44 @@ it("caps a refresh at a bounded number of regions", async () => {
     expect(db.store.application_storefront).toEqual([]);
   });
 
+it("refreshes every recorded storefront when the payload omits regions", async () => {
+    const { db, service, headers, calls } = await makeContext();
+    const at = new Date();
+    const regions = ["US", "GB", "CA", "AU", "DE", "FR", "JP", "IT", "ES", "NL", "SE"];
+
+    for (const region of regions)
+      db.store.application_storefront.push({
+        applicationId: "ap_app-1",
+        organizationId,
+        region,
+        storeId: "111111",
+        available: true,
+        name: "Example",
+        bundleId: "com.example.app",
+        version: "1.0",
+        source: "manual",
+        lastSeenAt: at,
+        reason: null,
+        checkedAt: at,
+        createdAt: at,
+        updatedAt: at,
+      });
+
+    const result = await runEffect(
+      service.refreshApplicationStorefronts(
+        request(headers),
+        organizationId,
+        ApplicationId.fromParam("ap_app-1"),
+        {},
+      ),
+    );
+
+    expect(result.errors).toEqual([]);
+    expect(calls).toHaveLength(regions.length);
+    expect(result.storefronts).toHaveLength(regions.length);
+    expect(db.store.application_storefront).toHaveLength(regions.length);
+  });
+
   it("looks up many regions with bounded concurrency", async () => {
     let inFlight = 0;
     let peak = 0;

@@ -235,11 +235,13 @@ export type PatchApplicationStorefrontsRequest = typeof PatchApplicationStorefro
  */
 export const APP_STORE_REFRESH_MAX_REGIONS = 10;
 
-/** Regions to check; omitted means the storefronts already recorded for the app. */
+/**
+ * Regions to check; omitted means the storefronts already recorded for the app.
+ * Explicit lists are capped by the service so the friendly error names the
+ * limit; an implicit refresh chunks however many storefronts already exist.
+ */
 export const RefreshApplicationStorefrontsRequest = Schema.Struct({
-  regions: Schema.optional(
-    Schema.Array(Schema.String).check(Schema.isMaxLength(APP_STORE_REFRESH_MAX_REGIONS)),
-  ),
+  regions: Schema.optional(Schema.Array(Schema.String)),
 });
 
 export type RefreshApplicationStorefrontsRequest = typeof RefreshApplicationStorefrontsRequest.Type;

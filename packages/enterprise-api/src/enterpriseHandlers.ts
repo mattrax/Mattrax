@@ -4987,8 +4987,12 @@ const createEnterpriseServiceImpl = ({
       if (inputs.length === 0) return [];
 
       // User-channel commands stay on the single-device path; installs are
-      // device-channel only.
-      if (inputs.some((input) => input.userId))
+      // device-channel only. A mixed request-type batch would need a per-row
+      // duplicate-key update, so keep those on the single path too.
+      if (
+        inputs.some((input) => input.userId) ||
+        new Set(inputs.map((input) => input.requestType)).size > 1
+      )
         return yield* Effect.forEach(inputs, (input) => queueDeviceCommand(input));
 
       const at = inputs[0]!.at;
@@ -6911,46 +6915,52 @@ const createEnterpriseServiceImpl = ({
     readonly organizationId: string;
   }) =>
     Effect.gen(function* () {
-      // Only the columns the repair reads: the payload can be large and the
-      // decision needs the lifecycle state and the status detail alone.
-      const rows = yield* db
-        .select({
-          id: schema.deviceCommand.id,
-          requestType: schema.deviceCommand.requestType,
-          status: schema.deviceCommand.status,
-          createdAt: schema.deviceCommand.createdAt,
-          resultDetail: schema.deviceCommand.resultDetail,
-          resultStatus: schema.deviceCommand.resultStatus,
-        })
-        .from(schema.deviceCommand)
-        .where(
-          and(
-            eq(schema.deviceCommand.organizationId, device.organizationId),
-            eq(schema.deviceCommand.deviceId, device.id),
-            inArray(schema.deviceCommand.requestType, [
-              "WindowsBitLockerRotate",
-              "WindowsBitLockerRotateStatus",
-              "WindowsLapsResetPassword",
-              "WindowsLapsResetPasswordStatus",
-            ]),
-          ),
-        )
-        .orderBy(desc(schema.deviceCommand.createdAt))
-        .limit(20);
       const at = now();
 
+      // Each parent lookup is an ordered index scan to its newest row, and the
+      // child status read is the same. This avoids a mixed-type IN scan that
+      // had to sort and carry the large status text for unrelated rows.
       for (const [execType, statusType, kind] of [
         ["WindowsBitLockerRotate", "WindowsBitLockerRotateStatus", "bitlocker"],
         ["WindowsLapsResetPassword", "WindowsLapsResetPasswordStatus", "laps"],
       ] as const) {
-        const exec = rows.find((row) => row.requestType === execType);
+        const [exec] = yield* db
+          .select({
+            id: schema.deviceCommand.id,
+            status: schema.deviceCommand.status,
+            createdAt: schema.deviceCommand.createdAt,
+          })
+          .from(schema.deviceCommand)
+          .where(
+            and(
+              eq(schema.deviceCommand.organizationId, device.organizationId),
+              eq(schema.deviceCommand.deviceId, device.id),
+              eq(schema.deviceCommand.requestType, execType),
+            ),
+          )
+          .orderBy(desc(schema.deviceCommand.createdAt))
+          .limit(1);
 
-        if (!exec || !["queued", "sent", "accepted", "deferred"].includes(exec.status)) continue;
+        if (!exec || !commandStatusIsActive(exec.status)) continue;
 
-        const status = rows.find(
-          (row) =>
-            row.requestType === statusType && row.createdAt.getTime() >= exec.createdAt.getTime(),
-        );
+        // The device reports the outcome on the paired status command; only
+        // its newest row after the parent can close the parent.
+        const [status] = yield* db
+          .select({
+            resultDetail: schema.deviceCommand.resultDetail,
+            resultStatus: schema.deviceCommand.resultStatus,
+          })
+          .from(schema.deviceCommand)
+          .where(
+            and(
+              eq(schema.deviceCommand.organizationId, device.organizationId),
+              eq(schema.deviceCommand.deviceId, device.id),
+              eq(schema.deviceCommand.requestType, statusType),
+              gte(schema.deviceCommand.createdAt, exec.createdAt),
+            ),
+          )
+          .orderBy(desc(schema.deviceCommand.createdAt))
+          .limit(1);
         const value = status?.resultDetail?.replace(/^Status /, "").trim() ?? "";
         const terminal = windowsRotationTerminalOutcome(kind, value);
 
@@ -7436,7 +7446,9 @@ const createEnterpriseServiceImpl = ({
    * Whether a patch's installer list is identical to the stored rows after the
    * same canonicalisation a replacement would apply. The dashboard always
    * submits the full list, so this keeps a metadata-only save from rewriting
-   * installers (and, on Android, recompiling every device policy).
+   * installers (and, on Android, recompiling every device policy). Rows are
+   * matched by id, not position: display order is not delivered identity, so a
+   * reorder alone is not a rewrite.
    */
   const installersUnchanged = (
     existing: ReadonlyArray<EnterpriseApplicationInstaller>,
@@ -11717,7 +11729,10 @@ const createEnterpriseServiceImpl = ({
                   DEFAULT_STOREFRONT_REGION,
               ];
 
-      if (targets.length > APP_STORE_REFRESH_MAX_REGIONS)
+      // Only an explicit list is a request to do that much work at once. An
+      // implicit refresh follows the app's existing storefronts, which can
+      // legitimately exceed the per-batch cap; those are processed in batches.
+      if (regions.length > APP_STORE_REFRESH_MAX_REGIONS)
         return yield* Effect.fail(
           new EnterpriseBadRequest({
             message: `Refresh at most ${APP_STORE_REFRESH_MAX_REGIONS} App Store regions at a time.`,
@@ -11740,63 +11755,67 @@ const createEnterpriseServiceImpl = ({
 
       // Each lookup has its own deadline, so a bounded fan-out keeps a full
       // refresh to a few timeout windows instead of multiplying them by the
-      // region count. Results stay in target order for stable error output.
-      const lookups = yield* Effect.forEach(
-        targets,
-        (region) =>
-          Effect.gen(function* () {
-            const current = existing.find((row) => row.region === region);
-            const outcome = yield* appStore.lookup({
+      // region count. An implicit refresh is chunked as well, so an app with
+      // many recorded storefronts is not rejected or held open indefinitely.
+      // Results stay in target order for stable error output.
+      for (const batch of chunkValues(targets, APP_STORE_REFRESH_MAX_REGIONS)) {
+        const lookups = yield* Effect.forEach(
+          batch,
+          (region) =>
+            Effect.gen(function* () {
+              const current = existing.find((row) => row.region === region);
+              const outcome = yield* appStore.lookup({
+                region,
+                storeId: current?.storeId ?? legacyStoreId,
+                bundleId,
+              });
+
+              return { region, current, outcome };
+            }),
+          { concurrency: APP_STORE_LOOKUP_CONCURRENCY },
+        );
+
+        for (const { region, current, outcome } of lookups) {
+          if (!outcome.ok) {
+            errors.push({ region, message: outcome.error });
+            continue;
+          }
+
+          const lookup = outcome.lookup;
+
+          if (lookup.found && lookup.storeId) {
+            writes.push({
               region,
-              storeId: current?.storeId ?? legacyStoreId,
-              bundleId,
+              storeId: lookup.storeId,
+              available: true,
+              name: lookup.name ?? current?.name ?? app.name,
+              bundleId: lookup.bundleId ?? current?.bundleId ?? bundleId,
+              version: lookup.version ?? current?.version ?? null,
+              source: "lookup",
+              lastSeenAt: at,
+              reason: null,
+              checkedAt: at,
             });
 
-            return { region, current, outcome };
-          }),
-        { concurrency: APP_STORE_LOOKUP_CONCURRENCY },
-      );
+            continue;
+          }
 
-      for (const { region, current, outcome } of lookups) {
-        if (!outcome.ok) {
-          errors.push({ region, message: outcome.error });
-          continue;
-        }
-
-        const lookup = outcome.lookup;
-
-        if (lookup.found && lookup.storeId) {
+          // Not found is a definitive answer from Apple, so the row is marked
+          // unavailable. A network/HTTP failure returned above leaves the row
+          // untouched rather than falsely reporting the app as pulled.
           writes.push({
             region,
-            storeId: lookup.storeId,
-            available: true,
-            name: lookup.name ?? current?.name ?? app.name,
-            bundleId: lookup.bundleId ?? current?.bundleId ?? bundleId,
-            version: lookup.version ?? current?.version ?? null,
+            storeId: current?.storeId ?? legacyStoreId,
+            available: false,
+            name: current?.name ?? app.name,
+            bundleId: current?.bundleId ?? bundleId,
+            version: current?.version ?? null,
             source: "lookup",
-            lastSeenAt: at,
-            reason: null,
+            lastSeenAt: current?.lastSeenAt ?? null,
+            reason: lookup.reason ?? `Not found in the ${region} App Store`,
             checkedAt: at,
           });
-
-          continue;
         }
-
-        // Not found is a definitive answer from Apple, so the row is marked
-        // unavailable. A network/HTTP failure returned above leaves the row
-        // untouched rather than falsely reporting the app as pulled.
-        writes.push({
-          region,
-          storeId: current?.storeId ?? legacyStoreId,
-          available: false,
-          name: current?.name ?? app.name,
-          bundleId: current?.bundleId ?? bundleId,
-          version: current?.version ?? null,
-          source: "lookup",
-          lastSeenAt: current?.lastSeenAt ?? null,
-          reason: lookup.reason ?? `Not found in the ${region} App Store`,
-          checkedAt: at,
-        });
       }
 
       yield* writeApplicationStorefronts({
@@ -20457,6 +20476,9 @@ const createEnterpriseServiceImpl = ({
             : new Set<string>();
         const queuedDevices = appleDevices.filter((device) => assignedIds.has(device.id));
         const assigned = queuedDevices.length;
+        const failureReason = Predicate.isTagged(licenceOutcome, "Failure")
+          ? licenceOutcome.failure.message
+          : null;
         const failed = Predicate.isTagged(licenceOutcome, "Success")
           ? licenceOutcome.success.failed.length
           : appleDevices.length;
@@ -20514,6 +20536,7 @@ const createEnterpriseServiceImpl = ({
           queued: queuedDevices.length,
           skipped,
           failed,
+          ...(failureReason ? { failureReason } : {}),
         });
 
         return {
@@ -20522,8 +20545,11 @@ const createEnterpriseServiceImpl = ({
           queued: queuedDevices.length,
           skipped,
           failed,
-          message:
-            failed > 0 ? `${failed} device(s) could not be assigned a VPP licence.` : undefined,
+          message: failureReason
+            ? `No VPP licence could be assigned: ${failureReason}`
+            : failed > 0
+              ? `${failed} device(s) could not be assigned a VPP licence.`
+              : undefined,
         };
       }),
     releaseVppAsset: (request, tenantId, adamId, payload) =>
@@ -30254,7 +30280,9 @@ const createEnterpriseServiceImpl = ({
                 continue;
               }
 
-              const licences = yield* mapVppFailure(
+              // A tenant-wide failure fails every target rather than aborting
+              // the request after an earlier installer already queued work.
+              const licenceOutcome = yield* mapVppFailure(
                 assignVppLicences({
                   store: vppStore,
                   organizationId: ctx.organization.id,
@@ -30263,7 +30291,15 @@ const createEnterpriseServiceImpl = ({
                   authSecret,
                   config: appleApi ? appleApi : undefined,
                 }),
-              );
+              ).pipe(Effect.result);
+
+              if (Predicate.isTagged(licenceOutcome, "Failure")) {
+                skipped += storeDevices.length;
+                reasons.push(licenceOutcome.failure.message);
+                continue;
+              }
+
+              const licences = licenceOutcome.success;
               const assignedIds = new Set(licences.assigned.map((entry) => entry.deviceId));
               const queuedDevices = storeDevices.filter((device) => assignedIds.has(device.id));
 

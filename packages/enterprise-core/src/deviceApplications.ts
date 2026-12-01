@@ -172,6 +172,9 @@ export const recordApplicationInstalls = (
     const deviceIds = [...new Set(values.map((input) => input.deviceId))];
     const applicationIds = [...new Set(values.map((input) => input.applicationId))];
 
+    // These IN predicates may over-fetch the cross product when a caller
+    // spans more than one application; rows are keyed by device + application,
+    // so an unrelated pair is ignored rather than applied.
     const existing = yield* db
       .select({
         id: applicationInstall.id,

@@ -973,11 +973,16 @@ export const runScript = (
           updatedAt: now,
         }));
 
-        // A concurrent click may have won the unique index; the read-back
-        // below returns the winner instead of failing the whole fan-out.
+        // A concurrent click may have won the unique index; this update is a
+        // no-op on the existing winner, while truncation and constraint
+        // failures still fail the chunk and are reported per device. The
+        // read-back below resolves the winner's id.
         const inserted = yield* Effect.result(
           Effect.gen(function* () {
-            yield* db.insert(s.scriptExecution).ignore().values(rows);
+            yield* db
+              .insert(s.scriptExecution)
+              .values(rows)
+              .onDuplicateKeyUpdate({ set: { updatedAt: now } });
           }),
         );
 
