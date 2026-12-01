@@ -3054,6 +3054,61 @@ const createEnterpriseServiceImpl = ({
       }
     });
 
+  /**
+   * Whether an invitation's delegated authority is still within the inviter's
+   * current role.
+   *
+   * Invitations store the granted role and `inviterId`, but the creator's
+   * authority can change afterwards. Acceptance calls this under the same
+   * organisation lock the role-change paths take, so a committed demotion or
+   * removal is always observed and the stale invitation is closed instead of
+   * granting authority the inviter no longer holds.
+   */
+  const invitationAuthorityWithheld = (
+    organizationId: string,
+    inviter: {
+      readonly role: string;
+      readonly customRoleId: string | null;
+      readonly customRoleName: string | null;
+      readonly customRolePermissions: unknown;
+    },
+    role: string,
+    customRole:
+      | { readonly id: string; readonly name: string; readonly permissions: unknown }
+      | undefined,
+  ) =>
+    Effect.gen(function* () {
+      const member = {
+        role: inviter.role,
+        customRoleId: inviter.customRoleId,
+        organizationId,
+      };
+      const inviterRole = resolveTenantRoleFrom(
+        member,
+        inviter.customRoleId && inviter.customRoleName != null
+          ? {
+              id: inviter.customRoleId,
+              name: inviter.customRoleName,
+              permissions: inviter.customRolePermissions,
+            }
+          : undefined,
+      );
+
+      const delegated = customRole
+        ? assertPermissionsWithinActor(
+            { member, role: inviterRole },
+            normalizePermissions(
+              Array.isArray(customRole.permissions) ? customRole.permissions : [],
+            ),
+          )
+        : assertBuiltInRoleAssignable({ member, role: inviterRole }, role);
+
+      return yield* Effect.match(delegated, {
+        onFailure: () => "The person who invited you can no longer grant this access",
+        onSuccess: () => undefined,
+      });
+    });
+
   const snapshotPolicy = (
     ctx: {
       readonly account: { readonly id: string };
@@ -15999,8 +16054,70 @@ const createEnterpriseServiceImpl = ({
 
         const acceptedAt = now();
 
-        yield* db.transaction((tx) =>
+        const authorityWithheld = yield* db.transaction((tx) =>
           Effect.gen(function* () {
+            // Accepting changes the member set, and the granted role is the
+            // inviter's delegated authority. Take the organisation lock the
+            // role-change paths use and re-read the inviter inside it, so a
+            // concurrent demotion cannot slip between the checks above and the
+            // membership insert.
+            const [locked] = yield* tx
+              .select({ id: schema.organization.id })
+              .from(schema.organization)
+              .where(eq(schema.organization.id, invitation.organizationId))
+              .for("update");
+
+            if (!locked)
+              return yield* Effect.fail(new EnterpriseNotFound({ message: "Tenant not found" }));
+
+            const [inviter] = yield* tx
+              .select({
+                role: schema.member.role,
+                customRoleId: schema.member.customRoleId,
+                customRoleName: schema.tenantRole.name,
+                customRolePermissions: schema.tenantRole.permissions,
+              })
+              .from(schema.member)
+              .leftJoin(
+                schema.tenantRole,
+                and(
+                  eq(schema.tenantRole.id, schema.member.customRoleId),
+                  eq(schema.tenantRole.organizationId, schema.member.organizationId),
+                ),
+              )
+              .where(
+                and(
+                  eq(schema.member.organizationId, invitation.organizationId),
+                  eq(schema.member.accountId, invitation.inviterId),
+                ),
+              )
+              .for("update");
+
+            const withheld = inviter
+              ? yield* invitationAuthorityWithheld(
+                  invitation.organizationId,
+                  inviter,
+                  role,
+                  customRole,
+                )
+              : "The person who invited you is no longer allowed to grant this access";
+
+            if (withheld) {
+              // Close the stale row so the same link cannot be retried after
+              // the inviter's authority is restored or re-granted.
+              yield* tx
+                .update(schema.invitation)
+                .set({ status: "canceled", tokenHash: null, updatedAt: acceptedAt })
+                .where(
+                  and(
+                    eq(schema.invitation.id, invitation.id),
+                    eq(schema.invitation.status, "pending"),
+                  ),
+                );
+
+              return withheld;
+            }
+
             // Conditional update keeps a concurrent accept from reviving a row
             // that another request already moved out of `pending`.
             yield* tx
@@ -16031,8 +16148,13 @@ const createEnterpriseServiceImpl = ({
                 .update(schema.invitation)
                 .set({ status: "superseded", tokenHash: null, updatedAt: acceptedAt })
                 .where(eq(schema.invitation.id, siblingId));
+
+            return null;
           }),
         );
+
+        if (authorityWithheld)
+          return yield* Effect.fail(new EnterpriseForbidden({ message: authorityWithheld }));
 
         const joinedAudit: MemberJoinedAuditMetadata = {
           invitationId: invitation.id,
@@ -17339,20 +17461,28 @@ const createEnterpriseServiceImpl = ({
 
         const targetEmail = targetAccount?.email.trim().toLowerCase();
 
-        const pendingInvitations = targetEmail
-          ? yield* db
-              .select({ id: schema.invitation.id, email: schema.invitation.email })
-              .from(schema.invitation)
-              .where(
-                and(
-                  eq(schema.invitation.organizationId, tenantId),
-                  eq(schema.invitation.status, "pending"),
-                ),
-              )
-          : [];
+        // A pending invitation is delegated authority from its inviter. It
+        // cannot outlive the inviter's membership, and an invitation addressed
+        // to the removed account must not be redeemed to re-add them.
+        const pendingInvitations = yield* db
+          .select({
+            id: schema.invitation.id,
+            email: schema.invitation.email,
+            inviterId: schema.invitation.inviterId,
+          })
+          .from(schema.invitation)
+          .where(
+            and(
+              eq(schema.invitation.organizationId, tenantId),
+              eq(schema.invitation.status, "pending"),
+            ),
+          );
 
         for (const invitation of pendingInvitations)
-          if (invitation.email.trim().toLowerCase() === targetEmail)
+          if (
+            invitation.inviterId === member.accountId ||
+            (targetEmail && invitation.email.trim().toLowerCase() === targetEmail)
+          )
             yield* db
               .update(schema.invitation)
               .set({ status: "canceled", tokenHash: null, updatedAt: now() })
