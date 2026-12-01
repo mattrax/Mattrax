@@ -1,9 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { R2Bucket, R2Object } from "@mattrax/enterprise-core";
-import {
-  collectTenantStorageUsage,
-  StorageUsageCache,
-} from "../src/Tenant/storageUsage.ts";
+import { collectTenantStorageUsage, StorageUsageCache } from "../src/Tenant/storageUsage.ts";
 import { runWithBucket } from "./helpers.js";
 
 const object = (key: string, size: number, uploaded: string, fileName?: string): R2Object => ({

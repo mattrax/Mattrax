@@ -107,9 +107,9 @@ describe("seat reporting after device mutations", () => {
         }),
     });
 
-    await expect(
-      runEffect(service.deleteDevices(request(headers), "org-1", [])),
-    ).resolves.toEqual({ status: "ok" });
+    await expect(runEffect(service.deleteDevices(request(headers), "org-1", []))).resolves.toEqual({
+      status: "ok",
+    });
 
     // The response does not wait for billing; the queue owns the snapshot.
     expect(reports).toEqual([]);
@@ -129,9 +129,9 @@ describe("seat reporting after device mutations", () => {
       reportUsage: () => Effect.never,
     });
 
-    await expect(
-      runEffect(service.deleteDevices(request(headers), "org-1", [])),
-    ).resolves.toEqual({ status: "ok" });
+    await expect(runEffect(service.deleteDevices(request(headers), "org-1", []))).resolves.toEqual({
+      status: "ok",
+    });
     expect(queue.jobs).toHaveLength(1);
   });
 
@@ -144,9 +144,9 @@ describe("seat reporting after device mutations", () => {
         }),
     });
 
-    await expect(
-      runEffect(service.deleteDevices(request(headers), "org-1", [])),
-    ).resolves.toEqual({ status: "ok" });
+    await expect(runEffect(service.deleteDevices(request(headers), "org-1", []))).resolves.toEqual({
+      status: "ok",
+    });
 
     // The report runs outside the request; wait for the detached fiber without
     // making the mutation itself wait.
