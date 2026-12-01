@@ -195,6 +195,16 @@ export const AppleDeviceEvent = Schema.Union([
      * identity is available, and the accessible command/payload set is smaller.
      */
     enrollmentMode: Schema.Literals(["device", "user"]),
+    /**
+     * Set when the enrolling device is an Apple Watch whose pairing token was
+     * verified. The watch is linked to the phone that requested the token.
+     */
+    watchPairing: Schema.optional(
+      Schema.Struct({
+        phoneUdid: Schema.String,
+        watchUdid: Schema.String,
+      }),
+    ),
   }),
   /**
    * macOS opens a user-channel session with a two-transaction handshake. The
@@ -241,6 +251,16 @@ export const AppleDeviceEvent = Schema.Union([
       ),
     ),
   }),
+  /**
+   * An iPhone asked for an Apple Watch pairing token
+   * (`com.apple.watch.pairing`). The backend confirms the phone is enrolled
+   * and returns the signed token as `pairingToken`.
+   */
+  Schema.TaggedStruct("WatchPairing", {
+    phoneUdid: Schema.String,
+    watchUdid: Schema.String,
+    securityToken: Schema.String,
+  }),
 ]);
 
 export type AppleDeviceEvent = typeof AppleDeviceEvent.Type;
@@ -257,6 +277,11 @@ export type AppleDeviceEvent = typeof AppleDeviceEvent.Type;
 export const AppleDeviceEventResult = Schema.Struct({
   /** CMS-signed Apple enrollment profile, base64 encoded. */
   enrollmentProfile: Schema.optional(Schema.String),
+  /**
+   * Signed Apple Watch pairing token, returned for a `WatchPairing` event and
+   * handed to the watch through the phone.
+   */
+  pairingToken: Schema.optional(Schema.String),
 });
 
 export type AppleDeviceEventResult = typeof AppleDeviceEventResult.Type;

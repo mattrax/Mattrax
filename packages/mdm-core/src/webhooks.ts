@@ -33,6 +33,8 @@ import {
   webhookUrlProblem,
 } from "@mattrax/enterprise-domain";
 import type { WebhookDeliveryStatus, WebhookEventType } from "@mattrax/enterprise-domain";
+import { WebhookDestinationPolicy } from "./webhookDestination.js";
+import type { WebhookDestinationPolicyService } from "./webhookDestination.js";
 
 /**
  * Signature, delivery and retry helpers for customer webhooks.
@@ -67,6 +69,12 @@ export type WebhookPayload = typeof WebhookPayload.Type;
 export type WebhookDeliveryOptions = {
   /** Application secret used to unseal endpoint signing secrets. */
   readonly authSecret?: string;
+  /**
+   * Resolved-address policy for the destination hostname. Hosts assemble one
+   * so every path (create, test, delivery, retry) shares the same resolver and
+   * TTL cache. Omitted callers fall back to the process policy.
+   */
+  readonly destination?: WebhookDestinationPolicyService;
   readonly now?: Date;
 };
 
@@ -429,6 +437,7 @@ type DeliveryAttemptInput = {
   readonly endpoint: WebhookEndpointRow;
   readonly payload: WebhookPayload;
   readonly authSecret: string;
+  readonly destination?: WebhookDestinationPolicyService;
 };
 
 /** A 2xx response, with the time the exchange took. */
@@ -453,6 +462,22 @@ const attemptDelivery = (
     if (urlProblem)
       return yield* Effect.fail(
         new WebhookDeliveryError({ message: urlProblem, responseStatus: null, retryable: false }),
+      );
+
+    // Syntax alone is not enough: resolve the hostname now and reject any
+    // answer that is not a public address. The resolver cache keeps this cheap
+    // for repeated deliveries to the same endpoint.
+    const destination =
+      input.destination ?? (yield* WebhookDestinationPolicy);
+    const destinationCheck = yield* destination.check(input.endpoint.url);
+
+    if (!destinationCheck.ok)
+      return yield* Effect.fail(
+        new WebhookDeliveryError({
+          message: destinationCheck.message,
+          responseStatus: null,
+          retryable: destinationCheck.retryable,
+        }),
       );
 
     const secret = yield* Crypto.openSecret(input.authSecret, input.endpoint.secret).pipe(
@@ -669,6 +694,7 @@ export const deliverQueuedWebhook = (
           endpoint,
           payload: payload.value,
           authSecret: options.authSecret,
+          destination: options.destination,
         })
       : {
           status: "failed",
@@ -713,6 +739,7 @@ const deliverToEndpoint = (
         endpoint,
         payload,
         authSecret: options.authSecret!,
+        destination: options.destination,
       });
     }).pipe(
       // Only transient failures are retried, and the wait between attempts
@@ -817,6 +844,7 @@ export const sendTestWebhook = (
       endpoint,
       payload,
       authSecret: options.authSecret!,
+      destination: options.destination,
     });
 
     yield* recordDelivery(db, { endpoint, payload, outcome, attempt: 1, now });
@@ -851,6 +879,7 @@ export const replayWebhookDelivery = (
           endpoint: input.endpoint,
           payload: input.payload,
           authSecret: options.authSecret!,
+          destination: options.destination,
         })
       : {
           status: "failed",
@@ -939,6 +968,7 @@ export const retryFailedWebhookDeliveries = (
             endpoint,
             payload: payload.value,
             authSecret: options.authSecret!,
+            destination: options.destination,
           });
 
           const attempt = row.attempt + 1;

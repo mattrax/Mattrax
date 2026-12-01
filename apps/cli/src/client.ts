@@ -310,6 +310,49 @@ export const createHttpApi = (
     body?: string,
   ): Effect.Effect<void, CliFailure> => call(StatusOk, { method, path, body }).pipe(Effect.asVoid);
 
+  /** Page size requested from the legacy complete-list endpoints. */
+  const LIST_PAGE_SIZE = 500;
+
+  /** Rows a CLI command may load before it asks the operator to narrow the scope. */
+  const LIST_MAX_ROWS = 10_000;
+
+  /**
+   * Read a legacy collection completely.
+   *
+   * The tenant collection endpoints serve a bounded page, so a command that
+   * diffs or prints the whole set walks the pages itself. The cap keeps a
+   * runaway tenant from exhausting memory; beyond it the command fails and
+   * names the limit rather than silently reporting a partial set.
+   */
+  const listAll = <A>(
+    load: (offset: number) => Effect.Effect<{ rows: ReadonlyArray<A>; total: number }, CliFailure>,
+  ): Effect.Effect<{ rows: ReadonlyArray<A>; total: number }, CliFailure> =>
+    Effect.gen(function* () {
+      const rows: A[] = [];
+      let total = 0;
+      let offset = 0;
+
+      while (offset < LIST_MAX_ROWS) {
+        const page = yield* load(offset);
+
+        total = page.total;
+        rows.push(...page.rows);
+
+        if (page.rows.length === 0 || rows.length >= total) break;
+
+        offset += page.rows.length;
+      }
+
+      if (rows.length < total)
+        return yield* Effect.fail(
+          new CliFailure({
+            message: `This tenant has ${total} rows, more than the ${LIST_MAX_ROWS} a command reads. Narrow the command to a smaller scope.`,
+          }),
+        );
+
+      return { rows, total };
+    });
+
   return {
     me: () => call(MeResponseSchema, { method: "GET", path: "/me" }),
     listTenants: () => call(TenantListResponseSchema, { method: "GET", path: "/tenants" }),
@@ -330,10 +373,13 @@ export const createHttpApi = (
         },
       }),
     listDevices: (tenantId) =>
-      call(DeviceListResponseSchema, {
-        method: "GET",
-        path: `/tenants/${encodeURIComponent(tenantId)}/devices`,
-      }),
+      listAll((offset) =>
+        call(DeviceListResponseSchema, {
+          method: "GET",
+          path: `/tenants/${encodeURIComponent(tenantId)}/devices`,
+          query: { limit: LIST_PAGE_SIZE, offset },
+        }),
+      ),
     getDevice: (tenantId, deviceId) =>
       call(DeviceRowSchema, {
         method: "GET",
@@ -356,10 +402,13 @@ export const createHttpApi = (
         `/tenants/${encodeURIComponent(tenantId)}/devices/${encodeURIComponent(deviceId)}/unenroll`,
       ),
     listGroups: (tenantId) =>
-      call(GroupListResponseSchema, {
-        method: "GET",
-        path: `/tenants/${encodeURIComponent(tenantId)}/groups`,
-      }),
+      listAll((offset) =>
+        call(GroupListResponseSchema, {
+          method: "GET",
+          path: `/tenants/${encodeURIComponent(tenantId)}/groups`,
+          query: { limit: LIST_PAGE_SIZE, offset },
+        }),
+      ),
     getGroup: (tenantId, groupId) =>
       call(GroupNodeSchema, {
         method: "GET",
@@ -378,10 +427,13 @@ export const createHttpApi = (
         JSON.stringify(payload),
       ),
     listPolicies: (tenantId) =>
-      call(PolicyListResponseSchema, {
-        method: "GET",
-        path: `/tenants/${encodeURIComponent(tenantId)}/policies`,
-      }),
+      listAll((offset) =>
+        call(PolicyListResponseSchema, {
+          method: "GET",
+          path: `/tenants/${encodeURIComponent(tenantId)}/policies`,
+          query: { limit: LIST_PAGE_SIZE, offset },
+        }),
+      ),
     getPolicy: (tenantId, policyId) =>
       call(PolicyRowSchema, {
         method: "GET",

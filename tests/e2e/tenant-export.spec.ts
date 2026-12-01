@@ -14,19 +14,63 @@ test.describe("tenant export and import", () => {
     const origin = new URL(page.url()).origin;
     await gotoHydrated(page, `/t/${tenant.id}/settings/migration/export`);
 
-    const exported = await page.request.get(`/api/v1/tenants/${tenant.id}/export`);
-    expect(exported.ok()).toBe(true);
-    expect(exported.headers()["cache-control"]).toBe("no-store");
-    expect(exported.headers()["content-disposition"]).toContain("attachment");
-    expect(exported.headers()["x-tenant-export-version"]).toBe("1");
+    /**
+     * Exports are durable jobs: the start request returns an id, the job runs
+     * in the background, and the finished bundle is downloaded from the job's
+     * artifact endpoint. Poll exactly as the page's `pollTenantJob` does.
+     */
+    const exportBundle = async (query: string) => {
+      const started = await page.request.get(`/api/v1/tenants/${tenant.id}/export${query}`);
+      expect(started.ok()).toBe(true);
+      expect(started.headers()["cache-control"]).toBe("no-store");
 
-    const withAudit = await page.request.get(
-      `/api/v1/tenants/${tenant.id}/export?includeAudit=true`,
-    );
+      const job: { jobId: string; kind: string; status: string } = await started.json();
+      expect(job.kind).toBe("export");
+      expect(job.status).toBe("queued");
 
-    expect(withAudit.ok()).toBe(true);
-    const withAuditBody: { auditLog?: Array<unknown> } = await withAudit.json();
-    expect(Array.isArray(withAuditBody.auditLog)).toBe(true);
+      let finished: { status: string; lastError: string | null; hasArtifact: boolean } | undefined;
+      await expect
+        .poll(
+          async () => {
+            const response = await page.request.get(
+              `/api/v1/tenants/${tenant.id}/jobs/${job.jobId}`,
+            );
+
+            if (!response.ok()) return undefined;
+
+            finished = await response.json();
+
+            return finished?.status;
+          },
+          { timeout: 60_000 },
+        )
+        .toBe("succeeded");
+
+      expect(finished?.lastError).toBeNull();
+      expect(finished?.hasArtifact).toBe(true);
+
+      const artifact = await page.request.get(
+        `/api/v1/tenants/${tenant.id}/jobs/${job.jobId}/download`,
+      );
+      expect(artifact.ok()).toBe(true);
+      expect(artifact.headers()["cache-control"]).toBe("private, no-store");
+      expect(artifact.headers()["content-disposition"]).toContain("attachment");
+      expect(artifact.headers()["content-disposition"]).toMatch(
+        /filename="tenant-.+-\d{4}-\d{2}-\d{2}\.json"/,
+      );
+
+      const body: { version: number; tenant: { slug: string }; auditLog?: Array<unknown> } =
+        await artifact.json();
+
+      return { body };
+    };
+
+    const exported = await exportBundle("");
+    expect(exported.body.version).toBe(1);
+    expect(exported.body.tenant.slug).toBe(tenant.slug);
+
+    const withAudit = await exportBundle("?includeAudit=true");
+    expect(Array.isArray(withAudit.body.auditLog)).toBe(true);
 
     const downloadPromise = page.waitForEvent("download");
     await page.getByRole("button", { name: "Export tenant" }).click();

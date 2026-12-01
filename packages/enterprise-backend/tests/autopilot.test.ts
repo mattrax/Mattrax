@@ -285,6 +285,174 @@ describe("Autopilot Graph mirroring", () => {
     expect(rows.find((row) => row.serial === "DEF456")?.deviceId).toBeNull();
   });
 
+  it("resumes an interrupted sync from its page checkpoint", async () => {
+    const db = makeDb({
+      ["autopilot_sync"]: [
+        {
+          organizationId,
+          nextLink: "https://graph.test/next?page=1",
+          startedAt: new Date("2026-01-01T00:00:00Z"),
+          updatedAt: new Date("2026-01-01T00:00:00Z"),
+          synced: 1,
+          linked: 0,
+          pages: 1,
+        },
+      ],
+    });
+
+    const { graph, calls } = graphMock({
+      pages: [
+        [device({ id: "graph-1", serialNumber: "ABC123" })],
+        [device({ id: "graph-2", serialNumber: "DEF456" })],
+      ],
+    });
+
+    const result = await run(syncAutopilotDevices({ db, graph, organizationId, azureTenantId }));
+
+    // Only the page after the checkpoint is fetched and applied, and its
+    // counters include the page the interrupted run already wrote.
+    expect(result).toEqual({ synced: 2, linked: 0, pages: 2 });
+    expect(calls.lists).toEqual([azureTenantId]);
+    expect((db.store["autopilot_device"] ?? []).map((row) => row.serial)).toEqual(["DEF456"]);
+    expect(db.store["autopilot_sync"] ?? []).toHaveLength(0);
+  });
+
+  it("keeps making progress when a resumed run starts at the page budget", async () => {
+    const db = makeDb({
+      ["autopilot_sync"]: [
+        {
+          organizationId,
+          nextLink: "https://graph.test/next?page=1",
+          startedAt: new Date("2026-01-01T00:00:00Z"),
+          updatedAt: new Date("2026-01-01T00:00:00Z"),
+          synced: 1,
+          linked: 0,
+          pages: 1,
+        },
+      ],
+    });
+
+    const pages = Array.from({ length: 5 }, (_, index) => [
+      device({ id: `graph-${index}`, serialNumber: `DEVICE-${index}` }),
+    ]);
+
+    const { graph, calls } = graphMock({ pages });
+
+    const first = await run(
+      syncAutopilotDevices({ db, graph, organizationId, azureTenantId, maxPages: 2 }),
+    );
+
+    // The finished run had already used one page; this run still gets its own
+    // two-page budget instead of stopping before the first fetch.
+    expect(first).toEqual({ synced: 3, linked: 0, pages: 3 });
+    expect(calls.lists).toHaveLength(2);
+    expect(db.store["autopilot_sync"][0]).toMatchObject({
+      nextLink: "https://graph.test/next?page=3",
+      synced: 3,
+      pages: 3,
+    });
+
+    const second = await run(
+      syncAutopilotDevices({ db, graph, organizationId, azureTenantId, maxPages: 2 }),
+    );
+
+    expect(second).toEqual({ synced: 5, linked: 0, pages: 5 });
+    expect(db.store["autopilot_sync"]).toHaveLength(0);
+  });
+
+  it("restarts from the first page when Graph rejects the checkpoint", async () => {
+    const db = makeDb({
+      ["autopilot_sync"]: [
+        {
+          organizationId,
+          nextLink: "https://graph.test/expired?page=9",
+          startedAt: new Date("2026-01-01T00:00:00Z"),
+          updatedAt: new Date("2026-01-01T00:00:00Z"),
+          synced: 7,
+          linked: 2,
+          pages: 3,
+        },
+      ],
+    });
+
+    const lists: Array<string | undefined> = [];
+    const storedLink = db.store["autopilot_sync"][0].nextLink as string;
+
+    const graph = asGraphService({
+      listAutopilotDevices: (_tenantId: string, link?: string) =>
+        Effect.gen(function* () {
+          lists.push(link);
+
+          if (link)
+            return yield* Effect.fail(
+              new AzureGraphConsentRequired({ message: "link expired", status: 403 }),
+            );
+
+          return { items: [device({ id: "graph-1", serialNumber: "ABC123" })], nextLink: null };
+        }),
+    });
+
+    const result = await run(syncAutopilotDevices({ db, graph, organizationId, azureTenantId }));
+
+    // Restarting from the first page discards the resumed counters instead of
+    // reporting them alongside the pages this run re-applied.
+    expect(result).toEqual({ synced: 1, linked: 0, pages: 1 });
+    expect(lists).toEqual([storedLink, undefined]);
+    expect((db.store["autopilot_device"] ?? []).map((row) => row.serial)).toEqual(["ABC123"]);
+    expect(db.store["autopilot_sync"] ?? []).toHaveLength(0);
+  });
+
+  it("preserves fields Graph stops reporting on a later sync", async () => {
+    const db = makeDb({
+      ["autopilot_device"]: [
+        {
+          organizationId,
+          serial: "ABC123",
+          hardwareHash: "aGFzaA==",
+          graphId: "graph-1",
+          azureAdDeviceId: null,
+          groupTag: "Engineering",
+          model: "Surface Laptop",
+          manufacturer: "Microsoft",
+          profileStatus: "assigned",
+          enrollmentState: "notEnrolled",
+          profileId: null,
+          deviceId: null,
+          lastSyncedAt: new Date("2026-01-01T00:00:00Z"),
+          raw: null,
+          createdAt: new Date("2026-01-01T00:00:00Z"),
+          updatedAt: new Date("2026-01-01T00:00:00Z"),
+        },
+      ],
+    });
+
+    const { graph } = graphMock({
+      pages: [
+        [
+          device({
+            id: "graph-1",
+            serialNumber: "ABC123",
+            groupTag: undefined,
+            model: undefined,
+            manufacturer: undefined,
+            hardwareHash: undefined,
+          }),
+        ],
+      ],
+    });
+
+    await run(syncAutopilotDevices({ db, graph, organizationId, azureTenantId }));
+
+    const [row] = db.store["autopilot_device"];
+    expect(row).toMatchObject({
+      groupTag: "Engineering",
+      model: "Surface Laptop",
+      manufacturer: "Microsoft",
+      hardwareHash: "aGFzaA==",
+      createdAt: new Date("2026-01-01T00:00:00Z"),
+    });
+  });
+
   it("creates a profile and applies its group assignment through Graph", async () => {
     const db = makeDb();
     const { graph, calls } = graphMock();

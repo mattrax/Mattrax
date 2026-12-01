@@ -4,7 +4,7 @@ import type { HttpServerRequest } from "effect/http";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import { Db, schema } from "@mattrax/enterprise-core";
 import { catchCausePreservingInterrupts } from "./errorBoundary.js";
-import { ScimOperations } from "./scimOperations.js";
+import { SCIM_DEFAULT_PAGE_SIZE, ScimOperations } from "./scimOperations.js";
 import type {
   ScimGroup,
   ScimGroupMember,
@@ -125,13 +125,42 @@ const authenticate = (request: HttpServerRequest.HttpServerRequest, tenantId: st
     if (token.expiresAt && new Date(token.expiresAt).getTime() <= timestamp.getTime())
       return yield* Effect.fail(scimError(401, "Invalid SCIM token"));
 
-    yield* db
-      .update(schema.scimToken)
-      .set({ lastUsedAt: timestamp, updatedAt: timestamp })
-      .where(eq(schema.scimToken.id, token.id));
+    // Throttled: an IdP polls this API for every object it provisions, so the
+    // marker is refreshed at most once per interval rather than on each call.
+    const lastUsedAt = token.lastUsedAt ? new Date(token.lastUsedAt).getTime() : null;
+
+    if (lastUsedAt === null || timestamp.getTime() - lastUsedAt >= SCIM_TOKEN_TOUCH_INTERVAL_MS)
+      yield* db
+        .update(schema.scimToken)
+        .set({ lastUsedAt: timestamp, updatedAt: timestamp })
+        .where(eq(schema.scimToken.id, token.id));
 
     return { organizationId: token.organizationId } satisfies ScimContext;
   });
+
+/**
+ * How often a SCIM bearer token's last-used marker is written.
+ *
+ * An IdP calls the API for every provisioned object, so recording the marker
+ * on each request would add a write to every read. A five-minute resolution is
+ * enough for rotation reminders and keeps the read path read-mostly.
+ */
+export const SCIM_TOKEN_TOUCH_INTERVAL_MS = 5 * 60 * 1000;
+
+/**
+ * Read a numeric SCIM list parameter. Invalid values fall back to the default
+ * instead of failing the request, which is what IdPs expect for count and
+ * startIndex.
+ */
+const pageParam = (value: string | null, fallback: number): number => {
+  if (value === null || value.trim() === "") return fallback;
+
+  const parsed = Number(value);
+
+  if (!Number.isInteger(parsed) || parsed < 0) return fallback;
+
+  return parsed;
+};
 
 const parsePath = (request: HttpServerRequest.HttpServerRequest) => {
   try {
@@ -194,9 +223,7 @@ const groupResource = (group: ScimGroup, members: ReadonlyArray<ScimGroupMember>
  * ignored exactly as before; the operations layer owns conflict and validation
  * rules.
  */
-const decodeUserPatch = (
-  patch: typeof ScimPatch.Type,
-): ReadonlyArray<ScimUserPatchInstruction> => {
+const decodeUserPatch = (patch: typeof ScimPatch.Type): ReadonlyArray<ScimUserPatchInstruction> => {
   const operations = Array.isArray(patch.Operations) ? patch.Operations : [];
   const decoded: Array<ScimUserPatchInstruction> = [];
 
@@ -209,8 +236,7 @@ const decodeUserPatch = (
     if (path === "name.givenname" || path === "name.formatted" || path === "displayname")
       decoded.push({ type: "name", name: String(value ?? "") });
 
-    if (path === "username")
-      decoded.push({ type: "userName", userName: String(value ?? "") });
+    if (path === "username") decoded.push({ type: "userName", userName: String(value ?? "") });
   }
 
   return decoded;
@@ -307,12 +333,22 @@ const handler = (request: HttpServerRequest.HttpServerRequest) =>
 
       if (parsed.resource === "Users" && !parsed.id) {
         if (method === "GET") {
-          const users = yield* operations.listUsers({ organizationId: ctx.organizationId });
+          const query = new URL(request.url, "http://localhost").searchParams;
+          const startIndex = Math.max(1, pageParam(query.get("startIndex"), 1));
+          const count = pageParam(query.get("count"), SCIM_DEFAULT_PAGE_SIZE);
+
+          const page = yield* operations.listUsers({
+            organizationId: ctx.organizationId,
+            startIndex,
+            count,
+          });
 
           return json({
             schemas: ["urn:ietf:params:scim:api:messages:2.0:ListResponse"],
-            totalResults: users.length,
-            Resources: users.map(userResource),
+            totalResults: page.total,
+            startIndex,
+            itemsPerPage: page.items.length,
+            Resources: page.items.map(userResource),
           });
         }
 
@@ -382,12 +418,22 @@ const handler = (request: HttpServerRequest.HttpServerRequest) =>
 
       if (parsed.resource === "Groups" && !parsed.id) {
         if (method === "GET") {
-          const groups = yield* operations.listGroups({ organizationId: ctx.organizationId });
+          const query = new URL(request.url, "http://localhost").searchParams;
+          const startIndex = Math.max(1, pageParam(query.get("startIndex"), 1));
+          const count = pageParam(query.get("count"), SCIM_DEFAULT_PAGE_SIZE);
+
+          const page = yield* operations.listGroups({
+            organizationId: ctx.organizationId,
+            startIndex,
+            count,
+          });
 
           return json({
             schemas: ["urn:ietf:params:scim:api:messages:2.0:ListResponse"],
-            totalResults: groups.length,
-            Resources: groups.map(({ group, members }) => groupResource(group, members)),
+            totalResults: page.total,
+            startIndex,
+            itemsPerPage: page.items.length,
+            Resources: page.items.map(({ group, members }) => groupResource(group, members)),
           });
         }
 

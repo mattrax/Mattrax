@@ -130,6 +130,8 @@ export type ApplicationRow = typeof ApplicationRow.Type;
 
 export const ApplicationListResponse = Schema.Struct({
   applications: Schema.Array(ApplicationRow),
+  /** Applications in the whole tenant collection, ignoring the page window. */
+  total: Schema.Number,
 });
 
 /**

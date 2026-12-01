@@ -21,6 +21,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@matt
 import { Label } from "@mattrax/ui";
 import { ChevronRight, KeyRound, ShieldCheck } from "~/components/ui/app-icons";
 import type { EnrollmentResponse } from "~/lib/enterprise";
+import { authClient } from "~/lib/auth";
 import { lookupPublicEnrollment } from "~/lib/enrollment.server";
 import {
   deviceLimitCardDescription,
@@ -31,6 +32,11 @@ import {
 const isAuthenticatedEnrollment = (
   value: EnrollmentResponse | undefined,
 ): value is Extract<EnrollmentResponse, { authenticated: true }> => value?.authenticated === true;
+
+const isLockedEnrollment = (
+  value: EnrollmentResponse | undefined,
+): value is Extract<EnrollmentResponse, { authenticated: false }> =>
+  value?.authenticated === false && value.accessRequired !== undefined;
 
 const codeFromQuery = (query: Record<string, string | string[] | undefined>) => {
   const value = query.code;
@@ -85,6 +91,45 @@ function EnrollPage(props: { id: string; code: string; codeProvided: boolean }) 
 
     return isAuthenticatedEnrollment(value) ? value : undefined;
   };
+  const locked = () => {
+    const value = found();
+
+    return isLockedEnrollment(value) ? value : undefined;
+  };
+
+  const lockCopy = () => {
+    const value = locked();
+
+    if (value?.accessDeniedReason === "insufficient_assurance")
+      return "You are signed in, but this session does not meet the organization's verification requirements. Sign out and sign in again to continue.";
+
+    if (value?.accessDeniedReason === "not_member")
+      return "The account you are signed in with is not a member of this organization. Sign in with a different account.";
+
+    if (value?.accessDeniedReason === "directory_link_required")
+      return "Your account is not linked to this organization's directory. Sign in with an account linked to it, or contact your administrator.";
+
+    return value?.accessRequired === "directory"
+      ? "This organization requires a directory account. Sign in with the account your administrator configured."
+      : "This organization requires a Mattrax account. Sign in with an account that belongs to it.";
+  };
+
+  const needsSignOut = () => {
+    const reason = locked()?.accessDeniedReason;
+
+    return (
+      reason === "insufficient_assurance" ||
+      reason === "not_member" ||
+      reason === "directory_link_required"
+    );
+  };
+
+  const signOutAndContinue = async () => {
+    if (isServer) return;
+
+    await authClient.signOut().catch(() => undefined);
+    window.location.assign(locked()?.signInUrl ?? "/login");
+  };
   const brandName = () => branding()?.displayName ?? "Mattrax";
   const brandColor = () => branding()?.brandColor ?? DEFAULT_BRAND_COLOR;
   const supportEmail = () => enrollmentSupportEmail(branding());
@@ -109,6 +154,10 @@ function EnrollPage(props: { id: string; code: string; codeProvided: boolean }) 
     const status = data().status;
 
     if (status !== "found") return enrollmentLinkProblemCopy(status).description;
+    if (locked())
+      return locked()?.accessRequired === "directory"
+        ? "Sign in with your organization account to enroll this device."
+        : "Sign in with your Mattrax account to enroll this device.";
     if (!authenticated()) return "Enter the enrollment password from your administrator.";
     if (deviceLimit()?.reached) return deviceLimitCardDescription();
     if (needsDetails() && !detailsSaved()) return "First, tell us which device you are enrolling.";
@@ -183,7 +232,39 @@ function EnrollPage(props: { id: string; code: string; codeProvided: boolean }) 
               />
             </Show>
 
-            <Show when={found()?.authenticated === false}>
+            <Show when={locked()}>
+              <div class="mx-auto max-w-sm space-y-4">
+                <div class="flex items-start gap-3 rounded-xl border border-border bg-card p-3">
+                  <span class="mt-0.5 text-brand">
+                    <ShieldCheck class="size-4 shrink-0" aria-hidden="true" />
+                  </span>
+                  <p class="text-sm leading-6 text-muted-foreground">{lockCopy()}</p>
+                </div>
+                <Show
+                  when={!needsSignOut()}
+                  fallback={
+                    <Button
+                      variant="outline"
+                      class="min-h-11 w-full"
+                      onClick={() => void signOutAndContinue()}
+                    >
+                      Sign out and try again
+                    </Button>
+                  }
+                >
+                  <Button
+                    as="a"
+                    href={locked()?.signInUrl ?? "/login"}
+                    class="min-h-11 w-full"
+                  >
+                    Sign in to continue
+                    <ChevronRight class="size-4" aria-hidden="true" />
+                  </Button>
+                </Show>
+              </div>
+            </Show>
+
+            <Show when={found()?.authenticated === false && !locked()}>
               <form
                 class="mx-auto max-w-sm space-y-4"
                 method="get"

@@ -349,6 +349,19 @@ export const DeviceGroupRelation = Schema.Struct({
 
 export type DeviceGroupRelation = typeof DeviceGroupRelation.Type;
 
+/** A watch paired to an iPhone, or the iPhone a watch is paired to. */
+export const DeviceWatchRelation = Schema.Struct({
+  id: DeviceId.schema,
+  name: Schema.String,
+  serial: Schema.optional(NullableString),
+  model: Schema.optional(NullableString),
+  osVersion: Schema.optional(NullableString),
+  status: DeviceStatus,
+  lastSeenAt: Schema.String,
+});
+
+export type DeviceWatchRelation = typeof DeviceWatchRelation.Type;
+
 export const DeviceRow = Schema.Struct({
   id: DeviceId.schema,
   proto: DeviceProtocol,
@@ -519,6 +532,13 @@ export const DeviceRow = Schema.Struct({
    * `DeviceActionNameList` for the typed union.
    */
   actions: Schema.optional(Schema.Array(Schema.String)),
+  /**
+   * Apple Watches that completed pairing through this iPhone. Present on the
+   * iPhone's detail payload; empty or absent for non-Apple devices.
+   */
+  pairedWatches: Schema.optional(Schema.Array(DeviceWatchRelation)),
+  /** The iPhone a watch paired through. Present on a watch's detail payload. */
+  pairedPhone: Schema.optional(Schema.NullOr(DeviceWatchRelation)),
   /** Windows Autopilot state when the device is also known to Autopilot. */
   autopilot: Schema.optional(Schema.NullOr(AutopilotDeviceInfo)),
   /**

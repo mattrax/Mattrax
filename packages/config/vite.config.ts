@@ -6,7 +6,7 @@ import { isolatedTestFiles } from "./testing/isolated-tests.ts";
 /** Workspace commands run from the repository root, not this package. */
 const repository = fileURLToPath(new URL("../..", import.meta.url));
 
-/** Node tests that replace modules or pin time need their own module graph. */
+/** Node tests that pin time or replace process globals need their own module graph. */
 const nodeIsolatedTests = isolatedTestFiles.filter((file) => !file.startsWith("apps/web/"));
 
 export default defineConfig({
@@ -68,8 +68,8 @@ export default defineConfig({
           exclude: ["apps/web/**", ...nodeIsolatedTests, "**/node_modules/**", "**/dist/**"],
         },
       },
-      // Mocks and fake clocks leak through a shared module graph, so these
-      // tests keep their own environment. Derived from source, not a list.
+      // Fake clocks and patched globals leak through a shared module graph, so
+      // these tests keep their own environment. Derived from source, not a list.
       {
         extends: true,
         test: {

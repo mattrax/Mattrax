@@ -7,10 +7,12 @@ import {
   cronExpressionProblem,
   manualRunDedupeSource,
   normalizeScriptTrigger,
+  parseScriptConfigurationKind,
   planScriptRunQueue,
   redactScriptText,
   resolveAssignedScriptIds,
   scriptAgentToken,
+  scriptConfigurationKind,
   scriptExecutionIsExpired,
   scriptProblem,
   scriptTriggerLabel,
@@ -233,5 +235,15 @@ describe("agent identity", () => {
     expect(
       await verifyScriptAgentToken(one.replace("ZGV2aWNlLTE", "ZGV2aWNlLTI"), "secret"),
     ).toBeNull();
+  });
+});
+
+describe("script policy configuration kind", () => {
+  it("is per script so two policies do not replace each other", () => {
+    expect(scriptConfigurationKind("sc_abc")).toBe("mttx.apple.script.sc_abc");
+    expect(scriptConfigurationKind("sc_abc")).not.toBe(scriptConfigurationKind("sc_def"));
+    expect(parseScriptConfigurationKind("mttx.apple.script.sc_abc")).toBe("sc_abc");
+    expect(parseScriptConfigurationKind("mttx.apple.script.")).toBeNull();
+    expect(parseScriptConfigurationKind("mttx.apple.device")).toBeNull();
   });
 });

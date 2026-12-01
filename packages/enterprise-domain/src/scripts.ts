@@ -209,6 +209,49 @@ export const cronExpressionProblem = (expression: string): string | undefined =>
   );
 };
 
+// ─── Policy delivery ─────────────────────────────────────────────
+
+/**
+ * Configuration kind prefix that places a script in a policy.
+ *
+ * Scripts are one kind per script rather than one kind carrying a list. The
+ * resolver picks one winner per kind, so a shared kind would make a
+ * higher-priority policy replace every script in a lower-priority one. A
+ * per-script kind unions naturally and still lets priority decide if the same
+ * script appears in two policies. The script body stays in `script`; the kind
+ * is only the delivery edge, which is why `scripts.read` still gates it.
+ */
+export const SCRIPT_CONFIGURATION_KIND_PREFIX = "mttx.apple.script.";
+
+export const scriptConfigurationKind = (scriptId: string): string =>
+  `${SCRIPT_CONFIGURATION_KIND_PREFIX}${scriptId}`;
+
+/**
+ * Longest script id accepted from a configuration kind. The migrated
+ * `script:<id>` system key must fit `policy.system_key varchar(64)`, so the
+ * id cannot exceed the key minus the `script:` prefix.
+ */
+export const SCRIPT_CONFIGURATION_ID_MAX_LENGTH = 56;
+
+/** The script id a configuration kind delivers, or null for another kind. */
+export const parseScriptConfigurationKind = (kind: string): string | null => {
+  if (!kind.startsWith(SCRIPT_CONFIGURATION_KIND_PREFIX)) return null;
+
+  const id = kind.slice(SCRIPT_CONFIGURATION_KIND_PREFIX.length);
+
+  if (id.length === 0 || id.length > SCRIPT_CONFIGURATION_ID_MAX_LENGTH) return null;
+  if (!/^[A-Za-z0-9_-]+$/.test(id)) return null;
+
+  return id;
+};
+
+/**
+ * Reserved policy key for the policy the script migration created. Assignment
+ * writes use it to update the policy edge without touching a policy an
+ * operator authored by hand.
+ */
+export const scriptPolicySystemKey = (scriptId: string): string => `script:${scriptId}`;
+
 /** The script fields validation needs; every mutation builds one of these. */
 export type ScriptDraft = {
   readonly name: string;

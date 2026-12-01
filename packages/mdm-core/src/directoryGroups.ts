@@ -1,13 +1,32 @@
 import { Effect } from "effect";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, isNotNull } from "drizzle-orm";
 import { schema as s } from "@mattrax/enterprise-core";
 import type { EnterpriseDb } from "@mattrax/enterprise-core";
 import { syncDynamicGroupDependents } from "./dynamicGroups.ts";
 import { syncGroupInheritance } from "./groupInheritance.ts";
 
+/** Rows per tenant-scoped IN list; well under MySQL's placeholder limit. */
+const DIRECTORY_GROUP_CHUNK_SIZE = 500;
+
+const chunkRows = <T>(values: ReadonlyArray<T>, size: number): T[][] => {
+  const chunks: T[][] = [];
+
+  for (let index = 0; index < values.length; index += size)
+    chunks.push(values.slice(index, index + size));
+
+  return chunks;
+};
+
 export type DirectoryGroupSyncOptions = {
   /** Injectable clock. Defaults to `new Date()`. */
   readonly now?: Date;
+  /**
+   * Devices whose group derivation may have changed without a membership row
+   * left behind, such as the devices captured before a SCIM user delete
+   * cascaded `device_user`. Their groups are recomputed even when neither the
+   * person's current membership nor their remaining device links name them.
+   */
+  readonly deviceIds?: ReadonlyArray<string>;
 };
 
 /**
@@ -304,6 +323,109 @@ export const syncDirectoryGroupsForTenant = (
 
       results.push(yield* syncDirectoryGroup(db, organizationId, group.id, options));
     }
+
+    return results;
+  });
+
+/**
+ * Recompute only the directory-linked groups a set of people (or devices) can
+ * affect.
+ *
+ * A change reaches a linked group in three ways, and each is read in bulk:
+ *
+ *  - the group currently contains the person (an addition, or a re-enabled
+ *    person),
+ *  - a device linked to the person is still materialised in a group (a
+ *    removal or disable), or
+ *  - the caller names the devices directly, for a delete whose
+ *    `device_user` links cascaded away before reconciliation ran.
+ *
+ * The reads are bounded by the changed people and their devices, never by the
+ * tenant's whole membership or group set, and the IN lists stay chunked.
+ */
+export const syncDirectoryGroupsForUsers = (
+  db: DirectoryGroupDb,
+  organizationId: string,
+  userIds: ReadonlyArray<string>,
+  options: DirectoryGroupSyncOptions = {},
+) =>
+  Effect.gen(function* () {
+    const requested = [...new Set(userIds)];
+    const explicitDevices = [...new Set(options.deviceIds ?? [])];
+
+    if (requested.length === 0 && explicitDevices.length === 0) return [];
+
+    const affected = new Set<string>();
+
+    // Additions: the person is a member of a linked directory group now. A
+    // person belongs to one tenant, so filtering by their id alone cannot read
+    // another tenant's membership row.
+    const membershipGroupIds = new Set<string>();
+
+    for (const batch of chunkRows(requested, DIRECTORY_GROUP_CHUNK_SIZE)) {
+      const memberships = yield* db
+        .select({ groupId: s.userGroupMember.groupId })
+        .from(s.userGroupMember)
+        .where(inArray(s.userGroupMember.userId, batch));
+
+      for (const membership of memberships) membershipGroupIds.add(membership.groupId);
+    }
+
+    // Only the groups reached by this page's membership are read, instead of
+    // every enterprise group in the tenant.
+    for (const batch of chunkRows([...membershipGroupIds], DIRECTORY_GROUP_CHUNK_SIZE)) {
+      const groups = yield* db
+        .select({ id: s.enterpriseGroup.id })
+        .from(s.enterpriseGroup)
+        .where(
+          and(
+            eq(s.enterpriseGroup.organizationId, organizationId),
+            isNotNull(s.enterpriseGroup.directoryGroupId),
+            inArray(s.enterpriseGroup.directoryGroupId, batch),
+          ),
+        );
+
+      for (const group of groups) affected.add(group.id);
+    }
+
+    // Removals: a device linked to the person (or named by the caller) is
+    // still materialised in a linked group, so its derived membership must be
+    // recomputed. The join keeps the tenant scope and the link requirement in
+    // the database rather than reading every group first.
+    const candidateDevices = new Set(explicitDevices);
+
+    for (const batch of chunkRows(requested, DIRECTORY_GROUP_CHUNK_SIZE)) {
+      const links = yield* db
+        .select({ deviceId: s.deviceUser.deviceId })
+        .from(s.deviceUser)
+        .where(
+          and(eq(s.deviceUser.organizationId, organizationId), inArray(s.deviceUser.userId, batch)),
+        );
+
+      for (const link of links) candidateDevices.add(link.deviceId);
+    }
+
+    for (const batch of chunkRows([...candidateDevices], DIRECTORY_GROUP_CHUNK_SIZE)) {
+      const rows = yield* db
+        .select({ groupId: s.groupDevice.groupId })
+        .from(s.groupDevice)
+        .innerJoin(s.enterpriseGroup, eq(s.enterpriseGroup.id, s.groupDevice.groupId))
+        .where(
+          and(
+            eq(s.enterpriseGroup.organizationId, organizationId),
+            isNotNull(s.enterpriseGroup.directoryGroupId),
+            eq(s.groupDevice.source, "directory"),
+            inArray(s.groupDevice.deviceId, batch),
+          ),
+        );
+
+      for (const row of rows) affected.add(row.groupId);
+    }
+
+    const results: DirectoryGroupSyncResult[] = [];
+
+    for (const groupId of affected)
+      results.push(yield* syncDirectoryGroup(db, organizationId, groupId, options));
 
     return results;
   });
