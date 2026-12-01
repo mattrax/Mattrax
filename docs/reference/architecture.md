@@ -241,10 +241,22 @@ Core tables:
 Open dashboards keep MDM state in TanStack Query and invalidate it, rather than mirroring
 it. `GET /api/v1/tenants/:tenantId/realtime` is an authenticated, tenant-scoped SSE
 stream. It requires a verified account, tenant membership, any tenant-wide MFA
-requirement, and `devices.read` (role and credential scopes); a cursor can only ever
-read that tenant's rows. Each response is bounded to 25 seconds, 200 events and 100 rows
-per poll (every 2.5 seconds), and ends normally so the browser reconnects with
-`Last-Event-ID` (or `?after=`). Workers cannot hold a WebSocket without Durable Objects,
+requirement, and `devices.read` (role; API and OAuth credentials are checked by their
+scopes); a cursor can only ever read that tenant's rows. Each response is bounded to 25
+seconds, 200 events and 100 rows per poll (every 2.5 seconds), and ends normally so the
+browser reconnects with `Last-Event-ID` (or `?after=`).
+
+Full authorization is only repeated once per token, not every reconnect. An allowed cookie
+session receives a five-minute HMAC-signed stream token as the first SSE frame (it is never
+placed in the first request URL). Reconnects send it as `?token=` because `EventSource`
+cannot set headers; the server re-checks the signature, signed tenant, account revision,
+the bound session row, membership/role permission and the tenant MFA requirement. A forged,
+expired or cross-tenant token falls back to full authorization, which re-enforces tenant
+isolation. The token is therefore a URL-borne credential: proxy and access logs can retain
+it until it expires, and it is revoked immediately by sign-out of that session, a role
+change, a removed membership, a disabled account or an auth-revision change.
+
+Workers cannot hold a WebSocket without Durable Objects,
 and pinning an isolate and a MySQL connection to one idle tab is worse than a bounded
 stream: the trade-off is roughly 2.4 requests/minute per open tab and immediate
 disconnect detection. The browser coalesces events in a debounce window, collapses

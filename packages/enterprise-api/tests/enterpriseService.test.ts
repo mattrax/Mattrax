@@ -5058,6 +5058,87 @@ describe("enterprise service APNs", () => {
     ).rejects.toBeInstanceOf(EnterpriseNotFound);
   });
 
+  it("returns health and software summaries from one fleet read", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    await seedDevice(db, tenant.id, "device-1");
+    await seedDevice(db, tenant.id, "device-2", { proto: "win" });
+    db.store.device[1].lastSeenAt = new Date(REFERENCE - 8 * 24 * 60 * 60 * 1000);
+
+    let deviceReads = 0;
+    const select = db.select.bind(db) as (fields?: any) => any;
+
+    (db as any).select = (fields?: any) => {
+      const builder = select(fields);
+      const from = builder.from.bind(builder);
+
+      builder.from = (table: any) => {
+        if (table === schema.device) deviceReads++;
+        return from(table);
+      };
+
+      return builder;
+    };
+
+    const summary = await runEffect(service.getDeviceHealthSummary(request(headers), tenant.id));
+
+    // One shared snapshot feeds both rollups for the overview.
+    expect(deviceReads).toBe(1);
+
+    const software = await runEffect(
+      service.getSoftwareUpdateSummary(request(headers), tenant.id),
+    );
+
+    expect(summary.software).toEqual(software);
+    expect(summary.software.counts.total).toBe(summary.counts.total);
+  });
+
+  it("evaluates one bounded candidate read for health filter and sort", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    await seedDevice(db, tenant.id, "device-1");
+    await seedDevice(db, tenant.id, "device-2");
+    await seedDevice(db, tenant.id, "device-3");
+    db.store.device[1].lastSeenAt = new Date(REFERENCE - 20 * 24 * 60 * 60 * 1000);
+
+    let deviceReads = 0;
+    const select = db.select.bind(db) as (fields?: any) => any;
+
+    (db as any).select = (fields?: any) => {
+      const builder = select(fields);
+      const from = builder.from.bind(builder);
+
+      builder.from = (table: any) => {
+        if (table === schema.device) deviceReads++;
+        return from(table);
+      };
+
+      return builder;
+    };
+
+    const page = await runEffect(
+      service.searchDevices(request(headers), tenant.id, {
+        health: "missing",
+        sort: "health",
+      }),
+    );
+
+    // One candidate read for the page. The filter no longer re-reads the fleet
+    // and does not inject the matching ids into a second device query.
+    expect(deviceReads).toBe(1);
+    expect(page.total).toBe(1);
+    expect(page.devices.map((row: any) => row.id)).toEqual(["device-2"]);
+    expect(page.devices[0].health.level).toBe("missing");
+  });
+
   it("pushes enrolled Apple devices when groups sync", async () => {
     const { apns, pushes } = makeFakeApns();
     const { db, service, headers } = await makeContext({ apns });
@@ -7148,6 +7229,67 @@ describe("enterprise policy validation and enrollment", () => {
     expect(exported.csv.trimEnd().split("\r\n")).toHaveLength(10_001);
     expect(exported.csv).toContain("'=HYPERLINK");
     expect(exported.csv).not.toContain(",=HYPERLINK");
+  });
+
+  it("exports every health-filtered row up to the export cap", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    const stale = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000);
+
+    for (let index = 0; index < 8_000; index++)
+      db.store.device.push({
+        id: `stale-${index}`,
+        organizationId: tenant.id,
+        proto: "apple",
+        status: "enrolled",
+        name: `Stale ${index}`,
+        enrolledAt: stale,
+        lastSeenAt: stale,
+      });
+
+    const exported = await runEffect(
+      service.exportDevices(request(headers), tenant.id, { health: "attention" }),
+    );
+
+    // The device page's 5,000-candidate cap must not leak into export: 8,000
+    // matching devices fit under the 10,000-row export cap and are all written.
+    expect(exported.truncated).toBe(false);
+    expect(exported.rowCount).toBe(8_000);
+  });
+
+  it("flags a capped health scan and keeps the total pageable", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    const stale = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000);
+
+    for (let index = 0; index < 5_001; index++)
+      db.store.device.push({
+        id: `stale-${index}`,
+        organizationId: tenant.id,
+        proto: "apple",
+        status: "enrolled",
+        name: `Stale ${index}`,
+        enrolledAt: stale,
+        lastSeenAt: stale,
+      });
+
+    const page = await runEffect(
+      service.searchDevices(request(headers), tenant.id, { health: "attention", limit: 5 }),
+    );
+
+    expect(page.truncated).toBe(true);
+    // The total describes the rows this scan can page through, not an
+    // unreachable fleet count.
+    expect(page.total).toBe(5_000);
+    expect(page.devices).toHaveLength(5);
   });
 
   it("records enrollment attempts with a secret-free diagnostic", async () => {

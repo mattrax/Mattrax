@@ -16,19 +16,22 @@ const plural = (count: number, singular: string, pluralForm = `${singular}s`) =>
  * and macOS devices the feed could not evaluate are unknown, not healthy.
  *
  * The backend caches the feed and reports no behind devices when it is
- * unavailable, so this component makes no network call of its own and cannot
- * turn a SOFA outage into a dashboard error.
+ * unavailable. This banner reads the rollup from the shared health summary, so
+ * a SOFA outage degrades the counts instead of failing the dashboard.
  */
 /** Read secondary query data only after success so pending async values never throw or suspend during render. */
 export default function SoftwareUpdatesBanner(props: { tenantId: string }) {
   const { can } = useCan();
 
+  // The health summary returns the software rollup from the same fleet
+  // snapshot, so the overview pays for one fleet read across its banners.
   const summary = useQuery(() => ({
-    ...enterpriseQueries.softwareUpdates(props.tenantId),
+    ...enterpriseQueries.deviceHealthSummary(props.tenantId),
     enabled: can("devices.read"),
   }));
 
-  const counts = () => settledQueryData(summary)?.counts;
+  const software = () => settledQueryData(summary)?.software;
+  const counts = () => software()?.counts;
   const behind = () => counts()?.behind ?? 0;
 
   const breakdown = () => {
@@ -63,7 +66,7 @@ export default function SoftwareUpdatesBanner(props: { tenantId: string }) {
           <Show when={breakdown()}>
             <p class="mt-0.5 text-muted-foreground">{breakdown()}</p>
           </Show>
-          <Show when={settledQueryData(summary)?.feed.stale}>
+          <Show when={software()?.feed.stale}>
             <p class="mt-0.5 text-xs text-muted-foreground">
               The update feed is stale; these statuses may be out of date.
             </p>

@@ -1,6 +1,7 @@
 import { Effect, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vitest";
+import { REALTIME_TOKEN_EVENT } from "@mattrax/enterprise-domain/client";
 import type { RealtimeEvent } from "@mattrax/enterprise-domain/client";
 import { enterpriseKeys } from "~/lib/enterprise";
 import {
@@ -269,6 +270,7 @@ describe("startTenantRealtimeEffect", () => {
     onopen: (() => void) | null = null;
     onmessage: ((event: { data: string }) => void) | null = null;
     onerror: (() => void) | null = null;
+    private readonly listeners = new Map<string, Set<(event: { data: string }) => void>>();
 
     constructor(url: string) {
       this.url = url;
@@ -286,6 +288,18 @@ describe("startTenantRealtimeEffect", () => {
 
     message(data: string) {
       this.onmessage?.({ data });
+    }
+
+    addEventListener(type: string, listener: (event: { data: string }) => void) {
+      const listeners = this.listeners.get(type) ?? new Set();
+
+      listeners.add(listener);
+      this.listeners.set(type, listeners);
+    }
+
+    token(data: string) {
+      for (const listener of this.listeners.get(REALTIME_TOKEN_EVENT) ?? [])
+        listener({ data });
     }
 
     fail() {
@@ -384,6 +398,48 @@ describe("startTenantRealtimeEffect", () => {
     expect(first?.closed).toBe(true);
     expect(latest?.closed).toBe(true);
     expect(document.listenerCount()).toBe(0);
+  });
+
+  it("reuses the stream token on reconnect instead of re-authorising", async () => {
+    FakeEventSource.instances = [];
+    const client = fakeClient();
+    const document = fakeDocument();
+
+    await Effect.runPromise(
+      provide(
+        Effect.gen(function* () {
+          yield* startTenantRealtimeEffect({
+            tenantId,
+            queryClient: client,
+            eventSource: (url) => new FakeEventSource(url),
+            document,
+            window: fakeWindow(),
+            random: () => 0,
+            debounceMs: 10,
+            fallbackPollMs: 1_000,
+            maxRetries: 2,
+            slowRetryMs: 5_000,
+          });
+          yield* Effect.yieldNow;
+
+          const first = FakeEventSource.instances[0]!;
+          first.open();
+          first.token("signed-stream-token");
+          first.message(JSON.stringify(event({ seq: 5 })));
+          yield* Effect.yieldNow;
+          first.fail();
+          yield* TestClock.adjust(1_000);
+          yield* Effect.yieldNow;
+
+          // The reconnect carries both the cursor and the token, so the server
+          // can skip session/RBAC resolution.
+          expect(FakeEventSource.instances[1]?.url).toBe(
+            "/api/v1/tenants/tenant-1/realtime?after=5&token=signed-stream-token",
+          );
+        }),
+        client,
+      ),
+    );
   });
 
   it("restores live synchronously when the stream opens", async () => {

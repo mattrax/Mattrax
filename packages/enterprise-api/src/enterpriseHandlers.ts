@@ -624,7 +624,7 @@ import {
   platformLabel,
   toCsv,
 } from "@mattrax/enterprise-backend";
-import type { DeviceSearchFilters } from "@mattrax/enterprise-backend";
+import type { DeviceDashboardSnapshot, DeviceSearchFilters } from "@mattrax/enterprise-backend";
 import {
   attributeCsvCells,
   attributeCsvHeaders,
@@ -6616,6 +6616,76 @@ const createEnterpriseServiceImpl = ({
       { supportedMajorCount: softwareUpdateSupportedMajorCount },
     );
 
+  type SoftwareUpdateFleetRow = Pick<
+    EnterpriseDevice,
+    "id" | "name" | "proto" | "osVersion" | "osEdition" | "model"
+  >;
+
+  /**
+   * Software-update rollup over an already-loaded fleet.
+   *
+   * The overview health summary returns this from the same device snapshot it
+   * derives health from, so the update banner never scans the fleet a second
+   * time. The standalone endpoint uses the same projection and therefore
+   * reports identical counts.
+   */
+  const softwareUpdateSummaryFor = (
+    devices: ReadonlyArray<SoftwareUpdateFleetRow>,
+    softwareUpdates: Effect.Success<ReturnType<typeof loadSoftwareUpdates>>,
+  ) => {
+    const evaluated = devices.map((device) => ({
+      device,
+      info: softwareUpdateFor(device, softwareUpdates.catalog),
+    }));
+
+    const counts = countSoftwareUpdates(evaluated.map((row) => row.info));
+
+    // The dashboard only needs a short, worst-first list. The full list is
+    // already carried on each device row and the device search response.
+    const attention = evaluated
+      .filter(
+        (row) =>
+          row.info.status === "security_update_required" ||
+          row.info.status === "update_available",
+      )
+      .sort(
+        (left, right) =>
+          softwareUpdateRank(left.info.status) - softwareUpdateRank(right.info.status) ||
+          left.device.name.localeCompare(right.device.name),
+      )
+      .slice(0, 6)
+      .map(({ device, info }) => ({
+        id: device.id,
+        name: device.name,
+        status: info.status,
+        code: info.code,
+        currentVersion: info.currentVersion,
+        latestVersion: info.latestVersion,
+        releaseDate: info.releaseDate,
+        securityInfoUrl: info.securityInfoUrl,
+      }));
+
+    const baseline = macOsUpdateBaseline(
+      softwareUpdates.catalog,
+      softwareUpdateSupportedMajorCount,
+    );
+
+    return {
+      feed: {
+        source: "sofa" as const,
+        url: softwareUpdates.sourceUrl,
+        available: softwareUpdates.available,
+        stale: softwareUpdates.stale,
+        fetchedAt: softwareUpdates.fetchedAt,
+        error: softwareUpdates.error,
+        latestVersion: baseline.latestVersion,
+        minimumSupportedVersion: baseline.minimumSupportedVersion,
+      },
+      counts,
+      devices: attention,
+    };
+  };
+
   /**
    * Every persisted platform rule for one tenant. A missing platform is simply
    * absent from the result; callers use `completeOsPolicy` to add defaults.
@@ -8708,107 +8778,6 @@ const createEnterpriseServiceImpl = ({
         );
       }
 
-      if (filters.health) {
-        // Health is derived from declarations and inventory fields, not a
-        // stored column. Resolving the matching ids in application code keeps
-        // the filter exactly consistent with the dashboard counts. The scan is
-        // bounded to one tenant (and the preceding SQL filters); a stored
-        // health column would need a schema redesign and backfill.
-        const devices = yield* db
-          .select()
-          .from(schema.device)
-          .where(and(...conditions));
-
-        const deviceIds = devices.map((device: EnterpriseDevice) => device.id);
-
-        const declarations = deviceIds.length
-          ? yield* db
-              .select()
-              .from(schema.deviceDeclaration)
-              .where(inArray(schema.deviceDeclaration.deviceId, deviceIds))
-          : [];
-
-        const awaiting = deviceIds.length
-          ? yield* db
-              .select({
-                deviceId: schema.deviceApple.deviceId,
-                awaitingConfiguration: schema.deviceApple.awaitingConfiguration,
-                lostModeEnabled: schema.deviceApple.lostModeEnabled,
-              })
-              .from(schema.deviceApple)
-              .where(inArray(schema.deviceApple.deviceId, deviceIds))
-          : [];
-
-        const localAccounts = deviceIds.length
-          ? yield* db
-              .select({
-                deviceId: schema.deviceLocalAccount.deviceId,
-                username: schema.deviceLocalAccount.username,
-                isAdmin: schema.deviceLocalAccount.isAdmin,
-                isManaged: schema.deviceLocalAccount.isManaged,
-                hasSecureToken: schema.deviceLocalAccount.hasSecureToken,
-              })
-              .from(schema.deviceLocalAccount)
-              .where(inArray(schema.deviceLocalAccount.deviceId, deviceIds))
-          : [];
-
-        const awaitingByDevice = new Map(
-          awaiting.map((row) => [row.deviceId, row.awaitingConfiguration]),
-        );
-
-        const lostModeByDevice = new Map(
-          awaiting.map((row) => [row.deviceId, row.lostModeEnabled]),
-        );
-
-        const localAccountsByDevice = new Map<
-          string,
-          Array<{
-            username: string;
-            isAdmin: boolean | null;
-            isManaged: boolean;
-            hasSecureToken: boolean | null;
-          }>
-        >();
-
-        for (const account of localAccounts) {
-          const list = localAccountsByDevice.get(account.deviceId) ?? [];
-          list.push(account);
-          localAccountsByDevice.set(account.deviceId, list);
-        }
-
-        const byDevice = new Map<string, Array<(typeof declarations)[number]>>();
-
-        for (const declaration of declarations) {
-          const list = byDevice.get(declaration.deviceId) ?? [];
-          list.push(declaration);
-          byDevice.set(declaration.deviceId, list);
-        }
-
-        const matching = devices
-          .filter((device: EnterpriseDevice) => {
-            const health = rowDeviceHealth(
-              device,
-              byDevice.get(device.id) ?? [],
-              awaitingByDevice.get(device.id) ?? null,
-              {
-                lostModeEnabled: lostModeByDevice.get(device.id) ?? null,
-                localAccounts: localAccountsByDevice.get(device.id) ?? null,
-                localAccountHealthEnabled: organization.localAccountHealthEnabled,
-              },
-            );
-
-            return filters.health === "stale" ? health.stale : health.level === filters.health;
-          })
-          .map((device: EnterpriseDevice) => device.id);
-
-        conditions.push(
-          matching.length > 0
-            ? inArray(schema.device.id, matching)
-            : // A sentinel id keeps the generated SQL valid when nothing matches.
-              eq(schema.device.id, "__no_matching_health__"),
-        );
-      }
-
       if (filters.setup) {
         // ADE setup state is stored on `device_apple`; the subquery keeps the
         // filter set-based and tenant scoping remains on the outer device query.
@@ -9033,6 +9002,83 @@ const createEnterpriseServiceImpl = ({
     const tiebreak = descending ? desc(schema.device.id) : asc(schema.device.id);
 
     return [primary, tiebreak];
+  };
+
+  /**
+   * Upper bound on devices whose derived health one page evaluates.
+   *
+   * Health is not a stored column, so filtering or sorting by it needs the
+   * declarations and inventory fields for a candidate set. Ordering candidates
+   * by oldest check-in first puts the likely unhealthy devices inside the cap
+   * instead of spending it alphabetically. Beyond this bound the page (and its
+   * total) covers only the candidates that were read; that trade-off keeps a
+   * 50-row attention view independent of fleet size.
+   */
+  const DEVICE_HEALTH_SCAN_MAX = 5_000;
+
+  /**
+   * One bounded candidate read shared by a page's health filter and sort.
+   *
+   * The extra row proves whether more candidates exist, so callers can report
+   * a capped result instead of silently truncating. Export passes its own,
+   * larger bound so the CSV truncation flag stays truthful.
+   */
+  const healthCandidateRows = (
+    where: SQL | undefined,
+    limit: number = DEVICE_HEALTH_SCAN_MAX + 1,
+  ) =>
+    db
+      .select()
+      .from(schema.device)
+      .where(where)
+      .orderBy(asc(schema.device.lastSeenAt), asc(schema.device.id))
+      .limit(limit);
+
+  const healthMatchesFilter = (
+    health: { readonly level: string; readonly stale: boolean },
+    filter: string,
+  ) => (filter === "stale" ? health.stale : health.level === filter);
+
+  /** Sort a derived-health candidate set exactly like the device table. */
+  const sortDeviceSnapshots = (
+    snapshots: ReadonlyArray<DeviceDashboardSnapshot>,
+    filters: DeviceSearchFilters,
+  ) => {
+    const rank = { critical: 0, missing: 1, attention: 2, unknown: 3, healthy: 4 } as const;
+    const direction = filters.direction === "desc" ? -1 : 1;
+
+    const sortValue = (snapshot: DeviceDashboardSnapshot) => {
+      switch (filters.sort) {
+        case "lastSeenAt":
+          return snapshot.row.lastSeenAt.getTime();
+        case "enrolledAt":
+          return snapshot.row.enrolledAt.getTime();
+        case "status":
+          return snapshot.row.status;
+        case "health":
+          return rank[snapshot.health.level];
+        case "activation":
+          return activationSortRank(snapshot.row.windowsActivationStatus);
+        default:
+          return snapshot.row.name;
+      }
+    };
+
+    return [...snapshots].sort((left, right) => {
+      const a = sortValue(left);
+      const b = sortValue(right);
+
+      const comparison =
+        Schema.is(Schema.Number)(a) && Schema.is(Schema.Number)(b)
+          ? a - b
+          : String(a).localeCompare(String(b), undefined, { numeric: true });
+
+      return (
+        comparison * direction ||
+        left.row.name.localeCompare(right.row.name, undefined, { numeric: true }) * direction ||
+        left.row.id.localeCompare(right.row.id) * direction
+      );
+    });
   };
 
   /** Load group memberships for a page of devices in one query (avoids N+1). */
@@ -25039,65 +25085,20 @@ const createEnterpriseServiceImpl = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
 
-        const devices = yield* db
-          .select()
-          .from(schema.device)
-          .where(eq(schema.device.organizationId, ctx.organization.id));
-
-        const deviceIds = devices.map((device: EnterpriseDevice) => device.id);
-
-        const [declarations, setupRows, localAccounts] = yield* Effect.all(
+        // One fleet snapshot feeds both the health and software-update
+        // rollups. The overview banners therefore read the fleet once, and the
+        // software banner no longer issues a second whole-fleet request.
+        const [snapshots, softwareUpdates] = yield* Effect.all(
           [
-            queryEffect(
-              deviceIds.length
-                ? db
-                    .select()
-                    .from(schema.deviceDeclaration)
-                    .where(inArray(schema.deviceDeclaration.deviceId, deviceIds))
-                : emptyRows<typeof schema.deviceDeclaration.$inferSelect>(),
-            ),
-            queryEffect(
-              deviceIds.length
-                ? db
-                    .select({
-                      deviceId: schema.deviceApple.deviceId,
-                      awaitingConfiguration: schema.deviceApple.awaitingConfiguration,
-                      lostModeEnabled: schema.deviceApple.lostModeEnabled,
-                    })
-                    .from(schema.deviceApple)
-                    .where(inArray(schema.deviceApple.deviceId, deviceIds))
-                : emptyRows<{
-                    deviceId: string;
-                    awaitingConfiguration: boolean;
-                    lostModeEnabled: boolean;
-                  }>(),
-            ),
-            queryEffect(deviceLocalAccountsFor(deviceIds)),
+            loadDeviceSnapshots(db, ctx.organization.id, undefined, {
+              includeApplications: false,
+            }),
+            loadSoftwareUpdates(),
           ],
           { concurrency: "unbounded" },
         );
 
-        const byDevice = new Map<string, Array<(typeof declarations)[number]>>();
-
-        for (const declaration of declarations) {
-          const list = byDevice.get(declaration.deviceId) ?? [];
-          list.push(declaration);
-          byDevice.set(declaration.deviceId, list);
-        }
-
-        const setup = new Map(setupRows.map((row) => [row.deviceId, row.awaitingConfiguration]));
-
-        const lostModeByDevice = new Map(
-          setupRows.map((row) => [row.deviceId, row.lostModeEnabled]),
-        );
-
-        const summaries = devices.map((device: EnterpriseDevice) =>
-          rowDeviceHealth(device, byDevice.get(device.id) ?? [], setup.get(device.id) ?? null, {
-            lostModeEnabled: lostModeByDevice.get(device.id) ?? null,
-            localAccounts: localAccounts.get(device.id) ?? null,
-            localAccountHealthEnabled: ctx.organization.localAccountHealthEnabled,
-          }),
-        );
+        const summaries = snapshots.map((snapshot) => snapshot.health);
 
         const levelRank = {
           critical: 0,
@@ -25107,11 +25108,8 @@ const createEnterpriseServiceImpl = ({
           healthy: 4,
         } as const;
 
-        const attention = devices
-          .map((device: EnterpriseDevice, index: number) => ({
-            device,
-            summary: summaries[index],
-          }))
+        const attention = snapshots
+          .map((snapshot) => ({ device: snapshot.row, summary: snapshot.health }))
           .filter((row) => row.summary.level !== "healthy")
           .sort(
             (left, right) =>
@@ -25131,6 +25129,10 @@ const createEnterpriseServiceImpl = ({
           counts: countDeviceHealth(summaries),
           reasons: groupDeviceHealthReasons(summaries),
           devices: attention,
+          software: softwareUpdateSummaryFor(
+            snapshots.map((snapshot) => snapshot.row),
+            softwareUpdates,
+          ),
         };
       }),
     getSoftwareUpdateSummary: (request, tenantId) =>
@@ -25157,57 +25159,7 @@ const createEnterpriseServiceImpl = ({
           { concurrency: "unbounded" },
         );
 
-        const evaluated = devices.map((device) => ({
-          device,
-          info: softwareUpdateFor(device, softwareUpdates.catalog),
-        }));
-
-        const counts = countSoftwareUpdates(evaluated.map((row) => row.info));
-
-        // The dashboard only needs a short, worst-first list. The full list is
-        // already carried on each device row and the device search response.
-        const attention = evaluated
-          .filter(
-            (row) =>
-              row.info.status === "security_update_required" ||
-              row.info.status === "update_available",
-          )
-          .sort(
-            (left, right) =>
-              softwareUpdateRank(left.info.status) - softwareUpdateRank(right.info.status) ||
-              left.device.name.localeCompare(right.device.name),
-          )
-          .slice(0, 6)
-          .map(({ device, info }) => ({
-            id: device.id,
-            name: device.name,
-            status: info.status,
-            code: info.code,
-            currentVersion: info.currentVersion,
-            latestVersion: info.latestVersion,
-            releaseDate: info.releaseDate,
-            securityInfoUrl: info.securityInfoUrl,
-          }));
-
-        const baseline = macOsUpdateBaseline(
-          softwareUpdates.catalog,
-          softwareUpdateSupportedMajorCount,
-        );
-
-        return {
-          feed: {
-            source: "sofa" as const,
-            url: softwareUpdates.sourceUrl,
-            available: softwareUpdates.available,
-            stale: softwareUpdates.stale,
-            fetchedAt: softwareUpdates.fetchedAt,
-            error: softwareUpdates.error,
-            latestVersion: baseline.latestVersion,
-            minimumSupportedVersion: baseline.minimumSupportedVersion,
-          },
-          counts,
-          devices: attention,
-        };
+        return softwareUpdateSummaryFor(devices, softwareUpdates);
       }),
     getTenantOsPolicy: (request, tenantId) =>
       Effect.gen(function* () {
@@ -31226,62 +31178,41 @@ const createEnterpriseServiceImpl = ({
           // Structured filters use the same evaluator as dynamic groups and
           // dashboards, so derived fields (health, enrolled age, installed
           // apps) behave identically everywhere.
-          const candidates = yield* db.select().from(schema.device).where(where);
+          const healthFilter = filters.health;
+          const boundedHealth = Boolean(healthFilter) || filters.sort === "health";
 
-          // Health/status views do not read installed applications; only a
-          // rule that filters on `application` needs that inventory.
-          const matches = (
-            yield* loadDeviceSnapshots(db, ctx.organization.id, candidates, {
+          // A health filter or health sort bounds the candidate set before
+          // health is derived; the same snapshot then filters and sorts it,
+          // so a 50-row attention page never evaluates the whole fleet.
+          const rawCandidates = yield* (boundedHealth
+            ? healthCandidateRows(where)
+            : db.select().from(schema.device).where(where));
+          const healthScanCapped = boundedHealth && rawCandidates.length > DEVICE_HEALTH_SCAN_MAX;
+          const candidates = healthScanCapped
+            ? rawCandidates.slice(0, DEVICE_HEALTH_SCAN_MAX)
+            : rawCandidates;
+
+          const matches = sortDeviceSnapshots(
+            (yield* loadDeviceSnapshots(db, ctx.organization.id, candidates, {
+              // Health-only scans do not need the installed-application read;
+              // a structured query does when it references applications.
               includeApplications: deviceQueryNeedsApplications(filters.query),
-            })
-          ).filter(
-            (snapshot) =>
-              evaluateDeviceQuery(
-                filters.query,
-                {
-                  ...snapshot.row,
-                  health: snapshot.health,
-                  applications: snapshot.applications,
-                },
-                { now: now() },
-              ),
+            })).filter(
+              (snapshot) =>
+                (!healthFilter || healthMatchesFilter(snapshot.health, healthFilter)) &&
+                evaluateDeviceQuery(
+                  filters.query,
+                  {
+                    ...snapshot.row,
+                    health: snapshot.health,
+                    applications: snapshot.applications,
+                  },
+                  { now: now() },
+                ),
+            ),
+            filters,
           );
 
-          const direction = filters.direction === "desc" ? -1 : 1;
-
-          const sortValue = (snapshot: (typeof matches)[number]) => {
-            switch (filters.sort) {
-              case "lastSeenAt":
-                return snapshot.row.lastSeenAt.getTime();
-              case "enrolledAt":
-                return snapshot.row.enrolledAt.getTime();
-              case "status":
-                return snapshot.row.status;
-              case "health":
-                return { critical: 0, missing: 1, attention: 2, unknown: 3, healthy: 4 }[
-                  snapshot.health.level
-                ];
-              case "activation":
-                return activationSortRank(snapshot.row.windowsActivationStatus);
-              default:
-                return snapshot.row.name;
-            }
-          };
-
-          matches.sort((left, right) => {
-            const a = sortValue(left);
-            const b = sortValue(right);
-
-            const comparison =
-              Schema.is(Schema.Number)(a) && Schema.is(Schema.Number)(b)
-                ? a - b
-                : String(a).localeCompare(String(b), undefined, { numeric: true });
-
-            return (
-              comparison * direction ||
-              left.row.id.localeCompare(right.row.id) * direction
-            );
-          });
           const page = matches.slice(filters.offset, filters.offset + filters.limit);
           const pageIds = page.map((snapshot) => snapshot.row.id);
 
@@ -31312,68 +31243,45 @@ const createEnterpriseServiceImpl = ({
               groups: groups.get(snapshot.row.id) ?? [],
             })),
             total: matches.length,
+            truncated: healthScanCapped,
           };
         }
 
         const totalQuery = () => db.select({ value: count() }).from(schema.device).where(where);
 
-        // Health is derived, so ordering by it needs the same bounded
-        // in-memory pass as the health filter: load the matching set once,
-        // sort by severity and slice the page. Ascending means worst first, so
-        // the table agrees with the "needs attention" filter and the summary.
-        if (filters.sort === "health") {
-          const [[total], matches] = yield* Effect.all(
-            [queryEffect(totalQuery()), queryEffect(db.select().from(schema.device).where(where))],
-            { concurrency: "unbounded" },
+        // Health filtering and sorting share one bounded candidate read. The
+        // filter no longer injects every matching id into a second query, and
+        // the page never loads declarations for the whole fleet.
+        if (filters.health || filters.sort === "health") {
+          const healthFilter = filters.health;
+
+          const rawCandidates = yield* healthCandidateRows(where);
+          const healthScanCapped = rawCandidates.length > DEVICE_HEALTH_SCAN_MAX;
+          const candidates = healthScanCapped
+            ? rawCandidates.slice(0, DEVICE_HEALTH_SCAN_MAX)
+            : rawCandidates;
+
+          const snapshots = yield* loadDeviceSnapshots(
+            db,
+            ctx.organization.id,
+            candidates,
+            { includeApplications: false },
           );
 
-          const matchIds = matches.map((row) => row.id);
-
-          const [declarations, setup, localAccounts] = yield* Effect.all(
-            [
-              queryEffect(
-                db
-                  .select()
-                  .from(schema.deviceDeclaration)
-                  .where(inArray(schema.deviceDeclaration.deviceId, matchIds)),
-              ),
-              queryEffect(deviceSetupStateFor(matchIds)),
-              queryEffect(deviceLocalAccountsFor(matchIds)),
-            ],
-            { concurrency: "unbounded" },
+          const matches = sortDeviceSnapshots(
+            healthFilter
+              ? snapshots.filter((snapshot) => healthMatchesFilter(snapshot.health, healthFilter))
+              : snapshots,
+            filters,
           );
-
-          const health = deviceHealthFrom(
-            matches,
-            declarations,
-            new Map([...setup].map(([id, row]) => [id, row.awaitingConfiguration])),
-            {
-              lostModeByDevice: new Map([...setup].map(([id, row]) => [id, row.lostModeEnabled])),
-              localAccountsByDevice: localAccounts,
-              localAccountHealthEnabled: ctx.organization.localAccountHealthEnabled,
-            },
-          );
-
-          const rank = { critical: 0, missing: 1, attention: 2, unknown: 3, healthy: 4 } as const;
-          const direction = filters.direction === "desc" ? -1 : 1;
-
-          matches.sort((left, right) => {
-            const a = rank[health.get(left.id)?.level ?? "unknown"];
-            const b = rank[health.get(right.id)?.level ?? "unknown"];
-
-            return (
-              (a - b) * direction ||
-              left.name.localeCompare(right.name, undefined, { numeric: true }) * direction ||
-              left.id.localeCompare(right.id) * direction
-            );
-          });
 
           const page = matches.slice(filters.offset, filters.offset + filters.limit);
-          const pageIds = page.map((row) => row.id);
+          const pageIds = page.map((snapshot) => snapshot.row.id);
 
-          const [groups, androidByDevice] = yield* Effect.all(
+          const [groups, setup, androidByDevice] = yield* Effect.all(
             [
               queryEffect(deviceGroupsFor(ctx.organization.id, pageIds)),
+              queryEffect(deviceSetupStateFor(pageIds)),
               queryEffect(androidDeviceAccessFor(ctx.organization.id, pageIds)),
             ],
             { concurrency: "unbounded" },
@@ -31385,26 +31293,22 @@ const createEnterpriseServiceImpl = ({
           );
 
           return {
-            devices: page.map((row) => {
-              const summary = health.get(row.id);
-              const values = attributes.get(row.id);
-
-              return {
-                ...rowDevice(row, setup.get(row.id), androidByDevice.get(row.id)),
-                osUpdate: softwareUpdateFor(row, softwareUpdates.catalog),
-                attributes: values,
-                health: normalizeDeviceHealth(
-                  summary ??
-                    rowDeviceHealth(row, [], setup.get(row.id)?.awaitingConfiguration, {
-                      lostModeEnabled: setup.get(row.id)?.lostModeEnabled ?? null,
-                      localAccounts: localAccounts.get(row.id) ?? null,
-                      localAccountHealthEnabled: ctx.organization.localAccountHealthEnabled,
-                    }),
-                ),
-                groups: groups.get(row.id) ?? [],
-              };
-            }),
-            total: Number(total?.value ?? 0),
+            devices: page.map((snapshot) => ({
+              ...rowDevice(
+                snapshot.row,
+                setup.get(snapshot.row.id),
+                androidByDevice.get(snapshot.row.id),
+              ),
+              osUpdate: softwareUpdateFor(snapshot.row, softwareUpdates.catalog),
+              attributes: attributes.get(snapshot.row.id),
+              health: normalizeDeviceHealth(snapshot.health),
+              groups: groups.get(snapshot.row.id) ?? [],
+            })),
+            // The total and the pageable set are the same bounded candidates;
+            // otherwise "page 200 of 400" would address rows this scan never
+            // read. The flag tells the table the fleet was capped.
+            total: matches.length,
+            truncated: healthScanCapped,
           };
         }
 
@@ -32416,64 +32320,61 @@ const createEnterpriseServiceImpl = ({
         // query; the extra row is never written to the CSV.
         let rows: Array<typeof schema.device.$inferSelect>;
 
-        if (filters.query) {
-          const candidates = yield* db.select().from(schema.device).where(where);
+        const healthFilter = filters.health;
+        // The health scan must be allowed to reach the export cap; the device
+        // page's smaller bound would silently turn 8,000 matching devices into
+        // 5,000 exported rows while still reporting `truncated: false`.
+        const exportCandidates = DEVICE_EXPORT_MAX_ROWS + 1;
+        let candidateTruncated = false;
 
-          // Health/status views do not read installed applications; only a
-          // rule that filters on `application` needs that inventory.
-          const matches = (
-            yield* loadDeviceSnapshots(db, ctx.organization.id, candidates, {
+        if (filters.query) {
+          const bounded = healthFilter !== undefined || filters.sort === "health";
+          const rawCandidates = yield* (bounded
+            ? healthCandidateRows(where, exportCandidates)
+            : db.select().from(schema.device).where(where));
+          candidateTruncated = bounded && rawCandidates.length > DEVICE_EXPORT_MAX_ROWS;
+          const candidates = candidateTruncated
+            ? rawCandidates.slice(0, DEVICE_EXPORT_MAX_ROWS)
+            : rawCandidates;
+
+          const matches = sortDeviceSnapshots(
+            (yield* loadDeviceSnapshots(db, ctx.organization.id, candidates, {
               includeApplications: deviceQueryNeedsApplications(filters.query),
-            })
-          ).filter(
-            (snapshot) =>
-              evaluateDeviceQuery(
-                filters.query,
-                {
-                  ...snapshot.row,
-                  health: snapshot.health,
-                  applications: snapshot.applications,
-                },
-                { now: now() },
-              ),
+            })).filter(
+              (snapshot) =>
+                (!healthFilter || healthMatchesFilter(snapshot.health, healthFilter)) &&
+                evaluateDeviceQuery(
+                  filters.query,
+                  {
+                    ...snapshot.row,
+                    health: snapshot.health,
+                    applications: snapshot.applications,
+                  },
+                  { now: now() },
+                ),
+            ),
+            filters,
           );
 
-          const direction = filters.direction === "desc" ? -1 : 1;
-
-          const sortValue = (snapshot: (typeof matches)[number]) => {
-            switch (filters.sort) {
-              case "lastSeenAt":
-                return snapshot.row.lastSeenAt.getTime();
-              case "enrolledAt":
-                return snapshot.row.enrolledAt.getTime();
-              case "status":
-                return snapshot.row.status;
-              case "health":
-                return { critical: 0, missing: 1, attention: 2, unknown: 3, healthy: 4 }[
-                  snapshot.health.level
-                ];
-              case "activation":
-                return activationSortRank(snapshot.row.windowsActivationStatus);
-              default:
-                return snapshot.row.name;
-            }
-          };
-
-          matches.sort((left, right) => {
-            const a = sortValue(left);
-            const b = sortValue(right);
-
-            const comparison =
-              Schema.is(Schema.Number)(a) && Schema.is(Schema.Number)(b)
-                ? a - b
-                : String(a).localeCompare(String(b), undefined, { numeric: true });
-
-            return (
-              comparison * direction ||
-              left.row.id.localeCompare(right.row.id) * direction
-            );
-          });
           rows = matches.slice(0, DEVICE_EXPORT_MAX_ROWS + 1).map((snapshot) => snapshot.row);
+        } else if (healthFilter) {
+          // The health filter used to resolve every matching id inside the
+          // shared WHERE. Export now evaluates a bounded candidate set sized
+          // for the export cap.
+          const rawCandidates = yield* healthCandidateRows(where, exportCandidates);
+          candidateTruncated = rawCandidates.length > DEVICE_EXPORT_MAX_ROWS;
+          const candidates = candidateTruncated
+            ? rawCandidates.slice(0, DEVICE_EXPORT_MAX_ROWS)
+            : rawCandidates;
+
+          rows = sortDeviceSnapshots(
+            (yield* loadDeviceSnapshots(db, ctx.organization.id, candidates, {
+              includeApplications: false,
+            })).filter((snapshot) => healthMatchesFilter(snapshot.health, healthFilter)),
+            filters,
+          )
+            .slice(0, DEVICE_EXPORT_MAX_ROWS + 1)
+            .map((snapshot) => snapshot.row);
         } else {
           rows = yield* db
             .select()
@@ -32483,7 +32384,7 @@ const createEnterpriseServiceImpl = ({
             .limit(DEVICE_EXPORT_MAX_ROWS + 1);
         }
 
-        const truncated = rows.length > DEVICE_EXPORT_MAX_ROWS;
+        const truncated = rows.length > DEVICE_EXPORT_MAX_ROWS || candidateTruncated;
         const exportedRows = truncated ? rows.slice(0, DEVICE_EXPORT_MAX_ROWS) : rows;
 
         const groups = yield* deviceGroupsFor(
@@ -34245,90 +34146,158 @@ const createEnterpriseServiceImpl = ({
         const limit = Math.min(Math.max(Math.trunc(Number(filters.limit ?? 100)) || 100, 1), 500);
         const offset = Math.max(Math.trunc(Number(filters.offset ?? 0)) || 0, 0);
 
-        const rows = yield* db
-          .select()
-          .from(schema.deviceApplication)
-          .where(eq(schema.deviceApplication.organizationId, ctx.organization.id));
+        // The inventory is grouped in SQL by bundle id. Transferring one row
+        // per device-application pair was the expensive part of this endpoint;
+        // a page now reads one row per matching application regardless of how
+        // many devices report it.
+        const conditions: SQL[] = [eq(schema.deviceApplication.organizationId, ctx.organization.id)];
 
-        type InventoryGroup = {
-          bundleId: string;
-          name: string | null;
-          version: string | null;
-          shortVersion: string | null;
-          publisher: string | null;
-          bundleSize: number | null;
-          dynamicSize: number | null;
-          hasUpdateAvailable: boolean;
-          isManaged: boolean;
-          lastReportedAt: Date;
-          devices: Set<string>;
-        };
+        if (term) {
+          const pattern = `%${escapeLike(term)}%`;
 
-        const groups = new Map<string, InventoryGroup>();
-
-        for (const row of rows) {
-          const group = groups.get(row.bundleId) ?? {
-            bundleId: row.bundleId,
-            name: row.name,
-            version: row.version,
-            shortVersion: row.shortVersion,
-            publisher: row.publisher,
-            bundleSize: row.bundleSize,
-            dynamicSize: row.dynamicSize,
-            hasUpdateAvailable: false,
-            isManaged: false,
-            lastReportedAt: row.lastReportedAt,
-            devices: new Set<string>(),
-          };
-
-          group.name ??= row.name;
-          group.version ??= row.version;
-          group.shortVersion ??= row.shortVersion;
-          group.publisher ??= row.publisher;
-          group.bundleSize ??= row.bundleSize;
-          group.dynamicSize ??= row.dynamicSize;
-          group.hasUpdateAvailable ||= row.hasUpdateAvailable;
-          group.isManaged ||= row.isManaged;
-
-          if (row.lastReportedAt > group.lastReportedAt) group.lastReportedAt = row.lastReportedAt;
-          group.devices.add(row.deviceId);
-          groups.set(row.bundleId, group);
+          // Match with an explicit lower() rather than relying on the database
+          // collation, and on any device's reported row for the bundle. The
+          // displayed metadata comes from the newest report, so a search can
+          // surface a bundle whose older report matched the term.
+          conditions.push(
+            or(
+              like(sql`lower(${schema.deviceApplication.bundleId})`, pattern),
+              like(sql`lower(${schema.deviceApplication.name})`, pattern),
+            )!,
+          );
         }
 
-        const matches = [...groups.values()]
-          .filter((group) => {
-            if (term) {
-              const haystack = `${group.name ?? ""} ${group.bundleId}`.toLowerCase();
+        const where = and(...conditions);
+        const bundleId = schema.deviceApplication.bundleId;
+        const highest = <T>(column: AnyColumn) => sql<T | null>`max(${column})`;
+        const isManaged = highest<number>(schema.deviceApplication.isManaged);
+        const hasUpdateAvailable = highest<number>(schema.deviceApplication.hasUpdateAvailable);
+        const lastReportedAt = highest<Date>(schema.deviceApplication.lastReportedAt);
 
-              if (!haystack.includes(term)) return false;
-            }
+        // Managed/update are group-level booleans (OR across devices), so they
+        // filter the aggregate rather than dropping individual device rows.
+        const havingParts: SQL[] = [];
 
-            if (managed !== undefined && group.isManaged !== managed) return false;
+        if (managed !== undefined)
+          havingParts.push(eq(highest<number>(schema.deviceApplication.isManaged), managed ? 1 : 0));
 
-            if (updatesOnly && !group.hasUpdateAvailable) return false;
+        if (updatesOnly)
+          havingParts.push(eq(highest<number>(schema.deviceApplication.hasUpdateAvailable), 1));
 
-            return true;
+        const havingCondition = havingParts.length > 0 ? and(...havingParts) : undefined;
+
+        // Sort key, not display value: a null app name falls back to the
+        // bundle id so unnamed bundles do not sort ahead of named ones.
+        const sortName = sql<string | null>`max(coalesce(${schema.deviceApplication.name}, ${bundleId}))`;
+
+        const grouped = db
+          .select({
+            bundleId,
+            // Used only for ordering; display metadata comes from the newest
+            // report below.
+            name: sortName,
+            isManaged,
+            hasUpdateAvailable,
+            lastReportedAt,
+            // DISTINCT so a bundle installed twice by one device is one device.
+            deviceCount: sql<number>`count(distinct ${schema.deviceApplication.deviceId})`,
           })
-          .sort((left, right) =>
-            (left.name ?? left.bundleId).localeCompare(right.name ?? right.bundleId),
-          );
+          .from(schema.deviceApplication)
+          .where(where)
+          .groupBy(bundleId);
+
+        const pageQuery = havingCondition ? grouped.having(havingCondition) : grouped;
+
+        const rows = yield* pageQuery
+          .orderBy(asc(sortName), asc(bundleId))
+          .limit(limit)
+          .offset(offset);
+
+        // Representative metadata comes from the newest report for each bundle
+        // on this page, not from max(): strings max() lexicographically, so
+        // "9.4" would beat "10.2" and an older version could be displayed.
+        //
+        // ROW_NUMBER bounds the read to one row per bundle. Filtering the page
+        // bundle ids and then sorting every pair in application code would
+        // materialise the whole page's inventory again.
+        const pageBundleIds = rows.map((row) => row.bundleId);
+
+        const rankedApplications = db
+          .select({
+            bundleId: schema.deviceApplication.bundleId,
+            name: schema.deviceApplication.name,
+            version: schema.deviceApplication.version,
+            shortVersion: schema.deviceApplication.shortVersion,
+            publisher: schema.deviceApplication.publisher,
+            bundleSize: schema.deviceApplication.bundleSize,
+            dynamicSize: schema.deviceApplication.dynamicSize,
+            rn: sql<number>`row_number() over (partition by ${bundleId} order by ${schema.deviceApplication.lastReportedAt} desc)`,
+          })
+          .from(schema.deviceApplication)
+          .where(
+            and(
+              eq(schema.deviceApplication.organizationId, ctx.organization.id),
+              inArray(bundleId, pageBundleIds),
+            ),
+          )
+          .as("ranked_applications");
+
+        const representativeRows = pageBundleIds.length
+          ? yield* db
+              .select({
+                bundleId: rankedApplications.bundleId,
+                name: rankedApplications.name,
+                version: rankedApplications.version,
+                shortVersion: rankedApplications.shortVersion,
+                publisher: rankedApplications.publisher,
+                bundleSize: rankedApplications.bundleSize,
+                dynamicSize: rankedApplications.dynamicSize,
+              })
+              .from(rankedApplications)
+              .where(eq(rankedApplications.rn, 1))
+          : [];
+
+        const representative = new Map<string, (typeof representativeRows)[number]>();
+
+        for (const row of representativeRows)
+          if (!representative.has(row.bundleId)) representative.set(row.bundleId, row);
+
+        // Count matching groups in SQL so a page does not transfer one row per
+        // application just to learn the total.
+        const totalGroups = db
+          .select({ bundleId })
+          .from(schema.deviceApplication)
+          .where(where)
+          .groupBy(bundleId);
+
+        const filteredGroups = havingCondition
+          ? totalGroups.having(havingCondition)
+          : totalGroups;
+
+        const [totalRow] = yield* db
+          .select({ value: count() })
+          .from(filteredGroups.as("inventory_groups"));
 
         return {
-          total: matches.length,
-          applications: matches.slice(offset, offset + limit).map((group) => ({
-            id: group.bundleId,
-            bundleId: group.bundleId,
-            name: group.name,
-            version: group.version,
-            shortVersion: group.shortVersion,
-            publisher: group.publisher,
-            bundleSize: group.bundleSize,
-            dynamicSize: group.dynamicSize,
-            hasUpdateAvailable: group.hasUpdateAvailable,
-            isManaged: group.isManaged,
-            lastReportedAt: iso(group.lastReportedAt),
-            deviceCount: group.devices.size,
-          })),
+          total: Number(totalRow?.value ?? 0),
+          applications: rows.map((group) => {
+            const info = representative.get(group.bundleId);
+
+            return {
+              id: group.bundleId,
+              bundleId: group.bundleId,
+              name: info?.name ?? null,
+              version: info?.version ?? null,
+              shortVersion: info?.shortVersion ?? null,
+              publisher: info?.publisher ?? null,
+              bundleSize: info?.bundleSize == null ? null : Number(info.bundleSize),
+              dynamicSize: info?.dynamicSize == null ? null : Number(info.dynamicSize),
+              hasUpdateAvailable: Number(group.hasUpdateAvailable ?? 0) === 1,
+              isManaged: Number(group.isManaged ?? 0) === 1,
+              lastReportedAt: iso(group.lastReportedAt),
+              deviceCount: Number(group.deviceCount),
+            };
+          }),
         };
       }),
     getDeviceEffectivePolicy: (request, tenantId, deviceId) =>

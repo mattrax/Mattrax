@@ -3561,11 +3561,13 @@ export const deviceApplication = mysqlTable(
   },
   (table) => [
     primaryKey({ columns: [table.deviceId, table.bundleId] }),
-    // Software inventory groups a tenant's rows in application code, and the
-    // tenant-wide read only filters the organisation. No query filters
-    // `bundle_id` without a `device_id`, so the primary key serves those and
-    // there is no `(organization_id, bundle_id)` index.
-    index("device_application_organization_idx").on(table.organizationId),
+    // Inventory lists group by bundle id and pick each bundle's newest report,
+    // so the index carries the report timestamp after the group key.
+    index("device_application_organization_bundle_reported_idx").on(
+      table.organizationId,
+      table.bundleId,
+      table.lastReportedAt,
+    ),
   ],
 );
 

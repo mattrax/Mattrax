@@ -349,6 +349,86 @@ describe("installed application inventory", () => {
     ).rejects.toBeInstanceOf(EnterpriseNotFound);
   });
 
+  it("reads one representative row per bundle and orders null names by id", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    const now = new Date("2026-11-01T12:00:00.000Z");
+
+    const app = (
+      deviceId: string,
+      bundleId: string,
+      name: string | null,
+      reportedAt: Date,
+      version: string,
+    ) => ({
+      deviceId,
+      organizationId: tenant.id,
+      bundleId,
+      name,
+      version,
+      shortVersion: version,
+      bundleSize: 100,
+      dynamicSize: 50,
+      hasUpdateAvailable: false,
+      isManaged: true,
+      lastReportedAt: reportedAt,
+    });
+
+    // Fifty reports per bundle: a representative read must still return one
+    // row per bundle, not one per device-application pair.
+    for (let index = 0; index < 50; index++) {
+      db.store.device_application.push(
+        app(`alpha-${index}`, "com.example.Alpha", "Alpha", now, "1.0"),
+        app(`zulu-${index}`, "com.example.Zulu", null, now, "2.0"),
+      );
+    }
+
+    db.store.device_application.push(
+      app("alpha-newest", "com.example.Alpha", "Alpha", new Date(now.getTime() + 60_000), "3.0"),
+    );
+
+    // Capture the size of the representative query (it selects version but is
+    // not the windowed subquery).
+    const representativeSizes: number[] = [];
+    const select = db.select.bind(db) as (fields?: any) => any;
+
+    (db as any).select = (fields?: any) => {
+      const builder = select(fields);
+      const execute = builder.execute.bind(builder);
+
+      builder.execute = () => {
+        const rows = execute();
+
+        if (fields && "version" in fields && !("rn" in fields))
+          representativeSizes.push(rows.length);
+
+        return rows;
+      };
+
+      return builder;
+    };
+
+    const inventory = await runEffect(
+      service.getApplicationInventory(request(headers), tenant.id, {}),
+    );
+
+    expect(inventory.total).toBe(2);
+    // Null-named bundles sort by their bundle id (after "Alpha"), not first.
+    expect(inventory.applications.map((row: any) => row.bundleId)).toEqual([
+      "com.example.Alpha",
+      "com.example.Zulu",
+    ]);
+    expect(inventory.applications[0]).toMatchObject({ name: "Alpha", version: "3.0" });
+    expect(inventory.applications[1]).toMatchObject({ name: null, version: "2.0" });
+
+    // One row per bundle, not fifty (or fifty-one).
+    expect(representativeSizes).toEqual([2]);
+  });
+
   it("supports search, managed and update filters", async () => {
     const { db, service, headers } = await makeContext();
 
@@ -384,29 +464,119 @@ describe("installed application inventory", () => {
       app("com.example.Note", "Notes", true, true),
     );
 
-    expect(
-      (
-        await runEffect(service.getApplicationInventory(request(headers), tenant.id, { q: "saf" }))
-      ).applications.map((row: any) => row.bundleId),
-    ).toEqual(["com.apple.Safari"]);
-    expect(
-      (
-        await runEffect(
-          service.getApplicationInventory(request(headers), tenant.id, {
-            managed: "managed",
-          }),
-        )
-      ).applications.map((row: any) => row.bundleId),
-    ).toEqual(["com.example.Note", "com.example.Slack"]);
-    expect(
-      (
-        await runEffect(
-          service.getApplicationInventory(request(headers), tenant.id, {
-            updates: "available",
-          }),
-        )
-      ).applications.map((row: any) => row.bundleId),
-    ).toEqual(["com.example.Note", "com.apple.Safari"]);
+    const search = await runEffect(
+      service.getApplicationInventory(request(headers), tenant.id, { q: "SAF" }),
+    );
+
+    expect(search.applications.map((row: any) => row.bundleId)).toEqual(["com.apple.Safari"]);
+    expect(search.total).toBe(1);
+
+    const managedOnly = await runEffect(
+      service.getApplicationInventory(request(headers), tenant.id, {
+        managed: "managed",
+      }),
+    );
+
+    expect(managedOnly.applications.map((row: any) => row.bundleId)).toEqual([
+      "com.example.Note",
+      "com.example.Slack",
+    ]);
+    // The grouped count over HAVING must see both matching groups.
+    expect(managedOnly.total).toBe(2);
+
+    const updates = await runEffect(
+      service.getApplicationInventory(request(headers), tenant.id, {
+        updates: "available",
+      }),
+    );
+
+    expect(updates.applications.map((row: any) => row.bundleId)).toEqual([
+      "com.example.Note",
+      "com.apple.Safari",
+    ]);
+    expect(updates.total).toBe(2);
+  });
+
+  it("paginates grouped inventory and counts distinct devices", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    const now = new Date("2026-11-01T12:00:00.000Z");
+
+    const app = (
+      deviceId: string,
+      bundleId: string,
+      name: string,
+      options: {
+        reportedAt?: Date;
+        managed?: boolean;
+        update?: boolean;
+        version?: string;
+        bundleSize?: number;
+      } = {},
+    ) => ({
+      deviceId,
+      organizationId: tenant.id,
+      bundleId,
+      name,
+      version: options.version ?? "9.4",
+      shortVersion: options.version ?? "9.4",
+      bundleSize: options.bundleSize ?? 100,
+      dynamicSize: 50,
+      hasUpdateAvailable: options.update ?? false,
+      isManaged: options.managed ?? true,
+      lastReportedAt: options.reportedAt ?? now,
+    });
+
+    db.store.device_application.push(
+      app("device-1", "com.example.Alpha", "Alpha"),
+      // The newest report must win over max(version): "10.2" > "9.4".
+      app("device-2", "com.example.Alpha", "Alpha", {
+        reportedAt: new Date(now.getTime() + 60_000),
+        version: "10.2",
+        bundleSize: 900,
+      }),
+      // A duplicate pair must not inflate the device count.
+      app("device-2", "com.example.Alpha", "Alpha"),
+      app("device-1", "com.example.Beta", "Beta"),
+      app("device-1", "com.example.Gamma", "Gamma", { update: true }),
+      app("device-2", "com.example.Gamma", "Gamma"),
+      app("device-3", "com.example.Gamma", "Gamma"),
+    );
+
+    const firstPage = await runEffect(
+      service.getApplicationInventory(request(headers), tenant.id, { limit: 2 }),
+    );
+
+    expect(firstPage.total).toBe(3);
+    expect(firstPage.applications.map((row: any) => row.name)).toEqual(["Alpha", "Beta"]);
+    expect(firstPage.applications[0]).toMatchObject({
+      bundleId: "com.example.Alpha",
+      // The newest report, not max("9.4", "10.2") = "9.4".
+      version: "10.2",
+      bundleSize: 900,
+      deviceCount: 2,
+      isManaged: true,
+      hasUpdateAvailable: false,
+      lastReportedAt: new Date(now.getTime() + 60_000).toISOString(),
+    });
+
+    const secondPage = await runEffect(
+      service.getApplicationInventory(request(headers), tenant.id, { limit: 2, offset: 2 }),
+    );
+
+    expect(secondPage.total).toBe(3);
+    expect(secondPage.applications).toHaveLength(1);
+    expect(secondPage.applications[0]).toMatchObject({
+      name: "Gamma",
+      deviceCount: 3,
+      // The update flag is an OR across devices.
+      hasUpdateAvailable: true,
+      lastReportedAt: now.toISOString(),
+    });
   });
 });
 

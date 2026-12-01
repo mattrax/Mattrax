@@ -1345,7 +1345,9 @@ const makeAppLayer = (
     }).pipe(Layer.provide(HttpServer.layerServices)),
     // Authenticated, tenant-scoped SSE invalidation. Mounted as a raw route so
     // it can return a bounded streaming body instead of an HttpApi JSON value.
-    realtimeRoutes().pipe(Layer.provide(HttpServer.layerServices)),
+    realtimeRoutes({ authSecret: env.AUTH_SECRET }).pipe(
+      Layer.provide(HttpServer.layerServices),
+    ),
   );
 
   const scimNotifierLayer = Layer.succeed(

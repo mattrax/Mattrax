@@ -104,6 +104,17 @@ export const TokenSchemas = {
     codeHash: Schema.String,
   }),
   "email-verify": tokenSchema("email-verify", {}),
+  /**
+   * Short-lived credential for a tenant realtime stream. Reconnects present it
+   * instead of repeating session, membership and RBAC resolution; it carries
+   * the tenant so it can never be replayed against another one, and the
+   * account revision so a credential change revokes it.
+   */
+  "realtime-stream": tokenSchema("realtime-stream", {
+    tenantId: Schema.String,
+    ver: Schema.String,
+    sid: Schema.String,
+  }),
 } as const;
 
 export type TokenPurpose = keyof typeof TokenSchemas;

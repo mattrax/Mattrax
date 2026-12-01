@@ -24,7 +24,14 @@ import { catchCausePreservingInterrupts } from "./errorBoundary.js";
  * membership rule apply everywhere.
  */
 export type TenantPermissionAuthorization =
-  | { readonly allowed: true; readonly accountId: string }
+  | {
+      readonly allowed: true;
+      readonly accountId: string;
+      /** The account revision the credential was verified against. */
+      readonly authRevision: string;
+      readonly sessionId: string | null;
+      readonly credential: "session" | "api-token" | "oauth";
+    }
   | {
       readonly allowed: false;
       readonly status: 401 | 403 | 404;
@@ -58,6 +65,12 @@ export const authorizeTenantPermission = (input: {
     }
 
     const { user, apiToken, oauth } = resolved.value;
+
+    const credential: "session" | "api-token" | "oauth" = apiToken
+      ? "api-token"
+      : oauth
+        ? "oauth"
+        : "session";
 
     if (!user.emailVerified)
       return {
@@ -107,7 +120,13 @@ export const authorizeTenantPermission = (input: {
         message: `Your role does not include the ${input.permission} permission.`,
       } as const;
 
-    return { allowed: true, accountId: user.id } as const;
+    return {
+      allowed: true,
+      accountId: user.id,
+      authRevision: user.authRevision,
+      sessionId: resolved.value.session?.sessionId ?? null,
+      credential,
+    } as const;
   }).pipe(
     // An auth service failure (expired session, revoked token, disabled
     // account) must stay a clean 401 rather than an unhandled defect.

@@ -42,8 +42,6 @@ export const enterpriseKeys = {
     ["enterprise", "device-health", keyTenant(tenantId), id ?? ""] as const,
   deviceHealthSummary: (tenantId: RouteParam) =>
     ["enterprise", "device-health-summary", keyTenant(tenantId)] as const,
-  softwareUpdates: (tenantId: RouteParam) =>
-    ["enterprise", "software-updates", keyTenant(tenantId)] as const,
   osPolicy: (tenantId: RouteParam) => ["enterprise", "os-policy", keyTenant(tenantId)] as const,
   osFleet: (tenantId: RouteParam) => ["enterprise", "os-fleet", keyTenant(tenantId)] as const,
   devicePushHealth: (tenantId: RouteParam) =>
