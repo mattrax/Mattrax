@@ -987,6 +987,90 @@ describe("email change ceremony", () => {
   });
 });
 
+describe("account recovery completion", () => {
+  const completionToken = "completion-token-under-test";
+
+  const seedCompletion = async () => {
+    const now = new Date();
+
+    return {
+      account: [
+        {
+          id: "user-1",
+          name: "Owner",
+          email: "owner@example.com",
+          emailVerified: true,
+          disabled: false,
+          source: "manual",
+          totpEnabled: false,
+          passkeyEnabled: false,
+          authRevision: "revision-before-recovery",
+          welcomeEmailSentAt: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+      account_recovery: [
+        {
+          id: "recovery-1",
+          accountId: "user-1",
+          email: "owner@example.com",
+          status: "ready",
+          approvalRequired: false,
+          approvalOrganizationId: null,
+          proofTokenHash: "proof-hash",
+          approvalTokenHash: null,
+          completionTokenHash: await sha256(completionToken),
+          approvedByAccountId: null,
+          approvedAt: null,
+          completedAt: null,
+          cancelledAt: null,
+          expiresAt: new Date(now.getTime() + 15 * 60_000),
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+    };
+  };
+
+  it("rolls back token consumption and the revision bump when the audit cannot be written", async () => {
+    const db = makeDb(await seedCompletion());
+    const originalInsert = db.insert;
+    db.insert = ((table: any) => {
+      if (table !== schema.accountAuditLog) return originalInsert(table);
+
+      return { values: () => Effect.fail(new Error("account audit unavailable")) };
+    }) as typeof db.insert;
+
+    try {
+      await expect(runEffect(redeemRecoveryToken(db, completionToken))).rejects.toThrow(
+        "account audit unavailable",
+      );
+    } finally {
+      db.insert = originalInsert;
+    }
+
+    // A completion that cannot be recorded must not happen at all: the link is
+    // still live and existing sessions were not invalidated for nothing.
+    expect(db.store.account_recovery[0]).toMatchObject({ status: "ready", completedAt: null });
+    expect(db.store.account[0]!.authRevision).toBe("revision-before-recovery");
+    expect(db.store.account_audit_log).toHaveLength(0);
+
+    // Once the audit store recovers the same link completes normally.
+    await expect(runEffect(redeemRecoveryToken(db, completionToken))).resolves.toEqual({
+      accountId: "user-1",
+    });
+    expect(db.store.account_recovery[0]).toMatchObject({
+      status: "completed",
+      completedAt: expect.any(Date),
+    });
+    expect(db.store.account[0]!.authRevision).not.toBe("revision-before-recovery");
+    expect(db.store.account_audit_log).toMatchObject([
+      { action: "account.recovery_completed", targetId: "recovery-1" },
+    ]);
+  });
+});
+
 describe("account audit stream", () => {
   it("records the first authenticated use of a session with its client descriptor", async () => {
     const { db, run } = makeContext(seedAccountAndTenant());
