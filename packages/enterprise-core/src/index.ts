@@ -1,6 +1,6 @@
 export * as schema from "./schema.ts";
 
-export type { TenantDeletionStep } from "./schema.ts";
+export type { RestrictedSoftwareProfileState, TenantDeletionStep } from "./schema.ts";
 
 export {
   AuthPersistenceConfig,
@@ -42,6 +42,7 @@ export {
   deviceApplicationIds,
   reconcileApplicationUninstalls,
   recordApplicationInstall,
+  recordApplicationInstalls,
   replaceDeviceApplications,
   type DeviceApplicationRecord,
 } from "./deviceApplications.ts";
@@ -50,6 +51,7 @@ export {
   WINDOWS_FAILURE_DETAIL_LIMIT,
   WINDOWS_FAILURE_MESSAGE_LIMIT,
   WINDOWS_FAILURE_RETENTION_DAYS,
+  boundWindowsDeviceIdentifier,
   countWindowsFailures,
   describeWindowsFailure,
   listWindowsFailuresForDevice,

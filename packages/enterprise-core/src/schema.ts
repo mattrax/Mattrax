@@ -1982,9 +1982,19 @@ export const auditLog = mysqlTable(
      */
     principalId: shortText("principal_id"),
     protocol: varchar("protocol", { length: 16, enum: ["apple", "win", "android"] }),
+    /**
+     * SHA-256 of the full fold key for a coalesced row (organisation, action,
+     * target, bucket, principal and presenting identity). Unique so two
+     * concurrent first check-ins in one bucket cannot append duplicate rows;
+     * null for every row that never coalesces.
+     */
+    coalesceKey: varchar("coalesce_key", { length: 64 }),
     createdAt: timestamp("created_at").notNull(),
   },
   (table) => [
+    // One folded row per fold key. MySQL allows many nulls in a unique index,
+    // so ordinary (non-coalesced) audit rows are unaffected.
+    uniqueIndex("audit_log_coalesce_key_unique").on(table.coalesceKey),
     index("audit_log_organization_created_idx").on(table.organizationId, table.createdAt),
     // Search/export add one equality filter before paging newest-first. The
     // descending keys match the query exactly: MySQL otherwise prefers the
@@ -2030,10 +2040,11 @@ export const auditLog = mysqlTable(
     // use an index).
     index("audit_log_actor_action_idx").on(table.actorAccountId, table.action, table.createdAt),
     // Audit retention deletes by age across every tenant. The cross-tenant
-    // onboarding cooldown (`action = ? AND created_at >= ?`) can use this to
-    // bound its scan to the cooldown window, but `(action, created_at)` would
-    // be the exact shape for it; the prune is what this index exists for.
+    // onboarding cooldown (`action = ? AND created_at >= ?`) and the Entra
+    // consent journal (`action = ? AND created_at >= ?` newest-first) use the
+    // action-leading index; the prune still uses the age-only one.
     index("audit_log_created_idx").on(table.createdAt),
+    index("audit_log_action_created_idx").on(table.action, table.createdAt),
   ],
 );
 
@@ -2246,6 +2257,16 @@ export type TenantDeletionStep = {
   readonly result?: string;
   readonly count?: number;
   readonly at: string;
+  /**
+   * The account that drove the attempt which wrote this step. Support needs to
+   * know who performed a retry, while the journal's `requestedBy*` fields stay
+   * fixed on the original requester. Both fields are personal data bounded by
+   * the tenant-deletion journal retention window
+   * (`tenantDeletionLogRetentionDays` in the archive-retention sweep), which
+   * prunes completed and failed rows by age.
+   */
+  readonly actorAccountId?: string | null;
+  readonly actorEmail?: string | null;
 };
 
 /**
@@ -2766,11 +2787,9 @@ export const attributeDefinition = mysqlTable(
     /**
      * Where the value comes from. `manual` is the dashboard, CSV import and
      * enrollment answers; `script` is only ever written by the result of the
-     * bound script, so manual writes are rejected; `directory` records an
-     * intended directory connector, which is not implemented yet, so the
-     * attribute still accepts manual values.
+     * bound script, so manual writes are rejected.
      */
-    source: varchar("source", { length: 16, enum: ["manual", "script", "directory"] })
+    source: varchar("source", { length: 16, enum: ["manual", "script"] })
       .notNull()
       .default("manual"),
     /** Script that reports a `script`-sourced value; null for the other sources. */
@@ -2846,7 +2865,7 @@ export const attributeCollection = mysqlTable(
       .notNull()
       .references(() => organization.id, { onDelete: "cascade" }),
     /** Definition source at the last attempt; only `script` is implemented. */
-    source: varchar("source", { length: 16, enum: ["script", "directory"] }).notNull(),
+    source: varchar("source", { length: 16, enum: ["script"] }).notNull(),
     /** Script that produced the attempt; null once the definition is unbound. */
     scriptId: id("script_id").references(() => script.id, { onDelete: "set null" }),
     /** Last successful collection; a later failure does not move it. */
@@ -3047,6 +3066,14 @@ export const deviceCommand = mysqlTable(
     // Command history (device detail, Apple/Windows check-in) reads one
     // device's commands oldest- or newest-first by creation.
     index("device_command_device_created_idx").on(table.deviceId, table.createdAt),
+    // Windows security read-repair reads the newest parent and status row for
+    // one request type at a time, newest-first. The ordered scan stops at the
+    // first match instead of walking the whole per-device history.
+    index("device_command_device_request_created_idx").on(
+      table.deviceId,
+      table.requestType,
+      table.createdAt,
+    ),
     uniqueIndex("device_command_device_dedupe_unique").on(table.deviceId, table.dedupeKey),
     index("device_command_organization_idx").on(table.organizationId, table.createdAt),
     // Deployment-wide maintenance: expiry scans by deadline and retention
@@ -3055,6 +3082,31 @@ export const deviceCommand = mysqlTable(
     index("device_command_status_updated_idx").on(table.status, table.updatedAt),
   ],
 );
+
+/**
+ * Compact record of the `com.mattrax.restricted-software` profiles a Mac has
+ * installed, plus the profile command it was derived from.
+ *
+ * `formatVersion` identifies the profile builder that produced the stored
+ * digests. A deploy that changes the builder bytes bumps
+ * `RESTRICTED_SOFTWARE_PROFILE_FORMAT_VERSION`, so an existing record no longer
+ * matches and every Mac refreshes once instead of keeping stale profiles until
+ * its next rule edit.
+ */
+export type RestrictedSoftwareProfileState = {
+  readonly formatVersion: number;
+  readonly throughCommandId: string | null;
+  /** API origin the installed profiles point at. */
+  readonly serverUrl: string;
+  /** Digest of the agent token embedded in those profiles. */
+  readonly tokenDigest: string;
+  readonly profiles: ReadonlyArray<{
+    readonly ruleId: string;
+    readonly identifier: string;
+    readonly digest: string;
+    readonly updatedAt: string;
+  }>;
+};
 
 export const deviceApple = mysqlTable("device_apple", {
   deviceId: id("device_id")
@@ -3176,6 +3228,17 @@ export const deviceApple = mysqlTable("device_apple", {
    * older command must not flip the state after a newer request superseded it.
    */
   lostModeCommandId: shortText("lost_mode_command_id"),
+  /**
+   * Compact record of the `com.mattrax.restricted-software` profiles Mattrax
+   * believes this Mac has installed, plus the newest successful profile
+   * command the record was derived from.
+   *
+   * A steady-state check-in compares this with the rules that apply and skips
+   * replaying the device's sealed profile history entirely. `throughCommandId`
+   * null means the record is unknown (never written, or a command was queued
+   * and its outcome is not confirmed yet), so the next sync replays once.
+   */
+  restrictedSoftwareProfiles: json("restricted_software_profiles").$type<RestrictedSoftwareProfileState>(),
   /** When a `UserList` answer last replaced the local-account inventory. */
   localAccountsUpdatedAt: timestamp("local_accounts_updated_at"),
   /** When Mattrax last queued `UserList`; throttles the daily refresh. */
@@ -3545,11 +3608,13 @@ export const deviceApplication = mysqlTable(
   },
   (table) => [
     primaryKey({ columns: [table.deviceId, table.bundleId] }),
-    // Software inventory groups a tenant's rows in application code, and the
-    // tenant-wide read only filters the organisation. No query filters
-    // `bundle_id` without a `device_id`, so the primary key serves those and
-    // there is no `(organization_id, bundle_id)` index.
-    index("device_application_organization_idx").on(table.organizationId),
+    // Inventory lists group by bundle id and pick each bundle's newest report,
+    // so the index carries the report timestamp after the group key.
+    index("device_application_organization_bundle_reported_idx").on(
+      table.organizationId,
+      table.bundleId,
+      table.lastReportedAt,
+    ),
   ],
 );
 

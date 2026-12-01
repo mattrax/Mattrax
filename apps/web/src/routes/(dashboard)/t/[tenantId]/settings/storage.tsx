@@ -83,7 +83,9 @@ export default function StorageSettingsPage() {
             variant="outline"
             size="sm"
             disabled={usage.isFetching}
-            onClick={() => void usage.refetch()}
+            onClick={() =>
+              void queryClient.fetchQuery(enterpriseQueries.storageUsage(params.tenantId, true))
+            }
           >
             <span
               class={

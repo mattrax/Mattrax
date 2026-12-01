@@ -226,6 +226,12 @@ export interface VppStore {
     deviceId: string,
   ) => Effect.Effect<VppDeviceRecord | undefined, unknown>;
 
+  /** Load a fan-out target set in one query. */
+  readonly findDevices: (
+    organizationId: string,
+    deviceIds: ReadonlyArray<string>,
+  ) => Effect.Effect<ReadonlyArray<VppDeviceRecord>, unknown>;
+
   readonly findAssignment: (
     organizationId: string,
     deviceId: string,
@@ -235,6 +241,17 @@ export interface VppStore {
   readonly insertAssignment: (
     organizationId: string,
     assignment: VppAssignmentInsert,
+  ) => Effect.Effect<void, unknown>;
+
+  /** Every assignment for one asset, so a fan-out need not look up each device. */
+  readonly listAssignments: (
+    organizationId: string,
+    adamId: string,
+  ) => Effect.Effect<ReadonlyArray<VppAssignmentRecord>, unknown>;
+
+  readonly insertAssignments: (
+    organizationId: string,
+    assignments: ReadonlyArray<VppAssignmentInsert>,
   ) => Effect.Effect<void, unknown>;
 
   readonly updateAssignment: (

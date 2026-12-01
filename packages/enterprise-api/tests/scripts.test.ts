@@ -305,6 +305,65 @@ describe("run queue", () => {
     ).toBe("expired");
   });
 
+it("queues a many-device run with one batched execution insert", async () => {
+    const db = await seed();
+    const { id } = await create(db);
+    const deviceIds = Array.from({ length: 12 }, (_, index) => `bulk-device-${index}`);
+
+    for (const deviceId of deviceIds) {
+      db.store.device.push(device(deviceId));
+      db.store.script_assignment.push({
+        scriptId: id,
+        organizationId: orgId,
+        targetType: "device",
+        targetId: deviceId,
+        createdAt: now,
+      });
+    }
+
+    let executionInserts = 0;
+    const insert = db.insert.bind(db);
+
+    (db as any).insert = (table: any) => {
+      if (table === schema.scriptExecution) executionInserts++;
+
+      return insert(table);
+    };
+
+    const result = await runEffect(runScript(db, orgId, scriptRow(db, id), {}, user.id, now));
+
+    expect(result).toMatchObject({ queued: 12, skipped: 0 });
+    expect(executionInserts).toBe(1);
+    expect(db.store.script_execution).toHaveLength(12);
+    expect(new Set(db.store.script_execution.map((row: any) => row.deviceId)).size).toBe(12);
+  });
+
+it("does not report a dropped execution insert as queued", async () => {
+    const db = await seed();
+    const { id } = await create(db);
+    const deviceIds = Array.from({ length: 3 }, (_, index) => `dropped-device-${index}`);
+
+    for (const deviceId of deviceIds) {
+      db.store.device.push(device(deviceId));
+      db.store.script_assignment.push({
+        scriptId: id,
+        organizationId: orgId,
+        targetType: "device",
+        targetId: deviceId,
+        createdAt: now,
+      });
+    }
+
+    db.failNextWrite("insert", "script_execution");
+
+    const result = await runEffect(runScript(db, orgId, scriptRow(db, id), {}, user.id, now));
+
+    expect(result.queued).toBe(0);
+    expect(result.skipped).toBe(3);
+    expect(result.targets.every((target) => target.skippedReason)).toBe(true);
+    expect(db.store.script_execution).toHaveLength(0);
+  });
+
   it("skips unenrolled and Android devices with a reason", async () => {
     const db = await seed();
     const { id } = await create(db);

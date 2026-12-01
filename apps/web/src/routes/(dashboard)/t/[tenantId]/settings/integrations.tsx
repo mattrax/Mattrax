@@ -32,7 +32,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@mattrax/ui";
-import { Input } from "@mattrax/ui";
+import { Input, NativeSelect } from "@mattrax/ui";
 import { CheckCircle2, CircleAlert, Plus, RotateCcw } from "~/components/ui/app-icons";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
@@ -689,15 +689,15 @@ export default function IntegrationsSettingsPage() {
                     <span class="shrink-0 text-xs font-medium uppercase tracking-wide text-muted-foreground">
                       Endpoint
                     </span>
-                    <select
-                      class="h-8 min-w-0 flex-1 rounded-full border border-border bg-card px-2.5 text-xs text-foreground outline-none transition-colors hover:border-border-strong focus-visible:ring-2 focus-visible:ring-ring/25"
+                    <NativeSelect
+                      class="min-w-0 flex-1 rounded-full"
                       value={endpointId()}
                       onChange={(event) => setEndpointId(event.currentTarget.value)}
                     >
                       <For each={settledQueryData(webhooks)?.endpoints ?? []}>
                         {(endpoint) => <option value={endpoint.id}>{endpoint.url}</option>}
                       </For>
-                    </select>
+                    </NativeSelect>
                   </label>
                   <FilterBar
                     fields={deliveryFilterFields}

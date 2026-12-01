@@ -1,9 +1,10 @@
 import { Effect, Layer, Schema } from "effect";
+import { sql } from "drizzle-orm";
 import { HttpRouter, HttpServerRequest } from "effect/http";
 import { HttpClient } from "effect/http";
 import { R2 } from "@mattrax/enterprise-core";
 import type { PlanLimitsConfig, R2Bucket } from "@mattrax/enterprise-core";
-import { createEnterpriseSchema } from "@mattrax/enterprise-backend";
+import { createEnterpriseSchema, StorageUsageCache } from "@mattrax/enterprise-backend";
 import type {
   AndroidDeliveryConfig,
   EnterpriseDb,
@@ -12,6 +13,7 @@ import type {
   SoftwareUpdateCache,
 } from "@mattrax/enterprise-backend";
 import type { ApnsService } from "@mattrax/apns";
+import type { BackgroundDeliveryService } from "@mattrax/mdm-core";
 import type { AzureGraphService } from "@mattrax/azure-graph";
 import type { AppleApiConfig } from "@mattrax/apple-business-manager";
 import type { ApnsIdentityClient, BillingOperations } from "@mattrax/enterprise-billing";
@@ -34,9 +36,7 @@ export const schema = createEnterpriseSchema();
  */
 export const makeTestR2Bucket = (): R2Bucket => {
   const unexpected = (operation: string): never => {
-    throw new Error(
-      `Unexpected R2 ${operation} in a test that did not inject a storage fake.`,
-    );
+    throw new Error(`Unexpected R2 ${operation} in a test that did not inject a storage fake.`);
   };
 
   return {
@@ -61,11 +61,14 @@ export type FlatEnterpriseTestConfig = {
   readonly schema: EnterpriseSchema;
   readonly origin: string;
   readonly r2: R2["Service"];
+  readonly usageCache?: StorageUsageCache;
   readonly auth: EnterpriseAuth["Service"];
   readonly authSecret?: string;
   readonly billing?: BillingOperations;
   readonly planLimits?: PlanLimitsConfig;
   readonly apns?: ApnsService.Service;
+  /** Host-owned delivery queue; omitted keeps the inline path. */
+  readonly backgroundDelivery?: BackgroundDeliveryService;
   readonly android?: AndroidDeliveryConfig;
   readonly appleApi?: AppleApiConfig;
   readonly applicationStore?: ApplicationStoreService["Service"];
@@ -110,10 +113,11 @@ export const makeTestEnterpriseConfig = (
     service: input.auth,
     secret: input.authSecret,
   },
-  storage: { r2: input.r2 },
+  storage: { r2: input.r2, usageCache: input.usageCache },
   billing: { operations: input.billing, planLimits: input.planLimits },
   apple: {
     apns: input.apns,
+    backgroundDelivery: input.backgroundDelivery,
     android: input.android,
     appleApi: input.appleApi,
     profileSigning: input.appleProfileSigning,
@@ -274,6 +278,54 @@ const sameValue = (left: RowValue | undefined, right: RowValue): boolean => {
     return JSON.stringify(a) === JSON.stringify(b);
 
   return a === b;
+};
+
+/**
+ * Evaluate a bulk `CASE <column> WHEN $n THEN $m ... ELSE <column> END`
+ * assignment against one row. The dashboard layout endpoint writes every
+ * changed widget in one statement; the fake needs the same per-row result a
+ * database would produce. Unknown SQL assignments keep their previous
+ * behaviour (stored as-is) so no other test changes shape.
+ */
+const caseAssignment = (
+  assignment: any,
+  row: Row,
+): { readonly found: false } | { readonly found: true; readonly value: RowValue | undefined } => {
+  const query = queryFor(assignment);
+
+  if (!query) return { found: false };
+
+  const text = query.sql.trim();
+  const shape =
+    /^case\s+"([^"]+)"\."([^"]+)"\s+([\s\S]+)\s+else\s+"([^"]+)"\."([^"]+)"\s+end$/i.exec(text);
+
+  if (!shape) {
+    // A CASE the fake cannot evaluate must fail loudly: silently storing the
+    // SQL object would make a new bulk write look correct while never applying
+    // its per-row values.
+    if (/^case\b/i.test(text))
+      throw new Error(`Unsupported CASE assignment in the test database fake: ${text}`);
+
+    return { found: false };
+  }
+
+  const subject = rowValue(row, shape[1], shape[2]);
+
+  for (const branch of shape[3]!.matchAll(/when\s+\$(\d+)\s+then\s+\$(\d+)/gi)) {
+    const expected = query.params[Number(branch[1]) - 1] as RowValue;
+
+    if (sameValue(subject, expected))
+      return { found: true, value: query.params[Number(branch[2]) - 1] as RowValue };
+  }
+
+  return { found: true, value: rowValue(row, shape[4]!, shape[5]!) };
+};
+
+/** Resolve one SET assignment for a row, interpreting the supported bulk CASE. */
+const resolveAssignment = (assignment: any, row: Row): RowValue => {
+  const conditional = caseAssignment(assignment, row);
+
+  return conditional.found ? (conditional.value ?? null) : assignment;
 };
 
 /** Values the fake orders and compares: everything normalises to one of these. */
@@ -463,6 +515,18 @@ const matchesLeaf = (sql: string, params: any[], row: Row): boolean => {
     );
   }
 
+  // `lower("device_application"."name") like $1`.
+  const lowerLike = sql.match(/^lower\("([^"]+)"\."([^"]+)"\)\s+like\s+\$(\d+)$/i);
+
+  if (lowerLike) {
+    const actual = rowValue(row, lowerLike[1], lowerLike[2]);
+
+    return (
+      actual != null &&
+      likeRegex(String(params[Number(lowerLike[3]) - 1])).test(String(actual).toLowerCase())
+    );
+  }
+
   // A subquery bound as a single parameter (`in $1`, `not in $1`). The caller
   // resolves the parameter to the ids the subquery selects.
   const inParam = sql.match(/^(?:"([^"]+)"\.)?"([^"]+)"\s+(not\s+)?in\s+\$(\d+)$/i);
@@ -632,6 +696,28 @@ const aggregateValue = (field: any, rows: Row[]): RowValue | undefined => {
   if (distinct)
     return new Set(rows.map((row) => comparable(rowValue(row, distinct[1], distinct[2])))).size;
 
+  // `max(coalesce(name, bundle_id))` is the inventory sort key, so unnamed
+  // bundles sort by their id rather than first.
+  const coalesced =
+    /^max\(coalesce\("([^"]+)"\."([^"]+)",\s*"([^"]+)"\."([^"]+)"\)\)$/i.exec(sql);
+
+  if (coalesced) {
+    let best: Comparable | undefined;
+    let bestValue: RowValue = null;
+
+    for (const row of rows) {
+      const value = rowValue(row, coalesced[1], coalesced[2]) ?? rowValue(row, coalesced[3], coalesced[4]);
+      const normalized = comparable(value);
+
+      if (best === undefined || compareComparable(normalized, best) > 0) {
+        best = normalized;
+        bestValue = value;
+      }
+    }
+
+    return bestValue;
+  }
+
   const minMax = /^(max|min)\("([^"]+)"\."([^"]+)"\)$/i.exec(sql);
 
   if (!minMax) return undefined;
@@ -656,6 +742,132 @@ const aggregateValue = (field: any, rows: Row[]): RowValue | undefined => {
   }
 
   return bestValue;
+};
+
+const normalizedSql = (value: string) => value.replaceAll(/\s+/g, " ").trim().toLowerCase();
+
+/** Evaluate a grouped query's `HAVING` against the aggregates it selects. */
+const groupedConditionMatches = (
+  condition: any,
+  fields: any,
+  rows: ReadonlyArray<Row>,
+): boolean => {
+  const query = queryFor(condition);
+
+  if (!query) return true;
+
+  const aggregates = new Map<string, RowValue>();
+
+  for (const field of Object.values(fields ?? {})) {
+    const text = queryFor(field)?.sql?.trim();
+
+    if (!text) continue;
+
+    const value = aggregateValue(field, [...rows]);
+
+    aggregates.set(normalizedSql(text), value === undefined ? null : value);
+  }
+
+  return groupedConditionText(query.sql, query.params, aggregates, rows);
+};
+
+/**
+ * Evaluate an aggregate written in a `HAVING` clause. The total query selects
+ * only the group key, so the aggregate it filters on is not in `fields` and
+ * must be parsed out of the condition.
+ */
+const aggregateValueFromText = (
+  expression: string,
+  rows: ReadonlyArray<Row>,
+): RowValue => {
+  const text = normalizedSql(expression);
+  const distinct = /^count\(distinct\s+"([^"]+)"\."([^"]+)"\)$/.exec(text);
+
+  if (distinct)
+    return new Set(rows.map((row) => comparable(rowValue(row, distinct[1], distinct[2])))).size;
+
+  if (/^count\(/.test(text)) return rows.length;
+
+  const minMax = /^(max|min)\("([^"]+)"\."([^"]+)"\)$/.exec(text);
+
+  if (!minMax) return undefined;
+
+  const descending = minMax[1].toLowerCase() === "max";
+  let best: Comparable | undefined;
+  let bestValue: RowValue = null;
+
+  for (const row of rows) {
+    const value = rowValue(row, minMax[2], minMax[3]);
+    const normalized = comparable(value);
+
+    if (
+      best === undefined ||
+      (descending
+        ? compareComparable(normalized, best) > 0
+        : compareComparable(normalized, best) < 0)
+    ) {
+      best = normalized;
+      bestValue = value;
+    }
+  }
+
+  return bestValue;
+};
+
+const groupedConditionText = (
+  text: string,
+  params: ReadonlyArray<unknown>,
+  aggregates: ReadonlyMap<string, RowValue>,
+  rows: ReadonlyArray<Row>,
+): boolean => {
+  const value = stripOuterParens(text);
+  const orParts = splitTopLevel(value, " or ");
+
+  if (orParts.length > 1)
+    return orParts.some((part) => groupedConditionText(part, params, aggregates, rows));
+
+  const andParts = splitTopLevel(value, " and ");
+
+  if (andParts.length > 1)
+    return andParts.every((part) => groupedConditionText(part, params, aggregates, rows));
+
+  const comparison = value.match(/^(.*?)\s*(<=|>=|<>|!=|<|>|=)\s*\$(\d+)$/);
+
+  if (!comparison) throw new Error(`Unsupported grouped HAVING expression: ${value}`);
+
+  const expression = normalizedSql(comparison[1]!);
+  let actual: RowValue | undefined;
+
+  if (aggregates.has(expression)) actual = aggregates.get(expression);
+  else {
+    actual = aggregateValueFromText(expression, rows);
+
+    if (actual === undefined)
+      throw new Error(`Unsupported grouped HAVING aggregate: ${expression}`);
+  }
+
+  const expected = params[Number(comparison[3]) - 1];
+  const operator = comparison[2]!;
+
+  if (operator === "=" || operator === "<>" || operator === "!=") {
+    const equal =
+      actual === expected ||
+      ((typeof actual === "boolean" || typeof expected === "boolean") &&
+        Number(actual) === Number(expected)) ||
+      compareComparable(comparable(actual), comparable(expected as RowValue)) === 0;
+
+    return operator === "=" ? equal : !equal;
+  }
+
+  const order = compareComparable(comparable(actual), comparable(expected as RowValue));
+
+  if (operator === "<") return order < 0;
+
+  if (operator === "<=") return order <= 0;
+
+  if (operator === ">") return order > 0;
+
+  return order >= 0;
 };
 
 const columnValue = (field: any, row: Row): RowValue => {
@@ -753,6 +965,8 @@ class SelectBuilder {
   private offsetCount?: number;
   private order: Array<{ table: string; name: string; descending: boolean }> = [];
   private group: Array<{ table: string; name: string }> = [];
+  private havingCondition: any;
+  private subquery?: SelectBuilder;
 
   constructor(store: Store, fields?: any) {
     this.store = store;
@@ -760,9 +974,32 @@ class SelectBuilder {
   }
 
   from(table: any) {
+    if (table?.__subquery) {
+      this.subquery = table.__subquery;
+
+      return this;
+    }
+
     this.table = tableName(table);
 
     return this;
+  }
+
+  /** Used as `select(...).from(select(...).groupBy(...).as("alias"))`. */
+  as(alias: string) {
+    // Expose the projected fields like a Drizzle subquery does, so outer
+    // selects and conditions can name them (`ranked.rn`). Identifiers render
+    // as `"alias"."field"`, which the condition matcher understands.
+    return {
+      __subquery: this,
+      alias,
+      ...Object.fromEntries(
+        Object.keys(this.fields ?? {}).map((key) => [
+          key,
+          sql`${sql.identifier(alias)}.${sql.identifier(key)}`,
+        ]),
+      ),
+    };
   }
 
   innerJoin(table: any, on?: any) {
@@ -812,6 +1049,12 @@ class SelectBuilder {
     return this;
   }
 
+  having(condition: any) {
+    this.havingCondition = condition;
+
+    return this;
+  }
+
   limit(count: number) {
     this.limitCount = count;
 
@@ -827,6 +1070,52 @@ class SelectBuilder {
     this.offsetCount = count;
 
     return this;
+  }
+
+  /**
+   * Compute `ROW_NUMBER() OVER (PARTITION BY … ORDER BY … DESC)` fields over
+   * the filtered source rows. Only this window shape is used by the inventory
+   * representative query.
+   */
+  private windowRanks(rows: ReadonlyArray<Row>) {
+    const result = new Map<string, Map<Row, number>>();
+
+    for (const [key, field] of Object.entries(this.fields ?? {})) {
+      const text = normalizedSql(queryFor(field)?.sql ?? "");
+      const match =
+        /^row_number\(\) over \(partition by "([^"]+)"\."([^"]+)" order by "([^"]+)"\."([^"]+)" desc\)$/.exec(
+          text,
+        );
+
+      if (!match) continue;
+
+      const groups = new Map<string, Row[]>();
+
+      for (const row of rows) {
+        const groupKey = String(rowValue(row, match[1], match[2]));
+        const group = groups.get(groupKey) ?? [];
+
+        group.push(row);
+        groups.set(groupKey, group);
+      }
+
+      const ranks = new Map<Row, number>();
+
+      for (const group of groups.values()) {
+        const sorted = [...group].sort((left, right) =>
+          compareComparable(
+            comparable(rowValue(right, match[3], match[4])),
+            comparable(rowValue(left, match[3], match[4])),
+          ),
+        );
+
+        sorted.forEach((row, index) => ranks.set(row, index + 1));
+      }
+
+      result.set(key, ranks);
+    }
+
+    return result;
   }
 
   /** Aggregate a bucket of rows for `groupBy`, keeping plain selected columns. */
@@ -845,6 +1134,7 @@ class SelectBuilder {
   }
 
   private execute() {
+    const source = this.subquery ? this.subquery.execute() : (this.store[this.table] ?? []);
     let rows: Row[];
 
     if (
@@ -855,14 +1145,13 @@ class SelectBuilder {
     ) {
       rows = [
         {
-          value: (this.store[this.table] ?? []).filter((row) => matches(this.condition, row))
-            .length,
+          value: source.filter((row) => matches(this.condition, row)).length,
         },
       ];
     } else if (this.joins.length > 0) {
       rows = this.joinRows().filter((row) => matches(this.condition, row));
     } else {
-      rows = (this.store[this.table] ?? []).filter((row) => matches(this.condition, row));
+      rows = source.filter((row) => matches(this.condition, row));
     }
 
     if (this.group.length > 0) {
@@ -879,9 +1168,22 @@ class SelectBuilder {
         buckets.set(key, bucket);
       }
 
-      rows = [...buckets.values()].map((bucket) => this.projectGrouped(bucket));
+      rows = [...buckets.values()].flatMap((bucket) =>
+        !this.havingCondition ||
+        groupedConditionMatches(this.havingCondition, this.fields, bucket)
+          ? [this.projectGrouped(bucket)]
+          : [],
+      );
     } else if (!(this.fields && "value" in this.fields && Object.keys(this.fields).length === 1)) {
-      rows = rows.map((row) => project(this.fields, row));
+      const windowRanks = this.windowRanks(rows);
+
+      rows = rows.map((row) => {
+        const projected = project(this.fields, row);
+
+        for (const [key, ranks] of windowRanks) projected[key] = ranks.get(row);
+
+        return projected;
+      });
     }
 
     if (this.order.length > 0)
@@ -1028,11 +1330,13 @@ class UpdateBuilder {
           for (const [key, value] of Object.entries(this.patch)) {
             if (value === undefined) continue;
 
-            if (!sameValue(row[key], value)) changed = true;
+            const assigned = resolveAssignment(value, row);
+
+            if (!sameValue(row[key], assigned)) changed = true;
 
             // Store the assigned value even for a NULL no-op so fake rows
             // match the column state a real MySQL row would have.
-            row[key] = value;
+            row[key] = assigned;
           }
 
           // MySQL reports changed rows, not matched rows, unless the driver
@@ -1150,6 +1454,11 @@ export const makeDb = (initial: Partial<Store> = {}): TestDb => {
       return db;
     },
     select: (fields?: any) => new SelectBuilder(store, fields),
+    // The fake cannot execute arbitrary SQL. A caller that wants the set-based
+    // policy aggregate must opt in explicitly; otherwise it uses the resolver.
+    execute: () => {
+      throw new Error("raw SQL not supported by the in-memory test store");
+    },
     // The production Db wraps this work in one transaction. The fake applies
     // writes lazily and restores the previous rows on failure, so rollback and
     // failure-injection paths are observable without a database.

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json.schemastore.org/tsconfig",
   "compilerOptions": {
-    "plugins": [{ "name": "@effect/language-service" }],
+    "plugins": [{ "name": "@effect/language-service", "ignoreEffectWarningsInTscExitCode": true }],
     "target": "esnext",
     "lib": ["es2023", "dom"],
     "module": "nodenext",

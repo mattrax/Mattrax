@@ -809,21 +809,25 @@ export const redeemRecoveryToken = (
           .set({ authRevision: revision, updatedAt: now })
           .where(eq(schema.account.id, user.id));
 
+        // The completion record is part of the same unit of work as the token
+        // consumption and revision bump it describes. Writing it afterwards on
+        // the outer handle let a failure leave the token spent and every
+        // session stale with no audit row for the completed ceremony.
+        yield* recordAccountAudit(tx, {
+          subjectAccountId: user.id,
+          subjectEmail: user.email,
+          action: ACCOUNT_AUDIT.recoveryCompleted,
+          targetType: "account_recovery",
+          targetId: record.id,
+          metadata: { approvedByAccountId: record.approvedByAccountId ?? null },
+          at: now,
+        });
+
         return true;
       }),
     );
 
     if (!redeemed) return undefined;
-
-    yield* recordAccountAudit(db, {
-      subjectAccountId: user.id,
-      subjectEmail: user.email,
-      action: ACCOUNT_AUDIT.recoveryCompleted,
-      targetType: "account_recovery",
-      targetId: record.id,
-      metadata: { approvedByAccountId: record.approvedByAccountId ?? null },
-      at: now,
-    });
 
     return { accountId: user.id };
   });

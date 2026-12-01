@@ -2,6 +2,7 @@ import { Cause, Effect, Option, Schema } from "effect";
 import type { HttpClient } from "effect/http";
 import { and, desc, eq, sql } from "drizzle-orm";
 import type { AnyColumn, SQL } from "drizzle-orm";
+import { sha256 } from "@mattrax/crypto";
 import type { Db } from "@mattrax/enterprise-core";
 import { schema as s } from "@mattrax/enterprise-core";
 import { publishRealtimeEvent } from "./realtime.ts";
@@ -185,12 +186,69 @@ export const DEFAULT_AUDIT_CHECKIN_COALESCE_WINDOW_MS = 15 * 60 * 1_000;
 export const auditCoalesceBucketStart = (at: Date, windowMs: number): Date =>
   new Date(Math.floor(at.getTime() / windowMs) * windowMs);
 
+export type AuditCoalesceKeyInput = {
+  readonly organizationId: string;
+  readonly action: string;
+  readonly targetType: string;
+  readonly targetId: string;
+  readonly deviceId: string | null;
+  readonly bucketStart: Date;
+  readonly principalId: string | null;
+  readonly certificateFingerprint: string | null;
+  readonly certificateSerial: string | null;
+  readonly ip: string | null;
+};
+
+/**
+ * Canonical text for a folded row's unique key. Every field of the fold
+ * predicate is included, so a different principal, certificate or address
+ * starts its own row instead of folding into someone else's.
+ */
+export const auditCoalesceKeyText = (input: AuditCoalesceKeyInput): string =>
+  [
+    input.organizationId,
+    input.action,
+    input.targetType,
+    input.targetId,
+    input.deviceId ?? "",
+    input.bucketStart.toISOString(),
+    input.principalId ?? "",
+    input.certificateFingerprint ?? "",
+    input.certificateSerial ?? "",
+    input.ip ?? "",
+  ]
+    // Length-prefix each part so a value containing the join separator (or a
+    // value that looks like a later field) cannot collide with another key.
+    .map((part) => `${part.length}:${part}`)
+    .join("");
+
+/** SHA-256 of {@link auditCoalesceKeyText}; fits the 64-character column. */
+export const auditCoalesceKey = (input: AuditCoalesceKeyInput) =>
+  Effect.promise(async () => {
+    const digest = await sha256(
+      new TextEncoder().encode(auditCoalesceKeyText(input)).buffer as ArrayBuffer,
+    );
+
+    return [...new Uint8Array(digest)]
+      .map((byte) => byte.toString(16).padStart(2, "0"))
+      .join("");
+  });
+
 /** Maximum length of each stored audit string. Matches the schema columns. */
 const AUDIT_TEXT_LIMITS = {
   ip: 64,
   userAgent: 512,
   certificateFingerprint: 64,
   certificateSerial: 128,
+  /**
+   * `audit_log.target_id` is a varchar(255). A caller can supply a protocol
+   * identifier (a Windows DeviceID is attacker-controlled and unbounded), and
+   * a strict-mode MySQL rejects an oversized value, which the swallowed write
+   * error would turn into a silently missing audit row. Bound the id to the
+   * column so the row is always written and both the coalescing lookup and the
+   * webhook payload use the same value the row stores.
+   */
+  targetId: 255,
 } as const;
 
 const bound = (value: string | null | undefined, limit: number): string | null => {
@@ -200,6 +258,9 @@ const bound = (value: string | null | undefined, limit: number): string | null =
 };
 
 const id = () => `sys_${crypto.randomUUID().replaceAll("-", "").slice(0, 21)}`;
+
+/** Primary key for a system audit row, shared with transactional writers. */
+export const systemAuditId = id;
 
 const jsonObject = (value: Schema.Json | null | undefined): Schema.JsonObject =>
   Schema.is(Schema.JsonObject)(value) ? value : {};
@@ -275,6 +336,47 @@ const sameOrAbsent = (column: AnyColumn, value: string | null | undefined): SQL 
   value === null || value === undefined ? sql`${column} is null` : eq(column, value);
 
 /**
+ * The row values for one system audit event.
+ *
+ * Shared by the best-effort {@link writeSystemAudit} and callers that must
+ * insert the row inside the same transaction as the state change it records
+ * (a maintenance sweep that must not commit an unenrolment without its audit
+ * row). Such a caller inserts these values directly so a write failure fails
+ * the transaction instead of being swallowed.
+ */
+export const systemAuditValues = (
+  event: SystemAuditEvent,
+  options: { readonly createdAt?: Date } = {},
+): Omit<typeof s.auditLog.$inferInsert, "id"> => ({
+  // Folded check-in rows get a unique key derived after the values are known;
+  // a state change (the direct-insert callers) is never folded.
+  coalesceKey: null,
+  organizationId: event.organizationId,
+  actorAccountId: null,
+  actorEmail: SYSTEM_AUDIT_ACTOR,
+  actorType: "system",
+  category: event.category ?? defaultAuditCategory(event.action),
+  action: event.action,
+  targetType: event.targetType,
+  targetId: bound(event.targetId, AUDIT_TEXT_LIMITS.targetId),
+  metadata: event.metadata === undefined ? null : event.metadata,
+  ip: bound(event.ip, AUDIT_TEXT_LIMITS.ip),
+  userAgent: bound(event.userAgent, AUDIT_TEXT_LIMITS.userAgent),
+  deviceId: event.deviceId ?? null,
+  deviceCertificateFingerprint: bound(
+    event.certificateFingerprint?.toLowerCase(),
+    AUDIT_TEXT_LIMITS.certificateFingerprint,
+  ),
+  deviceCertificateSerial: bound(
+    event.certificateSerial?.toLowerCase(),
+    AUDIT_TEXT_LIMITS.certificateSerial,
+  ),
+  protocol: event.protocol ?? null,
+  principalId: bound(event.principalId, 255),
+  createdAt: options.createdAt ?? new Date(),
+});
+
+/**
  * Write a tenant-scoped audit row without a request context.
  *
  * Device protocol paths must never fail because audit storage is unavailable,
@@ -297,44 +399,34 @@ export const writeSystemAudit = (
     const now = options.now ?? new Date();
     const window = options.coalesceWindowMs ?? DEFAULT_AUDIT_CHECKIN_COALESCE_WINDOW_MS;
 
-    const coalesceTargetId =
-      event.coalesce === true && window > 0 && event.targetId ? event.targetId : null;
+    const targetId = bound(event.targetId, AUDIT_TEXT_LIMITS.targetId);
+
+    const coalesceTargetId = event.coalesce === true && window > 0 && targetId ? targetId : null;
 
     const bucketStart = coalesceTargetId === null ? now : auditCoalesceBucketStart(now, window);
 
-    const ip = bound(event.ip, AUDIT_TEXT_LIMITS.ip);
+    // The row values (including the bounded target id) are shared with
+    // transactional callers. The fold key is derived from those same values so
+    // the lookup, the stored row and the unique index always agree.
+    const auditValues = systemAuditValues(event, { createdAt: bucketStart });
 
-    const certificateFingerprint = bound(
-      event.certificateFingerprint?.toLowerCase(),
-      AUDIT_TEXT_LIMITS.certificateFingerprint,
-    );
+    const coalesceKey =
+      coalesceTargetId === null
+        ? null
+        : yield* auditCoalesceKey({
+            organizationId: event.organizationId,
+            action: event.action,
+            targetType: event.targetType,
+            targetId: coalesceTargetId,
+            deviceId: event.deviceId ?? null,
+            bucketStart,
+            principalId: auditValues.principalId ?? null,
+            certificateFingerprint: auditValues.deviceCertificateFingerprint ?? null,
+            certificateSerial: auditValues.deviceCertificateSerial ?? null,
+            ip: auditValues.ip ?? null,
+          });
 
-    const certificateSerial = bound(
-      event.certificateSerial?.toLowerCase(),
-      AUDIT_TEXT_LIMITS.certificateSerial,
-    );
-
-    const principalId = bound(event.principalId, 255);
-
-    const values = {
-      organizationId: event.organizationId,
-      actorAccountId: null,
-      actorEmail: SYSTEM_AUDIT_ACTOR,
-      actorType: "system" as const,
-      category: event.category ?? defaultAuditCategory(event.action),
-      action: event.action,
-      targetType: event.targetType,
-      targetId: event.targetId ?? null,
-      metadata: event.metadata === undefined ? null : event.metadata,
-      ip,
-      userAgent: bound(event.userAgent, AUDIT_TEXT_LIMITS.userAgent),
-      deviceId: event.deviceId ?? null,
-      deviceCertificateFingerprint: certificateFingerprint,
-      deviceCertificateSerial: certificateSerial,
-      protocol: event.protocol ?? null,
-      principalId,
-      createdAt: bucketStart,
-    };
+    const values = { ...auditValues, coalesceKey };
 
     const previous =
       coalesceTargetId !== null
@@ -347,19 +439,28 @@ export const writeSystemAudit = (
                 eq(s.auditLog.action, event.action),
                 eq(s.auditLog.targetType, event.targetType),
                 eq(s.auditLog.targetId, coalesceTargetId),
+                sameOrAbsent(s.auditLog.deviceId, event.deviceId ?? null),
                 eq(s.auditLog.actorType, "system"),
                 // The exact bucket, not a moving window: a device that keeps
                 // checking in rolls over to a new row when the bucket ends.
                 eq(s.auditLog.createdAt, bucketStart),
-                sameOrAbsent(s.auditLog.principalId, principalId),
-                sameOrAbsent(s.auditLog.deviceCertificateFingerprint, certificateFingerprint),
-                sameOrAbsent(s.auditLog.deviceCertificateSerial, certificateSerial),
-                sameOrAbsent(s.auditLog.ip, ip),
+                sameOrAbsent(s.auditLog.principalId, values.principalId),
+                sameOrAbsent(
+                  s.auditLog.deviceCertificateFingerprint,
+                  values.deviceCertificateFingerprint,
+                ),
+                sameOrAbsent(s.auditLog.deviceCertificateSerial, values.deviceCertificateSerial),
+                sameOrAbsent(s.auditLog.ip, values.ip),
               ),
             )
             .orderBy(desc(s.auditLog.id))
             .limit(1))[0]
         : undefined;
+
+    // A folded check-in publishes at most one realtime notification per
+    // bucket: the first request creates the row, later folds only update it.
+    // State changes never coalesce, so they still publish immediately.
+    let publish = true;
 
     if (previous) {
       const previousMetadata = Option.getOrUndefined(
@@ -379,13 +480,36 @@ export const writeSystemAudit = (
           }),
         })
         .where(eq(s.auditLog.id, previous.id));
+
+      publish = false;
     } else {
-      yield* db.insert(s.auditLog).values({
+      const inserted = {
         id: id(),
         ...values,
         metadata:
           coalesceTargetId === null ? values.metadata : initialCheckInMetadata(event.metadata, now),
-      });
+      };
+
+      if (coalesceKey === null) yield* db.insert(s.auditLog).values(inserted);
+      else
+        // The unique fold key makes two concurrent first check-ins converge on
+        // one row: the loser folds into the winner's row instead of appending
+        // a duplicate. Only the bucket fields that describe liveness advance;
+        // `checkIns` is incremented inside SQL so no fold is lost.
+        yield* db
+          .insert(s.auditLog)
+          .values(inserted)
+          .onDuplicateKeyUpdate({
+            set: {
+              metadata: sql`json_set(${s.auditLog.metadata}, '$.checkIns', coalesce(json_extract(${s.auditLog.metadata}, '$.checkIns'), 1) + 1, '$.lastSeenAt', ${now.toISOString()})`,
+              ip: values.ip,
+              userAgent: values.userAgent,
+              deviceCertificateFingerprint: values.deviceCertificateFingerprint,
+              deviceCertificateSerial: values.deviceCertificateSerial,
+              principalId: values.principalId,
+              protocol: values.protocol,
+            },
+          });
     }
 
     // Tell open dashboards which cached queries became stale. Every protocol
@@ -393,13 +517,14 @@ export const writeSystemAudit = (
     // single publish point for check-ins, enrollments, command results,
     // declarations and status changes. Failed notification writes are
     // swallowed: the audit row is the record, the event is only a hint.
-    yield* publishRealtimeEvent(db, {
-      organizationId: event.organizationId,
-      action: event.action,
-      deviceId: event.deviceId,
-      protocol: event.protocol,
-      now,
-    });
+    if (publish)
+      yield* publishRealtimeEvent(db, {
+        organizationId: event.organizationId,
+        action: event.action,
+        deviceId: event.deviceId,
+        protocol: event.protocol,
+        now,
+      });
 
     // Device lifecycle transitions are mirrored to customer webhooks. Only
     // mapped actions are delivered; dispatch swallows every failure so audit
@@ -419,7 +544,7 @@ export const writeSystemAudit = (
       organizationId: event.organizationId,
       type: webhookEvent,
       data: Object.assign(
-        { targetType: event.targetType, targetId: event.targetId ?? null },
+        { targetType: event.targetType, targetId },
         metadata,
       ),
     };

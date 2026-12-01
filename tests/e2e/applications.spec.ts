@@ -293,6 +293,9 @@ test.describe("application catalogue", () => {
     await page.getByRole("link", { name: "Assignments", exact: true }).click();
     await expect(page.getByRole("heading", { name: /Assignments — Direct policy/ })).toBeVisible();
     await expect(page.getByText("Direct devices")).toBeVisible();
+    // The device picker is on demand (#701), so the empty state appears only
+    // after the operator asks for the collection.
+    await page.getByRole("button", { name: "Load devices" }).click();
     await expect(page.getByText("No devices enrolled yet.")).toBeVisible();
     await expect(page.getByRole("button", { name: "Save assignments" })).toBeVisible();
   });

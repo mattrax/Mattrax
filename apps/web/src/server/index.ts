@@ -12,6 +12,7 @@ import {
   isKnownPagePath,
   withSecurityHeaders,
 } from "./security";
+import { SESSION_COOKIE, readCookie } from "./preload";
 import { createSeoHandler } from "./seo";
 import { DEPLOYMENT_ID } from "~/lib/deployment";
 import { isCacheablePublicPage } from "~/lib/public-routes";
@@ -83,9 +84,13 @@ export default {
 
     // Public shells are identical for every visitor, so each colo keeps a
     // short copy. This is a per-colo edge cache, not a shared origin cache:
-    // authenticated dashboard HTML never reaches this branch.
+    // authenticated dashboard HTML never reaches this branch. A request that
+    // carries a session cookie skips the cached copy so the origin can seed the
+    // session-presence shadow instead of reusing an anonymous response.
+    const sessionCookiePresent =
+      readCookie(request.headers.get("cookie"), SESSION_COOKIE) !== undefined;
     const edgeCache =
-      typeof caches !== "undefined" && isCacheablePublicPage(url.pathname)
+      typeof caches !== "undefined" && !sessionCookiePresent && isCacheablePublicPage(url.pathname)
         ? await caches.open("mattrax-public").catch(() => undefined)
         : undefined;
 

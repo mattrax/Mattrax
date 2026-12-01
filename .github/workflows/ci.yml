@@ -261,6 +261,25 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # The opt-in MySQL suites create and drop their own uniquely named databases.
+      # Without TEST_MYSQL_URL they skip and the production aggregate SQL never
+      # executes in CI.
+      - name: Start MySQL for integration suites
+        run: |
+          sudo systemctl start mysql.service || true
+          ready=""
+          for attempt in $(seq 1 30); do
+            if mysqladmin -h127.0.0.1 -uroot -proot ping >/dev/null 2>&1; then
+              ready="true"
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ready" != "true" ]; then
+            echo "::error::MySQL did not answer after $attempt attempts"
+            sudo service mysql status || true
+            exit 1
+          fi
       # Vitest keys its on-disk module cache by source content, so restoring
       # the cache cannot serve a stale transform when a file changes.
       - name: Restore the Vitest module cache
@@ -277,6 +296,16 @@ jobs:
         # cannot leave a shard running a stale slice of the suite. Vitest
         # applies the shard across every configured project.
         run: pnpm test --shard="${{ matrix.shard }}/${{ strategy.job-total }}"
+      # The only MySQL suite the default suite runs. The older opt-in MySQL
+      # suites are excluded here because they are not green yet (they have
+      # never run in CI); enabling them wholesale would mask this check.
+      - name: Policy aggregate MySQL parity
+        env:
+          TEST_MYSQL_URL: mysql://root:root@127.0.0.1:3306/mattrax_test
+        run: |
+          mysqladmin -h127.0.0.1 -uroot -proot ping
+          mysql -h127.0.0.1 -uroot -proot -e 'CREATE DATABASE IF NOT EXISTS mattrax_test'
+          npx vitest run packages/enterprise-api/tests/policySummaryMysql.test.ts
       - name: Save the Vitest module cache
         if: always() && steps.vitest-cache.outputs.cache-hit != 'true'
         continue-on-error: true

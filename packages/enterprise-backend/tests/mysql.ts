@@ -15,6 +15,11 @@ export type MysqlFixture = {
     sql: string,
     values?: unknown[],
   ) => Promise<T>;
+  /** Run through the binary/prepared-statement protocol. */
+  readonly execute: <T extends mysql.RowDataPacket[] = mysql.RowDataPacket[]>(
+    sql: string,
+    values?: unknown[],
+  ) => Promise<T>;
   readonly dispose: () => Promise<void>;
 };
 
@@ -136,6 +141,19 @@ export const startMysqlFixture = async (): Promise<MysqlFixture | undefined> => 
     ): Promise<T> => {
       const [rows] = await admin.query(sql, values);
       return rows as T;
+    },
+    execute: async <T extends mysql.RowDataPacket[] = mysql.RowDataPacket[]>(
+      sql: string,
+      values?: unknown[],
+    ): Promise<T> => {
+      const statement = await admin.prepare(sql);
+
+      try {
+        const [rows] = await statement.execute(values);
+        return rows as T;
+      } finally {
+        await statement.close();
+      }
     },
     dispose: async () => {
       await admin.query(`DROP DATABASE IF EXISTS \`${database}\``);

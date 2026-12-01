@@ -52,6 +52,15 @@ const decodeGroupNode = Schema.decodeUnknownOption(GroupNode);
 
 const decodeAssignmentMode = Schema.decodeUnknownOption(Schema.Literals(["include", "exclude"]));
 
+/** Header fields a save sends, limited to the ones that actually changed. */
+type GroupHeaderPatch = Partial<{
+  name: string;
+  notes: string | null;
+  kind: DynamicGroupKind;
+  rules: DynamicGroupRules | null;
+  directoryGroupId: string | null;
+}>;
+
 const GROUP_DEVICE_PAGE_SIZE = 50;
 
 export const route = {
@@ -64,14 +73,6 @@ export const route = {
       {
         permission: "groups.read",
         load: () => queryClient.ensureQueryData(enterpriseQueries.item(tenantId, "group", groupId)),
-      },
-      {
-        permission: "policies.read",
-        load: () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "policy")),
-      },
-      {
-        permission: "members.read",
-        load: () => queryClient.ensureQueryData(enterpriseQueries.directory(tenantId)),
       },
       {
         permission: "groups.read",
@@ -373,22 +374,27 @@ export default function GroupDetailPage() {
       const nextExcludedDevices = [...excludedDeviceIds()];
       const nextExcludedUsers = [...excludedUserIds()];
 
-      if (
-        name() !== row()?.name ||
-        notes() !== (row()?.notes ?? "") ||
-        kindChanged() ||
-        directoryChanged() ||
-        rulesChanged()
-      )
+      // Send only the header fields that changed. A notes-only save is
+      // metadata, so it must not carry kind/rules/directory and make the
+      // server re-derive this group's membership.
+      const header: GroupHeaderPatch = {};
+
+      if (name() !== row()?.name) header.name = name();
+      if (notes() !== (row()?.notes ?? "")) header.notes = notes() || null;
+      if (kindChanged()) {
+        header.kind = kind();
+        header.rules = kind() === "dynamic" ? rules() : null;
+      } else if (rulesChanged()) {
+        header.rules = kind() === "dynamic" ? rules() : null;
+      }
+      if (directoryChanged()) header.directoryGroupId = directoryGroupId();
+
+      if (Object.keys(header).length > 0)
         await enterprise.patchGroup(params.tenantId, params.groupId, {
-          name: name(),
-          notes: notes() || null,
-          kind: kind(),
-          rules: kind() === "dynamic" ? rules() : null,
-          directoryGroupId: directoryGroupId(),
+          ...header,
           expectedUpdatedAt: guard.expectedUpdatedAt(),
         });
-      await enterprise.patchGroupMembers(params.tenantId, params.groupId, {
+      const membershipPatch = {
         assign: {
           devices: nextDevices.filter((id) => !oldDevices.includes(id)),
           policies: [...nextPolicies].flatMap(([id, mode]) =>
@@ -409,7 +415,28 @@ export default function GroupDetailPage() {
           devices: oldExcludedDevices.filter((id) => !nextExcludedDevices.includes(id)),
           users: oldExcludedUsers.filter((id) => !nextExcludedUsers.includes(id)),
         },
-      });
+      };
+
+      // A metadata-only save must not send an empty membership patch: the
+      // request recomputes every affected device's policy.
+      const membershipChanged =
+        membershipPatch.assign.devices.length > 0 ||
+        membershipPatch.assign.policies.length > 0 ||
+        membershipPatch.assign.childGroups.length > 0 ||
+        membershipPatch.unassign.devices.length > 0 ||
+        membershipPatch.unassign.policies.length > 0 ||
+        membershipPatch.unassign.childGroups.length > 0 ||
+        membershipPatch.exclude.devices.length > 0 ||
+        membershipPatch.exclude.users.length > 0 ||
+        membershipPatch.unexclude.devices.length > 0 ||
+        membershipPatch.unexclude.users.length > 0;
+
+      if (membershipChanged)
+        await enterprise.patchGroupMembers(
+          params.tenantId,
+          params.groupId,
+          membershipPatch,
+        );
     },
     onMutate: async () => {
       const nextDevices = membershipMode() === "manual" ? deviceIds() : undefined;

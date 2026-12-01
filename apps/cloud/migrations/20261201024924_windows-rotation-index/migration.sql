@@ -1,0 +1,1 @@
+CREATE INDEX `device_command_device_request_created_idx` ON `device_command` (`device_id`,`request_type`,`created_at`);

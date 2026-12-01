@@ -140,7 +140,7 @@ export default function GroupsPanel(props: {
                 </label>
                 <NativeSelect
                   id="device-group-select"
-                  class="h-7"
+                  class="h-7 w-auto"
                   disabled={props.membershipBusy}
                   value={props.selectedGroupId}
                   onChange={(event) => props.onSelectGroupId(event.currentTarget.value)}

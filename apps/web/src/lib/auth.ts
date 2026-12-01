@@ -26,7 +26,8 @@ import type { PreloadedSession as Session } from "~/lib/session-store";
 import { capturePostHog } from "~/lib/posthog";
 import { clearMeCache } from "~/lib/me-cache";
 import { resetMePreload } from "~/lib/me-preload";
-import { clearSessionPresence } from "~/lib/session-presence";
+import { clearSessionPresence, readSessionPresence } from "~/lib/session-presence";
+import { isCacheablePublicPage } from "~/lib/public-routes";
 import { clearBrowserTenantDirectory, rememberTenants } from "~/lib/tenant";
 import {
   passkeyAuthenticationFailure,
@@ -593,10 +594,32 @@ type SessionStore = {
   ensureLoaded: () => void;
 };
 
-function createSessionStore(initial: Session | null | undefined): SessionStore {
+export function createSessionStore(initial: Session | null | undefined): SessionStore {
   const [data, setData] = createSignal<Session | null | undefined>(initial);
   const [pending, setPending] = createSignal(initial === undefined);
   let started = false;
+  /** True when this store settled null from the public-page presence fast path. */
+  let presenceSettled = false;
+
+  /**
+   * Publish a signed-out answer locally, with the same hydration deferral as
+   * `load`. Flipping branches mid-pass would change the owner tree and break
+   * hydration ids, so the settle waits for the pass to finish.
+   */
+  const settleSignedOut = () => {
+    const settle = () => {
+      if (data() === undefined) setData(null);
+
+      setPending(false);
+      presenceSettled = true;
+      clearMeCache();
+      resetMePreload();
+      clearBrowserTenantDirectory();
+    };
+
+    if (isHydrating()) onHydrationEnd(settle);
+    else settle();
+  };
 
   const load = async () => {
     // The server renders this store's initial (pending) state. `/getSession`
@@ -649,11 +672,39 @@ function createSessionStore(initial: Session | null | undefined): SessionStore {
     set: (session) => setData(session),
     ensureLoaded: () => {
       if (started) return;
-      started = true;
 
       // A preloaded answer (including a signed-out one) already matches the
-      // server render. Only ask the API when the server could not preload.
-      if (data() === undefined) void load();
+      // server render, unless it came from the retryable presence fast path.
+      if (data() !== undefined && !presenceSettled) return;
+
+      // Cacheable public pages skip the server preload, so the first client
+      // document load has no answer. The presence cookie is a non-authoritative
+      // mirror of the HttpOnly session cookie's lifetime: when it is missing or
+      // expired this browser has no session to resolve, so settle signed out
+      // locally instead of paying an avoidable auth round trip. A present
+      // shadow still fetches, so a revoked session is detected.
+      //
+      // Only public pages get this shortcut. Dashboard and auth pages must ask
+      // the API: their session can predate the presence cookie, the shadow can
+      // be evicted, and a transient preload failure must not sign anyone out.
+      const pathname = typeof location === "undefined" ? undefined : location.pathname;
+
+      if (
+        typeof document !== "undefined" &&
+        pathname !== undefined &&
+        isCacheablePublicPage(pathname) &&
+        readSessionPresence().state !== "active"
+      ) {
+        // Do not latch `started`: a later check can retry once the presence
+        // cookie exists instead of staying signed out for the tab's lifetime.
+        settleSignedOut();
+
+        return;
+      }
+
+      presenceSettled = false;
+      started = true;
+      void load();
     },
   };
 }

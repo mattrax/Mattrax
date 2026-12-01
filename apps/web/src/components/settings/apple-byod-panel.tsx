@@ -8,7 +8,7 @@ import { Info } from "~/components/ui/app-icons";
 import Chip from "~/components/settings/status-chip";
 import { toast } from "~/components/toast";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
-import { Input } from "@mattrax/ui";
+import { Input, NativeSelect } from "@mattrax/ui";
 
 const copy = async (value: string | undefined, label: string) => {
   if (!value) return;
@@ -186,8 +186,8 @@ export default function AppleByodPanel(props: {
               <div class="grid gap-3 sm:grid-cols-2">
                 <label class="block text-xs font-medium text-foreground">
                   Managed Apple Account domain
-                  <select
-                    class="mt-1.5 min-h-9 w-full rounded-lg border border-border bg-background px-2 text-xs"
+                  <NativeSelect
+                    class="mt-1.5 w-full"
                     disabled={disabled()}
                     value={domain() ?? ""}
                     onChange={(event) => setDomain(event.currentTarget.value || null)}
@@ -201,7 +201,7 @@ export default function AppleByodPanel(props: {
                         </option>
                       )}
                     </For>
-                  </select>
+                  </NativeSelect>
                 </label>
 
                 <div class="flex flex-col justify-end gap-2 sm:flex-row sm:items-end">

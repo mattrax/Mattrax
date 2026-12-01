@@ -276,7 +276,7 @@ const groupBucketOrder = (groupBy: string | undefined): ReadonlyArray<string> | 
 };
 
 /** Whether any clause of a dashboard query needs installed-application data. */
-const deviceQueryNeedsApplications = (query: DeviceQuery): boolean =>
+export const deviceQueryNeedsApplications = (query: DeviceQuery): boolean =>
   (query.all ?? [])
     .concat(query.any ?? [], query.none ?? [])
     .some((condition) => condition.field === "application");
@@ -474,6 +474,25 @@ const projectSoftwareDashboardQuery = (
     };
   });
 
+type DashboardUserRow = typeof s.user.$inferSelect;
+
+/**
+ * One tenant-directory read for every user widget in a batch.
+ *
+ * A dashboard can hold up to 24 widgets, and each user widget used to select
+ * and filter the full directory independently. The rows are read once here and
+ * shared, matching how device widgets already share a snapshot.
+ */
+const loadUserDirectory = (
+  db: EnterpriseDb,
+  organizationId: string,
+): Effect.Effect<DashboardUserRow[], unknown> =>
+  db
+    .select()
+    .from(s.user)
+    .where(eq(s.user.organizationId, organizationId))
+    .orderBy(asc(s.user.name), asc(s.user.id));
+
 const userBucket = (
   user: { readonly disabled: boolean; readonly source: string },
   dimension: string,
@@ -512,42 +531,54 @@ const userMatches = (
  * active/inactive split meaningful.
  */
 const projectUserDashboardQuery = (
-  db: EnterpriseDb,
-  organizationId: string,
   payload: DashboardQueryRequest,
-): Effect.Effect<DashboardQueryResponse, unknown> =>
-  Effect.gen(function* () {
-    const rows = yield* db
-      .select()
-      .from(s.user)
-      .where(eq(s.user.organizationId, organizationId))
-      .orderBy(asc(s.user.name), asc(s.user.id));
+  rows: ReadonlyArray<DashboardUserRow>,
+): DashboardQueryResponse => {
+  const matches = rows.filter((row) => userMatches(row, payload.userFilter));
 
-    const matches = rows.filter((row) => userMatches(row, payload.userFilter));
+  if (dashboardCountOnly(payload)) return { total: matches.length, buckets: [], rows: [] };
 
-    if (dashboardCountOnly(payload)) return { total: matches.length, buckets: [], rows: [] };
+  const buckets = payload.groupBy
+    ? toBuckets(
+        matches.map((row) => userBucket(row, payload.groupBy!)),
+        groupBucketOrder(payload.groupBy),
+      )
+    : [];
 
-    const buckets = payload.groupBy
-      ? toBuckets(
-          matches.map((row) => userBucket(row, payload.groupBy!)),
-          groupBucketOrder(payload.groupBy),
-        )
-      : [];
+  const limit = Math.min(Math.max(Math.trunc(Number(payload.limit ?? 100)) || 100, 1), 500);
 
-    const limit = Math.min(Math.max(Math.trunc(Number(payload.limit ?? 100)) || 100, 1), 500);
+  return {
+    total: matches.length,
+    buckets,
+    rows: matches.slice(0, limit).map((row) => ({
+      id: row.id,
+      name: row.name,
+      email: row.email,
+      status: row.disabled ? "Disabled" : "Active",
+      source: titleCase(row.source),
+    })),
+  };
+};
 
-    return {
-      total: matches.length,
-      buckets,
-      rows: matches.slice(0, limit).map((row) => ({
-        id: row.id,
-        name: row.name,
-        email: row.email,
-        status: row.disabled ? "Disabled" : "Active",
-        source: titleCase(row.source),
-      })),
-    };
-  });
+/**
+ * Stable identity for one widget payload.
+ *
+ * Object key order is not significant in a query, so the key sorts keys before
+ * serialising. Two widgets that ask the same question therefore share one
+ * evaluation even when their config was saved in a different order.
+ */
+const dashboardPayloadKey = (value: unknown): string => {
+  if (Array.isArray(value)) return `[${value.map(dashboardPayloadKey).join(",")}]`;
+
+  if (value !== null && typeof value === "object")
+    return `{${Object.entries(value)
+      .filter(([, entry]) => entry !== undefined)
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([key, entry]) => `${JSON.stringify(key)}:${dashboardPayloadKey(entry)}`)
+      .join(",")}}`;
+
+  return JSON.stringify(value) ?? "null";
+};
 
 const evaluateDashboardQuery = (
   db: EnterpriseDb,
@@ -555,11 +586,17 @@ const evaluateDashboardQuery = (
   payload: DashboardQueryRequest,
   snapshots: ReadonlyArray<DeviceDashboardSnapshot> | null,
   timestamp: Date,
-  sharedApplications?: ReadonlyMap<string, ReadonlyArray<DeviceApplicationRow>>,
+  shared?: {
+    readonly applications?: ReadonlyMap<string, ReadonlyArray<DeviceApplicationRow>>;
+    readonly users?: ReadonlyArray<DashboardUserRow>;
+  },
 ): Effect.Effect<DashboardQueryResponse, unknown> =>
   Effect.gen(function* () {
     if (payload.dataset === "users")
-      return yield* projectUserDashboardQuery(db, organizationId, payload);
+      return projectUserDashboardQuery(
+        payload,
+        shared?.users ?? (yield* loadUserDirectory(db, organizationId)),
+      );
 
     if (
       payload.dataset === "devices" &&
@@ -584,7 +621,7 @@ const evaluateDashboardQuery = (
           organizationId,
           payload,
           matches,
-          sharedApplications,
+          shared?.applications,
         );
   });
 
@@ -623,11 +660,25 @@ export const runDashboardQueryBatch = (
 
     const timestamp = new Date();
 
-    const snapshots = payloads.some(needsDeviceSnapshot)
-      ? yield* loadDeviceSnapshots(db, organizationId, undefined, {
-          includeApplications: payloads.some(needsApplicationInventory),
-        })
-      : null;
+    // The device snapshot and the user directory are independent; one wave so
+    // a mixed dashboard does not serialise them.
+    const [snapshots, sharedUsers] = yield* Effect.all(
+      [
+        payloads.some(needsDeviceSnapshot)
+          ? queryEffect(
+              loadDeviceSnapshots(db, organizationId, undefined, {
+                includeApplications: payloads.some(needsApplicationInventory),
+              }),
+            )
+          : Effect.succeed(null),
+        // Every user widget would otherwise select the same full directory.
+        // One read for the batch keeps a 24-widget dashboard at one scan.
+        payloads.some((payload) => payload.dataset === "users")
+          ? queryEffect(loadUserDirectory(db, organizationId))
+          : Effect.succeed(undefined),
+      ],
+      { concurrency: "unbounded" },
+    );
 
     // Several software widgets bucket the same inventory, so read it once.
     const sharedApplications =
@@ -639,19 +690,23 @@ export const runDashboardQueryBatch = (
           )
         : undefined;
 
+    // Duplicate payloads (the same chart repeated) are evaluated once and the
+    // result is shared, so the batch costs unique queries rather than widgets.
+    const keys = payloads.map(dashboardPayloadKey);
+    const uniqueKeys = [...new Set(keys)];
+    const uniquePayloads = uniqueKeys.map((key) => payloads[keys.indexOf(key)]!);
+
     const results = yield* Effect.all(
-      payloads.map((payload) =>
-        evaluateDashboardQuery(
-          db,
-          organizationId,
-          payload,
-          snapshots,
-          timestamp,
-          sharedApplications,
-        ),
+      uniquePayloads.map((payload) =>
+        evaluateDashboardQuery(db, organizationId, payload, snapshots, timestamp, {
+          applications: sharedApplications,
+          users: sharedUsers,
+        }),
       ),
       { concurrency: "unbounded" },
     );
 
-    return { results };
+    const byKey = new Map(uniqueKeys.map((key, index) => [key, results[index]!] as const));
+
+    return { results: keys.map((key) => byKey.get(key)!) };
   });

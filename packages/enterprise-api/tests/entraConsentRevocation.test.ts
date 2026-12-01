@@ -6,6 +6,7 @@ import {
   AzureGraphConsentRequired,
   AzureGraphConsentRevocationFailed,
 } from "@mattrax/azure-graph";
+import type { BackgroundDeliveryService } from "@mattrax/mdm-core";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
 import { makeDb, request, schema, makeTestR2, makeTestEnterpriseConfig } from "./helpers.js";
 
@@ -51,6 +52,34 @@ const withGraph = <A, E, R>(effect: Effect.Effect<A, E, R>, graph?: AzureGraph["
       httpClient,
     ) as Effect.Effect<A, E, never>,
   );
+
+/**
+ * A host-owned queue stand-in. Enqueue records the job and returns immediately,
+ * so a test can prove the settings response does not wait for Graph and then
+ * drain the work deterministically.
+ */
+const makeQueue = () => {
+  const jobs: Array<{ name: string; effect: Effect.Effect<void, unknown> }> = [];
+
+  const service: BackgroundDeliveryService = {
+    enqueue: (name, effect) =>
+      Effect.sync(() => {
+        jobs.push({ name, effect });
+
+        return true;
+      }),
+    workerCount: Effect.succeed(0),
+  };
+
+  return { service, jobs };
+};
+
+const drain = async (
+  queue: ReturnType<typeof makeQueue>,
+  graph: AzureGraph["Service"] | undefined,
+) => {
+  for (const job of queue.jobs.splice(0)) await withGraph(job.effect, graph);
+};
 
 const makeContext = (
   options: {
@@ -122,6 +151,8 @@ const makeContext = (
     requireStepUp: () => Effect.void,
   };
 
+  const queue = makeQueue();
+
   const service = createEnterpriseService(
     makeTestEnterpriseConfig({
       db,
@@ -134,10 +165,11 @@ const makeContext = (
       authSecret: "enterprise-test-secret",
       azureClientId: "client-id",
       entraConsentRevocationTimeoutMs: options.timeoutMs,
+      backgroundDelivery: queue.service,
     }),
   );
 
-  return { db, service, headers: { cookie: "mattrax_session=test" } };
+  return { db, service, headers: { cookie: "mattrax_session=test" }, queue };
 };
 
 describe("Entra consent revocation on unlink", () => {
@@ -146,7 +178,7 @@ describe("Entra consent revocation on unlink", () => {
       Effect.succeed<Revocation>({ servicePrincipalId: "sp-1", grantsRemoved: 2 }),
     );
 
-    const { db, service, headers } = makeContext();
+    const { db, service, headers, queue } = makeContext();
 
     const result = await withGraph(
       service.patchSsoConfig(request(headers), "org-1", {
@@ -156,13 +188,23 @@ describe("Entra consent revocation on unlink", () => {
       graph,
     );
 
-    expect(calls).toEqual([previousTenantId]);
+    // The response is produced before Graph is contacted.
+    expect(calls).toEqual([]);
     expect(result).toMatchObject({
       enabled: false,
       azureTenantId: null,
-      consentRevocation: { status: "revoked", grantsRemoved: 2 },
+      consentRevocation: { status: "pending" },
     });
     expect(db.store.sso_config[0]).toMatchObject({ enabled: false, azureTenantId: null });
+    expect(queue.jobs.map((job) => job.name)).toEqual(["sso.consent-revocation"]);
+    expect(
+      db.store.audit_log.find((entry) => entry.action === "sso.consent_revocation_queued")
+        ?.metadata,
+    ).toMatchObject({ azureTenantId: previousTenantId, result: "pending" });
+
+    await drain(queue, graph);
+
+    expect(calls).toEqual([previousTenantId]);
 
     const audit = db.store.audit_log.find((entry) => entry.action === "sso.consent_revoked");
     expect(audit?.metadata).toMatchObject({
@@ -176,7 +218,7 @@ describe("Entra consent revocation on unlink", () => {
 
   it("treats consent that was already removed as a successful revocation", async () => {
     const { graph } = revokingGraph(Effect.succeed({ servicePrincipalId: null, grantsRemoved: 0 }));
-    const { service, headers } = makeContext();
+    const { db, service, headers, queue } = makeContext();
 
     const result = await withGraph(
       service.patchSsoConfig(request(headers), "org-1", {
@@ -186,7 +228,13 @@ describe("Entra consent revocation on unlink", () => {
       graph,
     );
 
-    expect(result.consentRevocation).toEqual({ status: "revoked", grantsRemoved: 0 });
+    expect(result.consentRevocation).toMatchObject({ status: "pending" });
+
+    await drain(queue, graph);
+
+    expect(
+      db.store.audit_log.find((entry) => entry.action === "sso.consent_revoked")?.metadata,
+    ).toMatchObject({ result: "revoked", grantsRemoved: 0 });
   });
 
   it("keeps the unlink when Graph fails and reports a short reason", async () => {
@@ -198,7 +246,7 @@ describe("Entra consent revocation on unlink", () => {
         }),
       ),
     );
-    const { db, service, headers } = makeContext();
+    const { db, service, headers, queue } = makeContext();
 
     const result = await withGraph(
       service.patchSsoConfig(request(headers), "org-1", {
@@ -211,11 +259,10 @@ describe("Entra consent revocation on unlink", () => {
     expect(db.store.sso_config[0]).toMatchObject({ enabled: false, azureTenantId: null });
     expect(result).toMatchObject({
       azureTenantId: null,
-      consentRevocation: {
-        status: "failed",
-        reason: "Microsoft Graph request to /oauth2PermissionGrants requires admin consent",
-      },
+      consentRevocation: { status: "pending" },
     });
+
+    await drain(queue, graph);
 
     const audit = db.store.audit_log.find(
       (entry) => entry.action === "sso.consent_revocation_failed",
@@ -339,7 +386,7 @@ describe("Entra consent revocation on unlink", () => {
 
   it("times out Graph and still returns the committed unlink", async () => {
     const { graph } = revokingGraph(Effect.never);
-    const { db, service, headers } = makeContext({ timeoutMs: 20 });
+    const { db, service, headers, queue } = makeContext({ timeoutMs: 20 });
 
     const result = await withGraph(
       service.patchSsoConfig(request(headers), "org-1", {
@@ -350,9 +397,16 @@ describe("Entra consent revocation on unlink", () => {
     );
 
     expect(db.store.sso_config[0]).toMatchObject({ enabled: false, azureTenantId: null });
-    expect(result.consentRevocation).toEqual({
-      status: "failed",
-      reason: "Microsoft Graph did not respond in time.",
+    expect(result.consentRevocation).toMatchObject({ status: "pending" });
+
+    await drain(queue, graph);
+
+    expect(
+      db.store.audit_log.find((entry) => entry.action === "sso.consent_revocation_failed")
+        ?.metadata,
+    ).toMatchObject({
+      result: "failed",
+      message: "Microsoft Graph did not respond in time.",
       grantsRemoved: 0,
     });
   });
@@ -370,7 +424,7 @@ describe("Entra consent revocation on unlink", () => {
         }),
       ),
     );
-    const { db, service, headers } = makeContext();
+    const { db, service, headers, queue } = makeContext();
 
     const result = await withGraph(
       service.patchSsoConfig(request(headers), "org-1", {
@@ -380,10 +434,9 @@ describe("Entra consent revocation on unlink", () => {
       graph,
     );
 
-    expect(result.consentRevocation).toMatchObject({
-      status: "failed",
-      grantsRemoved: 3,
-    });
+    expect(result.consentRevocation).toMatchObject({ status: "pending" });
+
+    await drain(queue, graph);
 
     const audit = db.store.audit_log.find(
       (entry) => entry.action === "sso.consent_revocation_failed",

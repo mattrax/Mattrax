@@ -142,15 +142,17 @@ export type DashboardWidget = {
 
 type DashboardWidgetEncoded = Omit<DashboardWidget, "id"> & { readonly id: string };
 
-export const DashboardWidget: Schema.Codec<DashboardWidget, DashboardWidgetEncoded> = Schema.Struct({
-  id: WidgetId.schema,
-  type: DashboardWidgetType,
-  title: Schema.String,
-  config: DashboardWidgetConfig,
-  ...WidgetLayout.fields,
-  createdAt: Schema.String,
-  updatedAt: Schema.String,
-});
+export const DashboardWidget: Schema.Codec<DashboardWidget, DashboardWidgetEncoded> = Schema.Struct(
+  {
+    id: WidgetId.schema,
+    type: DashboardWidgetType,
+    title: Schema.String,
+    config: DashboardWidgetConfig,
+    ...WidgetLayout.fields,
+    createdAt: Schema.String,
+    updatedAt: Schema.String,
+  },
+);
 
 export const DashboardSummary = Schema.Struct({
   id: DashboardId.schema,
@@ -163,6 +165,12 @@ export const DashboardSummary = Schema.Struct({
    * The detail endpoint keeps the full list in `widgets`.
    */
   previewWidgets: Schema.optional(Schema.Array(DashboardWidget)),
+  /**
+   * Full widgets for the dashboard the overview opens by default. Returning
+   * them with the list lets the overview render its grid without a second
+   * round trip; the gallery and other rows omit the field.
+   */
+  widgets: Schema.optional(Schema.Array(DashboardWidget)),
   createdAt: Schema.String,
   updatedAt: Schema.String,
 });
@@ -229,6 +237,13 @@ export const PatchDashboardWidgetRequest = Schema.Struct({
 
 export type PatchDashboardWidgetRequest = typeof PatchDashboardWidgetRequest.Type;
 
+/**
+ * A single drag can displace many widgets. The change set is bounded so one
+ * request cannot carry an unbounded list; the handler writes it in one
+ * statement regardless of how many entries arrive.
+ */
+export const DASHBOARD_LAYOUT_MAX_CHANGES = 200;
+
 export const DashboardLayoutRequest = Schema.Struct({
   widgets: Schema.Array(
     Schema.Struct({
@@ -238,7 +253,7 @@ export const DashboardLayoutRequest = Schema.Struct({
       w: Schema.optional(Schema.Number),
       h: Schema.optional(Schema.Number),
     }),
-  ),
+  ).check(Schema.isMaxLength(DASHBOARD_LAYOUT_MAX_CHANGES)),
 });
 
 export type DashboardLayoutRequest = typeof DashboardLayoutRequest.Type;

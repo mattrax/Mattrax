@@ -495,3 +495,44 @@ describe("getPolicyDeploymentDevices", () => {
     });
   });
 });
+
+describe("listPolicyDeployments", () => {
+  it("projects summary columns without reading stored snapshots", async () => {
+    const context = makeContext();
+    const tenant = await tenantFor(context);
+
+    const policy = await runEffect(
+      context.service.createPolicy(request(context.headers), tenant.id, { name: "Baseline" }),
+    );
+
+    const deployment = context.db.store.policy_deployment.find(
+      (row: any) => row.policyId === policy.id,
+    );
+
+    if (!deployment) throw new Error("policy deployment missing");
+
+    // A history read that still selected the whole row would touch this
+    // accessor; the projected columns must never read the snapshot payload.
+    Object.defineProperty(deployment, "snapshot", {
+      enumerable: true,
+      get() {
+        throw new Error("deployment history must not read the snapshot payload");
+      },
+    });
+
+    await expect(
+      runEffect(
+        context.service.listPolicyDeployments(request(context.headers), tenant.id, policy.id),
+      ),
+    ).resolves.toEqual({
+      deployments: [
+        {
+          id: deployment.id,
+          version: deployment.version,
+          createdAt: deployment.createdAt.toISOString(),
+          createdByAccountId: deployment.createdByAccountId ?? null,
+        },
+      ],
+    });
+  });
+});

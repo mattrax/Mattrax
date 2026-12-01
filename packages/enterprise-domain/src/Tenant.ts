@@ -455,7 +455,12 @@ export type AcceptTenantOwnershipTransferResponse =
  * revocation is reported here and is safe to retry by an Entra administrator.
  */
 export const SsoConsentRevocation = Schema.Struct({
-  status: Schema.Literals(["revoked", "skipped", "failed"]),
+  /**
+   * `pending` means the local unlink committed and the provider call is being
+   * drained in the background; its terminal outcome is written to the audit
+   * log and never delays the settings response.
+   */
+  status: Schema.Literals(["pending", "revoked", "skipped", "failed"]),
   grantsRemoved: Schema.optional(Schema.Number),
   reason: Schema.optional(NullableString),
 });

@@ -32,6 +32,15 @@ const headers = { cookie: "mattrax_session=test" };
 
 const DAY = 24 * 60 * 60 * 1000;
 
+/** The physical table a fake insert targets, for statement-count assertions. */
+const drizzleTableName = (table: any): string | undefined => {
+  const symbol = Object.getOwnPropertySymbols(table).find(
+    (candidate) => candidate.description === "drizzle:Name",
+  );
+
+  return symbol ? table[symbol] : undefined;
+};
+
 const now = new Date("2026-11-11T03:17:00.000Z");
 
 type R2PutValue = Parameters<R2Bucket["put"]>[1];
@@ -434,6 +443,60 @@ describe("backup API", () => {
     expect(result.preRestoreBackupId).toBeTruthy();
     expect(result.counts.groups).toBe(bundle.groups.length);
     expect(result.counts.policies).toBe(bundle.policies.length);
+  });
+
+  it("restores a multi-row bundle with one insert per table", async () => {
+    const { db, service } = makeContext();
+    const timestamp = new Date();
+
+    for (const index of [1, 2, 3]) {
+      db.store.policy.push({
+        id: `policy-${index}`,
+        organizationId: "org-1",
+        name: `Policy ${index}`,
+        notes: null,
+        enabled: true,
+        priority: 0,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      });
+      db.store.enterprise_group.push({
+        id: `group-${index}`,
+        organizationId: "org-1",
+        name: `Group ${index}`,
+        notes: null,
+        kind: "manual",
+        rules: null,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      });
+    }
+
+    const run = await runEffect(service.runTenantBackup(request(headers), "org-1"));
+    const download = await runEffect(
+      service.downloadTenantBackup(request(headers), "org-1", run.id),
+    );
+    const bundle = JSON.parse(download.content);
+
+    const insert = db.insert.bind(db);
+    const statements: Array<string | undefined> = [];
+    db.insert = ((table: any) => {
+      statements.push(drizzleTableName(table));
+
+      return insert(table);
+    }) as typeof db.insert;
+
+    const result = await runEffect(
+      service.restoreTenantBackupFromUpload(request(headers), "org-1", {
+        confirm: "acme",
+        bundle,
+      }),
+    );
+
+    expect(result.counts).toMatchObject({ policies: 3, groups: 3 });
+    // The restore writes the whole bundle in chunks, not one row at a time.
+    expect(statements.filter((name) => name === "policy")).toHaveLength(1);
+    expect(statements.filter((name) => name === "enterprise_group")).toHaveLength(1);
   });
 
   it("binds an uploaded restore approval to the exact bundle", async () => {

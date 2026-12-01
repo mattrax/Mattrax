@@ -1,6 +1,11 @@
 import { Effect, Exit, Predicate, Schema } from "effect";
 import { and, eq, gt, inArray, lt, ne } from "drizzle-orm";
-import { isDirectorySyncDue, nextDirectorySyncAt, syncDirectory } from "@mattrax/directory-sync";
+import {
+  isDirectorySyncDue,
+  nextDirectorySyncAt,
+  recordDirectorySyncAudit,
+  syncDirectory,
+} from "@mattrax/directory-sync";
 import type { DirectorySyncDatabase } from "@mattrax/directory-sync";
 import type { AzureGraphService } from "@mattrax/azure-graph";
 import { schema } from "@mattrax/enterprise-core";
@@ -475,6 +480,20 @@ export const runEntraDirectorySyncForTenant = <R = never>(options: {
         })
         .where(eq(schema.entraDirectorySync.organizationId, organizationId));
 
+      // A scheduled run has no request account, so the audit row identifies
+      // the system actor. Manual runs are audited by their HTTP handler with
+      // the requesting account and must not gain a second row here.
+      if (trigger === "scheduled")
+        yield* recordDirectorySyncAudit({
+          db,
+          organizationId,
+          action: "entra.sync_failed",
+          targetType: "entra",
+          targetId: organizationId,
+          metadata: { message: message.slice(0, 500) },
+          at: timestamp,
+        });
+
       return { status: "error", message } as const;
     }
 
@@ -508,6 +527,21 @@ export const runEntraDirectorySyncForTenant = <R = never>(options: {
         updatedAt: timestamp,
       })
       .where(eq(schema.entraDirectorySync.organizationId, organizationId));
+
+    if (trigger === "scheduled")
+      yield* recordDirectorySyncAudit({
+        db,
+        organizationId,
+        action: "entra.sync_completed",
+        targetType: "entra",
+        targetId: organizationId,
+        metadata: {
+          users: result.users,
+          groups: result.groups,
+          domains: result.domains,
+        },
+        at: timestamp,
+      });
 
     return {
       status: "ok",

@@ -14,6 +14,7 @@ import {
   QueryError,
 } from "~/components/mdm/common";
 import PolicyViewTabs from "~/components/mdm/policy-view-tabs";
+import VirtualSelectionList from "~/components/mdm/virtual-selection-list";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
 import { Input } from "@mattrax/ui";
@@ -24,6 +25,7 @@ import { isPolicyEnabled, policyStatePresentation } from "~/lib/policy-delivery"
 import { preloadPageWithPermissions } from "~/lib/route-preload";
 import { queryClient } from "~/lib/query-client";
 import { ReadOnlyNotice, useCan } from "~/lib/permissions";
+import { settledQueryData } from "~/lib/settled-query-data";
 
 const precedence = [
   "A direct device exclude removes the policy, including group and user assignments.",
@@ -43,21 +45,13 @@ export const route = {
     return preloadPageWithPermissions(args, [
       {
         permission: "policies.read",
-        load: () => queryClient.ensureQueryData(enterpriseQueries.item(tenantId, "policy", policyId)),
+        load: () =>
+          queryClient.ensureQueryData(enterpriseQueries.item(tenantId, "policy", policyId)),
       },
       {
         permission: "policies.read",
         load: () =>
           queryClient.ensureQueryData(enterpriseQueries.policyAssignments(tenantId, policyId)),
-      },
-      {
-        permission: "devices.read",
-        load: () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "device")),
-      },
-      {
-        // Both the user and user-group panels read the directory.
-        permission: "members.read",
-        load: () => queryClient.ensureQueryData(enterpriseQueries.directory(tenantId)),
       },
     ]);
   },
@@ -74,9 +68,20 @@ export default function PolicyAssignmentsPage() {
     enterpriseQueries.policyAssignments(params.tenantId, params.policyId),
   );
 
-  const devices = useQuery(() => enterpriseQueries.list(params.tenantId, "device"));
+  // Device and directory collections are opened on demand; the page itself
+  // only needs the policy and its saved assignments.
+  const [devicePickerOpen, setDevicePickerOpen] = createSignal(false);
+  const [directoryOpen, setDirectoryOpen] = createSignal(false);
 
-  const directory = useQuery(() => enterpriseQueries.directory(params.tenantId));
+  const devices = useQuery(() => ({
+    ...enterpriseQueries.list(params.tenantId, "device"),
+    enabled: devicePickerOpen(),
+  }));
+
+  const directory = useQuery(() => ({
+    ...enterpriseQueries.directory(params.tenantId),
+    enabled: directoryOpen(),
+  }));
 
   const [modes, setModes] = createSignal<Map<string, "include" | "exclude">>(new Map());
   const [userModes, setUserModes] = createSignal<Map<string, "include" | "exclude">>(new Map());
@@ -175,7 +180,7 @@ export default function PolicyAssignmentsPage() {
     setMode(setUserGroupModes, userGroupModes(), id, mode);
 
   const assignableUsers = createMemo(() => {
-    const users = (directory.data?.users ?? []).filter((user) => !user.disabled);
+    const users = (settledQueryData(directory)?.users ?? []).filter((user) => !user.disabled);
     const known = new Set(users.map((user) => user.id));
 
     // Keep assigned users visible even when they are no longer in the
@@ -193,7 +198,7 @@ export default function PolicyAssignmentsPage() {
     return [...users, ...stale];
   });
 
-  const assignableUserGroups = createMemo(() => directory.data?.groups ?? []);
+  const assignableUserGroups = createMemo(() => settledQueryData(directory)?.groups ?? []);
 
   const includedCount = () => [...modes().values()].filter((mode) => mode === "include").length;
   const excludedCount = () => [...modes().values()].filter((mode) => mode === "exclude").length;
@@ -224,7 +229,7 @@ export default function PolicyAssignmentsPage() {
 
   const deviceRows = createMemo(() => {
     const term = filter().trim().toLowerCase();
-    const rows = devices.data?.rows ?? [];
+    const rows = settledQueryData(devices)?.rows ?? [];
 
     if (!term) return rows;
 
@@ -310,11 +315,7 @@ export default function PolicyAssignmentsPage() {
             <Panel
               title="Groups"
               description="Assigned from each group's policy list."
-              actions={
-                <Badge variant="secondary">
-                  {value().groups.length}
-                </Badge>
-              }
+              actions={<Badge variant="secondary">{value().groups.length}</Badge>}
             >
               <Show
                 when={value().groups.length > 0}
@@ -350,79 +351,93 @@ export default function PolicyAssignmentsPage() {
               description="Per-device overrides applied before group assignments."
               actions={
                 <div class="flex items-center gap-1.5">
-                  <Badge variant="secondary">
-                    {includedCount()} included
-                  </Badge>
+                  <Badge variant="secondary">{includedCount()} included</Badge>
                   <Show when={excludedCount() > 0}>
-                    <Badge variant="destructive">
-                      {excludedCount()} excluded
-                    </Badge>
+                    <Badge variant="destructive">{excludedCount()} excluded</Badge>
                   </Show>
                 </div>
               }
             >
               <div class="space-y-3">
                 <Show
-                  when={(devices.data?.rows.length ?? 0) > 0}
+                  when={devicePickerOpen()}
                   fallback={
-                    <Show
-                      when={devices.isError}
-                      fallback={
-                        <p class="text-xs text-muted-foreground">No devices enrolled yet.</p>
-                      }
-                    >
-                      <QueryError error={devices.error} onRetry={() => void devices.refetch()} />
-                    </Show>
+                    <div class="flex items-center justify-between gap-3 rounded-lg border border-dashed border-border px-3 py-2.5">
+                      <p class="text-xs text-muted-foreground">
+                        Load the device list to change direct assignments.
+                      </p>
+                      <Button size="xs" variant="outline" onClick={() => setDevicePickerOpen(true)}>
+                        Load devices
+                      </Button>
+                    </div>
                   }
                 >
-                  <div class="relative max-w-xs">
-                    <Search class="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2" />
-                    <div class="pl-8">
-                      <Input
-                        value={filter()}
-                        onInput={(event) => setFilter(event.currentTarget.value)}
-                        placeholder="Filter devices…"
-                        aria-label="Filter devices"
-                        class="h-8"
-                      />
+                  <Show
+                    when={(settledQueryData(devices)?.rows.length ?? 0) > 0}
+                    fallback={
+                      <Show
+                        when={devices.isError}
+                        fallback={
+                          <p class="text-xs text-muted-foreground">No devices enrolled yet.</p>
+                        }
+                      >
+                        <QueryError error={devices.error} onRetry={() => void devices.refetch()} />
+                      </Show>
+                    }
+                  >
+                    <div class="relative max-w-xs">
+                      <Search class="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2" />
+                      <div class="pl-8">
+                        <Input
+                          value={filter()}
+                          onInput={(event) => setFilter(event.currentTarget.value)}
+                          placeholder="Filter devices…"
+                          aria-label="Filter devices"
+                          class="h-8"
+                        />
+                      </div>
                     </div>
-                  </div>
-                  <div class="max-h-96 divide-y divide-border/60 overflow-auto rounded-lg border border-border">
-                    <For each={deviceRows()}>
-                      {(device: DeviceRow) => (
-                        <label class="flex items-center gap-2 px-2.5 py-1.5 text-xs transition-colors duration-140 ease-swift hover:bg-muted/30">
-                          <span class="min-w-0 flex-1 truncate">{device.name}</span>
-                          <span class="shrink-0 text-xs uppercase tracking-widest text-muted-foreground">
-                            {device.proto}
-                          </span>
-                          <select
-                            class="h-7 shrink-0 rounded-lg px-2 text-xs"
-                            disabled={!writable()}
-                            value={modes().get(device.id) ?? ""}
-                            onChange={(event) =>
-                              setDeviceMode(
-                                device.id,
-                                Option.getOrUndefined(
-                                  Schema.decodeUnknownOption(
-                                    Schema.Literals(["include", "exclude"]),
-                                  )(event.currentTarget.value),
-                                ) ?? "",
-                              )
-                            }
-                          >
-                            <option value="">Not assigned</option>
-                            <option value="include">Include</option>
-                            <option value="exclude">Exclude</option>
-                          </select>
-                        </label>
-                      )}
-                    </For>
-                    <Show when={deviceRows().length === 0}>
-                      <p class="px-2.5 py-3 text-xs text-muted-foreground">
-                        No devices match that filter.
-                      </p>
-                    </Show>
-                  </div>
+                    <div class="rounded-lg border border-border">
+                      <VirtualSelectionList
+                        items={deviceRows()}
+                        viewportHeight={384}
+                        rowHeight={34}
+                        empty={
+                          <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                            No devices match that filter.
+                          </p>
+                        }
+                      >
+                        {(device: DeviceRow) => (
+                          <label class="flex items-center gap-2 px-2.5 text-xs transition-colors duration-140 ease-swift hover:bg-muted/30">
+                            <span class="min-w-0 flex-1 truncate">{device.name}</span>
+                            <span class="shrink-0 text-xs uppercase tracking-widest text-muted-foreground">
+                              {device.proto}
+                            </span>
+                            <select
+                              class="h-7 shrink-0 rounded-lg px-2 text-xs"
+                              disabled={!writable()}
+                              value={modes().get(device.id) ?? ""}
+                              onChange={(event) =>
+                                setDeviceMode(
+                                  device.id,
+                                  Option.getOrUndefined(
+                                    Schema.decodeUnknownOption(
+                                      Schema.Literals(["include", "exclude"]),
+                                    )(event.currentTarget.value),
+                                  ) ?? "",
+                                )
+                              }
+                            >
+                              <option value="">Not assigned</option>
+                              <option value="include">Include</option>
+                              <option value="exclude">Exclude</option>
+                            </select>
+                          </label>
+                        )}
+                      </VirtualSelectionList>
+                    </div>
+                  </Show>
                 </Show>
                 <ErrorText error={save.error} />
                 <Show when={message()}>
@@ -455,13 +470,9 @@ export default function PolicyAssignmentsPage() {
               description="A user policy follows that user to every linked device. Link users to devices from a device's page."
               actions={
                 <div class="flex items-center gap-1.5">
-                  <Badge variant="secondary">
-                    {includedUserCount()} included
-                  </Badge>
+                  <Badge variant="secondary">{includedUserCount()} included</Badge>
                   <Show when={excludedUserCount() > 0}>
-                    <Badge variant="destructive">
-                      {excludedUserCount()} excluded
-                    </Badge>
+                    <Badge variant="destructive">{excludedUserCount()} excluded</Badge>
                   </Show>
                 </div>
               }
@@ -485,16 +496,34 @@ export default function PolicyAssignmentsPage() {
                   </p>
                 </Show>
                 <Show
-                  when={directory.data}
+                  when={settledQueryData(directory)}
                   fallback={
                     <Show
-                      when={directory.isError}
-                      fallback={<div class="h-20 animate-pulse rounded-lg bg-muted/40" />}
+                      when={directoryOpen()}
+                      fallback={
+                        <div class="flex items-center justify-between gap-3 rounded-lg border border-dashed border-border px-3 py-2.5">
+                          <p class="text-xs text-muted-foreground">
+                            Load the directory to change user assignments.
+                          </p>
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            onClick={() => setDirectoryOpen(true)}
+                          >
+                            Load people
+                          </Button>
+                        </div>
+                      }
                     >
-                      <QueryError
-                        error={directory.error}
-                        onRetry={() => void directory.refetch()}
-                      />
+                      <Show
+                        when={directory.isError}
+                        fallback={<div class="h-20 animate-pulse rounded-lg bg-muted/40" />}
+                      >
+                        <QueryError
+                          error={directory.error}
+                          onRetry={() => void directory.refetch()}
+                        />
+                      </Show>
                     </Show>
                   }
                 >
@@ -550,20 +579,33 @@ export default function PolicyAssignmentsPage() {
             <Panel
               title="Directory groups"
               description="Policies assigned to an Entra or SCIM group apply to every linked user in it."
-              actions={
-                <Badge variant="secondary">
-                  {userGroupModes().size}
-                </Badge>
-              }
+              actions={<Badge variant="secondary">{userGroupModes().size}</Badge>}
             >
               <Show
-                when={directory.data}
+                when={settledQueryData(directory)}
                 fallback={
                   <Show
-                    when={directory.isError}
-                    fallback={<div class="h-20 animate-pulse rounded-lg bg-muted/40" />}
+                    when={directoryOpen()}
+                    fallback={
+                      <div class="flex items-center justify-between gap-3 rounded-lg border border-dashed border-border px-3 py-2.5">
+                        <p class="text-xs text-muted-foreground">
+                          Load the directory to change group assignments.
+                        </p>
+                        <Button size="xs" variant="outline" onClick={() => setDirectoryOpen(true)}>
+                          Load groups
+                        </Button>
+                      </div>
+                    }
                   >
-                    <QueryError error={directory.error} onRetry={() => void directory.refetch()} />
+                    <Show
+                      when={directory.isError}
+                      fallback={<div class="h-20 animate-pulse rounded-lg bg-muted/40" />}
+                    >
+                      <QueryError
+                        error={directory.error}
+                        onRetry={() => void directory.refetch()}
+                      />
+                    </Show>
                   </Show>
                 }
               >

@@ -532,9 +532,18 @@ export const RestrictedSoftwareDetail = Schema.Struct({
 
 export type RestrictedSoftwareDetail = typeof RestrictedSoftwareDetail.Type;
 
+/**
+ * One assignment target array is capped at the number of assignments a rule can
+ * hold, so an oversized body is rejected at the HTTP boundary instead of
+ * reaching the validator's per-target lookups.
+ */
+const RestrictedSoftwareAssignmentTargets = Schema.Array(
+  RestrictedSoftwareAssignmentTarget,
+).check(Schema.isMaxLength(RESTRICTED_SOFTWARE_LIMITS.maxAssignmentsPerRule));
+
 export const PatchRestrictedSoftwareAssignmentsRequest = Schema.Struct({
-  assign: Schema.optional(Schema.Array(RestrictedSoftwareAssignmentTarget)),
-  unassign: Schema.optional(Schema.Array(RestrictedSoftwareAssignmentTarget)),
+  assign: Schema.optional(RestrictedSoftwareAssignmentTargets),
+  unassign: Schema.optional(RestrictedSoftwareAssignmentTargets),
 });
 
 export type PatchRestrictedSoftwareAssignmentsRequest =

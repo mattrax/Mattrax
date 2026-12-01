@@ -1,6 +1,6 @@
 import { Effect } from "effect";
 import { d1HttpConfigFromEnv, d1Query } from "@mattrax/cloud-services/d1-http";
-import { makeEntitlementSync } from "@mattrax/enterprise-billing";
+import { entitlementTargetProblem, makeEntitlementSync } from "@mattrax/enterprise-billing";
 
 /**
  * Promote legacy revision-0 rows and repush every tenant entitlement.
@@ -20,11 +20,31 @@ import { makeEntitlementSync } from "@mattrax/enterprise-billing";
 const d1 = d1HttpConfigFromEnv();
 const cloudUrl = process.env.MATTRAX_CLOUD_URL?.trim();
 const servicesToken = process.env.SERVICES_TOKEN?.trim();
+const allowInsecureCloudUrl = /^(1|true|yes|on)$/i.test(
+  process.env.MATTRAX_ALLOW_INSECURE_CLOUD_URL?.trim() ?? "",
+);
 
 if (!d1 || !cloudUrl || !servicesToken) {
   console.error(
     "CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, MATTRAX_SERVICES_D1_ID, MATTRAX_CLOUD_URL and SERVICES_TOKEN are required",
   );
+  process.exit(1);
+}
+
+if (allowInsecureCloudUrl && process.env.MATTRAX_CLOUD?.trim() === "true") {
+  console.error(
+    "MATTRAX_ALLOW_INSECURE_CLOUD_URL must not be enabled for a MATTRAX_CLOUD deployment",
+  );
+  process.exit(1);
+}
+
+const targetProblem = entitlementTargetProblem(
+  cloudUrl,
+  allowInsecureCloudUrl ? { allowInsecureHttp: "development-only" } : {},
+);
+
+if (targetProblem) {
+  console.error(targetProblem);
   process.exit(1);
 }
 
@@ -34,6 +54,7 @@ const text = (value: unknown): string | undefined =>
 const sync = makeEntitlementSync({
   url: cloudUrl,
   token: servicesToken,
+  ...(allowInsecureCloudUrl ? { allowInsecureHttp: "development-only" as const } : {}),
   fetch: globalThis.fetch,
 });
 

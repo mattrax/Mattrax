@@ -26,6 +26,14 @@ import {
 /** The query surface these passes use; a transaction exposes the same methods. */
 export type DynamicGroupDb = Pick<EnterpriseDb, "select" | "insert" | "delete" | "update">;
 
+/**
+ * How long a dynamic group's `lastEvaluatedAt` stays fresh before an unchanged
+ * device check-in refreshes it. The value is shown in the group page, hover
+ * card and CLI, so it must not go stale indefinitely; writing it on every poll
+ * would make unrelated devices contend on the same tenant rows.
+ */
+export const DYNAMIC_GROUP_EVALUATED_THROTTLE_MS = 60 * 60 * 1_000;
+
 export type DynamicGroupSyncOptions = {
   /** Injectable clock. Defaults to `new Date()`. */
   readonly now?: Date;
@@ -878,7 +886,6 @@ export const syncDynamicGroupsForDevice = (
     const toAdd: string[] = [];
     const toPromote: string[] = [];
     const toRemove: string[] = [];
-    const evaluated: string[] = [];
 
     // Only "is this device a member" matters for this pass, so the map holds a
     // single id per group instead of the whole membership. Every tenant group
@@ -946,7 +953,6 @@ export const syncDynamicGroupsForDevice = (
       if (!rules || rules.version !== 1) continue;
 
       if (hasDynamicGroupConditions(rules) && dynamicGroupRulesProblem(rules) !== null) continue;
-      evaluated.push(group.id);
 
       const matches =
         !manualGroups.has(group.id) &&
@@ -1014,22 +1020,49 @@ export const syncDynamicGroupsForDevice = (
         .ignore()
         .values(toAdd.map((groupId) => ({ groupId, deviceId, source: "dynamic" as const })));
 
-    if (evaluated.length > 0)
+    // Only a membership change, or an evaluation older than the throttle
+    // window, makes a device check-in a write against the tenant's shared
+    // group rows. The device row already records liveness; stamping every
+    // evaluated group turned unrelated polling into contention on the same
+    // rows, while never stamping left the user-facing timestamp stale.
+    const changedGroups = [...new Set([...toAdd, ...toPromote, ...toRemove])];
+    const changed = new Set(changedGroups);
+
+    // Only groups the loop actually evaluated produce a result. A group with
+    // unreadable rules was skipped before evaluation, so stamping it would
+    // hide the rule problem behind a fresh "Evaluated ..." timestamp.
+    const evaluatedGroups = new Set(results.map((result) => result.groupId));
+
+    const stampedGroups = scheduled
+      .filter((group) => {
+        if (!evaluatedGroups.has(group.id)) return false;
+
+        if (changed.has(group.id)) return true;
+
+        const evaluatedAt = group.lastEvaluatedAt;
+
+        return (
+          evaluatedAt == null ||
+          now.getTime() - evaluatedAt.getTime() >= DYNAMIC_GROUP_EVALUATED_THROTTLE_MS
+        );
+      })
+      .map((group) => group.id);
+
+    if (stampedGroups.length > 0)
       yield* db
         .update(s.enterpriseGroup)
         .set({ lastEvaluatedAt: now })
         .where(
           and(
             eq(s.enterpriseGroup.organizationId, organizationId),
-            inArray(s.enterpriseGroup.id, evaluated),
+            inArray(s.enterpriseGroup.id, stampedGroups),
           ),
         );
 
     // Only the groups whose rows changed can move a parent's union. Refreshing
     // the ancestors of each keeps nested membership correct without a full
     // tenant recompute on every device check-in.
-    for (const groupId of new Set([...toAdd, ...toPromote, ...toRemove]))
-      yield* syncGroupInheritance(db, organizationId, groupId);
+    for (const groupId of changedGroups) yield* syncGroupInheritance(db, organizationId, groupId);
 
     return results;
   });

@@ -103,6 +103,8 @@ test.describe("per-user policy assignment", () => {
     // The warning explains that a user policy reaches every user of a linked device.
     await expect(page.getByText(/applies it to\s+every device linked to that user/i)).toBeVisible();
 
+    // Directory people are loaded on demand (#701).
+    await page.getByRole("button", { name: "Load people" }).click();
     const userRow = page.locator("label").filter({ hasText: directoryUser.email });
     await expect(userRow).toHaveCount(1);
     await userRow.locator("select").selectOption("include");
@@ -111,18 +113,22 @@ test.describe("per-user policy assignment", () => {
     await expect(page.getByText("Assignments saved.")).toBeVisible();
 
     await expect
-      .poll(async () => {
-        const assignments = await api<Assignments>(
-          page,
-          `/api/v1/tenants/${tenant.id}/policies/${policy.id}/assignments`,
-        );
+      .poll(
+        async () => {
+          const assignments = await api<Assignments>(
+            page,
+            `/api/v1/tenants/${tenant.id}/policies/${policy.id}/assignments`,
+          );
 
-        return assignments.users.map((user) => `${user.id}:${user.mode}`);
-      }, { timeout: 30_000 })
+          return assignments.users.map((user) => `${user.id}:${user.mode}`);
+        },
+        { timeout: 30_000 },
+      )
       .toContain(`${directoryUser.id}:include`);
 
     // The assignment survives a reload instead of only existing in local state.
     await gotoHydrated(page, `/t/${tenant.id}/policies/${policy.id}/assignments`);
+    await page.getByRole("button", { name: "Load people" }).click();
     await expect(
       page.locator("label").filter({ hasText: directoryUser.email }).locator("select"),
     ).toHaveValue("include");

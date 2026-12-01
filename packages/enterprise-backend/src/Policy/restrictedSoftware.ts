@@ -1,5 +1,5 @@
 import { DeviceId, GroupId, RestrictedSoftwareId, ViolationId } from "@mattrax/crypto";
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray } from "drizzle-orm";
 import { Effect } from "effect";
 import {
   RESTRICTED_SOFTWARE_LIMITS,
@@ -37,6 +37,9 @@ type RuleRow = typeof s.restrictedSoftware.$inferSelect;
 type ViolationRow = typeof s.restrictedSoftwareViolation.$inferSelect;
 
 const iso = (value: Date | null | undefined) => (value ? value.toISOString() : null);
+
+/** Shared empty set so a rule with no group targets allocates nothing. */
+const EMPTY_GROUP_IDS: ReadonlySet<string> = new Set();
 
 const emails = (value: RuleRow["notificationEmails"]): string[] =>
   Array.isArray(value) ? value.filter((email) => typeof email === "string") : [];
@@ -86,12 +89,24 @@ const summaries = (
         ),
       );
 
-    const devices = yield* db
-      .select({ id: s.device.id })
-      .from(s.device)
-      .where(eq(s.device.organizationId, organizationId));
-    const tenantDeviceIds = devices.map((row) => row.id);
+    const openViolations = yield* db
+      .select({
+        ruleId: s.restrictedSoftwareViolation.restrictedSoftwareId,
+        value: count(),
+      })
+      .from(s.restrictedSoftwareViolation)
+      .where(
+        and(
+          eq(s.restrictedSoftwareViolation.organizationId, organizationId),
+          inArray(s.restrictedSoftwareViolation.restrictedSoftwareId, ids),
+          eq(s.restrictedSoftwareViolation.status, "open"),
+        ),
+      )
+      .groupBy(s.restrictedSoftwareViolation.restrictedSoftwareId);
+    const openByRule = new Map(openViolations.map((row) => [row.ruleId, row.value]));
 
+    // Only the groups these rules name are read, and only devices those rules
+    // can reach are loaded. The tenant's whole fleet is never materialised.
     const groupIds = [
       ...new Set(
         assignments
@@ -99,7 +114,6 @@ const summaries = (
           .map((assignment) => assignment.targetId),
       ),
     ];
-
     const members =
       groupIds.length === 0
         ? []
@@ -107,45 +121,86 @@ const summaries = (
             .select({ groupId: s.groupDevice.groupId, deviceId: s.groupDevice.deviceId })
             .from(s.groupDevice)
             .where(inArray(s.groupDevice.groupId, groupIds));
+
+    const membersByGroup = new Map<string, string[]>();
     const groupsByDevice = new Map<string, Set<string>>();
 
     for (const member of members) {
-      const set = groupsByDevice.get(member.deviceId) ?? new Set<string>();
+      const membersOfGroup = membersByGroup.get(member.groupId) ?? [];
 
-      set.add(member.groupId);
-      groupsByDevice.set(member.deviceId, set);
+      membersOfGroup.push(member.deviceId);
+      membersByGroup.set(member.groupId, membersOfGroup);
+
+      const groupsOfDevice = groupsByDevice.get(member.deviceId) ?? new Set<string>();
+
+      groupsOfDevice.add(member.groupId);
+      groupsByDevice.set(member.deviceId, groupsOfDevice);
     }
 
-    const violations = yield* db
-      .select({
-        ruleId: s.restrictedSoftwareViolation.restrictedSoftwareId,
-        status: s.restrictedSoftwareViolation.status,
-      })
-      .from(s.restrictedSoftwareViolation)
-      .where(
-        and(
-          eq(s.restrictedSoftwareViolation.organizationId, organizationId),
-          inArray(s.restrictedSoftwareViolation.restrictedSoftwareId, ids),
-        ),
-      );
+    const directDeviceIds = [
+      ...new Set(
+        assignments
+          .filter((assignment) => assignment.targetType === "device")
+          .map((assignment) => assignment.targetId),
+      ),
+    ];
+    const candidateDeviceIds = [...new Set([...directDeviceIds, ...members.map((row) => row.deviceId)])];
+    const devices =
+      candidateDeviceIds.length === 0
+        ? []
+        : yield* db
+            .select({ id: s.device.id })
+            .from(s.device)
+            .where(
+              and(
+                eq(s.device.organizationId, organizationId),
+                inArray(s.device.id, candidateDeviceIds),
+              ),
+            );
+    const tenantDeviceIds = new Set(devices.map((row) => row.id));
 
-    const openByRule = new Map<string, number>();
+    const byRule = new Map<string, Array<(typeof assignments)[number]>>();
 
-    for (const violation of violations)
-      if (violation.status === "open")
-        openByRule.set(violation.ruleId, (openByRule.get(violation.ruleId) ?? 0) + 1);
+    for (const assignment of assignments) {
+      const own = byRule.get(assignment.restrictedSoftwareId) ?? [];
+
+      own.push(assignment);
+      byRule.set(assignment.restrictedSoftwareId, own);
+    }
 
     return rows.map((row) => {
-      const own = assignments.filter((assignment) => assignment.restrictedSoftwareId === row.id);
+      const own = byRule.get(row.id) ?? [];
+      const ownGroupIds = new Set(
+        own
+          .filter((assignment) => assignment.targetType === "group")
+          .map((assignment) => assignment.targetId),
+      );
+      const candidates = new Set(
+        own
+          .filter((assignment) => assignment.targetType === "device")
+          .map((assignment) => assignment.targetId),
+      );
+
+      for (const groupId of ownGroupIds)
+        for (const deviceId of membersByGroup.get(groupId) ?? []) candidates.add(deviceId);
 
       // Include/exclude semantics, not a raw union: an exclude-only rule has
       // zero devices, and an include plus exclude must subtract the exclusion.
-      const assignedDeviceCount = tenantDeviceIds.filter((deviceId) =>
-        restrictedSoftwareScopeApplies(own, {
-          deviceId,
-          groupIds: groupsByDevice.get(deviceId) ?? new Set(),
-        }),
-      ).length;
+      // Only this rule's candidates are considered, so the work scales with
+      // the rule's own scope rather than with the tenant's device count.
+      let assignedDeviceCount = 0;
+
+      for (const deviceId of candidates) {
+        if (!tenantDeviceIds.has(deviceId)) continue;
+
+        if (
+          restrictedSoftwareScopeApplies(own, {
+            deviceId,
+            groupIds: groupsByDevice.get(deviceId) ?? EMPTY_GROUP_IDS,
+          })
+        )
+          assignedDeviceCount += 1;
+      }
 
       return toInfo(row, {
         deviceCount: own.filter(
@@ -183,8 +238,8 @@ const loadRule = (
   organizationId: string,
   ruleId: string,
 ): Effect.Effect<RuleRow | undefined, unknown> =>
-  Effect.map(
-    db
+  Effect.gen(function* () {
+    const rows = yield* db
       .select()
       .from(s.restrictedSoftware)
       .where(
@@ -193,9 +248,10 @@ const loadRule = (
           eq(s.restrictedSoftware.organizationId, organizationId),
         ),
       )
-      .limit(1),
-    (rows) => rows[0],
-  );
+      .limit(1);
+
+    return rows[0];
+  });
 
 export const getRestrictedSoftwareDetail = (
   db: EnterpriseDb,
@@ -393,7 +449,7 @@ export const updateRestrictedSoftware = (
   | { readonly notFound: true }
   | { readonly problem: string }
   | { readonly stale: true; readonly current: RuleRow }
-  | { readonly status: "ok" },
+  | { readonly status: "ok"; readonly executableChanged: boolean },
   unknown
 > =>
   Effect.gen(function* () {
@@ -461,7 +517,20 @@ export const updateRestrictedSoftware = (
             ),
           );
 
-        return { status: "ok" as const };
+        // A name or message is embedded in the delivered `.mobileconfig`
+        // (display name, description and the agent's block message), so it is
+        // executable. Only notification recipients are pure metadata: they
+        // change nothing a device enforces, so the caller can skip the sweep.
+        const executableChanged =
+          current.name !== built.values.name ||
+          current.message !== built.values.message ||
+          current.platform !== built.values.platform ||
+          current.matchType !== built.values.matchType ||
+          current.matchValue !== built.values.matchValue ||
+          current.action !== built.values.action ||
+          current.enabled !== built.values.enabled;
+
+        return { status: "ok" as const, executableChanged };
       }),
     );
   });
@@ -488,34 +557,89 @@ export const deleteRestrictedSoftware = (
     return { deleted: true };
   });
 
-const targetExists = (
+type AssignmentTarget = {
+  readonly targetType: "device" | "group";
+  readonly targetId: string;
+  readonly mode?: "include" | "exclude";
+};
+
+/**
+ * Identity of one submitted target.
+ *
+ * Mode is part of the key so `{ mode: "include" }` and `{ mode: "exclude" }`
+ * for the same device stay distinct, matching the last-write-wins behaviour of
+ * the desired-assignment map. Repeats of the exact same target collapse.
+ */
+const assignmentTargetKey = (target: AssignmentTarget) =>
+  `${target.targetType}:${target.targetId}:${target.mode ?? "include"}`;
+
+/**
+ * Collapse repeated targets before any database work. A body is limited by the
+ * request schema, but the service is also called directly, so the same bound
+ * is enforced here and duplicates never turn into repeated lookups.
+ */
+const uniqueAssignmentTargets = (
+  targets: ReadonlyArray<AssignmentTarget>,
+): ReadonlyArray<AssignmentTarget> => {
+  const unique = new Map<string, AssignmentTarget>();
+
+  for (const target of targets) {
+    const key = assignmentTargetKey(target);
+
+    if (!unique.has(key)) unique.set(key, target);
+  }
+
+  return [...unique.values()];
+};
+
+/** First target that does not exist in the tenant, using two queries per type. */
+const missingAssignmentTarget = (
   db: EnterpriseDb,
   organizationId: string,
-  target: { readonly targetType: "device" | "group"; readonly targetId: string },
-): Effect.Effect<boolean, unknown> =>
+  targets: ReadonlyArray<AssignmentTarget>,
+): Effect.Effect<AssignmentTarget | undefined, unknown> =>
   Effect.gen(function* () {
-    if (target.targetType === "device") {
-      const [row] = yield* db
-        .select({ id: s.device.id })
-        .from(s.device)
-        .where(and(eq(s.device.organizationId, organizationId), eq(s.device.id, target.targetId)))
-        .limit(1);
+    if (targets.length === 0) return undefined;
 
-      return Boolean(row);
-    }
+    const deviceIds = [
+      ...new Set(
+        targets.flatMap((target) => (target.targetType === "device" ? [target.targetId] : [])),
+      ),
+    ];
+    const groupIds = [
+      ...new Set(
+        targets.flatMap((target) => (target.targetType === "group" ? [target.targetId] : [])),
+      ),
+    ];
 
-    const [row] = yield* db
-      .select({ id: s.enterpriseGroup.id })
-      .from(s.enterpriseGroup)
-      .where(
-        and(
-          eq(s.enterpriseGroup.organizationId, organizationId),
-          eq(s.enterpriseGroup.id, target.targetId),
-        ),
-      )
-      .limit(1);
+    const devices =
+      deviceIds.length === 0
+        ? []
+        : yield* db
+            .select({ id: s.device.id })
+            .from(s.device)
+            .where(
+              and(eq(s.device.organizationId, organizationId), inArray(s.device.id, deviceIds)),
+            );
+    const groups =
+      groupIds.length === 0
+        ? []
+        : yield* db
+            .select({ id: s.enterpriseGroup.id })
+            .from(s.enterpriseGroup)
+            .where(
+              and(
+                eq(s.enterpriseGroup.organizationId, organizationId),
+                inArray(s.enterpriseGroup.id, groupIds),
+              ),
+            );
 
-    return Boolean(row);
+    const found = {
+      device: new Set(devices.map((row) => row.id)),
+      group: new Set(groups.map((row) => row.id)),
+    };
+
+    return targets.find((target) => !found[target.targetType].has(target.targetId));
   });
 
 export const patchRestrictedSoftwareAssignments = (
@@ -529,18 +653,32 @@ export const patchRestrictedSoftwareAssignments = (
   unknown
 > =>
   Effect.gen(function* () {
+    const assign = uniqueAssignmentTargets(input.assign ?? []);
+    const unassign = uniqueAssignmentTargets(input.unassign ?? []);
+    const limit = RESTRICTED_SOFTWARE_LIMITS.maxAssignmentsPerRule;
+
+    // Resolve the rule first: an oversized body for a rule that does not exist
+    // should report the rule, not its size. One row read is not fan-out.
     const rule = yield* loadRule(db, organizationId, ruleId);
 
     if (!rule) return { notFound: true as const };
 
-    const assign = input.assign ?? [];
-    const unassign = input.unassign ?? [];
+    // Reject an impossible payload before the per-target existence queries.
+    if (assign.length > limit || unassign.length > limit)
+      return {
+        problem: `A rule can be scoped to at most ${limit} device or group targets.`,
+      };
 
-    for (const target of [...assign, ...unassign])
-      if (!(yield* targetExists(db, organizationId, target)))
-        return {
-          problem: `${target.targetType === "device" ? "Device" : "Group"} ${target.targetId} was not found in this tenant.`,
-        };
+    const missing = yield* missingAssignmentTarget(
+      db,
+      organizationId,
+      uniqueAssignmentTargets([...assign, ...unassign]),
+    );
+
+    if (missing)
+      return {
+        problem: `${missing.targetType === "device" ? "Device" : "Group"} ${missing.targetId} was not found in this tenant.`,
+      };
 
     const current = yield* db
       .select()
@@ -653,14 +791,18 @@ export const listRestrictedSoftwareViolations = (
 
     // The summary describes the whole filtered set, not the capped page. A
     // tenant with more than 500 violations would otherwise see a small number
-    // that never matches the list below it.
-    const summaryRows = yield* db
-      .select({
-        status: s.restrictedSoftwareViolation.status,
-        enforcementState: s.restrictedSoftwareViolation.enforcementState,
-      })
+    // that never matches the list below it. Two grouped counts replace
+    // materialising every matching row in JavaScript.
+    const statusCounts = yield* db
+      .select({ status: s.restrictedSoftwareViolation.status, value: count() })
       .from(s.restrictedSoftwareViolation)
-      .where(where);
+      .where(where)
+      .groupBy(s.restrictedSoftwareViolation.status);
+    const enforcementCounts = yield* db
+      .select({ enforcementState: s.restrictedSoftwareViolation.enforcementState, value: count() })
+      .from(s.restrictedSoftwareViolation)
+      .where(where)
+      .groupBy(s.restrictedSoftwareViolation.enforcementState);
 
     const ruleIds = [...new Set(rows.map((row) => row.restrictedSoftwareId))];
     const deviceIds = [...new Set(rows.map((row) => row.deviceId))];
@@ -701,14 +843,12 @@ export const listRestrictedSoftwareViolations = (
     return {
       violations,
       summary: {
-        open: summaryRows.filter((violation) => violation.status === "open").length,
-        resolved: summaryRows.filter((violation) => violation.status === "resolved").length,
-        enforced: summaryRows.filter((violation) => violation.enforcementState === "enforced")
-          .length,
-        detectionOnly: summaryRows.filter(
-          (violation) => violation.enforcementState === "detection-only",
-        ).length,
-        failed: summaryRows.filter((violation) => violation.enforcementState === "failed").length,
+        open: statusCounts.find((row) => row.status === "open")?.value ?? 0,
+        resolved: statusCounts.find((row) => row.status === "resolved")?.value ?? 0,
+        enforced: enforcementCounts.find((row) => row.enforcementState === "enforced")?.value ?? 0,
+        detectionOnly:
+          enforcementCounts.find((row) => row.enforcementState === "detection-only")?.value ?? 0,
+        failed: enforcementCounts.find((row) => row.enforcementState === "failed")?.value ?? 0,
       },
     };
   });

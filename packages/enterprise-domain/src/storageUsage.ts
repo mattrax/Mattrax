@@ -45,3 +45,10 @@ export const StorageUsageResponse = Schema.Struct({
 });
 
 export type StorageUsageResponse = typeof StorageUsageResponse.Type;
+
+/** A settings refresh may ask the server to bypass its cached scan. */
+export const StorageUsageQuery = Schema.Struct({
+  refresh: Schema.optional(Schema.Boolean),
+});
+
+export type StorageUsageQuery = typeof StorageUsageQuery.Type;

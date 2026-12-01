@@ -1,4 +1,6 @@
 import { useParams, useSearchParams } from "@solidjs/router";
+import { Option, Schema } from "effect";
+import { DeviceRow } from "@mattrax/enterprise-domain/client";
 import type { JSX } from "@solidjs/web";
 import { createContext, useContext } from "solid-js";
 import EntityHoverCard from "~/components/entity-hover-card";
@@ -88,7 +90,14 @@ export type DevicePageDeps = {
   readonly tooltip: Pick<typeof tooltip, "Tooltip" | "TooltipTrigger" | "TooltipContent">;
   readonly enterprise: typeof enterprise;
   readonly enterpriseQueries: typeof enterpriseQueries;
+  /**
+   * The device row decoder. Exposed so a test can count decode work per query
+   * version instead of inferring it from render output.
+   */
+  readonly decodeDeviceRow: (data: unknown) => DeviceRow | undefined;
 };
+
+const decodeDeviceRowSchema = Schema.decodeUnknownOption(DeviceRow);
 
 const productionDeps: DevicePageDeps = {
   router: { useParams, useSearchParams, useNavigate },
@@ -132,6 +141,7 @@ const productionDeps: DevicePageDeps = {
   },
   enterprise,
   enterpriseQueries,
+  decodeDeviceRow: (data) => Option.getOrUndefined(decodeDeviceRowSchema(data)),
 };
 
 const DevicePageDepsContext = createContext<DevicePageDeps>(productionDeps);

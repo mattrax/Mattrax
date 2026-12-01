@@ -51,6 +51,12 @@ export type Query = {
   joins?: string[];
 };
 
+/** Rows one executed select returned, recorded separately from `Query`. */
+export type SelectedRows = {
+  readonly table: string;
+  readonly rows: number;
+};
+
 // Test tables are arbitrary Drizzle mocks; the helper only reads their symbols.
 // oxlint-disable-next-line quality/no-object-parameters -- test helper receives arbitrary table mocks.
 const tableSymbol = (description: string) => (value: object) =>
@@ -110,7 +116,30 @@ const PRIMARY_KEYS = new Map<string, ReadonlyArray<string>>([
   ["device_apple", ["deviceId"]],
   ["device", ["id"]],
   ["scep_issued_certificate", ["serial"]],
+  // The audit fold's unique key. A non-coalesced row has no key and must not
+  // conflict with another null-key row.
+  ["audit_log", ["coalesceKey"]],
 ]);
+
+/** A Drizzle SQL expression, as opposed to a plain column value. */
+const isSqlExpression = (value: unknown): boolean =>
+  !!value && typeof value === "object" && Array.isArray((value as { queryChunks?: unknown }).queryChunks);
+
+/**
+ * The narrow subset of the check-in fold's `json_set` this store evaluates:
+ * increment `checkIns` and advance `lastSeenAt`. A real database runs the
+ * expression; tests only need the observable row shape.
+ */
+const foldAuditMetadata = (existing: RowValue, incoming: RowValue) => {
+  const current = (existing ?? {}) as Row;
+  const next = (incoming ?? {}) as Row;
+
+  return {
+    ...current,
+    checkIns: (typeof current.checkIns === "number" ? current.checkIns : 1) + 1,
+    lastSeenAt: next.lastSeenAt ?? current.lastSeenAt ?? null,
+  };
+};
 
 const comparable = (value: RowValue): number | string => {
   if (value instanceof Date) return value.getTime();
@@ -219,6 +248,7 @@ class SelectBuilder {
     private readonly rows: () => Row[],
     private readonly fields?: Fields,
     record?: (query: Query) => void,
+    private readonly recordRows?: (selection: SelectedRows) => void,
   ) {
     this.query = { operation: "select", table: "", joins: [] };
     record?.(this.query);
@@ -254,17 +284,30 @@ class SelectBuilder {
   }
 
   orderBy(...columns: any[]) {
-    this.order = columns
-      .map((column) => column?.queryChunks?.find((chunk: any) => chunk?.table && chunk?.name)?.name)
-      .filter((column): column is string => Boolean(column));
+    this.order = columns.flatMap((column) => {
+      const chunks = flattenChunks(column);
+      const found = chunks.find((chunk: any) => chunk?.table && chunk?.name);
+
+      if (!found) return [];
+
+      const descending = chunks.some(
+        (chunk: any) =>
+          Schema.is(Schema.String)(chunk?.value) && chunk.value.toLowerCase().trim() === "desc",
+      );
+
+      return [{ name: found.name as string, descending }];
+    });
 
     return this;
   }
 
   limit(count: number) {
     const start = this.offsetCount;
+    const rows = this.run().slice(start, start + count);
 
-    return Effect.succeed(this.execute().slice(start, start + count));
+    this.recordRows?.({ table: this.table, rows: rows.length });
+
+    return Effect.succeed(rows);
   }
 
   offset(count: number) {
@@ -278,10 +321,18 @@ class SelectBuilder {
   }
 
   private condition: any = undefined;
-  private order: string[] = [];
+  private order: Array<{ name: string; descending: boolean }> = [];
   private offsetCount = 0;
 
   private execute() {
+    const rows = this.run();
+
+    this.recordRows?.({ table: this.table, rows: rows.length });
+
+    return rows;
+  }
+
+  private run() {
     let rows: Row[] = this.rows()
       .filter((row) => row.__table === this.table)
       .map((row) => prefix(this.table, row));
@@ -311,10 +362,11 @@ class SelectBuilder {
     for (let index = this.order.length - 1; index >= 0; index--) {
       const column = this.order[index]!;
       rows.sort((left, right) => {
-        const a = comparable(columnValue(left, column));
-        const b = comparable(columnValue(right, column));
+        const a = comparable(columnValue(left, column.name));
+        const b = comparable(columnValue(right, column.name));
+        const compared = a < b ? -1 : a > b ? 1 : 0;
 
-        return a < b ? -1 : a > b ? 1 : 0;
+        return column.descending ? -compared : compared;
       });
     }
 
@@ -350,6 +402,20 @@ class SelectBuilder {
     return rows.map((row) =>
       Object.fromEntries(
         Object.entries(fields).map(([key, field]) => {
+          // A whole table selected as a named field (`{ delivery, endpoint }`)
+          // projects as a nested row, matching the production driver. A left
+          // join with no match contributes no columns, so it is undefined.
+          const nested = tableName(field);
+
+          if (nested) {
+            const prefix = `${nested}.`;
+            const entries = Object.entries(row)
+              .filter(([name]) => name.startsWith(prefix))
+              .map(([name, value]) => [name.slice(prefix.length), value]);
+
+            return [key, entries.length === 0 ? undefined : Object.fromEntries(entries)];
+          }
+
           const table = field?.table ? tableName(field.table) : undefined;
           const column = field?.name ?? key;
           const candidates = [
@@ -369,9 +435,12 @@ class SelectBuilder {
 }
 
 const columnValue = (row: Row, column: string): RowValue => {
-  const qualified = Object.keys(row).find((key) => key.endsWith(`.${column}`));
+  const camelColumn = camel(column);
+  const qualified = Object.keys(row).find(
+    (key) => key.endsWith(`.${column}`) || key.endsWith(`.${camelColumn}`),
+  );
 
-  return qualified ? row[qualified]! : (row[column] ?? row[camel(column)] ?? null);
+  return qualified ? row[qualified]! : (row[column] ?? row[camelColumn] ?? null);
 };
 
 const unprefix = (row: Row) =>
@@ -428,13 +497,21 @@ class InsertBuilder {
         (row) =>
           row.__table === this.table &&
           row !== inserted &&
-          primaryKey.every((column) => row[column] === inserted[column]),
+          primaryKey.every(
+            (column) => inserted[column] != null && row[column] === inserted[column],
+          ),
       );
 
       if (!existing) continue;
 
-      for (const [key, value] of Object.entries(config.set))
-        if (value !== undefined) existing[key] = value;
+      for (const [key, value] of Object.entries(config.set)) {
+        if (value === undefined) continue;
+
+        existing[key] =
+          key === "metadata" && isSqlExpression(value)
+            ? foldAuditMetadata(existing[key] as RowValue, inserted[key] as RowValue)
+            : value;
+      }
 
       const insertedIndex = rows.indexOf(inserted);
 
@@ -496,14 +573,20 @@ class DeleteBuilder {
 
   where(condition: any) {
     const rows = this.rows();
+    let affectedRows = 0;
 
     for (let index = rows.length - 1; index >= 0; index--) {
       const row = rows[index];
 
-      if (row.__table === this.table && matches(condition, row)) rows.splice(index, 1);
+      if (row.__table === this.table && matches(condition, row)) {
+        rows.splice(index, 1);
+        affectedRows++;
+      }
     }
 
-    return Effect.succeed([]);
+    // MySQL resolves a delete to a result header; parity here lets callers
+    // (such as the enrollment-answer claim) observe a zero-row delete.
+    return Effect.succeed({ affectedRows });
   }
 
   [Symbol.iterator]() {
@@ -526,9 +609,11 @@ export const makeDb = (initial: Partial<Store> = {}) => {
 
   const queries: Query[] = [];
   const record = (query: Query) => queries.push(query);
+  const selections: SelectedRows[] = [];
   const db = {
     store,
     queries,
+    selections,
     insert: (table: any) =>
       new InsertBuilder(() => ensure(tableName(table)), tableName(table), record),
     update: (table: any) =>
@@ -536,7 +621,12 @@ export const makeDb = (initial: Partial<Store> = {}) => {
     delete: (table: any) =>
       new DeleteBuilder(() => ensure(tableName(table)), tableName(table), record),
     select: (fields?: Fields) =>
-      new SelectBuilder(() => Object.values(store).flat(), fields, record),
+      new SelectBuilder(
+        () => Object.values(store).flat(),
+        fields,
+        record,
+        (selection) => selections.push(selection),
+      ),
     // The production Db exposes a transaction; the in-memory fake applies the
     // work directly so transactional code paths can be exercised.
     transaction: <Result>(work: (tx: any) => Result): Result => work(db),

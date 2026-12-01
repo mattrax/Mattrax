@@ -40,7 +40,7 @@ import {
   formatDeviceQueryText,
   parseDeviceQueryText,
 } from "~/lib/enterprise";
-import { WindowsActivationStatus } from "@mattrax/enterprise-domain/client";
+import { DEVICE_SEARCH_MAX_OFFSET, WindowsActivationStatus } from "@mattrax/enterprise-domain/client";
 import type {
   DeviceHealthFilter,
   DeviceHealthLevel,
@@ -74,6 +74,10 @@ import { useDevicePageDeps } from "./device-page-deps";
 const DEFAULT_PAGE_SIZE = DEVICE_LIST_DEFAULT_PAGE_SIZE;
 
 const MAX_PAGE_SIZE = DEVICE_LIST_MAX_PAGE_SIZE;
+
+/** The deepest page the device search will serve for this page size. */
+const clampPage = (page: number, size: number) =>
+  Math.min(page, Math.floor(DEVICE_SEARCH_MAX_OFFSET / Math.max(size, 1)));
 
 /** Keep the page frame visible while the first device search is in flight. */
 function DevicesTableSkeleton() {
@@ -111,10 +115,6 @@ export const route = {
           queryClient.ensureInfiniteQueryData(
             enterpriseQueries.searchDevices(tenantId, destinationSearch),
           ),
-      },
-      {
-        permission: "groups.read",
-        load: () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "group")),
       },
       {
         permission: "devices.read",
@@ -354,7 +354,11 @@ export default function DevicesPage() {
   const initialPage = () => {
     const value = Number(search().page ?? "1");
 
-    return Number.isInteger(value) && value >= 1 ? value - 1 : 0;
+    // A shared link past the offset ceiling is clamped, not sent to the API,
+    // where it would be rejected and show an empty table.
+    return Number.isInteger(value) && value >= 1
+      ? clampPage(value - 1, initialPageSize())
+      : 0;
   };
 
   const [page, setPage] = createSignal(initialPage());
@@ -704,13 +708,17 @@ export default function DevicesPage() {
       }
 
       // A shared `?page=3` link (or back/forward) restores the page index.
-      if (filters.page !== local.page) setPage(filters.page);
+      if (filters.page !== local.page) setPage(clampPage(filters.page, pageSize()));
 
       if (filters.columns !== local.columns)
         setViewColumns(filters.columns ? filters.columns.split(",").filter(Boolean) : undefined);
 
-      if (filters.pageSize !== local.pageSize)
-        setPageSize(filters.pageSize ? Number(filters.pageSize) : DEFAULT_PAGE_SIZE);
+      if (filters.pageSize !== local.pageSize) {
+        const size = filters.pageSize ? Number(filters.pageSize) : DEFAULT_PAGE_SIZE;
+
+        setPageSize(size);
+        setPage((current) => clampPage(current, size));
+      }
     },
     { defer: true },
   );
@@ -760,8 +768,10 @@ export default function DevicesPage() {
       ...filters(),
       limit: pageSize(),
       // A page deep link starts the infinite list at that page; scrolling
-      // continues from there instead of the reader losing their place.
-      offset: page() * pageSize(),
+      // continues from there instead of the reader losing their place. The
+      // offset stays inside the API's ceiling even if a page-size change made
+      // the current page index too deep.
+      offset: Math.min(page() * pageSize(), DEVICE_SEARCH_MAX_OFFSET),
     }),
   );
 
@@ -773,14 +783,19 @@ export default function DevicesPage() {
   // owner sits above the table's Loading boundary, so doing it here would hide
   // the whole Devices frame while the initial search is in flight.
   createEffect(
-    () => ({ ready: devices.isSuccess, page: page(), offset: page() * pageSize() }),
-    ({ ready, page, offset }) => {
+    () => ({
+      ready: devices.isSuccess,
+      page: page(),
+      offset: Math.min(page() * pageSize(), DEVICE_SEARCH_MAX_OFFSET),
+      requested: page() * pageSize(),
+    }),
+    ({ ready, page, offset, requested }) => {
       if (!ready || page === 0) return;
 
       const rowCount = deviceRows().length;
       const total = devices.data?.pages.at(-1)?.total ?? 0;
 
-      if (rowCount === 0 || offset >= total) setPage(0);
+      if (requested > DEVICE_SEARCH_MAX_OFFSET || rowCount === 0 || offset >= total) setPage(0);
     },
   );
 
@@ -1275,6 +1290,10 @@ export default function DevicesPage() {
 
   const total = () => devices.data?.pages.at(-1)?.total ?? 0;
 
+  // Set when the backend capped the derived-health candidate scan: the total
+  // and the pageable rows then describe only that bounded set.
+  const truncated = () => devices.data?.pages.at(-1)?.truncated ?? false;
+
   /**
    * A brand-new tenant with no filters gets the empty state's call to action.
    * The masthead repeats it, so showing both would put two identical
@@ -1364,6 +1383,15 @@ export default function DevicesPage() {
       <QueryError error={groups.error} onRetry={() => void groups.refetch()} />
 
       <Loading fallback={<DevicesTableSkeleton />}>
+        <Show when={truncated()}>
+          <p
+            role="status"
+            class="rounded-md border border-warning/25 bg-warning/[0.06] px-3 py-2 text-xs text-warning-foreground"
+          >
+            Health results are capped for large fleets, so this list and its total may be
+            incomplete. Narrow the filters to see every device.
+          </p>
+        </Show>
         <MdmServerTable<DeviceRow>
           rows={deviceRows()}
           rowNumberStart={page() * pageSize()}

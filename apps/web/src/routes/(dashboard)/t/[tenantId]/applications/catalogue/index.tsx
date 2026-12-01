@@ -13,7 +13,7 @@ import {
 } from "~/components/mdm/common";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
-import { Input } from "@mattrax/ui";
+import { Input, NativeSelect } from "@mattrax/ui";
 import { ArrowRightLeft, Package, Search, X } from "~/components/ui/app-icons";
 import { formatCatalogueVerifiedAt } from "~/lib/catalogue-date";
 import { enterpriseQueries } from "~/lib/enterprise";
@@ -70,9 +70,6 @@ const MDM_LABELS = {
 };
 
 const label = (labels: Readonly<Record<string, string>>, value: string) => labels[value] ?? value;
-
-const selectClass =
-  "h-9 w-full rounded-lg border border-input bg-transparent px-2.5 text-xs text-foreground outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 dark:bg-input/30";
 
 const platformSummary = (title: CatalogueTitle) => {
   const visible = title.platforms.slice(0, 4);
@@ -185,8 +182,7 @@ export default function SoftwareCataloguePage() {
           <div class="grid gap-3 sm:grid-cols-3">
             <label class="space-y-1">
               <span class="block text-xs font-medium text-muted-foreground">Category</span>
-              <select
-                class={selectClass}
+              <NativeSelect
                 value={category()}
                 onChange={(event) => setCategory(event.currentTarget.value)}
               >
@@ -194,14 +190,13 @@ export default function SoftwareCataloguePage() {
                 <For each={Object.entries(CATEGORY_LABELS)}>
                   {([value, label]) => <option value={value}>{label}</option>}
                 </For>
-              </select>
+              </NativeSelect>
             </label>
             <label class="space-y-1">
               <span class="block text-xs font-medium text-muted-foreground">
                 Supported platform
               </span>
-              <select
-                class={selectClass}
+              <NativeSelect
                 value={platform()}
                 onChange={(event) => setPlatform(event.currentTarget.value)}
               >
@@ -209,14 +204,13 @@ export default function SoftwareCataloguePage() {
                 <For each={Object.entries(PLATFORM_LABELS)}>
                   {([value, label]) => <option value={value}>{label}</option>}
                 </For>
-              </select>
+              </NativeSelect>
             </label>
             <label class="space-y-1">
               <span class="block text-xs font-medium text-muted-foreground">
                 Deployable with
               </span>
-              <select
-                class={selectClass}
+              <NativeSelect
                 value={mdmPlatform()}
                 onChange={(event) => setMdmPlatform(event.currentTarget.value)}
               >
@@ -224,7 +218,7 @@ export default function SoftwareCataloguePage() {
                 <For each={Object.entries(MDM_LABELS)}>
                   {([value, label]) => <option value={value}>{label}</option>}
                 </For>
-              </select>
+              </NativeSelect>
             </label>
           </div>
           <Show when={hasFilters()}>

@@ -27,7 +27,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@mattrax/ui";
-import { Input } from "@mattrax/ui";
+import { Input, NativeSelect } from "@mattrax/ui";
 import { toast } from "~/components/toast";
 import { ErrorText, Panel, QueryError } from "~/components/mdm/common";
 import TimeHoverCard from "~/components/time-hover-card";
@@ -36,9 +36,6 @@ import { preloadSettingsPage } from "~/components/settings/preload";
 import { queryClient } from "~/lib/query-client";
 import { useTenantPermissions } from "~/lib/permissions";
 import { approvalRetryFor, clearApprovalRetry } from "~/lib/approval-retry";
-
-const selectClass =
-  "h-9 w-full rounded-lg border border-input bg-surface px-2.5 text-xs text-foreground outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50";
 
 const labelClass = "text-xs font-semibold uppercase tracking-wide text-muted-foreground";
 
@@ -655,8 +652,7 @@ export default function ApprovalsSettingsPage() {
           <div class="space-y-3">
             <label class="block space-y-1">
               <span class={labelClass}>Action</span>
-              <select
-                class={selectClass}
+              <NativeSelect
                 value={formAction()}
                 disabled={editing() !== null}
                 onChange={(event) => {
@@ -671,14 +667,13 @@ export default function ApprovalsSettingsPage() {
                 <For each={APPROVAL_ACTIONS}>
                   {(action) => <option value={action}>{actionLabel(action)}</option>}
                 </For>
-              </select>
+              </NativeSelect>
             </label>
 
             <div class="grid grid-cols-2 gap-3">
               <label class="block space-y-1">
                 <span class={labelClass}>Scope</span>
-                <select
-                  class={selectClass}
+                <NativeSelect
                   value={formScopeType()}
                   disabled={!scopedAction()}
                   onChange={(event) =>
@@ -690,7 +685,7 @@ export default function ApprovalsSettingsPage() {
                       <option value={scope}>{scope[0].toUpperCase() + scope.slice(1)}</option>
                     )}
                   </For>
-                </select>
+                </NativeSelect>
               </label>
               <label class="block space-y-1">
                 <span class={labelClass}>Approvals required</span>
@@ -727,8 +722,7 @@ export default function ApprovalsSettingsPage() {
             <div class="grid grid-cols-2 gap-3">
               <label class="block space-y-1">
                 <span class={labelClass}>Approver must hold</span>
-                <select
-                  class={selectClass}
+                <NativeSelect
                   value={formApproverKind()}
                   onChange={(event) => {
                     const kind = event.currentTarget.value as "permission" | "role";
@@ -738,21 +732,20 @@ export default function ApprovalsSettingsPage() {
                 >
                   <option value="role">Built-in role</option>
                   <option value="permission">Permission</option>
-                </select>
+                </NativeSelect>
               </label>
               <label class="block space-y-1">
                 <span class={labelClass}>
                   {formApproverKind() === "role" ? "Role" : "Permission"}
                 </span>
-                <select
-                  class={selectClass}
+                <NativeSelect
                   value={formApproverValue()}
                   onChange={(event) => setFormApproverValue(event.currentTarget.value)}
                 >
                   <For each={approverValues()}>
                     {(option) => <option value={option.value}>{option.label}</option>}
                   </For>
-                </select>
+                </NativeSelect>
               </label>
             </div>
 

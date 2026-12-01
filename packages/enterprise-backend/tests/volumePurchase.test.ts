@@ -4,6 +4,7 @@ import type { Schema } from "effect";
 import { serializePlist } from "@mattrax/plist";
 import {
   assignVppLicence,
+  assignVppLicences,
   openVppToken,
   parseVppTokenUpload,
   releaseVppLicence,
@@ -347,6 +348,107 @@ describe("Apps and Books asset sync and licences", () => {
     ).rejects.toMatchObject({ kind: "no_license" });
     expect(db.store.device_vpp_assignment[0]).toMatchObject({ state: "failed" });
     expect(db.store.vpp_asset[0]).toMatchObject({ availableLicenses: 0, assignedLicenses: 5 });
+  });
+
+it("assigns a fan-out with one Apple call and one pool update", async () => {
+    const db = makeDbWithTenant();
+    const { fetchImpl, calls } = makeFetch();
+    await saveToken(db, fetchImpl);
+    seedAsset(db);
+
+    for (const index of [2, 3]) {
+      db.store.device.push({
+        id: `device-${index}`,
+        organizationId,
+        proto: "apple",
+        status: "enrolled",
+        name: `Mac ${index}`,
+        serial: `SERIAL-${index}`,
+        enrolledAt: new Date(),
+        lastSeenAt: new Date(),
+      });
+    }
+
+    const result = await runEffect(
+      assignVppLicences({
+        store: makeVppStore(db),
+        organizationId,
+        deviceIds: ["device-1", "device-2", "device-3"],
+        adamId: "361309726",
+        authSecret,
+        config: { fetch: fetchImpl },
+      }),
+    );
+
+    expect(result.failed).toEqual([]);
+    expect(result.assigned.map((entry) => entry.serial)).toEqual([
+      "SERIAL-1",
+      "SERIAL-2",
+      "SERIAL-3",
+    ]);
+
+    const associateCalls = calls.filter((call) => call.url.includes("/associate"));
+
+    expect(associateCalls).toHaveLength(1);
+    expect(JSON.parse(String(associateCalls[0]!.init?.body))).toMatchObject({
+      serialNumbers: ["SERIAL-1", "SERIAL-2", "SERIAL-3"],
+    });
+    expect(db.store.vpp_asset[0]).toMatchObject({ availableLicenses: 2, assignedLicenses: 3 });
+    expect(db.store.device_vpp_assignment).toHaveLength(3);
+
+    // A second pass is idempotent: already-assigned rows consume nothing.
+    await runEffect(
+      assignVppLicences({
+        store: makeVppStore(db),
+        organizationId,
+        deviceIds: ["device-1", "device-2", "device-3"],
+        adamId: "361309726",
+        authSecret,
+        config: { fetch: fetchImpl },
+      }),
+    );
+
+    expect(calls.filter((call) => call.url.includes("/associate"))).toHaveLength(1);
+    expect(db.store.vpp_asset[0]).toMatchObject({ availableLicenses: 2, assignedLicenses: 3 });
+    expect(db.store.device_vpp_assignment).toHaveLength(3);
+  });
+
+  it("reports the devices a short licence pool could not cover", async () => {
+    const db = makeDbWithTenant();
+    const { fetchImpl } = makeFetch();
+    await saveToken(db, fetchImpl);
+    seedAsset(db, { availableLicenses: 1, assignedLicenses: 0 });
+
+    db.store.device.push({
+      id: "device-2",
+      organizationId,
+      proto: "apple",
+      status: "enrolled",
+      name: "Mac 2",
+      serial: "SERIAL-2",
+      enrolledAt: new Date(),
+      lastSeenAt: new Date(),
+    });
+
+    const result = await runEffect(
+      assignVppLicences({
+        store: makeVppStore(db),
+        organizationId,
+        deviceIds: ["device-1", "device-2"],
+        adamId: "361309726",
+        authSecret,
+        config: { fetch: fetchImpl },
+      }),
+    );
+
+    expect(result.assigned.map((entry) => entry.deviceId)).toEqual(["device-1"]);
+    expect(result.failed).toEqual([
+      expect.objectContaining({ deviceId: "device-2", message: expect.stringMatching(/No VPP licences/) }),
+    ]);
+    expect(db.store.vpp_asset[0]).toMatchObject({ availableLicenses: 0, assignedLicenses: 1 });
+    expect(
+      db.store.device_vpp_assignment.find((row: any) => row.deviceId === "device-2"),
+    ).toMatchObject({ state: "failed" });
   });
 
   it("releases a revocable licence and returns it to the pool", async () => {

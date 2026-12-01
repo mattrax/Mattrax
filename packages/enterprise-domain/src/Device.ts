@@ -7,6 +7,7 @@ import { AutopilotDeviceInfo } from "./Autopilot.js";
 import { GroupMembershipKind } from "./Group.js";
 import { NullableString } from "./Errors.js";
 import { WindowsActivationStatus } from "./deviceInventory.js";
+import { SoftwareUpdateSummaryResponse } from "./softwareUpdates.js";
 import { WindowsFailurePhase } from "@mattrax/management-backend";
 import { canTransition, isTerminalState } from "./stateMachine.js";
 import type { TransitionTable } from "./stateMachine.js";
@@ -1222,6 +1223,11 @@ export const DeviceHealthSummaryResponse = Schema.Struct({
   reasons: Schema.Array(DeviceHealthReasonGroup),
   /** Worst devices to surface; the full list lives on the devices page. */
   devices: Schema.Array(DeviceHealthAttentionDevice),
+  /**
+   * Software-update rollup derived from the same fleet snapshot. The overview
+   * banners read both summaries from this one response.
+   */
+  software: SoftwareUpdateSummaryResponse,
 });
 
 export type DeviceHealthSummaryResponse = typeof DeviceHealthSummaryResponse.Type;

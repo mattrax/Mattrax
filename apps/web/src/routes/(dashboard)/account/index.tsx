@@ -23,7 +23,7 @@ import { Badge } from "@mattrax/ui";
 import { copyToClipboard } from "~/components/toast";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
 import { Button } from "@mattrax/ui";
-import { Input } from "@mattrax/ui";
+import { Input, NativeSelect } from "@mattrax/ui";
 import { Skeleton } from "@mattrax/ui";
 import { authClient } from "~/lib/auth";
 import { enterprise, enterpriseKeys, enterpriseQueries, meQueryOptions } from "~/lib/enterprise";
@@ -477,9 +477,6 @@ export default function AccountPage() {
     }
   };
 
-  const selectClass =
-    "h-8 w-full rounded-lg bg-card px-2.5 text-xs text-foreground outline-none transition-colors focus-visible:border-ring focus-visible:ring focus-visible:ring-ring/30";
-
   return (
     <Page class="max-w-215">
       <PageHeader
@@ -632,9 +629,8 @@ export default function AccountPage() {
                       : "No default tenant is set."
                   }
                 >
-                  <select
+                  <NativeSelect
                     id="default-tenant"
-                    class={selectClass}
                     value={defaultTenantId()}
                     disabled={defaultTenantPending()}
                     onChange={(e) => chooseDefaultTenant(e.currentTarget.value)}
@@ -645,7 +641,7 @@ export default function AccountPage() {
                         <option value={tenant.id}>{tenant.displayName ?? tenant.name}</option>
                       )}
                     </For>
-                  </select>
+                  </NativeSelect>
                 </Field>
               </div>
               <div class="flex gap-2">
@@ -907,9 +903,8 @@ export default function AccountPage() {
                 />
               </Show>
               <Field label="Tenant">
-                <select
+                <NativeSelect
                   id="token-tenant"
-                  class={selectClass}
                   value={tokenTenantId()}
                   onChange={(e) => setTokenTenantId(e.currentTarget.value)}
                 >
@@ -919,12 +914,11 @@ export default function AccountPage() {
                       <option value={tenant.id}>{tenant.displayName ?? tenant.name}</option>
                     )}
                   </For>
-                </select>
+                </NativeSelect>
               </Field>
               <Field label="Expiry">
-                <select
+                <NativeSelect
                   id="token-expiry"
-                  class={selectClass}
                   value={tokenExpiry()}
                   onChange={(e) => setTokenExpiry(e.currentTarget.value)}
                 >
@@ -932,7 +926,7 @@ export default function AccountPage() {
                   <option value="30">30 days</option>
                   <option value="90">90 days</option>
                   <option value="365">1 year</option>
-                </select>
+                </NativeSelect>
               </Field>
               <Show when={tokenError()}>
                 {(msg) => (

@@ -8,6 +8,8 @@ import { Db, schema } from "@mattrax/enterprise-core";
 import { ManagementBackend, MdmOrigin } from "@mattrax/management-backend";
 import { ManagementBackendEnterpriseLive } from "@mattrax/mdm-apple";
 import {
+  auditCoalesceBucketStart,
+  auditCoalesceKey,
   commandFailureTransition,
   declarationFailedTransition,
   defaultAuditCategory,
@@ -637,6 +639,117 @@ describe("fixed-window check-in coalescing", () => {
     expect(auditRows(db)[1].metadata).toMatchObject({ checkIns: 2 });
   });
 
+  it("folds a concurrent first check-in into the winner instead of appending", async () => {
+    const db = makeDb();
+    const base = new Date("2026-11-11T10:05:00.000Z");
+    const bucket = auditCoalesceBucketStart(base, windowMs);
+
+    // Simulate the losing insert racing a winner whose row this request did
+    // not see: the unique coalesce key makes the insert take the fold path.
+    const key = await Effect.runPromise(
+      auditCoalesceKey({
+        organizationId: "org-1",
+        action: "mdm.checkin",
+        targetType: "device",
+        targetId: "device-1",
+        deviceId: "device-1",
+        bucketStart: bucket,
+        principalId: null,
+        certificateFingerprint: null,
+        certificateSerial: null,
+        ip: null,
+      }),
+    );
+
+    db.store[tableName(schema.auditLog)] = [
+      {
+        __table: tableName(schema.auditLog),
+        id: "checkin-winner",
+        organizationId: "org-1",
+        actorAccountId: null,
+        actorEmail: "system",
+        actorType: "system",
+        category: "mdm",
+        action: "mdm.checkin",
+        targetType: "device",
+        targetId: "device-1",
+        deviceId: "device-1",
+        metadata: { checkIns: 1, firstSeenAt: base.toISOString(), lastSeenAt: base.toISOString() },
+        ip: null,
+        userAgent: null,
+        deviceCertificateFingerprint: null,
+        deviceCertificateSerial: null,
+        principalId: null,
+        protocol: "apple",
+        coalesceKey: key,
+        // The winner's row is not in the snapshot this request read, so the
+        // bucket lookup misses and the insert must converge through the key.
+        createdAt: new Date(bucket.getTime() - 1_000),
+      },
+    ];
+
+    await checkin(db, base);
+
+    expect(auditRows(db)).toHaveLength(1);
+    expect(auditRows(db)[0]).toMatchObject({
+      id: "checkin-winner",
+      coalesceKey: key,
+      metadata: { checkIns: 2 },
+    });
+    expect(auditRows(db)[0].metadata).toMatchObject({ checkIns: 2, lastSeenAt: base.toISOString() });
+  });
+
+  it("publishes one realtime notification per bucket, and none on folds", async () => {
+    const db = makeDb();
+    const base = new Date("2026-11-11T10:00:00.000Z");
+    const events = () => dbRows(db, tableName(schema.realtimeEvent));
+
+    await checkin(db, base);
+    expect(events()).toHaveLength(1);
+
+    // Folds inside the same bucket must not keep appending notifications: that
+    // is the write amplification the audit row was already folding away.
+    await checkin(db, new Date(base.getTime() + 5 * 60_000));
+    await checkin(db, new Date(base.getTime() + 10 * 60_000));
+    expect(auditRows(db)).toHaveLength(1);
+    expect(auditRows(db)[0].metadata).toMatchObject({ checkIns: 3 });
+    expect(events()).toHaveLength(1);
+
+    // The next bucket is a new row, so it notifies once more.
+    await checkin(db, new Date(base.getTime() + 15 * 60_000));
+    expect(auditRows(db)).toHaveLength(2);
+    expect(events()).toHaveLength(2);
+  });
+
+  it("still publishes every state change immediately", async () => {
+    const db = makeDb();
+    const base = new Date("2026-11-11T10:00:00.000Z");
+    const events = () => dbRows(db, tableName(schema.realtimeEvent));
+
+    const enrolled = (at: Date) =>
+      run(
+        writeSystemAudit(
+          // SAFETY: the fake store implements the select/update/insert chains.
+          db as any,
+          {
+            organizationId: "org-1",
+            action: "device.enrolled",
+            targetType: "device",
+            targetId: "device-1",
+            deviceId: "device-1",
+            protocol: "apple",
+          },
+          { now: at },
+        ),
+      );
+
+    await enrolled(base);
+    await enrolled(new Date(base.getTime() + 60_000));
+
+    expect(auditRows(db)).toHaveLength(2);
+    expect(events()).toHaveLength(2);
+  });
+
   it("keeps two devices in separate rows", async () => {
     const db = makeDb();
     const at = new Date("2026-11-11T10:00:00.000Z");
@@ -837,6 +950,65 @@ describe("failure attribution", () => {
       deviceId: "device-1",
       metadata: { attribution: "asserted" },
     });
+  });
+});
+
+describe("system audit target bounds", () => {
+  it("bounds an over-long asserted target id so the row is still written", async () => {
+    const db = makeDb();
+    const identifier = "A".repeat(256);
+
+    await run(
+      writeSystemAudit(
+        // SAFETY: the fake store implements the select/update/insert chains.
+        db as any,
+        {
+          organizationId: "org-1",
+          action: "mdm.failure",
+          targetType: "device",
+          targetId: identifier,
+          protocol: "win",
+          metadata: { phase: "wstep", code: "invalid_token" },
+        },
+      ),
+    );
+
+    const rows = rowsFor(db, "mdm.failure");
+    expect(rows).toHaveLength(1);
+    expect(rows[0].targetId).toBe("A".repeat(255));
+  });
+
+  it("uses the bounded id as the coalescing key", async () => {
+    const db = makeDb();
+    const identifier = "B".repeat(256);
+    const at = new Date("2026-11-11T10:00:00.000Z");
+
+    const write = () =>
+      run(
+        writeSystemAudit(
+          // SAFETY: the fake store implements the select/update/insert chains.
+          db as any,
+          {
+            organizationId: "org-1",
+            action: "mdm.checkin",
+            targetType: "device",
+            targetId: identifier,
+            deviceId: "device-1",
+            protocol: "apple",
+            coalesce: true,
+            metadata: { channels: ["device"] },
+          },
+          { now: at },
+        ),
+      );
+
+    await write();
+    await write();
+
+    const rows = auditRows(db).filter((row) => row.action === "mdm.checkin");
+    expect(rows).toHaveLength(1);
+    expect(rows[0].targetId).toBe("B".repeat(255));
+    expect(rows[0].metadata).toMatchObject({ checkIns: 2 });
   });
 });
 

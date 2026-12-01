@@ -70,6 +70,8 @@ const defaultTables = Object.fromEntries(
 export type TestDb = EnterpriseDb & {
   readonly store: Record<string, any[]>;
   readonly query: any;
+  /** Fail the next matching write so transaction rollback is observable. */
+  failNextWrite: (operation: WriteOperation, table: string, error?: Error) => TestDb;
 };
 
 const tableSymbol = (description: string) => (value: DrizzleTable) =>
@@ -265,6 +267,23 @@ const matchesLeaf = (sql: string, params: any[], row: Row): boolean => {
     return values.includes(rowValue(row, inList[1], inList[2]));
   }
 
+  // Column-to-column comparison, as a join's ON clause renders it.
+  const columnComparison = sql.match(
+    /^(?:"([^"]+)"\.)?"([^"]+)"\s*(=|<>|!=)\s*(?:"([^"]+)"\.)?"([^"]+)"$/i,
+  );
+
+  if (columnComparison) {
+    const left = rowValue(row, columnComparison[1], columnComparison[2]);
+    const right = rowValue(row, columnComparison[4], columnComparison[5]);
+
+    // SQL comparisons against NULL are never true.
+    if (left == null || right == null) return false;
+
+    const equal = compareComparable(comparable(left), comparable(right)) === 0;
+
+    return columnComparison[3] === "=" ? equal : !equal;
+  }
+
   const comparison = sql.match(/^(?:"([^"]+)"\.)?"([^"]+)"\s*(<=|>=|<|>|=|like)\s*\$(\d+)$/i);
 
   // Unknown leaf (e.g. a generated literal): do not exclude the row.
@@ -372,15 +391,11 @@ const project = (fields: any, row: Row) => {
 
       if (nested) {
         const prefix = `${nested}.`;
+        const entries = Object.entries(row)
+          .filter(([name]) => name.startsWith(prefix))
+          .map(([name, value]) => [name.slice(prefix.length), value]);
 
-        return [
-          key,
-          Object.fromEntries(
-            Object.entries(row)
-              .filter(([name]) => name.startsWith(prefix))
-              .map(([name, value]) => [name.slice(prefix.length), value]),
-          ),
-        ];
+        return [key, entries.length === 0 ? undefined : Object.fromEntries(entries)];
       }
 
       if (field?.table) {
@@ -401,6 +416,26 @@ const project = (fields: any, row: Row) => {
   );
 };
 
+/**
+ * Evaluate the aggregate surface grouped summaries use. `queryFor` renders a
+ * drizzle `count()` to the same SQL the production builder sends, and the fake
+ * derives the value from the bucket instead of reading a stored column.
+ */
+const aggregateValue = (field: any, rows: Row[]): RowValue | undefined => {
+  const query = queryFor(field);
+  const sql = query?.sql?.trim();
+
+  if (!sql) return undefined;
+  if (/^count\(\*\)$/i.test(sql)) return rows.length;
+
+  const distinct = /^count\(distinct\s+"([^"]+)"\."([^"]+)"\)$/i.exec(sql);
+
+  if (distinct)
+    return new Set(rows.map((row) => comparable(rowValue(row, distinct[1], distinct[2])))).size;
+
+  return undefined;
+};
+
 const prefix = (table: string, row: Row) =>
   Object.fromEntries(Object.entries(row).map(([key, value]) => [`${table}.${key}`, value]));
 
@@ -412,19 +447,27 @@ const unprefix = (row: Row) =>
     ]),
   );
 
+/** Observer for one executed select, used to prove a query stayed bounded. */
+export type SelectObserver = (table: string, rows: Row[]) => void;
+
 class SelectBuilder {
   private readonly store: Store;
   private readonly fields?: any;
+  private readonly observe?: SelectObserver;
   private table = "";
   private joined?: string;
+  private joinCondition?: any;
+  private joinKind: "inner" | "left" = "inner";
   private condition: any;
   private limitCount?: number;
   private offsetCount?: number;
   private order: Array<{ table: string; name: string; descending: boolean }> = [];
+  private group: Array<{ table: string; name: string }> = [];
 
-  constructor(store: Store, fields?: any) {
+  constructor(store: Store, fields?: any, observe?: SelectObserver) {
     this.store = store;
     this.fields = fields;
+    this.observe = observe;
   }
 
   from(table: any) {
@@ -433,8 +476,18 @@ class SelectBuilder {
     return this;
   }
 
-  innerJoin(table: any) {
+  innerJoin(table: any, condition?: any) {
     this.joined = tableName(table);
+    this.joinCondition = condition;
+    this.joinKind = "inner";
+
+    return this;
+  }
+
+  leftJoin(table: any, condition?: any) {
+    this.joined = tableName(table);
+    this.joinCondition = condition;
+    this.joinKind = "left";
 
     return this;
   }
@@ -464,6 +517,16 @@ class SelectBuilder {
     return this;
   }
 
+  groupBy(...columns: any[]) {
+    this.group = columns.flatMap((column) => {
+      const found = flattenChunks(column).find(isColumnChunk);
+
+      return found ? [{ table: columnTable(found), name: found.name }] : [];
+    });
+
+    return this;
+  }
+
   limit(count: number) {
     this.limitCount = count;
 
@@ -481,10 +544,30 @@ class SelectBuilder {
     return this;
   }
 
+  /** Aggregate a bucket of rows for `groupBy`, keeping plain selected columns. */
+  private projectGrouped(rows: Row[]) {
+    const projected = project(this.fields, rows[0]);
+
+    if (!this.fields) return projected;
+
+    for (const key of Object.keys(this.fields)) {
+      const aggregate = aggregateValue(this.fields[key], rows);
+
+      if (aggregate !== undefined) projected[key] = aggregate;
+    }
+
+    return projected;
+  }
+
   private execute() {
     let rows: Row[];
+    const singleCount =
+      this.group.length === 0 &&
+      this.fields &&
+      "value" in this.fields &&
+      Object.keys(this.fields).length === 1;
 
-    if (this.fields && "value" in this.fields && Object.keys(this.fields).length === 1) {
+    if (singleCount) {
       rows = [
         {
           value: (this.store[this.table] ?? []).filter((row) => matches(this.condition, row))
@@ -492,13 +575,28 @@ class SelectBuilder {
         },
       ];
     } else if (this.joined) {
-      rows = this.joinRows()
-        .filter((row) => matches(this.condition, row))
-        .map((row) => project(this.fields, row));
+      rows = this.joinRows().filter((row) => matches(this.condition, row));
     } else {
-      rows = (this.store[this.table] ?? [])
-        .filter((row) => matches(this.condition, row))
-        .map((row) => project(this.fields, row));
+      rows = (this.store[this.table] ?? []).filter((row) => matches(this.condition, row));
+    }
+
+    if (this.group.length > 0) {
+      const buckets = new Map<string, Row[]>();
+
+      for (const row of rows) {
+        const key = JSON.stringify(
+          this.group.map((column) => comparable(rowValue(row, column.table, column.name))),
+        );
+
+        const bucket = buckets.get(key) ?? [];
+
+        bucket.push(row);
+        buckets.set(key, bucket);
+      }
+
+      rows = [...buckets.values()].map((bucket) => this.projectGrouped(bucket));
+    } else if (!singleCount) {
+      rows = rows.map((row) => project(this.fields, row));
     }
 
     if (this.order.length > 0)
@@ -518,8 +616,11 @@ class SelectBuilder {
       });
     const start = this.offsetCount ?? 0;
     const sliced = start > 0 ? rows.slice(start) : rows;
+    const result = this.limitCount === undefined ? sliced : sliced.slice(0, this.limitCount);
 
-    return this.limitCount === undefined ? sliced : sliced.slice(0, this.limitCount);
+    this.observe?.(this.table, result);
+
+    return result;
   }
 
   [Symbol.iterator]() {
@@ -541,16 +642,27 @@ class SelectBuilder {
     const rows: Row[] = [];
 
     for (const a of left) {
+      let matched = false;
+
       for (const b of right) {
-        if (this.table === "member" && this.joined === "organization" && a.organizationId === b.id)
-          rows.push({ ...prefix(this.table, a), ...prefix(this.joined, b) });
+        const joined = { ...prefix(this.table, a), ...prefix(this.joined!, b) };
+        // Callers that predate explicit ON clauses rely on the fixed
+        // membership/account links this fake was built around.
+        const legacyMatch =
+          this.joinCondition === undefined &&
+          ((this.table === "member" &&
+            this.joined === "organization" &&
+            a.organizationId === b.id) ||
+            (this.table === "member" && this.joined === "account" && a.accountId === b.id) ||
+            (this.table === "account" && this.joined === "member" && b.accountId === a.id));
 
-        if (this.table === "member" && this.joined === "account" && a.accountId === b.id)
-          rows.push({ ...prefix(this.table, a), ...prefix(this.joined, b) });
-
-        if (this.table === "account" && this.joined === "member" && b.accountId === a.id)
-          rows.push({ ...prefix(this.table, a), ...prefix(this.joined, b) });
+        if (this.joinCondition === undefined ? legacyMatch : matches(this.joinCondition, joined)) {
+          rows.push(joined);
+          matched = true;
+        }
       }
+
+      if (!matched && this.joinKind === "left") rows.push(prefix(this.table, a));
     }
 
     return rows;
@@ -561,6 +673,21 @@ type ConflictConfig = {
   readonly target?: { readonly name?: string } | ReadonlyArray<{ readonly name?: string }>;
   readonly set?: Row;
 };
+
+type WriteOperation = "insert" | "update" | "delete";
+
+/** Returns an error to raise instead of performing the write. */
+type BeforeWrite = (operation: WriteOperation, table: string) => Error | undefined;
+
+/**
+ * Unique columns for the tables whose `INSERT … ON DUPLICATE KEY UPDATE` the
+ * fake must model. A MySQL upsert has no conflict target, so the columns come
+ * from the schema rather than the query.
+ */
+const UNIQUE_COLUMNS = new Map<string, ReadonlyArray<string>>([
+  // The audit fold's nullable unique key; null rows never conflict.
+  ["audit_log", ["coalesceKey"]],
+]);
 
 const conflictColumns = (target: ConflictConfig["target"]): string[] => {
   if (!target) return [];
@@ -573,14 +700,20 @@ const conflictColumns = (target: ConflictConfig["target"]): string[] => {
 class InsertBuilder {
   private readonly store: Store;
   private readonly table: string;
+  private readonly beforeWrite: BeforeWrite;
   private rows: Row[] = [];
 
-  constructor(store: Store, table: string) {
+  constructor(store: Store, table: string, beforeWrite: BeforeWrite) {
     this.store = store;
     this.table = table;
+    this.beforeWrite = beforeWrite;
   }
 
   values(value: Row | Row[]) {
+    const failure = this.beforeWrite("insert", this.table);
+
+    if (failure) throw failure;
+
     this.rows = Array.isArray(value) ? value : [value];
     this.rows = this.rows.map((row) => ({ ...row }));
     this.store[this.table].push(...this.rows);
@@ -611,11 +744,14 @@ class InsertBuilder {
   }
 
   onDuplicateKeyUpdate(config: ConflictConfig) {
-    return this.onConflictDoUpdate(config);
+    return this.upsert(config, [...(UNIQUE_COLUMNS.get(this.table) ?? [])]);
   }
 
   onConflictDoUpdate(config: ConflictConfig) {
-    const columns = conflictColumns(config.target);
+    return this.upsert(config, conflictColumns(config.target));
+  }
+
+  private upsert(config: ConflictConfig, columns: ReadonlyArray<string>) {
     const set = config.set ?? {};
 
     if (columns.length === 0) return this;
@@ -623,13 +759,21 @@ class InsertBuilder {
     const inserted = new Set(this.rows);
 
     for (const row of this.rows) {
+      if (columns.some((column) => row[column] == null)) continue;
+
       const existing = this.store[this.table].find(
-        (other) => !inserted.has(other) && columns.every((column) => other[column] === row[column]),
+        (other) =>
+          !inserted.has(other) && columns.every((column) => other[column] === row[column]),
       );
 
       if (!existing) continue;
 
-      Object.assign(existing, set);
+      for (const [key, value] of Object.entries(set)) {
+        if (value === undefined) continue;
+
+        existing[key] = resolveSqlValue(value, existing, key, row);
+      }
+
       this.store[this.table] = this.store[this.table].filter((other) => other !== row);
     }
     this.rows = this.rows.filter((row) => this.store[this.table].includes(row));
@@ -646,11 +790,22 @@ class InsertBuilder {
   }
 }
 
-/** Resolve the arithmetic SQL expressions the billing code uses in `set`. */
+/** The JSON object stored in a `json` column (or an empty one). */
+const jsonObject = (value: RowValue | undefined): Row =>
+  value && typeof value === "object" && !Array.isArray(value) && !(value instanceof Date)
+    ? (value as Row)
+    : {};
+
+/**
+ * Resolve the SQL expressions used in `set`: the billing arithmetic and the
+ * check-in fold's `json_set` (increment `checkIns`, advance `lastSeenAt`).
+ * `incoming` is the row the upsert tried to insert.
+ */
 const resolveSqlValue = (
   value: RowValue | undefined,
   row: Row,
   fallbackKey: string,
+  incoming?: Row,
 ): RowValue | undefined => {
   if (value === null || typeof value !== "object" || Array.isArray(value) || value instanceof Date)
     return value;
@@ -658,6 +813,27 @@ const resolveSqlValue = (
   const chunks = (value as { readonly queryChunks?: ReadonlyArray<unknown> }).queryChunks;
 
   if (!chunks) return value;
+
+  const text = chunks
+    .map((chunk) => {
+      if (isColumnChunk(chunk)) return "";
+
+      const literal = (chunk as { readonly value?: unknown }).value;
+
+      return typeof literal === "string" ? literal : "";
+    })
+    .join("");
+
+  if (text.includes("json_set")) {
+    const current = jsonObject(row[fallbackKey]);
+    const next = jsonObject(incoming?.[fallbackKey]);
+
+    return {
+      ...current,
+      checkIns: (typeof current.checkIns === "number" ? current.checkIns : 1) + 1,
+      lastSeenAt: next.lastSeenAt ?? current.lastSeenAt ?? null,
+    };
+  }
 
   let base: RowValue | undefined;
   let delta = 0;
@@ -682,13 +858,15 @@ const resolveSqlValue = (
 class UpdateBuilder {
   private readonly store: Store;
   private readonly table: string;
+  private readonly beforeWrite: BeforeWrite;
   private patch: Row = {};
   private condition: unknown;
   private returnRows = false;
 
-  constructor(store: Store, table: string) {
+  constructor(store: Store, table: string, beforeWrite: BeforeWrite) {
     this.store = store;
     this.table = table;
+    this.beforeWrite = beforeWrite;
   }
 
   set(value: Row) {
@@ -710,6 +888,10 @@ class UpdateBuilder {
   }
 
   private execute() {
+    const failure = this.beforeWrite("update", this.table);
+
+    if (failure) throw failure;
+
     const updated: Row[] = [];
 
     for (const row of this.store[this.table]) {
@@ -743,13 +925,15 @@ class UpdateBuilder {
 class DeleteBuilder {
   private readonly store: Store;
   private readonly table: string;
+  private readonly beforeWrite: BeforeWrite;
   private condition: any;
   private limitCount?: number;
   private returnRows = false;
 
-  constructor(store: Store, table: string) {
+  constructor(store: Store, table: string, beforeWrite: BeforeWrite) {
     this.store = store;
     this.table = table;
+    this.beforeWrite = beforeWrite;
   }
 
   where(condition: any) {
@@ -775,6 +959,10 @@ class DeleteBuilder {
     // RETURNING clause was requested. Keeping that shape lets chunk-bound
     // maintenance tests observe the same termination condition as MySQL.
     return Effect.sync(() => {
+      const failure = this.beforeWrite("delete", this.table);
+
+      if (failure) throw failure;
+
       const matching = (this.store[this.table] ?? []).filter((row) => matches(this.condition, row));
       const removed = this.limitCount === undefined ? matching : matching.slice(0, this.limitCount);
       const removedSet = new Set(removed);
@@ -789,6 +977,7 @@ class DeleteBuilder {
 export const makeDb = (
   initial: Partial<Store> = {},
   tables: Record<string, DrizzleTable> = defaultTables,
+  observe?: SelectObserver,
 ): TestDb => {
   const store: Store = Object.fromEntries(
     Object.values(tables).map((table) => [tableName(table), []]),
@@ -809,13 +998,39 @@ export const makeDb = (
     ]),
   );
 
+  const failures: Array<{ operation: WriteOperation; table: string; error: Error }> = [];
+  const beforeWrite: BeforeWrite = (operation, table) => {
+    const index = failures.findIndex(
+      (rule) => rule.operation === operation && rule.table === table,
+    );
+
+    if (index === -1) return undefined;
+
+    return failures.splice(index, 1)[0]!.error;
+  };
+
   const db: any = {
     store,
     query,
-    insert: (table: any) => new InsertBuilder(store, tableName(table)),
-    update: (table: any) => new UpdateBuilder(store, tableName(table)),
-    delete: (table: any) => new DeleteBuilder(store, tableName(table)),
-    select: (fields?: any) => new SelectBuilder(store, fields),
+    insert: (table: any) => new InsertBuilder(store, tableName(table), beforeWrite),
+    update: (table: any) => new UpdateBuilder(store, tableName(table), beforeWrite),
+    delete: (table: any) => new DeleteBuilder(store, tableName(table), beforeWrite),
+    select: (fields?: any) => new SelectBuilder(store, fields, observe),
+    // The fake cannot execute arbitrary SQL. A caller that wants the set-based
+    // policy aggregate must opt in explicitly; otherwise it uses the resolver.
+    execute: () => {
+      throw new Error("raw SQL not supported by the in-memory test store");
+    },
+    /** Fail the next matching write so transaction rollback is observable. */
+    failNextWrite: (operation: WriteOperation, table: string, error?: Error) => {
+      failures.push({
+        operation,
+        table,
+        error: error ?? new Error(`Injected ${operation} failure for ${table}`),
+      });
+
+      return db;
+    },
     // The production Db wraps this work in one transaction. The fake runs it
     // eagerly but restores the previous rows if it fails, so rollback paths are
     // observable without a database.

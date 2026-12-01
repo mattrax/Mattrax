@@ -438,6 +438,7 @@ export {
   runCredentialIssuanceSweep,
   runDashboardReportSweep,
   runEmailOutboxSweep,
+  runEntraConsentCleanupSweep,
   runFleetMigrationSweep,
   runGroupMembershipSweep,
   runInvitationExpirySweep,
@@ -461,6 +462,9 @@ export type {
   BillingUsageSweepOptions,
   BillingUsageSweepResult,
   CommandSweepOptions,
+  EntraConsentCleanupSweepOptions,
+  EntraConsentCleanupSweepResult,
+  EntraConsentRevocationOutcome,
   CommandSweepResult,
   CredentialAlertRecipient,
   CredentialAlertSweepOptions,
@@ -595,6 +599,8 @@ export type {
   ScheduledGoogleSyncResult,
 } from "@mattrax/google-workspace";
 
+export { claimEnrollmentAnswers } from "@mattrax/mdm-core";
+
 export { syncDirectoryGroup, syncDirectoryGroupsForTenant } from "@mattrax/mdm-core";
 
 export type { DirectoryGroupSyncOptions, DirectoryGroupSyncResult } from "@mattrax/mdm-core";
@@ -679,7 +685,6 @@ export {
   attributeCsvHeaders,
   attributeDefinitionRow,
   attributeValuesProblem,
-  claimEnrollmentAnswers,
   collectScriptAttributeValues,
   definitionInputProblem,
   listAttributeDefinitions,
@@ -721,6 +726,7 @@ export {
 } from "./Policy/dashboardQuery.ts";
 
 export {
+  deviceQueryNeedsApplications,
   loadDeviceSnapshots,
   rowDeviceHealth,
   runDashboardQuery,
@@ -888,7 +894,13 @@ export {
   TenantRestoreError,
 } from "./Tenant/tenantRestore.ts";
 
-export { collectTenantStorageUsage, STORAGE_SCAN_MAX_OBJECTS } from "./Tenant/storageUsage.ts";
+export {
+  collectTenantStorageUsage,
+  StorageUsageCache,
+  STORAGE_SCAN_MAX_OBJECTS,
+  STORAGE_USAGE_CACHE_TTL_MS,
+  type StorageUsageCacheOptions,
+} from "./Tenant/storageUsage.ts";
 
 export {
   teardownTenant,

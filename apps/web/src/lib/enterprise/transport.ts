@@ -19,7 +19,7 @@ import {
   WebhookId,
   WidgetId,
 } from "@mattrax/crypto";
-import { Effect, Option, Schema } from "effect";
+import { Context, Effect, Option, Schema } from "effect";
 import {
   HttpBody,
   HttpClient,
@@ -27,6 +27,7 @@ import {
   HttpClientResponse,
   HttpMethod,
 } from "effect/http";
+import { createClientCache } from "./client-cache";
 import { HttpApiClient } from "effect/http-api";
 import { approvalHeaders } from "~/lib/approval-retry";
 import type { ApprovalRetryInput } from "~/lib/approval-retry";
@@ -49,6 +50,59 @@ import {
 import type { DeviceSearchQuery } from "@mattrax/enterprise-domain/client";
 
 type RouteParam = string | undefined;
+
+/** The headers and origin for one request, scoped to the calling fiber. */
+type EnterpriseRequestHeadersService = {
+  readonly headers: Readonly<Record<string, string>>;
+  readonly origin?: string;
+};
+
+const EMPTY_REQUEST_HEADERS: EnterpriseRequestHeadersService = { headers: {} };
+
+/**
+ * Request headers travel through the fiber context rather than the client
+ * options. A cached client is shared by every call, but a call's cookie and
+ * step-up grant must never leak into a concurrent one.
+ */
+const EnterpriseRequestHeaders = Context.Reference<EnterpriseRequestHeadersService>(
+  "@mattrax/web/EnterpriseRequestHeaders",
+  { defaultValue: () => EMPTY_REQUEST_HEADERS },
+);
+
+/**
+ * Apply the current fiber's headers (and CSRF/origin) to every request.
+ *
+ * The request runs inside the fiber `endpointWith` scopes, so reading the
+ * reference here needs no provider argument and cannot silently omit the
+ * caller's cookie or step-up grant.
+ */
+const withRequestHeaders = (transport: HttpClient.HttpClient): HttpClient.HttpClient =>
+  HttpClient.make((request, _url, _signal, fiber) => {
+    const current = fiber.getRef(EnterpriseRequestHeaders);
+
+    return transport.execute(
+      HttpClientRequest.setHeaders(request, {
+        ...current.headers,
+        ...enterpriseSecurityHeaders(request.method, current.origin),
+      }),
+    );
+  });
+
+/**
+ * One constructed client per resolved transport and base URL. Headers are not
+ * part of the cache key because they are not baked into the client: the
+ * transport wrapper reads them per request from the fiber context.
+ *
+ * Keying on the resolved transport (which `webHttpClientLayer` now supplies
+ * as a module singleton, and test layers supply as a constant) means a client
+ * can never outlive the transport it was built for. A layer that creates a
+ * fresh stateful transport per provide simply misses the cache rather than
+ * reusing request #1's state.
+ */
+const enterpriseClientCache = createClientCache();
+const scriptClientCache = createClientCache();
+const migrationClientCache = createClientCache();
+const restrictedSoftwareClientCache = createClientCache();
 
 type EndpointPromise<A, E> = Promise<A> & { readonly __error?: E };
 
@@ -98,26 +152,21 @@ type ScriptApiClient = Effect.Success<ReturnType<typeof scriptClientEffect>>["Sc
  * Migration cohorts are their own HttpApi, like scripts, so the main contract's
  * generated client type stays within TypeScript's declaration-size limit.
  */
-const migrationClientEffect = (
-  headers: Readonly<Record<string, string>>,
-  context: EnterpriseRequestContext = {},
-) => {
-  const event = requestEventOf(context);
-  const origin = enterpriseRequestOrigin(context);
-  const baseUrl = event
-    ? new URL("/", event.request.url).toString()
-    : (globalThis.location?.origin ?? "/");
+const migrationClientEffect = (context: EnterpriseRequestContext = {}) => {
+  // Resolve the origin while the SSR request context is still current; the
+  // effect below may run on a different tick.
+  const baseUrl = clientBaseUrl(context);
 
-  return HttpApiClient.make(fleetMigrationHttpApi, {
-    baseUrl,
-    transformClient: (client) =>
-      HttpClient.mapRequest((request) =>
-        HttpClientRequest.setHeaders(request, {
-          ...headers,
-          ...enterpriseSecurityHeaders(request.method, origin),
-        }),
-      )(client),
-  });
+  return Effect.map(HttpClient.HttpClient, (transport) =>
+    migrationClientCache(transport, baseUrl, () =>
+      Effect.runSync(
+        HttpApiClient.make(fleetMigrationHttpApi, {
+          baseUrl,
+          transformClient: withRequestHeaders,
+        }).pipe(Effect.provideService(HttpClient.HttpClient, transport)),
+      ),
+    ),
+  );
 };
 
 type FleetMigrationApiClient = Effect.Success<
@@ -188,75 +237,59 @@ const enterpriseRequestOrigin = (context: EnterpriseRequestContext = {}) => {
   return event ? new URL(event.request.url).origin : undefined;
 };
 
-const clientEffect = (
-  headers: Readonly<Record<string, string>>,
-  context: EnterpriseRequestContext = {},
-) => {
+/** Origin-relative on the server so the request's own host is used. */
+const clientBaseUrl = (context: EnterpriseRequestContext = {}) => {
   const event = requestEventOf(context);
-  const origin = enterpriseRequestOrigin(context);
-  const baseUrl = event
-    ? new URL("/", event.request.url).toString()
-    : (globalThis.location?.origin ?? "/");
 
-  return makeEnterpriseClient({
-    baseUrl,
-    transformClient: (client) =>
-      HttpClient.mapRequest((request) =>
-        HttpClientRequest.setHeaders(request, {
-          ...headers,
-          ...enterpriseSecurityHeaders(request.method, origin),
-        }),
-      )(client),
-  });
+  return event ? new URL("/", event.request.url).toString() : (globalThis.location?.origin ?? "/");
+};
+
+const clientEffect = (context: EnterpriseRequestContext = {}) => {
+  const baseUrl = clientBaseUrl(context);
+
+  return Effect.map(HttpClient.HttpClient, (transport) =>
+    enterpriseClientCache(transport, baseUrl, () =>
+      Effect.runSync(
+        makeEnterpriseClient({ baseUrl, transformClient: withRequestHeaders }).pipe(
+          Effect.provideService(HttpClient.HttpClient, transport),
+        ),
+      ),
+    ),
+  );
 };
 
 /**
  * Scripts are their own HttpApi so the main contract's generated client type
  * stays within TypeScript's declaration-size limit.
  */
-const scriptClientEffect = (
-  headers: Readonly<Record<string, string>>,
-  context: EnterpriseRequestContext = {},
-) => {
-  const event = requestEventOf(context);
-  const origin = enterpriseRequestOrigin(context);
-  const baseUrl = event
-    ? new URL("/", event.request.url).toString()
-    : (globalThis.location?.origin ?? "/");
+const scriptClientEffect = (context: EnterpriseRequestContext = {}) => {
+  const baseUrl = clientBaseUrl(context);
 
-  return HttpApiClient.make(scriptHttpApi, {
-    baseUrl,
-    transformClient: (client) =>
-      HttpClient.mapRequest((request) =>
-        HttpClientRequest.setHeaders(request, {
-          ...headers,
-          ...enterpriseSecurityHeaders(request.method, origin),
-        }),
-      )(client),
-  });
+  return Effect.map(HttpClient.HttpClient, (transport) =>
+    scriptClientCache(transport, baseUrl, () =>
+      Effect.runSync(
+        HttpApiClient.make(scriptHttpApi, { baseUrl, transformClient: withRequestHeaders }).pipe(
+          Effect.provideService(HttpClient.HttpClient, transport),
+        ),
+      ),
+    ),
+  );
 };
 
 /** Restricted software is its own contract for the same declaration-size reason. */
-const restrictedSoftwareClientEffect = (
-  headers: Readonly<Record<string, string>>,
-  context: EnterpriseRequestContext = {},
-) => {
-  const event = requestEventOf(context);
-  const origin = enterpriseRequestOrigin(context);
-  const baseUrl = event
-    ? new URL("/", event.request.url).toString()
-    : (globalThis.location?.origin ?? "/");
+const restrictedSoftwareClientEffect = (context: EnterpriseRequestContext = {}) => {
+  const baseUrl = clientBaseUrl(context);
 
-  return HttpApiClient.make(restrictedSoftwareHttpApi, {
-    baseUrl,
-    transformClient: (client) =>
-      HttpClient.mapRequest((request) =>
-        HttpClientRequest.setHeaders(request, {
-          ...headers,
-          ...enterpriseSecurityHeaders(request.method, origin),
-        }),
-      )(client),
-  });
+  return Effect.map(HttpClient.HttpClient, (transport) =>
+    restrictedSoftwareClientCache(transport, baseUrl, () =>
+      Effect.runSync(
+        HttpApiClient.make(restrictedSoftwareHttpApi, {
+          baseUrl,
+          transformClient: withRequestHeaders,
+        }).pipe(Effect.provideService(HttpClient.HttpClient, transport)),
+      ),
+    ),
+  );
 };
 
 /**
@@ -305,14 +338,13 @@ const runEndpoint = <A>(
 
 function endpointWith<Client, A, E>(
   makeClient: (
-    headers: Readonly<Record<string, string>>,
     context: EnterpriseRequestContext,
   ) => Effect.Effect<Client, never, HttpClient.HttpClient>,
   call: (api: Client) => Effect.Effect<A, E, never>,
   options: EndpointStepUp = { stepUp: false },
 ): EndpointPromise<A, E | EnterpriseBadRequest> {
   const attempt = (grant?: string, approval?: ApprovalRetryInput) => {
-    const effect = makeClient(enterpriseRequestHeaders(grant, approval, options), options).pipe(
+    const effect = makeClient(options).pipe(
       Effect.flatMap((api) =>
         Effect.try({
           try: () => call(api),
@@ -324,9 +356,17 @@ function endpointWith<Client, A, E>(
       ),
     );
 
+    // Headers are scoped to this call's fiber: a cached client is shared, but
+    // its cookies and step-up grant never are.
     // SAFETY: the assertion restores the generic success type the client erases.
     return Effect.runPromise(
-      effect.pipe(Effect.provide(options.transport ?? webHttpClientLayer)),
+      effect.pipe(
+        Effect.provideService(EnterpriseRequestHeaders, {
+          headers: enterpriseRequestHeaders(grant, approval, options),
+          origin: enterpriseRequestOrigin(options),
+        }),
+        Effect.provide(options.transport ?? webHttpClientLayer),
+      ),
     ) as Promise<A>;
   };
 
@@ -398,8 +438,8 @@ function endpoint<A, E>(
   options: EndpointStepUp = { stepUp: false },
 ): EndpointPromise<A, E | EnterpriseBadRequest> {
   return endpointWith(
-    (headers, context) =>
-      Effect.map(clientEffect(headers, context), (client) => ({
+    (context) =>
+      Effect.map(clientEffect(context), (client) => ({
         ...client.EnterpriseApi,
         ...client.EnterpriseApplication,
         ...client.EnterpriseSoftwareCatalogue,
@@ -420,8 +460,7 @@ function accountEndpoint<A, E>(
   options: EndpointStepUp = { stepUp: false },
 ): EndpointPromise<A, E | EnterpriseBadRequest> {
   return endpointWith(
-    (headers, context) =>
-      Effect.map(clientEffect(headers, context), (client) => client.EnterpriseAccount),
+    (context) => Effect.map(clientEffect(context), (client) => client.EnterpriseAccount),
     call,
     options,
   );
@@ -432,8 +471,7 @@ function attributeEndpoint<A, E>(
   options: EndpointStepUp = { stepUp: false },
 ): EndpointPromise<A, E | EnterpriseBadRequest> {
   return endpointWith(
-    (headers, context) =>
-      Effect.map(clientEffect(headers, context), (client) => client.EnterpriseAttribute),
+    (context) => Effect.map(clientEffect(context), (client) => client.EnterpriseAttribute),
     call,
     options,
   );
@@ -443,8 +481,7 @@ function dashboardEndpoint<A, E>(
   call: (api: EnterpriseDashboardClient) => Effect.Effect<A, E, never>,
 ): EndpointPromise<A, E | EnterpriseBadRequest> {
   return endpointWith(
-    (headers, context) =>
-      Effect.map(clientEffect(headers, context), (client) => client.EnterpriseDashboard),
+    (context) => Effect.map(clientEffect(context), (client) => client.EnterpriseDashboard),
     call,
   );
 }
@@ -454,8 +491,7 @@ function userEndpoint<A, E>(
   options: EndpointStepUp = { stepUp: false },
 ): EndpointPromise<A, E | EnterpriseBadRequest> {
   return endpointWith(
-    (headers, context) =>
-      Effect.map(clientEffect(headers, context), (client) => client.EnterpriseUser),
+    (context) => Effect.map(clientEffect(context), (client) => client.EnterpriseUser),
     call,
     options,
   );
@@ -466,8 +502,7 @@ function identityEndpoint<A, E>(
   options: EndpointStepUp = { stepUp: false },
 ): EndpointPromise<A, E | EnterpriseBadRequest> {
   return endpointWith(
-    (headers, context) =>
-      Effect.map(clientEffect(headers, context), (client) => client.EnterpriseIdentity),
+    (context) => Effect.map(clientEffect(context), (client) => client.EnterpriseIdentity),
     call,
     options,
   );
@@ -477,8 +512,7 @@ function softwareUpdateEndpoint<A, E>(
   call: (api: EnterpriseSoftwareUpdateClient) => Effect.Effect<A, E, never>,
 ): EndpointPromise<A, E | EnterpriseBadRequest> {
   return endpointWith(
-    (headers, context) =>
-      Effect.map(clientEffect(headers, context), (client) => client.EnterpriseSoftwareUpdate),
+    (context) => Effect.map(clientEffect(context), (client) => client.EnterpriseSoftwareUpdate),
     call,
   );
 }
@@ -488,8 +522,7 @@ function osPolicyEndpoint<A, E>(
   options: EndpointStepUp = { stepUp: false },
 ): EndpointPromise<A, E | EnterpriseBadRequest> {
   return endpointWith(
-    (headers, context) =>
-      Effect.map(clientEffect(headers, context), (client) => client.EnterpriseOsPolicy),
+    (context) => Effect.map(clientEffect(context), (client) => client.EnterpriseOsPolicy),
     call,
     options,
   );
@@ -500,8 +533,7 @@ function cutoverEndpoint<A, E>(
   options: EndpointStepUp = { stepUp: false },
 ): EndpointPromise<A, E | EnterpriseBadRequest> {
   return endpointWith(
-    (headers, context) =>
-      Effect.map(clientEffect(headers, context), (client) => client.EnterpriseCutover),
+    (context) => Effect.map(clientEffect(context), (client) => client.EnterpriseCutover),
     call,
     options,
   );
@@ -511,8 +543,7 @@ function listEndpoint<A, E>(
   call: (api: EnterpriseListClient) => Effect.Effect<A, E, never>,
 ): EndpointPromise<A, E | EnterpriseBadRequest> {
   return endpointWith(
-    (headers, context) =>
-      Effect.map(clientEffect(headers, context), (client) => client.EnterpriseList),
+    (context) => Effect.map(clientEffect(context), (client) => client.EnterpriseList),
     call,
   );
 }
@@ -521,8 +552,7 @@ function windowsEndpoint<A, E>(
   call: (api: EnterpriseWindowsClient) => Effect.Effect<A, E, never>,
 ): EndpointPromise<A, E | EnterpriseBadRequest> {
   return endpointWith(
-    (headers, context) =>
-      Effect.map(clientEffect(headers, context), (client) => client.EnterpriseWindows),
+    (context) => Effect.map(clientEffect(context), (client) => client.EnterpriseWindows),
     call,
   );
 }
@@ -532,8 +562,7 @@ function migrationEndpoint<A, E>(
   options: EndpointStepUp = { stepUp: false },
 ): EndpointPromise<A, E | EnterpriseBadRequest> {
   return endpointWith(
-    (headers, context) =>
-      Effect.map(migrationClientEffect(headers, context), (client) => client.FleetMigration),
+    (context) => Effect.map(migrationClientEffect(context), (client) => client.FleetMigration),
     call,
     options,
   );
@@ -548,11 +577,8 @@ function restrictedSoftwareEndpoint<A, E>(
   options: EndpointStepUp = { stepUp: false },
 ): EndpointPromise<A, E | EnterpriseBadRequest> {
   return endpointWith(
-    (headers, context) =>
-      Effect.map(
-        restrictedSoftwareClientEffect(headers, context),
-        (client) => client.RestrictedSoftwareApi,
-      ),
+    (context) =>
+      Effect.map(restrictedSoftwareClientEffect(context), (client) => client.RestrictedSoftwareApi),
     call,
     options,
   );
@@ -563,8 +589,7 @@ function scriptEndpoint<A, E>(
   options: EndpointStepUp = { stepUp: false },
 ): EndpointPromise<A, E | EnterpriseBadRequest> {
   return endpointWith(
-    (headers, context) =>
-      Effect.map(scriptClientEffect(headers, context), (client) => client.ScriptApi),
+    (context) => Effect.map(scriptClientEffect(context), (client) => client.ScriptApi),
     call,
     options,
   );

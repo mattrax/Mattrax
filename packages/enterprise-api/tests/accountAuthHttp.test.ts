@@ -1,20 +1,24 @@
 import { Effect, Layer } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { Db } from "@mattrax/enterprise-core";
 import {
   EnterpriseAuth,
+  EnterpriseForbidden,
   EnterpriseService,
   enterpriseAccountApi,
   enterpriseApi,
+  enterpriseWindowsApi,
 } from "@mattrax/enterprise-domain";
 import { makeEnterpriseAuthLive } from "@mattrax/enterprise-backend";
 import { signStepUpGrant } from "../../enterprise-backend/src/Account/stepUp.ts";
+import { resetSessionContextCache } from "../../enterprise-backend/src/Account/sessions.ts";
 import {
   createEnterpriseService,
   enterpriseAccountHandlers,
   enterpriseHandlers,
+  enterpriseWindowsHandlers,
 } from "@mattrax/enterprise-api";
 import {
   makeDb,
@@ -28,6 +32,9 @@ import { enterpriseSecurityHeaders } from "../../../apps/web/src/lib/enterprise-
 const origin = "https://enterprise.test";
 const authSecret = "account-auth-http-test-secret";
 const email = "owner@example.com";
+
+// Sign-in capture is cached in module state so it can survive requests.
+beforeEach(() => resetSessionContextCache());
 
 const sha256Hex = async (value: string) =>
   Array.from(
@@ -73,7 +80,7 @@ const apiTokenRow = async (raw: string) => ({
   updatedAt: new Date(),
 });
 
-const oauthRows = async (raw: string) => {
+const oauthRows = async (raw: string, scopes: ReadonlyArray<string> = ["mcp"]) => {
   const now = new Date();
 
   return {
@@ -91,7 +98,7 @@ const oauthRows = async (raw: string) => {
         id: "connection-1",
         accountId: "user-1",
         clientId: "client-1",
-        scopes: ["mcp"],
+        scopes: [...scopes],
         lastUsedAt: null,
         lastAction: null,
         requestCount: 0,
@@ -124,6 +131,7 @@ const makeAuthHandler = async (
   options: {
     readonly credential?: "session" | "read-token" | "oauth";
     readonly tenant?: boolean;
+    readonly oauthScopes?: ReadonlyArray<string>;
   } = {},
 ) => {
   const now = new Date();
@@ -132,11 +140,20 @@ const makeAuthHandler = async (
   const db = makeDb({
     account: [accountRow()],
     account_api_token: options.credential === "read-token" ? [await apiTokenRow(rawToken)] : [],
-    ...(options.credential === "oauth" ? await oauthRows(rawOAuthToken) : {}),
+    ...(options.credential === "oauth"
+      ? await oauthRows(rawOAuthToken, options.oauthScopes)
+      : {}),
     ...(options.tenant
       ? {
           organization: [
-            { id: "tenant-1", name: "Acme", slug: "acme", createdAt: now, updatedAt: now },
+            {
+              id: "tenant-1",
+              name: "Acme",
+              slug: "acme",
+              requireMfa: false,
+              createdAt: now,
+              updatedAt: now,
+            },
           ],
           member: [
             {
@@ -199,13 +216,21 @@ const makeAuthHandler = async (
       authSecret,
     }),
   );
-  const api = HttpApi.make("AccountAuthHttpTest").add(enterpriseApi).add(enterpriseAccountApi);
+  const api = HttpApi.make("AccountAuthHttpTest")
+    .add(enterpriseApi)
+    .add(enterpriseAccountApi)
+    // Mounted so the OAuth route policy is exercised on the real Windows
+    // secret endpoints (LAPS, BitLocker), not just the deny-list examples.
+    .add(enterpriseWindowsApi);
   const layer = HttpApiBuilder.layer(api).pipe(
     Layer.provide(
       Layer.mergeAll(
         HttpApiBuilder.group(api, "EnterpriseApi", (handlers) => enterpriseHandlers(handlers)),
         HttpApiBuilder.group(api, "EnterpriseAccount", (handlers) =>
           enterpriseAccountHandlers(handlers),
+        ),
+        HttpApiBuilder.group(api, "EnterpriseWindows", (handlers) =>
+          enterpriseWindowsHandlers(handlers),
         ),
       ),
     ),
@@ -216,6 +241,7 @@ const makeAuthHandler = async (
 
   return {
     handler: makeHttpHandler(layer),
+    realAuth,
     db,
     calls,
     rawToken,
@@ -572,5 +598,273 @@ describe("native-router account authentication", () => {
     const request = calls[0]!.request as Request;
     expect(request.method).toBe("POST");
     expect(new URL(request.url).pathname).toBe("/api/v1/%61ccount/api-tokens");
+  });
+
+  it("resolves the credential once for a tenant mutation that also checks step-up", async () => {
+    const { handler, db } = await makeAuthHandler({ credential: "session", tenant: true });
+    const grant = await Effect.runPromise(
+      signStepUpGrant(authSecret, {
+        subjectId: "user-1",
+        email,
+        sessionId: "session-1",
+        action: "tenant-mfa-policy",
+        method: "totp",
+        expiresAtMillis: Date.now() + 60_000,
+      }),
+    );
+
+    // Warm the session descriptor so the mutation's only database reads are
+    // the credential resolution itself.
+    const primed = await handler(
+      new Request("http://localhost/api/v1/tenants/tenant-1/security", {
+        headers: sessionHeaders("GET"),
+      }),
+    );
+    expect(primed.status).toBe(200);
+
+    const originalFindFirst = db.query.account.findFirst;
+    let accountReads = 0;
+    db.query.account.findFirst = (args: any) => {
+      accountReads += 1;
+
+      return originalFindFirst(args);
+    };
+
+    try {
+      const response = await handler(
+        new Request("http://localhost/api/v1/tenants/tenant-1/security", {
+          method: "PATCH",
+          headers: jsonHeaders({ ...sessionHeaders("PATCH"), "x-mattrax-step-up": grant }),
+          body: JSON.stringify({ requireMfa: false }),
+        }),
+      );
+
+      expect(response.status).toBe(200);
+    } finally {
+      db.query.account.findFirst = originalFindFirst;
+    }
+
+    // requireTenant and requireStepUp authenticate from the same request, so
+    // the credential is resolved once rather than twice.
+    expect(accountReads).toBe(1);
+  });
+
+  it("denies an MCP OAuth credential the webhook route its tools never expose", async () => {
+    const { handler, db, rawOAuthToken } = await makeAuthHandler({
+      credential: "oauth",
+      tenant: true,
+      // The credential itself is allowed to manage webhooks; only the route
+      // policy stops the delegated client from reaching the endpoint.
+      oauthScopes: ["webhooks.write", "tenant.read"],
+    });
+
+    const response = await handler(
+      new Request("http://localhost/api/v1/tenants/tenant-1/webhooks", {
+        method: "POST",
+        headers: jsonHeaders(bearerHeaders(rawOAuthToken)),
+        body: JSON.stringify({
+          url: "https://hooks.example.com/mattrax",
+          events: ["device.enrolled"],
+          enabled: true,
+        }),
+      }),
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({ _tag: "EnterpriseForbidden" });
+    expect(db.store.webhook_endpoint).toHaveLength(0);
+
+    // The same credential still reaches routes inside the MCP policy.
+    const allowed = await handler(
+      new Request("http://localhost/api/v1/tenants/tenant-1/security", {
+        headers: bearerHeaders(rawOAuthToken),
+      }),
+    );
+
+    expect(allowed.status).toBe(200);
+  });
+
+  it("rejects a header-only OAuth lookup that has no route to evaluate", async () => {
+    const { realAuth, rawOAuthToken } = await makeAuthHandler({
+      credential: "oauth",
+      tenant: true,
+    });
+
+    // Raw (header-only) callers have no Request, so the synthetic path is "/".
+    // A delegated credential must be bound to the route it calls: fail closed.
+    await expect(
+      Effect.runPromise(
+        realAuth.requireUser({
+          headers: { authorization: `Bearer ${rawOAuthToken}` },
+        }),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseForbidden);
+  });
+
+  it("denies an MCP OAuth credential a per-device secret route", async () => {
+    const { handler, db, rawOAuthToken } = await makeAuthHandler({
+      credential: "oauth",
+      tenant: true,
+      // The credential is explicitly granted the reveal permission; the route
+      // policy is what keeps the secret out of the MCP surface.
+      oauthScopes: ["devices.recovery_key"],
+    });
+
+    const response = await handler(
+      new Request(
+        "http://localhost/api/v1/tenants/tenant-1/devices/device-1/laps-password",
+        { headers: bearerHeaders(rawOAuthToken) },
+      ),
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({ _tag: "EnterpriseForbidden" });
+    expect(db.store.device).toHaveLength(0);
+  });
+
+  it("keeps the MCP context bootstrap reachable with an OAuth credential", async () => {
+    const { handler, rawOAuthToken } = await makeAuthHandler({ credential: "oauth", tenant: true });
+
+    const response = await handler(
+      new Request("http://localhost/api/v1/mcp/context", {
+        headers: bearerHeaders(rawOAuthToken),
+      }),
+    );
+
+    expect(response.status).toBe(200);
+
+    const body = (await response.json()) as {
+      readonly me: unknown;
+      readonly methods: ReadonlyArray<string>;
+    };
+    expect(body.me).toEqual(expect.any(Object));
+    // Advertised methods follow the catalogue, so the gateway never offers a
+    // tool the route policy would reject.
+    expect(body.methods).toContain("listDevices");
+    expect(body.methods).not.toContain("createWebhookEndpoint");
+    expect(body.methods).not.toContain("getDeviceLapsPassword");
+  });
+
+  it("allows a browser session to create a webhook the OAuth policy blocks", async () => {
+    const { handler, db } = await makeAuthHandler({ credential: "session", tenant: true });
+
+    const response = await handler(
+      new Request("http://localhost/api/v1/tenants/tenant-1/webhooks", {
+        method: "POST",
+        headers: jsonHeaders(sessionHeaders("POST")),
+        body: JSON.stringify({
+          url: "https://hooks.example.com/mattrax",
+          events: ["device.enrolled"],
+          enabled: true,
+        }),
+      }),
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      endpoint: expect.any(Object),
+      secret: expect.stringMatching(/^whsec_/),
+    });
+    expect(db.store.webhook_endpoint).toHaveLength(1);
+  });
+
+  it("does not reuse one request's auth resolution for another request", async () => {
+    const { handler, rawOAuthToken } = await makeAuthHandler({
+      credential: "oauth",
+      tenant: true,
+    });
+    const url = "http://localhost/api/v1/tenants/tenant-1/security";
+
+    const allowed = await handler(new Request(url, { headers: bearerHeaders(rawOAuthToken) }));
+    expect(allowed.status).toBe(200);
+
+    // A second request resolves its own credential; an unknown token is not
+    // served from the first request's memoised resolution.
+    const unknown = await handler(new Request(url, { headers: bearerHeaders("mcp_at_unknown") }));
+    expect(unknown.status).toBe(401);
+  });
+
+  it("rejects a credential revoked after an earlier request", async () => {
+    const { handler, db, rawOAuthToken } = await makeAuthHandler({
+      credential: "oauth",
+      tenant: true,
+    });
+    const url = "http://localhost/api/v1/tenants/tenant-1/security";
+
+    const allowed = await handler(new Request(url, { headers: bearerHeaders(rawOAuthToken) }));
+    expect(allowed.status).toBe(200);
+
+    db.store.mcp_oauth_token[0]!.revokedAt = new Date();
+
+    const revoked = await handler(new Request(url, { headers: bearerHeaders(rawOAuthToken) }));
+    expect(revoked.status).toBe(401);
+  });
+
+  it("refreshes MCP OAuth usage timestamps at most once per window", async () => {
+    const { handler, db, rawOAuthToken } = await makeAuthHandler({
+      credential: "oauth",
+      tenant: true,
+    });
+    const recent = new Date(Date.now() - 60_000);
+    const stale = new Date(Date.now() - 60 * 60_000);
+
+    db.store.mcp_oauth_token[0]!.lastUsedAt = recent;
+    db.store.mcp_oauth_connection[0]!.lastUsedAt = stale;
+
+    const call = () =>
+      handler(
+        new Request("http://localhost/api/v1/tenants/tenant-1/security", {
+          headers: bearerHeaders(rawOAuthToken),
+        }),
+      );
+
+    expect((await call()).status).toBe(200);
+
+    // The recent token timestamp is not rewritten; the stale connection one is.
+    expect(db.store.mcp_oauth_token[0]!.lastUsedAt).toEqual(recent);
+    expect(db.store.mcp_oauth_connection[0]!.lastUsedAt.getTime()).toBeGreaterThan(
+      stale.getTime(),
+    );
+
+    // Now only the token is stale, so only its row moves.
+    const connectionUsedAt = db.store.mcp_oauth_connection[0]!.lastUsedAt;
+    db.store.mcp_oauth_token[0]!.lastUsedAt = stale;
+
+    expect((await call()).status).toBe(200);
+
+    expect(db.store.mcp_oauth_token[0]!.lastUsedAt.getTime()).toBeGreaterThan(stale.getTime());
+    expect(db.store.mcp_oauth_connection[0]!.lastUsedAt).toEqual(connectionUsedAt);
+  });
+
+  it("serves warm sessions without reading their context metadata again", async () => {
+    const { handler, db } = await makeAuthHandler({ credential: "session" });
+    const originalFindFirst = db.query.accountSessionContext.findFirst;
+    let contextReads = 0;
+    db.query.accountSessionContext.findFirst = (args: any) => {
+      contextReads += 1;
+
+      return originalFindFirst(args);
+    };
+
+    const listTokens = () =>
+      handler(
+        new Request("http://localhost/api/v1/account/api-tokens", {
+          headers: sessionHeaders("GET"),
+        }),
+      );
+
+    try {
+      expect((await listTokens()).status).toBe(200);
+      // The first request captures the descriptor.
+      expect(contextReads).toBe(1);
+
+      expect((await listTokens()).status).toBe(200);
+    } finally {
+      db.query.accountSessionContext.findFirst = originalFindFirst;
+    }
+
+    // Within the five-minute floor a warm session needs neither a read nor a
+    // write for its last-used timestamp.
+    expect(contextReads).toBe(1);
   });
 });
