@@ -1,0 +1,4 @@
+-- Merge migration: both branches are represented by their own migrations
+-- (user VPP assignments and Apple Watch pairing on this branch; enrollment
+-- access, durable jobs and provider sync checkpoints on the integration
+-- branch). This snapshot joins the two heads; no DDL is required here.

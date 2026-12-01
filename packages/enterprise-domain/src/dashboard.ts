@@ -1,5 +1,6 @@
 import { AccountId, DashboardId, ReportId, WidgetId } from "@mattrax/crypto";
 import { Option, Schema } from "effect";
+import { TENANT_LOGO_MAX_LENGTH, isLogoUrl } from "./branding.js";
 import { DeviceQuery } from "./deviceQuery.js";
 
 /** Widgets supported by the dashboard grid. */
@@ -154,10 +155,40 @@ export const DashboardWidget: Schema.Codec<DashboardWidget, DashboardWidgetEncod
   },
 );
 
+/** Built-in artwork a dashboard can use in the sidebar and gallery. */
+export const DashboardIconPreset = Schema.Literals(["devices", "it", "school", "business"]);
+
+export type DashboardIconPreset = typeof DashboardIconPreset.Type;
+
+/**
+ * A custom dashboard icon shares the tenant logo budget: it is an inline data
+ * URL or an ordinary image URL, never executable markup.
+ */
+export const DASHBOARD_ICON_MAX_LENGTH = TENANT_LOGO_MAX_LENGTH;
+
+/** Why a custom dashboard icon is unacceptable, or null when it is fine. */
+export const dashboardIconProblem = (value: string | null | undefined): string | null => {
+  const trimmed = value?.trim();
+
+  if (!trimmed) return null;
+  if (trimmed.length > DASHBOARD_ICON_MAX_LENGTH)
+    return `Icon is too large. Use an image under ${DASHBOARD_ICON_MAX_LENGTH / 1024} KB.`;
+  if (!isLogoUrl(trimmed))
+    return "Icon must be an http(s) URL, a data: image URL, or an absolute path";
+
+  return null;
+};
+
+const DashboardIconUrl = Schema.String.pipe(
+  Schema.check(Schema.isMaxLength(DASHBOARD_ICON_MAX_LENGTH)),
+);
+
 export const DashboardSummary = Schema.Struct({
   id: DashboardId.schema,
   name: Schema.String,
   description: Schema.optional(Schema.NullOr(Schema.String)),
+  icon: Schema.optional(Schema.NullOr(DashboardIconPreset)),
+  iconUrl: Schema.optional(Schema.NullOr(Schema.String)),
   isDefault: Schema.Boolean,
   widgetCount: Schema.Number,
   /**
@@ -193,6 +224,8 @@ export type DashboardListResponse = typeof DashboardListResponse.Type;
 export const CreateDashboardRequest = Schema.Struct({
   name: Schema.String,
   description: Schema.optional(Schema.NullOr(Schema.String)),
+  icon: Schema.optional(Schema.NullOr(DashboardIconPreset)),
+  iconUrl: Schema.optional(Schema.NullOr(DashboardIconUrl)),
   /** Seed a new dashboard with the default overview widgets. */
   template: Schema.optional(Schema.Literal("overview")),
 });
@@ -203,6 +236,8 @@ export type CreateDashboardRequest = typeof CreateDashboardRequest.Type;
 export const PatchDashboardRequest = Schema.Struct({
   name: Schema.optional(Schema.String),
   description: Schema.optional(Schema.NullOr(Schema.String)),
+  icon: Schema.optional(Schema.NullOr(DashboardIconPreset)),
+  iconUrl: Schema.optional(Schema.NullOr(DashboardIconUrl)),
   isDefault: Schema.optional(Schema.Boolean),
 });
 

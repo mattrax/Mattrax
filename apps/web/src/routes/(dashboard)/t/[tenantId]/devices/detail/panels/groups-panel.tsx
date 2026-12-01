@@ -27,6 +27,7 @@ export default function GroupsPanel(props: {
   membershipBusy: boolean;
   onRemove: (groupId: string) => void;
   directoryLoaded: boolean;
+  groupsTotal: number;
   joinableGroups: ReadonlyArray<{ id: string; name: string }>;
   selectedGroupId: string;
   onSelectGroupId: (id: string) => void;
@@ -130,7 +131,9 @@ export default function GroupsPanel(props: {
               when={props.joinableGroups.length > 0}
               fallback={
                 <p class="border-t border-border pt-3 text-xs text-muted-foreground">
-                  Every manual group already includes this device.
+                  {props.groupsTotal > 200
+                    ? "The first 200 groups contain no manual group this device can join."
+                    : "Every manual group already includes this device."}
                 </p>
               }
             >
@@ -158,6 +161,11 @@ export default function GroupsPanel(props: {
                   {props.addPending ? "Adding…" : "Add"}
                 </Button>
               </div>
+            </Show>
+            <Show when={props.groupsTotal > 200}>
+              <p class="text-xs text-muted-foreground">
+                The group picker offers the first 200 groups.
+              </p>
             </Show>
           </Show>
         </Show>

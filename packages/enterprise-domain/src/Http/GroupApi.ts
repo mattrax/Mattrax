@@ -7,7 +7,7 @@ import {
   EnterpriseTenantWriteErrors,
 } from "../Errors.js";
 import { CreateGroupRequest, GroupNode, SaveGroupRequest } from "../Group.js";
-import { GroupListResponse, GroupPreviewResponse } from "../Search.js";
+import { GroupListResponse, GroupPreviewResponse, LegacyListQuery } from "../Search.js";
 import { TenantGroupParam, TenantParam } from "./Params.js";
 
 /**
@@ -25,6 +25,7 @@ export const enterpriseGroupApi = HttpApiGroup.make("EnterpriseGroup")
     HttpApiEndpoint.get("listGroups", "/v1/tenants/:tenantId/groups", {
       error: EnterpriseTenantReadErrors,
       params: TenantParam,
+      query: LegacyListQuery,
       success: GroupListResponse,
     }),
   )

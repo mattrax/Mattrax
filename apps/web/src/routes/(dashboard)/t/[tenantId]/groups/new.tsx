@@ -1,10 +1,14 @@
 import { useParams } from "@solidjs/router";
 import { useNavigate } from "~/lib/navigation";
 import { Option, Schema } from "effect";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
-import { createEffect, createSignal, For, Show } from "solid-js";
-import { ErrorText, Field, Page, PageHeader, Panel, QueryError } from "~/components/mdm/common";
-import VirtualSelectionList from "~/components/mdm/virtual-selection-list";
+import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/solid-query";
+import { createEffect, createMemo, createSignal, Show } from "solid-js";
+import { ErrorText, Field, Page, PageHeader, Panel } from "~/components/mdm/common";
+import PagedPicker, {
+  createDebouncedSignal,
+  createPickerOptionIndex,
+  mergePickerOptions,
+} from "~/components/mdm/paged-picker";
 import GroupRuleBuilder from "~/components/mdm/group-rules";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
@@ -28,40 +32,123 @@ export default function NewGroupPage() {
   const [devices, setDevices] = createSignal<Set<string>>(new Set());
   const [policies, setPolicies] = createSignal<Set<string>>(new Set());
 
-  // Collections load when the control that needs them opens, not when the
-  // page mounts. Device and policy pickers are explicit; the criterion picker
-  // and directory selector follow the selected membership mode.
+  // Every collection loads one bounded, searchable page when the control that
+  // needs it opens, not when the page mounts.
   const [devicePickerOpen, setDevicePickerOpen] = createSignal(false);
   const [policyPickerOpen, setPolicyPickerOpen] = createSignal(false);
+  const [directoryPickerOpen, setDirectoryPickerOpen] = createSignal(false);
 
-  const deviceList = useQuery(() => ({
-    ...enterpriseQueries.list(params.tenantId, "device"),
+  const [deviceSearch, setDeviceSearch] = createSignal("");
+  const [policySearch, setPolicySearch] = createSignal("");
+  const [directorySearch, setDirectorySearch] = createSignal("");
+  const deviceTerm = createDebouncedSignal(deviceSearch);
+  const policyTerm = createDebouncedSignal(policySearch);
+  const directoryTerm = createDebouncedSignal(directorySearch);
+
+  const deviceList = useInfiniteQuery(() => ({
+    ...enterpriseQueries.searchDevices(params.tenantId, {
+      q: deviceTerm(),
+      view: "options",
+      limit: 50,
+    }),
     enabled: devicePickerOpen(),
   }));
 
-  const policyList = useQuery(() => ({
-    ...enterpriseQueries.list(params.tenantId, "policy"),
+  const policyList = useInfiniteQuery(() => ({
+    ...enterpriseQueries.searchPolicies(params.tenantId, { q: policyTerm(), limit: 50 }),
     enabled: policyPickerOpen(),
   }));
 
-  // Offered by the group criterion picker. A new group has no id yet, so there
-  // is nothing to exclude from the list.
-  const groupList = useQuery(() => ({
-    ...enterpriseQueries.list(params.tenantId, "group"),
+  const directoryGroups = useInfiniteQuery(() => ({
+    ...enterpriseQueries.searchDirectoryGroups(params.tenantId, {
+      q: directoryTerm(),
+      limit: 50,
+    }),
+    enabled: directoryMode() && directoryPickerOpen(),
+  }));
+
+  // Offered by the group criterion picker. A native select cannot page, so it
+  // gets one bounded page; a new group has no id to exclude.
+  const groupList = useInfiniteQuery(() => ({
+    ...enterpriseQueries.searchGroups(params.tenantId, { limit: 200 }),
     enabled: kind() === "dynamic",
   }));
 
-  const directory = useQuery(() => ({
-    ...enterpriseQueries.directory(params.tenantId),
-    enabled: directoryMode(),
-  }));
+  const deviceOptions = createMemo(() =>
+    (deviceList.isSuccess ? deviceList.data.pages : []).flatMap((page) =>
+      page.devices.map((device) => ({
+        id: device.id,
+        name: device.name,
+        detail: device.serial ?? undefined,
+        badge: device.proto,
+      })),
+    ),
+  );
+  const policyOptions = createMemo(() =>
+    (policyList.isSuccess ? policyList.data.pages : []).flatMap((page) =>
+      page.policies.map((policy) => ({
+        id: policy.id,
+        name: policy.name,
+        detail: `priority ${policy.priority}`,
+      })),
+    ),
+  );
+  const directoryOptions = createMemo(() =>
+    (directoryGroups.isSuccess ? directoryGroups.data.pages : []).flatMap((page) =>
+      page.groups.map((group) => ({
+        id: group.id,
+        name: group.name,
+        detail: `${group.memberCount} member${group.memberCount === 1 ? "" : "s"}`,
+        badge: group.source,
+      })),
+    ),
+  );
+
+  const deviceIndex = createPickerOptionIndex();
+  const policyIndex = createPickerOptionIndex();
+  const directoryIndex = createPickerOptionIndex();
+  createEffect(
+    () => deviceOptions(),
+    (options) => {
+      deviceIndex.remember(options);
+    },
+  );
+  createEffect(
+    () => policyOptions(),
+    (options) => {
+      policyIndex.remember(options);
+    },
+  );
+  createEffect(
+    () => directoryOptions(),
+    (options) => {
+      directoryIndex.remember(options);
+    },
+  );
+
+  const devicePickerOptions = createMemo(() =>
+    mergePickerOptions(deviceOptions(), devices(), deviceIndex.known()),
+  );
+  const policyPickerOptions = createMemo(() =>
+    mergePickerOptions(policyOptions(), policies(), policyIndex.known()),
+  );
+  const directoryPickerOptions = createMemo(() =>
+    mergePickerOptions(
+      directoryOptions(),
+      new Set(directoryGroupId() ? [directoryGroupId()!] : []),
+      directoryIndex.known(),
+    ),
+  );
 
   const membershipMode = () => (directoryMode() ? "directory" : kind());
 
   // The directory query only starts once directory mode is selected. Pick its
-  // first group when the list arrives, unless the operator already chose one.
+  // first group when the page arrives, unless the operator already chose one.
   createEffect(
-    () => ({ auto: directoryAutoSelect(), groups: directory.data?.groups }),
+    () => ({
+      auto: directoryAutoSelect(),
+      groups: directoryGroups.isSuccess ? directoryGroups.data.pages[0]?.groups : undefined,
+    }),
     ({ auto, groups }) => {
       const first = groups?.[0];
 
@@ -88,6 +175,9 @@ export default function NewGroupPage() {
       await qc.invalidateQueries({ queryKey: enterpriseKeys.list(params.tenantId, "group") });
       await qc.invalidateQueries({
         queryKey: enterpriseKeys.entitySearchPrefix(params.tenantId, "group"),
+      });
+      await qc.invalidateQueries({
+        queryKey: enterpriseKeys.deviceGroupScopeDirectory(params.tenantId),
       });
       navigate(`/t/${params.tenantId}/groups/${id}`);
     },
@@ -161,6 +251,7 @@ export default function NewGroupPage() {
                       setKind("manual");
                       setDirectoryMode(true);
                       setDirectoryAutoSelect(true);
+                      setDirectoryPickerOpen(true);
                       setDevices(new Set<string>());
                       setDirectoryGroupId(null);
                     } else if (value === "manual") {
@@ -181,57 +272,72 @@ export default function NewGroupPage() {
                   label="Directory group"
                   hint="Devices are derived from each member's linked devices."
                 >
-                  <select
-                    class="h-8 rounded-lg px-2.5 pr-8 text-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/30"
-                    value={directoryGroupId() ?? ""}
-                    onChange={(e) => setDirectoryGroupId(e.currentTarget.value || null)}
+                  <PagedPicker
+                    options={directoryPickerOptions()}
+                    total={directoryGroups.data?.pages.at(-1)?.total}
+                    search={directorySearch()}
+                    onSearch={setDirectorySearch}
+                    label="Search directory groups"
+                    placeholder="Search directory groups…"
+                    loading={directoryGroups.isPending}
+                    fetching={directoryGroups.isFetching}
+                    error={directoryOptions().length === 0 ? directoryGroups.error : undefined}
+                    onRetry={() => void directoryGroups.refetch()}
+                    hasMore={directoryGroups.hasNextPage}
+                    loadingMore={directoryGroups.isFetchingNextPage}
+                    loadMoreError={directoryGroups.isFetchNextPageError}
+                    onLoadMore={() => {
+                      if (directoryGroups.hasNextPage && !directoryGroups.isFetchingNextPage)
+                        void directoryGroups.fetchNextPage().catch(() => {});
+                    }}
+                    viewportHeight={192}
+                    rowHeight={32}
+                    empty={
+                      <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                        No directory groups match that search.
+                      </p>
+                    }
+                    emptyIdle={
+                      <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                        No directory groups are synced yet. Connect Entra ID or SCIM in Settings
+                        first.
+                      </p>
+                    }
                   >
-                    <option value="">Choose a directory group</option>
-                    <For each={directory.data?.groups ?? []}>
-                      {(group) => (
-                        <option value={group.id}>
-                          {group.name} ({group.memberCount} member
-                          {group.memberCount === 1 ? "" : "s"})
-                        </option>
-                      )}
-                    </For>
-                  </select>
+                    {(option) => (
+                      <label class="flex cursor-pointer items-center gap-2 px-2.5 text-xs transition-colors duration-140 ease-swift hover:bg-muted/30">
+                        <Input
+                          type="radio"
+                          name="directory-group"
+                          class="size-3.5"
+                          checked={directoryGroupId() === option.id}
+                          onChange={() => setDirectoryGroupId(option.id)}
+                        />
+                        <span class="min-w-0 flex-1 truncate">{option.name}</span>
+                        <span class="shrink-0 text-xs text-muted-foreground">{option.detail}</span>
+                      </label>
+                    )}
+                  </PagedPicker>
                 </Field>
                 <p class="rounded-lg border border-border bg-surface px-3 py-2 text-xs leading-relaxed text-muted-foreground">
                   Membership is recomputed whenever the directory group's members or a member's
                   linked devices change. Add devices by linking them to directory users on the
                   device page; the group's device list is read-only.
                 </p>
-                <Show
-                  when={!directory.isError}
-                  fallback={
-                    <QueryError error={directory.error} onRetry={() => void directory.refetch()} />
-                  }
-                >
-                  <Show
-                    when={!directory.isPending}
-                    fallback={
-                      <p role="status" class="text-xs text-muted-foreground">
-                        Loading directory groups…
-                      </p>
-                    }
-                  >
-                    <Show when={(directory.data?.groups.length ?? 0) === 0}>
-                      <p class="text-xs text-muted-foreground">
-                        No directory groups are synced yet. Connect Entra ID or SCIM in Settings
-                        first.
-                      </p>
-                    </Show>
-                  </Show>
-                </Show>
               </Show>
               <Show when={kind() === "dynamic"}>
                 <div class="animate-in rounded-lg border border-border bg-surface p-3 motion-reduce:animate-none fade-in-0 slide-in-from-top-1 duration-150 ease-swift">
                   <GroupRuleBuilder
                     rules={rules()}
                     onChange={setRules}
-                    groups={groupList.data?.rows ?? []}
+                    groups={groupList.data?.pages[0]?.groups ?? []}
                   />
+                  <Show when={(groupList.data?.pages[0]?.total ?? 0) > 200}>
+                    <p class="mt-2 text-xs text-muted-foreground">
+                      The group picker offers the first 200 groups. Use the group's id in an
+                      advanced condition for a larger tenant.
+                    </p>
+                  </Show>
                 </div>
               </Show>
               <ErrorText error={create.error} />
@@ -289,43 +395,54 @@ export default function NewGroupPage() {
                     </div>
                   }
                 >
-                  <Show
-                    when={(deviceList.data?.rows.length ?? 0) > 0}
-                    fallback={
-                      <Show
-                        when={deviceList.isError}
-                        fallback={
-                          <p class="px-4 py-4 text-xs text-muted-foreground sm:px-5">
-                            No devices enrolled yet.
-                          </p>
-                        }
-                      >
-                        <div class="p-4 sm:p-5">
-                          <QueryError
-                            error={deviceList.error}
-                            onRetry={() => void deviceList.refetch()}
-                          />
-                        </div>
-                      </Show>
-                    }
-                  >
-                    <VirtualSelectionList items={deviceList.data?.rows ?? []}>
-                      {(device) => (
-                        <label class="flex cursor-pointer items-center gap-2.5 accent-brand-solid px-4 text-xs transition-colors duration-150 ease-swift hover:bg-hover sm:px-5">
+                  <div class="p-4 sm:p-5">
+                    <PagedPicker
+                      options={devicePickerOptions()}
+                      total={deviceList.data?.pages.at(-1)?.total}
+                      search={deviceSearch()}
+                      onSearch={setDeviceSearch}
+                      label="Search devices"
+                      placeholder="Search devices…"
+                      loading={deviceList.isPending}
+                      fetching={deviceList.isFetching}
+                      error={deviceOptions().length === 0 ? deviceList.error : undefined}
+                      onRetry={() => void deviceList.refetch()}
+                      hasMore={deviceList.hasNextPage}
+                      loadingMore={deviceList.isFetchingNextPage}
+                      loadMoreError={deviceList.isFetchNextPageError}
+                      onLoadMore={() => {
+                        if (deviceList.hasNextPage && !deviceList.isFetchingNextPage)
+                          void deviceList.fetchNextPage().catch(() => {});
+                      }}
+                      viewportHeight={256}
+                      rowHeight={34}
+                      empty={
+                        <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                          No devices match that search.
+                        </p>
+                      }
+                      emptyIdle={
+                        <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                          No devices enrolled yet.
+                        </p>
+                      }
+                    >
+                      {(option) => (
+                        <label class="flex cursor-pointer items-center gap-2.5 accent-brand-solid px-2.5 text-xs transition-colors duration-150 ease-swift hover:bg-hover">
                           <Input
                             type="checkbox"
                             class="size-3.5 shrink-0"
-                            checked={devices().has(device.id)}
-                            onChange={() => toggle(devices, setDevices, device.id)}
+                            checked={devices().has(option.id)}
+                            onChange={() => toggle(devices, setDevices, option.id)}
                           />
-                          <span class="min-w-0 flex-1 truncate">{device.name}</span>
+                          <span class="min-w-0 flex-1 truncate">{option.name}</span>
                           <span class="shrink-0 font-mono text-xs text-muted-foreground">
-                            {device.serial ?? ""}
+                            {option.detail ?? ""}
                           </span>
                         </label>
                       )}
-                    </VirtualSelectionList>
-                  </Show>
+                    </PagedPicker>
+                  </div>
                 </Show>
               </Show>
             </Panel>
@@ -352,45 +469,52 @@ export default function NewGroupPage() {
                   </div>
                 }
               >
-                <Show
-                  when={(policyList.data?.rows.length ?? 0) > 0}
-                  fallback={
-                    <Show
-                      when={policyList.isError}
-                      fallback={
-                        <p class="px-4 py-4 text-xs text-muted-foreground sm:px-5">
-                          No policies yet.
-                        </p>
-                      }
-                    >
-                      <div class="p-4 sm:p-5">
-                        <QueryError
-                          error={policyList.error}
-                          onRetry={() => void policyList.refetch()}
+                <div class="p-4 sm:p-5">
+                  <PagedPicker
+                    options={policyPickerOptions()}
+                    total={policyList.data?.pages.at(-1)?.total}
+                    search={policySearch()}
+                    onSearch={setPolicySearch}
+                    label="Search policies"
+                    placeholder="Search policies…"
+                    loading={policyList.isPending}
+                    fetching={policyList.isFetching}
+                    error={policyOptions().length === 0 ? policyList.error : undefined}
+                    onRetry={() => void policyList.refetch()}
+                    hasMore={policyList.hasNextPage}
+                    loadingMore={policyList.isFetchingNextPage}
+                    loadMoreError={policyList.isFetchNextPageError}
+                    onLoadMore={() => {
+                      if (policyList.hasNextPage && !policyList.isFetchingNextPage)
+                        void policyList.fetchNextPage().catch(() => {});
+                    }}
+                    viewportHeight={256}
+                    rowHeight={34}
+                    empty={
+                      <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                        No policies match that search.
+                      </p>
+                    }
+                    emptyIdle={
+                      <p class="px-2.5 py-3 text-xs text-muted-foreground">No policies yet.</p>
+                    }
+                  >
+                    {(option) => (
+                      <label class="flex cursor-pointer items-center gap-2.5 accent-brand-solid px-2.5 text-xs transition-colors duration-150 ease-swift hover:bg-hover">
+                        <Input
+                          type="checkbox"
+                          class="size-3.5 shrink-0"
+                          checked={policies().has(option.id)}
+                          onChange={() => toggle(policies, setPolicies, option.id)}
                         />
-                      </div>
-                    </Show>
-                  }
-                >
-                  <div class="max-h-64 divide-y divide-border overflow-auto">
-                    <For each={policyList.data?.rows ?? []}>
-                      {(policy) => (
-                        <label class="flex cursor-pointer items-center gap-2.5 accent-brand-solid px-4 py-2 text-xs transition-colors duration-150 ease-swift hover:bg-hover sm:px-5">
-                          <Input
-                            type="checkbox"
-                            class="size-3.5 shrink-0"
-                            checked={policies().has(policy.id)}
-                            onChange={() => toggle(policies, setPolicies, policy.id)}
-                          />
-                          <span class="min-w-0 flex-1 truncate">{policy.name}</span>
-                          <span class="shrink-0 text-xs tabular-nums text-muted-foreground">
-                            priority {policy.priority}
-                          </span>
-                        </label>
-                      )}
-                    </For>
-                  </div>
-                </Show>
+                        <span class="min-w-0 flex-1 truncate">{option.name}</span>
+                        <span class="shrink-0 text-xs tabular-nums text-muted-foreground">
+                          {option.detail}
+                        </span>
+                      </label>
+                    )}
+                  </PagedPicker>
+                </div>
               </Show>
             </Panel>
           </div>

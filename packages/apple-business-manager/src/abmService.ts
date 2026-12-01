@@ -10,7 +10,7 @@ import {
 } from "./appleBusinessManager.js";
 import type { AppleApiConfig, AbmClient, AbmTokenUpload } from "./appleBusinessManager.js";
 import type {
-  AbmDevicePatch,
+  AbmDeviceInsert,
   AbmDeviceRecord,
   AbmStore,
   AbmTenantPatch,
@@ -53,6 +53,39 @@ export const loadAppleBusinessManager = (
 
 const iso = (value: Date | null | undefined) =>
   value == null ? null : (value instanceof Date ? value : new Date(value)).toISOString();
+
+/**
+ * Rows per mirrored write. A chunk is one multi-row statement plus its
+ * checkpoint, which keeps a large inventory's round trips bounded without
+ * holding a transaction open for the whole listing.
+ */
+const SYNC_CHUNK_SIZE = 200;
+
+const chunk = <T>(values: ReadonlyArray<T>, size: number): T[][] => {
+  const chunks: T[][] = [];
+
+  for (let index = 0; index < values.length; index += size)
+    chunks.push(values.slice(index, index + size));
+
+  return chunks;
+};
+
+/**
+ * Identify the inventory a checkpoint belongs to. The digest covers every
+ * remote serial, so a listing that changed between attempts cannot resume into
+ * the wrong chunk.
+ */
+const inventoryFingerprint = (serials: ReadonlyArray<string>) =>
+  Effect.promise(async () => {
+    const digest = await crypto.subtle.digest(
+      "SHA-256",
+      new TextEncoder().encode(serials.join("\n")),
+    );
+
+    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join(
+      "",
+    );
+  });
 
 const OS_BY_FAMILY = {
   Mac: "macOS",
@@ -272,17 +305,25 @@ export const syncAppleBusinessManagerDevices = (input: {
       remote.map((device) => device.serialNumber),
     );
 
+    // Apply the inventory in a deterministic order so a checkpoint identifies
+    // the same prefix of devices across runs even though Apple's page order is
+    // not guaranteed to repeat.
+    const sorted = [...remote].sort((left, right) =>
+      left.serialNumber.localeCompare(right.serialNumber),
+    );
+
     let assigned = 0;
     let unassigned = 0;
 
-    for (const device of remote) {
+    const deviceRows: Array<AbmDeviceInsert> = sorted.map((device) => {
       const existing = localBySerial.get(device.serialNumber);
       const isAssigned = device.status === "ASSIGNED";
 
       if (isAssigned) assigned++;
       else unassigned++;
 
-      const patch: AbmDevicePatch = {
+      return {
+        serial: device.serialNumber,
         abmDeviceId: device.id,
         model: device.model ?? null,
         deviceFamily: device.productFamily ?? null,
@@ -294,32 +335,46 @@ export const syncAppleBusinessManagerDevices = (input: {
         deviceId: deviceIds.get(device.serialNumber) ?? existing?.deviceId ?? null,
         lastSeenAt: parseAppleDate(device.updatedDateTime) ?? now(),
         raw: device.raw,
+        createdAt: existing?.createdAt ?? now(),
         updatedAt: now(),
       };
+    });
 
-      if (existing) {
-        yield* input.store.updateDevice(input.organizationId, device.serialNumber, patch);
-      } else {
-        yield* input.store.insertDevice(input.organizationId, {
-          serial: device.serialNumber,
-          createdAt: now(),
-          ...patch,
-        });
-      }
-    }
+    const chunks = chunk(deviceRows, SYNC_CHUNK_SIZE);
 
-    let removed = 0;
+    const fingerprint = yield* inventoryFingerprint(sorted.map((device) => device.serialNumber));
 
-    for (const device of local) {
-      if (remoteSerials.has(device.serial) || device.enrollmentState === "REMOVED") continue;
-      removed++;
-      yield* input.store.updateDevice(input.organizationId, device.serial, {
-        profileStatus: "removed",
-        enrollmentState: "REMOVED",
-        assignedProfileUuid: null,
-        updatedAt: now(),
+    // A checkpoint is only meaningful for the inventory it was written for. A
+    // changed listing (a device added or removed mid-sync) starts again from
+    // the first chunk, because the chunk a device belongs to may have moved.
+    const checkpoint = row.syncCheckpoint;
+    const resumeFrom =
+      checkpoint && checkpoint.fingerprint === fingerprint
+        ? Math.min(checkpoint.completed, chunks.length)
+        : 0;
+
+    for (let index = resumeFrom; index < chunks.length; index++) {
+      // The chunk and the checkpoint commit together, so a failed write never
+      // marks work as done. Replaying a chunk upserts the same rows.
+      yield* input.store.writeDeviceChunk(input.organizationId, chunks[index]!, {
+        fingerprint,
+        completed: index + 1,
       });
     }
+
+    // Removed devices are a set difference computed in memory and applied with
+    // one statement instead of one write per device.
+    const stale = local.filter(
+      (device) => !remoteSerials.has(device.serial) && device.enrollmentState !== "REMOVED",
+    );
+
+    if (stale.length > 0)
+      yield* input.store.markDevicesRemoved(
+        input.organizationId,
+        stale.map((device) => device.serial),
+      );
+
+    const removed = stale.length;
 
     const result = { devices: remote.length, assigned, unassigned, removed };
     const syncedAt = now();
@@ -327,6 +382,8 @@ export const syncAppleBusinessManagerDevices = (input: {
       status: "active",
       lastSyncedAt: syncedAt,
       lastError: null,
+      // The run completed, so no future run should resume from it.
+      syncCheckpoint: null,
       updatedAt: syncedAt,
     });
 

@@ -18,6 +18,7 @@ import GlobalErrorBanner from "~/components/global-error-banner";
 import { NewVersionNotice } from "~/components/new-version-notice";
 import { checkDeploymentOnNavigation, installSkewProtection } from "~/lib/skew-protection";
 import { installTheme } from "~/lib/theme";
+import { registerServiceWorker } from "~/lib/pwa";
 import { capturePostHogPageview } from "~/lib/posthog";
 import {
   LANDING_DESCRIPTION,
@@ -121,6 +122,10 @@ export default function App() {
       // (or `system`) is the right scope for them. The dashboard re-installs
       // with the signed-in user id once the session resolves.
       installTheme();
+
+      // The offline shell only needs to exist in production; a worker in dev
+      // would cache the offline document across fast refreshes.
+      if (import.meta.env.PROD) void registerServiceWorker();
     }
   });
 

@@ -42,12 +42,10 @@ test.describe("policy precedence", () => {
 
     await page.getByRole("button", { name: /^edit$/i }).click();
     await page.getByRole("button", { name: /^policies$/i }).click();
-    const row = page.getByRole("row").filter({ hasText: "Mode policy" });
-    await row.locator("select").selectOption("exclude");
+    const mode = page.getByLabel("Assignment mode for Mode policy");
+    await mode.selectOption("exclude");
     await page.getByRole("button", { name: /^save$/i }).click();
 
-    await expect(
-      page.getByRole("row").filter({ hasText: "Mode policy" }).locator("select"),
-    ).toHaveValue("exclude");
+    await expect(page.getByLabel("Assignment mode for Mode policy")).toHaveValue("exclude");
   });
 });

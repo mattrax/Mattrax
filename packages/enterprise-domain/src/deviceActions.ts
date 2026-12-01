@@ -363,6 +363,23 @@ export const isAppleLostModeDevice = (input: DeviceActionInput): boolean => {
   return true;
 };
 
+/**
+ * Apple's `Settings` command is implemented for supervised iOS, iPadOS and
+ * macOS. watchOS, tvOS and visionOS have no rename command Mattrax can verify,
+ * so they are not advertised even though they share the Apple transport.
+ */
+export const isAppleSetDeviceNameDevice = (input: DeviceActionInput): boolean => {
+  if (input.proto !== "apple") return false;
+  if (input.enrollmentMode === "user") return false;
+
+  const identity = `${input.osEdition ?? ""} ${input.model ?? ""}`;
+  const lower = identity.toLowerCase();
+
+  if (/watchos|audioos|visionos|apple\s*vision|tvos|apple\s*tv/.test(lower)) return false;
+
+  return isMacOsDevice(input) || /ios|ipados/.test(lower);
+};
+
 /** Longest Lost Mode message or footnote Mattrax sends. */
 export const APPLE_LOST_MODE_MESSAGE_MAX_LENGTH = 500;
 
@@ -495,9 +512,7 @@ export const deviceAvailableActions = (
     // Apple's `Settings` command is supervised-only. A User Enrollment is a
     // BYOD device we know is not supervised, so never advertise the rename.
     .filter(
-      (action) =>
-        action !== "set-device-name" ||
-        (input.proto === "apple" && input.enrollmentMode !== "user"),
+      (action) => action !== "set-device-name" || isAppleSetDeviceNameDevice(input),
     )
     // Apple's LockScreenMessage exists only for supervised iPhone and iPadOS.
     // macOS, tvOS and visionOS have no such command.
@@ -680,6 +695,9 @@ export const deviceActionUnavailableReason = (
 
   if (action === "set-device-name" && input.enrollmentMode === "user")
     return "Apple User Enrollment (BYOD) devices cannot be renamed by the server. Only supervised devices accept the Settings command.";
+
+  if (action === "set-device-name" && input.proto === "apple" && !isAppleSetDeviceNameDevice(input))
+    return "Applying a name to the device is available on supervised iOS, iPadOS and macOS. watchOS, tvOS and visionOS have no verified rename command.";
 
   if (action === "set-lock-screen-message" && input.proto !== "apple")
     return "Lock screen messages are only available on supervised iPhone and iPad devices. macOS, tvOS, Windows and Android do not accept Apple's LockScreenMessage command.";

@@ -6,6 +6,13 @@ const repository = fileURLToPath(new URL("../../..", import.meta.url));
 
 const testFile = /\.(test|spec)\.[cm]?[jt]sx?$/;
 const fakeTime = /\.(?:useFakeTimers|setSystemTime)\s*\(/;
+/**
+ * Anything that replaces a process-wide binding. `installGlobals` is the
+ * repo's helper for this, and the direct assignments are tests that swap
+ * `fetch` themselves.
+ */
+const globalPatch =
+  /\binstallGlobals?\s*(?:<[^>]*>)?\s*\(|\bglobalThis\s*\.\s*[A-Za-z_$][\w$]*\s*=(?!=)/;
 
 function* walk(directory: string): Generator<string> {
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
@@ -20,14 +27,20 @@ function* walk(directory: string): Generator<string> {
 }
 
 /**
- * Repo-relative POSIX paths of tests that pin the clock. They keep their own
- * module graph so a fake timer cannot leak into the next file. Module mocks
- * are gone, so the lint rule no longer needs a baseline to find exceptions.
+ * Repo-relative POSIX paths of tests that replace process globals.
+ *
+ * They keep their own module graph so a patched clock or `fetch` cannot leak
+ * into the next file. That isolation also matters for modules that resolve a
+ * global once and cache it: without a fresh graph the first file's replacement
+ * would pin the value for every later file in the worker. The list is derived
+ * from source, so a new test needs no registration.
  */
 export const isolatedTestFiles: ReadonlyArray<string> = ["apps", "packages"]
   .flatMap((directory) => [...walk(path.join(repository, directory))])
-  .flatMap((file) =>
-    fakeTime.test(readFileSync(file, "utf8"))
+  .flatMap((file) => {
+    const source = readFileSync(file, "utf8");
+
+    return fakeTime.test(source) || globalPatch.test(source)
       ? [path.relative(repository, file).split(path.sep).join("/")]
-      : [],
-  );
+      : [];
+  });

@@ -9,6 +9,7 @@ import { createEnrollmentClient } from "./enrollment";
 import { createGroupsClient } from "./groups";
 import { createPoliciesClient } from "./policies";
 import { createSearchClient } from "./search";
+import { createSidebarClient } from "./sidebar";
 import { createSoftwareClient } from "./software";
 import { createTenantsClient } from "./tenants";
 import { createWebhooksClient } from "./webhooks";
@@ -22,6 +23,7 @@ const clientFactories = {
   account: createAccountClient,
   tenants: createTenantsClient,
   search: createSearchClient,
+  sidebar: createSidebarClient,
   dashboards: createDashboardsClient,
   devices: createDevicesClient,
   groups: createGroupsClient,
@@ -63,6 +65,7 @@ export const createEnterpriseClients = (
   account: merge(createAccountClient(), overrides.account),
   tenants: merge(createTenantsClient(), overrides.tenants),
   search: merge(createSearchClient(), overrides.search),
+  sidebar: merge(createSidebarClient(), overrides.sidebar),
   dashboards: merge(createDashboardsClient(), overrides.dashboards),
   devices: merge(createDevicesClient(), overrides.devices),
   groups: merge(createGroupsClient(), overrides.groups),
@@ -98,6 +101,7 @@ export const composeEnterprise = (clients: EnterpriseClients): Enterprise => ({
   ...clients.account,
   ...clients.tenants,
   ...clients.search,
+  ...clients.sidebar,
   ...clients.dashboards,
   ...clients.devices,
   ...clients.groups,

@@ -90,6 +90,7 @@ import { DeviceHealthResponse } from "../Device.js";
 import { DeviceHealthSummaryResponse } from "../Device.js";
 import { DeviceIdentityRevokeResponse } from "../Device.js";
 import { DeviceListResponse } from "../Search.js";
+import { LegacyListQuery } from "../Search.js";
 import { DeviceLocalAdminResponse } from "../Device.js";
 import { DevicePreRegistrationImportRequest } from "../Search.js";
 import { DevicePreRegistrationImportResponse } from "../Search.js";
@@ -1184,6 +1185,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
     HttpApiEndpoint.get("listDevices", "/v1/tenants/:tenantId/devices", {
       error: EnterpriseTenantReadErrors,
       params: TenantParam,
+      query: LegacyListQuery,
       success: DeviceListResponse,
     }),
   )
@@ -1555,6 +1557,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
     HttpApiEndpoint.get("listDirectory", "/v1/tenants/:tenantId/directory", {
       error: EnterpriseTenantReadErrors,
       params: TenantParam,
+      query: LegacyListQuery,
       success: DirectoryResponse,
     }),
   )
@@ -1584,6 +1587,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
     HttpApiEndpoint.get("listPolicies", "/v1/tenants/:tenantId/policies", {
       error: EnterpriseTenantReadErrors,
       params: TenantParam,
+      query: LegacyListQuery,
       success: PolicyListResponse,
     }),
   )
@@ -1637,6 +1641,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
     HttpApiEndpoint.get("listApplications", "/v1/tenants/:tenantId/applications", {
       error: EnterpriseTenantReadErrors,
       params: TenantParam,
+      query: LegacyListQuery,
       success: ApplicationListResponse,
     }),
   )

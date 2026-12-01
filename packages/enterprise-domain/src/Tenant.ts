@@ -98,6 +98,8 @@ export const TenantDetail = Schema.Struct({
   applicationUsageEnabled: Schema.optional(Schema.Boolean),
   /** Days per-application usage is retained; 30–730. */
   applicationUsageRetentionDays: Schema.optional(Schema.Finite),
+  /** Whether enrollment profiles advertise Apple Watch pairing. Default off. */
+  appleWatchEnrollmentEnabled: Schema.optional(Schema.Boolean),
   /** Managed local administrator rotation interval in days; null is off. */
   localAdminRotationDays: Schema.optional(Schema.NullOr(Schema.Literals([30, 60, 90]))),
   createdAt: Schema.String,
@@ -226,6 +228,8 @@ export const PatchTenantRequest = Schema.Struct({
   applicationUsageEnabled: Schema.optional(Schema.Boolean),
   /** Days usage rows are kept; 30–730. */
   applicationUsageRetentionDays: Schema.optional(Schema.Finite),
+  /** Advertise Apple Watch pairing in enrollment profiles. Default off. */
+  appleWatchEnrollmentEnabled: Schema.optional(Schema.Boolean),
   /** Rotate the managed local administrator every 30, 60 or 90 days; null off. */
   localAdminRotationDays: Schema.optional(Schema.NullOr(Schema.Literals([30, 60, 90]))),
 });

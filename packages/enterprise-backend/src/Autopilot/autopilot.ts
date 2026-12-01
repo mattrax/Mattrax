@@ -1,9 +1,10 @@
-import { Data, Effect, Option, Schema } from "effect";
-import { and, asc, eq } from "drizzle-orm";
+import { Data, Effect, Option, Result, Schema } from "effect";
+import { and, asc, eq, sql } from "drizzle-orm";
 import type {
   AutopilotDeploymentProfileInput,
   AzureGraphService,
   GraphAutopilotDevice,
+  GraphPage,
 } from "@mattrax/azure-graph";
 import { schema } from "../schema.ts";
 import type { EnterpriseDb } from "../schema.ts";
@@ -13,6 +14,21 @@ export const AUTOPILOT_IMPORT_MAX_ROWS = 500;
 
 /** Upper bound for the raw CSV/text body accepted by the API. */
 export const AUTOPILOT_IMPORT_MAX_BYTES = 1_000_000;
+
+/**
+ * Rows per mirrored write. Each chunk is one multi-row upsert, so a tenant
+ * with thousands of devices no longer needs one round trip per device.
+ */
+export const AUTOPILOT_SYNC_CHUNK_SIZE = 200;
+
+const chunk = <T>(values: ReadonlyArray<T>, size: number): T[][] => {
+  const chunks: T[][] = [];
+
+  for (let index = 0; index < values.length; index += size)
+    chunks.push(values.slice(index, index + size));
+
+  return chunks;
+};
 
 export type AutopilotFailureReason = "not_configured" | "invalid" | "graph" | "database";
 
@@ -370,6 +386,26 @@ const finish = <A>(effect: Effect.Effect<A, unknown>): Effect.Effect<A, Autopilo
     Effect.mapError((cause) => (cause instanceof AutopilotError ? cause : databaseFailure(cause))),
   );
 
+/**
+ * Columns a mirrored write replaces. MySQL resolves VALUES(column) to the row
+ * the statement tried to insert, so every row in a chunk keeps its own values;
+ * createdAt is deliberately absent so an existing row keeps its original time.
+ */
+const autopilotDeviceUpsertSet = () => ({
+  hardwareHash: sql`values(${schema.autopilotDevice.hardwareHash})`,
+  graphId: sql`values(${schema.autopilotDevice.graphId})`,
+  azureAdDeviceId: sql`values(${schema.autopilotDevice.azureAdDeviceId})`,
+  groupTag: sql`values(${schema.autopilotDevice.groupTag})`,
+  model: sql`values(${schema.autopilotDevice.model})`,
+  manufacturer: sql`values(${schema.autopilotDevice.manufacturer})`,
+  profileStatus: sql`values(${schema.autopilotDevice.profileStatus})`,
+  enrollmentState: sql`values(${schema.autopilotDevice.enrollmentState})`,
+  deviceId: sql`values(${schema.autopilotDevice.deviceId})`,
+  lastSyncedAt: sql`values(${schema.autopilotDevice.lastSyncedAt})`,
+  raw: sql`values(${schema.autopilotDevice.raw})`,
+  updatedAt: sql`values(${schema.autopilotDevice.updatedAt})`,
+});
+
 const rawMetadata = (device: GraphAutopilotDevice): string => {
   try {
     return JSON.stringify(device);
@@ -430,41 +466,46 @@ export const importAutopilotDevices = (options: {
     for (const device of imported)
       if (device.serialNumber) bySerial.set(normalizeAutopilotSerial(device.serialNumber), device);
 
-    for (const row of rows) {
-      const device = bySerial.get(row.serial);
+    // Existing rows are read once so fields Graph omitted keep their previous
+    // value. With the merge done in memory, one multi-row upsert per chunk can
+    // carry every column without a per-row statement.
+    const existingRows = yield* db
+      .select()
+      .from(schema.autopilotDevice)
+      .where(eq(schema.autopilotDevice.organizationId, organizationId));
 
-      const values = {
+    const existingBySerial = new Map(existingRows.map((row) => [row.serial, row]));
+
+    const values = rows.map((row) => {
+      const device = bySerial.get(row.serial);
+      const existing = existingBySerial.get(row.serial);
+
+      return {
         organizationId,
         serial: row.serial,
         hardwareHash: row.hardwareHash,
-        groupTag: row.groupTag ?? device?.groupTag ?? null,
-        model: device?.model ?? null,
-        manufacturer: device?.manufacturer ?? null,
-        profileStatus: device?.profileStatus ?? ("unknown" as const),
-        enrollmentState: device?.enrollmentState ?? ("unknown" as const),
+        graphId: existing?.graphId ?? null,
+        azureAdDeviceId: existing?.azureAdDeviceId ?? null,
+        groupTag: row.groupTag ?? device?.groupTag ?? existing?.groupTag ?? null,
+        model: device?.model ?? existing?.model ?? null,
+        manufacturer: device?.manufacturer ?? existing?.manufacturer ?? null,
+        profileStatus: device?.profileStatus ?? existing?.profileStatus ?? ("unknown" as const),
+        enrollmentState:
+          device?.enrollmentState ?? existing?.enrollmentState ?? ("unknown" as const),
+        profileId: existing?.profileId ?? null,
+        deviceId: existing?.deviceId ?? null,
         lastSyncedAt: timestamp,
         raw: device ? rawMetadata(device) : null,
-        createdAt: timestamp,
+        createdAt: existing?.createdAt ?? timestamp,
         updatedAt: timestamp,
       };
+    });
 
-      const set = {
-        hardwareHash: values.hardwareHash,
-        profileStatus: values.profileStatus,
-        enrollmentState: values.enrollmentState,
-        lastSyncedAt: timestamp,
-        raw: values.raw,
-        updatedAt: timestamp,
-      };
-
-      if (values.groupTag) Object.assign(set, { groupTag: values.groupTag });
-
-      if (values.model) Object.assign(set, { model: values.model });
-
-      if (values.manufacturer) Object.assign(set, { manufacturer: values.manufacturer });
-
-      yield* db.insert(schema.autopilotDevice).values(values).onDuplicateKeyUpdate({ set });
-    }
+    for (const batch of chunk(values, AUTOPILOT_SYNC_CHUNK_SIZE))
+      yield* db
+        .insert(schema.autopilotDevice)
+        .values(batch)
+        .onDuplicateKeyUpdate({ set: autopilotDeviceUpsertSet() });
 
     return {
       imported: rows.length,
@@ -512,76 +553,140 @@ export const syncAutopilotDevices = (options: {
       if (!deviceBySerial.has(serial)) deviceBySerial.set(serial, device.id);
     }
 
-    const graphDevices: GraphAutopilotDevice[] = [];
-    let link: string | undefined;
-    let pages = 0;
+    // Existing cached rows are read once so fields Graph omitted keep their
+    // previous value and a chunk can upsert every column in one statement.
+    const cached = yield* db
+      .select()
+      .from(schema.autopilotDevice)
+      .where(eq(schema.autopilotDevice.organizationId, organizationId));
 
-    while (pages < maxPages) {
-      const page = yield* graph
-        .listAutopilotDevices(azureTenantId, link)
-        .pipe(Effect.mapError(graphFailure));
+    const cachedBySerial = new Map(cached.map((row) => [row.serial, row]));
 
+    // A previous run may have stopped between pages. Resuming is only a
+    // performance win: an expired link restarts the sync from the first page.
+    const [checkpointRow] = yield* db
+      .select()
+      .from(schema.autopilotSync)
+      .where(eq(schema.autopilotSync.organizationId, organizationId))
+      .limit(1);
+
+    const checkpoint = checkpointRow ?? undefined;
+
+    let link: string | undefined = checkpoint?.nextLink;
+    // Counters continue from the interrupted run so the reported totals
+    // describe the whole inventory rather than only the resumed tail.
+    let pages = checkpoint?.pages ?? 0;
+    let linked = checkpoint?.linked ?? 0;
+    let synced = checkpoint?.synced ?? 0;
+    // The page budget applies to this run, not the accumulated total: a run
+    // that stops at the budget must be able to make progress on the next one.
+    let pagesAtStart = pages;
+    let resumed = Boolean(link);
+
+    const fetchPage = (next: string | undefined) =>
+      graph.listAutopilotDevices(azureTenantId, next).pipe(Effect.mapError(graphFailure));
+
+    while (pages - pagesAtStart < maxPages) {
+      let outcome: Result.Result<
+        GraphPage<GraphAutopilotDevice>,
+        AutopilotError
+      > = yield* fetchPage(link).pipe(Effect.result);
+
+      if (outcome._tag === "Failure" && resumed) {
+        // The stored link is only a hint. Drop it and start over.
+        yield* Effect.logWarning("Autopilot sync checkpoint rejected", outcome.failure);
+        yield* db
+          .delete(schema.autopilotSync)
+          .where(eq(schema.autopilotSync.organizationId, organizationId));
+
+        // Starting over re-applies every page, so the resumed counters no
+        // longer describe what this run is doing.
+        pages = 0;
+        linked = 0;
+        synced = 0;
+        pagesAtStart = 0;
+        outcome = yield* fetchPage(undefined).pipe(Effect.result);
+      }
+
+      if (outcome._tag === "Failure") return yield* Effect.fail(outcome.failure);
+
+      const page: GraphPage<GraphAutopilotDevice> = outcome.success;
+
+      resumed = false;
       pages++;
-      graphDevices.push(...page.items);
+      synced += page.items.length;
 
-      if (!page.nextLink) break;
-      link = page.nextLink;
+      const values: Array<typeof schema.autopilotDevice.$inferInsert> = page.items.flatMap(
+        (device: GraphAutopilotDevice) => {
+          const serial = device.serialNumber ? normalizeAutopilotSerial(device.serialNumber) : "";
+
+          if (!serial) return [];
+
+          const existing = cachedBySerial.get(serial);
+          const matchedDeviceId = deviceBySerial.get(serial) ?? null;
+
+          if (matchedDeviceId) linked++;
+
+          const deviceId = matchedDeviceId ?? existing?.deviceId ?? null;
+
+          return [
+            {
+              organizationId,
+              serial,
+              hardwareHash: device.hardwareHash ?? existing?.hardwareHash ?? null,
+              graphId: device.id || existing?.graphId || null,
+              azureAdDeviceId: device.azureAdDeviceId ?? existing?.azureAdDeviceId ?? null,
+              groupTag: device.groupTag ?? existing?.groupTag ?? null,
+              model: device.model ?? existing?.model ?? null,
+              manufacturer: device.manufacturer ?? existing?.manufacturer ?? null,
+              profileStatus: device.profileStatus,
+              enrollmentState: device.enrollmentState,
+              profileId: existing?.profileId ?? null,
+              deviceId,
+              lastSyncedAt: timestamp,
+              raw: rawMetadata(device),
+              createdAt: existing?.createdAt ?? timestamp,
+              updatedAt: timestamp,
+            },
+          ];
+        },
+      );
+
+      const nextLink: string | null | undefined = page.nextLink;
+      const checkedAt = new Date();
+
+      // The page and its checkpoint commit together: a crash leaves either the
+      // page applied and resumable, or neither.
+      yield* db.transaction((tx) =>
+        Effect.gen(function* () {
+          for (const batch of chunk(values, AUTOPILOT_SYNC_CHUNK_SIZE))
+            yield* tx
+              .insert(schema.autopilotDevice)
+              .values(batch)
+              .onDuplicateKeyUpdate({ set: autopilotDeviceUpsertSet() });
+
+          yield* tx
+            .delete(schema.autopilotSync)
+            .where(eq(schema.autopilotSync.organizationId, organizationId));
+
+          if (nextLink)
+            yield* tx.insert(schema.autopilotSync).values({
+              organizationId,
+              nextLink,
+              startedAt: checkpoint?.startedAt ?? timestamp,
+              updatedAt: checkedAt,
+              synced,
+              linked,
+              pages,
+            });
+        }),
+      );
+
+      if (!nextLink) break;
+      link = nextLink;
     }
 
-    let linked = 0;
-
-    for (const device of graphDevices) {
-      const serial = device.serialNumber ? normalizeAutopilotSerial(device.serialNumber) : "";
-
-      if (!serial) continue;
-      const deviceId = deviceBySerial.get(serial) ?? null;
-
-      if (deviceId) linked++;
-
-      const values = {
-        organizationId,
-        serial,
-        hardwareHash: device.hardwareHash ?? null,
-        graphId: device.id || null,
-        azureAdDeviceId: device.azureAdDeviceId ?? null,
-        groupTag: device.groupTag ?? null,
-        model: device.model ?? null,
-        manufacturer: device.manufacturer ?? null,
-        profileStatus: device.profileStatus,
-        enrollmentState: device.enrollmentState,
-        deviceId,
-        lastSyncedAt: timestamp,
-        raw: rawMetadata(device),
-        createdAt: timestamp,
-        updatedAt: timestamp,
-      };
-
-      const set = {
-        profileStatus: values.profileStatus,
-        enrollmentState: values.enrollmentState,
-        lastSyncedAt: timestamp,
-        raw: values.raw,
-        updatedAt: timestamp,
-      };
-
-      if (values.hardwareHash) Object.assign(set, { hardwareHash: values.hardwareHash });
-
-      if (values.graphId) Object.assign(set, { graphId: values.graphId });
-
-      if (values.azureAdDeviceId) Object.assign(set, { azureAdDeviceId: values.azureAdDeviceId });
-
-      if (values.groupTag) Object.assign(set, { groupTag: values.groupTag });
-
-      if (values.model) Object.assign(set, { model: values.model });
-
-      if (values.manufacturer) Object.assign(set, { manufacturer: values.manufacturer });
-
-      if (values.deviceId) Object.assign(set, { deviceId: values.deviceId });
-
-      yield* db.insert(schema.autopilotDevice).values(values).onDuplicateKeyUpdate({ set });
-    }
-
-    return { synced: graphDevices.length, linked, pages };
+    return { synced, linked, pages };
   }).pipe(finish);
 
 export type AutopilotDeviceRow = typeof schema.autopilotDevice.$inferSelect;

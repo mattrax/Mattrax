@@ -4,7 +4,8 @@ import type { HttpClient } from "effect/http";
 import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
 import { DN } from "./ldapjs-dn.js";
 import {
-  osPolicyRuleFromRow,
+  osPolicyRuleFromConfiguration,
+  osUpdateConfigurationKind,
   parseCertificateConfigurationKind,
   resolveWindowsUpdateSettings,
   WINDOWS_UPDATE_CONFIGURATION_KIND,
@@ -2685,29 +2686,20 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
             }
           }
 
-          // Tenant OS policy is an update ring, not a policy fragment: it is
-          // generated here so it applies to every Windows device without
-          // creating a policy the operator did not author. It deliberately
-          // overrides a fragment targeting the same OMA-URI, because the
-          // tenant-wide rule is the more specific statement of intent.
-          const osPolicyRows = yield* db
-            .select({
-              platform: s.tenantOsPolicy.platform,
-              minimumVersion: s.tenantOsPolicy.minimumVersion,
-              enforcement: s.tenantOsPolicy.enforcement,
-              deferralDays: s.tenantOsPolicy.deferralDays,
-              updatedAt: s.tenantOsPolicy.updatedAt,
-            })
-            .from(s.tenantOsPolicy)
-            .where(
-              and(
-                eq(s.tenantOsPolicy.organizationId, device.organizationId),
-                eq(s.tenantOsPolicy.platform, "windows"),
-              ),
-            )
-            .limit(1);
-
-          const osPolicyRule = osPolicyRows[0] ? osPolicyRuleFromRow(osPolicyRows[0]) : null;
+          // An OS-update rule is a policy configuration, so it is resolved
+          // with the rest of the device's policy. It deliberately overrides a
+          // fragment targeting the same OMA-URI, because the structured rule
+          // is the more specific statement of intent.
+          const osUpdateConfiguration = effective.configurations.find(
+            (configuration) => configuration.kind === osUpdateConfigurationKind("windows"),
+          );
+          const osPolicyRule = osUpdateConfiguration
+            ? osPolicyRuleFromConfiguration({
+                kind: osUpdateConfiguration.kind,
+                data: osUpdateConfiguration.data,
+                updatedAt: osUpdateConfiguration.updatedAt ?? new Date(0),
+              })
+            : null;
 
           // Feature, driver and expedite settings are separate from the
           // minimum-version rule. A tenant that has never saved them keeps the

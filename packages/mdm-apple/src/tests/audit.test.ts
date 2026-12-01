@@ -17,6 +17,7 @@ import {
   pushInvalidTokenTransition,
   writeSystemAudit,
 } from "@mattrax/mdm-core";
+import { WebhookDestinationPolicyTest } from "@mattrax/mdm-core/testing";
 import { appleIdentityCertificate, dbRows, makeDb, tableName } from "./fake-db.js";
 import type { Row } from "./fake-db.js";
 
@@ -469,7 +470,11 @@ describe("scoped background delivery", () => {
     const layer = ManagementBackendEnterpriseLive.layer(origin, {
       authSecret,
       deliveryQueue: { concurrency: 1, shutdownTimeoutMs: 1_000 },
-    }).pipe(Layer.provideMerge(Layer.succeed(Db, db as never)), Layer.merge(transport));
+    }).pipe(
+      Layer.provideMerge(Layer.succeed(Db, db as never)),
+      Layer.merge(transport),
+      Layer.provideMerge(WebhookDestinationPolicyTest),
+    );
 
     await Effect.runPromise(
       Effect.scoped(

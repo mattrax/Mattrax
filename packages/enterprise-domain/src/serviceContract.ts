@@ -16,12 +16,14 @@ import type {
   enterpriseApi,
   enterpriseGroupApi,
   enterpriseIdentityApi,
+  enterpriseJobApi,
   enterpriseListApi,
   enterpriseOnboardingApi,
   enterpriseOsPolicyApi,
   enterpriseSoftwareCatalogueApi,
   enterpriseSoftwareUpdateApi,
   enterpriseUserApi,
+  enterpriseVppUserApi,
   enterpriseWindowsApi,
   softwareComplianceApi,
   applicationUsageAgentApi,
@@ -33,7 +35,7 @@ import type {
 } from "./Http/index.js";
 import type { AUTH_API_METHODS } from "./Http/index.js";
 import type { EnterpriseApiMethod } from "./Http/index.js";
-import type { CutoverCounts } from "./Cutover.js";
+
 /** Every group whose endpoint identifiers are literals. The auth contract is excluded. */
 type EnterpriseEndpointGroup =
   | typeof enterpriseAccountApi
@@ -48,12 +50,14 @@ type EnterpriseEndpointGroup =
   | typeof enterpriseApi
   | typeof enterpriseGroupApi
   | typeof enterpriseIdentityApi
+  | typeof enterpriseJobApi
   | typeof enterpriseListApi
   | typeof enterpriseOnboardingApi
   | typeof enterpriseOsPolicyApi
   | typeof enterpriseSoftwareCatalogueApi
   | typeof enterpriseSoftwareUpdateApi
   | typeof enterpriseUserApi
+  | typeof enterpriseVppUserApi
   | typeof enterpriseWindowsApi
   | typeof softwareComplianceApi
   | typeof applicationUsageAgentApi
@@ -116,6 +120,7 @@ type QueryFieldOf<
 type ServiceSuccessOverrides = {
   readonly downloadDeviceHandover: { readonly content: string; readonly filename: string };
   readonly downloadTenantBackup: { readonly content: string; readonly filename: string };
+  readonly downloadTenantJobArtifact: { readonly content: string; readonly filename: string };
   readonly exportAccountAuditLog: {
     readonly format: "csv" | "json";
     readonly body: string;
@@ -143,25 +148,6 @@ type ServiceSuccessOverrides = {
     readonly body: string;
     readonly truncated: boolean;
     readonly rowCount: number;
-  };
-  readonly exportTenant: {
-    readonly body: string;
-    readonly filename: string;
-    readonly version: number;
-    readonly counts: {
-      readonly members: number;
-      readonly groups: number;
-      readonly policies: number;
-      readonly applications: number;
-      readonly preRegistrations: number;
-      readonly certificates: number;
-    };
-  };
-  readonly exportTenantCutover: {
-    readonly body: string;
-    readonly filename: string;
-    readonly version: number;
-    readonly counts: CutoverCounts;
   };
 };
 
@@ -250,6 +236,12 @@ export type EnterpriseServiceContract<R> = {
     tenantId: ParamOf<"assignAppleBusinessManagerDevice", "tenantId">,
     serial: ParamOf<"assignAppleBusinessManagerDevice", "serial">,
   ) => ServiceEffect<"assignAppleBusinessManagerDevice", R>;
+  assignVppUsers: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"assignVppUsers", "tenantId">,
+    adamId: ParamOf<"assignVppUsers", "adamId">,
+    payload: PayloadOf<"assignVppUsers">,
+  ) => ServiceEffect<"assignVppUsers", R>;
   assignAutopilotProfile: (
     request: HttpServerRequest,
     tenantId: ParamOf<"assignAutopilotProfile", "tenantId">,
@@ -611,6 +603,21 @@ export type EnterpriseServiceContract<R> = {
     tenantId: ParamOf<"downloadTenantBackup", "tenantId">,
     id: ParamOf<"downloadTenantBackup", "id">,
   ) => ServiceEffect<"downloadTenantBackup", R>;
+  downloadTenantJobArtifact: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"downloadTenantJobArtifact", "tenantId">,
+    jobId: ParamOf<"downloadTenantJobArtifact", "jobId">,
+  ) => ServiceEffect<"downloadTenantJobArtifact", R>;
+  getTenantJob: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"getTenantJob", "tenantId">,
+    jobId: ParamOf<"getTenantJob", "jobId">,
+  ) => ServiceEffect<"getTenantJob", R>;
+  listTenantJobs: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"listTenantJobs", "tenantId">,
+    query: QueryOf<"listTenantJobs">,
+  ) => ServiceEffect<"listTenantJobs", R>;
   duplicateGroup: (
     request: HttpServerRequest,
     tenantId: ParamOf<"duplicateGroup", "tenantId">,
@@ -728,6 +735,7 @@ export type EnterpriseServiceContract<R> = {
       readonly platform?: string | null;
       readonly ip?: string | null;
       readonly userAgent?: string | null;
+      readonly headers?: Readonly<Record<string, string | undefined>>;
     },
   ) => Effect.Effect<
     { readonly profile: Uint8Array; readonly filename: string },
@@ -838,6 +846,7 @@ export type EnterpriseServiceContract<R> = {
       readonly platform?: string | null;
       readonly ip?: string | null;
       readonly userAgent?: string | null;
+      readonly headers?: Readonly<Record<string, string | undefined>>;
     },
   ) => Effect.Effect<SuccessOf<"getEnrollment">, ErrorOf<"getEnrollment">, R>;
   getEntraDirectorySync: (
@@ -984,6 +993,15 @@ export type EnterpriseServiceContract<R> = {
     request: HttpServerRequest,
     tenantId: ParamOf<"getTenantSecurity", "tenantId">,
   ) => ServiceEffect<"getTenantSecurity", R>;
+  getSidebarPreference: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"getSidebarPreference", "tenantId">,
+  ) => ServiceEffect<"getSidebarPreference", R>;
+  saveSidebarPreference: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"saveSidebarPreference", "tenantId">,
+    payload: PayloadOf<"saveSidebarPreference">,
+  ) => ServiceEffect<"saveSidebarPreference", R>;
   getUser: (
     request: HttpServerRequest,
     tenantId: ParamOf<"getUser", "tenantId">,
@@ -1063,6 +1081,7 @@ export type EnterpriseServiceContract<R> = {
   listApplications: (
     request: HttpServerRequest,
     tenantId: ParamOf<"listApplications", "tenantId">,
+    query?: QueryOf<"listApplications">,
   ) => ServiceEffect<"listApplications", R>;
   listApprovalPolicies: (
     request: HttpServerRequest,
@@ -1145,10 +1164,12 @@ export type EnterpriseServiceContract<R> = {
   listDevices: (
     request: HttpServerRequest,
     tenantId: ParamOf<"listDevices", "tenantId">,
+    query?: QueryOf<"listDevices">,
   ) => ServiceEffect<"listDevices", R>;
   listDirectory: (
     request: HttpServerRequest,
     tenantId: ParamOf<"listDirectory", "tenantId">,
+    query?: QueryOf<"listDirectory">,
   ) => ServiceEffect<"listDirectory", R>;
   listEnrollmentAttempts: (
     request: HttpServerRequest,
@@ -1170,12 +1191,14 @@ export type EnterpriseServiceContract<R> = {
   listGroups: (
     request: HttpServerRequest,
     tenantId: ParamOf<"listGroups", "tenantId">,
+    query?: QueryOf<"listGroups">,
   ) => ServiceEffect<"listGroups", R>;
   listLoginAttempts: (request: HttpServerRequest) => ServiceEffect<"listLoginAttempts", R>;
   listMcpConnections: (request: HttpServerRequest) => ServiceEffect<"listMcpConnections", R>;
   listPolicies: (
     request: HttpServerRequest,
     tenantId: ParamOf<"listPolicies", "tenantId">,
+    query?: QueryOf<"listPolicies">,
   ) => ServiceEffect<"listPolicies", R>;
   listPolicyDeployments: (
     request: HttpServerRequest,
@@ -1231,6 +1254,7 @@ export type EnterpriseServiceContract<R> = {
   listUsers: (
     request: HttpServerRequest,
     tenantId: ParamOf<"listUsers", "tenantId">,
+    query?: QueryOf<"listUsers">,
   ) => ServiceEffect<"listUsers", R>;
   listVppAssets: (
     request: HttpServerRequest,
@@ -1545,6 +1569,12 @@ export type EnterpriseServiceContract<R> = {
     adamId: ParamOf<"releaseVppAsset", "adamId">,
     payload: PayloadOf<"releaseVppAsset">,
   ) => ServiceEffect<"releaseVppAsset", R>;
+  releaseVppUsers: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"releaseVppUsers", "tenantId">,
+    adamId: ParamOf<"releaseVppUsers", "adamId">,
+    payload: PayloadOf<"releaseVppUsers">,
+  ) => ServiceEffect<"releaseVppUsers", R>;
   removeAccountPasskey: (
     request: HttpServerRequest,
     credentialId: ParamOf<"removeAccountPasskey", "credentialId">,
@@ -1697,6 +1727,11 @@ export type EnterpriseServiceContract<R> = {
     tenantId: ParamOf<"searchDevices", "tenantId">,
     query: QueryOf<"searchDevices">,
   ) => ServiceEffect<"searchDevices", R>;
+  searchDirectoryGroups: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"searchDirectoryGroups", "tenantId">,
+    query: QueryOf<"searchDirectoryGroups">,
+  ) => ServiceEffect<"searchDirectoryGroups", R>;
   searchGroups: (
     request: HttpServerRequest,
     tenantId: ParamOf<"searchGroups", "tenantId">,
@@ -1712,6 +1747,11 @@ export type EnterpriseServiceContract<R> = {
     tenantId: ParamOf<"searchSoftwareCatalogue", "tenantId">,
     query: QueryOf<"searchSoftwareCatalogue">,
   ) => ServiceEffect<"searchSoftwareCatalogue", R>;
+  searchUsers: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"searchUsers", "tenantId">,
+    query: QueryOf<"searchUsers">,
+  ) => ServiceEffect<"searchUsers", R>;
   sendDashboardReport: (
     request: HttpServerRequest,
     tenantId: ParamOf<"sendDashboardReport", "tenantId">,
@@ -1748,6 +1788,7 @@ export type EnterpriseServiceContract<R> = {
   submitEnrollmentAnswers: (
     id: ParamOf<"submitEnrollmentAnswers", "id">,
     payload: PayloadOf<"submitEnrollmentAnswers">,
+    options?: { readonly headers?: Readonly<Record<string, string | undefined>> },
   ) => ServiceEffect<"submitEnrollmentAnswers", R>;
   syncAppleBusinessManager: (
     request: HttpServerRequest,

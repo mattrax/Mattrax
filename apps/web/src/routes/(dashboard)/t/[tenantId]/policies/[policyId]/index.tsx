@@ -1083,7 +1083,7 @@ export default function PolicyDetailPage() {
                   <span>
                     Android delivery is not available for this tenant. This policy is saved, but no
                     Android device will receive it until Android Enterprise is connected in{" "}
-                    <a class="underline" href={`/t/${params.tenantId}/settings/management`}>
+                    <a class="underline" href={`/t/${params.tenantId}/settings/management/android`}>
                       Settings → Management
                     </a>
                     .

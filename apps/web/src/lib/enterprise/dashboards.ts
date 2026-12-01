@@ -14,7 +14,13 @@ export const createDashboardsClient = () => ({
     endpoint((api) => api.listDashboards({ params: { tenantId: required(tenantId, "tenantId") } })),
   createDashboard: (
     tenantId: RouteParam,
-    payload: { name: string; description?: string | null; template?: "overview" },
+    payload: {
+      name: string;
+      description?: string | null;
+      icon?: "devices" | "it" | "school" | "business" | null;
+      iconUrl?: string | null;
+      template?: "overview";
+    },
   ) =>
     endpoint((api) =>
       api.createDashboard({ params: { tenantId: required(tenantId, "tenantId") }, payload }),
@@ -31,7 +37,9 @@ export const createDashboardsClient = () => ({
   patchDashboard: (
     tenantId: RouteParam,
     id: RouteParam,
-    payload: Partial<Pick<DashboardSummary, "name" | "description" | "isDefault">>,
+    payload: Partial<
+      Pick<DashboardSummary, "name" | "description" | "icon" | "iconUrl" | "isDefault">
+    >,
   ) =>
     endpoint((api) =>
       api.patchDashboard({

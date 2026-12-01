@@ -25,6 +25,7 @@ type Profile = {
   autoUnlink: boolean;
   applicationUsageEnabled: boolean;
   applicationUsageRetentionDays: number;
+  appleWatchEnrollmentEnabled: boolean;
 };
 
 export type TenantProfileDraft = {
@@ -50,6 +51,8 @@ export type TenantProfileDraft = {
   readonly setApplicationUsageEnabled: Setter<boolean>;
   readonly applicationUsageRetentionDays: Accessor<number>;
   readonly setApplicationUsageRetentionDays: Setter<number>;
+  readonly appleWatchEnrollmentEnabled: Accessor<boolean>;
+  readonly setAppleWatchEnrollmentEnabled: Setter<boolean>;
   readonly brandingErrors: Accessor<ReturnType<typeof validateTenantBranding>>;
   readonly hasBrandingErrors: Accessor<boolean>;
   readonly validationProblem: Accessor<string | null>;
@@ -100,6 +103,7 @@ export function createTenantProfileDraft(tenantId: string): TenantProfileDraft {
   const [autoUnlink, setAutoUnlink] = createSignal(false);
   const [applicationUsageEnabled, setApplicationUsageEnabled] = createSignal(true);
   const [applicationUsageRetentionDays, setApplicationUsageRetentionDays] = createSignal(365);
+  const [appleWatchEnrollmentEnabled, setAppleWatchEnrollmentEnabled] = createSignal(false);
   const [baseline, setBaseline] = createSignal<Profile | null>(null);
   const [seeded, setSeeded] = createSignal(false);
   const [saved, setSaved] = createSignal(false);
@@ -116,6 +120,7 @@ export function createTenantProfileDraft(tenantId: string): TenantProfileDraft {
     autoUnlink: autoUnlink(),
     applicationUsageEnabled: applicationUsageEnabled(),
     applicationUsageRetentionDays: applicationUsageRetentionDays(),
+    appleWatchEnrollmentEnabled: appleWatchEnrollmentEnabled(),
   });
 
   createEffect(
@@ -134,6 +139,7 @@ export function createTenantProfileDraft(tenantId: string): TenantProfileDraft {
       setAutoUnlink(data.autoUnlinkUnavailableApplications ?? false);
       setApplicationUsageEnabled(data.applicationUsageEnabled ?? true);
       setApplicationUsageRetentionDays(data.applicationUsageRetentionDays ?? 365);
+      setAppleWatchEnrollmentEnabled(data.appleWatchEnrollmentEnabled ?? false);
       // Build the baseline from the row rather than reading the signals that
       // were just written: this keeps the seed independent of effect scheduling.
       setBaseline({
@@ -147,6 +153,7 @@ export function createTenantProfileDraft(tenantId: string): TenantProfileDraft {
         autoUnlink: data.autoUnlinkUnavailableApplications ?? false,
         applicationUsageEnabled: data.applicationUsageEnabled ?? true,
         applicationUsageRetentionDays: data.applicationUsageRetentionDays ?? 365,
+        appleWatchEnrollmentEnabled: data.appleWatchEnrollmentEnabled ?? false,
       });
       setSeeded(true);
     },
@@ -187,7 +194,8 @@ export function createTenantProfileDraft(tenantId: string): TenantProfileDraft {
       appStoreRegion().trim().toUpperCase() !== (current.appStoreRegion ?? "") ||
       autoUnlink() !== savedAutoUnlink(current) ||
       applicationUsageEnabled() !== (current.applicationUsageEnabled ?? true) ||
-      applicationUsageRetentionDays() !== (current.applicationUsageRetentionDays ?? 365)
+      applicationUsageRetentionDays() !== (current.applicationUsageRetentionDays ?? 365) ||
+      appleWatchEnrollmentEnabled() !== (current.appleWatchEnrollmentEnabled ?? false)
     );
   };
 
@@ -211,6 +219,7 @@ export function createTenantProfileDraft(tenantId: string): TenantProfileDraft {
         autoUnlinkUnavailableApplications: autoUnlink(),
         applicationUsageEnabled: applicationUsageEnabled(),
         applicationUsageRetentionDays: applicationUsageRetentionDays(),
+        appleWatchEnrollmentEnabled: appleWatchEnrollmentEnabled(),
       }),
     onMutate: async () => {
       const patch = {
@@ -224,6 +233,7 @@ export function createTenantProfileDraft(tenantId: string): TenantProfileDraft {
         autoUnlinkUnavailableApplications: autoUnlink(),
         applicationUsageEnabled: applicationUsageEnabled(),
         applicationUsageRetentionDays: applicationUsageRetentionDays(),
+        appleWatchEnrollmentEnabled: appleWatchEnrollmentEnabled(),
       };
       const organizationId = tenantQuery.data?.id;
       // The membership row in `me` carries branding, not tenant telemetry
@@ -304,6 +314,7 @@ export function createTenantProfileDraft(tenantId: string): TenantProfileDraft {
     setAutoUnlink(savedAutoUnlink(current));
     setApplicationUsageEnabled(current.applicationUsageEnabled ?? true);
     setApplicationUsageRetentionDays(current.applicationUsageRetentionDays ?? 365);
+    setAppleWatchEnrollmentEnabled(current.appleWatchEnrollmentEnabled ?? false);
     setSaved(false);
     setSlugConfirmOpen(false);
   };
@@ -331,6 +342,8 @@ export function createTenantProfileDraft(tenantId: string): TenantProfileDraft {
     setApplicationUsageEnabled,
     applicationUsageRetentionDays,
     setApplicationUsageRetentionDays,
+    appleWatchEnrollmentEnabled,
+    setAppleWatchEnrollmentEnabled,
     brandingErrors,
     hasBrandingErrors,
     validationProblem,

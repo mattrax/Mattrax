@@ -1,0 +1,4 @@
+-- Merge migration: this branch (Windows scoped update rings, application usage
+-- and licence compliance) and the integration branch (durable jobs, enrollment
+-- access, provider sync checkpoints, VPP and Apple Watch) add disjoint schema.
+-- The snapshot joins all three heads; no DDL is required here.

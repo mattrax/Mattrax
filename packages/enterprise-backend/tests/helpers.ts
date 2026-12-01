@@ -25,6 +25,7 @@ export const makeOrganization = (
     requireMfa: false,
     scriptsEnabled: true,
     localAccountHealthEnabled: true,
+    appleWatchEnrollmentEnabled: false,
     localAdminRotationDays: null,
     appStoreRegion: null,
     autoUnlinkUnavailableApplications: false,
@@ -64,10 +65,22 @@ type DrizzleTable = Table;
 
 const isDrizzleTable = (value: unknown): value is DrizzleTable => isTable(value);
 
+/**
+ * Every schema column, keyed by its drizzle column object so a compiled SQL
+ * fragment's column can be traced back to the property name the rows use.
+ */
+const columnKeys = new WeakMap<object, string>();
+
 // oxlint-disable-next-line quality/no-chained-type-assertions -- Entries are filtered by the runtime table predicate immediately above.
 const defaultTables = Object.fromEntries(
   Object.entries(schema).filter(([, value]) => isDrizzleTable(value)),
 ) as unknown as Record<string, DrizzleTable>;
+
+for (const table of Object.values(defaultTables)) {
+  for (const [key, column] of Object.entries(table)) {
+    if (column && typeof column === "object") columnKeys.set(column, key);
+  }
+}
 
 export type TestDb = EnterpriseDb & {
   readonly store: Record<string, any[]>;
@@ -689,6 +702,14 @@ type BeforeWrite = (operation: WriteOperation, table: string) => Error | undefin
 const UNIQUE_COLUMNS = new Map<string, ReadonlyArray<string>>([
   // The audit fold's nullable unique key; null rows never conflict.
   ["audit_log", ["coalesceKey"]],
+  // Tenant-scoped primary keys used by the provider inventory syncs.
+  ["abm_device", ["organizationId", "serial"]],
+  ["vpp_asset", ["organizationId", "adamId"]],
+  ["autopilot_device", ["organizationId", "serial"]],
+  ["autopilot_sync", ["organizationId"]],
+  // Directory sync upserts a page by primary key.
+  ["user", ["id"]],
+  ["user_group", ["id"]],
 ]);
 
 const conflictColumns = (target: ConflictConfig["target"]): string[] => {
@@ -764,8 +785,7 @@ class InsertBuilder {
       if (columns.some((column) => row[column] == null)) continue;
 
       const existing = this.store[this.table].find(
-        (other) =>
-          !inserted.has(other) && columns.every((column) => other[column] === row[column]),
+        (other) => !inserted.has(other) && columns.every((column) => other[column] === row[column]),
       );
 
       if (!existing) continue;
@@ -798,10 +818,30 @@ const jsonObject = (value: RowValue | undefined): Row =>
     ? (value as Row)
     : {};
 
+/** The column inside a `values(\`table\`.\`column\`)` upsert expression. */
+const valuesColumn = (chunks: ReadonlyArray<unknown>): ColumnChunk | undefined => {
+  const text = chunks
+    .map((chunk) => {
+      if (isColumnChunk(chunk)) return "";
+
+      const literal = (chunk as { readonly value?: unknown }).value;
+
+      if (typeof literal === "string") return literal;
+
+      return Array.isArray(literal) ? literal.join("") : "";
+    })
+    .join("");
+
+  if (!/^\s*values\(\s*\)\s*$/i.test(text)) return undefined;
+
+  return chunks.find(isColumnChunk);
+};
+
 /**
- * Resolve the SQL expressions used in `set`: the billing arithmetic and the
- * check-in fold's `json_set` (increment `checkIns`, advance `lastSeenAt`).
- * `incoming` is the row the upsert tried to insert.
+ * Resolve the SQL expressions used in `set`: the billing arithmetic, the
+ * check-in fold's `json_set` (increment `checkIns`, advance `lastSeenAt`) and
+ * MySQL's `values(column)` in a multi-row upsert. `incoming` is the row the
+ * upsert tried to insert.
  */
 const resolveSqlValue = (
   value: RowValue | undefined,
@@ -815,6 +855,18 @@ const resolveSqlValue = (
   const chunks = (value as { readonly queryChunks?: ReadonlyArray<unknown> }).queryChunks;
 
   if (!chunks) return value;
+
+  // MySQL's VALUES(column) in an upsert resolves to the row the statement tried
+  // to insert, which is the value the incoming row carries here.
+  const insertedColumn = valuesColumn(chunks);
+
+  if (insertedColumn) {
+    // The statement's values objects are keyed by the schema property name, so
+    // map the referenced column back to that key before reading the row.
+    const key = columnKeys.get(insertedColumn) ?? columnName(insertedColumn);
+
+    return incoming?.[key];
+  }
 
   const text = chunks
     .map((chunk) => {
