@@ -1,6 +1,6 @@
 import { ArrowRight, CircleCheck } from "@mattrax/ui";
 import { For } from "solid-js";
-import { LandingEyebrow } from "./primitives";
+import { LandingEyebrow } from "./landing-elements";
 
 const platforms = [
   {

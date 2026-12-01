@@ -1,8 +1,7 @@
-import { Check, CircleCheck } from "@mattrax/ui";
+import { Button, Check, CircleCheck } from "@mattrax/ui";
 import { For, Show, createSignal } from "solid-js";
-import { Button } from "~/components/ui/button";
-import { Activity, BookOpen } from "~/components/ui/icons";
-import { LandingEyebrow, LandingLink } from "./primitives";
+import { Activity, BookOpen } from "~/components/ui/app-icons";
+import { LandingEyebrow, LandingLink } from "./landing-elements";
 
 type TraceView = "assignments" | "resolution" | "audit";
 

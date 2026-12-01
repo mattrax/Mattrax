@@ -49,6 +49,8 @@ html {
   /* QR modules keep absolute contrast in every theme and in forced colors. */
   --qr-background: #ffffff;
   --qr-foreground: #000000;
+  /* Landing elevation stays near-black in both themes; the sheets only vary alpha. */
+  --landing-shadow: rgb(24 24 22);
 }
 
 body {

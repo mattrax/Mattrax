@@ -1,7 +1,6 @@
-import { ArrowRight, Check, CircleCheck } from "@mattrax/ui";
+import { ArrowRight, Button, Check, CircleCheck } from "@mattrax/ui";
 import { For, Show, createSignal } from "solid-js";
-import { Button } from "~/components/ui/button";
-import { LandingEyebrow, LandingLink } from "./primitives";
+import { LandingEyebrow, LandingLink } from "./landing-elements";
 
 const proofPoints = [
   "Passkeys and optional TOTP. No password fallback to phish.",

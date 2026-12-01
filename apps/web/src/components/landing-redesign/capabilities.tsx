@@ -1,7 +1,7 @@
 import { Check, CircleCheck, TriangleAlert } from "@mattrax/ui";
 import { For, Show } from "solid-js";
-import { BookOpen } from "~/components/ui/icons";
-import { LandingEyebrow, LandingLink } from "./primitives";
+import { BookOpen } from "~/components/ui/app-icons";
+import { LandingEyebrow, LandingLink } from "./landing-elements";
 
 const capabilities = [
   {

@@ -1,11 +1,10 @@
-import { ArrowRight, CircleCheck, TriangleAlert } from "@mattrax/ui";
+import { ArrowRight, Button, CircleCheck, TriangleAlert } from "@mattrax/ui";
 import { For, Show, createSignal } from "solid-js";
 import BrandLogo from "~/components/brand-logo";
-import { Button } from "~/components/ui/button";
 import { authClient } from "~/lib/auth";
 import { publicPrimaryCta } from "~/lib/public-auth-cta";
-import { LandingEyebrow, LandingLink } from "./primitives";
-import { NoJsStartFree } from "../landing/primitives";
+import { LandingEyebrow, LandingLink } from "./landing-elements";
+import { NoJsStartFree } from "../landing/section-primitives";
 
 type Platform = "apple" | "windows" | "android";
 type DeviceStatus = "Healthy" | "Attention" | "Stale";
