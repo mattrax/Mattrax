@@ -175,6 +175,137 @@ describe("paginated list permissions", () => {
     expect(permissionForMethod("searchGroups")).toBe("groups.read");
     expect(permissionForMethod("searchPolicies")).toBe("policies.read");
     expect(permissionForMethod("searchApplications")).toBe("applications.read");
+    expect(permissionForMethod("searchUsers")).toBe("members.read");
+    expect(permissionForMethod("searchDirectoryGroups")).toBe("members.read");
+  });
+});
+
+const seedUsers = (context: ReturnType<typeof makeContext>, tenantId: string) => {
+  context.db.store.user.push(
+    {
+      id: "user-3",
+      organizationId: tenantId,
+      name: "Carol Danvers",
+      email: "carol@acme.test",
+      externalId: null,
+      source: "manual",
+      disabled: false,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    },
+    {
+      id: "user-1",
+      organizationId: tenantId,
+      name: "Ada Lovelace",
+      email: "ada@acme.test",
+      externalId: "entra-1",
+      source: "entra",
+      disabled: false,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    },
+    {
+      id: "user-2",
+      organizationId: tenantId,
+      name: "Bob Stone",
+      email: "bob@example.test",
+      externalId: null,
+      source: "scim",
+      disabled: true,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    },
+  );
+};
+
+describe("searchUsers pagination", () => {
+  it("returns deterministic name-ordered pages with a light row", async () => {
+    const context = makeContext();
+    const tenant = await makeTenant(context);
+
+    seedUsers(context, tenant.id);
+
+    const first = await runEffect(
+      context.service.searchUsers(request(headers), tenant.id, { limit: 2 }),
+    );
+    const second = await runEffect(
+      context.service.searchUsers(request(headers), tenant.id, { limit: 2, offset: 2 }),
+    );
+
+    expect(first.total).toBe(3);
+    expect(first.users.map((user) => user.name)).toEqual(["Ada Lovelace", "Bob Stone"]);
+    // Pickers must not pay for the grouped counts the full list computes.
+    expect(first.users[0]).not.toHaveProperty("groupCount");
+    expect(first.users[0]).not.toHaveProperty("deviceCount");
+    expect(second.users.map((user) => user.name)).toEqual(["Carol Danvers"]);
+  });
+
+  it("searches name and email inside the page and the total", async () => {
+    const context = makeContext();
+    const tenant = await makeTenant(context);
+
+    seedUsers(context, tenant.id);
+
+    const byName = await runEffect(
+      context.service.searchUsers(request(headers), tenant.id, { q: "ada" }),
+    );
+    const byEmail = await runEffect(
+      context.service.searchUsers(request(headers), tenant.id, { q: "example.test" }),
+    );
+
+    expect(byName.users.map((user) => user.id)).toEqual(["user-1"]);
+    expect(byEmail.users.map((user) => user.id)).toEqual(["user-2"]);
+    expect(byName.total).toBe(1);
+    expect(byEmail.total).toBe(1);
+  });
+});
+
+describe("searchDirectoryGroups pagination", () => {
+  it("returns name-ordered pages with member counts and search", async () => {
+    const context = makeContext();
+    const tenant = await makeTenant(context);
+
+    context.db.store.user_group.push(
+      {
+        id: "group-b",
+        organizationId: tenant.id,
+        name: "Bravo",
+        source: "manual",
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      },
+      {
+        id: "group-a",
+        organizationId: tenant.id,
+        name: "Alpha",
+        source: "graph",
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      },
+    );
+    context.db.store.user_group_member.push(
+      { groupId: "group-a", userId: "user-1" },
+      { groupId: "group-a", userId: "user-2" },
+      { groupId: "group-b", userId: "user-1" },
+    );
+
+    const page = await runEffect(
+      context.service.searchDirectoryGroups(request(headers), tenant.id, {
+        limit: 1,
+        q: "a",
+      }),
+    );
+
+    expect(page.total).toBe(2);
+    expect(page.groups.map((group) => group.name)).toEqual(["Alpha"]);
+    expect(page.groups[0]?.memberCount).toBe(2);
+
+    const searched = await runEffect(
+      context.service.searchDirectoryGroups(request(headers), tenant.id, { q: "bravo" }),
+    );
+
+    expect(searched.groups.map((group) => group.name)).toEqual(["Bravo"]);
+    expect(searched.groups[0]?.memberCount).toBe(1);
   });
 });
 

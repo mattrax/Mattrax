@@ -115,9 +115,10 @@ export const PolicyListResponse = Schema.Struct({ rows: Schema.Array(PolicyRow) 
 /**
  * Server-side entity list pagination.
  *
- * The three catalogue lists share one query shape: a bounded offset page with
- * a deterministic order, free-text search and the table's encoded filter
- * conditions. Each entity narrows `sort` to the columns it can order in SQL.
+ * The catalogue and directory lists share one query shape: a bounded offset
+ * page with a deterministic order, free-text search and the table's encoded
+ * filter conditions. Each entity narrows `sort` to the columns it can order
+ * in SQL.
  */
 const EntityListQueryFields = {
   /** Free text, matched against the columns the table shows. */
@@ -198,6 +199,34 @@ export const ApplicationSearchResponse = Schema.Struct({
 });
 
 export type ApplicationSearchResponse = typeof ApplicationSearchResponse.Type;
+
+export const USER_LIST_SORTS = ["name", "email", "source", "updatedAt", "createdAt"] as const;
+
+export const UserListSort = Schema.Literals(USER_LIST_SORTS);
+
+export type UserListSort = typeof UserListSort.Type;
+
+/** Paged, searchable directory people for assignment pickers. */
+export const UserSearchQuery = Schema.Struct({
+  ...EntityListQueryFields,
+  sort: Schema.optional(UserListSort),
+});
+
+export type UserSearchQuery = typeof UserSearchQuery.Type;
+
+export const DIRECTORY_GROUP_LIST_SORTS = ["name", "source", "updatedAt", "createdAt"] as const;
+
+export const DirectoryGroupListSort = Schema.Literals(DIRECTORY_GROUP_LIST_SORTS);
+
+export type DirectoryGroupListSort = typeof DirectoryGroupListSort.Type;
+
+/** Paged, searchable directory (IdP) groups for user-assignment pickers. */
+export const DirectoryGroupSearchQuery = Schema.Struct({
+  ...EntityListQueryFields,
+  sort: Schema.optional(DirectoryGroupListSort),
+});
+
+export type DirectoryGroupSearchQuery = typeof DirectoryGroupSearchQuery.Type;
 
 export const DeviceSearchSort = Schema.Literals([
   "name",
@@ -295,6 +324,13 @@ export const DeviceSearchQuery = Schema.Struct({
   offset: Schema.optional(Schema.Number),
   sort: Schema.optional(DeviceSearchSort),
   direction: Schema.optional(SortDirection),
+  /**
+   * Return only the fields a picker renders, skipping the per-row setup,
+   * Android, attribute, OS-update and group enrichment. The response shape is
+   * unchanged; an options row carries empty `groups` and no attributes. The
+   * default (no view) response is untouched.
+   */
+  view: Schema.optional(Schema.Literals(["options"])),
 });
 
 export type DeviceSearchQuery = typeof DeviceSearchQuery.Type;

@@ -192,8 +192,10 @@ import {
   policyVariableInfo,
   splitEntityValues,
   APPLICATION_LIST_SORTS,
+  DIRECTORY_GROUP_LIST_SORTS,
   GROUP_LIST_SORTS,
   POLICY_LIST_SORTS,
+  USER_LIST_SORTS,
   validateAttributeValue,
   windowsActivationStatusFromLicenseStatus,
   windowsLicenseStatusValue,
@@ -3742,9 +3744,9 @@ const createEnterpriseServiceImpl = ({
     metadata?: Schema.Json,
   ) =>
     Effect.gen(function* () {
-      yield* db.insert(schema.auditLog).values(
-        auditEntryValues(ctx, action, targetType, targetId, metadata),
-      );
+      yield* db
+        .insert(schema.auditLog)
+        .values(auditEntryValues(ctx, action, targetType, targetId, metadata));
 
       if (ctx.credential?.type === "oauth")
         yield* db
@@ -3800,13 +3802,7 @@ const createEnterpriseServiceImpl = ({
           .insert(schema.auditLog)
           .values(
             batch.map((entry) =>
-              auditEntryValues(
-                ctx,
-                entry.action,
-                entry.targetType,
-                entry.targetId,
-                entry.metadata,
-              ),
+              auditEntryValues(ctx, entry.action, entry.targetType, entry.targetId, entry.metadata),
             ),
           );
 
@@ -5201,7 +5197,6 @@ const createEnterpriseServiceImpl = ({
       return { id, payload: input.payload, deduplicated: false };
     });
 
-
   /**
    * Queue the same lifecycle rules for many devices with one read, bounded
    * writes and one winner read-back. Installs use this so a thousand-device
@@ -5218,7 +5213,11 @@ const createEnterpriseServiceImpl = ({
       readonly protectIds?: ReadonlyArray<string>;
     }>,
   ): Effect.Effect<
-    ReadonlyArray<{ readonly id: string; readonly payload: CommandPayload; readonly deduplicated: boolean }>,
+    ReadonlyArray<{
+      readonly id: string;
+      readonly payload: CommandPayload;
+      readonly deduplicated: boolean;
+    }>,
     unknown,
     never
   > =>
@@ -5300,7 +5299,10 @@ const createEnterpriseServiceImpl = ({
           new Set(input.protectIds ?? []),
         ),
       }));
-      const results = new Map<number, { id: string; payload: CommandPayload; deduplicated: boolean }>();
+      const results = new Map<
+        number,
+        { id: string; payload: CommandPayload; deduplicated: boolean }
+      >();
 
       // Duplicates extend their delivery window; identical request types share
       // one update because the deadline derives from the same clock.
@@ -5414,8 +5416,7 @@ const createEnterpriseServiceImpl = ({
 
       if (rows.length === 0)
         return inputs.map(
-          (_, index) =>
-            results.get(index) ?? { id: "", payload: null, deduplicated: false },
+          (_, index) => results.get(index) ?? { id: "", payload: null, deduplicated: false },
         );
 
       const winners = yield* db
@@ -5495,8 +5496,7 @@ const createEnterpriseServiceImpl = ({
       }
 
       return inputs.map(
-        (_, index) =>
-          results.get(index) ?? { id: "", payload: null, deduplicated: false },
+        (_, index) => results.get(index) ?? { id: "", payload: null, deduplicated: false },
       );
     });
 
@@ -6863,8 +6863,7 @@ const createEnterpriseServiceImpl = ({
     const attention = evaluated
       .filter(
         (row) =>
-          row.info.status === "security_update_required" ||
-          row.info.status === "update_available",
+          row.info.status === "security_update_required" || row.info.status === "update_available",
       )
       .sort(
         (left, right) =>
@@ -10183,6 +10182,46 @@ const createEnterpriseServiceImpl = ({
     },
   ];
 
+  const userQueryFields: EntityQueryField[] = [
+    { id: "name", kind: "text" },
+    { id: "email", kind: "text" },
+    {
+      id: "source",
+      kind: "select",
+      options: [
+        { value: "entra", label: "Entra" },
+        { value: "google", label: "Google" },
+        { value: "scim", label: "SCIM" },
+        { value: "manual", label: "Manual" },
+      ],
+    },
+  ];
+
+  const userListFields: EntityListField[] = [
+    { id: "name", kind: "text", target: schema.user.name },
+    { id: "email", kind: "text", target: schema.user.email },
+    { id: "source", kind: "select", target: schema.user.source },
+  ];
+
+  const directoryGroupQueryFields: EntityQueryField[] = [
+    { id: "name", kind: "text" },
+    {
+      id: "source",
+      kind: "select",
+      options: [
+        { value: "scim", label: "SCIM" },
+        { value: "graph", label: "Entra" },
+        { value: "google", label: "Google" },
+        { value: "manual", label: "Manual" },
+      ],
+    },
+  ];
+
+  const directoryGroupListFields: EntityListField[] = [
+    { id: "name", kind: "text", target: schema.userGroup.name },
+    { id: "source", kind: "select", target: schema.userGroup.source },
+  ];
+
   /** One condition as SQL, or `undefined` for a field or operator it cannot express. */
   const entityListConditionWhere = (
     condition: EntityCondition,
@@ -10347,6 +10386,63 @@ const createEnterpriseServiceImpl = ({
     const column = applicationListOrderColumn(filters.sort);
 
     return [filters.direction === "desc" ? desc(column) : asc(column), asc(schema.application.id)];
+  };
+
+  const userListWhere = (filters: NormalizedListPage) =>
+    and(
+      filters.q
+        ? or(
+            like(schema.user.name, `%${escapeLike(filters.q)}%`),
+            like(schema.user.email, `%${escapeLike(filters.q)}%`),
+          )
+        : undefined,
+      entityListConditions(filters.conditions, userListFields),
+    );
+
+  const userListOrderColumn = (sort: string): AnyColumn => {
+    switch (sort) {
+      case "email":
+        return schema.user.email;
+      case "source":
+        return schema.user.source;
+      case "updatedAt":
+        return schema.user.updatedAt;
+      case "createdAt":
+        return schema.user.createdAt;
+      default:
+        return schema.user.name;
+    }
+  };
+
+  const userListOrder = (filters: NormalizedListPage) => {
+    const column = userListOrderColumn(filters.sort);
+
+    return [filters.direction === "desc" ? desc(column) : asc(column), asc(schema.user.id)];
+  };
+
+  const directoryGroupListWhere = (filters: NormalizedListPage) =>
+    and(
+      filters.q ? like(schema.userGroup.name, `%${escapeLike(filters.q)}%`) : undefined,
+      entityListConditions(filters.conditions, directoryGroupListFields),
+    );
+
+  const directoryGroupListOrderColumn = (sort: string): AnyColumn => {
+    switch (sort) {
+      case "source":
+        return schema.userGroup.source;
+      case "updatedAt":
+        return schema.userGroup.updatedAt;
+      case "createdAt":
+        return schema.userGroup.createdAt;
+      default:
+        return schema.userGroup.name;
+    }
+  };
+
+  const directoryGroupListOrder = (filters: NormalizedListPage) => {
+    const column = directoryGroupListOrderColumn(filters.sort);
+
+    return [filters.direction === "desc" ? desc(column) : asc(column), asc(schema.userGroup.id)];
   };
 
   /**
@@ -21149,10 +21245,9 @@ const createEnterpriseServiceImpl = ({
         // A tenant-wide failure (no token, missing pool) fails every target,
         // matching the per-device loop it replaces; queueable rows still return
         // their own status.
-        const assignedIds =
-          Predicate.isTagged(licenceOutcome, "Success")
-            ? new Set(licenceOutcome.success.assigned.map((entry) => entry.deviceId))
-            : new Set<string>();
+        const assignedIds = Predicate.isTagged(licenceOutcome, "Success")
+          ? new Set(licenceOutcome.success.assigned.map((entry) => entry.deviceId))
+          : new Set<string>();
         const queuedDevices = appleDevices.filter((device) => assignedIds.has(device.id));
         const assigned = queuedDevices.length;
         const failureReason = Predicate.isTagged(licenceOutcome, "Failure")
@@ -29367,6 +29462,111 @@ const createEnterpriseServiceImpl = ({
           total: Number(total?.value ?? 0),
         };
       }),
+    searchUsers: (request, tenantId, query) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+
+        const filters = normalizeEntityListQuery(query, USER_LIST_SORTS, userQueryFields);
+
+        const where = and(
+          eq(schema.user.organizationId, ctx.organization.id),
+          userListWhere(filters),
+        );
+
+        const [[total], rows] = yield* Effect.all(
+          [
+            queryEffect(db.select({ value: count() }).from(schema.user).where(where)),
+            queryEffect(
+              db
+                .select({
+                  id: schema.user.id,
+                  name: schema.user.name,
+                  email: schema.user.email,
+                  externalId: schema.user.externalId,
+                  source: schema.user.source,
+                  disabled: schema.user.disabled,
+                })
+                .from(schema.user)
+                .where(where)
+                .orderBy(...userListOrder(filters))
+                .limit(filters.limit)
+                .offset(filters.offset),
+            ),
+          ],
+          { concurrency: "unbounded" },
+        );
+
+        return {
+          users: rows.map((row) => ({
+            id: row.id,
+            name: row.name,
+            email: row.email,
+            externalId: row.externalId,
+            source: row.source,
+            disabled: row.disabled,
+          })),
+          total: Number(total?.value ?? 0),
+        };
+      }),
+    searchDirectoryGroups: (request, tenantId, query) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+
+        const filters = normalizeEntityListQuery(
+          query,
+          DIRECTORY_GROUP_LIST_SORTS,
+          directoryGroupQueryFields,
+        );
+
+        const where = and(
+          eq(schema.userGroup.organizationId, ctx.organization.id),
+          directoryGroupListWhere(filters),
+        );
+
+        const [[total], rows] = yield* Effect.all(
+          [
+            queryEffect(db.select({ value: count() }).from(schema.userGroup).where(where)),
+            queryEffect(
+              db
+                .select({
+                  id: schema.userGroup.id,
+                  name: schema.userGroup.name,
+                  source: schema.userGroup.source,
+                })
+                .from(schema.userGroup)
+                .where(where)
+                .orderBy(...directoryGroupListOrder(filters))
+                .limit(filters.limit)
+                .offset(filters.offset),
+            ),
+          ],
+          { concurrency: "unbounded" },
+        );
+
+        const ids = rows.map((row) => row.id);
+
+        // One grouped read for the page, never one per group.
+        let counts: Array<{ groupId: string; value: number }> = [];
+
+        if (ids.length)
+          counts = yield* queryEffect(
+            db
+              .select({ groupId: schema.userGroupMember.groupId, value: count() })
+              .from(schema.userGroupMember)
+              .where(inArray(schema.userGroupMember.groupId, ids))
+              .groupBy(schema.userGroupMember.groupId),
+          );
+
+        const countsByGroup = new Map(counts.map((row) => [row.groupId, Number(row.value)]));
+
+        return {
+          groups: rows.map((row) => ({
+            ...row,
+            memberCount: countsByGroup.get(row.id) ?? 0,
+          })),
+          total: Number(total?.value ?? 0),
+        };
+      }),
     searchSoftwareCatalogue: (request, tenantId, query: CatalogueSearchQuery) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "read");
@@ -29888,10 +30088,7 @@ const createEnterpriseServiceImpl = ({
             }),
           );
 
-        const currentInstallers = yield* applicationInstallers(
-          ctx.organization.id,
-          applicationId,
-        );
+        const currentInstallers = yield* applicationInstallers(ctx.organization.id, applicationId);
         let nextInstallers: ReadonlyArray<InstallerInput> | undefined;
 
         if (body.installers !== undefined) {
@@ -29960,10 +30157,7 @@ const createEnterpriseServiceImpl = ({
             (nextInstallers ?? []).some((installer) => installer.platform === "android"));
 
         if (affectsAndroid) {
-          const assigned = yield* applicationAssignedDeviceIds(
-            ctx.organization.id,
-            applicationId,
-          );
+          const assigned = yield* applicationAssignedDeviceIds(ctx.organization.id, applicationId);
           const androidDeviceIds = assigned.flatMap((device) =>
             device.proto === "android" ? [device.id] : [],
           );
@@ -31835,9 +32029,9 @@ const createEnterpriseServiceImpl = ({
           // A health filter or health sort bounds the candidate set before
           // health is derived; the same snapshot then filters and sorts it,
           // so a 50-row attention page never evaluates the whole fleet.
-          const rawCandidates = yield* (boundedHealth
+          const rawCandidates = yield* boundedHealth
             ? healthCandidateRows(where)
-            : db.select().from(schema.device).where(where));
+            : db.select().from(schema.device).where(where);
           const healthScanCapped = boundedHealth && rawCandidates.length > DEVICE_HEALTH_SCAN_MAX;
           const candidates = healthScanCapped
             ? rawCandidates.slice(0, DEVICE_HEALTH_SCAN_MAX)
@@ -31912,12 +32106,9 @@ const createEnterpriseServiceImpl = ({
             ? rawCandidates.slice(0, DEVICE_HEALTH_SCAN_MAX)
             : rawCandidates;
 
-          const snapshots = yield* loadDeviceSnapshots(
-            db,
-            ctx.organization.id,
-            candidates,
-            { includeApplications: false },
-          );
+          const snapshots = yield* loadDeviceSnapshots(db, ctx.organization.id, candidates, {
+            includeApplications: false,
+          });
 
           const matches = sortDeviceSnapshots(
             healthFilter
@@ -31960,6 +32151,43 @@ const createEnterpriseServiceImpl = ({
             // read. The flag tells the table the fleet was capped.
             total: matches.length,
             truncated: healthScanCapped,
+          };
+        }
+
+        // A picker only renders the name, platform and serial. Skip the
+        // declarations, setup/Android state, attributes, software-update
+        // catalogue and group joins; the response shape stays identical so
+        // the table's default request is unchanged.
+        if (filters.view === "options") {
+          const [[total], rows] = yield* Effect.all(
+            [
+              queryEffect(totalQuery()),
+              queryEffect(
+                db
+                  .select()
+                  .from(schema.device)
+                  .where(where)
+                  .orderBy(...deviceOrder(filters))
+                  .limit(filters.limit)
+                  .offset(filters.offset),
+              ),
+            ],
+            { concurrency: "unbounded" },
+          );
+
+          return {
+            devices: rows.map((row) => ({
+              ...rowDevice(row),
+              health: normalizeDeviceHealth(
+                rowDeviceHealth(row, [], undefined, {
+                  lostModeEnabled: null,
+                  localAccounts: null,
+                  localAccountHealthEnabled: ctx.organization.localAccountHealthEnabled,
+                }),
+              ),
+              groups: [],
+            })),
+            total: Number(total?.value ?? 0),
           };
         }
 
@@ -33019,9 +33247,9 @@ const createEnterpriseServiceImpl = ({
 
         if (filters.query) {
           const bounded = healthFilter !== undefined || filters.sort === "health";
-          const rawCandidates = yield* (bounded
+          const rawCandidates = yield* bounded
             ? healthCandidateRows(where, exportCandidates)
-            : db.select().from(schema.device).where(where));
+            : db.select().from(schema.device).where(where);
           candidateTruncated = bounded && rawCandidates.length > DEVICE_EXPORT_MAX_ROWS;
           const candidates = candidateTruncated
             ? rawCandidates.slice(0, DEVICE_EXPORT_MAX_ROWS)
@@ -34840,7 +35068,9 @@ const createEnterpriseServiceImpl = ({
         // per device-application pair was the expensive part of this endpoint;
         // a page now reads one row per matching application regardless of how
         // many devices report it.
-        const conditions: SQL[] = [eq(schema.deviceApplication.organizationId, ctx.organization.id)];
+        const conditions: SQL[] = [
+          eq(schema.deviceApplication.organizationId, ctx.organization.id),
+        ];
 
         if (term) {
           const pattern = `%${escapeLike(term)}%`;
@@ -34869,7 +35099,9 @@ const createEnterpriseServiceImpl = ({
         const havingParts: SQL[] = [];
 
         if (managed !== undefined)
-          havingParts.push(eq(highest<number>(schema.deviceApplication.isManaged), managed ? 1 : 0));
+          havingParts.push(
+            eq(highest<number>(schema.deviceApplication.isManaged), managed ? 1 : 0),
+          );
 
         if (updatesOnly)
           havingParts.push(eq(highest<number>(schema.deviceApplication.hasUpdateAvailable), 1));
@@ -34878,7 +35110,9 @@ const createEnterpriseServiceImpl = ({
 
         // Sort key, not display value: a null app name falls back to the
         // bundle id so unnamed bundles do not sort ahead of named ones.
-        const sortName = sql<string | null>`max(coalesce(${schema.deviceApplication.name}, ${bundleId}))`;
+        const sortName = sql<
+          string | null
+        >`max(coalesce(${schema.deviceApplication.name}, ${bundleId}))`;
 
         const grouped = db
           .select({
@@ -34960,9 +35194,7 @@ const createEnterpriseServiceImpl = ({
           .where(where)
           .groupBy(bundleId);
 
-        const filteredGroups = havingCondition
-          ? totalGroups.having(havingCondition)
-          : totalGroups;
+        const filteredGroups = havingCondition ? totalGroups.having(havingCondition) : totalGroups;
 
         const [totalRow] = yield* db
           .select({ value: count() })
@@ -36421,6 +36653,16 @@ export const enterpriseListHandlers = (
     .handle("searchApplications", ({ request, params, query }) =>
       Effect.flatMap(EnterpriseService, (service) =>
         service.searchApplications(request, params.tenantId, query),
+      ),
+    )
+    .handle("searchUsers", ({ request, params, query }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.searchUsers(request, params.tenantId, query),
+      ),
+    )
+    .handle("searchDirectoryGroups", ({ request, params, query }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.searchDirectoryGroups(request, params.tenantId, query),
       ),
     );
 

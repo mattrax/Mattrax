@@ -381,6 +381,7 @@ export const DISPATCH_DESCRIPTORS = {
   // Directory lists expose member names and email addresses, so they need the
   // same permission as the member list rather than plain tenant read.
   listDirectory: tenant("members.read"),
+  searchDirectoryGroups: tenant("members.read"),
   listTenantAccounts: tenant("members.read"),
   listTenantInvitations: tenant("members.read"),
   // Merge candidates and the dry run expose the same directory rows as the
@@ -388,6 +389,7 @@ export const DISPATCH_DESCRIPTORS = {
   listUserMergeCandidates: tenant("members.read"),
   listUsers: tenant("members.read"),
   previewDirectoryUserMerge: tenant("members.read"),
+  searchUsers: tenant("members.read"),
 
   // members.write -------------------------------------------------
   addUserGroupMembers: tenant("members.write"),
