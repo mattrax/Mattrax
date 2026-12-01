@@ -2,7 +2,11 @@ import { useParams } from "@solidjs/router";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { createEffect, createSignal, For, Show } from "solid-js";
-import type { OsPolicyPlatform, TenantOsPolicyPlatform } from "@mattrax/enterprise-domain/client";
+import type {
+  OsPolicyPlatform,
+  TenantOsPolicyPlatform,
+  WindowsUpdateSettingsPayload,
+} from "@mattrax/enterprise-domain/client";
 import { Badge, NativeSelect } from "@mattrax/ui";
 import { ErrorText, Field, Panel, QueryError } from "~/components/mdm/common";
 import TimeHoverCard from "~/components/time-hover-card";
@@ -28,6 +32,73 @@ type Draft = {
   minimumVersion: string;
   enforcement: "off" | "warn" | "enforce";
   deferralDays: string;
+};
+
+/**
+ * Windows-specific settings. Kept as strings while editing so a half-typed
+ * number does not become zero behind the operator's back; the save handler
+ * converts and the API clamps the ranges.
+ */
+type WindowsDraft = {
+  qualityDeferralDays: string;
+  qualityDeadlineDays: string;
+  qualityPauseUntil: string;
+  featureTargetVersion: string;
+  featureTargetProduct: string;
+  featureDeferralDays: string;
+  featureDeadlineDays: string;
+  featureRolloutStartAt: string;
+  featurePauseUntil: string;
+  driverMode: "automatic" | "defer";
+  expediteKbId: string;
+  expediteStartsAt: string;
+  expediteEndsAt: string;
+  expediteDeadlineDays: string;
+};
+
+/** Render an ISO instant for a `datetime-local` input in the browser zone. */
+const localDateTime = (value: string | null) => {
+  if (!value) return "";
+
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "";
+
+  const pad = (part: number) => String(part).padStart(2, "0");
+
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
+    date.getHours(),
+  )}:${pad(date.getMinutes())}`;
+};
+
+/** A blank `datetime-local` means "no date", not "the epoch". */
+const isoDateTime = (value: string) => {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+
+  const date = new Date(trimmed);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+};
+
+const windowsDraftFrom = (settings: WindowsUpdateSettingsPayload): WindowsDraft => ({
+  qualityDeferralDays: String(settings.qualityDeferralDays),
+  qualityDeadlineDays: String(settings.qualityDeadlineDays),
+  qualityPauseUntil: localDateTime(settings.qualityPauseUntil),
+  featureTargetVersion: settings.featureTargetVersion ?? "",
+  featureTargetProduct: settings.featureTargetProduct ?? "",
+  featureDeferralDays: String(settings.featureDeferralDays),
+  featureDeadlineDays: String(settings.featureDeadlineDays),
+  featureRolloutStartAt: localDateTime(settings.featureRolloutStartAt),
+  featurePauseUntil: localDateTime(settings.featurePauseUntil),
+  driverMode: settings.driverMode,
+  expediteKbId: settings.expediteKbId ?? "",
+  expediteStartsAt: localDateTime(settings.expediteStartsAt),
+  expediteEndsAt: localDateTime(settings.expediteEndsAt),
+  expediteDeadlineDays: String(settings.expediteDeadlineDays ?? 0),
+});
+
+const numberOrZero = (value: string) => {
+  const parsed = Number.parseInt(value || "0", 10);
+  return Number.isFinite(parsed) ? parsed : 0;
 };
 
 const draftFrom = (platform: TenantOsPolicyPlatform): Draft => ({
@@ -103,6 +174,75 @@ export default function OsUpdateSettingsPage() {
   const writable = () => can("devices.write");
 
   const policy = useQuery(() => enterpriseQueries.osPolicy(params.tenantId));
+
+  const windowsPolicy = useQuery(() =>
+    enterpriseQueries.windowsUpdatePolicy(params.tenantId),
+  );
+
+  const [windowsDraft, setWindowsDraft] = createSignal<WindowsDraft | null>(null);
+
+  createEffect(
+    () => windowsPolicy.data,
+    (data) => {
+      if (!data) return;
+
+      setWindowsDraft(windowsDraftFrom(data.settings));
+    },
+  );
+
+  const draftWindows = (): WindowsDraft =>
+    windowsDraft() ??
+    windowsDraftFrom({
+      qualityDeferralDays: 0,
+      qualityDeadlineDays: 0,
+      qualityPauseUntil: null,
+      featureTargetVersion: null,
+      featureTargetProduct: null,
+      featureDeferralDays: 0,
+      featureDeadlineDays: 0,
+      featureRolloutStartAt: null,
+      featurePauseUntil: null,
+      driverMode: "automatic",
+      expediteKbId: null,
+      expediteStartsAt: null,
+      expediteEndsAt: null,
+      expediteDeadlineDays: null,
+    });
+
+  const updateWindowsDraft = (patch: Partial<WindowsDraft>) =>
+    setWindowsDraft({ ...draftWindows(), ...patch });
+
+  const saveWindows = useMutation(() => ({
+    mutationFn: () => {
+      const draft = draftWindows();
+
+      return enterprise.patchWindowsUpdatePolicy(params.tenantId, {
+        qualityDeferralDays: numberOrZero(draft.qualityDeferralDays),
+        qualityDeadlineDays: numberOrZero(draft.qualityDeadlineDays),
+        qualityPauseUntil: isoDateTime(draft.qualityPauseUntil),
+        featureTargetVersion: draft.featureTargetVersion.trim() || null,
+        featureTargetProduct: draft.featureTargetProduct.trim() || null,
+        featureDeferralDays: numberOrZero(draft.featureDeferralDays),
+        featureDeadlineDays: numberOrZero(draft.featureDeadlineDays),
+        featureRolloutStartAt: isoDateTime(draft.featureRolloutStartAt),
+        featurePauseUntil: isoDateTime(draft.featurePauseUntil),
+        driverMode: draft.driverMode,
+        expediteKbId: draft.expediteKbId.trim() || null,
+        expediteStartsAt: isoDateTime(draft.expediteStartsAt),
+        expediteEndsAt: isoDateTime(draft.expediteEndsAt),
+        expediteDeadlineDays: draft.expediteKbId.trim()
+          ? numberOrZero(draft.expediteDeadlineDays)
+          : null,
+      });
+    },
+    onSuccess: async () => {
+      toast.success("Windows update policy saved");
+      await qc.invalidateQueries({
+        queryKey: enterpriseKeys.windowsUpdatePolicy(params.tenantId),
+      });
+      await qc.invalidateQueries({ queryKey: enterpriseKeys.osFleet(params.tenantId) });
+    },
+  }));
 
   const [drafts, setDrafts] = createSignal<Record<string, Draft>>({});
 
@@ -287,6 +427,250 @@ export default function OsUpdateSettingsPage() {
           );
         }}
       </For>
+
+      <Show when={windowsPolicy.data}>
+        {(windows) => {
+          const draft = () => draftWindows();
+          const capability = () => windows().capability;
+          const target = () => windows().featureTarget;
+
+          return (
+            <Panel
+              title="Windows update rings"
+              description="Feature updates, drivers and an expedited quality window. These are delivered as Windows Update for Business CSP settings on the next check-in; the minimum version above remains a compliance check."
+              actions={
+                <Badge variant={windows().applies ? "info" : "outline"}>
+                  {windows().applies ? "Applied" : "Not applied — enforce Windows above"}
+                </Badge>
+              }
+            >
+              <div class="grid gap-4 p-4 sm:grid-cols-2">
+                <Field
+                  label="Quality deferral (days)"
+                  hint="0–30 days. Windows 10 and 11 honour this only while automatic updates are on."
+                >
+                  <Input
+                    type="number"
+                    min="0"
+                    max="30"
+                    value={draft().qualityDeferralDays}
+                    disabled={!writable()}
+                    onInput={(event) =>
+                      updateWindowsDraft({ qualityDeferralDays: event.currentTarget.value })
+                    }
+                  />
+                </Field>
+                <Field label="Quality deadline (days)" hint="0 installs as soon as the update is offered.">
+                  <Input
+                    type="number"
+                    min="0"
+                    max="30"
+                    value={draft().qualityDeadlineDays}
+                    disabled={!writable()}
+                    onInput={(event) =>
+                      updateWindowsDraft({ qualityDeadlineDays: event.currentTarget.value })
+                    }
+                  />
+                </Field>
+                <Field label="Pause quality updates until" hint="At most 35 days from now. Leave blank to unpause.">
+                  <Input
+                    type="datetime-local"
+                    value={draft().qualityPauseUntil}
+                    disabled={!writable()}
+                    onInput={(event) =>
+                      updateWindowsDraft({ qualityPauseUntil: event.currentTarget.value })
+                    }
+                  />
+                </Field>
+                <Field
+                  label="Driver policy"
+                  hint="Windows MDM can include or exclude driver-classified updates. Per-driver approval needs the Microsoft Graph deployment service."
+                >
+                  <NativeSelect
+                    value={draft().driverMode}
+                    disabled={!writable()}
+                    onChange={(event) => {
+                      const value = event.currentTarget.value;
+                      if (value === "automatic" || value === "defer")
+                        updateWindowsDraft({ driverMode: value });
+                    }}
+                  >
+                    <option value="automatic">Automatic — include drivers in quality updates</option>
+                    <option value="defer">Defer — exclude drivers from quality updates</option>
+                  </NativeSelect>
+                </Field>
+                <Field
+                  label="Feature target version"
+                  hint="A Windows release marker such as 24H2, or an exact build such as 10.0.26100."
+                >
+                  <Input
+                    value={draft().featureTargetVersion}
+                    placeholder="24H2"
+                    disabled={!writable()}
+                    onInput={(event) =>
+                      updateWindowsDraft({ featureTargetVersion: event.currentTarget.value })
+                    }
+                  />
+                </Field>
+                <Field label="Feature target product" hint="Windows 11 or Windows 10. Required with the version.">
+                  <NativeSelect
+                    value={draft().featureTargetProduct}
+                    disabled={!writable()}
+                    onChange={(event) =>
+                      updateWindowsDraft({ featureTargetProduct: event.currentTarget.value })
+                    }
+                  >
+                    <option value="">None</option>
+                    <option value="Windows 11">Windows 11</option>
+                    <option value="Windows 10">Windows 10</option>
+                  </NativeSelect>
+                </Field>
+                <Field label="Feature deferral (days)" hint="0–365 days before the feature update is offered.">
+                  <Input
+                    type="number"
+                    min="0"
+                    max="365"
+                    value={draft().featureDeferralDays}
+                    disabled={!writable()}
+                    onInput={(event) =>
+                      updateWindowsDraft({ featureDeferralDays: event.currentTarget.value })
+                    }
+                  />
+                </Field>
+                <Field label="Feature deadline (days)" hint="0–30 days after the update is offered.">
+                  <Input
+                    type="number"
+                    min="0"
+                    max="30"
+                    value={draft().featureDeadlineDays}
+                    disabled={!writable()}
+                    onInput={(event) =>
+                      updateWindowsDraft({ featureDeadlineDays: event.currentTarget.value })
+                    }
+                  />
+                </Field>
+                <Field
+                  label="Hold feature updates until"
+                  hint="A rollout window. Devices keep their current release until this date."
+                >
+                  <Input
+                    type="datetime-local"
+                    value={draft().featureRolloutStartAt}
+                    disabled={!writable()}
+                    onInput={(event) =>
+                      updateWindowsDraft({ featureRolloutStartAt: event.currentTarget.value })
+                    }
+                  />
+                </Field>
+                <Field label="Pause feature updates until" hint="At most 60 days. Do not combine with a rollout start.">
+                  <Input
+                    type="datetime-local"
+                    value={draft().featurePauseUntil}
+                    disabled={!writable()}
+                    onInput={(event) =>
+                      updateWindowsDraft({ featurePauseUntil: event.currentTarget.value })
+                    }
+                  />
+                </Field>
+              </div>
+
+              <div class="border-t border-border p-4">
+                <h3 class="text-sm font-medium text-foreground">Expedited security update</h3>
+                <p class="mt-1 text-xs leading-relaxed text-muted-foreground">
+                  Windows MDM cannot target a single KB. An active window accelerates the whole quality ring by
+                  clearing the deferral, pause and grace period; the KB is recorded for the audit trail.
+                </p>
+                <div class="mt-3 grid gap-4 sm:grid-cols-2">
+                  <Field label="KB number" hint="For example KB5040442.">
+                    <Input
+                      value={draft().expediteKbId}
+                      placeholder="KB5040442"
+                      disabled={!writable()}
+                      onInput={(event) =>
+                        updateWindowsDraft({ expediteKbId: event.currentTarget.value })
+                      }
+                    />
+                  </Field>
+                  <Field label="Expedite deadline (days)">
+                    <Input
+                      type="number"
+                      min="0"
+                      max="30"
+                      value={draft().expediteDeadlineDays}
+                      disabled={!writable()}
+                      onInput={(event) =>
+                        updateWindowsDraft({ expediteDeadlineDays: event.currentTarget.value })
+                      }
+                    />
+                  </Field>
+                  <Field label="Window starts">
+                    <Input
+                      type="datetime-local"
+                      value={draft().expediteStartsAt}
+                      disabled={!writable()}
+                      onInput={(event) =>
+                        updateWindowsDraft({ expediteStartsAt: event.currentTarget.value })
+                      }
+                    />
+                  </Field>
+                  <Field label="Window ends">
+                    <Input
+                      type="datetime-local"
+                      value={draft().expediteEndsAt}
+                      disabled={!writable()}
+                      onInput={(event) =>
+                        updateWindowsDraft({ expediteEndsAt: event.currentTarget.value })
+                      }
+                    />
+                  </Field>
+                </div>
+              </div>
+
+              <Show when={target()}>
+                {(progress) => (
+                  <div class="border-t border-border bg-surface px-4 py-3 text-xs text-muted-foreground">
+                    <span class="font-medium text-foreground">Feature target progress. </span>
+                    {progress().reached} at or above {progress().targetVersion}
+                    {progress().minimumBuild ? ` (build ${progress().minimumBuild})` : ""} ·{" "}
+                    {progress().below} below · {progress().unknown} unknown.
+                    <Show when={progress().minimumBuild === null}>
+                      {" "}
+                      Mattrax has no build mapping for this marker, so every device is unknown rather
+                      than assumed behind.
+                    </Show>
+                  </div>
+                )}
+              </Show>
+
+              <div class="border-t border-border bg-surface px-4 py-3">
+                <p class="text-xs leading-relaxed text-muted-foreground">
+                  <span class="font-medium text-foreground">What this delivers. </span>
+                  {capability().description}
+                </p>
+                <p class="mt-1 text-xs leading-relaxed text-muted-foreground">
+                  <span class="font-medium text-foreground">Limitation. </span>
+                  {capability().limitation}
+                </p>
+              </div>
+
+              <div class="flex items-center gap-2 border-t border-border p-4">
+                <Button
+                  size="sm"
+                  disabled={!writable() || saveWindows.isPending}
+                  onClick={() => saveWindows.mutate()}
+                >
+                  Save Windows update policy
+                </Button>
+                <Show when={saveWindows.error}>
+                  <ErrorText error={saveWindows.error} />
+                </Show>
+              </div>
+            </Panel>
+          );
+        }}
+      </Show>
+
+      <QueryError error={windowsPolicy.error} onRetry={() => void windowsPolicy.refetch()} />
     </div>
   );
 }
