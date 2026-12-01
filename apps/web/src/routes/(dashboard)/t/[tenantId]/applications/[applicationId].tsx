@@ -41,7 +41,7 @@ import { ReadOnlyNotice, useCan } from "~/lib/permissions";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import { createStaleWriteGuard } from "~/lib/stale-write";
 import { handleStaleWriteWithToast } from "~/lib/stale-write-toast";
-import { memoizeByReference } from "~/lib/decode-memo";
+import { createQueryVersion, memoizeByVersion } from "~/lib/decode-memo";
 
 export const route = {
   preload: (args: RoutePreloadFuncArgs) => {
@@ -271,11 +271,6 @@ function settledQueryData<T>(query: {
   return query.isSuccess ? query.data : undefined;
 }
 
-/** The settled application payload is decoded once per response, not per read. */
-const decodeApplication = memoizeByReference((data: unknown) =>
-  Option.getOrUndefined(Schema.decodeUnknownOption(ApplicationNode)(data)),
-);
-
 export default function ApplicationDetailPage() {
   const params = useParams();
   const navigate = useNavigate();
@@ -293,6 +288,18 @@ export default function ApplicationDetailPage() {
   const vpp = useQuery(() => enterpriseQueries.vpp(params.tenantId));
   const vppAssets = useQuery(() => enterpriseQueries.vppAssets(params.tenantId));
 
+  // The query's data proxy keeps its identity across responses, so decode by
+  // version rather than identity. Kept per component so another application
+  // page cannot reuse a stale decode.
+  // The query's data proxy keeps its identity across responses: invalidate by
+  // the query's update counter, and keep the decoder per component.
+  const decodeApplication = memoizeByVersion(
+    createQueryVersion(
+      queryClient,
+      enterpriseKeys.application(params.tenantId, params.applicationId),
+    ),
+    (data: unknown) => Option.getOrUndefined(Schema.decodeUnknownOption(ApplicationNode)(data)),
+  );
   const row = () => decodeApplication(settledQueryData(app));
   const guard = createStaleWriteGuard(() => row()?.updatedAt);
   /** Bumped after our own save and by "Reload latest" to reseed the form. */
@@ -362,7 +369,9 @@ export default function ApplicationDetailPage() {
       queryKey: enterpriseKeys.entitySearchPrefix(params.tenantId, "application"),
     });
 
-    return decodeApplication(latest)?.updatedAt;
+    // A one-off snapshot decode, outside the version cache: the reactive row
+    // may not have seen the cache write that just landed.
+    return Option.getOrUndefined(Schema.decodeUnknownOption(ApplicationNode)(latest))?.updatedAt;
   };
 
   /** Group relations for the checkboxes, named from the cached group list. */
