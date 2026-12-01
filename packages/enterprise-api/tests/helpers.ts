@@ -658,6 +658,77 @@ const aggregateValue = (field: any, rows: Row[]): RowValue | undefined => {
   return bestValue;
 };
 
+const normalizedSql = (value: string) => value.replaceAll(/\s+/g, " ").trim().toLowerCase();
+
+/** Evaluate a grouped query's `HAVING` against the aggregates it selects. */
+const groupedConditionMatches = (
+  condition: any,
+  fields: any,
+  rows: ReadonlyArray<Row>,
+): boolean => {
+  const query = queryFor(condition);
+
+  if (!query) return true;
+
+  const aggregates = new Map<string, RowValue>();
+
+  for (const field of Object.values(fields ?? {})) {
+    const text = queryFor(field)?.sql?.trim();
+
+    if (!text) continue;
+
+    const value = aggregateValue(field, [...rows]);
+
+    aggregates.set(normalizedSql(text), value === undefined ? null : value);
+  }
+
+  return groupedConditionText(query.sql, query.params, aggregates);
+};
+
+const groupedConditionText = (
+  text: string,
+  params: ReadonlyArray<unknown>,
+  aggregates: ReadonlyMap<string, RowValue>,
+): boolean => {
+  const value = stripOuterParens(text);
+  const orParts = splitTopLevel(value, " or ");
+
+  if (orParts.length > 1)
+    return orParts.some((part) => groupedConditionText(part, params, aggregates));
+
+  const andParts = splitTopLevel(value, " and ");
+
+  if (andParts.length > 1)
+    return andParts.every((part) => groupedConditionText(part, params, aggregates));
+
+  const comparison = value.match(/^(.*?)\s*(<=|>=|<|>|=)\s*\$(\d+)$/);
+
+  if (!comparison) return true;
+
+  const actual = aggregates.get(normalizedSql(comparison[1]!));
+  const expected = params[Number(comparison[3]) - 1];
+  const operator = comparison[2]!;
+
+  if (operator === "=") {
+    if (actual === expected) return true;
+
+    if (typeof actual === "boolean" || typeof expected === "boolean")
+      return Number(actual) === Number(expected);
+
+    return compareComparable(comparable(actual), comparable(expected as RowValue)) === 0;
+  }
+
+  const order = compareComparable(comparable(actual), comparable(expected as RowValue));
+
+  if (operator === "<") return order < 0;
+
+  if (operator === "<=") return order <= 0;
+
+  if (operator === ">") return order > 0;
+
+  return order >= 0;
+};
+
 const columnValue = (field: any, row: Row): RowValue => {
   const prefixed = `${columnTable(field)}.${columnName(field)}`;
   const column = columnName(field);
@@ -753,6 +824,7 @@ class SelectBuilder {
   private offsetCount?: number;
   private order: Array<{ table: string; name: string; descending: boolean }> = [];
   private group: Array<{ table: string; name: string }> = [];
+  private havingCondition: any;
 
   constructor(store: Store, fields?: any) {
     this.store = store;
@@ -808,6 +880,12 @@ class SelectBuilder {
 
       return found ? [{ table: columnTable(found), name: found.name }] : [];
     });
+
+    return this;
+  }
+
+  having(condition: any) {
+    this.havingCondition = condition;
 
     return this;
   }
@@ -879,7 +957,13 @@ class SelectBuilder {
         buckets.set(key, bucket);
       }
 
-      rows = [...buckets.values()].map((bucket) => this.projectGrouped(bucket));
+      rows = [...buckets.values()]
+        .filter(
+          (bucket) =>
+            !this.havingCondition ||
+            groupedConditionMatches(this.havingCondition, this.fields, bucket),
+        )
+        .map((bucket) => this.projectGrouped(bucket));
     } else if (!(this.fields && "value" in this.fields && Object.keys(this.fields).length === 1)) {
       rows = rows.map((row) => project(this.fields, row));
     }

@@ -3545,11 +3545,9 @@ export const deviceApplication = mysqlTable(
   },
   (table) => [
     primaryKey({ columns: [table.deviceId, table.bundleId] }),
-    // Software inventory groups a tenant's rows in application code, and the
-    // tenant-wide read only filters the organisation. No query filters
-    // `bundle_id` without a `device_id`, so the primary key serves those and
-    // there is no `(organization_id, bundle_id)` index.
-    index("device_application_organization_idx").on(table.organizationId),
+    // Inventory lists group a tenant's rows by bundle id in SQL, so the
+    // tenant-wide aggregate needs the group column covered in the same index.
+    index("device_application_organization_bundle_idx").on(table.organizationId, table.bundleId),
   ],
 );
 

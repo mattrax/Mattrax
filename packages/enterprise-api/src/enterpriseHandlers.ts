@@ -33414,89 +33414,101 @@ const createEnterpriseServiceImpl = ({
         const limit = Math.min(Math.max(Math.trunc(Number(filters.limit ?? 100)) || 100, 1), 500);
         const offset = Math.max(Math.trunc(Number(filters.offset ?? 0)) || 0, 0);
 
-        const rows = yield* db
-          .select()
-          .from(schema.deviceApplication)
-          .where(eq(schema.deviceApplication.organizationId, ctx.organization.id));
+        // The inventory is grouped in SQL by bundle id. Transferring one row
+        // per device-application pair was the expensive part of this endpoint;
+        // a page now reads one row per matching application regardless of how
+        // many devices report it.
+        const conditions: SQL[] = [eq(schema.deviceApplication.organizationId, ctx.organization.id)];
 
-        type InventoryGroup = {
-          bundleId: string;
-          name: string | null;
-          version: string | null;
-          shortVersion: string | null;
-          publisher: string | null;
-          bundleSize: number | null;
-          dynamicSize: number | null;
-          hasUpdateAvailable: boolean;
-          isManaged: boolean;
-          lastReportedAt: Date;
-          devices: Set<string>;
-        };
+        if (term) {
+          const pattern = `%${escapeLike(term)}%`;
 
-        const groups = new Map<string, InventoryGroup>();
-
-        for (const row of rows) {
-          const group = groups.get(row.bundleId) ?? {
-            bundleId: row.bundleId,
-            name: row.name,
-            version: row.version,
-            shortVersion: row.shortVersion,
-            publisher: row.publisher,
-            bundleSize: row.bundleSize,
-            dynamicSize: row.dynamicSize,
-            hasUpdateAvailable: false,
-            isManaged: false,
-            lastReportedAt: row.lastReportedAt,
-            devices: new Set<string>(),
-          };
-
-          group.name ??= row.name;
-          group.version ??= row.version;
-          group.shortVersion ??= row.shortVersion;
-          group.publisher ??= row.publisher;
-          group.bundleSize ??= row.bundleSize;
-          group.dynamicSize ??= row.dynamicSize;
-          group.hasUpdateAvailable ||= row.hasUpdateAvailable;
-          group.isManaged ||= row.isManaged;
-
-          if (row.lastReportedAt > group.lastReportedAt) group.lastReportedAt = row.lastReportedAt;
-          group.devices.add(row.deviceId);
-          groups.set(row.bundleId, group);
+          conditions.push(
+            or(
+              like(schema.deviceApplication.bundleId, pattern),
+              like(schema.deviceApplication.name, pattern),
+            )!,
+          );
         }
 
-        const matches = [...groups.values()]
-          .filter((group) => {
-            if (term) {
-              const haystack = `${group.name ?? ""} ${group.bundleId}`.toLowerCase();
+        const where = and(...conditions);
+        const bundleId = schema.deviceApplication.bundleId;
+        const highest = <T>(column: AnyColumn) => sql<T | null>`max(${column})`;
+        const name = highest<string>(schema.deviceApplication.name);
+        const version = highest<string>(schema.deviceApplication.version);
+        const shortVersion = highest<string>(schema.deviceApplication.shortVersion);
+        const publisher = highest<string>(schema.deviceApplication.publisher);
+        const bundleSize = highest<number>(schema.deviceApplication.bundleSize);
+        const dynamicSize = highest<number>(schema.deviceApplication.dynamicSize);
+        const isManaged = highest<number>(schema.deviceApplication.isManaged);
+        const hasUpdateAvailable = highest<number>(schema.deviceApplication.hasUpdateAvailable);
+        const lastReportedAt = highest<Date>(schema.deviceApplication.lastReportedAt);
 
-              if (!haystack.includes(term)) return false;
-            }
+        // Managed/update are group-level booleans (OR across devices), so they
+        // filter the aggregate rather than dropping individual device rows.
+        const havingParts: SQL[] = [];
 
-            if (managed !== undefined && group.isManaged !== managed) return false;
+        if (managed !== undefined)
+          havingParts.push(eq(highest<number>(schema.deviceApplication.isManaged), managed ? 1 : 0));
 
-            if (updatesOnly && !group.hasUpdateAvailable) return false;
+        if (updatesOnly)
+          havingParts.push(eq(highest<number>(schema.deviceApplication.hasUpdateAvailable), 1));
 
-            return true;
+        const havingCondition = havingParts.length > 0 ? and(...havingParts) : undefined;
+
+        const grouped = db
+          .select({
+            bundleId,
+            name,
+            version,
+            shortVersion,
+            publisher,
+            bundleSize,
+            dynamicSize,
+            isManaged,
+            hasUpdateAvailable,
+            lastReportedAt,
+            // DISTINCT so a bundle installed twice by one device is one device.
+            deviceCount: sql<number>`count(distinct ${schema.deviceApplication.deviceId})`,
           })
-          .sort((left, right) =>
-            (left.name ?? left.bundleId).localeCompare(right.name ?? right.bundleId),
-          );
+          .from(schema.deviceApplication)
+          .where(where)
+          .groupBy(bundleId);
+
+        const pageQuery = havingCondition ? grouped.having(havingCondition) : grouped;
+
+        const rows = yield* pageQuery
+          .orderBy(asc(sql`max(${schema.deviceApplication.name})`), asc(bundleId))
+          .limit(limit)
+          .offset(offset);
+
+        // Total is the number of matching groups. The second read only selects
+        // bundle ids, so its payload is one short string per application.
+        const totalQuery = db
+          .select({ bundleId })
+          .from(schema.deviceApplication)
+          .where(where)
+          .groupBy(bundleId);
+
+        const totals = yield* havingCondition
+          ? totalQuery.having(havingCondition)
+          : totalQuery;
 
         return {
-          total: matches.length,
-          applications: matches.slice(offset, offset + limit).map((group) => ({
+          total: totals.length,
+          applications: rows.map((group) => ({
             id: group.bundleId,
             bundleId: group.bundleId,
             name: group.name,
             version: group.version,
             shortVersion: group.shortVersion,
             publisher: group.publisher,
-            bundleSize: group.bundleSize,
-            dynamicSize: group.dynamicSize,
-            hasUpdateAvailable: group.hasUpdateAvailable,
-            isManaged: group.isManaged,
+            bundleSize: group.bundleSize == null ? null : Number(group.bundleSize),
+            dynamicSize: group.dynamicSize == null ? null : Number(group.dynamicSize),
+            hasUpdateAvailable: Number(group.hasUpdateAvailable ?? 0) === 1,
+            isManaged: Number(group.isManaged ?? 0) === 1,
             lastReportedAt: iso(group.lastReportedAt),
-            deviceCount: group.devices.size,
+            deviceCount: Number(group.deviceCount),
           })),
         };
       }),

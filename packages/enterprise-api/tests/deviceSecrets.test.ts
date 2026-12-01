@@ -408,6 +408,76 @@ describe("installed application inventory", () => {
       ).applications.map((row: any) => row.bundleId),
     ).toEqual(["com.example.Note", "com.apple.Safari"]);
   });
+
+  it("paginates grouped inventory and counts distinct devices", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    const now = new Date("2026-11-01T12:00:00.000Z");
+
+    const app = (
+      deviceId: string,
+      bundleId: string,
+      name: string,
+      options: { reportedAt?: Date; managed?: boolean; update?: boolean } = {},
+    ) => ({
+      deviceId,
+      organizationId: tenant.id,
+      bundleId,
+      name,
+      version: "1.0",
+      shortVersion: "1.0",
+      bundleSize: 100,
+      dynamicSize: 50,
+      hasUpdateAvailable: options.update ?? false,
+      isManaged: options.managed ?? true,
+      lastReportedAt: options.reportedAt ?? now,
+    });
+
+    db.store.device_application.push(
+      app("device-1", "com.example.Alpha", "Alpha"),
+      app("device-2", "com.example.Alpha", "Alpha", {
+        reportedAt: new Date(now.getTime() + 60_000),
+      }),
+      // A duplicate pair must not inflate the device count.
+      app("device-2", "com.example.Alpha", "Alpha"),
+      app("device-1", "com.example.Beta", "Beta"),
+      app("device-1", "com.example.Gamma", "Gamma", { update: true }),
+      app("device-2", "com.example.Gamma", "Gamma"),
+      app("device-3", "com.example.Gamma", "Gamma"),
+    );
+
+    const firstPage = await runEffect(
+      service.getApplicationInventory(request(headers), tenant.id, { limit: 2 }),
+    );
+
+    expect(firstPage.total).toBe(3);
+    expect(firstPage.applications.map((row: any) => row.name)).toEqual(["Alpha", "Beta"]);
+    expect(firstPage.applications[0]).toMatchObject({
+      bundleId: "com.example.Alpha",
+      deviceCount: 2,
+      isManaged: true,
+      hasUpdateAvailable: false,
+      lastReportedAt: new Date(now.getTime() + 60_000).toISOString(),
+    });
+
+    const secondPage = await runEffect(
+      service.getApplicationInventory(request(headers), tenant.id, { limit: 2, offset: 2 }),
+    );
+
+    expect(secondPage.total).toBe(3);
+    expect(secondPage.applications).toHaveLength(1);
+    expect(secondPage.applications[0]).toMatchObject({
+      name: "Gamma",
+      deviceCount: 3,
+      // The update flag is an OR across devices.
+      hasUpdateAvailable: true,
+      lastReportedAt: now.toISOString(),
+    });
+  });
 });
 
 const escrowKeyPair = async (commonName: string) => {
