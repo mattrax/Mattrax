@@ -105,6 +105,25 @@ describe("enterprise client request security headers", () => {
     expect(transportState.requests[0]?.headers.cookie).toBe("__Host-mattrax_session=ssr-session");
   });
 
+  it("keeps SSR request cookies isolated when the typed client is reused", async () => {
+    installResponses({ status: "ok" }, { status: "ok" });
+
+    // The expensive typed client is cached across calls; a request's cookie
+    // must still come from its own fiber and never from the previous call.
+    const requestContext = (cookie: string): EnterpriseRequestContext => ({
+      transport: recordingTransport,
+      event: {
+        request: new Request("https://dashboard.test/settings", { headers: { cookie } }),
+      },
+    });
+
+    await enterprise.updateMe({ name: "First" }, requestContext("__Host-mattrax_session=first"));
+    await enterprise.updateMe({ name: "Second" }, requestContext("__Host-mattrax_session=second"));
+
+    expect(transportState.requests[0]?.headers.cookie).toBe("__Host-mattrax_session=first");
+    expect(transportState.requests[1]?.headers.cookie).toBe("__Host-mattrax_session=second");
+  });
+
   it("preserves bearer and custom headers on unsafe downloads", async () => {
     installResponses({ ok: true });
 
