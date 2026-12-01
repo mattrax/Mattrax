@@ -26,10 +26,10 @@ export const LANDING_OG_DESCRIPTION =
 export const SITE_SOCIAL_IMAGE = "/assets/brand/og-image.jpg";
 
 /** iOS pins this icon to the home screen, so it cannot be a content-hashed asset. */
-export const SITE_TOUCH_ICON = "/assets/brand/apple-touch-icon.png";
+export const SITE_TOUCH_ICON = "/assets/pwa/apple-touch-icon.png";
 
 /** Square brand mark used by structured data. */
-export const SITE_LOGO = "/assets/brand/apple-touch-icon.png";
+export const SITE_LOGO = "/assets/pwa/apple-touch-icon.png";
 
 export const SITE_CONTACT_EMAIL = "hello@mattrax.app";
 

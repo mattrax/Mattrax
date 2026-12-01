@@ -957,6 +957,170 @@ export const completeOsPolicy = (rules: ReadonlyArray<OsPolicyRule>): ReadonlyAr
       },
   );
 
+// ─── Policy configuration kind ───────────────────────────────────
+
+/**
+ * Reserved key of the tenant's default OS-update policy.
+ *
+ * The settings page is a shortcut over this policy: it writes the same
+ * configuration kinds an operator could add to any policy, so a tenant that
+ * never creates one keeps working. The key is stored on the policy row rather
+ * than inferred from its name, so renaming the policy cannot detach it from the
+ * settings page.
+ */
+export const OS_UPDATE_SYSTEM_POLICY_KEY = "os-updates";
+
+/** Default name for the system policy created by the settings page. */
+export const OS_UPDATE_SYSTEM_POLICY_NAME = "OS updates";
+
+/**
+ * The configuration kind carrying one platform's rule.
+ *
+ * Kinds are per platform, not one kind with a list: the resolver picks one
+ * winner per kind, and a macOS minimum cannot sensibly compete with an iOS one.
+ * This also lets a policy target only the families it means to manage.
+ */
+export const osUpdateConfigurationKind = (platform: OsPolicyPlatform): string => {
+  switch (platform) {
+    case "macos":
+    case "ios":
+    case "ipados":
+      return `mttx.apple.osUpdate.${platform}`;
+    case "windows":
+      return "mttx.windows.osUpdate";
+    case "android":
+      return "mttx.android.osUpdate";
+  }
+};
+
+/** Parse an OS-update configuration kind, or null when it is not one. */
+export const parseOsUpdateConfigurationKind = (kind: string): OsPolicyPlatform | null => {
+  for (const platform of OS_POLICY_PLATFORMS)
+    if (kind === osUpdateConfigurationKind(platform)) return platform;
+
+  return null;
+};
+
+export const isOsUpdateConfigurationKind = (kind: string): boolean =>
+  parseOsUpdateConfigurationKind(kind) !== null;
+
+/** The persisted payload of an OS-update configuration. */
+export const OsUpdateConfiguration = Schema.Struct({
+  minimumVersion: Schema.NullOr(Schema.String),
+  enforcement: OsEnforcementMode,
+  deferralDays: Schema.Finite,
+  /**
+   * When this platform's rule was last saved, as epoch milliseconds. Each
+   * platform carries its own anchor so saving iOS does not restart macOS's
+   * deferral window. Older payloads omit it and fall back to the policy's
+   * update time.
+   */
+  savedAtMs: Schema.optional(Schema.NullOr(Schema.Finite)),
+});
+
+export type OsUpdateConfiguration = typeof OsUpdateConfiguration.Type;
+
+/**
+ * Decode and normalise a configuration payload.
+ *
+ * A payload written by an older client may carry a marketing version or a
+ * deferral outside the accepted range; it is rejected rather than guessed at,
+ * because a guessed minimum would mark devices compliant against a version the
+ * operator never chose. The caller stores the normalised form.
+ */
+export const parseOsUpdateConfiguration = (
+  value: unknown,
+): { readonly ok: true; readonly value: OsUpdateConfiguration } | { readonly ok: false } => {
+  const decoded = Option.getOrUndefined(Schema.decodeUnknownOption(OsUpdateConfiguration)(value));
+
+  if (!decoded) return { ok: false };
+
+  const minimumVersion = normalizeMinimumVersion(decoded.minimumVersion);
+
+  if (decoded.minimumVersion !== null && minimumVersion === null) return { ok: false };
+
+  if (
+    !Number.isFinite(decoded.deferralDays) ||
+    decoded.deferralDays < 0 ||
+    decoded.deferralDays > MAX_OS_DEFERRAL_DAYS
+  )
+    return { ok: false };
+
+  if (decoded.enforcement !== "off" && minimumVersion === null) return { ok: false };
+
+  const savedAtMs =
+    decoded.savedAtMs === null ||
+    decoded.savedAtMs === undefined ||
+    !Number.isFinite(decoded.savedAtMs)
+      ? null
+      : Math.trunc(decoded.savedAtMs);
+
+  return {
+    ok: true,
+    value: {
+      minimumVersion,
+      enforcement: decoded.enforcement,
+      deferralDays: clampDeferralDays(decoded.deferralDays),
+      ...(savedAtMs === null ? {} : { savedAtMs }),
+    },
+  };
+};
+
+/** The configuration payload for a rule, as stored on a policy. */
+export const osUpdateConfigurationFromRule = (
+  rule: Pick<OsPolicyRule, "minimumVersion" | "enforcement" | "deferralDays">,
+  savedAtMs?: number | null,
+): OsUpdateConfiguration => ({
+  minimumVersion: normalizeMinimumVersion(rule.minimumVersion),
+  enforcement: rule.enforcement,
+  deferralDays: clampDeferralDays(rule.deferralDays),
+  ...(savedAtMs !== undefined && savedAtMs !== null && Number.isFinite(savedAtMs)
+    ? { savedAtMs: Math.trunc(savedAtMs) }
+    : {}),
+});
+
+/**
+ * Build the rule a policy configuration represents.
+ *
+ * A rule written by the current code carries its own `savedAtMs` anchor, so
+ * saving one platform does not restart another's deferral window. Older
+ * payloads omit it; those fall back to `updatedAt`, the policy save time that
+ * originally anchored the whole policy.
+ */
+export const osPolicyRuleFromConfiguration = (input: {
+  readonly kind: string;
+  readonly data: unknown;
+  readonly updatedAt: Date | string;
+}): OsPolicyRule | null => {
+  const platform = parseOsUpdateConfigurationKind(input.kind);
+
+  if (!platform) return null;
+
+  const parsed = parseOsUpdateConfiguration(input.data);
+
+  if (!parsed.ok) return null;
+
+  const fallbackUpdatedAt =
+    input.updatedAt instanceof Date ? input.updatedAt : new Date(input.updatedAt);
+  const savedAt =
+    parsed.value.savedAtMs === null || parsed.value.savedAtMs === undefined
+      ? null
+      : new Date(parsed.value.savedAtMs);
+
+  return {
+    platform,
+    minimumVersion: parsed.value.minimumVersion,
+    enforcement: parsed.value.enforcement,
+    deferralDays: parsed.value.deferralDays,
+    updatedAt:
+      savedAt && Number.isFinite(savedAt.getTime())
+        ? savedAt
+        : Number.isFinite(fallbackUpdatedAt.getTime())
+          ? fallbackUpdatedAt
+          : new Date(0),
+  };
+};
+
 /**
  * Windows Update for Business settings generated from a rule and the tenant's
  * Windows-specific policy.
@@ -1913,6 +2077,8 @@ export type OsBehindDevice = typeof OsBehindDevice.Type;
 
 export const OsFleetPlatform = Schema.Struct({
   platform: OsPolicyPlatform,
+  /** True when devices on this platform follow more than one rule. */
+  mixed: Schema.Boolean,
   minimumVersion: Schema.NullOr(Schema.String),
   enforcement: OsEnforcementMode,
   deferralEndsAt: Schema.NullOr(Schema.String),

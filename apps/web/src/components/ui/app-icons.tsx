@@ -60,6 +60,17 @@ export function Boxes(props: IconProps) {
   );
 }
 
+export function School(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M14 22v-4a2 2 0 1 0-4 0v4" />
+      <path d="m18 10 3.447 1.724a.5.5 0 0 1 0 .894L12 17l-9.447-4.382a.5.5 0 0 1 0-.894L12 7l9.447 4.382" />
+      <path d="M18 10v6" />
+      <path d="M6 12v5c0 1.657 2.686 3 6 3s6-1.343 6-3v-5" />
+    </Icon>
+  );
+}
+
 export function Building2(props: IconProps) {
   return (
     <Icon {...props}>
@@ -95,6 +106,14 @@ export function ChevronDown(props: IconProps) {
   return (
     <Icon {...props}>
       <path d="m6 9 6 6 6-6" />
+    </Icon>
+  );
+}
+
+export function ChevronUp(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="m18 15-6-6-6 6" />
     </Icon>
   );
 }

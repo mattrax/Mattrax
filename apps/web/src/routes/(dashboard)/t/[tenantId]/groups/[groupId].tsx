@@ -10,7 +10,12 @@ import { ErrorText, Field, Page, PageHeader, Panel, QueryError } from "~/compone
 import TimeHoverCard from "~/components/time-hover-card";
 import GroupRuleBuilder from "~/components/mdm/group-rules";
 import StaleWriteBanner from "~/components/stale-write-banner";
-import { MdmSelectionTable, MdmServerTable } from "~/components/mdm/entity-table";
+import { MdmServerTable } from "~/components/mdm/entity-table";
+import PagedPicker, {
+  createDebouncedSignal,
+  createPickerOptionIndex,
+  mergePickerOptions,
+} from "~/components/mdm/paged-picker";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
 import { Info } from "~/components/ui/app-icons";
@@ -23,7 +28,6 @@ import type {
   DeviceSearchQuery,
   DynamicGroupKind,
   DynamicGroupRules,
-  PolicyRow,
 } from "~/lib/enterprise";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import { createStaleWriteGuard } from "~/lib/stale-write";
@@ -33,7 +37,7 @@ import {
   optimisticallyRemoveRows,
   optimisticallyUpdateList,
 } from "~/lib/optimistic";
-import { isPolicyEnabled, policyStatePresentation } from "~/lib/policy-delivery";
+import { isPolicyEnabled } from "~/lib/policy-delivery";
 import {
   groupScopeBlockedDeviceIds,
   groupScopePolicyIsInert,
@@ -49,6 +53,33 @@ import { queryClient } from "~/lib/query-client";
 import { enterpriseQueries } from "~/lib/enterprise";
 
 const decodeGroupNode = Schema.decodeUnknownOption(GroupNode);
+
+/** Directory membership is a mode of its own until a link is saved. */
+export const groupMembershipMode = (directoryMode: boolean, kind: DynamicGroupKind) =>
+  directoryMode ? ("directory" as const) : kind;
+
+/**
+ * The header field that links this group to a directory group, or an empty
+ * patch when the link did not change. A null value clears the link.
+ */
+/** Prefer the operator's choice, then the saved link, then the first page. */
+export const preferredDirectoryGroupId = (
+  current: string | null,
+  saved: string | null | undefined,
+  first: string | undefined,
+) => current ?? saved ?? first ?? null;
+
+export const directoryLinkPatch = (
+  currentId: string | null | undefined,
+  directoryMode: boolean,
+  nextId: string | null,
+): { readonly directoryGroupId?: string | null } => {
+  const current = currentId ?? null;
+
+  if (!directoryMode) return current === null ? {} : { directoryGroupId: null };
+
+  return nextId === current ? {} : { directoryGroupId: nextId };
+};
 
 const decodeAssignmentMode = Schema.decodeUnknownOption(Schema.Literals(["include", "exclude"]));
 
@@ -157,19 +188,26 @@ export default function GroupDetailPage() {
     enterpriseQueries.searchDevices(params.tenantId, deviceQuery()),
   );
 
-  const policies = useQuery(() => ({
-    queryKey: enterpriseKeys.list(params.tenantId, "policy"),
-    queryFn: () => enterprise.list(params.tenantId, "policy"),
+  const [policySearch, setPolicySearch] = createSignal("");
+  const [directorySearch, setDirectorySearch] = createSignal("");
+  const [excludeUserSearch, setExcludeUserSearch] = createSignal("");
+  const [childGroupSearch, setChildGroupSearch] = createSignal("");
+  const policyTerm = createDebouncedSignal(policySearch);
+  const directoryTerm = createDebouncedSignal(directorySearch);
+  const excludeUserTerm = createDebouncedSignal(excludeUserSearch);
+  const childGroupTerm = createDebouncedSignal(childGroupSearch);
+
+  // Every edit picker loads a bounded, searchable page on demand rather than
+  // the tenant's whole collections.
+  const excludeUsers = useInfiniteQuery(() => ({
+    ...enterpriseQueries.searchUsers(params.tenantId, { q: excludeUserTerm(), limit: 50 }),
+    enabled: edit(),
   }));
 
-  // Only needed while editing, to offer child groups that are not already
-  // nested here. The list is tenant-scoped by the API.
-  const allGroups = useQuery(() => ({
-    queryKey: enterpriseKeys.list(params.tenantId, "group"),
-    queryFn: () => enterprise.list(params.tenantId, "group"),
+  const childGroups = useInfiniteQuery(() => ({
+    ...enterpriseQueries.searchGroups(params.tenantId, { q: childGroupTerm(), limit: 50 }),
+    enabled: edit(),
   }));
-
-  const directory = useQuery(() => enterpriseQueries.directory(params.tenantId));
 
   const preview = useQuery(() => ({
     queryKey: [...enterpriseKeys.item(params.tenantId, "group", params.groupId), "preview"],
@@ -217,18 +255,17 @@ export default function GroupDetailPage() {
   const [notes, setNotes] = createSignal("");
   const [kind, setKind] = createSignal<DynamicGroupKind>("manual");
   const [directoryGroupId, setDirectoryGroupId] = createSignal<string | null>(null);
+  const [directoryMode, setDirectoryMode] = createSignal(false);
+  const [directoryAutoSelect, setDirectoryAutoSelect] = createSignal(false);
   const [rules, setRules] = createSignal<DynamicGroupRules>({ version: 1 });
   const [deviceIds, setDeviceIds] = createSignal<Set<string>>(new Set());
   const [policyModes, setPolicyModes] = createSignal<Map<string, "include" | "exclude">>(new Map());
-  const [policySearch, setPolicySearch] = createSignal("");
   const [seeded, setSeeded] = createSignal(false);
   // Nested groups and exclusions are saved through the same members endpoint.
   const [childGroupIds, setChildGroupIds] = createSignal<Set<string>>(new Set());
   const [excludedDeviceIds, setExcludedDeviceIds] = createSignal<Set<string>>(new Set());
   const [excludedUserIds, setExcludedUserIds] = createSignal<Set<string>>(new Set());
-  const [childGroupChoice, setChildGroupChoice] = createSignal("");
   const [excludeDeviceChoice, setExcludeDeviceChoice] = createSignal("");
-  const [excludeUserChoice, setExcludeUserChoice] = createSignal("");
 
   /** Only explicit manual rows are the editable selection; derived rows are not. */
   const savedManualDeviceIds = () =>
@@ -258,6 +295,8 @@ export default function GroupDetailPage() {
         setNotes(row.notes ?? "");
         setKind(row.kind ?? "manual");
         setDirectoryGroupId(row.directoryGroupId ?? null);
+        setDirectoryMode(Boolean(row.directoryGroupId));
+        setDirectoryAutoSelect(false);
         setRules(row.rules ?? { version: 1 });
         setDeviceIds(savedManualDeviceIds());
         setChildGroupIds(savedChildGroupIds());
@@ -287,8 +326,156 @@ export default function GroupDetailPage() {
 
   const kindChanged = () => kind() !== (row()?.kind ?? "manual");
 
-  const membershipMode = () => (directoryGroupId() ? "directory" : kind());
+  const membershipMode = () => groupMembershipMode(directoryMode(), kind());
 
+  const policies = useInfiniteQuery(() => ({
+    ...enterpriseQueries.searchPolicies(params.tenantId, { q: policyTerm(), limit: 50 }),
+    enabled: tab() === "policies",
+  }));
+
+  const directoryGroups = useInfiniteQuery(() => ({
+    ...enterpriseQueries.searchDirectoryGroups(params.tenantId, {
+      q: directoryTerm(),
+      limit: 50,
+    }),
+    enabled: edit() && membershipMode() === "directory",
+  }));
+
+  // The dynamic-rule picker is a native select and cannot page, so it gets one
+  // bounded page of tenant groups.
+  const allGroups = useInfiniteQuery(() => ({
+    ...enterpriseQueries.searchGroups(params.tenantId, { limit: 200 }),
+    enabled: kind() === "dynamic",
+  }));
+
+  // Picking directory membership opens the picker and selects the first loaded
+  // group unless the operator already chose one. Without this the select would
+  // fall back to manual membership and the query would never load.
+  createEffect(
+    () => ({
+      auto: directoryAutoSelect(),
+      group: directoryGroups.isSuccess ? directoryGroups.data.pages[0]?.groups[0] : undefined,
+    }),
+    ({ auto, group }) => {
+      if (!auto || !group) return;
+
+      setDirectoryGroupId((current) =>
+        preferredDirectoryGroupId(current ?? null, row()?.directoryGroupId, group.id),
+      );
+      setDirectoryAutoSelect(false);
+    },
+  );
+
+  const policyOptions = createMemo(() =>
+    (policies.isSuccess ? policies.data.pages : []).flatMap((page) =>
+      page.policies.map((policy) => ({
+        id: policy.id,
+        name: policy.name,
+        detail: `priority ${policy.priority ?? 0}`,
+        badge: isPolicyEnabled(policy) ? undefined : "disabled",
+      })),
+    ),
+  );
+  const directoryGroupOptions = createMemo(() =>
+    (directoryGroups.isSuccess ? directoryGroups.data.pages : []).flatMap((page) =>
+      page.groups.map((group) => ({
+        id: group.id,
+        name: group.name,
+        detail: `${group.memberCount} member${group.memberCount === 1 ? "" : "s"}`,
+        badge: group.source,
+      })),
+    ),
+  );
+  const excludeUserOptions = createMemo(() =>
+    (excludeUsers.isSuccess ? excludeUsers.data.pages : []).flatMap((page) =>
+      page.users.map((user) => ({
+        id: user.id,
+        name: user.name,
+        detail: user.email,
+        badge: user.source,
+      })),
+    ),
+  );
+  const childGroupOptions = createMemo(() =>
+    (childGroups.isSuccess ? childGroups.data.pages : []).flatMap((page) =>
+      page.groups.map((group) => ({
+        id: group.id,
+        name: group.name,
+        detail:
+          (group.devicesCount ?? 0) < 0
+            ? "Rule-based"
+            : `${group.devicesCount ?? 0} device${(group.devicesCount ?? 0) === 1 ? "" : "s"}`,
+        badge: group.kind,
+      })),
+    ),
+  );
+
+  const policyIndex = createPickerOptionIndex();
+  const directoryIndex = createPickerOptionIndex();
+  const excludeUserIndex = createPickerOptionIndex();
+  createEffect(
+    () => policyOptions(),
+    (options) => {
+      policyIndex.remember(options);
+    },
+  );
+  createEffect(
+    () => directoryGroupOptions(),
+    (options) => {
+      directoryIndex.remember(options);
+    },
+  );
+  createEffect(
+    () => excludeUserOptions(),
+    (options) => {
+      excludeUserIndex.remember(options);
+    },
+  );
+
+  // Rows already saved on the group stay visible even when the current page or
+  // search no longer includes them.
+  createEffect(
+    () => row(),
+    (value) => {
+      if (!value) return;
+      policyIndex.remember(
+        (value.policies ?? []).map((policy) => ({
+          id: policy.id,
+          name: policy.name,
+          detail: `priority ${policy.priority ?? 0}`,
+          badge: undefined,
+        })),
+      );
+      if (value.directoryGroup)
+        directoryIndex.remember([{ id: value.directoryGroup.id, name: value.directoryGroup.name }]);
+      excludeUserIndex.remember(
+        (value.exclusions ?? []).flatMap((exclusion) =>
+          exclusion.kind === "user"
+            ? [{ id: exclusion.id, name: exclusion.name, detail: exclusion.email ?? undefined }]
+            : [],
+        ),
+      );
+    },
+  );
+
+  const policyPickerOptions = createMemo(() =>
+    mergePickerOptions(policyOptions(), new Set(policyModes().keys()), policyIndex.known()),
+  );
+  const directoryPickerOptions = createMemo(() =>
+    mergePickerOptions(
+      directoryGroupOptions(),
+      new Set(directoryGroupId() ? [directoryGroupId()!] : []),
+      directoryIndex.known(),
+    ),
+  );
+  const excludeUserPickerOptions = createMemo(() =>
+    mergePickerOptions(excludeUserOptions(), excludedUserIds(), excludeUserIndex.known()),
+  );
+  const childGroupPickerOptions = createMemo(() =>
+    childGroupOptions().filter(
+      (group) => group.id !== params.groupId && !childGroupIds().has(group.id),
+    ),
+  );
   /**
    * A mode switch changes which rows the server keeps. Re-seed the editable
    * selection so stale manual ticks are not shown as if they survived.
@@ -332,6 +519,9 @@ export default function GroupDetailPage() {
         queryKey: enterpriseKeys.item(params.tenantId, "group", params.groupId),
       }),
       qc.invalidateQueries({ queryKey: enterpriseKeys.list(params.tenantId, "group") }),
+      qc.invalidateQueries({
+        queryKey: enterpriseKeys.deviceGroupScopeDirectory(params.tenantId),
+      }),
       qc.invalidateQueries({
         queryKey: [...enterpriseKeys.item(params.tenantId, "group", params.groupId), "preview"],
       }),
@@ -387,7 +577,9 @@ export default function GroupDetailPage() {
       } else if (rulesChanged()) {
         header.rules = kind() === "dynamic" ? rules() : null;
       }
-      if (directoryChanged()) header.directoryGroupId = directoryGroupId();
+      const link = directoryLinkPatch(row()?.directoryGroupId, directoryMode(), directoryGroupId());
+
+      if (link.directoryGroupId !== undefined) header.directoryGroupId = link.directoryGroupId;
 
       const membershipPatch = {
         assign: {
@@ -443,8 +635,13 @@ export default function GroupDetailPage() {
 
       const linkedDirectoryId = directoryGroupId();
       const linkedDirectory = linkedDirectoryId
-        ? (settledQueryData(directory)?.groups.find((group) => group.id === linkedDirectoryId) ??
-          null)
+        ? {
+            id: GroupId.fromParam(linkedDirectoryId),
+            name:
+              directoryIndex.known().get(linkedDirectoryId)?.name ??
+              row()?.directoryGroup?.name ??
+              linkedDirectoryId,
+          }
         : null;
 
       const restore = await patchGroup({
@@ -511,6 +708,9 @@ export default function GroupDetailPage() {
     onSuccess: ({ id }) => {
       navigate(`/t/${params.tenantId}/groups/${id}`);
       void qc.invalidateQueries({ queryKey: enterpriseKeys.list(params.tenantId, "group") });
+      void qc.invalidateQueries({
+        queryKey: enterpriseKeys.deviceGroupScopeDirectory(params.tenantId),
+      });
     },
   }));
 
@@ -532,6 +732,9 @@ export default function GroupDetailPage() {
     },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: enterpriseKeys.list(params.tenantId, "group") });
+      void qc.invalidateQueries({
+        queryKey: enterpriseKeys.deviceGroupScopeDirectory(params.tenantId),
+      });
     },
     onError: (error, _payload, context) => {
       context?.restore();
@@ -558,16 +761,6 @@ export default function GroupDetailPage() {
     setDeviceIds(new Set([...ids].filter((id) => !excludedDeviceIds().has(id))));
   };
 
-  const setPolicySelection = (ids: ReadonlySet<string>) => {
-    if (!edit()) return;
-    const next = new Map(policyModes());
-
-    for (const id of ids) if (!next.has(id)) next.set(id, "include");
-
-    for (const id of next.keys()) if (!ids.has(id)) next.delete(id);
-    setPolicyModes(next);
-  };
-
   const addAllShownDevices = () => {
     if (!edit()) return;
     const next = new Set(deviceIds());
@@ -576,17 +769,7 @@ export default function GroupDetailPage() {
     setDeviceIds(next);
   };
 
-  const shownPolicies = () => {
-    const term = policySearch().trim().toLowerCase();
-
-    if (!term) return settledQueryData(policies)?.rows ?? [];
-
-    return (settledQueryData(policies)?.rows ?? []).filter(
-      (policy) =>
-        policy.name.toLowerCase().includes(term) ||
-        (policy.notes ?? "").toLowerCase().includes(term),
-    );
-  };
+  const shownPolicies = () => policyOptions();
 
   const addAllShownPolicies = () => {
     if (!edit()) return;
@@ -597,18 +780,11 @@ export default function GroupDetailPage() {
   };
 
   /** Child groups that are not this group and not already nested here. */
-  const childGroupChoices = () =>
-    (settledQueryData(allGroups)?.rows ?? []).filter(
-      (group) => group.id !== params.groupId && !childGroupIds().has(group.id),
-    );
+  const childGroupChoices = () => childGroupPickerOptions();
 
-  const addChildGroup = () => {
-    if (!edit()) return;
-    const value = childGroupChoice();
-
-    if (!value) return;
+  const addChildGroup = (value: string) => {
+    if (!edit() || !value) return;
     setChildGroupIds(new Set([...childGroupIds(), value]));
-    setChildGroupChoice("");
   };
 
   const removeChildGroup = (id: string) => {
@@ -628,7 +804,7 @@ export default function GroupDetailPage() {
     deviceRows().filter((device) => !excludedDeviceIds().has(device.id));
 
   const excludeUserChoices = () =>
-    (settledQueryData(directory)?.users ?? []).filter((user) => !excludedUserIds().has(user.id));
+    excludeUserPickerOptions().filter((user) => !excludedUserIds().has(user.id));
 
   const addExcludedDevice = () => {
     if (!edit()) return;
@@ -644,13 +820,9 @@ export default function GroupDetailPage() {
     setExcludeDeviceChoice("");
   };
 
-  const addExcludedUser = () => {
-    if (!edit()) return;
-    const value = excludeUserChoice();
-
-    if (!value) return;
+  const addExcludedUser = (value: string) => {
+    if (!edit() || !value) return;
     setExcludedUserIds(new Set([...excludedUserIds(), value]));
-    setExcludeUserChoice("");
   };
 
   const removeExcludedDevice = (id: string) => {
@@ -703,7 +875,11 @@ export default function GroupDetailPage() {
             <>
               <Button
                 variant="outline"
-                disabled={save.isPending || !seeded()}
+                disabled={
+                  save.isPending ||
+                  !seeded() ||
+                  (membershipMode() === "directory" && !directoryGroupId())
+                }
                 onClick={() => (edit() ? (dirty() ? save.mutate() : setEdit(false)) : startEdit())}
               >
                 {!edit() ? "Edit" : dirty() ? "Save" : "Done"}
@@ -835,6 +1011,8 @@ export default function GroupDetailPage() {
                       );
 
                       if (value === "dynamic") {
+                        setDirectoryMode(false);
+                        setDirectoryAutoSelect(false);
                         setDirectoryGroupId(null);
                         resetDeviceSelection("dynamic");
 
@@ -842,14 +1020,12 @@ export default function GroupDetailPage() {
                         setKind("dynamic");
                       } else if (value === "directory") {
                         setKind("manual");
+                        setDirectoryMode(true);
+                        setDirectoryAutoSelect(true);
                         resetDeviceSelection("directory");
-
-                        setDirectoryGroupId(
-                          directoryGroupId() ??
-                            (settledQueryData(directory)?.groups ?? [])[0]?.id ??
-                            "",
-                        );
                       } else if (value === "manual") {
+                        setDirectoryMode(false);
+                        setDirectoryAutoSelect(false);
                         setDirectoryGroupId(null);
                         resetDeviceSelection("manual");
                         setKind("manual");
@@ -869,22 +1045,52 @@ export default function GroupDetailPage() {
                   label="Directory group"
                   hint="Membership follows the group's active people and their linked devices."
                 >
-                  <select
-                    disabled={!edit()}
-                    class="h-8 rounded-lg px-2.5 pr-8 text-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/30 disabled:opacity-70"
-                    value={directoryGroupId() ?? ""}
-                    onChange={(e) => setDirectoryGroupId(e.currentTarget.value || null)}
+                  <PagedPicker
+                    options={directoryPickerOptions()}
+                    total={directoryGroups.data?.pages.at(-1)?.total}
+                    search={directorySearch()}
+                    onSearch={setDirectorySearch}
+                    label="Search directory groups"
+                    placeholder="Search directory groups…"
+                    loading={directoryGroups.isPending}
+                    fetching={directoryGroups.isFetching}
+                    error={directoryGroupOptions().length === 0 ? directoryGroups.error : undefined}
+                    onRetry={() => void directoryGroups.refetch()}
+                    hasMore={directoryGroups.hasNextPage}
+                    loadingMore={directoryGroups.isFetchingNextPage}
+                    loadMoreError={directoryGroups.isFetchNextPageError}
+                    onLoadMore={() => {
+                      if (directoryGroups.hasNextPage && !directoryGroups.isFetchingNextPage)
+                        void directoryGroups.fetchNextPage().catch(() => {});
+                    }}
+                    viewportHeight={160}
+                    rowHeight={32}
+                    empty={
+                      <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                        No directory groups match that search.
+                      </p>
+                    }
+                    emptyIdle={
+                      <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                        No directory groups synced yet.
+                      </p>
+                    }
                   >
-                    <option value="">Choose a directory group</option>
-                    <For each={settledQueryData(directory)?.groups ?? []}>
-                      {(group) => (
-                        <option value={group.id}>
-                          {group.name} ({group.memberCount} member
-                          {group.memberCount === 1 ? "" : "s"})
-                        </option>
-                      )}
-                    </For>
-                  </select>
+                    {(option) => (
+                      <label class="flex cursor-pointer items-center gap-2 px-2.5 text-xs disabled:opacity-70">
+                        <Input
+                          type="radio"
+                          name="group-directory-link"
+                          class="size-3.5"
+                          disabled={!edit()}
+                          checked={directoryGroupId() === option.id}
+                          onChange={() => setDirectoryGroupId(option.id)}
+                        />
+                        <span class="min-w-0 flex-1 truncate">{option.name}</span>
+                        <span class="shrink-0 text-xs text-muted-foreground">{option.detail}</span>
+                      </label>
+                    )}
+                  </PagedPicker>
                 </Field>
                 <p class="rounded-lg border border-border bg-surface px-3 py-2 text-xs leading-relaxed text-muted-foreground">
                   Device membership is read-only: each active member contributes the devices linked
@@ -913,9 +1119,15 @@ export default function GroupDetailPage() {
                     rules={rules()}
                     onChange={setRules}
                     disabled={!edit()}
-                    groups={settledQueryData(allGroups)?.rows ?? []}
+                    groups={(allGroups.isSuccess ? allGroups.data.pages[0]?.groups : []) ?? []}
                     groupId={params.groupId}
                   />
+                  <Show when={(allGroups.data?.pages[0]?.total ?? 0) > 200}>
+                    <p class="mt-2 text-xs text-muted-foreground">
+                      The group picker offers the first 200 groups. Use the group's id in an
+                      advanced condition for a larger tenant.
+                    </p>
+                  </Show>
                 </div>
               </Show>
               <ErrorText error={save.error || dup.error || del.error} />
@@ -1090,27 +1302,45 @@ export default function GroupDetailPage() {
                 </div>
               </Show>
               <Show when={edit()}>
-                <div class="flex flex-wrap items-center gap-2">
-                  <select
-                    class="h-8 min-w-0 flex-1 rounded-lg px-2.5 pr-8 text-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/30"
-                    value={childGroupChoice()}
-                    aria-label="Add a child group"
-                    onChange={(event) => setChildGroupChoice(event.currentTarget.value)}
-                  >
-                    <option value="">Choose a group to nest…</option>
-                    <For each={childGroupChoices()}>
-                      {(group) => <option value={group.id}>{group.name}</option>}
-                    </For>
-                  </select>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={!childGroupChoice()}
-                    onClick={addChildGroup}
-                  >
-                    Add child group
-                  </Button>
-                </div>
+                <PagedPicker
+                  options={childGroupChoices()}
+                  total={childGroups.data?.pages.at(-1)?.total}
+                  search={childGroupSearch()}
+                  onSearch={setChildGroupSearch}
+                  label="Search groups to nest"
+                  placeholder="Search groups…"
+                  loading={childGroups.isPending}
+                  fetching={childGroups.isFetching}
+                  error={childGroupOptions().length === 0 ? childGroups.error : undefined}
+                  onRetry={() => void childGroups.refetch()}
+                  hasMore={childGroups.hasNextPage}
+                  loadingMore={childGroups.isFetchingNextPage}
+                  loadMoreError={childGroups.isFetchNextPageError}
+                  onLoadMore={() => {
+                    if (childGroups.hasNextPage && !childGroups.isFetchingNextPage)
+                      void childGroups.fetchNextPage().catch(() => {});
+                  }}
+                  viewportHeight={176}
+                  rowHeight={32}
+                  empty={
+                    <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                      No groups match that search.
+                    </p>
+                  }
+                  emptyIdle={
+                    <p class="px-2.5 py-3 text-xs text-muted-foreground">No groups yet.</p>
+                  }
+                >
+                  {(option) => (
+                    <div class="flex items-center gap-2 px-2.5 text-xs">
+                      <span class="min-w-0 flex-1 truncate">{option.name}</span>
+                      <span class="shrink-0 text-xs text-muted-foreground">{option.detail}</span>
+                      <Button size="xs" variant="outline" onClick={() => addChildGroup(option.id)}>
+                        Add
+                      </Button>
+                    </div>
+                  )}
+                </PagedPicker>
                 <p class="text-xs text-muted-foreground">
                   A group cannot contain itself, directly or through another group, and chains are
                   limited to eight levels. Removing a child immediately removes the devices only it
@@ -1383,11 +1613,7 @@ export default function GroupDetailPage() {
                   onRefresh={() => void groupDevices.refetch()}
                   pageToken={groupDevices.data?.pages.length ?? 0}
                   onLoadMore={() => {
-                    if (
-                      groupDevices.hasNextPage &&
-                      !groupDevices.isFetchingNextPage &&
-                      !groupDevices.isFetchNextPageError
-                    )
+                    if (groupDevices.hasNextPage && !groupDevices.isFetchingNextPage)
                       void groupDevices.fetchNextPage().catch(() => {});
                   }}
                   hasMore={groupDevices.hasNextPage}
@@ -1611,30 +1837,53 @@ export default function GroupDetailPage() {
                 </div>
               </Show>
               <Show when={edit()}>
-                <div class="mt-2 flex flex-wrap items-center gap-2">
-                  <select
-                    class="h-8 min-w-0 flex-1 rounded-lg px-2.5 pr-8 text-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/30"
-                    value={excludeUserChoice()}
-                    aria-label="Exclude a directory user"
-                    onChange={(event) => setExcludeUserChoice(event.currentTarget.value)}
+                <div class="mt-2">
+                  <PagedPicker
+                    options={excludeUserChoices()}
+                    total={excludeUsers.data?.pages.at(-1)?.total}
+                    search={excludeUserSearch()}
+                    onSearch={setExcludeUserSearch}
+                    label="Search directory people to exclude"
+                    placeholder="Search directory people…"
+                    loading={excludeUsers.isPending}
+                    fetching={excludeUsers.isFetching}
+                    error={excludeUserOptions().length === 0 ? excludeUsers.error : undefined}
+                    onRetry={() => void excludeUsers.refetch()}
+                    hasMore={excludeUsers.hasNextPage}
+                    loadingMore={excludeUsers.isFetchingNextPage}
+                    loadMoreError={excludeUsers.isFetchNextPageError}
+                    onLoadMore={() => {
+                      if (excludeUsers.hasNextPage && !excludeUsers.isFetchingNextPage)
+                        void excludeUsers.fetchNextPage().catch(() => {});
+                    }}
+                    viewportHeight={176}
+                    rowHeight={32}
+                    empty={
+                      <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                        No directory people match that search.
+                      </p>
+                    }
+                    emptyIdle={
+                      <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                        No directory people synced yet.
+                      </p>
+                    }
                   >
-                    <option value="">Choose a directory person to exclude…</option>
-                    <For each={excludeUserChoices()}>
-                      {(user) => (
-                        <option value={user.id}>
-                          {user.name} ({user.email})
-                        </option>
-                      )}
-                    </For>
-                  </select>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={!excludeUserChoice()}
-                    onClick={addExcludedUser}
-                  >
-                    Exclude person
-                  </Button>
+                    {(option) => (
+                      <div class="flex items-center gap-2 px-2.5 text-xs">
+                        <span class="min-w-0 flex-1 truncate">
+                          {option.name} <span class="text-muted-foreground">({option.detail})</span>
+                        </span>
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          onClick={() => addExcludedUser(option.id)}
+                        >
+                          Exclude
+                        </Button>
+                      </div>
+                    )}
+                  </PagedPicker>
                 </div>
               </Show>
               <p class="mt-1.5 text-xs leading-relaxed text-muted-foreground">
@@ -1668,22 +1917,40 @@ export default function GroupDetailPage() {
             description="Include delivers the policy to members; exclude removes it for this group."
           >
             <div class="p-3">
-              <MdmSelectionTable<PolicyRow>
-                rows={settledQueryData(policies)?.rows ?? []}
-                selectable={editable() && edit()}
-                selectedIds={() => new Set(policyModes().keys())}
-                onSelectedChange={setPolicySelection}
+              <PagedPicker
+                options={policyPickerOptions()}
+                pinnedInteractive={false}
+                total={policies.data?.pages.at(-1)?.total}
+                search={policySearch()}
+                onSearch={setPolicySearch}
+                label="Search policies"
+                placeholder="Search policies by name or notes…"
                 loading={policies.isPending}
-                isFetching={policies.isFetching}
-                onRefresh={() => void policies.refetch()}
-                error={policies.error}
-                caption="Policy assignments"
-                storageKey="group-policies"
-                rowHref={(policy) => `/t/${params.tenantId}/policies/${policy.id}`}
-                searchValue={policySearch()}
-                onSearchChange={setPolicySearch}
-                searchPlaceholder="Search policies by name or notes…"
-                toolbar={
+                fetching={policies.isFetching}
+                error={policyOptions().length === 0 ? policies.error : undefined}
+                onRetry={() => void policies.refetch()}
+                hasMore={policies.hasNextPage}
+                loadingMore={policies.isFetchingNextPage}
+                loadMoreError={policies.isFetchNextPageError}
+                onLoadMore={() => {
+                  if (policies.hasNextPage && !policies.isFetchingNextPage)
+                    void policies.fetchNextPage().catch(() => {});
+                }}
+                viewportHeight={420}
+                rowHeight={38}
+                empty={
+                  <div class="flex min-h-40 flex-col items-center justify-center px-4 py-8 text-center">
+                    <p class="text-xs font-medium text-foreground">No policies match</p>
+                    <p class="mx-auto mt-1 max-w-sm text-xs leading-relaxed text-muted-foreground">
+                      Create a policy first, then return here to include or exclude it for this
+                      group's members.
+                    </p>
+                  </div>
+                }
+                emptyIdle={
+                  <p class="px-2.5 py-3 text-xs text-muted-foreground">No policies yet.</p>
+                }
+                footer={
                   <Show when={edit()}>
                     <div class="flex flex-wrap items-center justify-between gap-2">
                       <p class="text-xs text-muted-foreground">
@@ -1700,100 +1967,49 @@ export default function GroupDetailPage() {
                     </div>
                   </Show>
                 }
-                empty={
-                  <div class="flex min-h-40 flex-col items-center justify-center px-4 py-8 text-center">
-                    <p class="text-xs font-medium text-foreground">No policies yet</p>
-                    <p class="mx-auto mt-1 max-w-sm text-xs leading-relaxed text-muted-foreground">
-                      Create a policy first, then return here to include or exclude it for this
-                      group's members.
-                    </p>
+              >
+                {(option) => (
+                  <div class="flex items-center gap-2 px-2.5 text-xs">
+                    <a
+                      class="min-w-0 flex-1 truncate font-medium text-foreground hover:underline"
+                      href={`/t/${params.tenantId}/policies/${option.id}`}
+                    >
+                      {option.name}
+                    </a>
+                    <Show when={option.badge}>
+                      <Badge variant="outline" class="shrink-0">
+                        {option.badge}
+                      </Badge>
+                    </Show>
+                    <span class="shrink-0 text-xs tabular-nums text-muted-foreground">
+                      {option.detail}
+                    </span>
+                    <select
+                      class="h-7 shrink-0 rounded-md px-2 pr-7 text-xs disabled:opacity-50"
+                      aria-label={`Assignment mode for ${option.name}`}
+                      disabled={!edit() || !editable()}
+                      value={policyModes().get(option.id) ?? ""}
+                      onChange={(event) =>
+                        setPolicyMode(
+                          option.id,
+                          Option.getOrUndefined(decodeAssignmentMode(event.currentTarget.value)) ??
+                            "",
+                        )
+                      }
+                    >
+                      <option value="" selected={!policyModes().get(option.id)}>
+                        Not assigned
+                      </option>
+                      <option value="include" selected={policyModes().get(option.id) === "include"}>
+                        Include
+                      </option>
+                      <option value="exclude" selected={policyModes().get(option.id) === "exclude"}>
+                        Exclude
+                      </option>
+                    </select>
                   </div>
-                }
-                columns={[
-                  {
-                    id: "name",
-                    header: "Name",
-                    search: (policy) => policy.name,
-                    cell: (policy) => (
-                      <span class="inline-flex min-w-0 items-center gap-1.5">
-                        <a
-                          class="min-w-0 truncate font-medium text-foreground hover:underline"
-                          href={`/t/${params.tenantId}/policies/${policy.id}`}
-                        >
-                          {policy.name}
-                        </a>
-                        <Show when={!isPolicyEnabled(policy)}>
-                          <Badge
-                            variant={policyStatePresentation(policy).tone}
-                            dot="warning"
-                            title={policyStatePresentation(policy).description}
-                          >
-                            Disabled
-                          </Badge>
-                        </Show>
-                      </span>
-                    ),
-                  },
-                  {
-                    id: "mode",
-                    header: "Mode",
-                    cell: (policy) => (
-                      <select
-                        class="h-7 rounded-md px-2 pr-7 text-xs disabled:opacity-50"
-                        aria-label={`Assignment mode for ${policy.name}`}
-                        disabled={!edit() || !editable()}
-                        value={policyModes().get(policy.id) ?? ""}
-                        onChange={(event) =>
-                          setPolicyMode(
-                            policy.id,
-                            Option.getOrUndefined(
-                              decodeAssignmentMode(event.currentTarget.value),
-                            ) ?? "",
-                          )
-                        }
-                      >
-                        <option value="" selected={!policyModes().get(policy.id)}>
-                          Not assigned
-                        </option>
-                        <option
-                          value="include"
-                          selected={policyModes().get(policy.id) === "include"}
-                        >
-                          Include
-                        </option>
-                        <option
-                          value="exclude"
-                          selected={policyModes().get(policy.id) === "exclude"}
-                        >
-                          Exclude
-                        </option>
-                      </select>
-                    ),
-                  },
-                  {
-                    id: "priority",
-                    header: "Priority",
-                    cell: (policy) => (
-                      <span class="text-xs tabular-nums text-muted-foreground">
-                        {policy.priority ?? 0}
-                      </span>
-                    ),
-                  },
-                  {
-                    id: "updated",
-                    header: "Updated",
-                    cell: (policy) => (
-                      <TimeHoverCard
-                        label="Policy updated"
-                        value={policy.updatedAt}
-                        display="local"
-                        focusable={false}
-                        class="w-auto whitespace-nowrap text-xs text-muted-foreground"
-                      />
-                    ),
-                  },
-                ]}
-              />
+                )}
+              </PagedPicker>
             </div>
           </Panel>
         </div>

@@ -33,6 +33,13 @@ export type DirectoryGroup = typeof DirectoryGroup.Type;
 export const DirectoryResponse = Schema.Struct({
   users: Schema.Array(DirectoryUser),
   groups: Schema.Array(DirectoryGroup),
+  /**
+   * Whole-collection counts. The same page window applies to both lists: the
+   * directory page and the member pickers need people, and the group pickers
+   * need groups, so one bounded window keeps both bounded.
+   */
+  totalUsers: Schema.Number,
+  totalGroups: Schema.Number,
 });
 
 export type DirectoryResponse = typeof DirectoryResponse.Type;

@@ -3,6 +3,7 @@ import { FetchHttpClient } from "effect/http";
 import { describe, expect, it } from "vitest";
 import { Db } from "@mattrax/enterprise-core";
 import { sealSecret } from "@mattrax/crypto";
+import { WebhookDestinationPolicyTest } from "@mattrax/mdm-core/testing";
 import {
   SOFTWARE_LICENCE_OVER_ALLOCATED_ACTION,
   SOFTWARE_LICENCE_UNUSED_ACTION,
@@ -198,6 +199,7 @@ describe("software licence compliance alerts", () => {
       }).pipe(
         Effect.provideService(Db, db),
         Effect.provide(transport),
+        Effect.provide(WebhookDestinationPolicyTest),
       ) as Effect.Effect<
         { readonly softwareLicenceAlerts: number },
         never,

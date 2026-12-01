@@ -702,3 +702,49 @@ describe("Windows activation migration", () => {
         expect(readMigration(name)).not.toContain(`\`${column}\``);
   });
 });
+
+describe("enrollment access migration", () => {
+  const names = migrationNames();
+  const accessMigrations = names.filter((name) =>
+    readMigration(name).includes("`enrollment_access`"),
+  );
+
+  it("is added by exactly one migration", () => {
+    expect(accessMigrations).toHaveLength(1);
+  });
+
+  it("backfills existing rows to open before defaulting new rows to account", () => {
+    const sql = readMigration(accessMigrations[0]!);
+
+    expect(sql).toContain("ADD `enrollment_access` varchar(16);");
+    expect(sql).toContain(
+      "UPDATE `enterprise_enrollment` SET `enrollment_access` = 'open' WHERE `enrollment_access` IS NULL;",
+    );
+    expect(sql).toContain(
+      "MODIFY `enrollment_access` varchar(16) NOT NULL DEFAULT 'account';",
+    );
+    expect(sql).toContain("ADD `directory_enrollment_enabled` boolean DEFAULT true NOT NULL;");
+  });
+
+  it("ships a snapshot with the final non-null default", () => {
+    const snapshot = readSnapshot(accessMigrations[0]!);
+    const columns = new Map(
+      snapshot.ddl
+        .filter(
+          (entry) => entry.entityType === "columns" && entry.table === "enterprise_enrollment",
+        )
+        .map((entry) => [entry.name, entry]),
+    );
+
+    expect(columns.get("enrollment_access")).toMatchObject({
+      type: "varchar(16)",
+      notNull: true,
+      default: "'account'",
+    });
+    expect(columns.get("directory_enrollment_enabled")).toMatchObject({
+      type: "boolean",
+      notNull: true,
+      default: "true",
+    });
+  });
+});

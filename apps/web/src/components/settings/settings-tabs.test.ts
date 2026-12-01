@@ -76,6 +76,18 @@ describe("settings tab routing", () => {
     expect(activeSettingsTab("/t/acme/settings/legal", base)).toBe("");
   });
 
+  it("keeps the management sub-pages under one rail entry", () => {
+    expect(activeSettingsTab(`${base}/management/apple`, base)).toBe("management");
+    expect(activeSettingsTab(`${base}/management/windows`, base)).toBe("management");
+    expect(activeSettingsTab(`${base}/management/android`, base)).toBe("management");
+    expect(settingsTabById("management")?.label).toBe("Management");
+  });
+
+  it("folds the old Delivery tab into Management", () => {
+    expect(SETTINGS_TABS.some((tab) => tab.id === ("delivery" as string))).toBe(false);
+    expect(activeSettingsTab(`${base}/delivery`, base)).toBe("");
+  });
+
   it("resolves the active tab and falls back to General", () => {
     expect(activeSettingsTab(base, base)).toBe("");
     expect(activeSettingsTab("/t/acme/settings/backups", base)).toBe("backups");

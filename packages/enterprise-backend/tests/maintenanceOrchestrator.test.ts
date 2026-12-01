@@ -208,6 +208,7 @@ describe("maintenance orchestrator", () => {
       "fleet-migrations",
       "archive-retention",
       "billing-usage",
+      "tenant-jobs",
     ]);
   });
 });

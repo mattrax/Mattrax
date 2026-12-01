@@ -107,7 +107,11 @@ const BLOCKED_HOSTS = new Set(["localhost", "localhost.localdomain", "ip6-localh
 
 const ipv4Parts = (value: string) => value.split(".").map(Number);
 
-/** RFC 1918 plus loopback, link-local, CGNAT, documentation and multicast. */
+/**
+ * RFC 1918 plus loopback, link-local, CGNAT, documentation, benchmarking and
+ * multicast ranges. Anything this deployment cannot deliver to on the public
+ * internet is rejected, so the answer is deliberately conservative.
+ */
 const isBlockedIpv4 = (value: string): boolean => {
   if (!IPV4.test(value)) return false;
   const [a = 0, b = 0] = ipv4Parts(value);
@@ -122,7 +126,9 @@ const isBlockedIpv4 = (value: string): boolean => {
 
   if (a === 100 && b >= 64 && b <= 127) return true;
 
-  if (a === 192 && b === 0) return true;
+  // 192.0.0.0/24 IETF protocol assignments, 192.0.2.0/24 TEST-NET-1,
+  // 192.88.99.0/24 6to4 relay anycast.
+  if (a === 192 && (b === 0 || b === 88)) return true;
 
   if (a === 198 && (b === 18 || b === 19)) return true;
 
@@ -135,41 +141,179 @@ const isBlockedIpv4 = (value: string): boolean => {
   return false;
 };
 
-const isBlockedIpv6 = (value: string): boolean => {
-  const address = value.toLowerCase();
+const embeddedIpv4Blocked = (high: number, low: number): boolean =>
+  isBlockedIpv4(`${high >> 8}.${high & 0xff}.${low >> 8}.${low & 0xff}`);
 
-  if (!address.includes(":")) return false;
+/**
+ * Parse an IPv6 address into its eight hextets without relying on a URL parser,
+ * because DNS answers may use any valid spelling (compressed, uppercase,
+ * dotted-quad tail). Returns null for anything that is not exactly one address.
+ */
+export const parseIpv6Hextets = (input: string): ReadonlyArray<number> | null => {
+  let value = input.trim().toLowerCase();
 
-  if (address === "::" || address === "::1") return true;
+  if (value.startsWith("[") && value.endsWith("]")) value = value.slice(1, -1);
 
-  // IPv4-mapped addresses in either dotted (`::ffff:127.0.0.1`) or hex
-  // (`::ffff:7f00:1`) form are always blocked: they can reach loopback or a
-  // private network.
-  if (address.includes("::ffff:")) return true;
-  // IPv4-compatible forms.
-  const mapped = address.match(/::(\d+\.\d+\.\d+\.\d+)$/);
+  // A zone id is scoped to a link, not a global address, and never belongs in
+  // a customer delivery target.
+  if (!value.includes(":") || value.includes("%")) return null;
 
-  if (mapped?.[1] && isBlockedIpv4(mapped[1])) return true;
+  const lastColon = value.lastIndexOf(":");
+  const tail = value.slice(lastColon + 1);
 
-  if (address.startsWith("fe80:")) return true;
+  if (tail.includes(".")) {
+    if (!IPV4.test(tail)) return null;
+    const [a = 0, b = 0, c = 0, d = 0] = ipv4Parts(tail);
+    value = `${value.slice(0, lastColon + 1)}${(((a << 8) | b) >>> 0).toString(16)}:${(((c << 8) | d) >>> 0).toString(16)}`;
+  }
 
-  if (address.startsWith("fc") || address.startsWith("fd")) return true;
+  const compression = value.indexOf("::");
 
-  if (address.startsWith("ff")) return true;
+  if (compression !== -1 && value.indexOf("::", compression + 1) !== -1) return null;
 
-  if (address.startsWith("2001:db8:")) return true;
+  const left = compression === -1 ? value : value.slice(0, compression);
+  const right = compression === -1 ? "" : value.slice(compression + 2);
+  const split = (part: string) => (part === "" ? [] : part.split(":"));
+  const leftGroups = split(left);
+  const rightGroups = split(right);
+  const supplied = leftGroups.length + rightGroups.length;
+
+  if (compression === -1 ? supplied !== 8 : supplied > 7) return null;
+
+  const groups =
+    compression === -1
+      ? leftGroups
+      : [...leftGroups, ...Array.from({ length: 8 - supplied }, () => "0"), ...rightGroups];
+
+  if (groups.length !== 8) return null;
+
+  const hextets: number[] = [];
+
+  for (const group of groups) {
+    if (!/^[0-9a-f]{1,4}$/.test(group)) return null;
+
+    hextets.push(Number.parseInt(group, 16));
+  }
+
+  return hextets;
+};
+
+/**
+ * Loopback, unspecified, link-local, ULA, multicast, documentation and the
+ * special-use prefixes an outbound delivery must never reach. IPv4-mapped,
+ * IPv4-compatible, NAT64 and IPv4-translated forms are classified by the
+ * address they embed rather than blocked wholesale.
+ */
+const isBlockedIpv6Hextets = (hextets: ReadonlyArray<number>): boolean => {
+  const [a = 0, b = 0, c = 0, d = 0, e = 0, f = 0, g = 0, h = 0] = hextets;
+  const zeroPrefix = (length: number) => hextets.slice(0, length).every((value) => value === 0);
+
+  if (hextets.every((value) => value === 0)) return true;
+
+  // ::ffff:a.b.c.d IPv4-mapped.
+  if (zeroPrefix(5) && f === 0xffff) return embeddedIpv4Blocked(g, h);
+
+  // ::ffff:0:a.b.c.d IPv4-translated (RFC 2765).
+  if (zeroPrefix(4) && e === 0xffff && f === 0) return embeddedIpv4Blocked(g, h);
+
+  // ::/96 IPv4-compatible (deprecated) and ::1 loopback.
+  if (zeroPrefix(6)) return embeddedIpv4Blocked(g, h);
+
+  // 64:ff9b::/96 NAT64 and 64:ff9b:1::/48 local-use NAT64.
+  if (a === 0x0064 && b === 0xff9b && c === 0 && d === 0 && e === 0 && f === 0)
+    return embeddedIpv4Blocked(g, h);
+
+  if (a === 0x0064 && b === 0xff9b && c === 1) return true;
+
+  // 100::/64 discard-only.
+  if (a === 0x0100 && b === 0 && c === 0 && d === 0) return true;
+
+  // 2001::/23 IETF protocol assignments (Teredo, ORCHID, benchmarking).
+  // Public allocations start at 2001:200::/23.
+  if (a === 0x2001 && b <= 0x01ff) return true;
+
+  // 2001:db8::/32 documentation.
+  if (a === 0x2001 && b === 0x0db8) return true;
+
+  // 2002::/16 6to4 embeds an IPv4 address this guard cannot pin.
+  if (a === 0x2002) return true;
+
+  // 3fff::/20 documentation.
+  if (a === 0x3fff && b <= 0x0fff) return true;
+
+  // fc00::/7 unique local addresses.
+  if ((a & 0xfe00) === 0xfc00) return true;
+
+  // fe80::/10 link-local and fec0::/10 deprecated site-local.
+  if ((a & 0xffc0) === 0xfe80 || (a & 0xffc0) === 0xfec0) return true;
+
+  // ff00::/8 multicast.
+  if ((a & 0xff00) === 0xff00) return true;
 
   return false;
 };
 
 /**
- * Basic syntax-level SSRF guard for a customer-supplied delivery URL.
+ * Classify one address as returned by DNS or written as a URL literal.
+ * Returns null when the address is public, a message when it is not, and a
+ * message for input that is not an IP address at all (fail closed: a resolver
+ * answer that does not parse must never be treated as public).
+ */
+export const webhookAddressProblem = (value: string): string | null => {
+  const trimmed = value.trim();
+  const bare =
+    trimmed.startsWith("[") && trimmed.endsWith("]") ? trimmed.slice(1, -1) : trimmed;
+
+  if (bare.includes(":")) {
+    const hextets = parseIpv6Hextets(bare);
+
+    if (!hextets) return "Webhook URLs must not target an invalid address";
+
+    return isBlockedIpv6Hextets(hextets)
+      ? "Webhook URLs must not target a private address"
+      : null;
+  }
+
+  if (!IPV4.test(bare)) return "Webhook URLs must not target an invalid address";
+
+  return isBlockedIpv4(bare) ? "Webhook URLs must not target a private address" : null;
+};
+
+/**
+ * Every answer must be public. A hostname that returns both a public and a
+ * private address is rejected: the runtime's connector picks an answer, and a
+ * mixed response is exactly how a rebinding record slips through.
+ */
+export const webhookResolvedAddressProblem = (
+  addresses: ReadonlyArray<string>,
+): string | null => {
+  if (addresses.length === 0)
+    return "Webhook URL hostname did not resolve to an address";
+
+  for (const address of addresses) {
+    const problem = webhookAddressProblem(address);
+
+    if (problem) return problem;
+  }
+
+  return null;
+};
+
+export const isWebhookIpLiteral = (hostname: string): boolean => {
+  const bare = hostname.startsWith("[") && hostname.endsWith("]") ? hostname.slice(1, -1) : hostname;
+
+  return IPV4.test(bare) || bare.includes(":");
+};
+
+/**
+ * Syntax-level SSRF guard for a customer-supplied delivery URL.
  *
  * It rejects non-HTTPS URLs, credentials in the URL, hostnames that are
  * obviously internal, and IP literals in loopback/private/reserved ranges.
- * It cannot see DNS answers (Workers `fetch` has no resolver hook), so a
- * hostname that resolves to a private address at delivery time is only stopped
- * by the platform's egress policy. This is documented as a limitation.
+ * A hostname is only checked once it is resolved: callers must also run the
+ * resolved-address policy in `@mattrax/mdm-core` before persisting or
+ * delivering a URL. This function stays pure and synchronous because the
+ * dashboard also uses it for instant form feedback.
  */
 export const webhookUrlProblem = (input: string): string | null => {
   const trimmed = input.trim();
@@ -203,16 +347,14 @@ export const webhookUrlProblem = (input: string): string | null => {
   if (bare.includes(":")) {
     if (bare.includes("%")) return "Webhook URLs must not include an IPv6 zone id";
 
-    if (isBlockedIpv6(bare)) return "Webhook URLs must not target a private address";
+    const problem = webhookAddressProblem(bare);
 
-    return null;
+    // A URL parser only yields a syntactically valid IPv6 host here, but an
+    // unparseable literal is still rejected rather than passed to the runtime.
+    return problem;
   }
 
-  if (IPV4.test(bare)) {
-    if (isBlockedIpv4(bare)) return "Webhook URLs must not target a private address";
-
-    return null;
-  }
+  if (IPV4.test(bare)) return webhookAddressProblem(bare);
 
   // A single-label hostname can only resolve on an internal search domain.
   if (!bare.includes(".")) return "Webhook URLs must use a fully-qualified hostname";

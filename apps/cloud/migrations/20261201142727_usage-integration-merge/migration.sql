@@ -1,0 +1,5 @@
+-- Merge migration: this snapshot joins the usage/licence head with the
+-- integration head. Both branches' DDL is already represented by their own
+-- earlier migrations (application usage and licensed software on one side;
+-- durable jobs, enrollment access and provider checkpoints on the other), so
+-- no additional DDL is required here.

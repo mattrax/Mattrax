@@ -307,3 +307,32 @@ describe("buildPolicySummaryQuery", () => {
     expect(compiled.sql).toContain("WHERE 1 = 0");
   });
 });
+
+describe("OS update declarability", () => {
+  const kind = "mttx.apple.osUpdate.macos";
+
+  it("only treats an enforcing Apple rule as a declaration", () => {
+    expect(
+      isDeclarableAppleKind(kind, {
+        minimumVersion: "15.0",
+        enforcement: "enforce",
+        deferralDays: 0,
+      }),
+    ).toBe(true);
+    expect(
+      isDeclarableAppleKind(kind, {
+        minimumVersion: "15.0",
+        enforcement: "warn",
+        deferralDays: 0,
+      }),
+    ).toBe(false);
+    expect(
+      isDeclarableAppleKind(kind, {
+        minimumVersion: null,
+        enforcement: "off",
+        deferralDays: 0,
+      }),
+    ).toBe(false);
+    expect(isDeclarableAppleKind("mttx.windows.osUpdate", { enforcement: "enforce" })).toBe(false);
+  });
+});
