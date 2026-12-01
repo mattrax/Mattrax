@@ -802,7 +802,7 @@ export default function DevicesPage() {
   const groups = useQuery(() => ({
     queryKey: enterpriseKeys.list(params.tenantId, "group"),
     queryFn: () => enterprise.list(params.tenantId, "group"),
-    placeholderData: { rows: [] },
+    placeholderData: { rows: [], total: 0 },
   }));
 
   const attributeDefinitions = useQuery(() => ({

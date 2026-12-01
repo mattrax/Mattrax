@@ -1032,6 +1032,7 @@ export type EnterpriseServiceContract<R> = {
   listApplications: (
     request: HttpServerRequest,
     tenantId: ParamOf<"listApplications", "tenantId">,
+    query?: QueryOf<"listApplications">,
   ) => ServiceEffect<"listApplications", R>;
   listApprovalPolicies: (
     request: HttpServerRequest,
@@ -1114,10 +1115,12 @@ export type EnterpriseServiceContract<R> = {
   listDevices: (
     request: HttpServerRequest,
     tenantId: ParamOf<"listDevices", "tenantId">,
+    query?: QueryOf<"listDevices">,
   ) => ServiceEffect<"listDevices", R>;
   listDirectory: (
     request: HttpServerRequest,
     tenantId: ParamOf<"listDirectory", "tenantId">,
+    query?: QueryOf<"listDirectory">,
   ) => ServiceEffect<"listDirectory", R>;
   listEnrollmentAttempts: (
     request: HttpServerRequest,
@@ -1139,12 +1142,14 @@ export type EnterpriseServiceContract<R> = {
   listGroups: (
     request: HttpServerRequest,
     tenantId: ParamOf<"listGroups", "tenantId">,
+    query?: QueryOf<"listGroups">,
   ) => ServiceEffect<"listGroups", R>;
   listLoginAttempts: (request: HttpServerRequest) => ServiceEffect<"listLoginAttempts", R>;
   listMcpConnections: (request: HttpServerRequest) => ServiceEffect<"listMcpConnections", R>;
   listPolicies: (
     request: HttpServerRequest,
     tenantId: ParamOf<"listPolicies", "tenantId">,
+    query?: QueryOf<"listPolicies">,
   ) => ServiceEffect<"listPolicies", R>;
   listPolicyDeployments: (
     request: HttpServerRequest,
@@ -1200,6 +1205,7 @@ export type EnterpriseServiceContract<R> = {
   listUsers: (
     request: HttpServerRequest,
     tenantId: ParamOf<"listUsers", "tenantId">,
+    query?: QueryOf<"listUsers">,
   ) => ServiceEffect<"listUsers", R>;
   listVppAssets: (
     request: HttpServerRequest,

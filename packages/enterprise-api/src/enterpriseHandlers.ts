@@ -289,13 +289,18 @@ import type {
   UpdateTenantOsPolicyEntry,
   CatalogueSearchQuery,
   CatalogueAddition,
+  LegacyListQuery,
   EnterpriseApiMethod,
   EnterpriseAuthUser,
   MeResponse,
   TenantInfo,
   SsoConsentRevocation,
 } from "@mattrax/enterprise-domain";
-import { restrictedSoftwareAgentResultRejection } from "@mattrax/enterprise-domain";
+import {
+  LEGACY_LIST_DEFAULT_LIMIT,
+  LEGACY_LIST_MAX_LIMIT,
+  restrictedSoftwareAgentResultRejection,
+} from "@mattrax/enterprise-domain";
 import {
   newRegistrationNonce,
   readRegistrationNonce,
@@ -2616,6 +2621,26 @@ const createEnterpriseServiceImpl = ({
     Effect.gen(function* () {
       return yield* builder;
     });
+
+  /**
+   * Normalise the offset page of a legacy complete-list endpoint.
+   *
+   * A missing limit gets the bounded default, an oversized one is capped, and
+   * an invalid or negative offset starts at zero, so no request can ask a
+   * tenant-wide collection to be returned in one response by accident.
+   */
+  const legacyPage = (query: LegacyListQuery | undefined) => {
+    const requested = Math.trunc(query?.limit ?? LEGACY_LIST_DEFAULT_LIMIT);
+    const limit = Math.min(
+      LEGACY_LIST_MAX_LIMIT,
+      Number.isFinite(requested) ? Math.max(1, requested) : LEGACY_LIST_DEFAULT_LIMIT,
+    );
+
+    const requestedOffset = Math.trunc(query?.offset ?? 0);
+    const offset = Number.isFinite(requestedOffset) ? Math.max(0, requestedOffset) : 0;
+
+    return { limit, offset };
+  };
 
   /** Split values into fixed-size chunks for bounded multi-row statements. */
   const chunkValues = <T>(values: ReadonlyArray<T>, size: number): T[][] => {
@@ -28919,12 +28944,26 @@ const createEnterpriseServiceImpl = ({
 
         return ok;
       }),
-    listDirectory: (request, tenantId) =>
+    listDirectory: (request, tenantId, query) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
+        const { limit, offset } = legacyPage(query);
+        const organizationId = ctx.organization.id;
 
-        const [userRows, groups, identities] = yield* Effect.all(
+        const [userTotals, groupTotals, userRows, groups] = yield* Effect.all(
           [
+            queryEffect(
+              db
+                .select({ value: count() })
+                .from(schema.user)
+                .where(eq(schema.user.organizationId, organizationId)),
+            ),
+            queryEffect(
+              db
+                .select({ value: count() })
+                .from(schema.userGroup)
+                .where(eq(schema.userGroup.organizationId, organizationId)),
+            ),
             queryEffect(
               db
                 .select({
@@ -28936,7 +28975,10 @@ const createEnterpriseServiceImpl = ({
                   source: schema.user.source,
                 })
                 .from(schema.user)
-                .where(eq(schema.user.organizationId, ctx.organization.id)),
+                .where(eq(schema.user.organizationId, organizationId))
+                .orderBy(asc(schema.user.name), asc(schema.user.id))
+                .limit(limit)
+                .offset(offset),
             ),
             queryEffect(
               db
@@ -28946,20 +28988,34 @@ const createEnterpriseServiceImpl = ({
                   source: schema.userGroup.source,
                 })
                 .from(schema.userGroup)
-                .where(eq(schema.userGroup.organizationId, ctx.organization.id)),
-            ),
-            // Linking is keyed by the Entra object id the directory person was
-            // imported with, so this read exposes the same state the link
-            // action would write.
-            queryEffect(
-              db
-                .select({ objectId: schema.ssoIdentity.objectId })
-                .from(schema.ssoIdentity)
-                .where(eq(schema.ssoIdentity.organizationId, ctx.organization.id)),
+                .where(eq(schema.userGroup.organizationId, organizationId))
+                .orderBy(asc(schema.userGroup.name), asc(schema.userGroup.id))
+                .limit(limit)
+                .offset(offset),
             ),
           ],
           { concurrency: "unbounded" },
         );
+
+        const [totalUsers] = userTotals;
+        const [totalGroups] = groupTotals;
+
+        const externalIds = userRows.flatMap((user) => (user.externalId ? [user.externalId] : []));
+
+        // Linking is keyed by the Entra object id the directory person was
+        // imported with, so this read exposes the same state the link action
+        // would write for the page's people only.
+        const identities = externalIds.length
+          ? yield* db
+              .select({ objectId: schema.ssoIdentity.objectId })
+              .from(schema.ssoIdentity)
+              .where(
+                and(
+                  eq(schema.ssoIdentity.organizationId, organizationId),
+                  inArray(schema.ssoIdentity.objectId, externalIds),
+                ),
+              )
+          : [];
 
         const linkedObjectIds = new Set(identities.map((identity) => identity.objectId));
 
@@ -28991,6 +29047,8 @@ const createEnterpriseServiceImpl = ({
               memberCount: countsByGroup.get(group.id) ?? 0,
             }))
             .sort((left, right) => left.name.localeCompare(right.name)),
+          totalUsers: Number(totalUsers?.value ?? 0),
+          totalGroups: Number(totalGroups?.value ?? 0),
         };
       }),
     addUserGroupMembers: (request, tenantId, groupId, payload) =>
@@ -29079,17 +29137,20 @@ const createEnterpriseServiceImpl = ({
 
         return { updated, failed };
       }),
-    listUsers: (request, tenantId) =>
+    listUsers: (request, tenantId, query) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
+        const { limit, offset } = legacyPage(query);
 
         // Device counts are device data, not directory data. A member who can
         // see the directory but not the fleet gets the row without the count
         // rather than a number derived from rows they cannot read.
         const canReadDevices = hasPermission(ctx.permissions, "devices.read");
+        const scope = eq(schema.user.organizationId, ctx.organization.id);
 
-        const [users, groups, identities] = yield* Effect.all(
+        const [[total], users] = yield* Effect.all(
           [
+            queryEffect(db.select({ value: count() }).from(schema.user).where(scope)),
             queryEffect(
               db
                 .select({
@@ -29101,8 +29162,20 @@ const createEnterpriseServiceImpl = ({
                   disabled: schema.user.disabled,
                 })
                 .from(schema.user)
-                .where(eq(schema.user.organizationId, ctx.organization.id)),
+                .where(scope)
+                .orderBy(asc(schema.user.name), asc(schema.user.id))
+                .limit(limit)
+                .offset(offset),
             ),
+          ],
+          { concurrency: "unbounded" },
+        );
+
+        const userIds = users.map((user) => user.id);
+        const externalIds = users.flatMap((user) => (user.externalId ? [user.externalId] : []));
+
+        const [groups, identities] = yield* Effect.all(
+          [
             queryEffect(
               db
                 .select({ id: schema.userGroup.id })
@@ -29110,23 +29183,27 @@ const createEnterpriseServiceImpl = ({
                 .where(eq(schema.userGroup.organizationId, ctx.organization.id)),
             ),
             // Linking is keyed by the Entra object id the directory person was
-            // imported with, so this read exposes the same state listDirectory
-            // reports.
-            queryEffect(
-              db
-                .select({ objectId: schema.ssoIdentity.objectId })
-                .from(schema.ssoIdentity)
-                .where(eq(schema.ssoIdentity.organizationId, ctx.organization.id)),
-            ),
+            // imported with, so only this page's identities are read.
+            externalIds.length
+              ? queryEffect(
+                  db
+                    .select({ objectId: schema.ssoIdentity.objectId })
+                    .from(schema.ssoIdentity)
+                    .where(
+                      and(
+                        eq(schema.ssoIdentity.organizationId, ctx.organization.id),
+                        inArray(schema.ssoIdentity.objectId, externalIds),
+                      ),
+                    ),
+                )
+              : emptyRows<{ objectId: string }>(),
           ],
           { concurrency: "unbounded" },
         );
 
-        const userIds = users.map((user) => user.id);
         const groupIds = groups.map((group) => group.id);
 
-        // One grouped read per count (never one per user). Both are bounded by
-        // the tenant's rows, not by a page size, because the list is complete.
+        // One grouped read per count (never one per user), bounded by the page.
         const [groupCounts, deviceCounts] = yield* Effect.all(
           [
             userIds.length && groupIds.length
@@ -29174,6 +29251,7 @@ const createEnterpriseServiceImpl = ({
               ...(canReadDevices ? { deviceCount: deviceCount.get(user.id) ?? 0 } : {}),
             }))
             .sort((left, right) => left.name.localeCompare(right.name)),
+          total: Number(total?.value ?? 0),
         };
       }),
     getUser: (request, tenantId, userId) =>
@@ -29576,17 +29654,33 @@ const createEnterpriseServiceImpl = ({
 
         return { users };
       }),
-    listApplications: (request, tenantId) =>
+    listApplications: (request, tenantId, query) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
+        const { limit, offset } = legacyPage(query);
 
-        const apps = yield* db
-          .select()
-          .from(schema.application)
-          .where(and(eq(schema.application.organizationId, ctx.organization.id)))
-          .orderBy(asc(schema.application.name), asc(schema.application.id));
+        const scope = eq(schema.application.organizationId, ctx.organization.id);
 
-        return { applications: yield* applicationRowsFor(ctx.organization.id, apps) };
+        const [[total], apps] = yield* Effect.all(
+          [
+            queryEffect(db.select({ value: count() }).from(schema.application).where(scope)),
+            queryEffect(
+              db
+                .select()
+                .from(schema.application)
+                .where(scope)
+                .orderBy(asc(schema.application.name), asc(schema.application.id))
+                .limit(limit)
+                .offset(offset),
+            ),
+          ],
+          { concurrency: "unbounded" },
+        );
+
+        return {
+          applications: yield* applicationRowsFor(ctx.organization.id, apps),
+          total: Number(total?.value ?? 0),
+        };
       }),
     searchApplications: (request, tenantId, query) =>
       Effect.gen(function* () {
@@ -32133,14 +32227,28 @@ const createEnterpriseServiceImpl = ({
           ],
         };
       }),
-    listDevices: (request, tenantId) =>
+    listDevices: (request, tenantId, query) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
+        const { limit, offset } = legacyPage(query);
 
-        const rows = yield* db
-          .select()
-          .from(schema.device)
-          .where(and(eq(schema.device.organizationId, ctx.organization.id)));
+        const scope = eq(schema.device.organizationId, ctx.organization.id);
+
+        const [[total], rows] = yield* Effect.all(
+          [
+            queryEffect(db.select({ value: count() }).from(schema.device).where(scope)),
+            queryEffect(
+              db
+                .select()
+                .from(schema.device)
+                .where(scope)
+                .orderBy(asc(schema.device.name), asc(schema.device.id))
+                .limit(limit)
+                .offset(offset),
+            ),
+          ],
+          { concurrency: "unbounded" },
+        );
 
         const ids = rows.map((row) => row.id);
 
@@ -32168,6 +32276,7 @@ const createEnterpriseServiceImpl = ({
 
             return values ? { ...device, attributes: values } : device;
           }),
+          total: Number(total?.value ?? 0),
         };
       }),
     searchDevices: (request, tenantId, query) =>
@@ -35449,17 +35558,33 @@ const createEnterpriseServiceImpl = ({
           { includeUserScoped: row.proto === "win" },
         );
       }),
-    listGroups: (request, tenantId) =>
+    listGroups: (request, tenantId, query) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
+        const { limit, offset } = legacyPage(query);
 
-        const rows = yield* db
-          .select()
-          .from(schema.enterpriseGroup)
-          .where(and(eq(schema.enterpriseGroup.organizationId, ctx.organization.id)))
-          .orderBy(asc(schema.enterpriseGroup.name), asc(schema.enterpriseGroup.id));
+        const scope = eq(schema.enterpriseGroup.organizationId, ctx.organization.id);
 
-        return { rows: yield* groupRowsFor(ctx.organization.id, rows) };
+        const [[total], rows] = yield* Effect.all(
+          [
+            queryEffect(db.select({ value: count() }).from(schema.enterpriseGroup).where(scope)),
+            queryEffect(
+              db
+                .select()
+                .from(schema.enterpriseGroup)
+                .where(scope)
+                .orderBy(asc(schema.enterpriseGroup.name), asc(schema.enterpriseGroup.id))
+                .limit(limit)
+                .offset(offset),
+            ),
+          ],
+          { concurrency: "unbounded" },
+        );
+
+        return {
+          rows: yield* groupRowsFor(ctx.organization.id, rows),
+          total: Number(total?.value ?? 0),
+        };
       }),
     searchGroups: (request, tenantId, query) =>
       Effect.gen(function* () {
@@ -35774,17 +35899,33 @@ const createEnterpriseServiceImpl = ({
           references: [...(preview.references ?? [])],
         };
       }),
-    listPolicies: (request, tenantId) =>
+    listPolicies: (request, tenantId, query) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
+        const { limit, offset } = legacyPage(query);
 
-        const rows = yield* db
-          .select()
-          .from(schema.policy)
-          .where(and(eq(schema.policy.organizationId, ctx.organization.id)))
-          .orderBy(asc(schema.policy.name), asc(schema.policy.id));
+        const scope = eq(schema.policy.organizationId, ctx.organization.id);
 
-        return { rows: yield* policyRowsFor(ctx.organization.id, rows) };
+        const [[total], rows] = yield* Effect.all(
+          [
+            queryEffect(db.select({ value: count() }).from(schema.policy).where(scope)),
+            queryEffect(
+              db
+                .select()
+                .from(schema.policy)
+                .where(scope)
+                .orderBy(asc(schema.policy.name), asc(schema.policy.id))
+                .limit(limit)
+                .offset(offset),
+            ),
+          ],
+          { concurrency: "unbounded" },
+        );
+
+        return {
+          rows: yield* policyRowsFor(ctx.organization.id, rows),
+          total: Number(total?.value ?? 0),
+        };
       }),
     searchPolicies: (request, tenantId, query) =>
       Effect.gen(function* () {
@@ -36981,8 +37122,10 @@ export const enterpriseUserHandlers = (
   handlers: HttpApiBuilder.Handlers.FromGroup<typeof enterpriseUserApi>,
 ) =>
   handlers
-    .handle("listUsers", ({ request, params }) =>
-      Effect.flatMap(EnterpriseService, (service) => service.listUsers(request, params.tenantId)),
+    .handle("listUsers", ({ request, params, query }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.listUsers(request, params.tenantId, query),
+      ),
     )
     .handle("getUser", ({ request, params }) =>
       Effect.flatMap(EnterpriseService, (service) =>
@@ -37444,8 +37587,10 @@ export const enterpriseGroupHandlers = (
   handlers: HttpApiBuilder.Handlers.FromGroup<typeof enterpriseGroupApi>,
 ) =>
   handlers
-    .handle("listGroups", ({ request, params }) =>
-      Effect.flatMap(EnterpriseService, (service) => service.listGroups(request, params.tenantId)),
+    .handle("listGroups", ({ request, params, query }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.listGroups(request, params.tenantId, query),
+      ),
     )
     .handle("getGroup", ({ request, params }) =>
       Effect.flatMap(EnterpriseService, (service) =>
@@ -38063,8 +38208,10 @@ export const enterpriseHandlers = (
         service.search(request, params.tenantId, query),
       ),
     )
-    .handle("listDevices", ({ request, params }) =>
-      Effect.flatMap(EnterpriseService, (service) => service.listDevices(request, params.tenantId)),
+    .handle("listDevices", ({ request, params, query }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.listDevices(request, params.tenantId, query),
+      ),
     )
     .handle("searchDevices", ({ request, params, query }) =>
       Effect.flatMap(EnterpriseService, (service) =>
@@ -38187,9 +38334,9 @@ export const enterpriseHandlers = (
         service.setDeviceUsers(request, params.tenantId, params.id, payload),
       ),
     )
-    .handle("listDirectory", ({ request, params }) =>
+    .handle("listDirectory", ({ request, params, query }) =>
       Effect.flatMap(EnterpriseService, (service) =>
-        service.listDirectory(request, params.tenantId),
+        service.listDirectory(request, params.tenantId, query),
       ),
     )
     .handle("deleteDevices", ({ request, params, payload }) =>
@@ -38287,9 +38434,9 @@ export const enterpriseHandlers = (
         service.getCredentialHealth(request, params.tenantId),
       ),
     )
-    .handle("listApplications", ({ request, params }) =>
+    .handle("listApplications", ({ request, params, query }) =>
       Effect.flatMap(EnterpriseService, (service) =>
-        service.listApplications(request, params.tenantId),
+        service.listApplications(request, params.tenantId, query),
       ),
     )
     .handle("getApplicationInventory", ({ request, params, query }) =>
@@ -38347,9 +38494,9 @@ export const enterpriseHandlers = (
         service.patchPolicyAssignments(request, params.tenantId, params.id, payload),
       ),
     )
-    .handle("listPolicies", ({ request, params }) =>
+    .handle("listPolicies", ({ request, params, query }) =>
       Effect.flatMap(EnterpriseService, (service) =>
-        service.listPolicies(request, params.tenantId),
+        service.listPolicies(request, params.tenantId, query),
       ),
     )
     .handle("getPolicy", ({ request, params }) =>

@@ -315,6 +315,159 @@ describe("searchPolicies pagination", () => {
   });
 });
 
+describe("legacy collection pagination", () => {
+  const seedPeople = (context: ReturnType<typeof makeContext>, tenantId: string) => {
+    context.db.store.user.push(
+      {
+        id: "user-2",
+        organizationId: tenantId,
+        name: "Bravo",
+        email: "bravo@example.com",
+        externalId: null,
+        source: "manual",
+        disabled: false,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      },
+      {
+        id: "user-1",
+        organizationId: tenantId,
+        name: "Alpha",
+        email: "alpha@example.com",
+        externalId: null,
+        source: "manual",
+        disabled: false,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      },
+      {
+        id: "user-3",
+        organizationId: tenantId,
+        name: "Charlie",
+        email: "charlie@example.com",
+        externalId: null,
+        source: "manual",
+        disabled: false,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      },
+    );
+  };
+
+  const seedDevices = (context: ReturnType<typeof makeContext>, tenantId: string) => {
+    context.db.store.device.push(
+      {
+        id: "device-2",
+        organizationId: tenantId,
+        proto: "apple",
+        name: "Bravo Mac",
+        serial: "SERIAL-2",
+        status: "enrolled",
+        enrolledAt: timestamp,
+        lastSeenAt: timestamp,
+      },
+      {
+        id: "device-1",
+        organizationId: tenantId,
+        proto: "apple",
+        name: "Alpha Mac",
+        serial: "SERIAL-1",
+        status: "enrolled",
+        enrolledAt: timestamp,
+        lastSeenAt: timestamp,
+      },
+      {
+        id: "device-3",
+        organizationId: tenantId,
+        proto: "apple",
+        name: "Charlie Mac",
+        serial: "SERIAL-3",
+        status: "enrolled",
+        enrolledAt: timestamp,
+        lastSeenAt: timestamp,
+      },
+    );
+  };
+
+  it("pages the legacy lists in name order and reports the tenant total", async () => {
+    const context = makeContext();
+    const tenant = await makeTenant(context);
+
+    seedGroups(context, tenant.id);
+    seedPolicies(context, tenant.id);
+    seedApplications(context, tenant.id);
+    seedPeople(context, tenant.id);
+    seedDevices(context, tenant.id);
+
+    const first = { limit: 2, offset: 0 };
+    const second = { limit: 2, offset: 2 };
+
+    const groups = await runEffect(context.service.listGroups(request(headers), tenant.id, first));
+    const policies = await runEffect(
+      context.service.listPolicies(request(headers), tenant.id, first),
+    );
+    const applications = await runEffect(
+      context.service.listApplications(request(headers), tenant.id, first),
+    );
+    const users = await runEffect(context.service.listUsers(request(headers), tenant.id, first));
+    const devices = await runEffect(
+      context.service.listDevices(request(headers), tenant.id, second),
+    );
+
+    expect(groups).toMatchObject({ total: 5, rows: [{ name: "Alpha" }, { name: "Bravo" }] });
+    expect(policies).toMatchObject({ total: 3, rows: [{ name: "Alpha" }, { name: "Mike" }] });
+    expect(applications).toMatchObject({
+      total: 2,
+      applications: [{ name: "Chrome" }, { name: "Slack" }],
+    });
+    expect(users).toMatchObject({ total: 3, rows: [{ name: "Alpha" }, { name: "Bravo" }] });
+    expect(devices).toMatchObject({ total: 3, rows: [{ name: "Charlie Mac" }] });
+  });
+
+  it("pages directory people and groups with separate totals", async () => {
+    const context = makeContext();
+    const tenant = await makeTenant(context);
+
+    // Directory groups are the tenant's synced people groups, not device
+    // groups: listDirectory reports the former.
+    context.db.store.user_group.push(
+      ...["Charlie", "Alpha", "Bravo"].map((name, index) => ({
+        id: `group-${index}`,
+        organizationId: tenant.id,
+        name,
+        source: "manual",
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      })),
+    );
+
+    seedPeople(context, tenant.id);
+
+    const page = await runEffect(
+      context.service.listDirectory(request(headers), tenant.id, { limit: 2, offset: 0 }),
+    );
+
+    expect(page.totalUsers).toBe(3);
+    expect(page.totalGroups).toBe(3);
+    expect(page.users.map((user) => user.name)).toEqual(["Alpha", "Bravo"]);
+    expect(page.groups.map((group) => group.name)).toEqual(["Alpha", "Bravo"]);
+  });
+
+  it("bounds an oversized page and starts a negative offset at zero", async () => {
+    const context = makeContext();
+    const tenant = await makeTenant(context);
+
+    seedPeople(context, tenant.id);
+
+    const page = await runEffect(
+      context.service.listUsers(request(headers), tenant.id, { limit: 10_000, offset: -5 }),
+    );
+
+    expect(page.total).toBe(3);
+    expect(page.rows).toHaveLength(3);
+  });
+});
+
 describe("searchApplications pagination", () => {
   it("pages in name order and reports assignment counts", async () => {
     const context = makeContext();

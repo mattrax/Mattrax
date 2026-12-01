@@ -32,7 +32,10 @@ const makeApi = () => ({
   searchDevices: recorder<unknown[], Promise<{ devices: DeviceRow[]; total: number }>>(
     async () => ({ devices: [], total: 0 }),
   ),
-  list: recorder<unknown[], Promise<{ rows: unknown[] }>>(async () => ({ rows: [] })),
+  list: recorder<unknown[], Promise<{ rows: unknown[]; total: number }>>(async () => ({
+    rows: [],
+    total: 0,
+  })),
   deviceHandoverImpact: recorder<unknown[], Promise<{ devices: unknown[]; canExport: boolean }>>(
     async () => ({ devices: [], canExport: true }),
   ),
@@ -601,6 +604,7 @@ describe("device detail async boundary", () => {
           updatedAt: at,
         },
       ],
+      total: 3,
     });
     const client = makeClient();
     const { host } = mount(() => <DeviceDetailPage />, client);
