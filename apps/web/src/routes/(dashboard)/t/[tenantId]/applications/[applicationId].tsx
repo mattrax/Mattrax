@@ -21,7 +21,7 @@ import {
   QueryError,
 } from "~/components/mdm/common";
 import TimeHoverCard from "~/components/time-hover-card";
-import { VirtualSelectionList } from "~/components/mdm/virtual-selection-list";
+import VirtualSelectionList from "~/components/mdm/virtual-selection-list";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";

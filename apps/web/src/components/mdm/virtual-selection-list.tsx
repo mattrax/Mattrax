@@ -10,9 +10,10 @@ import { getTableRenderWindow } from "./table-render-window";
  * nodes before the operator could act; the same row-window maths as the data
  * table keeps the node count bounded without changing the list's semantics.
  * Rows are fixed-height so offsets are cheap prefix sums rather than measured
- * geometry.
+ * geometry. Heights and offsets travel as CSS custom properties; the classes
+ * consume them, so no layout value is hard-coded in a style attribute.
  */
-export function VirtualSelectionList<T>(props: {
+export default function VirtualSelectionList<T>(props: {
   readonly items: ReadonlyArray<T>;
   readonly rowHeight?: number;
   readonly viewportHeight?: number;
@@ -40,20 +41,23 @@ export function VirtualSelectionList<T>(props: {
   return (
     <Show when={props.items.length > 0} fallback={props.empty}>
       <div
-        class="overflow-auto overscroll-contain"
-        style={{ "max-height": `${viewportHeight()}px` }}
+        class="max-h-(--selection-viewport) overflow-auto overscroll-contain"
+        style={{ "--selection-viewport": `${viewportHeight()}px` }}
         onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
       >
-        <div style={{ height: `${props.items.length * rowHeight()}px`, position: "relative" }}>
+        <div
+          class="relative h-(--selection-total)"
+          style={{ "--selection-total": `${props.items.length * rowHeight()}px` }}
+        >
           <div
-            class="absolute inset-x-0 divide-y divide-border/60"
-            style={{ top: `${renderWindow().top}px` }}
+            class="absolute inset-x-0 top-(--selection-top) divide-y divide-border/60"
+            style={{ "--selection-top": `${renderWindow().top}px` }}
           >
             <For each={rendered()}>
               {(item) => (
                 <div
-                  class="flex w-full items-stretch [&>*]:w-full"
-                  style={{ height: `${rowHeight()}px` }}
+                  class="flex h-(--selection-row) w-full items-stretch [&>*]:w-full"
+                  style={{ "--selection-row": `${rowHeight()}px` }}
                 >
                   {props.children(item)}
                 </div>

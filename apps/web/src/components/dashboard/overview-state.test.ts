@@ -72,9 +72,9 @@ describe("overview list state", () => {
   });
 
   it("only previews a settled list that has no dashboards", () => {
-    expect(overviewListState({ data: { dashboards: [] }, isPending: false, error: undefined })).toBe(
-      "empty",
-    );
+    expect(
+      overviewListState({ data: { dashboards: [] }, isPending: false, error: undefined }),
+    ).toBe("empty");
   });
 
   it("is ready once the list has a dashboard", () => {

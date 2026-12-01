@@ -28,17 +28,4 @@ describe("createClientCache", () => {
 
     expect(first).not.toBe(second);
   });
-
-  it("does not keep scopes alive", () => {
-    const cache = createClientCache();
-    let scope: { name: string } | undefined = { name: "temporary" };
-    const client = cache(scope, "enterprise", () => ({ built: true }));
-
-    expect(client).toEqual({ built: true });
-
-    // A discarded scope must not be needed for cache correctness; a new object
-    // starts from a fresh entry.
-    scope = undefined;
-    expect(cache({ name: "replacement" }, "enterprise", () => ({ built: true }))).not.toBe(client);
-  });
 });

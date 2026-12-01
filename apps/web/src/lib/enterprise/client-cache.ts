@@ -8,9 +8,9 @@
  * a cached client cannot carry another request's cookies.
  */
 export const createClientCache = () => {
-  const byScope = new WeakMap<object, Map<string, unknown>>();
+  const byScope = new WeakMap<WeakKey, Map<string, unknown>>();
 
-  return <Client>(scope: object, key: string, build: () => Client): Client => {
+  return <Client>(scope: WeakKey, key: string, build: () => Client): Client => {
     let byKey = byScope.get(scope);
 
     if (!byKey) {

@@ -5,7 +5,7 @@ import { Option, Schema } from "effect";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { createSignal, For, Show } from "solid-js";
 import { ErrorText, Field, Page, PageHeader, Panel, QueryError } from "~/components/mdm/common";
-import { VirtualSelectionList } from "~/components/mdm/virtual-selection-list";
+import VirtualSelectionList from "~/components/mdm/virtual-selection-list";
 import GroupRuleBuilder from "~/components/mdm/group-rules";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
