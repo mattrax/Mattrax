@@ -40,6 +40,8 @@ import {
   Activity,
   BookOpen,
   Building2,
+  ChevronDown,
+  ChevronUp,
   ChevronsUpDown,
   CommandIcon,
   HelpCircle,
@@ -73,6 +75,7 @@ import {
   hydrateSidebarPreference,
   isSidebarDashboardToken,
   isSidebarSectionToken,
+  migrateLegacyPinnedDashboards,
   pinnedDashboardsFor as pinnedDashboardMetaFor,
   rememberSidebarPreference,
   resolveSidebarLayout,
@@ -632,7 +635,7 @@ function SidebarLink(props: {
         "group flex items-center rounded-md border text-xs leading-none outline-none transition-all duration-150 ease-swift focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30",
         props.collapsed
           ? "mx-auto h-8 w-10 justify-center px-0"
-          : cn("h-7 gap-2", props.editing ? "pl-2 pr-8" : "px-2 pr-8"),
+          : cn("h-7 gap-2", props.editing ? "pl-2 pr-20" : "px-2 pr-8"),
         props.active
           ? "border-border bg-card font-medium text-foreground shadow-card"
           : "border-transparent text-muted-foreground hover:bg-hover hover:text-foreground",
@@ -667,6 +670,7 @@ function NavGroups(props: {
   onDropItem?: (item: NavItem, position: "before" | "after") => void;
   onDropGroup?: (group: NavGroup) => void;
   onTogglePin?: (item: NavItem) => void;
+  onMoveItem?: (item: NavItem, direction: -1 | 1) => void;
 }) {
   const grouped = (group: NavGroup) => props.items.filter((item) => item.group === group);
 
@@ -685,13 +689,16 @@ function NavGroups(props: {
   // during the render itself.
   let previousPositions = new Map<string, number>();
   let measured = false;
+  let navElement: HTMLElement | undefined;
   createEffect(
     () => props.items.map((item) => item.id).join("|"),
     () => {
       if (isServer) return;
 
       queueMicrotask(() => {
-        const nodes = document.querySelectorAll<HTMLElement>("[data-sidebar-item]");
+        const nodes = navElement?.querySelectorAll<HTMLElement>("[data-sidebar-item]");
+
+        if (!nodes) return;
         const next = new Map<string, number>();
         const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
 
@@ -719,7 +726,13 @@ function NavGroups(props: {
   );
 
   return (
-    <nav aria-label={props.label} class="flex flex-col gap-1">
+    <nav
+      ref={(element) => {
+        navElement = element;
+      }}
+      aria-label={props.label}
+      class="flex flex-col gap-1"
+    >
       <For each={NAV_GROUPS}>
         {(group) => {
           const items = () => grouped(group.id);
@@ -761,12 +774,14 @@ function NavGroups(props: {
                         props.dropTarget.group === item.group;
                       const pinned = () => item.group === "pinned";
 
+                      const siblings = () => grouped(item.group);
+                      const position = () =>
+                        siblings().findIndex((entry) => entry.token === item.token);
+
                       return (
-                        // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- the whole row is a drag/drop target while editing.
+                        // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- the row is a drag/drop target while editing; its controls carry keyboard actions.
                         <li
                           data-sidebar-item={item.token}
-                          role={props.editing ? "button" : undefined}
-                          tabindex={props.editing ? 0 : undefined}
                           draggable={props.editing ? "true" : undefined}
                           class={cn(
                             "group/nav relative flex items-center rounded-md transition-colors",
@@ -822,29 +837,60 @@ function NavGroups(props: {
                             />
                           </div>
                           <Show when={props.editing && !props.collapsed}>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon-sm"
-                              class={cn(
-                                "absolute right-1 top-1/2 -translate-y-1/2 text-subtle-foreground",
-                                pinned() && "text-foreground",
-                              )}
-                              aria-label={
-                                pinned()
-                                  ? `Unpin ${item.label} from the sidebar`
-                                  : `Pin ${item.label} to the sidebar`
-                              }
-                              aria-pressed={pinned() ? "true" : "false"}
-                              title={pinned() ? "Unpin" : "Pin"}
-                              onClick={(event: MouseEvent) => {
-                                event.preventDefault();
-                                event.stopPropagation();
-                                props.onTogglePin?.(item);
-                              }}
-                            >
-                              <Pin class="size-3" />
-                            </Button>
+                            <div class="absolute right-1 top-1/2 flex -translate-y-1/2 items-center gap-0.5">
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon-sm"
+                                class="text-subtle-foreground"
+                                aria-label={`Move ${item.label} up`}
+                                title="Move up"
+                                disabled={position() <= 0}
+                                onClick={(event: MouseEvent) => {
+                                  event.preventDefault();
+                                  event.stopPropagation();
+                                  props.onMoveItem?.(item, -1);
+                                }}
+                              >
+                                <ChevronUp class="size-3" />
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon-sm"
+                                class="text-subtle-foreground"
+                                aria-label={`Move ${item.label} down`}
+                                title="Move down"
+                                disabled={position() < 0 || position() >= siblings().length - 1}
+                                onClick={(event: MouseEvent) => {
+                                  event.preventDefault();
+                                  event.stopPropagation();
+                                  props.onMoveItem?.(item, 1);
+                                }}
+                              >
+                                <ChevronDown class="size-3" />
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon-sm"
+                                class={cn("text-subtle-foreground", pinned() && "text-foreground")}
+                                aria-label={
+                                  pinned()
+                                    ? `Unpin ${item.label} from the sidebar`
+                                    : `Pin ${item.label} to the sidebar`
+                                }
+                                aria-pressed={pinned() ? "true" : "false"}
+                                title={pinned() ? "Unpin" : "Pin"}
+                                onClick={(event: MouseEvent) => {
+                                  event.preventDefault();
+                                  event.stopPropagation();
+                                  props.onTogglePin?.(item);
+                                }}
+                              >
+                                <Pin class="size-3" />
+                              </Button>
+                            </div>
                           </Show>
                         </li>
                       );
@@ -931,6 +977,8 @@ function SidebarPanel(props: {
   onDropItem: (item: NavItem, position: "before" | "after") => void;
   onDropGroup: (group: NavGroup) => void;
   onTogglePin: (item: NavItem) => void;
+  onMoveItem: (item: NavItem, direction: -1 | 1) => void;
+  error?: string | null;
 }) {
   return (
     <div class="flex h-full min-h-0 flex-col bg-shell">
@@ -973,8 +1021,14 @@ function SidebarPanel(props: {
           onDropItem={props.onDropItem}
           onDropGroup={props.onDropGroup}
           onTogglePin={props.onTogglePin}
+          onMoveItem={props.onMoveItem}
         />
         <div class="mt-2 flex flex-col gap-1 border-t border-border/60 pt-2">
+          <Show when={props.error}>
+            <p role="alert" class="px-2 py-1 text-xs leading-relaxed text-destructive">
+              {props.error}
+            </p>
+          </Show>
           <Button
             type="button"
             variant="ghost"
@@ -1323,6 +1377,7 @@ export function AppShell(props: {
   );
 
   const [sidebarEditing, setSidebarEditing] = createSignal(false);
+  const [sidebarError, setSidebarError] = createSignal<string | null>(null);
   const [draggingToken, setDraggingToken] = createSignal<string | undefined>();
   const [dropTarget, setDropTarget] = createSignal<
     { group: NavGroup; token?: string; position: "before" | "after" } | undefined
@@ -1349,9 +1404,38 @@ export function AppShell(props: {
   createEffect(
     () => ({ tenantId: activeId(), data: settledQueryData(sidebarPreferenceQuery) }),
     ({ tenantId, data }) => {
-      if (tenantId && data) rememberSidebarPreference(tenantId, data);
+      if (!tenantId || !data) return;
+
+      const migrated = migrateLegacyPinnedDashboards(tenantId, data.preference);
+
+      if (!migrated) {
+        rememberSidebarPreference(tenantId, data);
+
+        return;
+      }
+
+      rememberSidebarPreference(tenantId, { ...data, preference: migrated });
+      void saveSidebarPreference(tenantId, migrated).then((saved) => {
+        if (!saved)
+          setSidebarError(
+            "Could not move your existing dashboard pins to this account. Try again.",
+          );
+      });
     },
   );
+
+  const persistSidebar = async (
+    tenantId: string,
+    preference: Parameters<typeof saveSidebarPreference>[1],
+  ) => {
+    setSidebarError(null);
+    const saved = await saveSidebarPreference(tenantId, preference);
+
+    if (!saved)
+      setSidebarError("Could not save your sidebar layout. Your previous order was kept.");
+
+    return saved;
+  };
 
   const visibleSections = createMemo(() =>
     navFor(navTenant()).filter((item) => !item.permission || can(item.permission)),
@@ -1376,6 +1460,7 @@ export function AppShell(props: {
     const tenant = navTenant();
 
     if (!tenant) return [];
+    const canReadDashboards = can("dashboards.read");
     const dashboards = new Map(
       pinnedDashboardMetaFor(activeId()).map((dashboard) => [dashboard.id, dashboard] as const),
     );
@@ -1395,7 +1480,7 @@ export function AppShell(props: {
         ];
       }
 
-      if (!isSidebarDashboardToken(token)) return [];
+      if (!isSidebarDashboardToken(token) || !canReadDashboards) return [];
       const dashboardId = dashboardIdFromToken(token);
       const known = dashboards.get(dashboardId);
       const href = routes.tenant(tenant).dashboard(dashboardId);
@@ -1443,7 +1528,7 @@ export function AppShell(props: {
       position,
     });
 
-    void saveSidebarPreference(tenantId, { order: next.main, pinned: next.pinned });
+    void persistSidebar(tenantId, { order: next.main, pinned: next.pinned });
     finishDrag();
   };
 
@@ -1455,12 +1540,27 @@ export function AppShell(props: {
   const resetSidebar = () => {
     const tenantId = activeId();
 
-    if (tenantId) void saveSidebarPreference(tenantId, EMPTY_SIDEBAR_PREFERENCE);
+    if (tenantId) void persistSidebar(tenantId, EMPTY_SIDEBAR_PREFERENCE);
     finishDrag();
   };
 
   const togglePin = (item: NavItem) => {
     moveSidebarItem(item.token, item.group === "pinned" ? "main" : "pinned");
+  };
+
+  const moveSidebarItemByStep = (item: NavItem, direction: -1 | 1) => {
+    const siblings = navItems().filter((entry) => entry.group === item.group);
+    const index = siblings.findIndex((entry) => entry.token === item.token);
+    const target = siblings[index + direction];
+
+    if (index < 0 || !target) return;
+
+    moveSidebarItem(
+      item.token,
+      item.group === "pinned" ? "pinned" : "main",
+      target.token,
+      direction === 1 ? "after" : "before",
+    );
   };
 
   /**
@@ -1678,6 +1778,8 @@ export function AppShell(props: {
               moveSidebarItem(draggingToken(), group === "pinned" ? "pinned" : "main")
             }
             onTogglePin={togglePin}
+            onMoveItem={moveSidebarItemByStep}
+            error={sidebarError()}
           />
         </aside>
 
@@ -1814,6 +1916,8 @@ export function AppShell(props: {
               moveSidebarItem(draggingToken(), group === "pinned" ? "pinned" : "main")
             }
             onTogglePin={togglePin}
+            onMoveItem={moveSidebarItemByStep}
+            error={sidebarError()}
           />
         </SheetContent>
       </Sheet>

@@ -114,6 +114,18 @@ describe("applySidebarDrag", () => {
     });
   });
 
+  it("leaves the layout unchanged when a row is dropped on itself", () => {
+    expect(
+      applySidebarDrag({
+        ...base,
+        token: sidebarSectionToken("policies"),
+        targetGroup: "pinned",
+        targetToken: sidebarSectionToken("policies"),
+        position: "before",
+      }),
+    ).toEqual(base);
+  });
+
   it("appends to a group when dropped on its empty space", () => {
     expect(
       applySidebarDrag({

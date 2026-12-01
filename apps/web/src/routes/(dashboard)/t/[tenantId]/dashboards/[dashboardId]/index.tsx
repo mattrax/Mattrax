@@ -46,6 +46,7 @@ import DashboardIcon from "~/components/dashboard/dashboard-icon";
 import DashboardIconPicker from "~/components/dashboard/icon-picker";
 import type { DashboardIconValue } from "~/components/dashboard/icon-picker";
 import { routes } from "~/lib/routes";
+import { removePinnedDashboard } from "~/lib/sidebar-preference";
 import { resolveTenantId } from "~/lib/tenant";
 import { createDashboardLayoutResolver } from "./dashboard-layout";
 import type { DashboardLayout } from "./dashboard-layout";
@@ -366,6 +367,10 @@ export default function DashboardPage() {
       }),
       queryClient.invalidateQueries({ queryKey: enterpriseKeys.dashboards(params.tenantId) }),
       queryClient.invalidateQueries({ queryKey: enterpriseKeys.overview(params.tenantId) }),
+      // A rename or new icon changes the pinned rail's cached label/artwork.
+      queryClient.invalidateQueries({
+        queryKey: enterpriseKeys.sidebarPreference(params.tenantId),
+      }),
     ]);
   };
 
@@ -464,8 +469,15 @@ export default function DashboardPage() {
     },
     onSuccess: () => {
       setRemoveDashboardError(null);
+      removePinnedDashboard(
+        resolveTenantId(params.tenantId ?? "") ?? params.tenantId ?? "",
+        params.dashboardId!,
+      );
       void queryClient.invalidateQueries({ queryKey: enterpriseKeys.dashboards(params.tenantId) });
       void queryClient.invalidateQueries({ queryKey: enterpriseKeys.overview(params.tenantId) });
+      void queryClient.invalidateQueries({
+        queryKey: enterpriseKeys.sidebarPreference(params.tenantId),
+      });
     },
     onError: (cause, _payload, context) => {
       context?.restore();

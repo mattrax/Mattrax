@@ -1,6 +1,7 @@
 import { Show } from "solid-js";
 import { Button } from "@mattrax/ui";
 import { Pin } from "~/components/ui/app-icons";
+import { toast } from "~/components/toast";
 import { isDashboardPinned, togglePinnedDashboard } from "~/lib/sidebar-preference";
 import { cn } from "~/lib/utils";
 
@@ -35,6 +36,11 @@ export default function PinDashboardButton(props: {
           name: props.name,
           icon: props.icon,
           iconUrl: props.iconUrl,
+        }).then((saved) => {
+          if (!saved)
+            toast.error("Could not update the sidebar", {
+              description: "Your previous dashboard pins were kept.",
+            });
         });
       }}
     >

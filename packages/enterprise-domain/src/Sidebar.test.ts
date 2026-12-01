@@ -3,39 +3,74 @@ import {
   emptySidebarPreference,
   isSidebarDashboardToken,
   isSidebarSectionToken,
+  normalizeSidebarPreference,
+  SIDEBAR_SECTION_IDS,
   sidebarPreferenceProblem,
 } from "./Sidebar.ts";
 
 describe("sidebar preference validation", () => {
-  it("accepts section and dashboard tokens", () => {
+  it("accepts the real payload shape: bare section order and prefixed pins", () => {
     expect(emptySidebarPreference()).toEqual({ order: [], pinned: [] });
     expect(
       sidebarPreferenceProblem({
-        order: ["section:overview", "section:devices"],
+        order: ["overview", "devices"],
         pinned: ["section:policies", "dashboard:dash_1"],
       }),
     ).toBeNull();
   });
 
-  it("rejects unknown prefixes and malformed ids", () => {
-    expect(sidebarPreferenceProblem({ order: ["devices"], pinned: [] })).toMatch(
-      /section or dashboard/,
+  it("rejects order entries that are not known section ids", () => {
+    expect(sidebarPreferenceProblem({ order: ["section:overview"], pinned: [] })).toMatch(
+      /known section/,
     );
-    expect(sidebarPreferenceProblem({ order: ["section:../../etc"], pinned: [] })).toMatch(
-      /section or dashboard/,
+    expect(sidebarPreferenceProblem({ order: ["missing"], pinned: [] })).toMatch(/known section/);
+    expect(sidebarPreferenceProblem({ order: ["dashboard:dash_1"], pinned: [] })).toMatch(
+      /known section/,
+    );
+  });
+
+  it("rejects malformed and unknown pinned entries", () => {
+    expect(sidebarPreferenceProblem({ order: [], pinned: ["section:../../etc"] })).toMatch(
+      /known section or dashboard/,
+    );
+    expect(sidebarPreferenceProblem({ order: [], pinned: ["section:missing"] })).toMatch(
+      /known section or dashboard/,
     );
     expect(sidebarPreferenceProblem({ order: [], pinned: ["dashboard:"] })).toMatch(
-      /section or dashboard/,
+      /known section or dashboard/,
     );
   });
 
   it("rejects duplicates across the main and pinned lists", () => {
     expect(
       sidebarPreferenceProblem({
-        order: ["section:devices"],
+        order: ["devices"],
         pinned: ["section:devices"],
       }),
     ).toMatch(/only appear once/);
+  });
+
+  it("normalises stored rows without inventing entries", () => {
+    expect(
+      normalizeSidebarPreference({
+        order: ["missing", "devices", "devices", "dashboard:dash_1"],
+        pinned: ["section:missing", "section:policies", "section:policies", "dashboard:dash_1"],
+      }),
+    ).toEqual({ order: ["devices"], pinned: ["section:policies", "dashboard:dash_1"] });
+  });
+
+  it("keeps the canonical section list in the order the rail renders", () => {
+    expect(SIDEBAR_SECTION_IDS).toEqual([
+      "overview",
+      "dashboards",
+      "devices",
+      "users",
+      "groups",
+      "policies",
+      "applications",
+      "scripts",
+      "restricted-software",
+    ]);
   });
 
   it("classifies each token kind", () => {

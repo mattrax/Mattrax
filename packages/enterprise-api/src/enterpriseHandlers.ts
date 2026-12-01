@@ -149,6 +149,7 @@ import {
   dashboardIconProblem,
   DashboardWidgetConfig,
   emptySidebarPreference,
+  normalizeSidebarPreference,
   sidebarPreferenceProblem,
   SIDEBAR_DASHBOARD_PREFIX,
   DirectorySyncCounts,
@@ -15447,12 +15448,26 @@ const createEnterpriseServiceImpl = ({
           )
           .limit(1);
 
-        const preference: SidebarPreference = row ?? emptySidebarPreference();
-
-        return {
-          preference,
-          dashboards: yield* sidebarPinnedDashboards(ctx.organization.id, preference),
+        const stored: SidebarPreference = row ?? emptySidebarPreference();
+        const canReadDashboards = hasPermission(ctx.permissions, "dashboards.read");
+        const dashboards = canReadDashboards
+          ? yield* sidebarPinnedDashboards(ctx.organization.id, stored)
+          : [];
+        const existing = new Set(dashboards.map((dashboard) => dashboard.id));
+        const normalized = normalizeSidebarPreference(stored);
+        const preference: SidebarPreference = {
+          order: normalized.order,
+          // A deleted dashboard must not leave a dead rail entry. Keep the
+          // token only while this role can see the dashboard inventory.
+          pinned: normalized.pinned.filter(
+            (token) =>
+              !token.startsWith(SIDEBAR_DASHBOARD_PREFIX) ||
+              !canReadDashboards ||
+              existing.has(token.slice(SIDEBAR_DASHBOARD_PREFIX.length)),
+          ),
         };
+
+        return { preference, dashboards };
       }),
     saveSidebarPreference: (request, tenantId, payload) =>
       Effect.gen(function* () {
@@ -15508,7 +15523,9 @@ const createEnterpriseServiceImpl = ({
 
         return {
           preference,
-          dashboards: yield* sidebarPinnedDashboards(ctx.organization.id, preference),
+          dashboards: hasPermission(ctx.permissions, "dashboards.read")
+            ? yield* sidebarPinnedDashboards(ctx.organization.id, preference)
+            : [],
         };
       }),
     patchTenantSecurity: (request, tenantId, payload) =>
@@ -28145,9 +28162,7 @@ const createEnterpriseServiceImpl = ({
           // Production MySQL evaluates the page and its totals in one set-based
           // query: the application only transfers the requested rows, not the
           // reachable fleet, declarations and command history.
-          const declarable = configurations.filter((row) =>
-            isDeclarableAppleKind(row.kind),
-          );
+          const declarable = configurations.filter((row) => isDeclarableAppleKind(row.kind));
           const input = {
             organizationId: ctx.organization.id,
             policyId,
@@ -28168,12 +28183,10 @@ const createEnterpriseServiceImpl = ({
           // the end has no row, so the totals come from the same CTE instead.
           const aggregateRow =
             rows[0] ??
-            (
-              yield* db.execute<RawDeploymentRow>(
-                buildPolicyDeploymentCountsQuery(input),
-                "objects",
-              )
-            )[0];
+            (yield* db.execute<RawDeploymentRow>(
+              buildPolicyDeploymentCountsQuery(input),
+              "objects",
+            ))[0];
 
           if (!aggregateRow)
             return yield* Effect.fail(
@@ -28185,18 +28198,17 @@ const createEnterpriseServiceImpl = ({
           // Only a failed page needs its failing kinds, and only for the page's
           // devices. Keeping them out of the aggregate avoids GROUP_CONCAT's
           // silent `group_concat_max_len` truncation.
-          const failedKinds =
-            rows.some((row) => String(row.status) === "failed")
-              ? policyDeploymentFailedKindsByDevice(
-                  yield* db.execute<RawDeploymentRow>(
-                    buildPolicyDeploymentFailedKindsQuery(
-                      input,
-                      rows.map((row) => String(row.deviceId)),
-                    ),
-                    "objects",
+          const failedKinds = rows.some((row) => String(row.status) === "failed")
+            ? policyDeploymentFailedKindsByDevice(
+                yield* db.execute<RawDeploymentRow>(
+                  buildPolicyDeploymentFailedKindsQuery(
+                    input,
+                    rows.map((row) => String(row.deviceId)),
                   ),
-                )
-              : undefined;
+                  "objects",
+                ),
+              )
+            : undefined;
 
           const devices = rows.map((row) =>
             policyDeploymentDeviceFromRow(row, {
@@ -28222,9 +28234,7 @@ const createEnterpriseServiceImpl = ({
             devices,
             offset,
             nextOffset:
-              offset + devices.length < aggregate.counts.total
-                ? offset + devices.length
-                : null,
+              offset + devices.length < aggregate.counts.total ? offset + devices.length : null,
           };
         }
 

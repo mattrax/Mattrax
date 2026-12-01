@@ -37,7 +37,16 @@ export const sectionIdFromToken = (token: string) => token.slice(SIDEBAR_SECTION
 export const dashboardIdFromToken = (token: string) => token.slice(SIDEBAR_DASHBOARD_PREFIX.length);
 
 const CACHE_PREFIX = "mattrax:sidebar-preference";
+const LEGACY_PINNED_KEY = "mattrax:pinned-dashboards";
 const decodeCached = Schema.decodeUnknownOption(SidebarPreferenceResponse);
+
+const LegacyPinnedDashboard = Schema.Struct({
+  tenantId: Schema.String,
+  dashboardId: Schema.String,
+  name: Schema.String,
+});
+
+const decodeLegacyPins = Schema.decodeUnknownOption(Schema.Array(LegacyPinnedDashboard));
 
 const [state, setState] = createSignal<Record<string, SidebarPreferenceState>>({});
 let accountId: string | undefined;
@@ -82,6 +91,48 @@ const publish = (tenantId: string, value: SidebarPreferenceState, cache = true) 
   setState((current) => ({ ...current, [tenantId]: value }));
   if (cache) writeCached(tenantId, value);
 };
+
+/**
+ * Move dashboard pins written by the old browser-local picker onto the account.
+ * The legacy key is not account-scoped, so consume it once for this tenant and
+ * leave other tenants' entries for their own first visit.
+ */
+export function migrateLegacyPinnedDashboards(
+  tenantId: string,
+  current: SidebarPreference,
+): SidebarPreference | undefined {
+  if (isServer) return undefined;
+
+  try {
+    const raw = window.localStorage.getItem(LEGACY_PINNED_KEY);
+
+    if (!raw) return undefined;
+
+    const decoded = Option.getOrUndefined(decodeLegacyPins(JSON.parse(raw) as unknown));
+
+    if (!decoded) return undefined;
+
+    const mine = decoded.filter((entry) => entry.tenantId === tenantId);
+    const remaining = decoded.filter((entry) => entry.tenantId !== tenantId);
+
+    if (remaining.length === 0) window.localStorage.removeItem(LEGACY_PINNED_KEY);
+    else window.localStorage.setItem(LEGACY_PINNED_KEY, JSON.stringify(remaining));
+
+    if (mine.length === 0) return undefined;
+
+    const pinned = [...current.pinned];
+
+    for (const pin of mine) {
+      const token = sidebarDashboardToken(pin.dashboardId);
+
+      if (!pinned.includes(token)) pinned.push(token);
+    }
+
+    return pinned.length === current.pinned.length ? undefined : { ...current, pinned };
+  } catch {
+    return undefined;
+  }
+}
 
 /** Paint the cached copy for this tenant if the API answer has not arrived. */
 export function hydrateSidebarPreference(tenantId: string) {
@@ -138,7 +189,7 @@ export async function saveSidebarPreference(
   }
 }
 
-/** Pin or unpin a dashboard; returns the state it was moved to. */
+/** Pin or unpin a dashboard; true when the account copy was saved. */
 export async function togglePinnedDashboard(input: {
   readonly tenantId: string;
   readonly dashboardId: string;
@@ -175,12 +226,25 @@ export async function togglePinnedDashboard(input: {
     });
     publish(input.tenantId, response);
 
-    return !exists;
+    return true;
   } catch {
     if (previous) publish(input.tenantId, previous);
 
     return false;
   }
+}
+
+/** Remove exactly one deleted dashboard from the rail. */
+export function removePinnedDashboard(tenantId: string, dashboardId: string): void {
+  const current = sidebarPreferenceFor(tenantId);
+  const token = sidebarDashboardToken(dashboardId);
+
+  if (!current.pinned.includes(token)) return;
+
+  void saveSidebarPreference(tenantId, {
+    ...current,
+    pinned: current.pinned.filter((value) => value !== token),
+  });
 }
 
 /** Drop a deleted dashboard from the rail without waiting for a refetch. */
@@ -266,6 +330,10 @@ export function applySidebarDrag(input: {
   readonly targetToken?: string;
   readonly position?: SidebarDropPosition;
 }): SidebarMove {
+  // Dropping a row on itself is a no-op, not an append to the end.
+  if (input.targetToken === input.token)
+    return { main: [...input.main], pinned: [...input.pinned] };
+
   const sectionId = isSidebarSectionToken(input.token)
     ? sectionIdFromToken(input.token)
     : undefined;

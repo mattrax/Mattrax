@@ -5,6 +5,27 @@ import { DashboardIconPreset } from "./dashboard.js";
 export const SIDEBAR_SECTION_PREFIX = "section:";
 export const SIDEBAR_DASHBOARD_PREFIX = "dashboard:";
 
+/**
+ * The built-in tenant sections that can appear in the rail. Keep this in sync
+ * with `navFor` in `apps/web/src/components/app-shell.tsx`; Settings is not
+ * part of the scrollable rail and cannot be reordered.
+ */
+export const SIDEBAR_SECTION_IDS = [
+  "overview",
+  "dashboards",
+  "devices",
+  "users",
+  "groups",
+  "policies",
+  "applications",
+  "scripts",
+  "restricted-software",
+] as const;
+
+export type SidebarSectionId = (typeof SIDEBAR_SECTION_IDS)[number];
+
+const knownSectionIds = new Set<string>(SIDEBAR_SECTION_IDS);
+
 /** Enough room for every section plus a long pinned rail, without abuse. */
 export const SIDEBAR_PREFERENCE_MAX_ITEMS = 100;
 export const SIDEBAR_TOKEN_MAX_LENGTH = 80;
@@ -48,16 +69,57 @@ export const isSidebarSectionToken = (value: string): boolean =>
 export const isSidebarDashboardToken = (value: string): boolean =>
   value.startsWith(SIDEBAR_DASHBOARD_PREFIX) && /^dashboard:[A-Za-z0-9_-]+$/.test(value);
 
-/** Why stored rail state is malformed, or null when it is safe to save. */
+export const isKnownSidebarSectionId = (value: string): value is SidebarSectionId =>
+  knownSectionIds.has(value);
+
+export const isKnownSidebarSectionToken = (value: string): boolean =>
+  isSidebarSectionToken(value) &&
+  isKnownSidebarSectionId(value.slice(SIDEBAR_SECTION_PREFIX.length));
+
+/**
+ * Why stored rail state is malformed, or null when it is safe to save.
+ *
+ * `order` carries bare section ids; `pinned` carries prefixed section or
+ * dashboard tokens. Comparing the two therefore normalises the order entry.
+ */
 export const sidebarPreferenceProblem = (preference: SidebarPreference): string | null => {
   const seen = new Set<string>();
 
-  for (const token of [...preference.order, ...preference.pinned]) {
-    if (!isSidebarSectionToken(token) && !isSidebarDashboardToken(token))
-      return "Sidebar entries must name a section or dashboard.";
+  for (const id of preference.order) {
+    if (!isKnownSidebarSectionId(id)) return "Sidebar order must name a known section.";
+
+    const token = `${SIDEBAR_SECTION_PREFIX}${id}`;
+
+    if (seen.has(token)) return "A sidebar entry can only appear once.";
+    seen.add(token);
+  }
+
+  for (const token of preference.pinned) {
+    if (!isKnownSidebarSectionToken(token) && !isSidebarDashboardToken(token))
+      return "Pinned entries must name a known section or dashboard.";
     if (seen.has(token)) return "A sidebar entry can only appear once.";
     seen.add(token);
   }
 
   return null;
+};
+
+/** Drop entries this deployment no longer understands without widening access. */
+export const normalizeSidebarPreference = (preference: SidebarPreference): SidebarPreference => {
+  const seen = new Set<string>();
+  const order = preference.order.filter(
+    (id) =>
+      isKnownSidebarSectionId(id) &&
+      !seen.has(`${SIDEBAR_SECTION_PREFIX}${id}`) &&
+      seen.add(`${SIDEBAR_SECTION_PREFIX}${id}`),
+  );
+  const pinned = preference.pinned.filter((token) => {
+    if (!isKnownSidebarSectionToken(token) && !isSidebarDashboardToken(token)) return false;
+    if (seen.has(token)) return false;
+    seen.add(token);
+
+    return true;
+  });
+
+  return { order: [...order], pinned: [...pinned] };
 };
