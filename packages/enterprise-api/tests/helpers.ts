@@ -125,7 +125,6 @@ export const makeTestEnterpriseConfig = (
     cloudAppleVendorCert: input.cloudAppleVendorCert,
     cloudAppleVendorKey: input.cloudAppleVendorKey,
     apnsIdentity: input.apnsIdentity,
-    backgroundDelivery: input.backgroundDelivery,
   },
   windows: {
     federated: input.windowsFederated,
