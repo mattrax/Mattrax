@@ -21,6 +21,7 @@ import {
   ReportId,
   RequestId,
   RevisionId,
+  JobId,
   RoleId,
   TenantId,
   TokenId,
@@ -51,6 +52,7 @@ import type {
   EnterpriseServiceResults,
   enterpriseAccountApi,
   enterpriseCutoverApi,
+  enterpriseJobApi,
   enterpriseAdeApi,
   enterpriseDashboardApi,
   enterpriseDeviceViewApi,
@@ -749,17 +751,28 @@ import { loadScepCaState } from "@mattrax/enterprise-backend";
 import { makeAbmStore, makeVppStore } from "@mattrax/enterprise-backend";
 import type { ScepCaState } from "@mattrax/enterprise-backend";
 import {
+  backupRunFromRow,
+  enqueueTenantBackup,
+  findTenantJob,
+  listTenantJobs as listTenantJobRuns,
   listTenantBackups as listTenantBackupRuns,
-  runTenantBackup as runTenantBackupForTenant,
+  makeTenantJobHandlers,
+  readArtifact,
+  runTenantJob,
   setBackupRetention,
   deleteBackupRun,
+  tenantJobInfo,
   BackupActionError,
 } from "@mattrax/enterprise-backend";
+
 import { teardownTenant, TenantTeardownStepFailed } from "@mattrax/enterprise-backend";
 import type { DeviceUnenrollSummary, UnreachableDevice } from "@mattrax/enterprise-backend";
 import {
-  restoreTenantFromBackup,
-  restoreTenantFromUploadedBundle,
+  enqueueTenantRestore,
+  enqueueTenantExport,
+  enqueueTenantCutoverExport,
+  enqueueTenantCutoverImport,
+  tenantRestoreInputKey,
   validateTenantRestoreBundle,
 } from "@mattrax/enterprise-backend";
 import {
@@ -769,14 +782,8 @@ import {
   windowsMsiInstallPayload,
 } from "@mattrax/enterprise-backend";
 import { AndroidManagement } from "@mattrax/dm-android";
+import { collectTenantStorageUsage, StorageUsageCache } from "@mattrax/enterprise-backend";
 import {
-  buildTenantExport,
-  collectTenantStorageUsage,
-  StorageUsageCache,
-} from "@mattrax/enterprise-backend";
-import {
-  buildTenantCutover,
-  importTenantCutover,
   preflightTenantOriginSwitch,
   previewTenantCutover,
   TenantCutoverError,
@@ -3673,6 +3680,40 @@ const createEnterpriseServiceImpl = ({
     Effect.promise(() => deriveDeploymentId({ origin })).pipe(
       Effect.map((value) => DeploymentId.fromParam(`dep_${value}`)),
     );
+
+  /**
+   * Dispatch a durable job on the request's keep-alive path. The row is
+   * already queued, so a failed enqueue or a crashed isolate still leaves work
+   * for the maintenance sweep; when this host has no background queue the run
+   * is executed inline so a single-node deployment behaves as before.
+   */
+  const dispatchTenantJob = (organizationId: string, jobId: string) =>
+    Effect.gen(function* () {
+      const r2 = yield* R2Storage;
+      const identity = yield* deploymentId();
+
+      const run = Effect.gen(function* () {
+        const startedAt = new Date();
+
+        yield* runTenantJob(db, jobId, {
+          now: startedAt,
+          handlers: makeTenantJobHandlers(db, startedAt, {
+            authSecret,
+            origin,
+            deploymentId: identity,
+          }),
+        });
+      }).pipe(Effect.provideService(R2Storage, r2));
+
+      if (backgroundDelivery) {
+        const accepted = yield* backgroundDelivery.enqueue("tenant.job", run, {
+          organizationId,
+        });
+
+        if (!accepted) yield* run;
+      } else yield* run;
+    });
+
 
   type AuditContext = {
     readonly account: { readonly id: string; readonly email: string };
@@ -13054,21 +13095,45 @@ const createEnterpriseServiceImpl = ({
           summary: { tenantId, includeAudit },
         });
 
-        return yield* buildTenantExport(db, ctx.organization, { includeAudit });
+        const queued = yield* enqueueTenantExport(db, ctx.organization.id, {
+          includeAudit,
+          requestedByAccountId: ctx.account.id,
+        }).pipe(
+          Effect.mapError(
+            () => new EnterpriseDbError({ message: "Could not queue the tenant export" }),
+          ),
+        );
+
+        yield* dispatchTenantJob(ctx.organization.id, queued.jobId);
+
+        return { jobId: queued.jobId, kind: "export" as const, status: "queued" as const };
       }),
     runTenantBackup: (request, tenantId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
 
-        const result = yield* runTenantBackupForTenant(db, ctx.organization.id, "manual", {
+        const queued = yield* enqueueTenantBackup(db, ctx.organization.id, "manual", {
           actor: { accountId: ctx.account.id, email: ctx.account.email },
         }).pipe(
           Effect.mapError(
-            () => new EnterpriseDbError({ message: "Could not record the backup run" }),
+            () => new EnterpriseDbError({ message: "Could not queue the backup run" }),
           ),
         );
 
-        return backupRunInfo(result);
+        yield* dispatchTenantJob(ctx.organization.id, queued.jobId);
+
+        // The inline path (no background queue) has already finished; return
+        // the current row so the caller sees the artifact, not the queued stub.
+        const [current] = yield* db
+          .select()
+          .from(schema.backupRun)
+          .where(eq(schema.backupRun.id, queued.run.id))
+          .limit(1);
+
+        return {
+          ...backupRunInfo(current ? backupRunFromRow(current) : queued.run),
+          jobId: queued.jobId,
+        };
       }),
     listTenantBackups: (request, tenantId) =>
       Effect.gen(function* () {
@@ -13079,6 +13144,70 @@ const createEnterpriseServiceImpl = ({
         );
 
         return { backups: rows.map(backupRunInfo) };
+      }),
+    listTenantJobs: (request, tenantId, query) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "read");
+        const limit = Number(query?.limit ?? 20);
+        const rows = yield* listTenantJobRuns(db, ctx.organization.id, {
+          ...(query?.kind === undefined ? {} : { kind: query.kind }),
+          ...(Number.isFinite(limit) ? { limit } : {}),
+        }).pipe(
+          Effect.mapError(() => new EnterpriseDbError({ message: "Could not load tenant jobs" })),
+        );
+
+        return { jobs: rows.map(tenantJobInfo) };
+      }),
+    getTenantJob: (request, tenantId, jobId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "read");
+        const row = yield* findTenantJob(db, ctx.organization.id, jobId).pipe(
+          Effect.mapError(() => new EnterpriseDbError({ message: "Could not load the job" })),
+        );
+
+        if (!row)
+          return yield* Effect.fail(new EnterpriseNotFound({ message: "Job not found" }));
+
+        return tenantJobInfo(row);
+      }),
+    downloadTenantJobArtifact: (request, tenantId, jobId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "read");
+        const row = yield* findTenantJob(db, ctx.organization.id, jobId).pipe(
+          Effect.mapError(() => new EnterpriseDbError({ message: "Could not load the job" })),
+        );
+
+        if (!row || !row.artifactKey || row.status !== "succeeded")
+          return yield* Effect.fail(
+            new EnterpriseNotFound({ message: "The job has no downloadable artifact yet" }),
+          );
+
+        const input = (row.input ?? {}) as { readonly action?: unknown };
+        const cutover = row.kind === "cutover";
+
+        if ((row.kind === "export" || cutover) && !ctx.permissions.has("tenant.export"))
+          return yield* Effect.fail(
+            new EnterpriseForbidden({
+              message: "Your role cannot download a tenant export.",
+            }),
+          );
+
+        if (cutover && input.action === "export")
+          yield* requireStepUp(auth, request, origin, "cutover-export");
+
+        const r2 = yield* R2Storage;
+        const artifact = yield* readArtifact(r2, row.artifactKey).pipe(
+          Effect.mapError(
+            () => new EnterpriseR2InternalError({ message: "Could not read the job artifact" }),
+          ),
+        );
+
+        return {
+          content: artifact.text,
+          filename:
+            artifact.manifest?.filename ??
+            `tenant-${ctx.organization.slug}-${row.kind}-${row.id}.json`,
+        };
       }),
     downloadTenantBackup: (request, tenantId, backupId) =>
       Effect.gen(function* () {
@@ -13102,23 +13231,19 @@ const createEnterpriseServiceImpl = ({
         });
 
         const r2 = yield* R2Storage;
-        const object = yield* r2.get(run.r2Key);
-
-        if (!object)
-          return yield* Effect.fail(
-            new EnterpriseR2FileNotFound({ message: "The backup object is no longer available" }),
-          );
-
-        const content = yield* Effect.tryPromise({
-          try: () => object.text(),
-          catch: () => new EnterpriseR2InternalError({ message: "Could not read the backup" }),
-        });
+        const artifact = yield* readArtifact(r2, run.r2Key).pipe(
+          Effect.mapError(() =>
+            new EnterpriseR2InternalError({ message: "Could not read the backup" }),
+          ),
+        );
 
         return {
-          content,
-          filename: `tenant-${safeFilename(ctx.organization.slug)}-backup-${iso(
-            run.startedAt,
-          ).slice(0, 10)}.json`,
+          content: artifact.text,
+          filename:
+            artifact.manifest?.filename ??
+            `tenant-${safeFilename(ctx.organization.slug)}-backup-${iso(
+              run.startedAt,
+            ).slice(0, 10)}.json`,
         };
       }),
     pinTenantBackup: (request, tenantId, backupId) =>
@@ -13174,15 +13299,30 @@ const createEnterpriseServiceImpl = ({
 
         const body: { confirm?: string } = payload ?? {};
 
-        return yield* restoreTenantFromBackup(db, ctx.organization, {
-          backupId,
+        if ((body.confirm ?? "") !== ctx.organization.slug)
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message: "Type the tenant slug to confirm this restore",
+            }),
+          );
+
+        const queued = yield* enqueueTenantRestore(db, {
+          organizationId: ctx.organization.id,
           actor: { accountId: ctx.account.id, email: ctx.account.email },
-          confirm: body.confirm ?? "",
+          input: {
+            source: "backup",
+            backupId,
+            confirm: body.confirm ?? "",
+          },
         }).pipe(
-          Effect.mapError((error) =>
-            error instanceof BackupActionError ? backupActionFailure(error) : restoreFailure(error),
+          Effect.mapError(
+            () => new EnterpriseDbError({ message: "Could not queue the tenant restore" }),
           ),
         );
+
+        yield* dispatchTenantJob(ctx.organization.id, queued.jobId);
+
+        return { jobId: queued.jobId, kind: "restore" as const, status: "queued" as const };
       }),
     previewTenantBackupRestore: (request, tenantId, payload) =>
       Effect.gen(function* () {
@@ -13315,6 +13455,13 @@ const createEnterpriseServiceImpl = ({
           Effect.mapError(restoreFailure),
         );
 
+        if ((payload.confirm ?? "") !== ctx.organization.slug)
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message: "Type the tenant slug to confirm this restore",
+            }),
+          );
+
         yield* requireStepUp(auth, request, origin, "backup-restore");
 
         const counts = {
@@ -13348,15 +13495,34 @@ const createEnterpriseServiceImpl = ({
           },
         });
 
-        return yield* restoreTenantFromUploadedBundle(db, ctx.organization, {
-          bundle,
+        const jobId = JobId.make();
+        const inputKey = tenantRestoreInputKey(ctx.organization.id, jobId);
+        const r2 = yield* R2Storage;
+
+        // Stage the validated bundle before queueing; the job can then resume
+        // after a restart without the HTTP request.
+        yield* r2.put(inputKey, JSON.stringify(bundle), {
+          httpMetadata: { contentType: "application/json; charset=utf-8" },
+        });
+
+        const queued = yield* enqueueTenantRestore(db, {
+          id: jobId,
+          organizationId: ctx.organization.id,
           actor: { accountId: ctx.account.id, email: ctx.account.email },
-          confirm: payload.confirm ?? "",
+          input: {
+            source: "upload",
+            inputKey,
+            confirm: payload.confirm ?? "",
+          },
         }).pipe(
-          Effect.mapError((error) =>
-            error instanceof BackupActionError ? backupActionFailure(error) : restoreFailure(error),
+          Effect.mapError(
+            () => new EnterpriseDbError({ message: "Could not queue the tenant restore" }),
           ),
         );
+
+        yield* dispatchTenantJob(ctx.organization.id, queued.jobId);
+
+        return { jobId: queued.jobId, kind: "restore" as const, status: "queued" as const };
       }),
     importTenant: (request, payload) =>
       Effect.gen(function* () {
@@ -14021,19 +14187,29 @@ const createEnterpriseServiceImpl = ({
 
         const identity = yield* deploymentId();
 
-        return yield* buildTenantCutover(db, ctx.organization, {
+        if (!authSecret)
+          return yield* Effect.fail(
+            new EnterpriseConflict({
+              message: "AUTH_SECRET must be configured to run a durable cutover export.",
+            }),
+          );
+
+        const queued = yield* enqueueTenantCutoverExport(db, ctx.organization.id, {
           passphrase: payload.passphrase,
-          sections: payload.sections,
+          ...(payload.sections === undefined ? {} : { sections: payload.sections }),
           origin,
           deploymentId: identity,
+          requestedByAccountId: ctx.account.id,
           authSecret,
         }).pipe(
-          Effect.mapError((cause) =>
-            cause instanceof TenantCutoverError
-              ? cutoverFailure(cause)
-              : new EnterpriseInternal({ message: "Could not build the cutover archive" }),
+          Effect.mapError(
+            () => new EnterpriseInternal({ message: "Could not queue the cutover export" }),
           ),
         );
+
+        yield* dispatchTenantJob(ctx.organization.id, queued.jobId);
+
+        return { jobId: queued.jobId, kind: "cutover" as const, status: "queued" as const };
       }),
     previewTenantCutover: (request, payload) =>
       Effect.gen(function* () {
@@ -14118,7 +14294,14 @@ const createEnterpriseServiceImpl = ({
 
         const identity = yield* deploymentId();
 
-        return yield* importTenantCutover(db, {
+        if (!authSecret)
+          return yield* Effect.fail(
+            new EnterpriseConflict({
+              message: "AUTH_SECRET must be configured to run a durable cutover import.",
+            }),
+          );
+
+        const queued = yield* enqueueTenantCutoverImport(db, {
           archive: payload.archive,
           passphrase: payload.passphrase,
           confirm: payload.confirm,
@@ -14127,18 +14310,35 @@ const createEnterpriseServiceImpl = ({
           targetDeploymentId: identity,
           targetOrigin: origin,
           authSecret,
-          allowCrossDeployment: payload.allowCrossDeployment,
-          replaceConfiguration: payload.replaceConfiguration,
-          replaceScepCa: payload.replaceScepCa,
-          replaceEscrowKey: payload.replaceEscrowKey,
-          deviceConflicts: payload.deviceConflicts,
+          ...(payload.allowCrossDeployment === undefined
+            ? {}
+            : { allowCrossDeployment: payload.allowCrossDeployment }),
+          ...(payload.replaceConfiguration === undefined
+            ? {}
+            : { replaceConfiguration: payload.replaceConfiguration }),
+          ...(payload.replaceScepCa === undefined ? {} : { replaceScepCa: payload.replaceScepCa }),
+          ...(payload.replaceEscrowKey === undefined
+            ? {}
+            : { replaceEscrowKey: payload.replaceEscrowKey }),
+          ...(payload.deviceConflicts === undefined
+            ? {}
+            : { deviceConflicts: payload.deviceConflicts }),
         }).pipe(
           Effect.mapError((cause) =>
             cause instanceof TenantCutoverError
               ? cutoverFailure(cause)
-              : new EnterpriseInternal({ message: "Could not import the cutover archive" }),
+              : new EnterpriseDbError({ message: "Could not queue the cutover import" }),
           ),
         );
+
+        yield* dispatchTenantJob(queued.organizationId, queued.jobId);
+
+        return {
+          jobId: queued.jobId,
+          kind: "cutover" as const,
+          status: "queued" as const,
+          tenantId: queued.organizationId,
+        };
       }),
     getTenantCutoverPreflight: (request, tenantId, query) =>
       Effect.gen(function* () {
@@ -36612,20 +36812,9 @@ export const enterpriseApprovalHandlers = (
         service.cancelApprovalRequest(request, params.tenantId, params.approvalId),
       ),
     )
-    .handleRaw("exportTenant", ({ request, params, query }) =>
+    .handle("exportTenant", ({ request, params, query }) =>
       Effect.flatMap(EnterpriseService, (service) =>
-        Effect.map(
-          service.exportTenant(request, params.tenantId, query),
-          (result: { body: string; filename: string; version: number }) =>
-            HttpServerResponse.text(result.body, {
-              contentType: "application/json; charset=utf-8",
-              headers: {
-                "Content-Disposition": `attachment; filename="${result.filename}"`,
-                "Cache-Control": "no-store",
-                "X-Tenant-Export-Version": String(result.version),
-              },
-            }),
-        ),
+        service.exportTenant(request, params.tenantId, query),
       ),
     )
     .handleRaw("downloadTenantBackup", ({ request, params }) =>
@@ -38056,10 +38245,7 @@ export const enterpriseCutoverHandlers = (
     )
     .handle("exportTenantCutover", ({ request, params, payload }) =>
       Effect.flatMap(EnterpriseService, (service) =>
-        Effect.map(
-          service.exportTenantCutover(request, params.tenantId, payload),
-          (result: { body: string }) => result.body,
-        ),
+        service.exportTenantCutover(request, params.tenantId, payload),
       ),
     )
     .handle("getTenantCutoverPreflight", ({ request, params, query }) =>
@@ -38296,5 +38482,39 @@ export const scriptAgentHandlers = (
     .handle("reportWindowsActivation", ({ request, payload }) =>
       Effect.flatMap(EnterpriseService, (service) =>
         service.reportWindowsActivation(request, payload),
+      ),
+    );
+
+/** Durable tenant job status/artifact handlers; registered as their own group. */
+export const enterpriseJobHandlers = (
+  handlers: HttpApiBuilder.Handlers.FromGroup<typeof enterpriseJobApi>,
+) =>
+  handlers
+    .handle("listTenantJobs", ({ request, params, query }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.listTenantJobs(request, params.tenantId, query),
+      ),
+    )
+    .handle("getTenantJob", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getTenantJob(request, params.tenantId, params.jobId),
+      ),
+    )
+    .handleRaw("downloadTenantJobArtifact", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        Effect.map(
+          service.downloadTenantJobArtifact(request, params.tenantId, params.jobId),
+          (result: { content: string; filename: string }) =>
+            HttpServerResponse.text(result.content, {
+              contentType: "application/json; charset=utf-8",
+              headers: {
+                "content-disposition": `attachment; filename="${result.filename.replaceAll(
+                  /[^A-Za-z0-9._-]+/g,
+                  "-",
+                )}"`,
+                "cache-control": "private, no-store",
+              },
+            }),
+        ),
       ),
     );

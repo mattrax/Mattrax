@@ -5,10 +5,13 @@ import { Option, Schema } from "effect";
 import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
 import {
   TENANT_IMPORT_MAX_BYTES,
-  TenantExportEnvelope,
   TenantImportRequest as TenantImportRequestSchema,
 } from "@mattrax/enterprise-domain/client";
-import type { TenantImportRequest, TenantImportResponse } from "@mattrax/enterprise-domain/client";
+import type {
+  TenantImportRequest,
+  TenantImportResponse,
+  TenantJobInfo,
+} from "@mattrax/enterprise-domain/client";
 import { ErrorText, Panel, QueryError } from "~/components/mdm/common";
 import { Button } from "@mattrax/ui";
 import { Checkbox } from "@mattrax/ui";
@@ -25,9 +28,8 @@ import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise"
 import { preloadSettingsPage } from "~/components/settings/preload";
 import { queryClient } from "~/lib/query-client";
 import { AccessDenied, useCan } from "~/lib/permissions";
-import { responseFailure } from "~/components/settings/http-failure";
-import { downloadBlob } from "~/lib/download";
 import { scrollToHashTarget } from "~/lib/hash-scroll";
+import { describeTenantJob, pollTenantJob, saveTenantJobArtifact } from "~/lib/tenant-job";
 
 import { useNavigate } from "~/lib/navigation";
 import CutoverPanel from "../cutover-panel";
@@ -68,6 +70,7 @@ export default function MigrationExportPage() {
 
   const [includeAudit, setIncludeAudit] = createSignal(false);
   const [exporting, setExporting] = createSignal(false);
+  const [exportProgress, setExportProgress] = createSignal<TenantJobInfo | null>(null);
   const [exportError, setExportError] = createSignal<unknown>();
   const [importOpen, setImportOpen] = createSignal(false);
   const [importFileName, setImportFileName] = createSignal("");
@@ -100,26 +103,25 @@ export default function MigrationExportPage() {
     if (restoreFrame !== undefined) cancelAnimationFrame(restoreFrame);
   });
 
-  const download = (body: string, filename: string) =>
-    downloadBlob(new Blob([body], { type: "application/json" }), filename);
-
   const exportTenant = async () => {
     setExporting(true);
     setExportError(undefined);
+    setExportProgress(null);
 
     try {
-      const response = await enterprise.exportTenantDownload(params.tenantId, includeAudit());
+      const started = await enterprise.exportTenant(params.tenantId, {
+        includeAudit: includeAudit(),
+      });
+      const job = await pollTenantJob(params.tenantId ?? "", started.jobId, setExportProgress);
 
-      if (!response.ok)
-        throw await responseFailure(response, "Export failed (" + response.status + ")");
-      const disposition = response.headers.get("Content-Disposition") ?? "";
-      const filename =
-        /filename="([^"]+)"/.exec(disposition)?.[1] ??
-        "tenant-" + (tenant.data?.slug ?? params.tenantId ?? "export") + ".json";
+      if (job.status !== "succeeded")
+        throw new Error(job.lastError ?? "The export did not complete.");
 
-      const body = await response.text();
-      Schema.decodeUnknownSync(TenantExportEnvelope)(JSON.parse(body));
-      download(body, filename);
+      await saveTenantJobArtifact(
+        params.tenantId ?? "",
+        started.jobId,
+        "tenant-" + (tenant.data?.slug ?? params.tenantId ?? "export") + ".json",
+      );
     } catch (error) {
       setExportError(error);
     } finally {
@@ -246,6 +248,13 @@ export default function MigrationExportPage() {
                   Your role cannot export tenant data. Ask a tenant owner for the tenant.export
                   permission.
                 </p>
+              </Show>
+              <Show when={exporting() && exportProgress()}>
+                {(job) => (
+                  <p role="status" class="mt-2 text-xs text-muted-foreground">
+                    {describeTenantJob(job())}
+                  </p>
+                )}
               </Show>
               <ErrorText error={exportError()} />
             </div>

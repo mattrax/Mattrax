@@ -48,6 +48,52 @@ export const makeTestR2Bucket = (): R2Bucket => {
   };
 };
 
+/** A minimal working bucket for tests that exercise artifacts end to end. */
+export const makeMemoryR2Bucket = (now = new Date()): R2Bucket => {
+  const objects = new Map<string, string>();
+
+  return {
+    put: async (key, value) => {
+      const body = String(value);
+      objects.set(key, body);
+
+      return {
+        key,
+        version: "1",
+        size: body.length,
+        etag: "etag",
+        httpEtag: "etag",
+        uploaded: now,
+      };
+    },
+    get: async (key) => {
+      const body = objects.get(key);
+
+      if (body === undefined) return null;
+
+      return {
+        key,
+        version: "1",
+        size: body.length,
+        etag: "etag",
+        httpEtag: "etag",
+        uploaded: now,
+        body: new ReadableStream(),
+        bodyUsed: false,
+        text: async () => body,
+        arrayBuffer: async () => new TextEncoder().encode(body).buffer,
+        json: async () => JSON.parse(body),
+        blob: async () => new Blob([body]),
+      };
+    },
+    head: async () => null,
+    delete: async (keys) => {
+      for (const key of Schema.is(Schema.String)(keys) ? [keys] : keys) objects.delete(key);
+    },
+    list: async () => ({ objects: [], truncated: false, delimitedPrefixes: [] }),
+  };
+};
+
 /** The Effect service a deployment layer would inject at the app boundary. */
 export const makeTestR2 = (bucket: R2Bucket = makeTestR2Bucket()): R2["Service"] => R2.make(bucket);
 

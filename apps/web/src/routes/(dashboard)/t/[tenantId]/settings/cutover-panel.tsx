@@ -2,7 +2,11 @@ import { TenantId } from "@mattrax/crypto";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { useParams } from "@solidjs/router";
 import { useQuery, useQueryClient } from "@tanstack/solid-query";
-import type { CutoverImportResponse, CutoverPreview } from "@mattrax/enterprise-domain/client";
+import type {
+  CutoverImportResponse,
+  CutoverPreview,
+  TenantJobInfo,
+} from "@mattrax/enterprise-domain/client";
 import { ErrorText, Panel } from "~/components/mdm/common";
 import TimeHoverCard from "~/components/time-hover-card";
 import { Button } from "@mattrax/ui";
@@ -21,7 +25,7 @@ import { useNavigate } from "~/lib/navigation";
 import { enterprise, enterpriseKeys } from "~/lib/enterprise";
 import type { CutoverPreflightSeverity } from "@mattrax/enterprise-domain/client";
 import type { TenantDetail } from "~/lib/enterprise";
-import { downloadBlob } from "~/lib/download";
+import { describeTenantJob, pollTenantJob, saveTenantJobArtifact } from "~/lib/tenant-job";
 import { useCan } from "~/lib/permissions";
 import { cn } from "~/lib/utils";
 import { resolveTenantId } from "~/lib/tenant";
@@ -87,6 +91,7 @@ export default function CutoverPanel(props: { tenant: TenantDetail | undefined }
   const [passphrase, setPassphrase] = createSignal("");
   const [passphraseConfirm, setPassphraseConfirm] = createSignal("");
   const [exporting, setExporting] = createSignal(false);
+  const [exportProgress, setExportProgress] = createSignal<TenantJobInfo | null>(null);
   const [exportError, setExportError] = createSignal<unknown>();
 
   const [exported, setExported] = createSignal<{ bytes: number } | null>(null);
@@ -117,10 +122,11 @@ export default function CutoverPanel(props: { tenant: TenantDetail | undefined }
   const download = async () => {
     setExporting(true);
     setExportError(undefined);
+    setExportProgress(null);
     setExported(null);
 
     try {
-      const archive = await enterprise.exportTenantCutover(tenantId(), {
+      const started = await enterprise.exportTenantCutover(tenantId(), {
         passphrase: passphrase(),
         sections: {
           members: includeMembers(),
@@ -129,22 +135,31 @@ export default function CutoverPanel(props: { tenant: TenantDetail | undefined }
           audit: includeAudit(),
         },
       });
+      const job = await pollTenantJob(tenantId(), started.jobId, setExportProgress);
+
+      if (job.status !== "succeeded")
+        throw new Error(job.lastError ?? "The cutover export did not complete.");
 
       const slug = props.tenant?.slug ?? "tenant";
       const date = new Date().toISOString().slice(0, 10);
 
-      downloadBlob(
-        new Blob([archive], { type: "application/json" }),
+      await saveTenantJobArtifact(
+        tenantId(),
+        started.jobId,
         `tenant-${slug}-cutover-${date}.cutover.json`,
+        { stepUp: "cutover-export" },
       );
 
-      setExported({ bytes: new TextEncoder().encode(archive).byteLength });
+      const result = job.result as { bytes?: number } | null;
+
+      setExported({ bytes: result?.bytes ?? 0 });
       setPassphrase("");
       setPassphraseConfirm("");
     } catch (error) {
       setExportError(error);
     } finally {
       setExporting(false);
+      setExportProgress(null);
     }
   };
 
@@ -163,6 +178,7 @@ export default function CutoverPanel(props: { tenant: TenantDetail | undefined }
   const [replaceEscrowKey, setReplaceEscrowKey] = createSignal(false);
   const [deviceConflicts, setDeviceConflicts] = createSignal<"fail" | "skip">("fail");
   const [importing, setImporting] = createSignal(false);
+  const [importProgress, setImportProgress] = createSignal<TenantJobInfo | null>(null);
   const [importError, setImportError] = createSignal<unknown>();
   const [result, setResult] = createSignal<CutoverImportResponse | null>(null);
 
@@ -175,6 +191,7 @@ export default function CutoverPanel(props: { tenant: TenantDetail | undefined }
     setPreview(null);
     setPreviewError(undefined);
     setImportError(undefined);
+    setImportProgress(null);
     setResult(null);
     setConfirm("");
     setAllowCrossDeployment(false);
@@ -229,10 +246,11 @@ export default function CutoverPanel(props: { tenant: TenantDetail | undefined }
 
     if (!current) return;
     setImporting(true);
+    setImportProgress(null);
     setImportError(undefined);
 
     try {
-      const value = await enterprise.importTenantCutover({
+      const started = await enterprise.importTenantCutover({
         archive: archive(),
         passphrase: importPassphrase(),
         confirm: confirm(),
@@ -243,8 +261,16 @@ export default function CutoverPanel(props: { tenant: TenantDetail | undefined }
         replaceEscrowKey: replaceEscrowKey(),
         deviceConflicts: deviceConflicts(),
       });
+      const job = await pollTenantJob(
+        started.tenantId ?? tenantId(),
+        started.jobId,
+        setImportProgress,
+      );
 
-      setResult(value);
+      if (job.status !== "succeeded")
+        throw new Error(job.lastError ?? "The cutover import did not complete.");
+
+      setResult(job.result as CutoverImportResponse);
       setImportPassphrase("");
 
       await Promise.all([
@@ -255,6 +281,7 @@ export default function CutoverPanel(props: { tenant: TenantDetail | undefined }
       setImportError(error);
     } finally {
       setImporting(false);
+      setImportProgress(null);
     }
   };
 
@@ -441,6 +468,13 @@ export default function CutoverPanel(props: { tenant: TenantDetail | undefined }
                     <CheckCircle2 class="mt-0.5 size-3.5 shrink-0" />
                     Archive downloaded ({bytes(value().bytes)}). Delete it once every device has
                     checked in.
+                  </p>
+                )}
+              </Show>
+              <Show when={exporting() && exportProgress()}>
+                {(job) => (
+                  <p role="status" class="text-xs text-muted-foreground">
+                    {describeTenantJob(job())}
                   </p>
                 )}
               </Show>
@@ -692,6 +726,13 @@ export default function CutoverPanel(props: { tenant: TenantDetail | undefined }
                       </label>
                     </div>
                     <ErrorText error={importError()} />
+                    <Show when={importing() && importProgress()}>
+                      {(job) => (
+                        <p role="status" class="text-xs text-muted-foreground">
+                          {describeTenantJob(job())}
+                        </p>
+                      )}
+                    </Show>
                   </div>
                 )}
               </Show>
