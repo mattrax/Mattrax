@@ -259,10 +259,15 @@ describe.skipIf(!process.env.TEST_MYSQL_URL)("billing races on disposable MySQL"
       );
     };
 
-    // A duplicate alone cannot repair the old mutation: it faithfully resends
-    // revision 0, which the new receiver must reject.
-    await expect(replay()).rejects.toMatchObject({ _tag: "BillingWebhookError", statusCode: 500 });
-    expect(pushed.at(-1)).toMatchObject({ revision: 0, status: "canceled" });
+    // A duplicate alone cannot repair the old mutation: it would resend
+    // revision 0, which the shared wire contract rejects before any request
+    // leaves the process.
+    await expect(replay()).rejects.toMatchObject({
+      _tag: "BillingWebhookError",
+      statusCode: 500,
+      message: "Webhook processing failed",
+    });
+    expect(pushed).toEqual([]);
     let [cloud] = await fixture.query<RowDataPacket[]>(
       "SELECT billing_status, billing_entitlement_revision, updated_at FROM organization WHERE id = ?",
       ["org-1"],
