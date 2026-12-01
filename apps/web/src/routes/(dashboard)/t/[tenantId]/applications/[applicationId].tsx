@@ -41,6 +41,7 @@ import { ReadOnlyNotice, useCan } from "~/lib/permissions";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import { createStaleWriteGuard } from "~/lib/stale-write";
 import { handleStaleWriteWithToast } from "~/lib/stale-write-toast";
+import { memoizeByReference } from "~/lib/decode-memo";
 
 export const route = {
   preload: (args: RoutePreloadFuncArgs) => {
@@ -270,6 +271,11 @@ function settledQueryData<T>(query: {
   return query.isSuccess ? query.data : undefined;
 }
 
+/** The settled application payload is decoded once per response, not per read. */
+const decodeApplication = memoizeByReference((data: unknown) =>
+  Option.getOrUndefined(Schema.decodeUnknownOption(ApplicationNode)(data)),
+);
+
 export default function ApplicationDetailPage() {
   const params = useParams();
   const navigate = useNavigate();
@@ -287,8 +293,7 @@ export default function ApplicationDetailPage() {
   const vpp = useQuery(() => enterpriseQueries.vpp(params.tenantId));
   const vppAssets = useQuery(() => enterpriseQueries.vppAssets(params.tenantId));
 
-  const row = () =>
-    Option.getOrUndefined(Schema.decodeUnknownOption(ApplicationNode)(settledQueryData(app)));
+  const row = () => decodeApplication(settledQueryData(app));
   const guard = createStaleWriteGuard(() => row()?.updatedAt);
   /** Bumped after our own save and by "Reload latest" to reseed the form. */
   const [seedEpoch, setSeedEpoch] = createSignal(0);
@@ -357,7 +362,7 @@ export default function ApplicationDetailPage() {
       queryKey: enterpriseKeys.entitySearchPrefix(params.tenantId, "application"),
     });
 
-    return Option.getOrUndefined(Schema.decodeUnknownOption(ApplicationNode)(latest))?.updatedAt;
+    return decodeApplication(latest)?.updatedAt;
   };
 
   /** Group relations for the checkboxes, named from the cached group list. */

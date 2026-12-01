@@ -10,7 +10,7 @@ import {
 } from "@mattrax/enterprise-domain/client";
 import type { DeviceActionName, AttributeDefinitionRow } from "@mattrax/enterprise-domain/client";
 import { Option, Schema } from "effect";
-import { createEffect, createSignal, Errored, For, Loading, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, Errored, For, Loading, Show } from "solid-js";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
 import { Input } from "@mattrax/ui";
@@ -89,6 +89,7 @@ import {
   windowsFailureTone,
 } from "./detail/device-detail-ui";
 import { settledQueryData } from "~/lib/settled-query-data";
+import { memoizeByReference } from "~/lib/decode-memo";
 import type { ChipTone } from "./detail/device-detail-ui";
 
 const ACTIVITY_PAGE_SIZE = 50;
@@ -99,6 +100,31 @@ const COMMAND_FETCH_LIMIT = 200;
 const COMMAND_PAGE_SIZE = 20;
 
 const decodeDeviceRow = Schema.decodeUnknownOption(DeviceRow);
+
+/**
+ * Nested decoders run per row version, not per accessor: the detail page reads
+ * the same row from many computations, and each decode allocates a fresh
+ * object graph. The row itself is decoded by a reactive memo in the page so a
+ * store mutation still invalidates it.
+ */
+const decodeSnapshotRow = memoizeByReference((data: unknown) =>
+  Option.getOrUndefined(decodeDeviceRow(data)),
+);
+const decodeAppleState = memoizeByReference((value: unknown) =>
+  Option.getOrUndefined(Schema.decodeUnknownOption(DeviceAppleState)(value)),
+);
+const decodeLocalAccounts = memoizeByReference((value: unknown) =>
+  Option.getOrUndefined(Schema.decodeUnknownOption(Schema.Array(DeviceLocalAccount))(value)),
+);
+const decodeActionNames = memoizeByReference((value: unknown) =>
+  Option.getOrUndefined(Schema.decodeUnknownOption(DeviceActionNameList)(value)),
+);
+const decodeOsUpdate = memoizeByReference((value: Schema.Json | undefined) =>
+  decodeSoftwareUpdate(value),
+);
+const decodeOsCompliance = memoizeByReference((value: Schema.Json | undefined) =>
+  decodeOsCompliance(value),
+);
 
 const isString = Schema.is(Schema.String);
 
@@ -850,9 +876,7 @@ function DeviceDetailContent() {
   const canCommand = () => can("devices.command") && authoritativeLoaded();
   /** The server derives the legal action set from platform, status and reported capabilities. */
   const supports = (action: DeviceActionName) =>
-    (
-      Option.getOrUndefined(Schema.decodeUnknownOption(DeviceActionNameList)(row()?.actions)) ?? []
-    ).includes(action);
+    (decodeActionNames(row()?.actions) ?? []).includes(action);
   const canRevealKey = () => can("devices.recovery_key") && authoritativeLoaded();
   const canHandover = () => can("devices.handover") && authoritativeLoaded();
 
@@ -864,12 +888,13 @@ function DeviceDetailContent() {
   }));
   const authoritativeLoaded = () => device.dataUpdatedAt > 0 && !device.isPlaceholderData;
 
-  const row = () => Option.getOrUndefined(decodeDeviceRow(device.data));
+  // One decode per reactive row version. Reading the store inside the memo
+  // tracks the fields the decoder touches, so a replaced or updated payload
+  // recomputes exactly once instead of once per accessor.
+  const row = createMemo(() => Option.getOrUndefined(decodeDeviceRow(device.data)));
   const rowSnapshot = () =>
-    Option.getOrUndefined(
-      decodeDeviceRow(
-        queryClient.getQueryData(enterpriseKeys.item(params.tenantId, "device", params.deviceId)),
-      ),
+    decodeSnapshotRow(
+      queryClient.getQueryData(enterpriseKeys.item(params.tenantId, "device", params.deviceId)),
     );
   // useQuery snapshots options untracked. Derive enabling predicates from
   // settled cache snapshots and metadata, never from pending query data.
@@ -885,8 +910,7 @@ function DeviceDetailContent() {
 
   // The list payload keeps these nested objects opaque so the shared device
   // schema stays small; the detail page decodes them here.
-  const appleState = () =>
-    Option.getOrUndefined(Schema.decodeUnknownOption(DeviceAppleState)(row()?.apple));
+  const appleState = () => decodeAppleState(row()?.apple);
 
   const lostMode = () => appleState()?.lostMode ?? null;
 
@@ -896,10 +920,7 @@ function DeviceDetailContent() {
     lostMode,
   });
 
-  const localAccounts = () =>
-    Option.getOrUndefined(
-      Schema.decodeUnknownOption(Schema.Array(DeviceLocalAccount))(appleState()?.localAccounts),
-    ) ?? [];
+  const localAccounts = () => decodeLocalAccounts(appleState()?.localAccounts) ?? [];
   const {
     directory,
     selectedUsers,
@@ -1164,7 +1185,7 @@ function DeviceDetailContent() {
   });
 
   /** macOS update status carried on the device row; `undefined` on other platforms. */
-  const osUpdate = () => decodeSoftwareUpdate(row()?.osUpdate);
+  const osUpdate = () => decodeOsUpdate(row()?.osUpdate);
 
   const osCompliance = () => decodeOsCompliance(row()?.osCompliance);
 
