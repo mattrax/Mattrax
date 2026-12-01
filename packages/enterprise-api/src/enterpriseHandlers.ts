@@ -2203,9 +2203,28 @@ const webRequestFromRequest = (request: HttpServerRequest, origin: string) =>
     headers: headersFromRequest(request),
   });
 
+/**
+ * The auth service memoises one credential resolution per Web Request. Build
+ * that request once per server request so a tenant check and the step-up check
+ * a sensitive mutation performs right after it share the resolution instead of
+ * authenticating the same credential twice.
+ */
+const authWebRequests = new WeakMap<HttpServerRequest, Request>();
+
+const authWebRequest = (request: HttpServerRequest, origin: string) => {
+  let webRequest = authWebRequests.get(request);
+
+  if (!webRequest) {
+    webRequest = webRequestFromRequest(request, origin);
+    authWebRequests.set(request, webRequest);
+  }
+
+  return webRequest;
+};
+
 /** Authenticate with the original method, path and headers intact. */
 const requireUser = (auth: EnterpriseAuth["Service"], request: HttpServerRequest, origin: string) =>
-  auth.requireUser(webRequestFromRequest(request, origin));
+  auth.requireUser(authWebRequest(request, origin));
 
 /** Require a recent step-up for a sensitive action. */
 const requireStepUp = (
@@ -2213,7 +2232,7 @@ const requireStepUp = (
   request: HttpServerRequest,
   origin: string,
   action: StepUpAction,
-) => auth.requireStepUp(webRequestFromRequest(request, origin), action);
+) => auth.requireStepUp(authWebRequest(request, origin), action);
 
 /** Map a cutover failure onto the HTTP error the API schema declares. */
 const cutoverFailure = (error: TenantCutoverError) => {

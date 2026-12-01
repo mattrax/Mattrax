@@ -584,6 +584,55 @@ describe("native-router account authentication", () => {
     expect(new URL(request.url).pathname).toBe("/api/v1/%61ccount/api-tokens");
   });
 
+  it("resolves the credential once for a tenant mutation that also checks step-up", async () => {
+    const { handler, db } = await makeAuthHandler({ credential: "session", tenant: true });
+    const grant = await Effect.runPromise(
+      signStepUpGrant(authSecret, {
+        subjectId: "user-1",
+        email,
+        sessionId: "session-1",
+        action: "tenant-mfa-policy",
+        method: "totp",
+        expiresAtMillis: Date.now() + 60_000,
+      }),
+    );
+
+    // Warm the session descriptor so the mutation's only database reads are
+    // the credential resolution itself.
+    const primed = await handler(
+      new Request("http://localhost/api/v1/tenants/tenant-1/security", {
+        headers: sessionHeaders("GET"),
+      }),
+    );
+    expect(primed.status).toBe(200);
+
+    const originalFindFirst = db.query.account.findFirst;
+    let accountReads = 0;
+    db.query.account.findFirst = (args: any) => {
+      accountReads += 1;
+
+      return originalFindFirst(args);
+    };
+
+    try {
+      const response = await handler(
+        new Request("http://localhost/api/v1/tenants/tenant-1/security", {
+          method: "PATCH",
+          headers: jsonHeaders({ ...sessionHeaders("PATCH"), "x-mattrax-step-up": grant }),
+          body: JSON.stringify({ requireMfa: false }),
+        }),
+      );
+
+      expect(response.status).toBe(200);
+    } finally {
+      db.query.account.findFirst = originalFindFirst;
+    }
+
+    // requireTenant and requireStepUp authenticate from the same request, so
+    // the credential is resolved once rather than twice.
+    expect(accountReads).toBe(1);
+  });
+
   it("denies an MCP OAuth credential the webhook route its tools never expose", async () => {
     const { handler, db, rawOAuthToken } = await makeAuthHandler({
       credential: "oauth",
@@ -655,4 +704,35 @@ describe("native-router account authentication", () => {
     expect(db.store.mcp_oauth_connection[0]!.lastUsedAt).toEqual(connectionUsedAt);
   });
 
+  it("serves warm sessions without reading their context metadata again", async () => {
+    const { handler, db } = await makeAuthHandler({ credential: "session" });
+    const originalFindFirst = db.query.accountSessionContext.findFirst;
+    let contextReads = 0;
+    db.query.accountSessionContext.findFirst = (args: any) => {
+      contextReads += 1;
+
+      return originalFindFirst(args);
+    };
+
+    const listTokens = () =>
+      handler(
+        new Request("http://localhost/api/v1/account/api-tokens", {
+          headers: sessionHeaders("GET"),
+        }),
+      );
+
+    try {
+      expect((await listTokens()).status).toBe(200);
+      // The first request captures the descriptor.
+      expect(contextReads).toBe(1);
+
+      expect((await listTokens()).status).toBe(200);
+    } finally {
+      db.query.accountSessionContext.findFirst = originalFindFirst;
+    }
+
+    // Within the five-minute floor a warm session needs neither a read nor a
+    // write for its last-used timestamp.
+    expect(contextReads).toBe(1);
+  });
 });

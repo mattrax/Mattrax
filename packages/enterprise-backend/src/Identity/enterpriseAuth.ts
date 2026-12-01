@@ -621,7 +621,7 @@ export const makeEnterpriseAuthLive = (options: EnterpriseAuthOptions) =>
           };
         });
 
-      const requireUser = (requestLike: Request | { headers: HeadersRecord }) =>
+      const requireUserUncached = (requestLike: Request | { headers: HeadersRecord }) =>
         Effect.gen(function* () {
           const request = requestFrom(requestLike);
           const session = yield* resolveSession(request);
@@ -740,6 +740,32 @@ export const makeEnterpriseAuthLive = (options: EnterpriseAuthOptions) =>
             return yield* Effect.fail(new EnterpriseUnauthorized({ message: "Unauthenticated" }));
 
           return { user, session, apiToken, oauth };
+        });
+
+      /**
+       * A sensitive mutation authenticates twice in a row: the tenant check
+       * resolves the credential, then the step-up check resolves it again from
+       * the same headers. The API hands both checks the same `Request`, so
+       * memoise the resolution against that request object and replay it
+       * instead of repeating the session/token/account lookups.
+       */
+      const resolutions = new WeakMap<Request, ReturnType<typeof requireUserUncached>>();
+
+      const requireUser = (
+        requestLike: Request | { headers: HeadersRecord },
+      ): ReturnType<typeof requireUserUncached> =>
+        Effect.gen(function* () {
+          if (!(requestLike instanceof Request)) return yield* requireUserUncached(requestLike);
+
+          const cached = resolutions.get(requestLike);
+
+          if (cached) return yield* cached;
+
+          const resolution = yield* Effect.cached(requireUserUncached(requestLike));
+
+          resolutions.set(requestLike, resolution);
+
+          return yield* resolution;
         });
 
       const listMcpConnections = (request: Request) =>

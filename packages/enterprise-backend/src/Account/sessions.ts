@@ -47,6 +47,49 @@ const SessionRecord = Schema.Struct({
  */
 export const SESSION_CONTEXT_REFRESH_MILLIS = 5 * 60 * 1000;
 
+/**
+ * How many sessions one database handle remembers as recently captured. A warm
+ * session only needs its last-used time refreshed once per window, so the read
+ * that decides whether to write can be skipped entirely for the rest.
+ */
+const SESSION_CONTEXT_CACHE_LIMIT = 4096;
+
+/**
+ * Captured sessions, per database handle, with the instant they were recorded.
+ *
+ * Keying on the handle keeps isolated callers (tests, separate deployments)
+ * apart and lets a long-lived host share the cache across requests while a
+ * short-lived one simply starts empty. Entries older than the refresh window
+ * are ignored, and the map is bounded so a busy deployment cannot grow it
+ * without limit.
+ */
+const capturedSessions = new WeakMap<EnterpriseDb, Map<string, number>>();
+
+const recentlyCaptured = (db: EnterpriseDb, sessionId: string, atMillis: number) => {
+  const capturedAt = capturedSessions.get(db)?.get(sessionId);
+
+  return capturedAt !== undefined && atMillis - capturedAt < SESSION_CONTEXT_REFRESH_MILLIS;
+};
+
+const rememberCaptured = (db: EnterpriseDb, sessionId: string, atMillis: number) => {
+  let sessions = capturedSessions.get(db);
+
+  if (!sessions) {
+    sessions = new Map();
+    capturedSessions.set(db, sessions);
+  }
+
+  // Refresh insertion order so the oldest idle session is evicted first.
+  sessions.delete(sessionId);
+  sessions.set(sessionId, atMillis);
+
+  if (sessions.size <= SESSION_CONTEXT_CACHE_LIMIT) return;
+
+  const oldest = sessions.keys().next().value;
+
+  if (oldest !== undefined) sessions.delete(oldest);
+};
+
 const asMillis: (value: bigint | number) => number = Number;
 
 const asDate = (value: Date | string | number | null | undefined): Date | undefined => {
@@ -94,6 +137,11 @@ export const captureSessionContext = (
   Effect.gen(function* () {
     const now = input.now ?? new Date();
 
+    // A session captured within the window has nothing to do: the only write
+    // it could cause is a refresh the floor already excludes, so skip the read
+    // that would have to prove it.
+    if (recentlyCaptured(db, input.sessionId, now.getTime())) return { created: false };
+
     const existing = yield* db.query.accountSessionContext.findFirst({
       where: { sessionId: input.sessionId },
     });
@@ -110,6 +158,8 @@ export const captureSessionContext = (
         lastUsedAt: now,
       });
 
+      rememberCaptured(db, input.sessionId, now.getTime());
+
       return { created: true };
     }
 
@@ -122,11 +172,18 @@ export const captureSessionContext = (
     if (
       lastUsedAt === undefined ||
       now.getTime() - lastUsedAt.getTime() >= SESSION_CONTEXT_REFRESH_MILLIS
-    )
+    ) {
       yield* db
         .update(schema.accountSessionContext)
         .set({ lastUsedAt: now })
         .where(eq(schema.accountSessionContext.sessionId, input.sessionId));
+
+      rememberCaptured(db, input.sessionId, now.getTime());
+    } else {
+      // Align the cache with the stored timestamp so the refresh happens when
+      // the database would have decided it was due.
+      rememberCaptured(db, input.sessionId, lastUsedAt.getTime());
+    }
 
     return { created: false };
   });
