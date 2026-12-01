@@ -181,6 +181,12 @@ export const mergeEntraComplianceConfig = (
 
 /** A validation message for values a PATCH must reject rather than clamp. */
 export const entraComplianceConfigProblem = (patch: PatchEntraComplianceRequest): string | null => {
+  if (patch.platforms !== undefined && patch.platforms.length === 0)
+    return "Select at least one platform, or turn reporting off.";
+
+  if (patch.compliantHealthLevels !== undefined && patch.compliantHealthLevels.length === 0)
+    return "Select at least one health level that counts as compliant, or turn reporting off.";
+
   if (
     patch.gracePeriodMinutes !== undefined &&
     (!Number.isInteger(patch.gracePeriodMinutes) ||
@@ -394,9 +400,10 @@ export type EntraComplianceResult = {
 /**
  * Derive one device's Entra compliance result.
  *
- * Precedence: a retired device is non-compliant even if its last inventory
- * looked healthy; a platform the tenant did not enable (or Mattrax cannot
- * report) is not-applicable; a failing health or OS rule is non-compliant;
+ * Precedence: an unenrolled/unenrolling device is non-compliant even if its
+ * last inventory looked healthy; a platform the tenant did not enable (or
+ * Mattrax cannot report) is not-applicable; a failing health or OS rule is
+ * non-compliant;
  * missing evidence is unknown unless the tenant explicitly wants it blocked;
  * otherwise the device is compliant.
  *

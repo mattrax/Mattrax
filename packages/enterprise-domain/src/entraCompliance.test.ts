@@ -279,6 +279,10 @@ describe("Entra compliance transitions and config", () => {
   it("rejects invalid grace and interval values", () => {
     expect(entraComplianceConfigProblem({ gracePeriodMinutes: -1 })).toContain("Grace period");
     expect(entraComplianceConfigProblem({ syncIntervalMinutes: 1.5 })).toContain("Sync interval");
+    expect(entraComplianceConfigProblem({ platforms: [] })).toContain("at least one platform");
+    expect(entraComplianceConfigProblem({ compliantHealthLevels: [] })).toContain(
+      "at least one health level",
+    );
     expect(entraComplianceConfigProblem({})).toBeNull();
   });
 });

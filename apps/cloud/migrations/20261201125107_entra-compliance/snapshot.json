@@ -13381,6 +13381,20 @@
     },
     {
       "table": "entra_compliance_config",
+      "name": "locked_at",
+      "type": "datetime(3)",
+      "notNull": false,
+      "autoIncrement": false,
+      "default": null,
+      "onUpdateNow": false,
+      "onUpdateNowFsp": null,
+      "charSet": null,
+      "collation": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "entra_compliance_config",
       "name": "last_error",
       "type": "text",
       "notNull": false,
@@ -28064,26 +28078,6 @@
       "columns": [
         {
           "value": "device_id",
-          "isExpression": false
-        }
-      ],
-      "isUnique": false,
-      "using": null,
-      "algorithm": null,
-      "lock": null,
-      "nameExplicit": true,
-      "entityType": "indexes"
-    },
-    {
-      "table": "entra_compliance_device",
-      "name": "entra_compliance_device_organization_state_idx",
-      "columns": [
-        {
-          "value": "organization_id",
-          "isExpression": false
-        },
-        {
-          "value": "last_state",
           "isExpression": false
         }
       ],

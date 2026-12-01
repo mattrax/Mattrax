@@ -238,6 +238,7 @@ Webhooks stream selected events to your HTTPS endpoint.
 | `device.declaration_invalid` | A declaration first reports invalid                     |
 | `device.push_invalid_token`  | APNs rejects a token for the first time since success   |
 | `device.compliance_changed`  | Derived health level changes                            |
+| `device.entra_compliance_changed` | A device's Entra compliance result changed          |
 | `policy.deployment_failed`   | A policy applied but at least one APNs wake-up failed   |
 | `enrollment.attempt_failed`  | A public enrollment attempt failed                      |
 | `webhook.test`               | Sent by the test button                                 |

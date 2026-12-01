@@ -14922,6 +14922,7 @@ const createEnterpriseServiceImpl = ({
     patchEntraCompliance: (request, tenantId, payload) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
+        yield* requireStepUp(auth, request, origin, "sso-policy");
         const problem = entraComplianceConfigProblem(payload);
 
         if (problem) return yield* Effect.fail(new EnterpriseBadRequest({ message: problem }));
@@ -14935,7 +14936,9 @@ const createEnterpriseServiceImpl = ({
         yield* audit(ctx, "entra.compliance_updated", "entra", ctx.organization.id, {
           enabled: payload.enabled ?? null,
           platforms: payload.platforms ?? null,
+          compliantHealthLevels: payload.compliantHealthLevels ?? null,
           includeOsPolicy: payload.includeOsPolicy ?? null,
+          unknownIsNonCompliant: payload.unknownIsNonCompliant ?? null,
           gracePeriodMinutes: payload.gracePeriodMinutes ?? null,
           reportWebhook: payload.reportWebhook ?? null,
           reportWindowsGraph: payload.reportWindowsGraph ?? null,
@@ -14957,6 +14960,7 @@ const createEnterpriseServiceImpl = ({
     syncEntraCompliance: (request, tenantId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
+        yield* requireStepUp(auth, request, origin, "sso-policy");
 
         const outcome = yield* syncTenantEntraCompliance({
           db,
@@ -14969,7 +14973,13 @@ const createEnterpriseServiceImpl = ({
         if (outcome.status !== "ok") {
           yield* audit(ctx, "entra.compliance_sync_failed", "entra", ctx.organization.id, {
             message: outcome.message.slice(0, 500),
+            status: outcome.status,
           });
+
+          if (outcome.status === "locked")
+            return yield* Effect.fail(
+              new EnterpriseConflict({ message: outcome.message }),
+            );
 
           return yield* Effect.fail(new EnterpriseBadRequest({ message: outcome.message }));
         }

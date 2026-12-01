@@ -144,6 +144,12 @@ This is an application permission with admin consent. A missing permission
 surfaces as `ConsentRequired`; a device with no matching Entra object is
 recorded as a retryable failure rather than reported as compliant.
 
+Entra's `complianceExpirationDateTime` is read-only, so Mattrax cannot set a
+freshness deadline on the device object. The last reported state therefore
+persists until Intune or the tenant's compliance-partner policy expires it.
+A stale or disabled tenant is visible in the compliance audit trail and the
+settings status, not by an Entra-side expiry that Mattrax controls.
+
 ### Endpoints
 
 ```text

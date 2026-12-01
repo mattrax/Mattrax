@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import { and, asc, eq, gt } from "drizzle-orm";
+import { and, asc, eq, gt, isNull, lt, or } from "drizzle-orm";
 import {
   DEFAULT_ENTRA_COMPLIANCE_CONFIG,
   applyEntraComplianceGrace,
@@ -135,6 +135,54 @@ export const loadEntraComplianceConfig = (
     return { row: rows[0] ?? null, config: configFromRow(rows[0]) };
   });
 
+/** A crashed isolate must not wedge a tenant's reporting slot forever. */
+export const ENTRA_COMPLIANCE_LOCK_STALE_MS = 15 * 60_000;
+
+/**
+ * Claim the tenant's reporting slot. The read and conditional update are
+ * deliberately separate statements: the affected-row count is the authority,
+ * so two manual clicks or a manual click racing the sweep cannot both run.
+ */
+export const acquireEntraComplianceLock = (input: {
+  readonly db: EnterpriseDb;
+  readonly organizationId: string;
+  readonly now: Date;
+  readonly staleAfterMs?: number;
+}): Effect.Effect<"acquired" | "locked" | "missing", unknown> =>
+  Effect.gen(function* () {
+    const row = (yield* input.db
+      .select()
+      .from(s.entraComplianceConfig)
+      .where(eq(s.entraComplianceConfig.organizationId, input.organizationId))
+      .limit(1))[0];
+
+    if (!row) return "missing" as const;
+
+    const staleAfterMs = input.staleAfterMs ?? ENTRA_COMPLIANCE_LOCK_STALE_MS;
+    const cutoff = new Date(input.now.getTime() - staleAfterMs);
+
+    if (
+      row.lockedAt != null &&
+      new Date(row.lockedAt).getTime() > cutoff.getTime()
+    )
+      return "locked" as const;
+
+    const claimed = yield* input.db
+      .update(s.entraComplianceConfig)
+      .set({ lockedAt: input.now, updatedAt: input.now })
+      .where(
+        and(
+          eq(s.entraComplianceConfig.organizationId, input.organizationId),
+          or(
+            isNull(s.entraComplianceConfig.lockedAt),
+            lt(s.entraComplianceConfig.lockedAt, cutoff),
+          ),
+        ),
+      );
+
+    return claimed.affectedRows > 0 ? ("acquired" as const) : ("locked" as const);
+  });
+
 /** Persist a PATCH, creating the row when absent. */
 export const saveEntraComplianceConfig = (input: {
   readonly db: EnterpriseDb;
@@ -262,7 +310,10 @@ const evaluateTenantDevices = (input: {
   Effect.gen(function* () {
     const [snapshots, rules, stateByDevice] = yield* Effect.all(
       [
-        loadDeviceSnapshots(input.db, input.organizationId),
+        loadDeviceSnapshots(input.db, input.organizationId, undefined, {
+          includeApplications: false,
+          now: input.now,
+        }),
         loadOsPolicyRules(input.db, input.organizationId),
         loadDeviceState(input.db, input.organizationId),
       ],
@@ -375,10 +426,12 @@ export const entraComplianceCounts = (devices: ReadonlyArray<EntraComplianceDevi
   notApplicable: devices.filter((device) => device.reportedState === "not-applicable").length,
 });
 
+type DeliveryChannel = "graph" | "webhook";
+
 type DeliveryResult =
-  | { readonly status: "reported" }
-  | { readonly status: "skipped"; readonly reason: string }
-  | { readonly status: "failed"; readonly message: string };
+  | { readonly channel: DeliveryChannel; readonly status: "reported" }
+  | { readonly channel: DeliveryChannel; readonly status: "skipped"; readonly reason: string }
+  | { readonly channel: DeliveryChannel; readonly status: "failed"; readonly message: string };
 
 const auditEntraCompliance = (
   db: EnterpriseDb,
@@ -391,6 +444,7 @@ const auditEntraCompliance = (
     readonly previous: EntraComplianceState | null;
     readonly reasons: ReadonlyArray<{ readonly code: string }>;
     readonly now: Date;
+    readonly error?: string;
   },
 ): Effect.Effect<void, unknown> =>
   Effect.gen(function* () {
@@ -409,6 +463,7 @@ const auditEntraCompliance = (
             state: input.state,
             previous: input.previous,
             reasons: input.reasons.map((item) => item.code).slice(0, 20),
+            error: input.error?.slice(0, 500) ?? null,
           },
         },
         { createdAt: input.now },
@@ -419,13 +474,17 @@ const auditEntraCompliance = (
 
 const deliverGraph = (input: {
   readonly graph: EntraComplianceGraph | undefined;
-  readonly organizationId: string;
+  /** The tenant's Entra directory id, not the Mattrax organisation id. */
+  readonly azureTenantId: string;
   readonly device: EnterpriseDevice;
   readonly state: EntraComplianceState;
+  readonly duplicateClaim: boolean;
+  readonly now: Date;
 }): Effect.Effect<DeliveryResult> =>
   Effect.gen(function* () {
     if (!input.graph)
       return {
+        channel: "graph",
         status: "failed",
         message: "Microsoft Graph is not configured for this deployment.",
       } as const;
@@ -434,30 +493,44 @@ const deliverGraph = (input: {
 
     if (!entraDeviceId)
       return {
+        channel: "graph",
         status: "failed",
         message: "The Windows device has not reported an Entra device id.",
       } as const;
 
+    // Two Mattrax devices claiming one AAD device id would let either one
+    // overwrite the other's compliance. Refuse the ambiguous destination.
+    if (input.duplicateClaim)
+      return {
+        channel: "graph",
+        status: "failed",
+        message: "Another Mattrax device already claims this Entra device id.",
+      } as const;
+
     const match = yield* input.graph.findEntraDeviceByAzureAdDeviceId(
-      input.organizationId,
+      input.azureTenantId,
       entraDeviceId,
     );
 
     if (!match)
       return {
+        channel: "graph",
         status: "failed",
         message: "No Entra device object matches the reported AADDeviceID.",
       } as const;
 
-    yield* input.graph.setEntraDeviceCompliance(input.organizationId, match.id, {
+    yield* input.graph.setEntraDeviceCompliance(input.azureTenantId, match.id, {
       isCompliant: input.state === "compliant",
-      isManaged: true,
+      // An unenrolled device is still known to Entra for a while, but it is no
+      // longer managed by Mattrax; never keep the managed flag set.
+      isManaged: input.device.status === "enrolled",
     });
 
-    return { status: "reported" } as const;
+    return { channel: "graph", status: "reported" } as const;
   }).pipe(
     Effect.catch((error) =>
       Effect.succeed({
+        channel: "graph",
         status: "failed",
         message:
           "_tag" in error && typeof error._tag === "string"
@@ -481,6 +554,7 @@ const deliverWebhook = (input: {
   Effect.gen(function* () {
     if (!input.authSecret)
       return {
+        channel: "webhook",
         status: "skipped",
         reason: "No application secret is configured for webhooks.",
       } as const;
@@ -506,8 +580,9 @@ const deliverWebhook = (input: {
     );
 
     return deliveries.length > 0
-      ? ({ status: "reported" } as const)
+      ? ({ channel: "webhook", status: "reported" } as const)
       : ({
+          channel: "webhook",
           status: "skipped",
           reason: "No enabled webhook endpoint subscribes to compliance events.",
         } as const);
@@ -572,7 +647,11 @@ const writeDeviceState = (input: {
 
 export type EntraComplianceSyncOutcome =
   | ({ readonly status: "ok" } & EntraComplianceSyncResult)
-  | { readonly status: "disabled" | "not_configured"; readonly message: string };
+  | {
+      readonly status: "disabled" | "not_configured" | "locked";
+      readonly message: string;
+    }
+  | { readonly status: "error"; readonly message: string };
 
 /**
  * Evaluate one tenant and push only the devices whose reported state changed.
@@ -601,10 +680,27 @@ export const syncTenantEntraCompliance = (input: {
       .where(eq(s.ssoConfig.organizationId, input.organizationId))
       .limit(1);
 
-    if (!linked[0]?.azureTenantId?.trim())
+    const azureTenantId = linked[0]?.azureTenantId?.trim();
+
+    if (!azureTenantId)
       return {
         status: "not_configured",
         message: "Connect Microsoft Entra ID for this tenant before reporting compliance.",
+      } as const;
+
+    const lock = yield* acquireEntraComplianceLock({
+      db: input.db,
+      organizationId: input.organizationId,
+      now,
+    });
+
+    if (lock === "missing")
+      return { status: "disabled", message: "Entra compliance reporting is not configured." } as const;
+
+    if (lock === "locked")
+      return {
+        status: "locked",
+        message: "Entra compliance reporting is already running for this tenant.",
       } as const;
 
     const evaluated = yield* evaluateTenantDevices({
@@ -620,6 +716,16 @@ export const syncTenantEntraCompliance = (input: {
     let failed = 0;
     let skipped = 0;
 
+    // A duplicate AAD device id is ambiguous: updating either Mattrax device
+    // would let one fleet member overwrite another's Entra compliance state.
+    const claims = new Map<string, number>();
+
+    for (const item of evaluated) {
+      const entraDeviceId = item.device.entraDeviceId?.trim();
+
+      if (entraDeviceId) claims.set(entraDeviceId, (claims.get(entraDeviceId) ?? 0) + 1);
+    }
+
     for (const item of evaluated) {
       const previous = stateByDevice.get(item.device.id);
       const isTransition = entraComplianceStateChanged(
@@ -631,21 +737,28 @@ export const syncTenantEntraCompliance = (input: {
       // push. An explicit failure leaves lastState at the last success, so the
       // next run still sees a transition.
       if (!isTransition) {
-        // A grace window can start (or a recovery can clear it) without a
-        // push, because Entra still sees the previous reported state. Persist
-        // those clock changes so the next run uses the right window.
-        const clearGrace =
-          previous?.nonCompliantSince != null && item.status.state !== "non-compliant";
-        const startGrace =
-          previous?.nonCompliantSince == null && item.status.state === "non-compliant";
+        // The state Entra holds already matches, so no push is due. Still
+        // refresh diagnostics and any grace clock, otherwise the preview shows
+        // stale reasons and a recovered device keeps an old grace start.
+        if (previous) {
+          const clearGrace =
+            previous.nonCompliantSince != null && item.status.state !== "non-compliant";
 
-        if (previous && (clearGrace || startGrace))
           yield* input.db
             .update(s.entraComplianceDevice)
             .set({
-              nonCompliantSince: clearGrace ? null : now,
+              entraDeviceId: item.device.entraDeviceId?.trim() || null,
+              mappingStatus: item.status.mapping.status,
+              mappingMethod: item.status.mapping.method,
+              nonCompliantSince: clearGrace
+                ? null
+                : (previous.nonCompliantSince ??
+                  (item.status.state === "non-compliant" ? now : null)),
               lastEvaluatedState: item.status.state,
               lastReasons: item.status.reasons,
+              lastError: null,
+              attempts: 0,
+              nextAttemptAt: null,
               updatedAt: now,
             })
             .where(
@@ -654,6 +767,7 @@ export const syncTenantEntraCompliance = (input: {
                 eq(s.entraComplianceDevice.deviceId, item.device.id),
               ),
             );
+        }
 
         skipped++;
         continue;
@@ -680,9 +794,12 @@ export const syncTenantEntraCompliance = (input: {
         outcomes.push(
           yield* deliverGraph({
             graph: input.graph,
-            organizationId: input.organizationId,
+            azureTenantId,
             device: item.device,
             state: item.status.reportedState,
+            duplicateClaim:
+              (claims.get(item.device.entraDeviceId?.trim() ?? "") ?? 0) > 1,
+            now,
           }),
         );
 
@@ -706,10 +823,43 @@ export const syncTenantEntraCompliance = (input: {
         continue;
       }
 
-      const success = outcomes.some((outcome) => outcome.status === "reported");
-      const failure = outcomes.find((outcome) => outcome.status === "failed");
+      const successes = outcomes.filter((outcome) => outcome.status === "reported");
+      const failures = outcomes.filter((outcome) => outcome.status === "failed");
 
-      if (success) {
+      // Every enabled channel is part of the transition. A successful webhook
+      // must not hide a failed Graph update, or lastState would advance and the
+      // device would never be retried.
+      if (failures.length > 0) {
+        failed++;
+        const error = failures
+          .map((failure) => failure.channel + ": " + failure.message)
+          .join("; ");
+        yield* writeDeviceState({
+          db: input.db,
+          organizationId: input.organizationId,
+          deviceId: item.device.id,
+          device: item.device,
+          previous,
+          status: item.status,
+          evaluatedState: item.status.state,
+          nonCompliantSince:
+            previous?.nonCompliantSince ?? (item.status.state === "non-compliant" ? now : null),
+          now,
+          outcome: "failed",
+          error,
+        });
+        yield* auditEntraCompliance(input.db, {
+          organizationId: input.organizationId,
+          action: "entra.compliance_report_failed",
+          deviceId: item.device.id,
+          deviceName: item.device.name,
+          state: item.status.reportedState,
+          previous: previous?.lastState ?? null,
+          reasons: item.reasons,
+          now,
+          error,
+        });
+      } else if (successes.length > 0) {
         reported++;
         yield* writeDeviceState({
           db: input.db,
@@ -723,37 +873,10 @@ export const syncTenantEntraCompliance = (input: {
             previous?.nonCompliantSince ?? (item.status.state === "non-compliant" ? now : null),
           now,
           outcome: "reported",
-          ...(failure && "message" in failure ? { error: failure.message } : {}),
         });
         yield* auditEntraCompliance(input.db, {
           organizationId: input.organizationId,
           action: "entra.compliance_reported",
-          deviceId: item.device.id,
-          deviceName: item.device.name,
-          state: item.status.reportedState,
-          previous: previous?.lastState ?? null,
-          reasons: item.reasons,
-          now,
-        });
-      } else if (failure) {
-        failed++;
-        yield* writeDeviceState({
-          db: input.db,
-          organizationId: input.organizationId,
-          deviceId: item.device.id,
-          device: item.device,
-          previous,
-          status: item.status,
-          evaluatedState: item.status.state,
-          nonCompliantSince:
-            previous?.nonCompliantSince ?? (item.status.state === "non-compliant" ? now : null),
-          now,
-          outcome: "failed",
-          error: failure.message,
-        });
-        yield* auditEntraCompliance(input.db, {
-          organizationId: input.organizationId,
-          action: "entra.compliance_report_failed",
           deviceId: item.device.id,
           deviceName: item.device.name,
           state: item.status.reportedState,
@@ -775,6 +898,7 @@ export const syncTenantEntraCompliance = (input: {
       .update(s.entraComplianceConfig)
       .set({
         lastRunAt: now,
+        lockedAt: null,
         lastError: null,
         nextSyncAt,
         lastCounts: {
@@ -803,7 +927,7 @@ export const syncTenantEntraCompliance = (input: {
 
         yield* input.db
           .update(s.entraComplianceConfig)
-          .set({ lastError: message, updatedAt: input.now ?? new Date() })
+          .set({ lockedAt: null, lastError: message, updatedAt: input.now ?? new Date() })
           .where(eq(s.entraComplianceConfig.organizationId, input.organizationId))
           .pipe(Effect.catch(() => Effect.void));
 
@@ -812,7 +936,7 @@ export const syncTenantEntraCompliance = (input: {
           message,
         });
 
-        return { status: "disabled", message } as const;
+        return { status: "error", message } as const;
       }),
     ),
   );

@@ -40,7 +40,7 @@ export const enterpriseIdentityApi = HttpApiGroup.make("EnterpriseIdentity")
   )
   .add(
     HttpApiEndpoint.patch("patchEntraCompliance", "/v1/tenants/:tenantId/identity/compliance", {
-      error: EnterpriseTenantWriteErrors,
+      error: [...EnterpriseTenantWriteErrors, ...EnterpriseStepUpRequired],
       params: TenantParam,
       payload: PatchEntraComplianceRequest,
       success: EntraComplianceStatusResponse,

@@ -83,6 +83,7 @@ export const rowDeviceHealth = (
       readonly hasSecureToken?: boolean | null;
     }> | null;
     readonly localAccountHealthEnabled?: boolean;
+    readonly now?: Date;
   } = {},
 ) =>
   deriveDeviceHealth({
@@ -107,6 +108,7 @@ export const rowDeviceHealth = (
     lostModeEnabled: options.lostModeEnabled ?? null,
     localAccounts: options.localAccounts ?? null,
     localAccountHealthEnabled: options.localAccountHealthEnabled,
+    ...(options.now ? { now: options.now } : {}),
   });
 
 export type DeviceDashboardSnapshot = {
@@ -125,7 +127,7 @@ export const loadDeviceSnapshots = (
   db: EnterpriseDb,
   organizationId: string,
   candidates?: ReadonlyArray<typeof s.device.$inferSelect>,
-  options: { readonly includeApplications?: boolean } = {},
+  options: { readonly includeApplications?: boolean; readonly now?: Date } = {},
 ): Effect.Effect<DeviceDashboardSnapshot[], unknown> =>
   Effect.gen(function* () {
     const rows = candidates
@@ -254,6 +256,7 @@ export const loadDeviceSnapshots = (
           lostModeEnabled: lostModeByDevice.get(row.id) ?? null,
           localAccounts: localAccountsByDevice.get(row.id) ?? null,
           localAccountHealthEnabled: organizationRow[0]?.localAccountHealthEnabled,
+          ...(options.now ? { now: options.now } : {}),
         },
       ),
       applications: applicationsByDevice.get(row.id) ?? [],

@@ -10,6 +10,7 @@ CREATE TABLE `entra_compliance_config` (
 	`report_windows_graph` boolean NOT NULL DEFAULT true,
 	`sync_interval_minutes` int NOT NULL DEFAULT 60,
 	`last_run_at` datetime(3),
+	`locked_at` datetime(3),
 	`last_error` text,
 	`next_sync_at` datetime(3),
 	`last_counts` json,
@@ -38,7 +39,6 @@ CREATE TABLE `entra_compliance_device` (
 );
 --> statement-breakpoint
 CREATE INDEX `entra_compliance_device_device_idx` ON `entra_compliance_device` (`device_id`);--> statement-breakpoint
-CREATE INDEX `entra_compliance_device_organization_state_idx` ON `entra_compliance_device` (`organization_id`,`last_state`);--> statement-breakpoint
 ALTER TABLE `entra_compliance_config` ADD CONSTRAINT `entra_compliance_config_organization_id_organization_id_fkey` FOREIGN KEY (`organization_id`) REFERENCES `organization`(`id`) ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE `entra_compliance_device` ADD CONSTRAINT `entra_compliance_device_organization_id_organization_id_fkey` FOREIGN KEY (`organization_id`) REFERENCES `organization`(`id`) ON DELETE CASCADE;--> statement-breakpoint
-ALTER TABLE `entra_compliance_device` ADD CONSTRAINT `entra_compliance_device_device_id_device_id_fkey` FOREIGN KEY (`device_id`) REFERENCES `device`(`id`) ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE `entra_compliance_device` ADD CONSTRAINT `entra_compliance_device_device_id_device_id_fkey` FOREIGN KEY (`device_id`) REFERENCES `device`(`id`) ON DELETE CASCADE;

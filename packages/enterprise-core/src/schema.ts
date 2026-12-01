@@ -1875,6 +1875,8 @@ export const entraComplianceConfig = mysqlTable("entra_compliance_config", {
   /** Scheduled evaluation cadence in minutes. Zero disables scheduled runs. */
   syncIntervalMinutes: int("sync_interval_minutes").notNull().default(60),
   lastRunAt: timestamp("last_run_at"),
+  /** Set while a scheduled or manual run owns the tenant's reporting slot. */
+  lockedAt: timestamp("locked_at"),
   lastError: text("last_error"),
   nextSyncAt: timestamp("next_sync_at"),
   lastCounts: json("last_counts"),
@@ -1938,11 +1940,6 @@ export const entraComplianceDevice = mysqlTable(
     // Covers the foreign key to device; the primary key starts with the
     // organisation, so it cannot serve this FK.
     index("entra_compliance_device_device_idx").on(table.deviceId),
-    // Preview and counts read the tenant's rows in one scan.
-    index("entra_compliance_device_organization_state_idx").on(
-      table.organizationId,
-      table.lastState,
-    ),
   ],
 );
 

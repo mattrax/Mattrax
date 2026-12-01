@@ -180,10 +180,12 @@ describe("Entra compliance reporting", () => {
     const first = await run(syncTenantEntraCompliance({ db, organizationId: "org-1", graph, now }));
 
     expect(first).toMatchObject({ status: "ok", evaluated: 1, changed: 1, reported: 1, failed: 0 });
-    expect(calls).toEqual([{ tenantId: "org-1", deviceId: "aad-device-1" }]);
+    expect(calls).toEqual([
+      { tenantId: "11111111-1111-1111-1111-111111111111", deviceId: "aad-device-1" },
+    ]);
     expect(patches).toEqual([
       {
-        tenantId: "org-1",
+        tenantId: "11111111-1111-1111-1111-111111111111",
         objectId: "entra-object-1",
         isCompliant: true,
         isManaged: true,
@@ -221,7 +223,7 @@ describe("Entra compliance reporting", () => {
     );
 
     expect(outcome).toMatchObject({ changed: 1, reported: 1 });
-    expect(patches.at(-1)).toMatchObject({ isCompliant: false, isManaged: true });
+    expect(patches.at(-1)).toMatchObject({ isCompliant: false, isManaged: false });
     expect(db.store.entra_compliance_device[0]!.lastState).toBe("non-compliant");
   });
 
@@ -314,7 +316,10 @@ describe("Entra compliance reporting", () => {
     const scheduled = await run(runScheduledEntraCompliance({ db, graph, now, concurrency: 1 }));
 
     expect(scheduled).toMatchObject({ due: 2, succeeded: 2 });
-    expect(calls.map((call) => call.tenantId).sort()).toEqual(["org-1", "org-2"]);
+    expect(calls.map((call) => call.tenantId).sort()).toEqual([
+      "11111111-1111-1111-1111-111111111111",
+      "11111111-1111-1111-1111-111111111111",
+    ]);
     expect(
       db.store.entra_compliance_device.filter((row: any) => row.organizationId === "org-1"),
     ).toHaveLength(1);
@@ -372,6 +377,116 @@ describe("Entra compliance reporting", () => {
     expect(afterGrace).toMatchObject({ reported: 1 });
     expect(db.store.entra_compliance_device[0]!.lastState).toBe("non-compliant");
     expect(patches).toHaveLength(2);
+  });
+
+  it("fails closed when the tenant has no Entra tenant id", async () => {
+    const db = makeDb();
+    // Config only; no sso_config row.
+    configure(db, "org-1");
+    db.store.sso_config.length = 0;
+    device(db, "org-1");
+    const { graph, calls } = fakeGraph();
+
+    const outcome = await run(
+      syncTenantEntraCompliance({ db, organizationId: "org-1", graph, now }),
+    );
+
+    expect(outcome).toMatchObject({ status: "not_configured" });
+    expect(calls).toEqual([]);
+  });
+
+  it("refuses an AAD device id claimed by another Mattrax device", async () => {
+    const db = makeDb();
+    configure(db, "org-1");
+    device(db, "org-1");
+    device(db, "org-1", { id: "device-2", name: "Second", serial: "SERIAL-2" });
+    const { graph, patches } = fakeGraph();
+
+    const outcome = await run(
+      syncTenantEntraCompliance({ db, organizationId: "org-1", graph, now }),
+    );
+
+    expect(outcome).toMatchObject({ status: "ok", failed: 2, reported: 0 });
+    expect(patches).toEqual([]);
+    for (const row of db.store.entra_compliance_device)
+      expect(row.lastError).toContain("already claims");
+  });
+
+  it("keeps the transition open when Graph fails but the webhook succeeds", async () => {
+    const db = makeDb();
+    configure(db, "org-1", { reportWindowsGraph: true, reportWebhook: true });
+    device(db, "org-1");
+    db.store.webhook_endpoint.push({
+      id: "webhook-1",
+      organizationId: "org-1",
+      url: "https://hooks.example.com/entra",
+      secret: "sealed",
+      secretPrefix: "whsec_test",
+      description: null,
+      eventFilters: [ENTRA_COMPLIANCE_WEBHOOK_EVENT],
+      enabled: true,
+      lastDeliveryAt: null,
+      lastDeliveryStatus: null,
+      consecutiveFailures: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const failing = fakeGraph({ failure: true });
+
+    const first = await run(
+      syncTenantEntraCompliance({
+        db,
+        organizationId: "org-1",
+        graph: failing.graph,
+        authSecret: "test-secret",
+        now,
+      }),
+    );
+
+    expect(first).toMatchObject({ status: "ok", failed: 1, reported: 0 });
+    expect(db.store.entra_compliance_device[0]!.lastState).toBeUndefined();
+    expect(db.store.entra_compliance_device[0]!.attempts).toBe(1);
+    expect(db.store.entra_compliance_device[0]!.lastError).toContain("graph:");
+    expect(db.store.webhook_delivery).toHaveLength(1);
+
+    const succeeding = fakeGraph();
+    const retried = await run(
+      syncTenantEntraCompliance({
+        db,
+        organizationId: "org-1",
+        graph: succeeding.graph,
+        authSecret: "test-secret",
+        now: new Date(now.getTime() + 31_000),
+      }),
+    );
+
+    expect(retried).toMatchObject({ status: "ok", failed: 0, reported: 1 });
+    expect(db.store.entra_compliance_device[0]).toMatchObject({
+      lastState: "compliant",
+      attempts: 0,
+      lastError: null,
+    });
+  });
+
+  it("locks a tenant while a run owns the slot and takes over a stale lock", async () => {
+    const db = makeDb();
+    configure(db, "org-1");
+    device(db, "org-1");
+    const { graph, patches } = fakeGraph();
+
+    db.store.entra_compliance_config[0]!.lockedAt = now;
+    const locked = await run(
+      syncTenantEntraCompliance({ db, organizationId: "org-1", graph, now }),
+    );
+    expect(locked).toMatchObject({ status: "locked" });
+    expect(patches).toEqual([]);
+
+    db.store.entra_compliance_config[0]!.lockedAt = new Date(now.getTime() - 16 * 60_000);
+    const acquired = await run(
+      syncTenantEntraCompliance({ db, organizationId: "org-1", graph, now }),
+    );
+    expect(acquired).toMatchObject({ status: "ok", reported: 1 });
+    expect(db.store.entra_compliance_config[0]!.lockedAt).toBeNull();
   });
 
   it("publishes a transition to a subscribed webhook and stays quiet when unchanged", async () => {
