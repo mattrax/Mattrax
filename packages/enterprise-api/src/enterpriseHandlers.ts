@@ -580,6 +580,7 @@ import { DEFAULT_EMAIL_FROM } from "@mattrax/email";
 import { EMAIL_CODE_TTL_MS, emailCodeHash, generateEmailCode } from "@mattrax/enterprise-backend";
 import {
   dashboardReportInfo,
+  deviceQueryNeedsApplications,
   listDashboardReportRuns,
   loadDashboardReportDocument,
   loadDeviceSnapshots,
@@ -8345,11 +8346,19 @@ const createEnterpriseServiceImpl = ({
 
   const deviceOrder = (filters: DeviceSearchFilters) => {
     const column = deviceOrderColumn(filters.sort);
+    const descending = filters.direction === "desc";
 
-    const primary = filters.direction === "desc" ? desc(column) : asc(column);
+    const primary = descending ? desc(column) : asc(column);
 
-    // A stable tiebreaker keeps offset pagination deterministic.
-    return [primary, asc(schema.device.id)];
+    // Match the tiebreaker to the primary direction. The name, lastSeenAt and
+    // enrolledAt sorts have an `(organization_id, <column>)` composite, and
+    // InnoDB appends the primary key ascending, so a backward scan yields
+    // `<column> DESC, id DESC`. A stable tiebreaker also keeps offset
+    // pagination deterministic. Status (`(organization_id, status, name)`)
+    // and activation (no index) cannot use this path yet.
+    const tiebreak = descending ? desc(schema.device.id) : asc(schema.device.id);
+
+    return [primary, tiebreak];
   };
 
   /** Load group memberships for a page of devices in one query (avoids N+1). */
@@ -19328,6 +19337,23 @@ const createEnterpriseServiceImpl = ({
                 );
           }),
         );
+
+        // The device may already exist when the public page is submitted (a
+        // re-enrolment or a late answer). Apply the answers now, on this write
+        // path, so a device read never has to write them.
+        const [existingDevice] = yield* db
+          .select({ id: schema.device.id, serial: schema.device.serial })
+          .from(schema.device)
+          .where(
+            and(
+              eq(schema.device.organizationId, enrollment.organizationId),
+              eq(schema.device.serial, serial),
+            ),
+          )
+          .limit(1);
+
+        if (existingDevice)
+          yield* claimEnrollmentAnswers(db, enrollment.organizationId, [existingDevice]);
 
         yield* writeSystemAudit(db, {
           organizationId: enrollment.organizationId,
@@ -30372,12 +30398,8 @@ const createEnterpriseServiceImpl = ({
 
         const ids = rows.map((row) => row.id);
 
-        // Claiming enrollment answers writes `device_attribute` rows, so it must
-        // finish before the attribute read. Setup and Android state are
-        // independent of both and of each other, so they share its wave.
-        const [, appleByDevice, androidByDevice] = yield* Effect.all(
+        const [appleByDevice, androidByDevice] = yield* Effect.all(
           [
-            queryEffect(claimEnrollmentAnswers(db, ctx.organization.id, rows)),
             queryEffect(deviceSetupStateFor(ids)),
             queryEffect(androidDeviceAccessFor(ctx.organization.id, ids)),
           ],
@@ -30416,7 +30438,13 @@ const createEnterpriseServiceImpl = ({
           // apps) behave identically everywhere.
           const candidates = yield* db.select().from(schema.device).where(where);
 
-          const matches = (yield* loadDeviceSnapshots(db, ctx.organization.id, candidates)).filter(
+          // Health/status views do not read installed applications; only a
+          // rule that filters on `application` needs that inventory.
+          const matches = (
+            yield* loadDeviceSnapshots(db, ctx.organization.id, candidates, {
+              includeApplications: deviceQueryNeedsApplications(filters.query),
+            })
+          ).filter(
             (snapshot) =>
               evaluateDeviceQuery(
                 filters.query,
@@ -30459,21 +30487,17 @@ const createEnterpriseServiceImpl = ({
                 ? a - b
                 : String(a).localeCompare(String(b), undefined, { numeric: true });
 
-            return comparison * direction || left.row.id.localeCompare(right.row.id);
+            return (
+              comparison * direction ||
+              left.row.id.localeCompare(right.row.id) * direction
+            );
           });
           const page = matches.slice(filters.offset, filters.offset + filters.limit);
           const pageIds = page.map((snapshot) => snapshot.row.id);
 
-          const [groups, , setup, androidByDevice] = yield* Effect.all(
+          const [groups, setup, androidByDevice] = yield* Effect.all(
             [
               queryEffect(deviceGroupsFor(ctx.organization.id, pageIds)),
-              queryEffect(
-                claimEnrollmentAnswers(
-                  db,
-                  ctx.organization.id,
-                  page.map((snapshot) => snapshot.row),
-                ),
-              ),
               queryEffect(deviceSetupStateFor(pageIds)),
               queryEffect(androidDeviceAccessFor(ctx.organization.id, pageIds)),
             ],
@@ -30549,18 +30573,17 @@ const createEnterpriseServiceImpl = ({
 
             return (
               (a - b) * direction ||
-              left.name.localeCompare(right.name, undefined, { numeric: true }) ||
-              left.id.localeCompare(right.id)
+              left.name.localeCompare(right.name, undefined, { numeric: true }) * direction ||
+              left.id.localeCompare(right.id) * direction
             );
           });
 
           const page = matches.slice(filters.offset, filters.offset + filters.limit);
           const pageIds = page.map((row) => row.id);
 
-          const [groups, , androidByDevice] = yield* Effect.all(
+          const [groups, androidByDevice] = yield* Effect.all(
             [
               queryEffect(deviceGroupsFor(ctx.organization.id, pageIds)),
-              queryEffect(claimEnrollmentAnswers(db, ctx.organization.id, page)),
               queryEffect(androidDeviceAccessFor(ctx.organization.id, pageIds)),
             ],
             { concurrency: "unbounded" },
@@ -30613,9 +30636,7 @@ const createEnterpriseServiceImpl = ({
 
         const ids = rows.map((row) => row.id);
 
-        // Groups, health and setup state are independent reads; claiming
-        // enrollment answers is a write that the attribute read depends on.
-        const [groups, declarations, , setup, androidByDevice, localAccounts] = yield* Effect.all(
+        const [groups, declarations, setup, androidByDevice, localAccounts] = yield* Effect.all(
           [
             queryEffect(deviceGroupsFor(ctx.organization.id, ids)),
             queryEffect(
@@ -30624,7 +30645,6 @@ const createEnterpriseServiceImpl = ({
                 .from(schema.deviceDeclaration)
                 .where(inArray(schema.deviceDeclaration.deviceId, ids)),
             ),
-            queryEffect(claimEnrollmentAnswers(db, ctx.organization.id, rows)),
             queryEffect(deviceSetupStateFor(ids)),
             queryEffect(androidDeviceAccessFor(ctx.organization.id, ids)),
             queryEffect(deviceLocalAccountsFor(ids)),
@@ -31603,7 +31623,13 @@ const createEnterpriseServiceImpl = ({
         if (filters.query) {
           const candidates = yield* db.select().from(schema.device).where(where);
 
-          const matches = (yield* loadDeviceSnapshots(db, ctx.organization.id, candidates)).filter(
+          // Health/status views do not read installed applications; only a
+          // rule that filters on `application` needs that inventory.
+          const matches = (
+            yield* loadDeviceSnapshots(db, ctx.organization.id, candidates, {
+              includeApplications: deviceQueryNeedsApplications(filters.query),
+            })
+          ).filter(
             (snapshot) =>
               evaluateDeviceQuery(
                 filters.query,
@@ -31646,7 +31672,10 @@ const createEnterpriseServiceImpl = ({
                 ? a - b
                 : String(a).localeCompare(String(b), undefined, { numeric: true });
 
-            return comparison * direction || left.row.id.localeCompare(right.row.id);
+            return (
+              comparison * direction ||
+              left.row.id.localeCompare(right.row.id) * direction
+            );
           });
           rows = matches.slice(0, DEVICE_EXPORT_MAX_ROWS + 1).map((snapshot) => snapshot.row);
         } else {
@@ -31665,8 +31694,6 @@ const createEnterpriseServiceImpl = ({
           ctx.organization.id,
           exportedRows.map((row) => row.id),
         );
-
-        yield* claimEnrollmentAnswers(db, ctx.organization.id, exportedRows);
 
         const definitions = yield* listAttributeDefinitions(db, ctx.organization.id);
 
@@ -31820,7 +31847,6 @@ const createEnterpriseServiceImpl = ({
 
         const bypassCode = secrets.find((secret) => secret.kind === "activation_lock_bypass_code");
 
-        yield* claimEnrollmentAnswers(db, ctx.organization.id, [row]);
         const attributes = yield* loadDeviceAttributes(db, ctx.organization.id, [row.id]);
 
         // The lock screen default lives in the device's effective policy, so
@@ -33510,8 +33536,6 @@ const createEnterpriseServiceImpl = ({
 
         if (!row)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Device not found" }));
-
-        yield* claimEnrollmentAnswers(db, ctx.organization.id, [row]);
 
         return yield* resolveEffectivePolicyForDevice(
           db,
