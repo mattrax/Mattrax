@@ -3,6 +3,7 @@ import { Data, Effect, Layer, Schedule, Stream } from "effect";
 import {
   FetchHttpClient,
   HttpClient,
+  HttpClientError,
   HttpClientRequest,
   HttpRouter,
   HttpServerResponse,
@@ -295,8 +296,17 @@ export const fetchAppleByodDiscoveryHop = (
 
     // Read through the body cap instead of `response.text`: the endpoint is
     // tenant-selected, so the stream is abandoned as soon as it crosses the
-    // limit and no unbounded string is ever materialised.
-    const bounded = yield* readBoundedBody(response, APPLE_BYOD_DISCOVERY_MAX_BODY_BYTES);
+    // limit and no unbounded string is ever materialised. A body-less response
+    // (204/205/304 or a manual redirect) has no stream to read, which is the
+    // same empty body `response.text` used to return.
+    const body = response.stream.pipe(
+      Stream.catchIf(
+        (error) =>
+          HttpClientError.isHttpClientError(error) && error.reason._tag === "EmptyBodyError",
+        () => Stream.empty,
+      ),
+    );
+    const bounded = yield* readBoundedBody({ stream: body }, APPLE_BYOD_DISCOVERY_MAX_BODY_BYTES);
 
     if (!bounded.ok)
       return yield* Effect.fail(
@@ -323,6 +333,9 @@ export const fetchAppleByodDiscoveryHop = (
     Effect.retry({
       schedule: Schedule.exponential(APPLE_BYOD_DISCOVERY_RETRY_BASE_DELAY_MS),
       times: options.retryAttempts ?? APPLE_BYOD_DISCOVERY_RETRY_ATTEMPTS,
+      // An oversized or unreadable body is deterministic for this hop; retrying
+      // it only multiplies the allocation the cap is meant to bound.
+      while: (error) => error.reason !== "body",
     }),
     Effect.timeoutOrElse({
       duration: timeoutMs,

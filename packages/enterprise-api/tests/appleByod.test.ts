@@ -904,6 +904,102 @@ describe("Apple BYOD discovery probe", () => {
     expect(report.ok).toBe(true);
   });
 
+  it("treats a body-less response as empty diagnostics", async () => {
+    const fetchImpl = (async () =>
+      new Response(null, {
+        status: 204,
+        headers: { "content-type": "application/json" },
+      })) satisfies typeof globalThis.fetch;
+
+    const hop = await Effect.runPromise(
+      fetchAppleByodDiscoveryHop(discoveryUrl("b.example"), {
+        timeoutMs: 1_000,
+        retryAttempts: 0,
+      }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetchImpl)),
+    );
+
+    expect(hop).toEqual({
+      status: 204,
+      location: undefined,
+      contentType: "application/json",
+      text: "",
+    });
+  });
+
+  it("accepts a discovery body at exactly the byte cap", async () => {
+    const fetchImpl = (async () =>
+      new Response("x".repeat(APPLE_BYOD_DISCOVERY_MAX_BODY_BYTES), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })) satisfies typeof globalThis.fetch;
+
+    const hop = await Effect.runPromise(
+      fetchAppleByodDiscoveryHop(discoveryUrl("b.example"), {
+        timeoutMs: 1_000,
+        retryAttempts: 0,
+      }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetchImpl)),
+    );
+
+    expect(hop.text).toHaveLength(APPLE_BYOD_DISCOVERY_MAX_BODY_BYTES);
+  });
+
+  it("cancels the response stream once the byte cap is crossed", async () => {
+    let pulls = 0;
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls += 1;
+        controller.enqueue(new Uint8Array(1_024).fill(120));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const fetchImpl = (async () =>
+      new Response(stream, {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })) satisfies typeof globalThis.fetch;
+
+    const error = await Effect.runPromise(
+      Effect.flip(
+        fetchAppleByodDiscoveryHop(discoveryUrl("b.example"), {
+          timeoutMs: 1_000,
+          retryAttempts: 0,
+        }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetchImpl)),
+      ),
+    );
+
+    await Promise.resolve();
+
+    expect(error).toMatchObject({ reason: "body" });
+    expect(cancelled).toBe(true);
+    // 64 KiB at 1 KiB per pull; an abandoned stream must not keep pulling.
+    expect(pulls).toBeLessThan(128);
+  });
+
+  it("does not retry a deterministic oversized body", async () => {
+    let calls = 0;
+    const fetchImpl = (async () => {
+      calls += 1;
+
+      return new Response("x".repeat(APPLE_BYOD_DISCOVERY_MAX_BODY_BYTES + 1), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) satisfies typeof globalThis.fetch;
+
+    await Effect.runPromise(
+      Effect.flip(
+        fetchAppleByodDiscoveryHop(discoveryUrl("b.example"), {
+          timeoutMs: 1_000,
+        }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetchImpl)),
+      ),
+    );
+
+    expect(calls).toBe(1);
+  });
+
   it("abandons a discovery body before it exceeds the byte cap", async () => {
     const fetchImpl = (async () =>
       new Response(
