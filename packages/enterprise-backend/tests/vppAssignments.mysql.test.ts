@@ -82,6 +82,25 @@ describe.skipIf(!process.env.TEST_MYSQL_URL)("user VPP assignment constraints", 
     await expect(insert("user-2", "alice@example.com")).rejects.toThrow(/Duplicate entry/);
   });
 
+  it("lets only one of two concurrent assigns win for one Apple Account", async () => {
+    const results = await Promise.allSettled([
+      insert("user-1", "alice@example.com"),
+      insert("user-2", "alice@example.com"),
+    ]);
+
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    expect(results.filter((result) => result.status === "rejected")).toHaveLength(1);
+    expect(
+      Number(
+        (
+          await fixture.query<RowDataPacket[]>(
+            "SELECT COUNT(*) AS count FROM user_vpp_assignment",
+          )
+        )[0]?.count,
+      ),
+    ).toBe(1);
+  });
+
   it("allows reassignment after the previous row is revoked", async () => {
     await insert("user-1", "alice@example.com");
     await fixture.query(
