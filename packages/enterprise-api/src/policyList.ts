@@ -284,6 +284,14 @@ export const isDeclarableAppleKind = (kind: string) => {
     case "certificate":
     case "declaration":
       return true;
+    case "osUpdate": {
+      const parsed = parseConfigurationKind(kind);
+
+      return (
+        parsed.type === "osUpdate" &&
+        (parsed.platform === "macos" || parsed.platform === "ios" || parsed.platform === "ipados")
+      );
+    }
     default:
       return false;
   }

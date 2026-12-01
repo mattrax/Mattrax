@@ -1098,6 +1098,8 @@ const declarationTypeFor = (row: PolicyConfigurationRow): string | null => {
 
       return Schema.is(Schema.String)(kind) ? kind : null;
     }
+    case "osUpdate":
+      return APPLE_SOFTWARE_UPDATE_ENFORCEMENT_TYPE;
 
     default:
       return null;
@@ -1119,6 +1121,22 @@ export const configurationServerToken = async (
   row: PolicyConfigurationRow,
   context: Pick<DeclarationContext, "origin" | "deviceToken">,
 ): Promise<string> => {
+  // An OS-update rule's deferral deadline is derived from the policy's save
+  // time, which is not part of the configuration JSON. The token must include
+  // it or saving an unchanged rule would not move the deadline on the device.
+  if (isOsUpdateConfigurationKind(row.kind)) {
+    const updatedAt =
+      row.updatedAt instanceof Date
+        ? row.updatedAt.toISOString()
+        : row.updatedAt === undefined
+          ? ""
+          : String(row.updatedAt);
+
+    return (
+      await sha256Hex([row.hash, row.policyId, row.kind, updatedAt].join("\u0000"))
+    ).toUpperCase();
+  }
+
   if (isLegacyKind(row.kind)) {
     return (
       await sha256Hex(
@@ -1309,6 +1327,27 @@ export const buildConfigurationDeclaration = async (
         Identifier: identifier,
         ServerToken: serverToken,
         Payload: isJsonObject(payload) ? payload : {},
+      };
+    }
+    case "osUpdate": {
+      const rule = osPolicyRuleFromConfiguration({
+        kind: row.kind,
+        data: row.data,
+        updatedAt: row.updatedAt ?? new Date(0),
+      });
+
+      // Only an enforcing Apple rule produces a declaration. A warn/off rule
+      // still exists so compliance and the policy page describe it, but it
+      // changes no device.
+      const declaration = appleSoftwareUpdateEnforcementDeclaration(rule);
+
+      if (!declaration) return null;
+
+      return {
+        Type: type,
+        Identifier: identifier,
+        ServerToken: serverToken,
+        Payload: declaration.Payload,
       };
     }
 

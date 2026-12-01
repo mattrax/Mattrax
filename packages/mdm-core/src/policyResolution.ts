@@ -108,6 +108,8 @@ export type PolicyResolutionConfiguration = {
   /** Full configuration payload. Delivery needs it to build declarations. */
   readonly data?: Schema.Json;
   readonly hash?: string;
+  /** When the providing policy was last saved. */
+  readonly updatedAt?: Date | string;
 };
 
 export type PolicyResolutionGroup = {
@@ -222,6 +224,8 @@ export type ResolvedConfiguration = {
   readonly userGroupNames?: ReadonlyArray<string>;
   readonly data?: Schema.Json;
   readonly hash?: string;
+  /** When the providing policy was last saved; anchors OS deferral windows. */
+  readonly updatedAt?: Date | string;
 };
 
 export type ContributingPolicy = {
@@ -507,6 +511,9 @@ export const resolveEffectivePolicy = (input: PolicyResolutionInput): EffectiveP
       groupNames: winner.groups.map((group) => group.name),
       data: winner.configuration.data,
       hash: winner.configuration.hash,
+      ...(winner.configuration.updatedAt !== undefined
+        ? { updatedAt: winner.configuration.updatedAt }
+        : {}),
     });
 
     // A direct winner is stronger than every group candidate regardless of
@@ -717,6 +724,9 @@ export const resolveEffectivePolicy = (input: PolicyResolutionInput): EffectiveP
       userGroupNames: winner.userGroups.map((group) => group.name),
       data: winner.configuration.data,
       hash: winner.configuration.hash,
+      ...(winner.configuration.updatedAt !== undefined
+        ? { updatedAt: winner.configuration.updatedAt }
+        : {}),
     };
 
     if (deviceKinds.has(kind)) {

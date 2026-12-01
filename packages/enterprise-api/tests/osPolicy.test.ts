@@ -898,3 +898,103 @@ describe("ScheduleOSUpdate device action", () => {
     ).toHaveLength(2);
   });
 });
+
+describe("OS policy migration and per-device compliance", () => {
+  it("reads a legacy tenant row until the first save and migrates it then", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    db.store.tenant_os_policy.push({
+      organizationId: tenant.id,
+      platform: "macos",
+      minimumVersion: "14.6",
+      enforcement: "enforce",
+      deferralDays: 5,
+      updatedAt: now,
+    });
+
+    const before = await runEffect(service.getTenantOsPolicy(request(headers), tenant.id));
+
+    expect(findPlatform(before, "macos")).toMatchObject({
+      minimumVersion: "14.6",
+      enforcement: "enforce",
+    });
+
+    const saved = await runEffect(
+      service.patchTenantOsPolicy(request(headers), tenant.id, {
+        platforms: [{ platform: "ios", minimumVersion: "18.1", enforcement: "warn" }],
+      }),
+    );
+
+    expect(findPlatform(saved, "macos").minimumVersion).toBe("14.6");
+    expect(findPlatform(saved, "ios").minimumVersion).toBe("18.1");
+
+    const policy = db.store.policy.find(
+      (row: any) => row.organizationId === tenant.id && row.systemKey === "os-updates",
+    );
+
+    expect(policy).toBeTruthy();
+    const kinds = db.store.configuration
+      .filter((row: any) => row.policyId === policy!.id)
+      .map((row: any) => row.kind)
+      .sort();
+
+    expect(kinds).toEqual([
+      "mttx.apple.osUpdate.ios",
+      "mttx.apple.osUpdate.macos",
+    ]);
+  });
+
+  it("computes compliance from each device's effective policy", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    seedDevice(db, tenant.id, {
+      id: "mac-old",
+      proto: "apple",
+      osEdition: "macOS",
+      osVersion: "14.5",
+    });
+    seedDevice(db, tenant.id, {
+      id: "mac-new",
+      proto: "apple",
+      osEdition: "macOS",
+      osVersion: "15.1",
+    });
+
+    db.store.policy.push({
+      id: "policy-os",
+      organizationId: tenant.id,
+      name: "macOS 15",
+      notes: null,
+      priority: 10,
+      systemKey: null,
+      enabled: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.configuration.push({
+      policyId: "policy-os",
+      kind: "mttx.apple.osUpdate.macos",
+      scope: "device",
+      data: { minimumVersion: "15.0", enforcement: "warn", deferralDays: 0 },
+      hash: "hash-os",
+    });
+    db.store.device_policy.push(
+      { deviceId: "mac-old", policyId: "policy-os", mode: "include" },
+      { deviceId: "mac-new", policyId: "policy-os", mode: "include" },
+    );
+
+    const fleet = await runEffect(service.getOsFleet(request(headers), tenant.id));
+    const macos = findPlatform(fleet, "macos");
+
+    expect(macos.counts).toMatchObject({ total: 2, belowMinimum: 1, compliant: 1 });
+    expect(macos.behind.map((row: any) => row.id)).toEqual(["mac-old"]);
+  });
+});

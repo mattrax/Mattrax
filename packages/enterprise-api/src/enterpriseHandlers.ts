@@ -421,9 +421,11 @@ import {
   issueScepChallenge,
   loadGroupHierarchyEdges,
   loadPolicyScopeResolutionInput,
+  loadTenantPolicyResolutionInputs,
   planCommandQueueing,
   previewDynamicGroup,
   replayWebhookDelivery as redeliverWebhook,
+  resolveEffectivePolicy,
   resolveEffectivePolicyForDevice,
   resolveGroupScope,
   resolvePolicyScope,
@@ -7080,25 +7082,178 @@ const createEnterpriseServiceImpl = ({
   };
 
   /**
-   * Every persisted platform rule for one tenant. A missing platform is simply
-   * absent from the result; callers use `completeOsPolicy` to add defaults.
+   * Every platform rule on the tenant's default OS-update policy.
+   *
+   * The settings page reads and writes this policy. A missing platform is
+   * simply absent; callers use `completeOsPolicy` to add defaults. Rules on
+   * other policies are intentionally not merged here: the settings page is a
+   * shortcut over one policy, and per-device compliance resolves whatever
+   * policy actually reaches the device.
    */
   const loadOsPolicyRules = (organizationId: string) =>
-    Effect.map(
-      queryEffect(
+    Effect.gen(function* () {
+      const [systemPolicy] = yield* db
+        .select({ id: schema.policy.id })
+        .from(schema.policy)
+        .where(
+          and(
+            eq(schema.policy.organizationId, organizationId),
+            eq(schema.policy.systemKey, OS_UPDATE_SYSTEM_POLICY_KEY),
+          ),
+        )
+        .limit(1);
+
+      // Before the first settings save, a tenant that predates the policy
+      // model still has its rules in `tenant_os_policy`. Reading them keeps
+      // the page honest during a rolling deploy; the first save migrates them
+      // into the default policy (and the SQL migration does it eagerly).
+      if (!systemPolicy) {
+        const legacy = yield* queryEffect(
+          db
+            .select({
+              platform: schema.tenantOsPolicy.platform,
+              minimumVersion: schema.tenantOsPolicy.minimumVersion,
+              enforcement: schema.tenantOsPolicy.enforcement,
+              deferralDays: schema.tenantOsPolicy.deferralDays,
+              updatedAt: schema.tenantOsPolicy.updatedAt,
+            })
+            .from(schema.tenantOsPolicy)
+            .where(eq(schema.tenantOsPolicy.organizationId, organizationId)),
+        );
+
+        if (legacy.length > 0) return legacy.map(osPolicyRuleFromRow);
+      }
+
+      const rows = yield* queryEffect(
         db
           .select({
-            platform: schema.tenantOsPolicy.platform,
-            minimumVersion: schema.tenantOsPolicy.minimumVersion,
-            enforcement: schema.tenantOsPolicy.enforcement,
-            deferralDays: schema.tenantOsPolicy.deferralDays,
-            updatedAt: schema.tenantOsPolicy.updatedAt,
+            kind: schema.configuration.kind,
+            data: schema.configuration.data,
+            updatedAt: schema.policy.updatedAt,
           })
-          .from(schema.tenantOsPolicy)
-          .where(eq(schema.tenantOsPolicy.organizationId, organizationId)),
-      ),
-      (rows) => rows.map(osPolicyRuleFromRow),
-    );
+          .from(schema.configuration)
+          .innerJoin(schema.policy, eq(schema.policy.id, schema.configuration.policyId))
+          .where(
+            and(
+              eq(schema.policy.organizationId, organizationId),
+              eq(schema.policy.systemKey, OS_UPDATE_SYSTEM_POLICY_KEY),
+            ),
+          ),
+      );
+
+      return rows.flatMap((row) => {
+        const rule = osPolicyRuleFromConfiguration({
+          kind: row.kind,
+          data: row.data,
+          updatedAt: row.updatedAt,
+        });
+
+        return rule ? [rule] : [];
+      });
+    });
+
+  /**
+   * Find or create the tenant's default OS-update policy.
+   *
+   * The unique `(organizationId, systemKey)` index makes concurrent settings
+   * saves converge on one row; the re-read returns whichever writer won.
+   */
+  const ensureOsUpdatePolicy = (organizationId: string, timestamp: Date) =>
+    Effect.gen(function* () {
+      const [existing] = yield* db
+        .select({ id: schema.policy.id })
+        .from(schema.policy)
+        .where(
+          and(
+            eq(schema.policy.organizationId, organizationId),
+            eq(schema.policy.systemKey, OS_UPDATE_SYSTEM_POLICY_KEY),
+          ),
+        )
+        .limit(1);
+
+      if (existing) return existing.id;
+
+      const policyId = PolicyId.make();
+
+      yield* db
+        .insert(schema.policy)
+        .values({
+          id: policyId,
+          organizationId,
+          name: OS_UPDATE_SYSTEM_POLICY_NAME,
+          notes:
+            "Edited by Settings → OS updates. Assign this policy or add the same configuration kinds to another policy to scope rules to devices.",
+          priority: 0,
+          enabled: true,
+          systemKey: OS_UPDATE_SYSTEM_POLICY_KEY,
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        })
+        .onDuplicateKeyUpdate({ set: { systemKey: OS_UPDATE_SYSTEM_POLICY_KEY } });
+
+      const [created] = yield* db
+        .select({ id: schema.policy.id })
+        .from(schema.policy)
+        .where(
+          and(
+            eq(schema.policy.organizationId, organizationId),
+            eq(schema.policy.systemKey, OS_UPDATE_SYSTEM_POLICY_KEY),
+          ),
+        )
+        .limit(1);
+
+      if (!created) throw new Error("The OS update policy could not be created");
+
+      // Carry rows from the pre-policy model into the new policy. The SQL
+      // migration does this eagerly; doing it here too keeps an older tenant
+      // working when the migration could not run before the deploy.
+      const legacy = yield* db
+        .select({
+          platform: schema.tenantOsPolicy.platform,
+          minimumVersion: schema.tenantOsPolicy.minimumVersion,
+          enforcement: schema.tenantOsPolicy.enforcement,
+          deferralDays: schema.tenantOsPolicy.deferralDays,
+        })
+        .from(schema.tenantOsPolicy)
+        .where(eq(schema.tenantOsPolicy.organizationId, organizationId));
+
+      for (const row of legacy) {
+        const kind = osUpdateConfigurationKind(row.platform);
+        const data = osUpdateConfigurationFromRule(row);
+        const hash = yield* hashJson(data);
+
+        yield* db
+          .insert(schema.configuration)
+          .values({ policyId: created.id, kind, scope: "device", data, hash })
+          .onDuplicateKeyUpdate({ set: { data, hash, scope: "device" } });
+      }
+
+      return created.id;
+    });
+
+  /**
+   * The OS-update rules a device's effective policy provides.
+   *
+   * A rule is keyed by platform, so a device only uses the rule for its own
+   * family. The deferral window is anchored to the providing policy's save
+   * time, exactly as delivery uses it.
+   */
+  const osPolicyRulesFromConfigurations = (
+    configurations: ReadonlyArray<{
+      readonly kind: string;
+      readonly data?: unknown;
+      readonly updatedAt?: Date | string;
+    }>,
+  ): ReadonlyArray<OsPolicyRule> =>
+    configurations.flatMap((configuration) => {
+      const rule = osPolicyRuleFromConfiguration({
+        kind: configuration.kind,
+        data: configuration.data,
+        updatedAt: configuration.updatedAt ?? new Date(0),
+      });
+
+      return rule ? [rule] : [];
+    });
 
   /** Per-device compliance, using the same rules and feed as the fleet page. */
   const osComplianceFor = (
@@ -23796,7 +23951,12 @@ const createEnterpriseServiceImpl = ({
         // audit trail records it as an OS-update action.
         if (body.osUpdateMechanism === "ddm-software-update") {
           const platform = osPolicyPlatformForDevice(deviceActionInput);
-          const rules = yield* loadOsPolicyRules(ctx.organization.id);
+          const effective = yield* resolveEffectivePolicyForDevice(db, device);
+          const effectiveRules = osPolicyRulesFromConfigurations(effective.configurations);
+          // Devices that predate the policy model still follow their tenant's
+          // default rule until the next save migrates it.
+          const fallbackRules = effectiveRules.length > 0 ? [] : yield* loadOsPolicyRules(ctx.organization.id);
+          const rules = effectiveRules.length > 0 ? effectiveRules : fallbackRules;
           const rule = platform
             ? (rules.find((entry) => entry.platform === platform) ?? null)
             : null;
@@ -25937,6 +26097,12 @@ const createEnterpriseServiceImpl = ({
         const existing = yield* loadOsPolicyRules(ctx.organization.id);
         const timestamp = now();
         const seen = new Set<OsPolicyPlatform>();
+        const writes: Array<{
+          readonly platform: OsPolicyPlatform;
+          readonly minimumVersion: string | null;
+          readonly enforcement: "off" | "warn" | "enforce";
+          readonly deferralDays: number;
+        }> = [];
 
         for (const entry of payload.platforms) {
           if (seen.has(entry.platform))
@@ -25984,24 +26150,45 @@ const createEnterpriseServiceImpl = ({
               }),
             );
 
+          writes.push({
+            platform: entry.platform,
+            minimumVersion,
+            enforcement,
+            deferralDays,
+          });
+        }
+
+        if (writes.length > 0) {
+          const policyId = yield* ensureOsUpdatePolicy(ctx.organization.id, timestamp);
+
+          // Saving any platform restarts the default policy's deferral window,
+          // because the policy's updatedAt is the anchor every rule uses.
           yield* db
-            .insert(schema.tenantOsPolicy)
-            .values({
-              organizationId: ctx.organization.id,
-              platform: entry.platform,
-              minimumVersion,
-              enforcement,
-              deferralDays,
-              updatedAt: timestamp,
-            })
-            .onDuplicateKeyUpdate({
-              set: {
-                minimumVersion,
-                enforcement,
-                deferralDays,
-                updatedAt: timestamp,
-              },
-            });
+            .update(schema.policy)
+            .set({ updatedAt: timestamp })
+            .where(
+              and(
+                eq(schema.policy.id, policyId),
+                eq(schema.policy.organizationId, ctx.organization.id),
+              ),
+            );
+
+          for (const write of writes) {
+            const kind = osUpdateConfigurationKind(write.platform);
+            const data = osUpdateConfigurationFromRule(write);
+            const hash = yield* hashJson(data);
+
+            yield* db
+              .insert(schema.configuration)
+              .values({
+                policyId,
+                kind,
+                scope: "device",
+                data,
+                hash,
+              })
+              .onDuplicateKeyUpdate({ set: { data, hash, scope: "device" } });
+          }
         }
 
         yield* audit(ctx, "tenant.os_policy_updated", "organization", ctx.organization.id, {
@@ -26015,71 +26202,119 @@ const createEnterpriseServiceImpl = ({
         const ctx = yield* requireTenant(request, tenantId);
         const at = now();
 
-        const [rules, softwareUpdates, buckets] = yield* Effect.all(
+        const [rules, softwareUpdates, tenantInputs, deviceRows] = yield* Effect.all(
           [
             loadOsPolicyRules(ctx.organization.id),
             loadSoftwareUpdates(),
-            // Distribution is aggregated in SQL. Loading one row per distinct
-            // (platform, edition, version) keeps the fleet page independent of
-            // fleet size; the only per-device query is the bounded "behind"
-            // list below.
+            loadTenantPolicyResolutionInputs(db, ctx.organization.id),
+            // Compliance follows the device's effective policy, so every
+            // device is resolved against the same tenant-wide input graph.
+            // Grouping happens in memory; a SQL bucket cannot carry the rule
+            // that applies to the devices inside it.
             queryEffect(
               db
                 .select({
+                  id: schema.device.id,
+                  name: schema.device.name,
                   proto: schema.device.proto,
                   osEdition: schema.device.osEdition,
                   osVersion: schema.device.osVersion,
-                  // The model resolves iPhone/iPadOS when the marketing name is
-                  // missing, so the bucket must carry it.
                   model: schema.device.model,
-                  // DDM reports a pending update separately from the installed
-                  // version; grouping by it keeps the bucket status honest.
                   osUpdateInstallState: schema.device.osUpdateInstallState,
                   osUpdatePendingVersion: schema.device.osUpdatePendingVersion,
-                  value: count(),
+                  lastSeenAt: schema.device.lastSeenAt,
                 })
                 .from(schema.device)
-                .where(eq(schema.device.organizationId, ctx.organization.id))
-                .groupBy(
-                  schema.device.proto,
-                  schema.device.osEdition,
-                  schema.device.osVersion,
-                  schema.device.model,
-                  schema.device.osUpdateInstallState,
-                  schema.device.osUpdatePendingVersion,
-                ),
+                .where(eq(schema.device.organizationId, ctx.organization.id)),
             ),
           ],
           { concurrency: "unbounded" },
         );
 
-        const evaluated = buckets.flatMap((bucket) => {
-          const platform = osPolicyPlatformForDevice({
-            proto: bucket.proto,
-            osEdition: bucket.osEdition,
-            osVersion: bucket.osVersion,
-            model: bucket.model,
-            osUpdateInstallState: bucket.osUpdateInstallState,
-            osUpdatePendingVersion: bucket.osUpdatePendingVersion,
+        const deviceEvaluations = deviceRows.map((device) => {
+          const platform = osPolicyPlatformForDevice(device);
+          const input = tenantInputs.inputFor(device.id);
+          const effective = input
+            ? resolveEffectivePolicy({ ...input, channel: "device" })
+            : null;
+          const deviceRules = osPolicyRulesFromConfigurations(effective?.configurations ?? []);
+          // A tenant that predates the policy model keeps its default rule
+          // until the next save migrates it into the default policy.
+          const rulesForDevice = deviceRules.length > 0 ? deviceRules : rules;
+          const info = platform
+            ? osComplianceFor(device, rulesForDevice, softwareUpdates.catalog, at)
+            : null;
+
+          return { device, platform, info, rules: rulesForDevice };
+        });
+
+        type FleetBucket = {
+          readonly proto: "apple" | "win" | "android";
+          readonly osEdition: string | null;
+          readonly osVersion: string | null;
+          readonly model: string | null;
+          readonly osUpdateInstallState: string | null;
+          readonly osUpdatePendingVersion: string | null;
+          readonly rules: ReadonlyArray<OsPolicyRule>;
+          value: number;
+        };
+
+        const bucketMap = new Map<string, FleetBucket>();
+
+        for (const evaluation of deviceEvaluations) {
+          if (!evaluation.platform || !evaluation.info) continue;
+
+          const rule = evaluation.rules.find(
+            (entry) => entry.platform === evaluation.platform,
+          );
+          const ruleKey = rule
+            ? [
+                rule.platform,
+                rule.minimumVersion ?? "",
+                rule.enforcement,
+                rule.deferralDays,
+                rule.updatedAt.toISOString(),
+              ].join(":")
+            : "none";
+          const device = evaluation.device;
+          const key = JSON.stringify([
+            device.proto,
+            device.osEdition,
+            device.osVersion,
+            device.model,
+            device.osUpdateInstallState,
+            device.osUpdatePendingVersion,
+            ruleKey,
+          ]);
+          const existing = bucketMap.get(key);
+
+          if (existing) {
+            existing.value += 1;
+            continue;
+          }
+
+          bucketMap.set(key, {
+            proto: device.proto,
+            osEdition: device.osEdition,
+            osVersion: device.osVersion,
+            model: device.model,
+            osUpdateInstallState: device.osUpdateInstallState,
+            osUpdatePendingVersion: device.osUpdatePendingVersion,
+            rules: evaluation.rules,
+            value: 1,
           });
+        }
+
+        const buckets = [...bucketMap.values()];
+
+        const evaluated = buckets.flatMap((bucket) => {
+          const platform = osPolicyPlatformForDevice(bucket);
 
           if (!platform) return [];
 
-          const info = osComplianceFor(
-            {
-              proto: bucket.proto,
-              osEdition: bucket.osEdition,
-              osVersion: bucket.osVersion,
-              model: bucket.model,
-              osUpdateInstallState: bucket.osUpdateInstallState,
-              osUpdatePendingVersion: bucket.osUpdatePendingVersion,
-            },
-            rules,
-            softwareUpdates.catalog,
-            at,
-          );
+          const info = osComplianceFor(bucket, bucket.rules, softwareUpdates.catalog, at);
 
-          return [{ bucket, platform, info, count: Number(bucket.value) || 0 }];
+          return [{ bucket, platform, info, count: bucket.value }];
         });
 
         // Families Apple supports but Mattrax deliberately does not manage
@@ -26087,29 +26322,14 @@ const createEnterpriseServiceImpl = ({
         // says how many devices are outside the policy.
         const unsupportedByFamily = new Map<string, number>();
 
-        for (const bucket of buckets) {
-          if (
-            osPolicyPlatformForDevice({
-              proto: bucket.proto,
-              osEdition: bucket.osEdition,
-              osVersion: bucket.osVersion,
-              model: bucket.model,
-            })
-          )
-            continue;
+        for (const evaluation of deviceEvaluations) {
+          if (evaluation.platform) continue;
 
-          const family = unsupportedAppleOsPolicyFamily({
-            proto: bucket.proto,
-            osEdition: bucket.osEdition,
-            osVersion: bucket.osVersion,
-          });
+          const family = unsupportedAppleOsPolicyFamily(evaluation.device);
 
           if (!family) continue;
 
-          unsupportedByFamily.set(
-            family,
-            (unsupportedByFamily.get(family) ?? 0) + (Number(bucket.value) || 0),
-          );
+          unsupportedByFamily.set(family, (unsupportedByFamily.get(family) ?? 0) + 1);
         }
 
         const unsupported = {
@@ -26173,14 +26393,6 @@ const createEnterpriseServiceImpl = ({
 
         const BEHIND_LIMIT = 100;
 
-        const protoForPlatform: Record<OsPolicyPlatform, "apple" | "win" | "android"> = {
-          macos: "apple",
-          ios: "apple",
-          ipados: "apple",
-          windows: "win",
-          android: "android",
-        };
-
         const platforms = yield* Effect.forEach(
           OS_POLICY_PLATFORMS,
           (platform) =>
@@ -26239,99 +26451,28 @@ const createEnterpriseServiceImpl = ({
                 return -(compareVersionStrings(left.version, right.version) ?? 0);
               });
 
-              // Only actionable versions are worth a per-device query. Unknown
-              // versions stay in the distribution but are not "behind".
-              const behindVersions = [
-                ...new Set(
-                  platformBuckets
-                    .filter(
-                      (entry) =>
-                        entry.info.status === "below-minimum" ||
-                        entry.info.status === "update-available",
-                    )
-                    .map((entry) => entry.bucket.osVersion ?? null),
-                ),
-              ].slice(0, 40);
+              // Compliance already knows each device's own rule, so the
+              // behind list is a filter over the resolved evaluations rather
+              // than a second SQL pass that would use a tenant-wide rule.
+              const behindDevices = deviceEvaluations
+                .filter(
+                  (evaluation) =>
+                    evaluation.platform === platform &&
+                    (evaluation.info?.status === "below-minimum" ||
+                      evaluation.info?.status === "update-available"),
+                )
+                .sort(
+                  (left, right) =>
+                    (left.info ? osComplianceRank(left.info.status) : 0) -
+                      (right.info ? osComplianceRank(right.info.status) : 0) ||
+                    left.device.name.localeCompare(right.device.name),
+                )
+                .slice(0, BEHIND_LIMIT + 1);
 
-              let behindRows: ReadonlyArray<{
-                readonly id: string;
-                readonly name: string;
-                readonly proto: "apple" | "win" | "android";
-                readonly osVersion: string | null;
-                readonly osEdition: string | null;
-                readonly model: string | null;
-                readonly osUpdateInstallState: string | null;
-                readonly osUpdatePendingVersion: string | null;
-                readonly lastSeenAt: Date;
-              }> = [];
-
-              // Constrain the per-device query to the platform family in SQL.
-              // iOS, iPadOS and macOS share the apple transport, so a shared
-              // `proto = apple` limit lets a large iPhone fleet starve an iPad
-              // (or a Mac) out of its own behind list.
-              const familyCondition =
-                platform === "macos"
-                  ? or(
-                      like(schema.device.osEdition, "mac%"),
-                      and(
-                        isNull(schema.device.osEdition),
-                        or(like(schema.device.model, "%mac%"), isNull(schema.device.model)),
-                      ),
-                    )
-                  : platform === "ios"
-                    ? or(
-                        like(schema.device.osEdition, "ios%"),
-                        like(schema.device.osEdition, "iphone%"),
-                        and(
-                          isNull(schema.device.osEdition),
-                          or(
-                            like(schema.device.model, "iphone%"),
-                            like(schema.device.model, "ipod%"),
-                          ),
-                        ),
-                      )
-                    : platform === "ipados"
-                      ? or(
-                          like(schema.device.osEdition, "ipad%"),
-                          and(isNull(schema.device.osEdition), like(schema.device.model, "ipad%")),
-                        )
-                      : undefined;
-
-              if (behindVersions.length > 0) {
-                const versionCondition = or(
-                  ...behindVersions.map((version) =>
-                    version === null
-                      ? isNull(schema.device.osVersion)
-                      : eq(schema.device.osVersion, version),
-                  ),
-                );
-
-                behindRows = yield* queryEffect(
-                  db
-                    .select({
-                      id: schema.device.id,
-                      name: schema.device.name,
-                      proto: schema.device.proto,
-                      osVersion: schema.device.osVersion,
-                      osEdition: schema.device.osEdition,
-                      model: schema.device.model,
-                      osUpdateInstallState: schema.device.osUpdateInstallState,
-                      osUpdatePendingVersion: schema.device.osUpdatePendingVersion,
-                      lastSeenAt: schema.device.lastSeenAt,
-                    })
-                    .from(schema.device)
-                    .where(
-                      and(
-                        eq(schema.device.organizationId, ctx.organization.id),
-                        eq(schema.device.proto, protoForPlatform[platform]),
-                        versionCondition,
-                        familyCondition,
-                      ),
-                    )
-                    .orderBy(asc(schema.device.name))
-                    .limit(BEHIND_LIMIT + 1),
-                );
-              }
+              const behindRows = behindDevices.map((evaluation) => evaluation.device);
+              const behindByDeviceId = new Map(
+                behindDevices.map((evaluation) => [evaluation.device.id, evaluation] as const),
+              );
 
               // The fallback mechanism depends on the device delivery mode,
               // which is not on the device projection above. Behind lists are
@@ -26365,11 +26506,10 @@ const createEnterpriseServiceImpl = ({
 
               const behind = behindRows
                 .flatMap((row) => {
-                  // iOS and iPadOS share the apple proto, so the edition must
-                  // match the platform bucket rather than the transport.
-                  if (osPolicyPlatformForDevice(row) !== platform) return [];
+                  const evaluation = behindByDeviceId.get(row.id);
+                  const info = evaluation?.info;
 
-                  const info = osComplianceFor(row, rules, softwareUpdates.catalog, at);
+                  if (!info) return [];
 
                   if (info.status !== "below-minimum" && info.status !== "update-available")
                     return [];
@@ -26390,7 +26530,8 @@ const createEnterpriseServiceImpl = ({
                       installState: row.osUpdateInstallState,
                       updateMechanism: appleOsUpdateMechanism({
                         device: row,
-                        rule,
+                        rule:
+                          evaluation?.rules.find((entry) => entry.platform === platform) ?? null,
                         declarationMode: apple?.declarationMode ?? null,
                         enrollmentMode: apple?.enrollmentMode ?? null,
                       }),
@@ -33679,7 +33820,7 @@ const createEnterpriseServiceImpl = ({
         const apple = joined.apple ?? undefined;
         const android = joined.android ?? undefined;
 
-        const [secrets, autopilotRows, groups, softwareUpdates, osPolicyRules] = yield* Effect.all(
+        const [secrets, autopilotRows, groups, softwareUpdates] = yield* Effect.all(
           [
             queryEffect(
               db
@@ -33716,7 +33857,6 @@ const createEnterpriseServiceImpl = ({
             ),
             queryEffect(deviceGroupsFor(ctx.organization.id, [row.id])),
             loadSoftwareUpdates(),
-            loadOsPolicyRules(ctx.organization.id),
           ],
           { concurrency: "unbounded" },
         );
@@ -33853,7 +33993,11 @@ const createEnterpriseServiceImpl = ({
             : null,
           lockScreenDelivery,
           osUpdate: softwareUpdateFor(row, softwareUpdates.catalog),
-          osCompliance: osComplianceFor(row, osPolicyRules, softwareUpdates.catalog),
+          osCompliance: osComplianceFor(
+            row,
+            osPolicyRulesFromConfigurations(effective.configurations),
+            softwareUpdates.catalog,
+          ),
           attributes: attributes.get(row.id),
           groups: groups.get(row.id) ?? [],
           recoveryKeyEscrowed: Boolean(recoveryKey),

@@ -249,6 +249,8 @@ export const loadPolicyResolutionInput = (
       );
     });
 
+    const policyUpdatedAt = new Map(policies.map((policy) => [policy.id, policy.updatedAt]));
+
     return {
       deviceId: device.id,
       groups,
@@ -272,13 +274,318 @@ export const loadPolicyResolutionInput = (
         knownPolicyIds.has(assignment.policyId),
       ),
       policies,
-      configurations: resolvedConfigurations,
+      configurations: resolvedConfigurations.map((configuration) => ({
+        ...configuration,
+        updatedAt: policyUpdatedAt.get(configuration.policyId) ?? new Date(0),
+      })),
     };
   });
 
+
+
+/**
+ * Load the tenant's whole assignment graph once and resolve any device from it.
+ *
+ * Fleet-wide compliance cannot afford one resolution query set per device. The
+ * rows are read in a fixed number of bulk queries, then each device's slice is
+ * assembled in memory and passed to the same pure resolver delivery uses, so a
+ * bulk answer cannot drift from a check-in.
+ */
+export type TenantPolicyResolutionInputs = {
+  readonly devices: ReadonlyArray<{ readonly id: string }>;
+  readonly inputFor: (deviceId: string) => Parameters<typeof resolveEffectivePolicy>[0] | null;
+};
+
+export const loadTenantPolicyResolutionInputs = (
+  db: EnterpriseDb,
+  organizationId: string,
+): Effect.Effect<TenantPolicyResolutionInputs, unknown> =>
+  Effect.gen(function* () {
+    const deviceRows = yield* db
+      .select({ id: s.device.id })
+      .from(s.device)
+      .where(eq(s.device.organizationId, organizationId));
+    const groupRows = yield* db
+      .select({ id: s.enterpriseGroup.id, name: s.enterpriseGroup.name })
+      .from(s.enterpriseGroup)
+      .where(eq(s.enterpriseGroup.organizationId, organizationId));
+    const userGroupRows = yield* db
+      .select({ id: s.userGroup.id, name: s.userGroup.name })
+      .from(s.userGroup)
+      .where(eq(s.userGroup.organizationId, organizationId));
+    const policyRows = yield* db
+      .select()
+      .from(s.policy)
+      .where(eq(s.policy.organizationId, organizationId));
+    const configurationRows = yield* db
+      .select({
+        policyId: s.configuration.policyId,
+        kind: s.configuration.kind,
+        scope: s.configuration.scope,
+        data: s.configuration.data,
+        hash: s.configuration.hash,
+      })
+      .from(s.configuration)
+      .innerJoin(s.policy, eq(s.policy.id, s.configuration.policyId))
+      .where(eq(s.policy.organizationId, organizationId));
+    const groupDeviceRows = yield* db
+      .select({ groupId: s.groupDevice.groupId, deviceId: s.groupDevice.deviceId })
+      .from(s.groupDevice)
+      .innerJoin(s.enterpriseGroup, eq(s.enterpriseGroup.id, s.groupDevice.groupId))
+      .where(eq(s.enterpriseGroup.organizationId, organizationId));
+    const groupExclusionRows = yield* db
+      .select({
+        groupId: s.groupExclusion.groupId,
+        target: s.groupExclusion.target,
+        targetId: s.groupExclusion.targetId,
+      })
+      .from(s.groupExclusion)
+      .innerJoin(s.enterpriseGroup, eq(s.enterpriseGroup.id, s.groupExclusion.groupId))
+      .where(eq(s.enterpriseGroup.organizationId, organizationId));
+    const deviceAssignmentRows = yield* db
+      .select({
+        deviceId: s.devicePolicy.deviceId,
+        policyId: s.devicePolicy.policyId,
+        mode: s.devicePolicy.mode,
+      })
+      .from(s.devicePolicy)
+      .innerJoin(s.device, eq(s.device.id, s.devicePolicy.deviceId))
+      .where(eq(s.device.organizationId, organizationId));
+    const userLinks = yield* db
+      .select({
+        deviceId: s.deviceUser.deviceId,
+        userId: s.user.id,
+        name: s.user.name,
+        email: s.user.email,
+      })
+      .from(s.deviceUser)
+      .innerJoin(s.user, eq(s.user.id, s.deviceUser.userId))
+      .where(
+        and(
+          eq(s.deviceUser.organizationId, organizationId),
+          eq(s.user.organizationId, organizationId),
+          eq(s.user.disabled, false),
+        ),
+      );
+    const userGroupMemberRows = yield* db
+      .select({ groupId: s.userGroupMember.groupId, userId: s.userGroupMember.userId })
+      .from(s.userGroupMember)
+      .innerJoin(s.userGroup, eq(s.userGroup.id, s.userGroupMember.groupId))
+      .where(eq(s.userGroup.organizationId, organizationId));
+
+    const groupIds = new Set(groupRows.map((row) => row.id));
+    const userGroupIds = new Set(userGroupRows.map((row) => row.id));
+    const policyIds = new Set(policyRows.map((row) => row.id));
+
+    const groupAssignmentRows = groupIds.size
+      ? yield* db
+          .select({
+            groupId: s.groupPolicy.groupId,
+            policyId: s.groupPolicy.policyId,
+            mode: s.groupPolicy.mode,
+          })
+          .from(s.groupPolicy)
+          .where(inArray(s.groupPolicy.groupId, [...groupIds]))
+      : [];
+    const userAssignmentRows = yield* db
+      .select({
+        userId: s.userPolicy.userId,
+        policyId: s.userPolicy.policyId,
+        mode: s.userPolicy.mode,
+      })
+      .from(s.userPolicy)
+      .where(eq(s.userPolicy.organizationId, organizationId));
+    const userGroupAssignmentRows = userGroupIds.size
+      ? yield* db
+          .select({
+            groupId: s.userGroupPolicy.groupId,
+            policyId: s.userGroupPolicy.policyId,
+            mode: s.userGroupPolicy.mode,
+          })
+          .from(s.userGroupPolicy)
+          .where(
+            and(
+              eq(s.userGroupPolicy.organizationId, organizationId),
+              inArray(s.userGroupPolicy.groupId, [...userGroupIds]),
+            ),
+          )
+      : [];
+
+    const configurationRowsDecoded = configurationRows.flatMap((row) => {
+      const data = Schema.decodeUnknownOption(Schema.Json)(row.data);
+
+      return Option.isSome(data) ? [{ ...row, data: data.value }] : [];
+    });
+
+    const deviceExclusions = new Map<string, Set<string>>();
+    const groupUserExclusions = new Map<string, Array<{ groupId: string; userId: string }>>();
+
+    for (const row of groupExclusionRows) {
+      if (row.target === "device") {
+        const set = deviceExclusions.get(row.targetId) ?? new Set<string>();
+        set.add(row.groupId);
+        deviceExclusions.set(row.targetId, set);
+        continue;
+      }
+
+      const list = groupUserExclusions.get(row.targetId) ?? [];
+      list.push({ groupId: row.groupId, userId: row.targetId });
+      groupUserExclusions.set(row.targetId, list);
+    }
+
+    const membershipsByDevice = new Map<string, Array<{ groupId: string; deviceId: string }>>();
+
+    for (const row of groupDeviceRows) {
+      const list = membershipsByDevice.get(row.deviceId) ?? [];
+      list.push(row);
+      membershipsByDevice.set(row.deviceId, list);
+    }
+
+    const assignmentsByDevice = new Map<
+      string,
+      Array<{ policyId: string; mode?: string | null }>
+    >();
+
+    for (const row of deviceAssignmentRows) {
+      const list = assignmentsByDevice.get(row.deviceId) ?? [];
+      list.push({ policyId: row.policyId, mode: row.mode });
+      assignmentsByDevice.set(row.deviceId, list);
+    }
+
+    const usersByDevice = new Map<
+      string,
+      Array<{ id: string; name: string; email: string }>
+    >();
+
+    for (const row of userLinks) {
+      const list = usersByDevice.get(row.deviceId) ?? [];
+      list.push({ id: row.userId, name: row.name, email: row.email });
+      usersByDevice.set(row.deviceId, list);
+    }
+
+    // Which groups each linked user belongs to; the resolver needs the rows,
+    // not just the group ids.
+    const groupsByUser = new Map<string, Array<{ groupId: string; userId: string }>>();
+
+    for (const row of userGroupMemberRows) {
+      const list = groupsByUser.get(row.userId) ?? [];
+      list.push(row);
+      groupsByUser.set(row.userId, list);
+    }
+
+    const userAssignmentsByUser = new Map<string, Array<{ userId: string; policyId: string; mode?: string | null }>>();
+
+    for (const row of userAssignmentRows) {
+      if (!policyIds.has(row.policyId)) continue;
+      const list = userAssignmentsByUser.get(row.userId) ?? [];
+      list.push(row);
+      userAssignmentsByUser.set(row.userId, list);
+    }
+
+    const userGroupAssignmentsByGroup = new Map<
+      string,
+      Array<{ groupId: string; policyId: string; mode?: string | null }>
+    >();
+
+    for (const row of userGroupAssignmentRows) {
+      if (!userGroupIds.has(row.groupId) || !policyIds.has(row.policyId)) continue;
+      const list = userGroupAssignmentsByGroup.get(row.groupId) ?? [];
+      list.push(row);
+      userGroupAssignmentsByGroup.set(row.groupId, list);
+    }
+
+    const groupAssignmentsByGroup = new Map<
+      string,
+      Array<{ groupId: string; policyId: string; mode?: string | null }>
+    >();
+
+    for (const row of groupAssignmentRows) {
+      if (!groupIds.has(row.groupId) || !policyIds.has(row.policyId)) continue;
+      const list = groupAssignmentsByGroup.get(row.groupId) ?? [];
+      list.push(row);
+      groupAssignmentsByGroup.set(row.groupId, list);
+    }
+
+    const groupById = new Map(groupRows.map((row) => [row.id, row]));
+    const userGroupById = new Map(userGroupRows.map((row) => [row.id, row]));
+    const modeOf = (value: string | null | undefined): "include" | "exclude" =>
+      value === "exclude" ? "exclude" : "include";
+
+    const inputFor = (deviceId: string) => {
+      const excludedGroupIds = deviceExclusions.get(deviceId) ?? new Set<string>();
+      const memberships = (membershipsByDevice.get(deviceId) ?? []).filter(
+        (row) => !excludedGroupIds.has(row.groupId) && groupById.has(row.groupId),
+      );
+      const deviceGroupIds = [...new Set(memberships.map((row) => row.groupId))];
+      const users = usersByDevice.get(deviceId) ?? [];
+      const userIds = new Set(users.map((user) => user.id));
+      const userGroupIdsForDevice = new Set(
+        users.flatMap((user) => (groupsByUser.get(user.id) ?? []).map((row) => row.groupId)),
+      );
+
+      return {
+        deviceId,
+        groups: deviceGroupIds.flatMap((groupId) => {
+          const group = groupById.get(groupId);
+          return group ? [group] : [];
+        }),
+        groupAssignments: deviceGroupIds.flatMap((groupId) =>
+          (groupAssignmentsByGroup.get(groupId) ?? []).map((row) => ({
+            groupId: row.groupId,
+            policyId: row.policyId,
+            mode: modeOf(row.mode),
+          })),
+        ),
+        deviceAssignments: (assignmentsByDevice.get(deviceId) ?? []).map((row) => ({
+          policyId: row.policyId,
+          mode: modeOf(row.mode),
+        })),
+        groupUserExclusions: deviceGroupIds.flatMap((groupId) =>
+          (groupUserExclusions.get(deviceId) ?? []).filter((row) => row.groupId === groupId),
+        ),
+        users,
+        userGroups: [...userGroupIdsForDevice].flatMap((groupId) => {
+          const group = userGroupById.get(groupId);
+          return group ? [group] : [];
+        }),
+        userGroupMembers: readingsForUsers(userIds, groupsByUser),
+        userAssignments: users.flatMap((user) =>
+          (userAssignmentsByUser.get(user.id) ?? []).map((row) => ({
+            userId: row.userId,
+            policyId: row.policyId,
+            mode: modeOf(row.mode),
+          })),
+        ),
+        userGroupAssignments: [...userGroupIdsForDevice].flatMap((groupId) =>
+          (userGroupAssignmentsByGroup.get(groupId) ?? []).map((row) => ({
+            groupId: row.groupId,
+            policyId: row.policyId,
+            mode: modeOf(row.mode),
+          })),
+        ),
+        policies: policyRows,
+        configurations: configurationRowsDecoded,
+      } satisfies Parameters<typeof resolveEffectivePolicy>[0];
+    };
+
+    return {
+      devices: deviceRows,
+      inputFor,
+    };
+  });
+
+/** Expand the per-user group index into the resolver's member rows. */
+const readingsForUsers = (
+  userIds: ReadonlySet<string>,
+  groupsByUser: ReadonlyMap<string, ReadonlyArray<{ groupId: string; userId: string }>>,
+) =>
+  [...userIds].flatMap((userId) =>
+    (groupsByUser.get(userId) ?? []).map((row) => ({ groupId: row.groupId, userId })),
+  );
+
 /**
  * The device channel: device-scoped configurations, applied to every user.
- *
+
  * `includeUserScoped` is for platforms with no per-login channel (Windows). It
  * adds user-scoped configurations to the device check-in, where they apply to
  * every user. Apple never sets it: user scope belongs on the user channel.

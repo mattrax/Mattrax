@@ -4,12 +4,8 @@ import { HttpClientTest } from "./httpClient.js";
 import { schema } from "@mattrax/enterprise-core";
 import { MdmOrigin } from "@mattrax/management-backend";
 import type { DdmDeclarationItems } from "@mattrax/management-backend";
-import {
-  ManagementBackendEnterpriseLive,
-  OS_UPDATE_ENFORCEMENT_ACTIVATION_ID,
-  OS_UPDATE_ENFORCEMENT_ACTIVATION_SERVER_TOKEN,
-  OS_UPDATE_ENFORCEMENT_CONFIGURATION_ID,
-} from "@mattrax/mdm-apple";
+import { ManagementBackendEnterpriseLive } from "@mattrax/mdm-apple";
+import { configurationDeclarationIdentifier } from "@mattrax/mdm-core";
 import { appleIdentityCertificate, makeDb, tableName } from "./fake-db.js";
 
 const origin = "https://policies.test";
@@ -54,22 +50,42 @@ const appleRow = (
   enrollmentMode: overrides.enrollmentMode ?? "device",
 });
 
-const policy = (
+const rule = (
   overrides: {
-    platform?: string;
+    kind?: string;
     minimumVersion?: string | null;
     enforcement?: "off" | "warn" | "enforce";
     deferralDays?: number;
     updatedAt?: Date;
-    organizationId?: string;
   } = {},
 ) => ({
-  organizationId: overrides.organizationId ?? "org-1",
-  platform: overrides.platform ?? "ios",
-  minimumVersion: overrides.minimumVersion === undefined ? "18.2" : overrides.minimumVersion,
-  enforcement: overrides.enforcement ?? "enforce",
-  deferralDays: overrides.deferralDays ?? 7,
+  kind: overrides.kind ?? "mttx.apple.osUpdate.ios",
+  data: {
+    minimumVersion: overrides.minimumVersion === undefined ? "18.2" : overrides.minimumVersion,
+    enforcement: overrides.enforcement ?? "enforce",
+    deferralDays: overrides.deferralDays ?? 7,
+  },
   updatedAt: overrides.updatedAt ?? new Date("2026-11-15T12:00:00.000Z"),
+});
+
+const policyRow = (updatedAt: Date) => ({
+  id: "policy-1",
+  organizationId: "org-1",
+  name: "OS updates",
+  notes: null,
+  priority: 0,
+  systemKey: "os-updates",
+  enabled: true,
+  createdAt: new Date("2026-01-01T00:00:00Z"),
+  updatedAt,
+});
+
+const assignment = () => ({
+  organizationId: "org-1",
+  deviceId: "device-1",
+  policyId: "policy-1",
+  mode: "include",
+  createdAt: new Date("2026-01-01T00:00:00Z"),
 });
 
 const appleScope = {
@@ -85,17 +101,31 @@ const makeBackend = (
   options: {
     device?: ReturnType<typeof device>;
     apple?: ReturnType<typeof appleRow>;
-    policy?: ReturnType<typeof policy> | null;
+    rule?: ReturnType<typeof rule> | null;
   } = {},
 ) => {
+  const ruleValue = options.rule === undefined ? rule() : options.rule;
+
   const db = makeDb({
     [tableName(schema.organization)]: [organization("org-1")],
     [tableName(schema.device)]: [options.device ?? device()],
     [tableName(schema.scepIssuedCertificate)]: [appleIdentityCertificate()],
     [tableName(schema.deviceApple)]: [options.apple ?? appleRow()],
-    ...(options.policy === null
+    ...(ruleValue === null
       ? {}
-      : { [tableName(schema.tenantOsPolicy)]: [options.policy ?? policy()] }),
+      : {
+          [tableName(schema.policy)]: [policyRow(ruleValue.updatedAt)],
+          [tableName(schema.configuration)]: [
+            {
+              kind: ruleValue.kind,
+              policyId: "policy-1",
+              scope: "device",
+              data: ruleValue.data,
+              hash: "os-update-hash",
+            },
+          ],
+          [tableName(schema.devicePolicy)]: [assignment()],
+        }),
   });
 
   // SAFETY: The fake store implements only the query chains these tests exercise.
@@ -108,48 +138,35 @@ const makeBackend = (
   return { backend, db };
 };
 
-const systemItems = (items: DdmDeclarationItems) => ({
-  activation: items.activations.find(
-    (item) => item.identifier === OS_UPDATE_ENFORCEMENT_ACTIVATION_ID,
-  ),
-  configuration: items.configurations.find(
-    (item) => item.identifier === OS_UPDATE_ENFORCEMENT_CONFIGURATION_ID,
-  ),
-});
+const declarationFor = (items: DdmDeclarationItems, kind: string) =>
+  items.configurations.find(
+    (item) => item.identifier === configurationDeclarationIdentifier("policy-1", kind),
+  );
 
 describe("Apple DDM software-update enforcement delivery", () => {
-  it("injects the tenant rule as an activation and declaration", async () => {
+  it("delivers an enforcing OS-update policy as a declaration", async () => {
     const { backend } = makeBackend();
 
     const items = await run(backend.getAppleDeclarationItems(appleScope));
-    const system = systemItems(items);
+    const entry = declarationFor(items, "mttx.apple.osUpdate.ios");
 
-    expect(system.activation).toBeTruthy();
-    expect(system.configuration).toBeTruthy();
-
-    const activation = await run(
-      backend.getAppleDeclaration(appleScope, "activation", OS_UPDATE_ENFORCEMENT_ACTIVATION_ID),
-    );
-
-    expect(activation).toEqual({
-      Type: "com.apple.activation.simple",
-      Identifier: OS_UPDATE_ENFORCEMENT_ACTIVATION_ID,
-      ServerToken: OS_UPDATE_ENFORCEMENT_ACTIVATION_SERVER_TOKEN,
-      Payload: { StandardConfigurations: [OS_UPDATE_ENFORCEMENT_CONFIGURATION_ID] },
-    });
+    expect(entry).toBeTruthy();
+    expect(
+      items.activations.find((item) => item.identifier === "direct:policy-1"),
+    ).toBeTruthy();
 
     const declaration = await run(
       backend.getAppleDeclaration(
         appleScope,
         "configuration",
-        OS_UPDATE_ENFORCEMENT_CONFIGURATION_ID,
+        configurationDeclarationIdentifier("policy-1", "mttx.apple.osUpdate.ios"),
       ),
     );
 
     expect(declaration).toEqual({
       Type: "com.apple.configuration.softwareupdate.enforcement.specific",
-      Identifier: OS_UPDATE_ENFORCEMENT_CONFIGURATION_ID,
-      ServerToken: system.configuration!.serverToken,
+      Identifier: configurationDeclarationIdentifier("policy-1", "mttx.apple.osUpdate.ios"),
+      ServerToken: entry!.serverToken,
       Payload: {
         TargetOSVersion: "18.2",
         TargetLocalDateTime: "2026-11-22T12:00:00",
@@ -157,30 +174,30 @@ describe("Apple DDM software-update enforcement delivery", () => {
     });
   });
 
-  it("rotates the server token when the rule changes", async () => {
+  it("rotates the server token when the policy is saved again", async () => {
     const first = makeBackend();
     const second = makeBackend({
-      policy: policy({ updatedAt: new Date("2026-11-16T12:00:00.000Z") }),
+      rule: rule({ updatedAt: new Date("2026-11-16T12:00:00.000Z") }),
     });
 
     const firstItems = await run(first.backend.getAppleDeclarationItems(appleScope));
     const secondItems = await run(second.backend.getAppleDeclarationItems(appleScope));
 
-    expect(systemItems(firstItems).configuration?.serverToken).not.toBe(
-      systemItems(secondItems).configuration?.serverToken,
+    expect(declarationFor(firstItems, "mttx.apple.osUpdate.ios")?.serverToken).not.toBe(
+      declarationFor(secondItems, "mttx.apple.osUpdate.ios")?.serverToken,
     );
   });
 
   it("delivers nothing for warn, off, or a missing minimum", async () => {
-    for (const rule of [
-      policy({ enforcement: "warn" }),
-      policy({ enforcement: "off" }),
-      policy({ minimumVersion: null }),
+    for (const value of [
+      rule({ enforcement: "warn" }),
+      rule({ enforcement: "off", minimumVersion: null }),
+      rule({ minimumVersion: null }),
     ]) {
-      const { backend } = makeBackend({ policy: rule });
+      const { backend } = makeBackend({ rule: value });
       const items = await run(backend.getAppleDeclarationItems(appleScope));
 
-      expect(systemItems(items).configuration).toBeUndefined();
+      expect(declarationFor(items, value.kind)).toBeUndefined();
     }
   });
 
@@ -190,20 +207,20 @@ describe("Apple DDM software-update enforcement delivery", () => {
       { device: device({ osEdition: "macOS", osVersion: "13.6" }) },
       { apple: appleRow({ declarationMode: "legacy" }) },
       { apple: appleRow({ enrollmentMode: "user" }) },
-      { policy: null },
+      { rule: null },
     ];
 
     for (const input of cases) {
       const { backend } = makeBackend(input);
       const items = await run(backend.getAppleDeclarationItems(appleScope));
 
-      expect(systemItems(items).configuration).toBeUndefined();
+      expect(declarationFor(items, "mttx.apple.osUpdate.ios")).toBeUndefined();
       expect(
         await run(
           backend.getAppleDeclaration(
             appleScope,
             "configuration",
-            OS_UPDATE_ENFORCEMENT_CONFIGURATION_ID,
+            configurationDeclarationIdentifier("policy-1", "mttx.apple.osUpdate.ios"),
           ),
         ),
       ).toBeNull();
@@ -213,11 +230,12 @@ describe("Apple DDM software-update enforcement delivery", () => {
   it("keeps iOS and iPadOS rules separate", async () => {
     const { backend } = makeBackend({
       device: device({ osEdition: "iPadOS", osVersion: "18.1" }),
-      policy: policy({ platform: "ios", minimumVersion: "18.2" }),
+      rule: rule({ kind: "mttx.apple.osUpdate.ios", minimumVersion: "18.2" }),
     });
 
     const items = await run(backend.getAppleDeclarationItems(appleScope));
 
-    expect(systemItems(items).configuration).toBeUndefined();
+    expect(declarationFor(items, "mttx.apple.osUpdate.ios")).toBeUndefined();
+    expect(declarationFor(items, "mttx.apple.osUpdate.ipados")).toBeUndefined();
   });
 });

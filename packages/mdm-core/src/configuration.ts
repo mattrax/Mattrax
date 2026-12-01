@@ -23,6 +23,11 @@ export type PolicyConfigurationRow = {
   readonly hash: string;
   /** Owning tenant. Optional for older call sites. */
   readonly organizationId?: string;
+  /**
+   * When the providing policy was last saved. OS-update rules anchor their
+   * deferral window to it; other kinds ignore it.
+   */
+  readonly updatedAt?: Date | string;
 };
 
 export type ConfigurationKind =
@@ -193,6 +198,20 @@ export const isAppleConfigurationKind = (kind: string): boolean => {
 
 export const isApplicationKind = (kind: string): boolean =>
   parseConfigurationKind(kind).type === "application";
+
+/** The delivery transport an OS-update kind targets. */
+const kindPlatform = (platform: OsPolicyPlatform): "apple" | "windows" | "android" => {
+  switch (platform) {
+    case "macos":
+    case "ios":
+    case "ipados":
+      return "apple";
+    case "windows":
+      return "windows";
+    case "android":
+      return "android";
+  }
+};
 
 export const CATALOGUE_APPLICATION_ASSET_KIND = "catalogue-application";
 
