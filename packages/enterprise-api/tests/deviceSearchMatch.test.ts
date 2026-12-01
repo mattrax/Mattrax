@@ -176,16 +176,33 @@ describe("device free-text search modes", () => {
     await search(context, { q: "APPLE", match: "prefix" });
 
     const deviceReads = context.db.reads.filter((candidate) => candidate.table === "device");
+    // The fake re-evaluates the same subquery for the page and its count, so
+    // collapse identical branch predicates before counting them.
+    const branchSqls = [
+      ...new Set(
+        deviceReads
+          .map((candidate) => candidate.sql)
+          .filter((sql) => /"\w+" like/.test(sql)),
+      ),
+    ];
+
+    // Three separate branch reads, each a single indexed column. A single OR
+    // read used to carry every LIKE; the union must not.
+    expect(branchSqls).toHaveLength(3);
+
+    for (const sql of branchSqls) expect(sql.match(/ like /g) ?? [], sql).toHaveLength(1);
+
+    const branchSql = branchSqls.join("\n");
+
+    expect(branchSql).toContain('"name" like');
+    expect(branchSql).toContain('"serial" like');
+    expect(branchSql).toContain('"dm_identifier" like');
+
+    // Status is a filter, not a search branch: a broad status prefix made
+    // MySQL abandon the index. No other column may join the union either.
     const sql = deviceReads.map((candidate) => candidate.sql).join("\n");
 
-    // Each prefix column is its own indexed range, combined with UNION so the
-    // outer query only joins the matched ids back by primary key.
-    expect(sql).toContain('"name" like');
-    expect(sql).toContain('"serial" like');
-    expect(sql).toContain('"dm_identifier" like');
-
-    // The unindexed columns are not part of any branch: any of them would put
-    // the tenant scan substring mode performs back on the plan.
+    expect(sql).not.toContain('"status"');
     expect(sql).not.toContain('"model" like');
     expect(sql).not.toContain('"notes" like');
     expect(sql).not.toContain("date_format");
@@ -193,12 +210,13 @@ describe("device free-text search modes", () => {
     expect(sql).not.toContain('"device_local_account"');
   });
 
-  it("matches status labels by prefix instead of substring", async () => {
+  it("leaves status to the filter and substring mode", async () => {
     const context = makeContext();
 
-    expect(await ids(context, { q: "unenroll", match: "prefix" })).toEqual(["device-4"]);
-    // Substring mode would find "enrolled" inside "roll"; prefix mode must not.
-    expect(await ids(context, { q: "roll", match: "prefix" })).toEqual([]);
+    // Status has no selective prefix path: including it made a broad prefix
+    // scan the tenant, so prefix mode does not search it.
+    expect(await ids(context, { q: "unenroll", match: "prefix" })).toEqual([]);
+    expect(await ids(context, { q: "unenrolling" })).toEqual(["device-4"]);
   });
 
   it("exports with the same mode as the on-screen search", async () => {

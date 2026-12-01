@@ -279,20 +279,6 @@ export const deviceSearchStatuses = (text: string): DeviceStatusValue[] => {
   return DEVICE_SEARCH_STATUSES.filter((status) => status.includes(needle));
 };
 
-/**
- * Statuses whose stored value starts with the query text.
- *
- * Prefix mode keeps the status branch on `device_organization_status_idx`;
- * `includes` would turn "roll" into "enrolled" and force a scan.
- */
-export const deviceSearchPrefixStatuses = (text: string): DeviceStatusValue[] => {
-  const needle = text.trim().toLowerCase();
-
-  if (!needle) return [];
-
-  return DEVICE_SEARCH_STATUSES.filter((status) => status.startsWith(needle));
-};
-
 /** The match mode a filter set asks for; substring keeps older clients valid. */
 export const deviceSearchMatchMode = (filters: {
   readonly match?: DeviceSearchMatch;

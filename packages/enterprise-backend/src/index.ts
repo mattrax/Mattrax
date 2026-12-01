@@ -824,7 +824,6 @@ export {
   DEVICE_EXPORT_MAX_ROWS,
   deviceSearchMatchMode,
   deviceSearchPlatforms,
-  deviceSearchPrefixStatuses,
   deviceSearchStatuses,
   deviceSearchTimestampFormats,
   isDeviceTimestampSearch,

@@ -8,7 +8,6 @@ import {
   csvEscape,
   deviceSearchMatchMode,
   deviceSearchPlatforms,
-  deviceSearchPrefixStatuses,
   deviceSearchStatuses,
   deviceSearchTimestampFormats,
   isDeviceTimestampSearch,
@@ -213,14 +212,6 @@ describe("device searchable columns", () => {
     // The table shows the raw status, so a substring behaves like the client.
     expect(deviceSearchStatuses("enrolled")).toEqual(["enrolled", "unenrolled"]);
     expect(deviceSearchStatuses("retired")).toEqual([]);
-  });
-
-  it("keeps prefix status matching anchored to the start", () => {
-    expect(deviceSearchPrefixStatuses("un")).toEqual(["unenrolling", "unenrolled"]);
-    expect(deviceSearchPrefixStatuses("enroll")).toEqual(["enrolling", "enrolled"]);
-    // Substring mode finds "roll" inside "enrolled"; prefix mode must not.
-    expect(deviceSearchPrefixStatuses("roll")).toEqual([]);
-    expect(deviceSearchPrefixStatuses("")).toEqual([]);
   });
 
   it("recognises timestamp-shaped queries", () => {
