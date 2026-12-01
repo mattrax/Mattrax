@@ -818,6 +818,19 @@ impl ProcessControl for LiveProcessControl {
     }
 }
 
+/// Signal numbers used by process termination. `libc` is only linked on
+/// Unix, but the shared termination logic and its tests compile on every
+/// platform. The non-Unix `ProcessControl` never signals a real process, so
+/// these values are only ever recorded, not delivered.
+#[cfg(unix)]
+const SIGTERM: i32 = libc::SIGTERM;
+#[cfg(unix)]
+const SIGKILL: i32 = libc::SIGKILL;
+#[cfg(not(unix))]
+const SIGTERM: i32 = 15;
+#[cfg(not(unix))]
+const SIGKILL: i32 = 9;
+
 /// Terminate every PID, checking each signal result and re-checking after the
 /// escalation. A process that remains after SIGKILL is a failure, not a silent
 /// success.
@@ -838,7 +851,7 @@ pub fn terminate_with(
     let mut errors = Vec::new();
 
     for pid in &present {
-        match control.signal(*pid, libc::SIGTERM) {
+        match control.signal(*pid, SIGTERM) {
             Ok(()) | Err(KillFailure::Gone) => {}
             Err(KillFailure::Permission) => errors.push(format!("{pid}: permission denied")),
             Err(KillFailure::Failed(code)) => errors.push(format!("{pid}: signal failed ({code})")),
@@ -855,7 +868,7 @@ pub fn terminate_with(
 
     for pid in &present {
         if control.exists(*pid) {
-            match control.signal(*pid, libc::SIGKILL) {
+            match control.signal(*pid, SIGKILL) {
                 Ok(()) | Err(KillFailure::Gone) => {}
                 Err(KillFailure::Permission) => errors.push(format!("{pid}: SIGKILL denied")),
                 Err(KillFailure::Failed(code)) => {
@@ -1189,6 +1202,7 @@ mod tests {
         assert!(remove_bundle(&outside, &[allowed], "com.example.Banned").is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn rejects_a_symlink_swapped_for_an_app_bundle() {
         let directory = tempdir().expect("temp dir");
@@ -1250,7 +1264,7 @@ mod tests {
                 return Err(KillFailure::Gone);
             }
 
-            if signal == libc::SIGKILL {
+            if signal == SIGKILL {
                 if self.kill_result == KillFailure::Gone {
                     self.present.lock().unwrap().retain(|value| *value != pid);
                     return Ok(());
@@ -1330,7 +1344,7 @@ mod tests {
     impl ProcessControl for FakeCommandProcesses {
         fn signal(&self, pid: u32, signal: i32) -> Result<(), KillFailure> {
             self.signals.lock().unwrap().push((pid, signal));
-            if signal == libc::SIGTERM {
+            if signal == SIGTERM {
                 self.present.lock().unwrap().retain(|value| *value != pid);
             }
             Ok(())
@@ -1466,7 +1480,7 @@ mod tests {
 
         assert_eq!(stopped, 1);
         assert!(error.is_none());
-        assert_eq!(*control.signals.lock().unwrap(), vec![(43, libc::SIGTERM)]);
+        assert_eq!(*control.signals.lock().unwrap(), vec![(43, SIGTERM)]);
     }
 
     #[test]
@@ -1592,6 +1606,7 @@ mod tests {
         assert_eq!(*recorder.snapshots.lock().unwrap(), vec![true]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn shared_bundle_snapshots_keep_scope_symlink_and_apple_protections() {
         let directory = tempdir().expect("temp dir");
