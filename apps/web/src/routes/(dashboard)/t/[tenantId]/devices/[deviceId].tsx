@@ -1078,7 +1078,7 @@ function DeviceDetailContent() {
   const windowsFailures = useDeviceWindowsFailures(detailScope, platform);
   const { effectivePolicy, resolved } = useDeviceEffectivePolicy(detailScope);
 
-  const { applications, restrictedSoftware, appNames } = useDeviceApplications(detailScope, {
+  const { applications, restrictedSoftware, appNames, catalogue } = useDeviceApplications(detailScope, {
     canReadRestricted: () => can("restricted_software.read"),
     overview: () => tab() === "overview",
   });
@@ -2058,6 +2058,76 @@ function DeviceDetailContent() {
                       canCommand={canCommand()}
                       canReveal={canRevealKey()}
                     />
+                  </Show>
+                  <Show when={catalogue().length > 0}>
+                    <DetailCard
+                      flush
+                      title="Catalogue apps"
+                      description="Managed by the software catalogue: installed version, target release and the last install attempt."
+                    >
+                      <ul class="max-h-80 divide-y divide-border overflow-auto">
+                        <For each={catalogue()}>
+                          {(state) => (
+                            <li class="space-y-1 px-4 py-2.5 text-xs sm:px-5">
+                              <div class="flex flex-wrap items-center justify-between gap-2">
+                                <span class="min-w-0 flex-1">
+                                  <span class="block truncate font-medium text-foreground">
+                                    {state.applicationName}
+                                  </span>
+                                  <span class="block truncate font-mono text-xs text-muted-foreground">
+                                    {state.titleId ?? state.bundleId}
+                                  </span>
+                                </span>
+                                <span class="flex shrink-0 items-center gap-1.5">
+                                  <Chip
+                                    tone={
+                                      state.state === "current"
+                                        ? "success"
+                                        : state.state === "unknown"
+                                          ? "muted"
+                                          : "warning"
+                                    }
+                                  >
+                                    {state.state === "current"
+                                      ? "Current"
+                                      : state.state === "behind"
+                                        ? "Behind"
+                                        : state.state === "updating"
+                                          ? "Updating"
+                                          : state.state === "failed"
+                                            ? "Failed"
+                                            : "Unknown"}
+                                  </Chip>
+                                </span>
+                              </div>
+                              <p class="text-muted-foreground">
+                                {state.installedVersion ?? "Not reported"}
+                                {" → "}
+                                {state.targetVersion ?? "No target"}
+                              </p>
+                              <Show when={state.lastAttemptAt}>
+                                <p class="text-muted-foreground">
+                                  Last attempt{" "}
+                                  <TimeHoverCard
+                                    label="Last attempt"
+                                    value={state.lastAttemptAt}
+                                    class="inline w-auto"
+                                  />
+                                  <Show when={state.lastAttemptStatus}>
+                                    {" · "}
+                                    {state.lastAttemptStatus}
+                                  </Show>
+                                  <Show when={state.lastAttemptReason}>
+                                    {" · "}
+                                    {state.lastAttemptReason}
+                                  </Show>
+                                </p>
+                              </Show>
+                            </li>
+                          )}
+                        </For>
+                      </ul>
+                    </DetailCard>
                   </Show>
                   <Show when={row()!.proto === "apple"}>
                     <DetailCard

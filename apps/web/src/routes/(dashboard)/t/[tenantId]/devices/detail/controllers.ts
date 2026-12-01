@@ -337,8 +337,9 @@ export function useDeviceApplications(
   });
 
   const appNames = () => settledQueryData(applications)?.applications ?? [];
+  const catalogue = () => settledQueryData(applications)?.catalogue ?? [];
 
-  return { applications, restrictedSoftware, appNames };
+  return { applications, restrictedSoftware, appNames, catalogue };
 }
 
 /** The generic device command mutation plus the transient lock PIN result. */
