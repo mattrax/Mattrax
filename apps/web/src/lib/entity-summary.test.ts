@@ -192,7 +192,7 @@ describe("entity summary cache", () => {
   it("normalises plain list rows into the same tenant/entity/id namespace", async () => {
     const client = makeClient();
     const row = groupRow();
-    transportState.responses.push({ rows: [row] });
+    transportState.responses.push({ rows: [row], total: 1 });
 
     await client.fetchQuery(enterpriseQueries.list(tenantId, "group", undefined, context));
 

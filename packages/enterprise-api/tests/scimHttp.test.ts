@@ -41,11 +41,7 @@ const makeScimDb = async () => {
 const makeRouter = (db: ReturnType<typeof makeDb>) =>
   makeHttpHandler(scimRoutes.pipe(Layer.provideMerge(Layer.succeed(Db, db))));
 
-const call = (
-  handler: ReturnType<typeof makeRouter>,
-  path: string,
-  init: RequestInit = {},
-) =>
+const call = (handler: ReturnType<typeof makeRouter>, path: string, init: RequestInit = {}) =>
   handler(
     new Request(`https://enterprise.test/scim/v2/${tenantId}${path}`, {
       ...init,
@@ -334,5 +330,58 @@ describe("SCIM HTTP codec and router", () => {
       status: "404",
       detail: "Unknown SCIM endpoint",
     });
+  });
+
+  it("pages a SCIM list response with startIndex and count", async () => {
+    const handler = makeRouter(await makeScimDb());
+
+    for (const name of ["a", "b", "c"])
+      await createUser(handler, { userName: `${name}@example.com` });
+
+    const response = await call(handler, "/Users?startIndex=2&count=1");
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      schemas: ["urn:ietf:params:scim:api:messages:2.0:ListResponse"],
+      totalResults: 3,
+      startIndex: 2,
+      itemsPerPage: 1,
+      Resources: [{ userName: "b@example.com" }],
+    });
+
+    // count=0 reads the total without materialising resources.
+    const empty = await call(handler, "/Users?count=0");
+
+    await expect(empty.json()).resolves.toMatchObject({
+      totalResults: 3,
+      startIndex: 1,
+      itemsPerPage: 0,
+      Resources: [],
+    });
+
+    // An invalid value falls back to the default page instead of erroring.
+    const fallback = await call(handler, "/Users?startIndex=not-a-number&count=-4");
+
+    await expect(fallback.json()).resolves.toMatchObject({ totalResults: 3, startIndex: 1 });
+  });
+
+  it("throttles the token last-used marker", async () => {
+    const db = await makeScimDb();
+    const handler = makeRouter(db);
+
+    await call(handler, "");
+    const first = db.store.scim_token[0].lastUsedAt;
+    expect(first).toBeInstanceOf(Date);
+
+    // A second call within the interval does not write the marker again.
+    await call(handler, "");
+    expect(db.store.scim_token[0].lastUsedAt).toBe(first);
+
+    // Once the marker is stale it is refreshed.
+    const stale = new Date(Date.now() - 10 * 60 * 1000);
+    db.store.scim_token[0].lastUsedAt = stale;
+    await call(handler, "");
+
+    expect(db.store.scim_token[0].lastUsedAt.getTime()).toBeGreaterThan(stale.getTime());
   });
 });

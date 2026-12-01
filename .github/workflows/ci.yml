@@ -313,6 +313,7 @@ jobs:
             packages/enterprise-backend/tests/passkeyRegistration.mysql.test.ts \
             packages/enterprise-backend/tests/billingSecurity.mysql.test.ts \
             packages/enterprise-backend/tests/stepUpTotp.mysql.test.ts \
+            packages/enterprise-backend/tests/providerInventory.mysql.test.ts \
             --reporter=default --reporter=json \
             --outputFile="$RUNNER_TEMP/mysql-report.json"
           # These suites skip when TEST_MYSQL_URL is absent, so a lost env
@@ -332,6 +333,7 @@ jobs:
               "passkeyRegistration.mysql.test.ts",
               "billingSecurity.mysql.test.ts",
               "stepUpTotp.mysql.test.ts",
+              "providerInventory.mysql.test.ts",
             ];
             const ran = new Map(
               report.testResults.map((file) => [

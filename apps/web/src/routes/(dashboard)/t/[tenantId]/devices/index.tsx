@@ -800,9 +800,8 @@ export default function DevicesPage() {
   );
 
   const groups = useQuery(() => ({
-    queryKey: enterpriseKeys.list(params.tenantId, "group"),
-    queryFn: () => enterprise.list(params.tenantId, "group"),
-    placeholderData: { rows: [] },
+    ...deps.enterpriseQueries.list(params.tenantId, "group"),
+    placeholderData: { rows: [], total: 0 },
   }));
 
   const attributeDefinitions = useQuery(() => ({
@@ -1390,6 +1389,15 @@ export default function DevicesPage() {
           >
             Health results are capped for large fleets, so this list and its total may be
             incomplete. Narrow the filters to see every device.
+          </p>
+        </Show>
+        <Show when={(groups.data?.rows.length ?? 0) < (groups.data?.total ?? 0)}>
+          <p
+            role="status"
+            class="rounded-md border border-warning/25 bg-warning/[0.06] px-3 py-2 text-xs text-warning-foreground"
+          >
+            Showing the first {groups.data?.rows.length} of {groups.data?.total} groups in the
+            group filter; the filter loads one page.
           </p>
         </Show>
         <MdmServerTable<DeviceRow>

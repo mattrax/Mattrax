@@ -69,6 +69,10 @@ const makeFakeVppStore = () => {
     assignments: [] as VppAssignmentRecord[],
     devices: new Map<string, string | null>(),
     nextCatalogueId: 1,
+    /** Row counts of each chunk written, so tests can assert batching. */
+    chunks: [] as number[],
+    /** Fail every chunk write once this many chunks have been written. */
+    failAfterChunks: null as number | null,
   };
 
   const store: VppStore = {
@@ -85,6 +89,7 @@ const makeFakeVppStore = () => {
           status: "unconfigured",
           lastSyncedAt: null,
           lastError: null,
+          syncCheckpoint: null,
           createdAt: timestamp,
           updatedAt: timestamp,
           ...patch,
@@ -140,6 +145,62 @@ const makeFakeVppStore = () => {
           createdAt: asset.createdAt,
           updatedAt: asset.updatedAt ?? asset.createdAt,
         });
+      }),
+    // Mirrors MySQL's INSERT ... ON DUPLICATE KEY UPDATE on
+    // (organization, adam_id): the existing row keeps createdAt.
+    writeAssetChunk: (_organizationId, chunk, checkpoint) =>
+      Effect.gen(function* () {
+        if (state.failAfterChunks !== null && state.chunks.length >= state.failAfterChunks)
+          return yield* Effect.fail(new Error("simulated chunk write failure"));
+
+        state.chunks.push(chunk.assets.length);
+
+        for (const asset of chunk.assets) {
+          const existing = state.assets.find((row) => row.adamId === asset.adamId);
+
+          const row: VppAssetRecord = {
+            organizationId,
+            adamId: asset.adamId,
+            name: asset.name ?? `App ${asset.adamId}`,
+            bundleId: asset.bundleId ?? null,
+            totalLicenses: asset.totalLicenses ?? 0,
+            availableLicenses: asset.availableLicenses ?? 0,
+            assignedLicenses: asset.assignedLicenses ?? 0,
+            retiredLicenses: asset.retiredLicenses ?? 0,
+            pricingParam: asset.pricingParam ?? null,
+            deviceAssignable: asset.deviceAssignable ?? false,
+            revocable: asset.revocable ?? false,
+            productType: asset.productType ?? null,
+            supportedPlatforms: asset.supportedPlatforms ?? null,
+            lastSyncedAt: asset.lastSyncedAt ?? null,
+            createdAt: existing?.createdAt ?? asset.createdAt,
+            updatedAt: asset.updatedAt ?? asset.createdAt,
+          };
+
+          if (existing) state.assets[state.assets.indexOf(existing)] = row;
+          else state.assets.push(row);
+        }
+
+        for (const entry of chunk.catalogue)
+          state.catalogue.push({ id: `app-${state.nextCatalogueId++}`, ...entry });
+
+        if (state.tenant) state.tenant = { ...state.tenant, syncCheckpoint: checkpoint };
+      }),
+    markAssetsUnavailable: (_organizationId, adamIds) =>
+      Effect.sync(() => {
+        const stale = new Set(adamIds);
+
+        state.assets = state.assets.map((asset) =>
+          stale.has(asset.adamId)
+            ? {
+                ...asset,
+                totalLicenses: 0,
+                availableLicenses: 0,
+                assignedLicenses: 0,
+                retiredLicenses: 0,
+              }
+            : asset,
+        );
       }),
     updateAsset: (_organizationId, adamId, patch) =>
       Effect.sync(() => {
@@ -334,5 +395,114 @@ describe("Apps and Books service with a fake store", () => {
 
     expect(result).toEqual({ tenants: 1, synced: 1, failed: 0 });
     expect(state.tenant?.lastSyncedAt).toBeInstanceOf(Date);
+  });
+});
+
+describe("Apps and Books inventory batching", () => {
+  const inventory = (count: number) =>
+    Array.from({ length: count }, (_, index) => ({
+      adamId: String(1_000_000 + index),
+      name: `App ${index}`,
+      bundleId: `com.example.app${index}`,
+      totalCount: 2,
+      availableCount: 2,
+      assignedCount: 0,
+      retiredCount: 0,
+      pricingParam: "STDQ",
+      deviceAssignable: true,
+      revocable: true,
+      productType: "App",
+    }));
+
+  const saveToken = (store: VppStore, fetchImpl: typeof globalThis.fetch) =>
+    Effect.runPromise(
+      saveVppToken({
+        store,
+        organizationId,
+        authSecret,
+        upload: { content: contentToken() },
+        config: { fetch: fetchImpl },
+      }),
+    );
+
+  const runSync = (store: VppStore, fetchImpl: typeof globalThis.fetch) =>
+    Effect.runPromise(
+      syncVppAssets({
+        store,
+        organizationId,
+        authSecret,
+        config: { fetch: fetchImpl },
+      }),
+    );
+
+  it("writes a large catalogue in bounded chunks with its catalogue rows", async () => {
+    const { store, state } = makeFakeVppStore();
+    const { fetchImpl } = makeFetch({ assets: inventory(250) });
+
+    await saveToken(store, fetchImpl);
+    const result = await runSync(store, fetchImpl);
+
+    expect(result).toMatchObject({ assets: 250 });
+    expect(state.chunks).toEqual([200, 50]);
+    expect(state.assets).toHaveLength(250);
+    expect(state.catalogue).toHaveLength(250);
+    expect(state.tenant?.syncCheckpoint).toBeNull();
+  });
+
+  it("resumes an interrupted sync after the last committed chunk", async () => {
+    const { store, state } = makeFakeVppStore();
+    const { fetchImpl } = makeFetch({ assets: inventory(250) });
+
+    await saveToken(store, fetchImpl);
+
+    state.failAfterChunks = 1;
+    await expect(runSync(store, fetchImpl)).rejects.toThrow();
+
+    expect(state.chunks).toEqual([200]);
+    expect(state.tenant?.syncCheckpoint).toEqual(expect.objectContaining({ completed: 1 }));
+
+    state.failAfterChunks = null;
+    await runSync(store, fetchImpl);
+
+    expect(state.chunks).toEqual([200, 50]);
+    expect(state.assets).toHaveLength(250);
+    // The resumed chunk still creates the catalogue entries it is responsible for.
+    expect(state.catalogue).toHaveLength(250);
+    expect(state.tenant?.syncCheckpoint).toBeNull();
+  });
+
+  it("zeroes assets Apple no longer reports without touching the others", async () => {
+    const { store, state } = makeFakeVppStore();
+    const { fetchImpl } = makeFetch({ assets: inventory(2) });
+
+    await saveToken(store, fetchImpl);
+    state.assets.push({
+      organizationId,
+      adamId: "999",
+      name: "Retired",
+      bundleId: null,
+      totalLicenses: 4,
+      availableLicenses: 4,
+      assignedLicenses: 0,
+      retiredLicenses: 0,
+      pricingParam: null,
+      deviceAssignable: true,
+      revocable: true,
+      productType: "App",
+      supportedPlatforms: null,
+      lastSyncedAt: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    await runSync(store, fetchImpl);
+
+    expect(state.assets.find((asset) => asset.adamId === "999")).toMatchObject({
+      totalLicenses: 0,
+      availableLicenses: 0,
+    });
+    expect(state.assets.find((asset) => asset.adamId === "1000000")).toMatchObject({
+      totalLicenses: 2,
+    });
   });
 });
