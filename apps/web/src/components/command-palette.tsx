@@ -582,7 +582,12 @@ export default function CommandPalette(props: { initialOpen?: boolean } = {}) {
       words.push(token);
     }
 
-    if (words.length > 0) params.set("q", words.join(" "));
+    if (words.length > 0) {
+      params.set("q", words.join(" "));
+      // The palette's phrase is a deliberate text search, so keep the wide
+      // coverage it was built against even if the table later changes defaults.
+      params.set("match", "substring");
+    }
 
     if ([...params.keys()].length === 0) return undefined;
     const href = `${base()}/devices?${params.toString()}`;

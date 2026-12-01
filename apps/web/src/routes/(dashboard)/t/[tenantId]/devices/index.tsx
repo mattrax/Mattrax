@@ -12,9 +12,10 @@ import {
 } from "solid-js";
 import { Match, Option, Schema } from "effect";
 import type { MdmColumn, MdmSortState } from "~/components/mdm/entity-table";
+import { attributeColumnHiddenByDefault } from "~/components/mdm/table-columns";
 import TimeHoverCard from "~/components/time-hover-card";
 import { Button } from "@mattrax/ui";
-import { Badge, EmptyState, FilterBar, Skeleton } from "@mattrax/ui";
+import { Badge, EmptyState, FilterBar, NativeSelect, Skeleton } from "@mattrax/ui";
 import type { FilterCondition, FilterField } from "@mattrax/ui";
 import {
   Activity,
@@ -48,6 +49,7 @@ import type {
   DeviceQuery,
   DeviceRow,
 } from "~/lib/enterprise";
+import type { DeviceSearchMatch } from "~/lib/device-view-query";
 import {
   DEVICE_IMPORT_MAX_ROWS,
   parseDeviceImportCsv,
@@ -63,6 +65,7 @@ import { downloadBlob } from "~/lib/download";
 import {
   DEVICE_LIST_DEFAULT_PAGE_SIZE,
   DEVICE_LIST_MAX_PAGE_SIZE,
+  DEVICE_SEARCH_DEFAULT_MATCH,
   deviceFilterConditions,
   deviceSearchQueryFromParams,
   staleDaysValue,
@@ -300,6 +303,9 @@ export default function DevicesPage() {
 
   const [q, setQ] = createSignal(search().q ?? "");
   const [debouncedQ, setDebouncedQ] = createSignal(search().q ?? "");
+  const [match, setMatch] = createSignal<DeviceSearchMatch>(
+    search().match ?? DEVICE_SEARCH_DEFAULT_MATCH,
+  );
   const [status, setStatus] = createSignal<DeviceRow["status"] | "">(initialStatus());
   const [proto, setProto] = createSignal<DeviceRow["proto"] | "">(initialProto());
   const [groupId, setGroupId] = createSignal(search().groupId ?? "");
@@ -497,6 +503,7 @@ export default function DevicesPage() {
   createEffect(
     () => ({
       q: debouncedQ(),
+      match: match(),
       status: status(),
       proto: proto(),
       groupId: groupId(),
@@ -529,6 +536,8 @@ export default function DevicesPage() {
       const next: Record<string, string> = {};
 
       if (state.q) next.q = state.q;
+
+      if (state.match !== DEVICE_SEARCH_DEFAULT_MATCH) next.match = state.match;
 
       if (state.status) next.status = state.status;
 
@@ -588,6 +597,7 @@ export default function DevicesPage() {
   // URL change and reverted to the last debounced value.
   const urlFilters = createMemo(() => ({
     q: search().q ?? "",
+    match: search().match ?? DEVICE_SEARCH_DEFAULT_MATCH,
     status: initialStatus(),
     proto: initialProto(),
     groupId: search().groupId ?? "",
@@ -618,6 +628,7 @@ export default function DevicesPage() {
       // the compute function would recreate the original feedback loop.
       const local = untrack(() => ({
         q: q(),
+        match: match(),
         status: status(),
         proto: proto(),
         groupId: groupId(),
@@ -643,6 +654,8 @@ export default function DevicesPage() {
         setDebouncedQ(filters.q);
         setPage(0);
       }
+
+      if (filters.match !== local.match) setMatch(filters.match);
 
       if (filters.status !== local.status) setStatus(filters.status);
 
@@ -743,6 +756,7 @@ export default function DevicesPage() {
 
   const filters = () => ({
     q: debouncedQ() || undefined,
+    match: match(),
     status: status() || undefined,
     proto: proto() || undefined,
     groupId: groupId() || undefined,
@@ -1084,13 +1098,19 @@ export default function DevicesPage() {
     setPage(0);
   };
 
-  /** One table column per visible custom attribute. */
+  /**
+   * One table column per visible custom attribute. Only the first few are
+   * shown by default: an attribute-heavy tenant would otherwise push the
+   * operational columns past the first viewport. The rest stay in the Columns
+   * menu and are still searchable.
+   */
   const attributeColumns = () =>
     (attributeDefinitions.data?.rows ?? [])
       .filter((definition) => definition.visibility === "visible")
-      .map((definition) => ({
+      .map((definition, index) => ({
         id: `attribute:${definition.key}`,
         header: definition.label,
+        defaultHidden: attributeColumnHiddenByDefault(index),
         search: (row: DeviceRow) => row.attributes?.[definition.key],
         cell: (row: DeviceRow) => {
           const value = row.attributes?.[definition.key];
@@ -1338,6 +1358,7 @@ export default function DevicesPage() {
   const clearFilters = () => {
     setQ("");
     setDebouncedQ("");
+    setMatch(DEVICE_SEARCH_DEFAULT_MATCH);
     setStatus("");
     setProto("");
     setGroupId("");
@@ -1429,7 +1450,28 @@ export default function DevicesPage() {
             setSort(value);
             setPage(0);
           }}
-          searchPlaceholder="Search name, serial, model, platform, group, notes…"
+          searchPlaceholder={
+            match() === "prefix"
+              ? "Search name, serial or management ID (starts with)…"
+              : "Search name, serial, model, platform, group, notes…"
+          }
+          searchAdornment={
+            <NativeSelect
+              aria-label="Free-text search match"
+              class="h-7 w-24 shrink-0 text-xs"
+              value={match()}
+              onChange={(event) => {
+                const next = event.currentTarget.value;
+                // SAFETY: the two options below are the only values this
+                // control renders, and they match DeviceSearchMatch.
+                setMatch(next === "substring" ? "substring" : "prefix");
+                setPage(0);
+              }}
+            >
+              <option value="substring">Contains</option>
+              <option value="prefix">Starts with</option>
+            </NativeSelect>
+          }
           inlineToolbar={
             <FilterBar
               inline
@@ -1489,9 +1531,23 @@ export default function DevicesPage() {
               }
               action={
                 hasFilters() ? (
-                  <Button variant="outline" size="sm" onClick={clearFilters}>
-                    Clear filters
-                  </Button>
+                  <div class="flex flex-wrap items-center justify-center gap-2">
+                    <Show when={match() === "prefix" && debouncedQ()}>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          setMatch(DEVICE_SEARCH_DEFAULT_MATCH);
+                          setPage(0);
+                        }}
+                      >
+                        Search contains instead
+                      </Button>
+                    </Show>
+                    <Button variant="outline" size="sm" onClick={clearFilters}>
+                      Clear filters
+                    </Button>
+                  </div>
                 ) : (
                   <Show when={can("enrollment.write")}>
                     <LinkButton

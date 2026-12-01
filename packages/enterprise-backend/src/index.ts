@@ -404,6 +404,7 @@ export {
   drainEmailOutbox,
   emailOutboxBackoffMs,
   enqueueEmail,
+  enqueueEmailAtomic,
   purgeEmailOutbox,
   sendTransactionalEmail,
 } from "./Mail/emailOutbox.ts";
@@ -845,6 +846,7 @@ export {
 
 export {
   DEVICE_EXPORT_MAX_ROWS,
+  deviceSearchMatchMode,
   deviceSearchPlatforms,
   deviceSearchStatuses,
   deviceSearchTimestampFormats,
@@ -853,6 +855,7 @@ export {
   platformLabel,
   toCsv,
   type DeviceSearchFilters,
+  type DeviceSearchMatch,
 } from "./Device/deviceSearch.ts";
 
 export {

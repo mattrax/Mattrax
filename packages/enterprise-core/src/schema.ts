@@ -2890,6 +2890,10 @@ export const device = mysqlTable(
     // identifier. The per-tenant indexes cannot serve that lookup, so this is
     // the single most important index on the table.
     index("device_dm_identifier_idx").on(table.dmIdentifier),
+    // Tenant-scoped prefix search on the protocol identifier. The global index
+    // above serves check-ins; this one keeps `dmIdentifier LIKE 'x%'` a
+    // tenant-leading range instead of a fleet-wide range filtered afterwards.
+    index("device_organization_dm_identifier_idx").on(table.organizationId, table.dmIdentifier),
     // Enrollment proves a departing device by protocol and serial across
     // tenants (a serial is only unique inside one tenant).
     index("device_proto_serial_idx").on(table.proto, table.serial),
