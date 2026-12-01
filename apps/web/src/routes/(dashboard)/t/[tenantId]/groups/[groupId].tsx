@@ -581,11 +581,6 @@ export default function GroupDetailPage() {
 
       if (link.directoryGroupId !== undefined) header.directoryGroupId = link.directoryGroupId;
 
-      if (Object.keys(header).length > 0)
-        await enterprise.patchGroup(params.tenantId, params.groupId, {
-          ...header,
-          expectedUpdatedAt: guard.expectedUpdatedAt(),
-        });
       const membershipPatch = {
         assign: {
           devices: nextDevices.filter((id) => !oldDevices.includes(id)),
@@ -623,8 +618,15 @@ export default function GroupDetailPage() {
         membershipPatch.unexclude.devices.length > 0 ||
         membershipPatch.unexclude.users.length > 0;
 
-      if (membershipChanged)
-        await enterprise.patchGroupMembers(params.tenantId, params.groupId, membershipPatch);
+      // One request applies the header and membership in one transaction; a
+      // metadata-only save still omits the empty membership patch so the
+      // server does not recompute every affected device's policy.
+      if (Object.keys(header).length > 0 || membershipChanged)
+        await enterprise.saveGroup(params.tenantId, params.groupId, {
+          ...header,
+          ...(membershipChanged ? { membership: membershipPatch } : {}),
+          expectedUpdatedAt: guard.expectedUpdatedAt(),
+        });
     },
     onMutate: async () => {
       const nextDevices = membershipMode() === "manual" ? deviceIds() : undefined;

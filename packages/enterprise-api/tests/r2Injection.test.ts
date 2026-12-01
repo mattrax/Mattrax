@@ -151,12 +151,15 @@ describe("injected R2 service", () => {
 
     const run = await runEffect(context.service.runTenantBackup(request(headers), tenant.id));
 
-    expect(context.storage.puts).toEqual([run.r2Key!]);
+    // A chunked backup writes one part per page plus its manifest.
+    expect(context.storage.puts.length).toBeGreaterThan(1);
+    expect(context.storage.puts).toContain(run.r2Key!);
     expect(context.storage.objects.has(run.r2Key!)).toBe(true);
 
     await runEffect(context.service.deleteTenantBackup(request(headers), tenant.id, run.id));
 
-    expect(context.storage.deletes).toEqual([run.r2Key!]);
+    expect(context.storage.deletes).toContain(run.r2Key!);
+    expect(context.storage.objects.has(run.r2Key!)).toBe(false);
   });
 
   it("is used by tenant storage usage and teardown", async () => {
@@ -167,7 +170,7 @@ describe("injected R2 service", () => {
     const usage = await runEffect(context.service.storageUsage(request(headers), tenant.id, {}));
 
     expect(context.storage.lists.length).toBeGreaterThan(0);
-    expect(usage.objectCount).toBe(1);
+    expect(usage.objectCount).toBeGreaterThan(1);
     expect(usage.usedBytes).toBeGreaterThan(0);
 
     // Reopening storage settings serves the recent scan instead of listing the

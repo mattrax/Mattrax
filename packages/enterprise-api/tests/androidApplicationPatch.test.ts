@@ -165,7 +165,7 @@ describe("Android application patch", () => {
 
     await runEffect(
       service
-        .patchApplication(request(headers), organizationId, "app-android", {
+        .saveApplication(request(headers), organizationId, "app-android", {
           name: "Renamed",
           notes: "Updated notes",
           installers: [
@@ -188,7 +188,7 @@ describe("Android application patch", () => {
     expect(db.store.android_device).toEqual([]);
   });
 
-it("validates every assigned group in one query", async () => {
+  it("validates every assigned group in one query", async () => {
     const { db, android, service, headers } = makeContext();
     const groupIds = ["group-1", "group-2", "group-3"];
 
@@ -220,8 +220,10 @@ it("validates every assigned group in one query", async () => {
 
     await runEffect(
       service
-        .patchApplicationAssignments(request(headers), organizationId, "app-android", {
-          assign: { groups: groupIds.map((id) => GroupId.fromParam(id)) },
+        .saveApplication(request(headers), organizationId, "app-android", {
+          assignments: {
+            assign: { groups: groupIds.map((id) => GroupId.fromParam(id)) },
+          },
         })
         .pipe(Effect.provideService(AndroidManagement, android)),
     );
@@ -235,7 +237,7 @@ it("validates every assigned group in one query", async () => {
 
     await runEffect(
       service
-        .patchApplication(request(headers), organizationId, "app-android", {
+        .saveApplication(request(headers), organizationId, "app-android", {
           name: "Example",
           installers: [
             {

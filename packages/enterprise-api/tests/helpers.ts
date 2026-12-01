@@ -48,6 +48,52 @@ export const makeTestR2Bucket = (): R2Bucket => {
   };
 };
 
+/** A minimal working bucket for tests that exercise artifacts end to end. */
+export const makeMemoryR2Bucket = (now = new Date()): R2Bucket => {
+  const objects = new Map<string, string>();
+
+  return {
+    put: async (key, value) => {
+      const body = String(value);
+      objects.set(key, body);
+
+      return {
+        key,
+        version: "1",
+        size: body.length,
+        etag: "etag",
+        httpEtag: "etag",
+        uploaded: now,
+      };
+    },
+    get: async (key) => {
+      const body = objects.get(key);
+
+      if (body === undefined) return null;
+
+      return {
+        key,
+        version: "1",
+        size: body.length,
+        etag: "etag",
+        httpEtag: "etag",
+        uploaded: now,
+        body: new ReadableStream(),
+        bodyUsed: false,
+        text: async () => body,
+        arrayBuffer: async () => new TextEncoder().encode(body).buffer,
+        json: async () => JSON.parse(body),
+        blob: async () => new Blob([body]),
+      };
+    },
+    head: async () => null,
+    delete: async (keys) => {
+      for (const key of Schema.is(Schema.String)(keys) ? [keys] : keys) objects.delete(key);
+    },
+    list: async () => ({ objects: [], truncated: false, delimitedPrefixes: [] }),
+  };
+};
+
 /** The Effect service a deployment layer would inject at the app boundary. */
 export const makeTestR2 = (bucket: R2Bucket = makeTestR2Bucket()): R2["Service"] => R2.make(bucket);
 
@@ -59,6 +105,8 @@ export const makeTestR2 = (bucket: R2Bucket = makeTestR2Bucket()): R2["Service"]
 export type FlatEnterpriseTestConfig = {
   readonly db: EnterpriseDb;
   readonly schema: EnterpriseSchema;
+  /** Opt into the real-MySQL set-based policy queries. */
+  readonly supportsSetBasedPolicySummary?: boolean;
   readonly origin: string;
   readonly r2: R2["Service"];
   readonly usageCache?: StorageUsageCache;
@@ -107,7 +155,11 @@ export const makeTestEnterpriseConfig = (
   input: FlatEnterpriseTestConfig,
 ): EnterpriseRuntimeConfig => ({
   deployment: { mode: "test", origin: input.origin },
-  database: { db: input.db, schema: input.schema },
+  database: {
+    db: input.db,
+    schema: input.schema,
+    supportsSetBasedPolicySummary: input.supportsSetBasedPolicySummary,
+  },
   auth: {
     mode: "test",
     service: input.auth,
@@ -183,6 +235,10 @@ export type Store = Record<string, Row[]>;
 export type TestDb = EnterpriseDb & {
   readonly store: Record<string, any[]>;
   readonly query: any;
+  /** Every write builder the service executed, from the pool or a transaction. */
+  readonly writes: Array<{ readonly operation: WriteOperation; readonly table: string }>;
+  /** Pool writes attempted while a transaction was open (a test failure). */
+  readonly transactionViolations: Error[];
   failNextWrite(
     operation: WriteOperation,
     table: string,
@@ -698,15 +754,15 @@ const aggregateValue = (field: any, rows: Row[]): RowValue | undefined => {
 
   // `max(coalesce(name, bundle_id))` is the inventory sort key, so unnamed
   // bundles sort by their id rather than first.
-  const coalesced =
-    /^max\(coalesce\("([^"]+)"\."([^"]+)",\s*"([^"]+)"\."([^"]+)"\)\)$/i.exec(sql);
+  const coalesced = /^max\(coalesce\("([^"]+)"\."([^"]+)",\s*"([^"]+)"\."([^"]+)"\)\)$/i.exec(sql);
 
   if (coalesced) {
     let best: Comparable | undefined;
     let bestValue: RowValue = null;
 
     for (const row of rows) {
-      const value = rowValue(row, coalesced[1], coalesced[2]) ?? rowValue(row, coalesced[3], coalesced[4]);
+      const value =
+        rowValue(row, coalesced[1], coalesced[2]) ?? rowValue(row, coalesced[3], coalesced[4]);
       const normalized = comparable(value);
 
       if (best === undefined || compareComparable(normalized, best) > 0) {
@@ -776,10 +832,7 @@ const groupedConditionMatches = (
  * only the group key, so the aggregate it filters on is not in `fields` and
  * must be parsed out of the condition.
  */
-const aggregateValueFromText = (
-  expression: string,
-  rows: ReadonlyArray<Row>,
-): RowValue => {
+const aggregateValueFromText = (expression: string, rows: ReadonlyArray<Row>): RowValue => {
   const text = normalizedSql(expression);
   const distinct = /^count\(distinct\s+"([^"]+)"\."([^"]+)"\)$/.exec(text);
 
@@ -1169,8 +1222,7 @@ class SelectBuilder {
       }
 
       rows = [...buckets.values()].flatMap((bucket) =>
-        !this.havingCondition ||
-        groupedConditionMatches(this.havingCondition, this.fields, bucket)
+        !this.havingCondition || groupedConditionMatches(this.havingCondition, this.fields, bucket)
           ? [this.projectGrouped(bucket)]
           : [],
       );
@@ -1416,7 +1468,10 @@ export const makeDb = (initial: Partial<Store> = {}): TestDb => {
   );
 
   const failures: Array<WriteFailureRule> = [];
+  const writes: Array<{ readonly operation: WriteOperation; readonly table: string }> = [];
   const beforeWrite: BeforeWrite = (operation, table) => {
+    writes.push({ operation, table });
+
     const index = failures.findIndex(
       (rule) => rule.operation === operation && rule.table === table,
     );
@@ -1433,12 +1488,90 @@ export const makeDb = (initial: Partial<Store> = {}): TestDb => {
     return { error: rule.error };
   };
 
-  const db: any = {
-    store,
-    query,
+  // The production transaction executor is a distinct connection handle. Pass
+  // a separate object here too, and record any read or write that uses the
+  // pool while a transaction is open: a helper bypassing the supplied `tx`
+  // would still roll back (the store is shared) but must not escape the suite
+  // unnoticed. Reads matter too: holding a transaction connection while a
+  // pooled read waits is how a bulk fan-out deadlocks a small pool.
+  const violations: Array<Error> = [];
+  let transactionDepth = 0;
+
+  const writers = {
     insert: (table: any) => new InsertBuilder(store, tableName(table), beforeWrite),
     update: (table: any) => new UpdateBuilder(store, tableName(table), beforeWrite),
     delete: (table: any) => new DeleteBuilder(store, tableName(table), beforeWrite),
+    select: (fields?: any) => new SelectBuilder(store, fields),
+  };
+
+  const runTransaction = <A, E, R>(
+    work: (tx: any) => Effect.Effect<A, E, R>,
+  ): Effect.Effect<A, E, R> => {
+    const snapshot = Object.fromEntries(
+      Object.entries(store).map(([name, rows]) => [name, rows.map((row) => ({ ...row }))]),
+    );
+
+    const rollback = Effect.sync(() => {
+      for (const [name, rows] of Object.entries(snapshot)) store[name] = rows;
+    });
+
+    return Effect.suspend(() => {
+      transactionDepth++;
+      return work(tx);
+    }).pipe(
+      Effect.onError(() => rollback),
+      Effect.ensuring(Effect.sync(() => void transactionDepth--)),
+    );
+  };
+
+  const tx: any = {
+    store,
+    query,
+    ...writers,
+    transaction: runTransaction,
+  };
+
+  const flagPoolUse = (operation: string) => {
+    if (transactionDepth > 0)
+      violations.push(new Error(`Pool ${operation} used while a transaction is open`));
+  };
+
+  const poolWrite = (operation: string) => flagPoolUse(operation);
+  const poolRead = (operation: string) => flagPoolUse(operation);
+
+  const poolQuery = Object.fromEntries(
+    Object.entries(query).map(([key, value]) => [
+      key,
+      {
+        findFirst: (...args: any[]) => {
+          poolRead("query.findFirst");
+          return (value as any).findFirst(...args);
+        },
+        findMany: (...args: any[]) => {
+          poolRead("query.findMany");
+          return (value as any).findMany(...args);
+        },
+      },
+    ]),
+  );
+
+  const db: any = {
+    store,
+    query: poolQuery,
+    writes,
+    transactionViolations: violations,
+    insert: (table: any) => {
+      poolWrite("insert");
+      return writers.insert(table);
+    },
+    update: (table: any) => {
+      poolWrite("update");
+      return writers.update(table);
+    },
+    delete: (table: any) => {
+      poolWrite("delete");
+      return writers.delete(table);
+    },
     failNextWrite: (
       operation: WriteOperation,
       table: string,
@@ -1453,7 +1586,10 @@ export const makeDb = (initial: Partial<Store> = {}): TestDb => {
 
       return db;
     },
-    select: (fields?: any) => new SelectBuilder(store, fields),
+    select: (fields?: any) => {
+      poolRead("select");
+      return new SelectBuilder(store, fields);
+    },
     // The fake cannot execute arbitrary SQL. A caller that wants the set-based
     // policy aggregate must opt in explicitly; otherwise it uses the resolver.
     execute: () => {
@@ -1462,17 +1598,7 @@ export const makeDb = (initial: Partial<Store> = {}): TestDb => {
     // The production Db wraps this work in one transaction. The fake applies
     // writes lazily and restores the previous rows on failure, so rollback and
     // failure-injection paths are observable without a database.
-    transaction: <A, E, R>(work: (tx: any) => Effect.Effect<A, E, R>): Effect.Effect<A, E, R> => {
-      const snapshot = Object.fromEntries(
-        Object.entries(store).map(([name, rows]) => [name, rows.map((row) => ({ ...row }))]),
-      );
-
-      const rollback = Effect.sync(() => {
-        for (const [name, rows] of Object.entries(snapshot)) store[name] = rows;
-      });
-
-      return Effect.suspend(() => work(db)).pipe(Effect.onError(() => rollback));
-    },
+    transaction: runTransaction,
   };
 
   return db;

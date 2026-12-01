@@ -259,10 +259,15 @@ describe.skipIf(!process.env.TEST_MYSQL_URL)("billing races on disposable MySQL"
       );
     };
 
-    // A duplicate alone cannot repair the old mutation: it faithfully resends
-    // revision 0, which the new receiver must reject.
-    await expect(replay()).rejects.toMatchObject({ _tag: "BillingWebhookError", statusCode: 500 });
-    expect(pushed.at(-1)).toMatchObject({ revision: 0, status: "canceled" });
+    // A duplicate alone cannot repair the old mutation: it would resend
+    // revision 0, which the shared wire contract rejects before any request
+    // leaves the process.
+    await expect(replay()).rejects.toMatchObject({
+      _tag: "BillingWebhookError",
+      statusCode: 500,
+      message: "Webhook processing failed",
+    });
+    expect(pushed).toEqual([]);
     let [cloud] = await fixture.query<RowDataPacket[]>(
       "SELECT billing_status, billing_entitlement_revision, updated_at FROM organization WHERE id = ?",
       ["org-1"],
@@ -300,17 +305,25 @@ describe.skipIf(!process.env.TEST_MYSQL_URL)("billing races on disposable MySQL"
     expect(new Date(cloud.updated_at).getTime()).toBe(reconciledAt);
   });
 
-  it("serializes concurrent billing events without losing entitlement revisions", async () => {
+  it("applies both concurrent updates and records both events", async () => {
     const db = services.db;
     await seedSubscription();
 
+    // The Node SQLite harness shares one connection, so the driver serializes
+    // these transactions. This proves both deliveries apply and the ledger
+    // records each event; it is not a multi-writer atomicity proof.
     await Promise.all([
-      deliver(db, "evt_concurrent_update", "customer.subscription.updated", subscription("sub_1")),
       deliver(
         db,
-        "evt_concurrent_delete",
-        "customer.subscription.deleted",
-        subscription("sub_1", "canceled"),
+        "evt_concurrent_update",
+        "customer.subscription.updated",
+        subscription("sub_1", "active"),
+      ),
+      deliver(
+        db,
+        "evt_concurrent_past_due",
+        "customer.subscription.updated",
+        subscription("sub_1", "past_due"),
       ),
     ]);
 
@@ -320,8 +333,50 @@ describe.skipIf(!process.env.TEST_MYSQL_URL)("billing races on disposable MySQL"
     const ledger = await services.get<{ count: number }>(
       sql`SELECT COUNT(*) AS count FROM services_stripe_event`,
     );
-    expect(row).toMatchObject({ status: "canceled", entitlement_revision: 2 });
+    expect(row?.entitlement_revision).toBe(2);
+    expect(["active", "past_due"]).toContain(row?.status);
     expect(ledger?.count).toBe(2);
+  });
+
+  it("does not resurrect a canceled subscription when an update races a delete", async () => {
+    const db = services.db;
+    await seedSubscription();
+
+    const outcomes = await Promise.allSettled([
+      deliver(db, "evt_concurrent_update", "customer.subscription.updated", subscription("sub_1")),
+      deliver(
+        db,
+        "evt_concurrent_delete",
+        "customer.subscription.deleted",
+        subscription("sub_1", "canceled"),
+      ),
+    ]);
+    const updateOutcome = outcomes[0];
+    const deleteOutcome = outcomes[1];
+
+    if (!updateOutcome || !deleteOutcome) throw new Error("expected two delivery outcomes");
+
+    const row = await services.get<{ status: string; entitlement_revision: number }>(
+      sql`SELECT status, entitlement_revision FROM services_subscription WHERE tenant_id = 'org-1'`,
+    );
+    const ledger = await services.get<{ count: number }>(
+      sql`SELECT COUNT(*) AS count FROM services_stripe_event`,
+    );
+    // Deletion is terminal. If it commits before the update's SELECT, the
+    // update is a deliberate no-op and the revision stays 1. If it commits
+    // between that SELECT and the guarded UPDATE, the update rejects. If the
+    // update commits first, both apply and the revision reaches 2. Every order
+    // must end canceled, and the ledger records exactly the deliveries that
+    // committed.
+    expect(deleteOutcome.status).toBe("fulfilled");
+    if (updateOutcome.status === "rejected")
+      expect(updateOutcome.reason).toMatchObject({ _tag: "BillingWebhookError" });
+
+    expect(row?.status).toBe("canceled");
+    expect([1, 2]).toContain(row?.entitlement_revision);
+    expect(ledger?.count).toBe(
+      [updateOutcome, deleteOutcome].filter((outcome) => outcome.status === "fulfilled").length,
+    );
   });
 
   it("rejects stale subscription identities and permits only validated Checkout replacement", async () => {

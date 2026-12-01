@@ -643,17 +643,24 @@ export const runDashboardQuery = (
   });
 
 /**
- * Evaluate every widget of a dashboard against one tenant snapshot.
+ * Evaluate a dashboard's widgets against one tenant snapshot.
  *
- * Each widget used to be its own request and its own whole-fleet read, so a
- * default overview paid for the device table (and health/declaration reads)
- * five times. Queries share the snapshot here and are evaluated in memory;
- * only unfiltered stat cards still need their own `COUNT(*)`.
+ * The batch endpoint and scheduled reports use this so every widget shares one
+ * fleet read; the overview endpoint goes further and shares that same snapshot
+ * with its health and software rollups. Only unfiltered stat cards still need
+ * their own `COUNT(*)`.
  */
 export const runDashboardQueryBatch = (
   db: EnterpriseDb,
   organizationId: string,
   payloads: ReadonlyArray<DashboardQueryRequest>,
+  /**
+   * A caller that already loaded the tenant snapshot may share it here. The
+   * overview endpoint derives the health summary and every widget from one
+   * read, so the batch must not load the fleet a second time. Pass `null` only
+   * when no widget needs devices.
+   */
+  sharedSnapshot?: ReadonlyArray<DeviceDashboardSnapshot> | null,
 ): Effect.Effect<{ results: DashboardQueryResponse[] }, unknown> =>
   Effect.gen(function* () {
     if (payloads.length === 0) return { results: [] };
@@ -664,13 +671,16 @@ export const runDashboardQueryBatch = (
     // a mixed dashboard does not serialise them.
     const [snapshots, sharedUsers] = yield* Effect.all(
       [
-        payloads.some(needsDeviceSnapshot)
-          ? queryEffect(
-              loadDeviceSnapshots(db, organizationId, undefined, {
-                includeApplications: payloads.some(needsApplicationInventory),
-              }),
-            )
-          : Effect.succeed(null),
+        sharedSnapshot !== undefined &&
+        (sharedSnapshot !== null || !payloads.some(needsDeviceSnapshot))
+          ? Effect.succeed(sharedSnapshot)
+          : payloads.some(needsDeviceSnapshot)
+            ? queryEffect(
+                loadDeviceSnapshots(db, organizationId, undefined, {
+                  includeApplications: payloads.some(needsApplicationInventory),
+                }),
+              )
+            : Effect.succeed(null),
         // Every user widget would otherwise select the same full directory.
         // One read for the batch keeps a 24-widget dashboard at one scan.
         payloads.some((payload) => payload.dataset === "users")

@@ -31,6 +31,7 @@ import {
   DASHBOARD_LAYOUT_MAX_CHANGES,
   dashboardQueryForWidget,
   defaultOverviewWidgets,
+  TenantOverviewResponse,
   enterpriseErrorStatus,
   scriptAgentToken,
 } from "@mattrax/enterprise-domain";
@@ -660,6 +661,254 @@ describe("enterprise service tenant flow", () => {
     expect(fallback.dashboards[0]?.id).toBe(alpha.id);
     expect(fallback.dashboards[0]?.widgets).toBeDefined();
     expect(fallback.dashboards[1]).not.toHaveProperty("widgets");
+  });
+
+  it("returns the overview dashboard, its widgets and health from one fleet read", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    const now = new Date(REFERENCE);
+
+    for (const [id, proto, serial] of [
+      ["device-1", "apple", "S1"],
+      ["device-2", "win", "S2"],
+      ["device-3", "android", "S3"],
+    ] as const)
+      db.store.device.push({
+        id,
+        organizationId: tenant.id,
+        proto,
+        status: "enrolled",
+        name: id,
+        serial,
+        enrolledAt: now,
+        lastSeenAt: now,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+    db.store.device_application.push(
+      {
+        deviceId: "device-1",
+        organizationId: tenant.id,
+        bundleId: "com.example.editor",
+        name: "Editor",
+        version: "1.0",
+        shortVersion: "1.0",
+        hasUpdateAvailable: false,
+        isManaged: true,
+        lastReportedAt: now,
+      },
+      {
+        deviceId: "device-2",
+        organizationId: tenant.id,
+        bundleId: "com.example.editor",
+        name: "Editor",
+        version: "2.0",
+        shortVersion: "2.0",
+        hasUpdateAvailable: true,
+        isManaged: false,
+        lastReportedAt: now,
+      },
+    );
+
+    db.store.user.push(
+      {
+        id: "user-1",
+        organizationId: tenant.id,
+        name: "Active Person",
+        email: "active@example.com",
+        disabled: false,
+        source: "manual",
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: "user-2",
+        organizationId: tenant.id,
+        name: "Disabled Person",
+        email: "disabled@example.com",
+        disabled: true,
+        source: "entra",
+        createdAt: now,
+        updatedAt: now,
+      },
+    );
+
+    const alpha = await runEffect(
+      service.createDashboard(request(headers), tenant.id, {
+        name: "Alpha",
+        template: "overview",
+      }),
+    );
+    const beta = await runEffect(
+      service.createDashboard(request(headers), tenant.id, {
+        name: "Beta",
+        template: "overview",
+      }),
+    );
+
+    // A newly created dashboard is default; moving the flag must move the
+    // overview with it, not just the gallery list.
+    await runEffect(
+      service.patchDashboard(request(headers), tenant.id, beta.id, { isDefault: true }),
+    );
+
+    // Cover every widget kind and both batch chunks: the overview must return
+    // the same results the batch endpoint returns for each 24-query slice.
+    for (const [type, title, config] of [
+      ["pie", "Software by name", { dataset: "software", query: { all: [] }, dimension: "name" }],
+      ["table", "Software table", { dataset: "software", query: { all: [] }, limit: 5 }],
+      [
+        "table",
+        "Directory",
+        { dataset: "users", query: { all: [] }, columns: ["name", "email"], limit: 5 },
+      ],
+    ] as const)
+      await runEffect(
+        service.createDashboardWidget(request(headers), tenant.id, beta.id, {
+          type,
+          title,
+          config,
+        }),
+      );
+
+    for (let index = 0; index < 20; index++)
+      await runEffect(
+        service.createDashboardWidget(request(headers), tenant.id, beta.id, {
+          type: "stat",
+          title: `Extra stat ${index}`,
+          config: { dataset: "devices", query: { all: [] }, label: "devices" },
+        }),
+      );
+
+    await runEffect(
+      service.createDashboardWidget(request(headers), tenant.id, beta.id, {
+        type: "markdown",
+        title: "Notes",
+        config: { markdown: "Team notes" },
+      }),
+    );
+
+    let deviceReads = 0;
+    const select = db.select.bind(db) as (fields?: any) => any;
+
+    (db as any).select = (fields?: any) => {
+      const builder = select(fields);
+      const from = builder.from.bind(builder);
+
+      builder.from = (table: any) => {
+        if (table === schema.device) deviceReads++;
+        return from(table);
+      };
+
+      return builder;
+    };
+
+    const overview = await runEffect(service.getTenantOverview(request(headers), tenant.id));
+
+    // The handler response is the wire contract, not just an internal shape.
+    expect(Schema.decodeUnknownSync(TenantOverviewResponse)(overview)).toEqual(overview);
+    expect(deviceReads).toBe(1);
+    expect(overview.dashboard?.id).toBe(beta.id);
+    expect(overview.dashboard?.isDefault).toBe(true);
+    expect(overview.dashboard?.widgets).toBeDefined();
+    expect(overview.dashboard?.widgetCount).toBe(overview.dashboard?.widgets.length);
+    expect(overview.health?.counts.total).toBe(3);
+
+    const queries = (overview.dashboard?.widgets ?? [])
+      .filter((widget) => widget.type !== "markdown")
+      .map(dashboardQueryForWidget);
+
+    expect(queries.length).toBeGreaterThan(24);
+    expect(
+      overview.dashboard?.widgets.filter((widget) => widget.type === "markdown").length,
+    ).toBeGreaterThanOrEqual(2);
+    expect(overview.widgets.results).toHaveLength(queries.length);
+    expect(overview.widgets.results[0]).toMatchObject({ total: 3 });
+
+    // The overview's widget payload is the batch endpoint's payload, so a
+    // dashboard editor and the overview can never disagree about a widget.
+    // Compare each chunk the browser would seed from this response.
+    for (let start = 0; start < queries.length; start += 24) {
+      const chunk = queries.slice(start, start + 24);
+      const batch = await runEffect(
+        service.queryDashboardBatch(request(headers), tenant.id, { queries: chunk }),
+      );
+
+      expect(overview.widgets.results.slice(start, start + 24)).toEqual(batch.results);
+    }
+
+    // Clearing the flag falls back to the first dashboard by name. The patch
+    // endpoint cannot unset a default, so clear the stored flag directly.
+    for (const row of db.store.dashboard as Array<{ isDefault: boolean }>) row.isDefault = false;
+
+    const fallback = await runEffect(service.getTenantOverview(request(headers), tenant.id));
+
+    expect(fallback.dashboard?.id).toBe(alpha.id);
+  });
+
+  it("returns the built-in preview widgets from the same overview request", async () => {
+    const { service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    const overview = await runEffect(service.getTenantOverview(request(headers), tenant.id));
+    const queries = defaultOverviewWidgets()
+      .filter((widget) => widget.type !== "markdown")
+      .map(dashboardQueryForWidget);
+
+    expect(overview.dashboard).toBeNull();
+    expect(overview.widgets.results).toEqual(
+      queries.map(() => ({ total: 0, rows: [], buckets: [] })),
+    );
+    expect(overview.health?.counts.total).toBe(0);
+  });
+
+  it("requires dashboards.read for the overview and hides health without devices.read", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    expect(permissionForMethod("getTenantOverview")).toBe("dashboards.read");
+
+    const dashboardRole = await runEffect(
+      service.createTenantRole(request(headers), tenant.id, {
+        name: "Dashboard reader",
+        permissions: ["dashboards.read"],
+      }),
+    );
+    const noDashboardRole = await runEffect(
+      service.createTenantRole(request(headers), tenant.id, {
+        name: "Devices only",
+        permissions: ["devices.read"],
+      }),
+    );
+
+    db.store.member[0].customRoleId = dashboardRole.id;
+
+    const overview = await runEffect(service.getTenantOverview(request(headers), tenant.id));
+
+    // The caller may read the dashboard but not devices, so the health banners
+    // stay hidden exactly as the separately gated query used to hide them.
+    expect(overview.health).toBeNull();
+    expect(overview.dashboard).toBeNull();
+    expect(overview.widgets.results).toHaveLength(
+      defaultOverviewWidgets().filter((widget) => widget.type !== "markdown").length,
+    );
+
+    db.store.member[0].customRoleId = noDashboardRole.id;
+
+    await expect(
+      runEffect(service.getTenantOverview(request(headers), tenant.id)),
+    ).rejects.toBeInstanceOf(EnterprisePermissionDenied);
   });
 
   it("rejects an unsupported widget type as a typed bad request", async () => {
@@ -1750,15 +1999,17 @@ describe("enterprise service group flow", () => {
     );
 
     await runEffect(
-      service.patchGroup(request(headers), tenant.id, group.id, {
+      service.saveGroup(request(headers), tenant.id, group.id, {
         name: "Platform",
         notes: "Core devices",
       }),
     );
     await runEffect(
-      service.patchGroupMembers(request(headers), tenant.id, group.id, {
-        assign: { devices: ["device-2"] },
-        unassign: { devices: ["device-1"] },
+      service.saveGroup(request(headers), tenant.id, group.id, {
+        membership: {
+          assign: { devices: ["device-2"] },
+          unassign: { devices: ["device-1"] },
+        },
       }),
     );
 
@@ -1916,7 +2167,7 @@ describe("enterprise service group flow", () => {
     db.store.group_device.push({ groupId: group.id, deviceId: "win-1", source: "manual" });
 
     await runEffect(
-      service.patchGroup(request(headers), tenant.id, group.id, {
+      service.saveGroup(request(headers), tenant.id, group.id, {
         rules: { version: 1, all: [{ field: "platform", op: "eq", value: "win" }] },
       }),
     );
@@ -1928,7 +2179,7 @@ describe("enterprise service group flow", () => {
     // Switching back to manual drops rule-derived rows but keeps explicit ones.
     db.store.group_device.push({ groupId: group.id, deviceId: "apple-2", source: "dynamic" });
     await runEffect(
-      service.patchGroup(request(headers), tenant.id, group.id, { kind: "manual", rules: null }),
+      service.saveGroup(request(headers), tenant.id, group.id, { kind: "manual", rules: null }),
     );
     expect(db.store.group_device.filter((row: any) => row.source === "dynamic")).toEqual([]);
   });
@@ -1961,8 +2212,10 @@ describe("enterprise service group flow", () => {
 
     await expect(
       runEffect(
-        service.patchGroupMembers(request(headers), tenant.id, group.id, {
-          assign: { devices: ["device-1"] },
+        service.saveGroup(request(headers), tenant.id, group.id, {
+          membership: {
+            assign: { devices: ["device-1"] },
+          },
         }),
       ),
     ).rejects.toBeInstanceOf(EnterpriseBadRequest);
@@ -2018,7 +2271,7 @@ describe("enterprise service group flow", () => {
     // A direct self-reference is rejected before it is stored.
     await expect(
       runEffect(
-        service.patchGroup(request(headers), tenant.id, ring.id, {
+        service.saveGroup(request(headers), tenant.id, ring.id, {
           rules: { version: 1, all: [{ field: "group", op: "in", value: [ring.id] }] },
         }),
       ),
@@ -2027,7 +2280,7 @@ describe("enterprise service group flow", () => {
     // Making the pilot group reference the ring would close a loop.
     await expect(
       runEffect(
-        service.patchGroup(request(headers), tenant.id, pilot.id, {
+        service.saveGroup(request(headers), tenant.id, pilot.id, {
           kind: "dynamic",
           rules: { version: 1, all: [{ field: "group", op: "in", value: [ring.id] }] },
         }),
@@ -2037,7 +2290,7 @@ describe("enterprise service group flow", () => {
     // An id outside the tenant (here: nonexistent) is not accepted.
     await expect(
       runEffect(
-        service.patchGroup(request(headers), tenant.id, ring.id, {
+        service.saveGroup(request(headers), tenant.id, ring.id, {
           rules: { version: 1, all: [{ field: "group", op: "in", value: ["other-tenant"] }] },
         }),
       ),
@@ -2059,14 +2312,16 @@ describe("enterprise service group flow", () => {
     );
 
     await runEffect(
-      service.patchGroupMembers(request(headers), tenant.id, parent.id, {
-        assign: { childGroups: [child.id] },
+      service.saveGroup(request(headers), tenant.id, parent.id, {
+        membership: {
+          assign: { childGroups: [child.id] },
+        },
       }),
     );
 
     await expect(
       runEffect(
-        service.patchGroup(request(headers), tenant.id, child.id, {
+        service.saveGroup(request(headers), tenant.id, child.id, {
           kind: "dynamic",
           rules: { version: 1, all: [{ field: "group", op: "in", value: [parent.id] }] },
         }),
@@ -2099,8 +2354,10 @@ describe("enterprise service group flow", () => {
       service.createGroup(request(headers), tenant.id, { name: "Child", kind: "manual" }),
     );
     await runEffect(
-      service.patchGroupMembers(request(headers), tenant.id, parent.id, {
-        assign: { childGroups: [child.id] },
+      service.saveGroup(request(headers), tenant.id, parent.id, {
+        membership: {
+          assign: { childGroups: [child.id] },
+        },
       }),
     );
 
@@ -2113,8 +2370,10 @@ describe("enterprise service group flow", () => {
     );
 
     await runEffect(
-      service.patchGroupMembers(request(headers), tenant.id, child.id, {
-        assign: { devices: ["device-1"] },
+      service.saveGroup(request(headers), tenant.id, child.id, {
+        membership: {
+          assign: { devices: ["device-1"] },
+        },
       }),
     );
 
@@ -2153,8 +2412,10 @@ describe("enterprise service group flow", () => {
       service.createGroup(request(headers), tenant.id, { name: "Child", kind: "manual" }),
     );
     await runEffect(
-      service.patchGroupMembers(request(headers), tenant.id, parent.id, {
-        assign: { childGroups: [child.id] },
+      service.saveGroup(request(headers), tenant.id, parent.id, {
+        membership: {
+          assign: { childGroups: [child.id] },
+        },
       }),
     );
     const watcher = await runEffect(
@@ -2166,8 +2427,10 @@ describe("enterprise service group flow", () => {
     );
 
     await runEffect(
-      service.patchGroupMembers(request(headers), tenant.id, child.id, {
-        assign: { devices: ["device-1"] },
+      service.saveGroup(request(headers), tenant.id, child.id, {
+        membership: {
+          assign: { devices: ["device-1"] },
+        },
       }),
     );
 
@@ -2260,8 +2523,10 @@ describe("enterprise service policy flow", () => {
     );
 
     await runEffect(
-      service.patchGroupMembers(request(headers), tenant.id, group.id, {
-        assign: { policies: [PolicyId.fromParam(policy.id)] },
+      service.saveGroup(request(headers), tenant.id, group.id, {
+        membership: {
+          assign: { policies: [PolicyId.fromParam(policy.id)] },
+        },
       }),
     );
 
@@ -3295,14 +3560,16 @@ describe("enterprise service effective policy", () => {
     seedDevice(db, tenant.id, "device-1");
 
     await runEffect(
-      service.patchGroupMembers(request(headers), tenant.id, group.id, {
-        assign: {
-          devices: ["device-1"],
-          policies: [
-            { id: low.id, mode: "include" },
-            { id: high.id, mode: "include" },
-            { id: excluded.id, mode: "include" },
-          ],
+      service.saveGroup(request(headers), tenant.id, group.id, {
+        membership: {
+          assign: {
+            devices: ["device-1"],
+            policies: [
+              { id: low.id, mode: "include" },
+              { id: high.id, mode: "include" },
+              { id: excluded.id, mode: "include" },
+            ],
+          },
         },
       }),
     );
@@ -3372,13 +3639,15 @@ describe("enterprise service effective policy", () => {
     seedDevice(db, tenant.id, "device-1");
 
     await runEffect(
-      service.patchGroupMembers(request(headers), tenant.id, group.id, {
-        assign: {
-          devices: ["device-1"],
-          policies: [
-            { id: low.id, mode: "include" },
-            { id: high.id, mode: "include" },
-          ],
+      service.saveGroup(request(headers), tenant.id, group.id, {
+        membership: {
+          assign: {
+            devices: ["device-1"],
+            policies: [
+              { id: low.id, mode: "include" },
+              { id: high.id, mode: "include" },
+            ],
+          },
         },
       }),
     );
@@ -3634,8 +3903,10 @@ describe("enterprise service effective policy", () => {
     );
 
     await runEffect(
-      service.patchGroupMembers(request(headers), tenant.id, group.id, {
-        assign: { policies: [{ id: policy.id, mode: "include" }] },
+      service.saveGroup(request(headers), tenant.id, group.id, {
+        membership: {
+          assign: { policies: [{ id: policy.id, mode: "include" }] },
+        },
       }),
     );
 
@@ -5192,9 +5463,7 @@ describe("enterprise service APNs", () => {
     // One shared snapshot feeds both rollups for the overview.
     expect(deviceReads).toBe(1);
 
-    const software = await runEffect(
-      service.getSoftwareUpdateSummary(request(headers), tenant.id),
-    );
+    const software = await runEffect(service.getSoftwareUpdateSummary(request(headers), tenant.id));
 
     expect(summary.software).toEqual(software);
     expect(summary.software.counts.total).toBe(summary.counts.total);
@@ -5326,8 +5595,10 @@ describe("enterprise service APNs", () => {
     );
 
     await runEffect(
-      service.patchGroupMembers(request(headers), tenant.id, group.id, {
-        assign: { devices: ["device-2"], policies: [policy.id] },
+      service.saveGroup(request(headers), tenant.id, group.id, {
+        membership: {
+          assign: { devices: ["device-2"], policies: [policy.id] },
+        },
       }),
     );
     expect(pushes.map((push) => push.pushToken).sort()).toEqual([
@@ -5342,18 +5613,21 @@ describe("enterprise service APNs", () => {
 
   /** Count write builders so a test can prove a path skipped recomputation. */
   const countWrites = (db: any) => {
-    const counts = { insert: 0, update: 0, delete: 0 };
+    const start = db.writes.length;
+    const count = (operation: "insert" | "update" | "delete") =>
+      db.writes.slice(start).filter((write: any) => write.operation === operation).length;
 
-    for (const operation of ["insert", "update", "delete"] as const) {
-      const original = db[operation].bind(db);
-      db[operation] = (...args: any[]) => {
-        counts[operation] += 1;
-
-        return original(...args);
-      };
-    }
-
-    return counts;
+    return {
+      get insert() {
+        return count("insert");
+      },
+      get update() {
+        return count("update");
+      },
+      get delete() {
+        return count("delete");
+      },
+    };
   };
 
   it("does not snapshot or wake devices for a policy metadata edit", async () => {
@@ -5457,7 +5731,7 @@ describe("enterprise service APNs", () => {
     const writes = countWrites(db);
 
     await runEffect(
-      service.patchGroup(request(headers), tenant.id, group.id, {
+      service.saveGroup(request(headers), tenant.id, group.id, {
         name: "Platform",
         notes: "Owned by IT",
         expectedUpdatedAt: loaded.updatedAt,
@@ -5473,11 +5747,13 @@ describe("enterprise service APNs", () => {
     const afterMetadata = { ...writes };
 
     await runEffect(
-      service.patchGroupMembers(request(headers), tenant.id, group.id, {
-        assign: { devices: [], policies: [], childGroups: [] },
-        unassign: { devices: [], policies: [], childGroups: [] },
-        exclude: { devices: [], users: [] },
-        unexclude: { devices: [], users: [] },
+      service.saveGroup(request(headers), tenant.id, group.id, {
+        membership: {
+          assign: { devices: [], policies: [], childGroups: [] },
+          unassign: { devices: [], policies: [], childGroups: [] },
+          exclude: { devices: [], users: [] },
+          unexclude: { devices: [], users: [] },
+        },
       }),
     );
 

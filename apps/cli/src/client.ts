@@ -11,8 +11,7 @@ import type {
   CreatePolicyRequest as CreatePolicyRequestSchema,
   DeviceActionRequest as DeviceActionRequestSchema,
   DeviceSearchQuery as DeviceSearchQuerySchema,
-  PatchGroupMembersRequest as PatchGroupMembersRequestSchema,
-  PatchGroupRequest as PatchGroupRequestSchema,
+  SaveGroupRequest as SaveGroupRequestSchema,
   PatchPolicyRequest as PatchPolicyRequestSchema,
 } from "@mattrax/enterprise-domain/client";
 import {
@@ -55,9 +54,7 @@ type GroupNode = typeof GroupNodeSchema.Type;
 
 type GroupPayload = typeof CreateGroupRequestSchema.Type;
 
-type PatchGroupPayload = typeof PatchGroupRequestSchema.Type;
-
-type PatchGroupMembersPayload = typeof PatchGroupMembersRequestSchema.Type;
+type SaveGroupPayload = typeof SaveGroupRequestSchema.Type;
 
 type PolicyList = typeof PolicyListResponseSchema.Type;
 
@@ -124,15 +121,10 @@ export interface MattraxApi {
     tenantId: string,
     payload: GroupPayload,
   ) => Effect.Effect<IdResponse, CliFailure>;
-  readonly patchGroup: (
+  readonly saveGroup: (
     tenantId: string,
     groupId: string,
-    payload: PatchGroupPayload,
-  ) => Effect.Effect<void, CliFailure>;
-  readonly patchGroupMembers: (
-    tenantId: string,
-    groupId: string,
-    payload: PatchGroupMembersPayload,
+    payload: SaveGroupPayload,
   ) => Effect.Effect<void, CliFailure>;
   readonly listPolicies: (tenantId: string) => Effect.Effect<PolicyList, CliFailure>;
   readonly getPolicy: (tenantId: string, policyId: string) => Effect.Effect<PolicyRow, CliFailure>;
@@ -379,16 +371,10 @@ export const createHttpApi = (
         path: `/tenants/${encodeURIComponent(tenantId)}/groups`,
         body: JSON.stringify(payload),
       }),
-    patchGroup: (tenantId, groupId, payload) =>
+    saveGroup: (tenantId, groupId, payload) =>
       sendVoid(
         "PATCH",
         `/tenants/${encodeURIComponent(tenantId)}/groups/${encodeURIComponent(groupId)}`,
-        JSON.stringify(payload),
-      ),
-    patchGroupMembers: (tenantId, groupId, payload) =>
-      sendVoid(
-        "PATCH",
-        `/tenants/${encodeURIComponent(tenantId)}/groups/${encodeURIComponent(groupId)}/members`,
         JSON.stringify(payload),
       ),
     listPolicies: (tenantId) =>

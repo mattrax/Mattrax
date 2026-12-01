@@ -6,8 +6,9 @@ import { TENANT_IMPORT_MAX_BYTES, TenantExportEnvelope } from "@mattrax/enterpri
 import type {
   BackupUploadRestoreResponse,
   TenantImportRequest,
+  TenantJobInfo,
 } from "@mattrax/enterprise-domain/client";
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { ErrorText, Panel, QueryError } from "~/components/mdm/common";
 import TimeHoverCard from "~/components/time-hover-card";
 import { Button } from "@mattrax/ui";
@@ -33,6 +34,7 @@ import { preloadSettingsPage } from "~/components/settings/preload";
 import { queryClient } from "~/lib/query-client";
 import { ReadOnlyNotice, useCan } from "~/lib/permissions";
 import { downloadBlob } from "~/lib/download";
+import { describeTenantJob, pollTenantJob } from "~/lib/tenant-job";
 import { responseFailure } from "~/components/settings/http-failure";
 import { previewTenantRestore } from "~/lib/backup-restore";
 import type {
@@ -268,13 +270,43 @@ export default function BackupsSettingsPage() {
 
   const [backupDownloadError, setBackupDownloadError] = createSignal<unknown>(null);
   const [backupActionError, setBackupActionError] = createSignal<unknown>(null);
+  const [backupProgress, setBackupProgress] = createSignal<TenantJobInfo | null>(null);
+
+  let jobAbort: AbortController | undefined;
+  const beginJobPoll = () => {
+    jobAbort?.abort();
+    jobAbort = new AbortController();
+
+    return jobAbort.signal;
+  };
+
+  onCleanup(() => jobAbort?.abort());
 
   const backupNow = useMutation(() => ({
     meta: { inlineError: true },
-    mutationFn: () => enterprise.runTenantBackup(params.tenantId),
+    mutationFn: async () => {
+      setBackupProgress(null);
+      const run = await enterprise.runTenantBackup(params.tenantId);
+
+      if (run.jobId) {
+        const job = await pollTenantJob(
+          params.tenantId ?? "",
+          run.jobId,
+          setBackupProgress,
+          { signal: beginJobPoll() },
+        );
+
+        if (job.status !== "succeeded")
+          throw new Error(job.lastError ?? "The backup did not complete.");
+      }
+
+      return run;
+    },
     onSuccess: async () => {
+      setBackupProgress(null);
       await qc.invalidateQueries({ queryKey: enterpriseKeys.backups(params.tenantId) });
     },
+    onError: () => setBackupProgress(null),
   }));
 
   const refetchBackups = () =>
@@ -291,6 +323,7 @@ export default function BackupsSettingsPage() {
   const [restoreError, setRestoreError] = createSignal<unknown>(null);
   const [restoreConfirm, setRestoreConfirm] = createSignal("");
   const [restoreResult, setRestoreResult] = createSignal<BackupUploadRestoreResponse | null>(null);
+  const [restoreProgress, setRestoreProgress] = createSignal<TenantJobInfo | null>(null);
   const [previewPending, setPreviewPending] = createSignal(false);
   const [changedPolicies, setChangedPolicies] = createSignal<ReadonlyArray<string>>([]);
 
@@ -363,8 +396,26 @@ export default function BackupsSettingsPage() {
 
   const restoreFromUpload = useMutation(() => ({
     meta: { inlineError: true },
-    mutationFn: (input: { bundle: TenantImportRequest; confirm: string }) =>
-      enterprise.restoreTenantBackupFromUpload(params.tenantId, input.bundle, input.confirm),
+    mutationFn: async (input: { bundle: TenantImportRequest; confirm: string }) => {
+      setRestoreProgress(null);
+      const started = await enterprise.restoreTenantBackupFromUpload(
+        params.tenantId,
+        input.bundle,
+        input.confirm,
+      );
+      const job = await pollTenantJob(
+        params.tenantId ?? "",
+        started.jobId,
+        setRestoreProgress,
+        { signal: beginJobPoll() },
+      );
+
+      if (job.status !== "succeeded")
+        throw new Error(job.lastError ?? "The restore did not complete.");
+
+      setRestoreProgress(null);
+      return job.result as BackupUploadRestoreResponse;
+    },
     onMutate: () => setBackupActionError(null),
     onSuccess: async (result) => {
       setRestoreResult(result);
@@ -483,6 +534,7 @@ export default function BackupsSettingsPage() {
     setRestoreError(null);
     setRestoreConfirm("");
     setRestoreResult(null);
+    setRestoreProgress(null);
     setPreviewPending(false);
     setChangedPolicies([]);
     setBackupActionError(null);
@@ -637,6 +689,13 @@ export default function BackupsSettingsPage() {
 
           <Show when={backups.isError || backupNow.isError}>
             <ErrorText error={backups.error ?? backupNow.error} />
+          </Show>
+          <Show when={backupNow.isPending && backupProgress()}>
+            {(job) => (
+              <p role="status" class="mt-2 text-xs text-muted-foreground">
+                {describeTenantJob(job())}
+              </p>
+            )}
           </Show>
           <Show when={backupDownloadError()}>{(error) => <ErrorText error={error()} />}</Show>
 
@@ -838,6 +897,13 @@ export default function BackupsSettingsPage() {
                       A pinned snapshot is taken before anything changes, so the previous state can
                       be restored.
                     </p>
+                  </Show>
+                  <Show when={restoreFromUpload.isPending && restoreProgress()}>
+                    {(job) => (
+                      <p role="status" class="text-xs text-muted-foreground">
+                        {describeTenantJob(job())}
+                      </p>
+                    )}
                   </Show>
                 </>
               }

@@ -92,7 +92,7 @@ const slugBase = (value: string) =>
 
 type UniqueSlug = { readonly slug: string; readonly conflicted: boolean };
 
-const uniqueSlug = (requested: string, taken: ReadonlySet<string>): UniqueSlug => {
+export const uniqueSlug = (requested: string, taken: ReadonlySet<string>): UniqueSlug => {
   const base = slugBase(requested) || "tenant";
 
   if (!taken.has(base)) return { slug: base, conflicted: false };
@@ -106,7 +106,7 @@ const uniqueSlug = (requested: string, taken: ReadonlySet<string>): UniqueSlug =
   return { slug: `${base.slice(0, 228)}-${newId()}`, conflicted: true };
 };
 
-const decode = (archive: string, passphrase: string) =>
+export const decodeCutover = (archive: string, passphrase: string) =>
   Effect.tryPromise({
     try: () => decodeCutoverArchive({ archive, passphrase }),
     catch: (cause) =>
@@ -133,7 +133,7 @@ type ExistingState = {
   readonly hasAudit: boolean;
 };
 
-const loadExistingState = (
+export const loadExistingState = (
   db: EnterpriseDb | TenantRestoreTransaction,
   organizationId: string,
 ): Effect.Effect<ExistingState, unknown> =>
@@ -214,7 +214,7 @@ const loadExistingState = (
   });
 
 /** All tenant slugs, so a new import can pick a free one like plain import. */
-const tenantSlugs = (db: EnterpriseDb | TenantRestoreTransaction) =>
+export const tenantSlugs = (db: EnterpriseDb | TenantRestoreTransaction) =>
   Effect.gen(function* () {
     const rows = yield* db.select({ slug: schema.organization.slug }).from(schema.organization);
 
@@ -226,7 +226,7 @@ type ResolvedMemberRole = {
   readonly customRoleId: string | null;
 };
 
-type Analysis = {
+export type Analysis = {
   readonly conflicts: ReadonlyArray<CutoverConflict>;
   readonly needsReissue: ReadonlyArray<CutoverNeedsReissue>;
   readonly warnings: ReadonlyArray<string>;
@@ -244,7 +244,7 @@ type Analysis = {
  * of conflicts and have import check a different set. Import re-runs it inside
  * the write path and refuses to continue when an acknowledgement is missing.
  */
-const analyze = (
+export const analyze = (
   db: EnterpriseDb,
   payload: CutoverPayload,
   options: {
@@ -471,7 +471,7 @@ export const previewTenantCutover = (
   },
 ): Effect.Effect<CutoverPreview, TenantCutoverError | unknown> =>
   Effect.gen(function* () {
-    const decoded = yield* decode(options.archive, options.passphrase);
+    const decoded = yield* decodeCutover(options.archive, options.passphrase);
     const { manifest, payload } = decoded;
 
     const analysis = yield* analyze(db, payload, options);
@@ -496,7 +496,7 @@ export const previewTenantCutover = (
     };
   });
 
-const roleForMember = (
+export const roleForMember = (
   entry: { role: string; customRoleName?: string | null; email: string },
   options: {
     readonly mode: "new" | "existing";
@@ -535,6 +535,8 @@ const roleForMember = (
 /**
  * Import a cutover archive.
  *
+ * Synchronous/direct-caller path: the whole write is one transaction. The
+ * HTTP path queues `runTenantCutoverImportJob`, which chunks the same work.
  * The whole write is one transaction: organization (for a new target),
  * configuration, devices, credentials, members and audit history commit
  * together or not at all. Identities that cannot move are returned in
@@ -545,7 +547,7 @@ export const importTenantCutover = (
   options: CutoverImportOptions,
 ): Effect.Effect<CutoverImportResponse, TenantCutoverError | unknown> =>
   Effect.gen(function* () {
-    const decoded = yield* decode(options.archive, options.passphrase);
+    const decoded = yield* decodeCutover(options.archive, options.passphrase);
     const { payload } = decoded;
 
     if (options.confirm.trim() !== payload.source.slug)

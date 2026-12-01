@@ -113,11 +113,10 @@ export const DISPATCH_DESCRIPTORS = {
   createApplication: tenant("applications.write"),
   deleteApplications: tenant("applications.write"),
   installApplication: tenant("applications.write"),
-  patchApplication: tenant("applications.write"),
-  patchApplicationAssignments: tenant("applications.write"),
   patchApplicationStorefronts: tenant("applications.write"),
   refreshApplicationStorefronts: tenant("applications.write"),
   uninstallApplication: tenant("applications.write"),
+  saveApplication: tenant("applications.write"),
   unlinkApplicationAssignments: tenant("applications.write"),
   uploadApplication: tenant("applications.write"),
   uploadApplicationInstaller: tenant("applications.write"),
@@ -144,6 +143,8 @@ export const DISPATCH_DESCRIPTORS = {
   // backups.read --------------------------------------------------
   downloadTenantBackup: tenant("backups.read"),
   listTenantBackups: tenant("backups.read"),
+  getTenantJob: tenant("tenant.read"),
+  listTenantJobs: tenant("tenant.read"),
 
   // backups.write -------------------------------------------------
   deleteTenantBackup: tenant("backups.write"),
@@ -165,6 +166,7 @@ export const DISPATCH_DESCRIPTORS = {
   // dashboards.read -----------------------------------------------
   exportDashboardReport: tenant("dashboards.read"),
   getDashboard: tenant("dashboards.read"),
+  getTenantOverview: tenant("dashboards.read"),
   listDashboardReportRuns: tenant("dashboards.read"),
   listDashboardReports: tenant("dashboards.read"),
   listDashboards: tenant("dashboards.read"),
@@ -310,8 +312,7 @@ export const DISPATCH_DESCRIPTORS = {
   createGroup: tenant("groups.write"),
   deleteGroups: tenant("groups.write"),
   duplicateGroup: tenant("groups.write"),
-  patchGroup: tenant("groups.write"),
-  patchGroupMembers: tenant("groups.write"),
+  saveGroup: tenant("groups.write"),
   syncGroups: tenant("groups.write"),
 
   // identity.read -------------------------------------------------
@@ -467,6 +468,9 @@ export const DISPATCH_DESCRIPTORS = {
   // tenant.export -------------------------------------------------
   exportTenant: tenant("tenant.export"),
   exportTenantCutover: tenant("tenant.export"),
+  // The handler narrows this to backups.read for a backup job and
+  // tenant.export for an exported bundle/cutover archive.
+  downloadTenantJobArtifact: tenant("tenant.read"),
   getTenantCutoverPreflight: tenant("tenant.export"),
 
   // tenant.import -------------------------------------------------

@@ -16,6 +16,7 @@ import type {
   enterpriseApi,
   enterpriseGroupApi,
   enterpriseIdentityApi,
+  enterpriseJobApi,
   enterpriseListApi,
   enterpriseOnboardingApi,
   enterpriseOsPolicyApi,
@@ -31,7 +32,7 @@ import type {
 } from "./Http/index.js";
 import type { AUTH_API_METHODS } from "./Http/index.js";
 import type { EnterpriseApiMethod } from "./Http/index.js";
-import type { CutoverCounts } from "./Cutover.js";
+
 /** Every group whose endpoint identifiers are literals. The auth contract is excluded. */
 type EnterpriseEndpointGroup =
   | typeof enterpriseAccountApi
@@ -46,6 +47,7 @@ type EnterpriseEndpointGroup =
   | typeof enterpriseApi
   | typeof enterpriseGroupApi
   | typeof enterpriseIdentityApi
+  | typeof enterpriseJobApi
   | typeof enterpriseListApi
   | typeof enterpriseOnboardingApi
   | typeof enterpriseOsPolicyApi
@@ -112,6 +114,7 @@ type QueryFieldOf<
 type ServiceSuccessOverrides = {
   readonly downloadDeviceHandover: { readonly content: string; readonly filename: string };
   readonly downloadTenantBackup: { readonly content: string; readonly filename: string };
+  readonly downloadTenantJobArtifact: { readonly content: string; readonly filename: string };
   readonly exportAccountAuditLog: {
     readonly format: "csv" | "json";
     readonly body: string;
@@ -139,25 +142,6 @@ type ServiceSuccessOverrides = {
     readonly body: string;
     readonly truncated: boolean;
     readonly rowCount: number;
-  };
-  readonly exportTenant: {
-    readonly body: string;
-    readonly filename: string;
-    readonly version: number;
-    readonly counts: {
-      readonly members: number;
-      readonly groups: number;
-      readonly policies: number;
-      readonly applications: number;
-      readonly preRegistrations: number;
-      readonly certificates: number;
-    };
-  };
-  readonly exportTenantCutover: {
-    readonly body: string;
-    readonly filename: string;
-    readonly version: number;
-    readonly counts: CutoverCounts;
   };
 };
 
@@ -597,6 +581,21 @@ export type EnterpriseServiceContract<R> = {
     tenantId: ParamOf<"downloadTenantBackup", "tenantId">,
     id: ParamOf<"downloadTenantBackup", "id">,
   ) => ServiceEffect<"downloadTenantBackup", R>;
+  downloadTenantJobArtifact: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"downloadTenantJobArtifact", "tenantId">,
+    jobId: ParamOf<"downloadTenantJobArtifact", "jobId">,
+  ) => ServiceEffect<"downloadTenantJobArtifact", R>;
+  getTenantJob: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"getTenantJob", "tenantId">,
+    jobId: ParamOf<"getTenantJob", "jobId">,
+  ) => ServiceEffect<"getTenantJob", R>;
+  listTenantJobs: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"listTenantJobs", "tenantId">,
+    query: QueryOf<"listTenantJobs">,
+  ) => ServiceEffect<"listTenantJobs", R>;
   duplicateGroup: (
     request: HttpServerRequest,
     tenantId: ParamOf<"duplicateGroup", "tenantId">,
@@ -937,6 +936,10 @@ export type EnterpriseServiceContract<R> = {
     request: HttpServerRequest,
     tenantId: ParamOf<"getTenantOsPolicy", "tenantId">,
   ) => ServiceEffect<"getTenantOsPolicy", R>;
+  getTenantOverview: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"getTenantOverview", "tenantId">,
+  ) => ServiceEffect<"getTenantOverview", R>;
   getTenantOwnershipTransfer: (
     request: HttpServerRequest,
     tenantId: ParamOf<"getTenantOwnershipTransfer", "tenantId">,
@@ -1238,18 +1241,12 @@ export type EnterpriseServiceContract<R> = {
     tenantId: ParamOf<"patchAppleByodConfig", "tenantId">,
     payload: PayloadOf<"patchAppleByodConfig">,
   ) => ServiceEffect<"patchAppleByodConfig", R>;
-  patchApplication: (
+  saveApplication: (
     request: HttpServerRequest,
-    tenantId: ParamOf<"patchApplication", "tenantId">,
-    id: ParamOf<"patchApplication", "id">,
-    payload: PayloadOf<"patchApplication">,
-  ) => ServiceEffect<"patchApplication", R>;
-  patchApplicationAssignments: (
-    request: HttpServerRequest,
-    tenantId: ParamOf<"patchApplicationAssignments", "tenantId">,
-    id: ParamOf<"patchApplicationAssignments", "id">,
-    payload: PayloadOf<"patchApplicationAssignments">,
-  ) => ServiceEffect<"patchApplicationAssignments", R>;
+    tenantId: ParamOf<"saveApplication", "tenantId">,
+    id: ParamOf<"saveApplication", "id">,
+    payload: PayloadOf<"saveApplication">,
+  ) => ServiceEffect<"saveApplication", R>;
   patchApplicationStorefronts: (
     request: HttpServerRequest,
     tenantId: ParamOf<"patchApplicationStorefronts", "tenantId">,
@@ -1321,18 +1318,12 @@ export type EnterpriseServiceContract<R> = {
     tenantId: ParamOf<"patchGoogleDirectorySync", "tenantId">,
     payload: PayloadOf<"patchGoogleDirectorySync">,
   ) => ServiceEffect<"patchGoogleDirectorySync", R>;
-  patchGroup: (
+  saveGroup: (
     request: HttpServerRequest,
-    tenantId: ParamOf<"patchGroup", "tenantId">,
-    id: ParamOf<"patchGroup", "id">,
-    payload: PayloadOf<"patchGroup">,
-  ) => ServiceEffect<"patchGroup", R>;
-  patchGroupMembers: (
-    request: HttpServerRequest,
-    tenantId: ParamOf<"patchGroupMembers", "tenantId">,
-    id: ParamOf<"patchGroupMembers", "id">,
-    payload: PayloadOf<"patchGroupMembers">,
-  ) => ServiceEffect<"patchGroupMembers", R>;
+    tenantId: ParamOf<"saveGroup", "tenantId">,
+    id: ParamOf<"saveGroup", "id">,
+    payload: PayloadOf<"saveGroup">,
+  ) => ServiceEffect<"saveGroup", R>;
   patchPolicy: (
     request: HttpServerRequest,
     tenantId: ParamOf<"patchPolicy", "tenantId">,

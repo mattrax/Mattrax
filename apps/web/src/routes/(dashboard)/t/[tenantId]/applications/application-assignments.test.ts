@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applicationAssignmentDiff } from "./[applicationId]";
+import { applicationAssignmentDiff } from "~/lib/enterprise/application-save";
 
 describe("applicationAssignmentDiff", () => {
   it("includes an off-page assignment and an on-page removal", () => {

@@ -191,13 +191,12 @@ function ScopeGroupsAction(props: {
 
       const results = await Promise.allSettled(
         entries.map(([groupId, state]) =>
-          enterprise.patchGroupMembers(
-            params.tenantId,
-            groupId,
-            state === "all"
-              ? { assign: { [props.relation]: selected } }
-              : { unassign: { [props.relation]: selected } },
-          ),
+          enterprise.saveGroup(params.tenantId, groupId, {
+            membership:
+              state === "all"
+                ? { assign: { [props.relation]: selected } }
+                : { unassign: { [props.relation]: selected } },
+          }),
         ),
       );
 
@@ -262,7 +261,7 @@ function ScopeGroupsAction(props: {
                     [group.id]: value[group.id] === "all" ? "none" : "all",
                   }))
                 }
-                >
+              >
                 <span>{group.name}</span>
                 <span class="text-muted-foreground">
                   {Match.value(changes()[group.id]).pipe(

@@ -21,6 +21,8 @@ import type {
   AuthClaims,
   DeviceViewQuery,
   DynamicGroupRules,
+  TenantJobCursor,
+  TenantJobProgress,
 } from "@mattrax/enterprise-domain";
 import { defineRelations, desc, sql } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
@@ -2244,6 +2246,70 @@ export const backupRun = mysqlTable(
   },
   (table) => [
     index("backup_run_organization_started_idx").on(table.organizationId, table.startedAt),
+  ],
+);
+
+/**
+ * One durable tenant job. The row is the queue entry, the progress log and the
+ * idempotency key for a resumed attempt: a background runner claims it, writes
+ * its checkpoint after every chunk, and a maintenance sweep retries a stale or
+ * queued row after a crash.
+ *
+ * This deliberately does not reuse `email_outbox`: the outbox models a
+ * deliverable message with its own dedupe/retry semantics, while a job models
+ * a long multi-step operation whose steps must resume from `cursor`.
+ */
+export const tenantJob = mysqlTable(
+  "tenant_job",
+  {
+    id: id().primaryKey(),
+    organizationId: id("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    kind: varchar("kind", {
+      length: 16,
+      enum: ["backup", "export", "restore", "cutover"],
+    }).notNull(),
+    status: varchar("status", {
+      length: 16,
+      enum: ["queued", "running", "succeeded", "failed", "cancelled"],
+    })
+      .notNull()
+      .default("queued"),
+    /** Failure count; bounded by `TENANT_JOB_MAX_ATTEMPTS`. */
+    attempts: int("attempts").notNull().default(0),
+    /**
+     * Claim/resume counter. Every claim increments it and it is the fencing
+     * token for writes, so an interrupted run does not consume the failure
+     * budget and a superseded worker cannot commit.
+     */
+    claims: int("claims").notNull().default(0),
+    /** Kind-specific parameters captured when the job was queued. */
+    input: json("input"),
+    /** Resume checkpoint. Never contains secrets: only phases, offsets and ids. */
+    cursor: json("cursor").$type<TenantJobCursor>(),
+    /** `{ phase, processed, total }` for the settings UI. */
+    progress: json("progress").$type<TenantJobProgress>(),
+    /** Kind-specific success summary (restore counts, artifact bytes...). */
+    result: json("result"),
+    /** Truncated, secret-free failure description. */
+    lastError: text("last_error"),
+    /** Earliest time the sweep may claim the row (queued) or retry it. */
+    nextAttemptAt: timestamp("next_attempt_at").notNull(),
+    /** Account that asked for a manual job; null for scheduled work. */
+    requestedByAccountId: id("requested_by_account_id"),
+    /** Completed artifact (manifest) in the deployment bucket. */
+    artifactKey: text("artifact_key"),
+    /** Related entity (for example the source backup of a restore). */
+    subjectId: id("subject_id"),
+    createdAt: timestamp("created_at").notNull(),
+    startedAt: timestamp("started_at"),
+    completedAt: timestamp("completed_at"),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (table) => [
+    index("tenant_job_organization_created_idx").on(table.organizationId, table.createdAt),
+    index("tenant_job_status_next_attempt_idx").on(table.status, table.nextAttemptAt),
   ],
 );
 

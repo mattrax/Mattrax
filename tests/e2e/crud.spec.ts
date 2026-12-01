@@ -36,10 +36,9 @@ test.describe("groups and policies", () => {
     await page.getByRole("button", { name: /duplicate/i }).click();
     await duplicated;
     await expect
-      .poll(
-        () => page.getByRole("heading", { name: /Field Operations \[duplicated\]/ }).count(),
-        { timeout: 30_000 },
-      )
+      .poll(() => page.getByRole("heading", { name: /Field Operations \[duplicated\]/ }).count(), {
+        timeout: 30_000,
+      })
       .toBe(1);
 
     await page.getByRole("button", { name: /^delete$/i }).click();
@@ -71,9 +70,9 @@ test.describe("groups and policies", () => {
 
     // Device assignment is rejected; rules own membership.
     await expect(
-      api(page, `/api/v1/tenants/${tenant.id}/groups/${group.id}/members`, {
+      api(page, `/api/v1/tenants/${tenant.id}/groups/${group.id}`, {
         method: "PATCH",
-        body: JSON.stringify({ assign: { devices: ["not-a-device"] } }),
+        body: JSON.stringify({ membership: { assign: { devices: ["not-a-device"] } } }),
       }),
     ).rejects.toThrow(/Dynamic group device membership/);
 
