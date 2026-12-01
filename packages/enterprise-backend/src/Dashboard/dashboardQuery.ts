@@ -643,12 +643,12 @@ export const runDashboardQuery = (
   });
 
 /**
- * Evaluate every widget of a dashboard against one tenant snapshot.
+ * Evaluate a dashboard's widgets against one tenant snapshot.
  *
- * Each widget used to be its own request and its own whole-fleet read, so a
- * default overview paid for the device table (and health/declaration reads)
- * five times. Queries share the snapshot here and are evaluated in memory;
- * only unfiltered stat cards still need their own `COUNT(*)`.
+ * The batch endpoint and scheduled reports use this so every widget shares one
+ * fleet read; the overview endpoint goes further and shares that same snapshot
+ * with its health and software rollups. Only unfiltered stat cards still need
+ * their own `COUNT(*)`.
  */
 export const runDashboardQueryBatch = (
   db: EnterpriseDb,
@@ -657,8 +657,8 @@ export const runDashboardQueryBatch = (
   /**
    * A caller that already loaded the tenant snapshot may share it here. The
    * overview endpoint derives the health summary and every widget from one
-   * read, so the batch must not load the fleet a second time. Pass `null` when
-   * no widget needs devices (the caller loaded a count-only snapshot).
+   * read, so the batch must not load the fleet a second time. Pass `null` only
+   * when no widget needs devices.
    */
   sharedSnapshot?: ReadonlyArray<DeviceDashboardSnapshot> | null,
 ): Effect.Effect<{ results: DashboardQueryResponse[] }, unknown> =>

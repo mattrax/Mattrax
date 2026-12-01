@@ -191,6 +191,40 @@ describe("createRealtimeInvalidator", () => {
     );
   });
 
+  it("marks the overview stale for device-only bursts and refreshes it on fleet events", async () => {
+    const client = fakeClient();
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const invalidator = yield* RealtimeInvalidatorService;
+
+        yield* invalidator.push(event({ kind: "device.command" }));
+        yield* TestClock.adjust(100);
+        yield* Effect.yieldNow;
+
+        expect(client.calls).toContainEqual({
+          queryKey: enterpriseKeys.overview(tenantId),
+          refetchType: "none",
+        });
+
+        client.calls.length = 0;
+        yield* invalidator.push(event({ kind: "device.checkin", seq: 2 }));
+        yield* TestClock.adjust(100);
+        yield* Effect.yieldNow;
+
+        expect(client.calls).toContainEqual({
+          queryKey: enterpriseKeys.overview(tenantId),
+          refetchType: "active",
+        });
+      }).pipe(
+        Effect.provide(realtimeInvalidatorLayer(tenantId, { debounceMs: 100 })),
+        Effect.provide(cacheLayer(client)),
+        Effect.provide(TestClock.layer()),
+        Effect.scoped,
+      ),
+    );
+  });
+
   it("cancels scheduled work when its scope closes", async () => {
     const client = fakeClient();
 
@@ -298,8 +332,7 @@ describe("startTenantRealtimeEffect", () => {
     }
 
     token(data: string) {
-      for (const listener of this.listeners.get(REALTIME_TOKEN_EVENT) ?? [])
-        listener({ data });
+      for (const listener of this.listeners.get(REALTIME_TOKEN_EVENT) ?? []) listener({ data });
     }
 
     fail() {

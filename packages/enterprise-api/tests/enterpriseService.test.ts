@@ -785,6 +785,14 @@ describe("enterprise service tenant flow", () => {
         }),
       );
 
+    await runEffect(
+      service.createDashboardWidget(request(headers), tenant.id, beta.id, {
+        type: "markdown",
+        title: "Notes",
+        config: { markdown: "Team notes" },
+      }),
+    );
+
     let deviceReads = 0;
     const select = db.select.bind(db) as (fields?: any) => any;
 
@@ -816,6 +824,9 @@ describe("enterprise service tenant flow", () => {
       .map(dashboardQueryForWidget);
 
     expect(queries.length).toBeGreaterThan(24);
+    expect(
+      overview.dashboard?.widgets.filter((widget) => widget.type === "markdown").length,
+    ).toBeGreaterThanOrEqual(2);
     expect(overview.widgets.results).toHaveLength(queries.length);
     expect(overview.widgets.results[0]).toMatchObject({ total: 3 });
 

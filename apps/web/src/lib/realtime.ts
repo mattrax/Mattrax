@@ -253,7 +253,7 @@ export const realtimeKeysForEvents = (
 export type RealtimeQueryCache = {
   readonly invalidateQueries: (filters: {
     readonly queryKey: readonly unknown[];
-    readonly refetchType: "active";
+    readonly refetchType: "active" | "none";
   }) => Promise<void>;
 };
 
@@ -281,12 +281,31 @@ export class RealtimeInvalidatorService extends Context.Service<
   }
 >()("mattraxe/web/RealtimeInvalidator") {}
 
-const invalidateKeys = (queryClient: RealtimeQueryCache, keys: ReadonlyArray<readonly unknown[]>) =>
+const isOverviewKey = (key: readonly unknown[]) =>
+  key.length === 3 && key[0] === "enterprise" && key[1] === "overview";
+
+/**
+ * Invalidate one burst's keys.
+ *
+ * Provisioning commands and declaration reports only change one device's rows;
+ * invalidating the overview actively would re-read the fleet and every widget
+ * on each check-in/command burst. Those scopes mark it stale instead, so the
+ * next navigation or fleet event refreshes it. Fleet events keep the active
+ * refetch because they already describe a fleet-wide change.
+ */
+const invalidateKeys = (
+  queryClient: RealtimeQueryCache,
+  keys: ReadonlyArray<readonly unknown[]>,
+  options: { readonly refetchOverview: boolean },
+) =>
   Effect.forEach(
     keys,
     (queryKey) =>
       Effect.tryPromise(() =>
-        queryClient.invalidateQueries({ queryKey, refetchType: "active" }),
+        queryClient.invalidateQueries({
+          queryKey,
+          refetchType: isOverviewKey(queryKey) && !options.refetchOverview ? "none" : "active",
+        }),
       ).pipe(Effect.catch(() => Effect.void)),
     { discard: true },
   );
@@ -309,8 +328,13 @@ export const realtimeInvalidatorLayer = (
         const events = yield* Ref.getAndSet(pending, []);
         yield* Ref.set(scheduled, false);
 
-        if (events.length > 0)
-          yield* invalidateKeys(queryClient, realtimeKeysForEvents(tenantId, events, maxDevices));
+        if (events.length > 0) {
+          const targets = collectRealtimeTargets(events, maxDevices);
+
+          yield* invalidateKeys(queryClient, realtimeKeysForEvents(tenantId, events, maxDevices), {
+            refetchOverview: targets.scopes.includes("fleet"),
+          });
+        }
 
         if ((yield* Ref.get(pending)).length > 0) yield* schedule;
       });
@@ -330,6 +354,7 @@ export const realtimeInvalidatorLayer = (
           (["device", "fleet", "activity", "enrollment"] as const).flatMap((scope) =>
             realtimeInvalidationKeys(tenantId, scope, null),
           ),
+          { refetchOverview: true },
         ),
         flush,
       });
@@ -374,7 +399,6 @@ type EventSourceLike = {
   /** Named SSE events; the server uses one to deliver a stream token. */
   addEventListener?: (type: string, listener: (event: { readonly data: string }) => void) => void;
 };
-
 
 /** Browser EventSource is only a callback adapter; Effect owns its lifetime. */
 class BrowserEventSource implements EventSourceLike {
