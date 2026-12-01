@@ -54,6 +54,9 @@ export default {
           "apps/cloud/src/app.ts", // "@mattrax/cloud/runtime"
           // The docs API generator's only job is to publish these SDKs.
           "packages/docs-api/sdk.ts",
+          // Rspress requires the theme entry to republish the default theme and
+          // override two components; there is no narrower module for it.
+          "docs/.config/theme/index.tsx",
         ],
       },
     ],

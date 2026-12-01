@@ -37,8 +37,8 @@ The domain and service packages follow Cap's Effect layout:
 - `enterprise-domain` keeps one PascalCase module per entity (`Device.ts`,
   `Tenant.ts`, `Application.ts`, …). Each module owns its IDs, schemas, models,
   errors, RPC/HTTP groups and pure helpers. `enterprise-domain/src/Http/` owns
-  the HTTP groups and shared parameter declarations; `enterprise.ts` is only a
-  compatibility barrel.
+  the HTTP groups and shared parameter declarations. The package entry point
+  (`src/index.ts`) is the only place that publishes them as one surface.
 - Service packages expose implementations, not contracts. An integration gets
   its own package when it has a distinct external dependency or deployment
   concern: `entra-id`, `apple-business-manager`, `enterprise-billing`,
@@ -56,6 +56,28 @@ The domain and service packages follow Cap's Effect layout:
   legacy monolithic RPC record is migrated incrementally.
 - `mdm-core` owns the shared policy, command, SCEP and webhook engine;
   `mdm-apple` and `mdm-windows` own only their platform-specific backend.
+
+### Re-exports
+
+A module exports what it defines. `export … from` is banned by the
+`architecture/no-reexports` oxlint rule: a re-export makes a symbol resolvable
+from a module that does not own it, so a reader cannot tell where a change
+belongs. Import the defining module instead, and update consumers when a
+barrel goes away.
+
+The allowlist in `oxlint.config.ts` is limited to declared public entry points:
+
+- `packages/*/src/index.ts` — every package's `"."` export.
+- `packages/enterprise-domain/src/{client.ts,admx/index.ts,Http/index.ts}` — the
+  `./client`, `./admx` and `./http` subpath exports.
+- `apps/cloud/src/app.ts` — the `@mattrax/cloud/runtime` export.
+- `packages/docs-api/sdk.ts` — the generated docs API surface.
+- `docs/.config/theme/index.tsx` — Rspress requires the theme entry to republish
+  the default theme.
+
+Application-level barrels (for example the former
+`apps/web/src/lib/enterprise`) are not entry points: import the module that
+defines the symbol.
 
 ## Cloud topology
 
@@ -349,7 +371,7 @@ so Android devices are skipped with a reason.
 | File                                                    | Why                                     |
 | ------------------------------------------------------- | --------------------------------------- |
 | `apps/cloud/src/index.ts`                               | Worker composition and request pipeline |
-| `packages/enterprise-domain/src/enterprise.ts`          | REST contract                           |
+| `packages/enterprise-domain/src/index.ts`               | REST contract surface                   |
 | `packages/enterprise-backend/src/enterpriseHandlers.ts` | Enterprise handlers                     |
 | `packages/mdm-apple/src/index.ts`                       | Apple/Windows management                |
 | `packages/enterprise-core/src/schema.ts`                | Database schema                         |
