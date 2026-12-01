@@ -305,7 +305,39 @@ describe.skipIf(!process.env.TEST_MYSQL_URL)("billing races on disposable MySQL"
     expect(new Date(cloud.updated_at).getTime()).toBe(reconciledAt);
   });
 
-  it("serializes concurrent billing events without losing entitlement revisions", async () => {
+  it("serializes concurrent updates without losing entitlement revisions", async () => {
+    const db = services.db;
+    await seedSubscription();
+
+    // Both events are non-terminal, so whichever commits second must see the
+    // first one's revision and increment it. A lost update would leave 1.
+    await Promise.all([
+      deliver(
+        db,
+        "evt_concurrent_update",
+        "customer.subscription.updated",
+        subscription("sub_1", "active"),
+      ),
+      deliver(
+        db,
+        "evt_concurrent_past_due",
+        "customer.subscription.updated",
+        subscription("sub_1", "past_due"),
+      ),
+    ]);
+
+    const row = await services.get<{ status: string; entitlement_revision: number }>(
+      sql`SELECT status, entitlement_revision FROM services_subscription WHERE tenant_id = 'org-1'`,
+    );
+    const ledger = await services.get<{ count: number }>(
+      sql`SELECT COUNT(*) AS count FROM services_stripe_event`,
+    );
+    expect(row?.entitlement_revision).toBe(2);
+    expect(["active", "past_due"]).toContain(row?.status);
+    expect(ledger?.count).toBe(2);
+  });
+
+  it("does not resurrect a canceled subscription when an update races a delete", async () => {
     const db = services.db;
     await seedSubscription();
 
@@ -325,7 +357,11 @@ describe.skipIf(!process.env.TEST_MYSQL_URL)("billing races on disposable MySQL"
     const ledger = await services.get<{ count: number }>(
       sql`SELECT COUNT(*) AS count FROM services_stripe_event`,
     );
-    expect(row).toMatchObject({ status: "canceled", entitlement_revision: 2 });
+    // Deletion is terminal. If it commits first, the update is deliberately a
+    // no-op and only the delete increments the revision; if the update commits
+    // first, both increment it. Either order must end canceled.
+    expect(row?.status).toBe("canceled");
+    expect([1, 2]).toContain(row?.entitlement_revision);
     expect(ledger?.count).toBe(2);
   });
 
