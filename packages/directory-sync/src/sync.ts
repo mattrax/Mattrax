@@ -1,6 +1,6 @@
 import { GroupId, UserId } from "@mattrax/crypto";
 import { Data, Effect } from "effect";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, or, sql } from "drizzle-orm";
 import { schema } from "@mattrax/enterprise-core";
 import type { EnterpriseDb } from "@mattrax/enterprise-core";
 import type {
@@ -11,9 +11,24 @@ import type {
   DirectoryUserRecord,
 } from "./provider.js";
 
-
 /** Guards a runaway provider that never clears its next cursor. */
 export const DIRECTORY_SYNC_MAX_PAGES = 1000;
+
+/**
+ * Rows per mirrored write. A page is diffed in memory and flushed in chunks,
+ * so a large directory costs a bounded number of statements per page instead
+ * of one write per user or membership.
+ */
+export const DIRECTORY_SYNC_CHUNK_SIZE = 200;
+
+const chunk = <T>(values: ReadonlyArray<T>, size: number): T[][] => {
+  const chunks: T[][] = [];
+
+  for (let index = 0; index < values.length; index += size)
+    chunks.push(values.slice(index, index + size));
+
+  return chunks;
+};
 
 export type DirectorySyncDatabase = Pick<
   EnterpriseDb,
@@ -64,17 +79,63 @@ export const applyUserPage = (
     const { organizationId, source, seenExternalIds } = context;
     const timestamp = context.at ?? now();
 
+    // Load everything this page may touch once, then diff in memory. A page of
+    // a thousand people is three reads and a handful of chunked writes instead
+    // of one or two queries per row.
+    const externalIds = [
+      ...new Set(page.flatMap((user) => (user.externalId ? [user.externalId] : []))),
+    ];
+
+    const emails = [
+      ...new Set(
+        page.flatMap((user) => {
+          const email = user.email ? normalisedEmail(user.email) : "";
+
+          return email ? [email] : [];
+        }),
+      ),
+    ];
+
+    const scope = [
+      externalIds.length ? inArray(schema.user.externalId, externalIds) : undefined,
+      emails.length ? inArray(schema.user.email, emails) : undefined,
+    ].filter((condition): condition is NonNullable<typeof condition> => Boolean(condition));
+
+    const existingRows = scope.length
+      ? yield* database
+          .select()
+          .from(schema.user)
+          .where(and(eq(schema.user.organizationId, organizationId), or(...scope)))
+      : [];
+
+    const byExternalId = new Map(
+      existingRows.flatMap((row) => (row.externalId ? ([[row.externalId, row]] as const) : [])),
+    );
+    const byEmail = new Map(existingRows.map((row) => [row.email, row]));
+
+    type UserInsert = typeof schema.user.$inferInsert;
+
+    const inserts: UserInsert[] = [];
+    const updates: UserInsert[] = [];
+    /**
+     * Rows whose provider object id or address changed.
+     *
+     * Those columns are unique per tenant, so they cannot ride the bulk upsert:
+     * MySQL checks every unique key on an upsert and may update a different
+     * person's row when two people swap addresses. Identity changes are rare,
+     * so they are applied one at a time after the bulk write.
+     */
+    const identityUpdates: UserInsert[] = [];
+    const disabledIds: string[] = [];
+    const disabledExistingIds: string[] = [];
+
     for (const user of page) {
       const email = user.email ? normalisedEmail(user.email) : "";
 
-      // Match the provider object first, then the tenant-local address. The
-      // address lookup is scoped to this organization: another tenant's
+      // Match the provider object first, then the tenant-local address. Both
+      // lookups stayed inside this organization's page read: another tenant's
       // directory and the global account table are never consulted.
-      let existing = user.externalId
-        ? yield* database.query.user.findFirst({
-            where: { organizationId, externalId: user.externalId },
-          })
-        : undefined;
+      let existing = user.externalId ? byExternalId.get(user.externalId) : undefined;
 
       // An address already owned by a different directory provider is not
       // ours to rewrite: two providers in one tenant may both know the person,
@@ -83,17 +144,15 @@ export const applyUserPage = (
       let ownedByOtherProvider = false;
 
       if (!existing && email) {
-        const byEmail = yield* database.query.user.findFirst({
-          where: { organizationId, email },
-        });
+        const byAddress = byEmail.get(email);
 
         if (
-          byEmail?.source === source ||
-          byEmail?.source === "manual" ||
-          byEmail?.source === "scim"
+          byAddress?.source === source ||
+          byAddress?.source === "manual" ||
+          byAddress?.source === "scim"
         )
-          existing = byEmail;
-        else if (byEmail) ownedByOtherProvider = true;
+          existing = byAddress;
+        else if (byAddress) ownedByOtherProvider = true;
       }
 
       if (ownedByOtherProvider) continue;
@@ -105,51 +164,12 @@ export const applyUserPage = (
         seenExternalIds.add(user.externalId);
 
         if (existing) {
-          const alreadyDisabled = existing.disabled;
-
-          if (!alreadyDisabled)
-            yield* database
-              .update(schema.user)
-              .set({ disabled: true, updatedAt: timestamp })
-              .where(eq(schema.user.id, existing.id));
-
-          // The person's directory grants go with them. Accounts, memberships
-          // and SSO identity links are not directory state and are untouched.
-          const orgGroups = yield* database
-            .select({ id: schema.userGroup.id })
-            .from(schema.userGroup)
-            .where(eq(schema.userGroup.organizationId, organizationId));
-
-          const memberships = orgGroups.length
-            ? yield* database
-                .select({ userId: schema.userGroupMember.userId })
-                .from(schema.userGroupMember)
-                .where(
-                  and(
-                    eq(schema.userGroupMember.userId, existing.id),
-                    inArray(
-                      schema.userGroupMember.groupId,
-                      orgGroups.map((group: { id: string }) => group.id),
-                    ),
-                  ),
-                )
-                .limit(1)
-            : [];
-
-          if (memberships.length)
-            yield* database.delete(schema.userGroupMember).where(
-              and(
-                eq(schema.userGroupMember.userId, existing.id),
-                inArray(
-                  schema.userGroupMember.groupId,
-                  orgGroups.map((group: { id: string }) => group.id),
-                ),
-              ),
-            );
-
-          // Wake devices only for an actual enabled-state or membership
-          // transition, not because the same disabled record appeared again.
-          if (!alreadyDisabled || memberships.length > 0) context.changedUserIds.add(existing.id);
+          if (!existing.disabled) {
+            disabledIds.push(existing.id);
+            disabledExistingIds.push(existing.id);
+          } else {
+            disabledExistingIds.push(existing.id);
+          }
         }
 
         continue;
@@ -164,7 +184,7 @@ export const applyUserPage = (
       const name = user.name?.trim() || email;
 
       if (!existing) {
-        yield* database.insert(schema.user).values({
+        inserts.push({
           id: UserId.make(),
           organizationId,
           name,
@@ -186,18 +206,20 @@ export const applyUserPage = (
           existing.source !== source ||
           existing.disabled;
 
+        const identityChanged = existing.email !== email || existing.externalId !== user.externalId;
+
         if (changed)
-          yield* database
-            .update(schema.user)
-            .set({
-              name,
-              email,
-              externalId: user.externalId,
-              source,
-              disabled: false,
-              updatedAt: timestamp,
-            })
-            .where(eq(schema.user.id, existing.id));
+          (identityChanged ? identityUpdates : updates).push({
+            id: existing.id,
+            organizationId,
+            name,
+            email,
+            externalId: user.externalId,
+            source,
+            disabled: false,
+            createdAt: existing.createdAt,
+            updatedAt: timestamp,
+          });
 
         // Re-enabling a person is a state change devices must observe; other
         // field updates are not.
@@ -206,6 +228,102 @@ export const applyUserPage = (
 
       context.onUser?.();
     }
+
+    for (const batch of chunk(inserts, DIRECTORY_SYNC_CHUNK_SIZE))
+      yield* database.insert(schema.user).values(batch);
+
+    // A upsert keyed by id applies each row's own values in one statement per
+    // chunk; the NOT NULL columns are all present because the update carries
+    // the existing row's createdAt. Uniquely indexed columns stay out of the
+    // statement and are applied below.
+    for (const batch of chunk(updates, DIRECTORY_SYNC_CHUNK_SIZE))
+      yield* database
+        .insert(schema.user)
+        .values(batch)
+        .onDuplicateKeyUpdate({
+          set: {
+            name: sql`values(${schema.user.name})`,
+            source: sql`values(${schema.user.source})`,
+            disabled: sql`values(${schema.user.disabled})`,
+            updatedAt: sql`values(${schema.user.updatedAt})`,
+          },
+        });
+
+    // A changed address or provider id cannot ride the upsert: MySQL checks
+    // every unique key on the incoming row, and two people swapping addresses
+    // would otherwise update each other's row. These are rare enough to apply
+    // one at a time, still inside the page transaction.
+    for (const identity of identityUpdates)
+      yield* database
+        .update(schema.user)
+        .set({
+          name: identity.name,
+          email: identity.email,
+          externalId: identity.externalId,
+          source: identity.source,
+          disabled: identity.disabled,
+          updatedAt: identity.updatedAt,
+        })
+        .where(eq(schema.user.id, identity.id));
+
+    for (const batch of chunk(disabledIds, DIRECTORY_SYNC_CHUNK_SIZE))
+      yield* database
+        .update(schema.user)
+        .set({ disabled: true, updatedAt: timestamp })
+        .where(and(eq(schema.user.organizationId, organizationId), inArray(schema.user.id, batch)));
+
+    // The person's directory grants go with them. Accounts, memberships and
+    // SSO identity links are not directory state and are untouched, but every
+    // disabled person on the page shares one membership read and one delete
+    // per chunk of people.
+    if (disabledExistingIds.length > 0) {
+      const orgGroups = yield* database
+        .select({ id: schema.userGroup.id })
+        .from(schema.userGroup)
+        .where(eq(schema.userGroup.organizationId, organizationId));
+
+      const groupIds = orgGroups.map((group: { id: string }) => group.id);
+
+      if (groupIds.length > 0) {
+        const memberships = yield* database
+          .select({
+            userId: schema.userGroupMember.userId,
+            groupId: schema.userGroupMember.groupId,
+          })
+          .from(schema.userGroupMember)
+          .where(
+            and(
+              inArray(schema.userGroupMember.userId, disabledExistingIds),
+              inArray(schema.userGroupMember.groupId, groupIds),
+            ),
+          );
+
+        const membersByUser = new Map<string, string[]>();
+
+        for (const membership of memberships) {
+          const existingMembership = membersByUser.get(membership.userId);
+
+          if (existingMembership) existingMembership.push(membership.groupId);
+          else membersByUser.set(membership.userId, [membership.groupId]);
+        }
+
+        for (const batch of chunk([...membersByUser.keys()], DIRECTORY_SYNC_CHUNK_SIZE))
+          yield* database
+            .delete(schema.userGroupMember)
+            .where(
+              and(
+                inArray(schema.userGroupMember.userId, batch),
+                inArray(schema.userGroupMember.groupId, groupIds),
+              ),
+            );
+
+        // Wake devices only for an actual enabled-state or membership
+        // transition, not because the same disabled record appeared again.
+        for (const userId of membersByUser.keys()) context.changedUserIds.add(userId);
+      }
+    }
+
+    for (const userId of disabledIds) context.changedUserIds.add(userId);
   });
 
 export type DirectoryGroupPageContext = {
@@ -219,7 +337,13 @@ export type DirectoryGroupPageContext = {
   readonly authoritative?: boolean;
 };
 
-/** Apply one page of groups (and membership deltas) inside a transaction. */
+/**
+ * Apply one page of groups (and membership deltas) inside a transaction.
+ *
+ * The page's groups, their members and the current membership rows are read
+ * first and diffed in memory, so the work scales with the page rather than
+ * with each group's member list.
+ */
 export const applyGroupPage = (
   database: DirectorySyncDatabase,
   page: ReadonlyArray<DirectoryGroupRecord>,
@@ -229,22 +353,112 @@ export const applyGroupPage = (
     const { organizationId, source, seenExternalIds } = context;
     const timestamp = context.at ?? now();
 
+    const externalIds = [...new Set(page.map((group) => group.externalId))];
+
+    const existingGroups = externalIds.length
+      ? yield* database
+          .select()
+          .from(schema.userGroup)
+          .where(
+            and(
+              eq(schema.userGroup.organizationId, organizationId),
+              inArray(schema.userGroup.externalId, externalIds),
+            ),
+          )
+      : [];
+
+    const groupsByExternalId = new Map(
+      existingGroups.flatMap((group) =>
+        group.externalId ? ([[group.externalId, group]] as const) : [],
+      ),
+    );
+
+    // Members are matched by provider object id inside this tenant's
+    // directory. One read covers every member of every group on the page.
+    const memberExternalIds = [
+      ...new Set(
+        page.flatMap((group) =>
+          group.members.flatMap((member) => (member.externalId ? [member.externalId] : [])),
+        ),
+      ),
+    ];
+
+    const memberUsers = memberExternalIds.length
+      ? yield* database
+          .select({
+            id: schema.user.id,
+            externalId: schema.user.externalId,
+            disabled: schema.user.disabled,
+          })
+          .from(schema.user)
+          .where(
+            and(
+              eq(schema.user.organizationId, organizationId),
+              inArray(schema.user.externalId, memberExternalIds),
+            ),
+          )
+      : [];
+
+    const usersByExternalId = new Map(
+      memberUsers.flatMap((user) => (user.externalId ? ([[user.externalId, user]] as const) : [])),
+    );
+
+    const knownGroupIds = page.flatMap((group) => {
+      const existing = groupsByExternalId.get(group.externalId);
+
+      return existing ? [existing.id] : [];
+    });
+
+    const membershipRows = knownGroupIds.length
+      ? yield* database
+          .select({
+            groupId: schema.userGroupMember.groupId,
+            userId: schema.userGroupMember.userId,
+          })
+          .from(schema.userGroupMember)
+          .where(inArray(schema.userGroupMember.groupId, knownGroupIds))
+      : [];
+
+    const membershipsByGroup = new Map<string, Set<string>>();
+
+    for (const membership of membershipRows) {
+      const members = membershipsByGroup.get(membership.groupId);
+
+      if (members) members.add(membership.userId);
+      else membershipsByGroup.set(membership.groupId, new Set([membership.userId]));
+    }
+
+    type UserGroupInsert = typeof schema.userGroup.$inferInsert;
+
+    const groupInserts: UserGroupInsert[] = [];
+    const groupUpdates: UserGroupInsert[] = [];
+    const removedGroupIds: string[] = [];
+    const memberInserts: Array<{ groupId: string; userId: string }> = [];
+    /** Users whose membership this page adds or removes. */
+    const changedMembers = new Set<string>();
+    /** Removals are grouped so each affected group costs one delete per chunk. */
+    const memberRemovals = new Map<string, string[]>();
+
+    const removeMember = (groupId: string, userId: string) => {
+      const removals = memberRemovals.get(groupId);
+
+      if (removals) removals.push(userId);
+      else memberRemovals.set(groupId, [userId]);
+
+      changedMembers.add(userId);
+    };
+
     for (const group of page) {
-      const existing = yield* database.query.userGroup.findFirst({
-        where: { organizationId, externalId: group.externalId },
-      });
+      const existing = groupsByExternalId.get(group.externalId);
 
       if (group.removed) {
         if (existing) {
           // Deleting the group cascades its memberships; those users must be
           // refreshed so their devices drop the group's policies.
-          const members = yield* database
-            .select({ userId: schema.userGroupMember.userId })
-            .from(schema.userGroupMember)
-            .where(eq(schema.userGroupMember.groupId, existing.id));
+          for (const userId of membershipsByGroup.get(existing.id) ?? [])
+            changedMembers.add(userId);
 
-          for (const member of members) context.changedUserIds.add(member.userId);
-          yield* database.delete(schema.userGroup).where(eq(schema.userGroup.id, existing.id));
+          removedGroupIds.push(existing.id);
         }
 
         continue;
@@ -254,7 +468,7 @@ export const applyGroupPage = (
 
       if (!groupId) {
         groupId = GroupId.make();
-        yield* database.insert(schema.userGroup).values({
+        groupInserts.push({
           id: groupId,
           organizationId,
           name: group.name || group.externalId,
@@ -270,108 +484,88 @@ export const applyGroupPage = (
           existing.description !== (group.description ?? existing.description) ||
           existing.source !== source)
       ) {
-        yield* database
-          .update(schema.userGroup)
-          .set({
-            name: group.name || existing.name,
-            description: group.description ?? existing.description,
-            source,
-            updatedAt: timestamp,
-          })
-          .where(eq(schema.userGroup.id, groupId));
+        groupUpdates.push({
+          id: groupId,
+          organizationId,
+          name: group.name || existing.name,
+          externalId: group.externalId,
+          description: group.description ?? existing.description,
+          source,
+          createdAt: existing.createdAt,
+          updatedAt: timestamp,
+        });
       }
 
+      const existingMembers = membershipsByGroup.get(groupId) ?? new Set<string>();
       const desiredUserIds = new Set<string>();
 
       for (const member of group.members) {
-        // Members are matched by provider object id inside this tenant's
-        // directory. There is no account/member join: users are directory
-        // people, not dashboard accounts.
-        const directoryUser = yield* database.query.user.findFirst({
-          where: { organizationId, externalId: member.externalId },
-        });
+        const directoryUser = usersByExternalId.get(member.externalId);
 
         if (!directoryUser) continue;
 
+        // A suspended/deleted person may still appear in an upstream group
+        // listing. They must not regain directory grants after the user phase
+        // disabled them.
+        if (directoryUser.disabled) continue;
+
+        // A removal is only meaningful for a person the group currently has;
+        // a later add for the same person on this page wins, because the
+        // provider's authoritative membership is the union of its entries.
         if (member.removed) {
-          const linked = yield* database
-            .select({ userId: schema.userGroupMember.userId })
-            .from(schema.userGroupMember)
-            .where(
-              and(
-                eq(schema.userGroupMember.groupId, groupId),
-                eq(schema.userGroupMember.userId, directoryUser.id),
-              ),
-            )
-            .limit(1);
+          if (existingMembers.has(directoryUser.id)) removeMember(groupId, directoryUser.id);
 
-          if (linked.length) {
-            yield* database
-              .delete(schema.userGroupMember)
-              .where(
-                and(
-                  eq(schema.userGroupMember.groupId, groupId),
-                  eq(schema.userGroupMember.userId, directoryUser.id),
-                ),
-              );
-            context.changedUserIds.add(directoryUser.id);
-          }
-        } else {
-          // A suspended/deleted person may still appear in an upstream group
-          // listing. They must not regain directory grants after the user
-          // phase disabled them.
-          if (directoryUser.disabled) continue;
-
-          desiredUserIds.add(directoryUser.id);
-
-          const alreadyLinked = yield* database
-            .select({ userId: schema.userGroupMember.userId })
-            .from(schema.userGroupMember)
-            .where(
-              and(
-                eq(schema.userGroupMember.groupId, groupId),
-                eq(schema.userGroupMember.userId, directoryUser.id),
-              ),
-            )
-            .limit(1);
-
-          if (alreadyLinked.length === 0) {
-            yield* database
-              .insert(schema.userGroupMember)
-              .ignore()
-              .values({ groupId, userId: directoryUser.id });
-            context.changedUserIds.add(directoryUser.id);
-          }
+          continue;
         }
+
+        desiredUserIds.add(directoryUser.id);
+
+        if (!existingMembers.has(directoryUser.id))
+          memberInserts.push({ groupId, userId: directoryUser.id });
       }
 
-      if (context.authoritative) {
-        const existingMembers = yield* database
-          .select({ userId: schema.userGroupMember.userId })
-          .from(schema.userGroupMember)
-          .where(eq(schema.userGroupMember.groupId, groupId));
-        const removedMembers = existingMembers.filter(
-          (member) => !desiredUserIds.has(member.userId),
-        );
-
-        if (removedMembers.length) {
-          yield* database.delete(schema.userGroupMember).where(
-            and(
-              eq(schema.userGroupMember.groupId, groupId),
-              inArray(
-                schema.userGroupMember.userId,
-                removedMembers.map((member) => member.userId),
-              ),
-            ),
-          );
-
-          for (const member of removedMembers) context.changedUserIds.add(member.userId);
-        }
-      }
+      if (context.authoritative)
+        for (const userId of existingMembers)
+          if (!desiredUserIds.has(userId)) removeMember(groupId, userId);
 
       seenExternalIds.add(group.externalId);
       context.onGroup?.();
     }
+
+    for (const batch of chunk(groupInserts, DIRECTORY_SYNC_CHUNK_SIZE))
+      yield* database.insert(schema.userGroup).values(batch);
+
+    for (const batch of chunk(groupUpdates, DIRECTORY_SYNC_CHUNK_SIZE))
+      yield* database
+        .insert(schema.userGroup)
+        .values(batch)
+        .onDuplicateKeyUpdate({
+          set: {
+            name: sql`values(${schema.userGroup.name})`,
+            description: sql`values(${schema.userGroup.description})`,
+            source: sql`values(${schema.userGroup.source})`,
+            updatedAt: sql`values(${schema.userGroup.updatedAt})`,
+          },
+        });
+
+    for (const batch of chunk(removedGroupIds, DIRECTORY_SYNC_CHUNK_SIZE))
+      yield* database.delete(schema.userGroup).where(inArray(schema.userGroup.id, batch));
+
+    for (const batch of chunk(memberInserts, DIRECTORY_SYNC_CHUNK_SIZE))
+      yield* database.insert(schema.userGroupMember).ignore().values(batch);
+
+    for (const [groupId, userIds] of memberRemovals)
+      for (const batch of chunk(userIds, DIRECTORY_SYNC_CHUNK_SIZE))
+        yield* database
+          .delete(schema.userGroupMember)
+          .where(
+            and(
+              eq(schema.userGroupMember.groupId, groupId),
+              inArray(schema.userGroupMember.userId, batch),
+            ),
+          );
+
+    for (const userId of changedMembers) context.changedUserIds.add(userId);
   });
 
 export type DirectorySyncProgress = {
@@ -421,46 +615,59 @@ export type DirectorySyncResult = {
   readonly changedUserIds: ReadonlyArray<string>;
 };
 
-const dropMembershipsOutsideDirectory = (
+/**
+ * Drop every tenant-directory membership of the given people.
+ *
+ * Directory grants are the only memberships a directory owns; a person's
+ * account, device links and SSO identity are separate state. The reads and
+ * deletes are bounded per chunk of people and return the ids whose membership
+ * actually changed so only those devices wake.
+ */
+const dropMembershipsForUsers = (
   database: DirectorySyncDatabase,
   organizationId: string,
-  userId: string,
-): Effect.Effect<boolean, unknown> =>
+  userIds: ReadonlyArray<string>,
+): Effect.Effect<ReadonlySet<string>, unknown> =>
   Effect.gen(function* () {
+    const affected = new Set<string>();
+
+    if (userIds.length === 0) return affected;
+
     const orgGroups = yield* database
       .select({ id: schema.userGroup.id })
       .from(schema.userGroup)
       .where(eq(schema.userGroup.organizationId, organizationId));
 
-    if (!orgGroups.length) return false;
+    if (!orgGroups.length) return affected;
 
-    const memberships = yield* database
-      .select({ userId: schema.userGroupMember.userId })
-      .from(schema.userGroupMember)
-      .where(
-        and(
-          eq(schema.userGroupMember.userId, userId),
-          inArray(
-            schema.userGroupMember.groupId,
-            orgGroups.map((group: { id: string }) => group.id),
+    const groupIds = orgGroups.map((group: { id: string }) => group.id);
+
+    for (const batch of chunk(userIds, DIRECTORY_SYNC_CHUNK_SIZE)) {
+      const memberships = yield* database
+        .select({ userId: schema.userGroupMember.userId })
+        .from(schema.userGroupMember)
+        .where(
+          and(
+            inArray(schema.userGroupMember.userId, batch),
+            inArray(schema.userGroupMember.groupId, groupIds),
           ),
-        ),
-      )
-      .limit(1);
+        );
 
-    if (!memberships.length) return false;
+      if (memberships.length === 0) continue;
 
-    yield* database.delete(schema.userGroupMember).where(
-      and(
-        eq(schema.userGroupMember.userId, userId),
-        inArray(
-          schema.userGroupMember.groupId,
-          orgGroups.map((group: { id: string }) => group.id),
-        ),
-      ),
-    );
+      for (const membership of memberships) affected.add(membership.userId);
 
-    return true;
+      yield* database
+        .delete(schema.userGroupMember)
+        .where(
+          and(
+            inArray(schema.userGroupMember.userId, batch),
+            inArray(schema.userGroupMember.groupId, groupIds),
+          ),
+        );
+    }
+
+    return affected;
   });
 
 /**
@@ -542,7 +749,11 @@ export const syncDirectory = <E = unknown>(
                 // Accounts and device links are a separate identity and are never
                 // reconciled here.
                 const directoryUsers = yield* tx
-                  .select()
+                  .select({
+                    id: schema.user.id,
+                    externalId: schema.user.externalId,
+                    disabled: schema.user.disabled,
+                  })
                   .from(schema.user)
                   .where(
                     and(
@@ -551,23 +762,33 @@ export const syncDirectory = <E = unknown>(
                     ),
                   );
 
-                for (const user of directoryUsers) {
-                  if (!user.externalId || seenExternalIds.has(user.externalId)) continue;
+                const stale = directoryUsers.filter(
+                  (user) => !user.externalId || !seenExternalIds.has(user.externalId),
+                );
 
-                  if (!user.disabled)
-                    yield* tx
-                      .update(schema.user)
-                      .set({ disabled: true, updatedAt: timestamp })
-                      .where(eq(schema.user.id, user.id));
+                for (const batch of chunk(
+                  stale.filter((user) => !user.disabled).map((user) => user.id),
+                  DIRECTORY_SYNC_CHUNK_SIZE,
+                ))
+                  yield* tx
+                    .update(schema.user)
+                    .set({ disabled: true, updatedAt: timestamp })
+                    .where(
+                      and(
+                        eq(schema.user.organizationId, organizationId),
+                        inArray(schema.user.id, batch),
+                      ),
+                    );
 
-                  const membershipsRemoved = yield* dropMembershipsOutsideDirectory(
-                    tx,
-                    organizationId,
-                    user.id,
-                  );
+                const membershipsRemoved = yield* dropMembershipsForUsers(
+                  tx,
+                  organizationId,
+                  stale.map((user) => user.id),
+                );
 
-                  if (!user.disabled || membershipsRemoved) changedUserIds.add(user.id);
-                }
+                for (const user of stale)
+                  if (!user.disabled || membershipsRemoved.has(user.id))
+                    changedUserIds.add(user.id);
               }
 
               if (options.onUsersComplete)
@@ -651,20 +872,19 @@ export const syncDirectory = <E = unknown>(
                   .filter((group) => group.externalId && !seenExternalIds.has(group.externalId))
                   .map((group) => group.id);
 
-                if (staleGroups.length) {
-                  // Removing a directory group cascades its memberships and
-                  // unlinks any device group it drove. Those members are the
-                  // people whose devices must be recomputed and woken.
+                // Removing a directory group cascades its memberships and
+                // unlinks any device group it drove. Those members are the
+                // people whose devices must be recomputed and woken. Both
+                // reads and the delete stay bounded per chunk of groups.
+                for (const batch of chunk(staleGroups, DIRECTORY_SYNC_CHUNK_SIZE)) {
                   const removedMembers = yield* tx
                     .select({ userId: schema.userGroupMember.userId })
                     .from(schema.userGroupMember)
-                    .where(inArray(schema.userGroupMember.groupId, staleGroups));
+                    .where(inArray(schema.userGroupMember.groupId, batch));
 
                   for (const member of removedMembers) changedUserIds.add(member.userId);
 
-                  yield* tx
-                    .delete(schema.userGroup)
-                    .where(inArray(schema.userGroup.id, staleGroups));
+                  yield* tx.delete(schema.userGroup).where(inArray(schema.userGroup.id, batch));
                 }
               }
 

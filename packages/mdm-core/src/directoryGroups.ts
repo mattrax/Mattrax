@@ -5,6 +5,18 @@ import type { EnterpriseDb } from "@mattrax/enterprise-core";
 import { syncDynamicGroupDependents } from "./dynamicGroups.ts";
 import { syncGroupInheritance } from "./groupInheritance.ts";
 
+/** Rows per tenant-scoped IN list; well under MySQL's placeholder limit. */
+const DIRECTORY_GROUP_CHUNK_SIZE = 500;
+
+const chunkRows = <T>(values: ReadonlyArray<T>, size: number): T[][] => {
+  const chunks: T[][] = [];
+
+  for (let index = 0; index < values.length; index += size)
+    chunks.push(values.slice(index, index + size));
+
+  return chunks;
+};
+
 export type DirectoryGroupSyncOptions = {
   /** Injectable clock. Defaults to `new Date()`. */
   readonly now?: Date;
@@ -304,6 +316,102 @@ export const syncDirectoryGroupsForTenant = (
 
       results.push(yield* syncDirectoryGroup(db, organizationId, group.id, options));
     }
+
+    return results;
+  });
+
+/**
+ * Recompute only the directory-linked groups a set of people can affect.
+ *
+ * A person's change reaches a linked group in two ways, and both are read in
+ * bulk:
+ *
+ *  - the group currently contains the person (an addition, or a re-enabled
+ *    person), or
+ *  - the group's derived rows still hold a device linked to the person (a
+ *    removal or disable, whose membership row is already gone by the time
+ *    reconciliation runs).
+ *
+ * This replaces a tenant-wide recompute on every SCIM request: the work is
+ * proportional to the changed people and the groups they touch, not to every
+ * linked group in the tenant.
+ */
+export const syncDirectoryGroupsForUsers = (
+  db: DirectoryGroupDb,
+  organizationId: string,
+  userIds: ReadonlyArray<string>,
+  options: DirectoryGroupSyncOptions = {},
+) =>
+  Effect.gen(function* () {
+    const requested = [...new Set(userIds)];
+
+    if (requested.length === 0) return [];
+
+    const groups = yield* db
+      .select({
+        id: s.enterpriseGroup.id,
+        directoryGroupId: s.enterpriseGroup.directoryGroupId,
+      })
+      .from(s.enterpriseGroup)
+      .where(eq(s.enterpriseGroup.organizationId, organizationId));
+
+    const linked = groups.filter((group) => group.directoryGroupId);
+
+    if (linked.length === 0) return [];
+
+    const directoryGroupIds = [...new Set(linked.map((group) => group.directoryGroupId!))];
+    const enterpriseGroupIds = new Set(linked.map((group) => group.id));
+    const affected = new Set<string>();
+
+    for (const batch of chunkRows(requested, DIRECTORY_GROUP_CHUNK_SIZE)) {
+      // Additions: the person is a member of a linked directory group now.
+      const memberships = yield* db
+        .select({ groupId: s.userGroupMember.groupId })
+        .from(s.userGroupMember)
+        .where(
+          and(
+            inArray(s.userGroupMember.userId, batch),
+            inArray(s.userGroupMember.groupId, directoryGroupIds),
+          ),
+        );
+
+      for (const membership of memberships)
+        for (const group of linked)
+          if (group.directoryGroupId === membership.groupId) affected.add(group.id);
+    }
+
+    for (const batch of chunkRows(requested, DIRECTORY_GROUP_CHUNK_SIZE)) {
+      // Removals: a device linked to the person is still materialised in a
+      // group, so its derived membership must be recomputed.
+      const links = yield* db
+        .select({ deviceId: s.deviceUser.deviceId })
+        .from(s.deviceUser)
+        .where(
+          and(eq(s.deviceUser.organizationId, organizationId), inArray(s.deviceUser.userId, batch)),
+        );
+
+      const deviceIds = [...new Set(links.map((link) => link.deviceId))];
+
+      if (deviceIds.length === 0) continue;
+
+      const rows = yield* db
+        .select({ groupId: s.groupDevice.groupId })
+        .from(s.groupDevice)
+        .where(
+          and(
+            eq(s.groupDevice.source, "directory"),
+            inArray(s.groupDevice.groupId, [...enterpriseGroupIds]),
+            inArray(s.groupDevice.deviceId, deviceIds),
+          ),
+        );
+
+      for (const row of rows) affected.add(row.groupId);
+    }
+
+    const results: DirectoryGroupSyncResult[] = [];
+
+    for (const groupId of affected)
+      results.push(yield* syncDirectoryGroup(db, organizationId, groupId, options));
 
     return results;
   });

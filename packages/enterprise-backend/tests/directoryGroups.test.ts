@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { syncDirectoryGroupsForTenant, syncDirectoryGroup } from "@mattrax/mdm-core";
+import {
+  syncDirectoryGroupsForTenant,
+  syncDirectoryGroupsForUsers,
+  syncDirectoryGroup,
+} from "@mattrax/mdm-core";
 import { makeDb, runEffect } from "./helpers.js";
 
 const now = new Date("2026-11-18T12:00:00.000Z");
@@ -301,5 +305,64 @@ describe("directory-linked device groups", () => {
     // Only user-1's device is derived; the cross-tenant person contributes
     // nothing even though a `device_user` row names them.
     expect(memberships(db)).toEqual(["group-1:device-1:directory"]);
+  });
+
+  it("recomputes only the groups a changed person can affect", async () => {
+    const db = makeDb();
+
+    seedDirectoryGroup(db, {
+      userIds: ["user-1"],
+      deviceIds: ["device-1"],
+      links: [{ userId: "user-1", deviceId: "device-1" }],
+    });
+    seedDirectoryGroup(db, {
+      directoryGroupId: "directory-2",
+      groupId: "group-2",
+      userIds: ["user-2"],
+      deviceIds: ["device-2"],
+      links: [{ userId: "user-2", deviceId: "device-2" }],
+    });
+
+    await runEffect(syncDirectoryGroupsForTenant(db, organizationId, { now }));
+
+    const later = new Date("2026-11-19T12:00:00.000Z");
+    const results = await runEffect(
+      syncDirectoryGroupsForUsers(db, organizationId, ["user-1"], { now: later }),
+    );
+
+    expect(results.map((result) => result.groupId)).toEqual(["group-1"]);
+    expect(
+      db.store.enterprise_group.find((group) => group.id === "group-1")?.lastEvaluatedAt,
+    ).toEqual(later);
+    expect(
+      db.store.enterprise_group.find((group) => group.id === "group-2")?.lastEvaluatedAt,
+    ).toEqual(now);
+  });
+
+  it("finds a group through its derived devices when the person has left", async () => {
+    const db = makeDb();
+
+    seedDirectoryGroup(db, {
+      userIds: ["user-1"],
+      deviceIds: ["device-1"],
+      links: [{ userId: "user-1", deviceId: "device-1" }],
+    });
+
+    await runEffect(syncDirectoryGroup(db, organizationId, "group-1", { now }));
+    expect(memberships(db)).toEqual(["group-1:device-1:directory"]);
+
+    // SCIM removes the membership before reconciliation runs, so the person no
+    // longer names the group; their linked device is what still does.
+    db.store.user_group_member = db.store.user_group_member.filter(
+      (row) => row.userId !== "user-1",
+    );
+
+    const later = new Date("2026-11-19T12:00:00.000Z");
+    const results = await runEffect(
+      syncDirectoryGroupsForUsers(db, organizationId, ["user-1"], { now: later }),
+    );
+
+    expect(results.map((result) => result.groupId)).toEqual(["group-1"]);
+    expect(memberships(db)).toEqual([]);
   });
 });

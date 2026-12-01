@@ -1,0 +1,233 @@
+import { getTableName } from "drizzle-orm";
+import { describe, expect, it } from "vitest";
+import { applyGroupPage, applyUserPage } from "@mattrax/directory-sync";
+import type { DirectoryGroupRecord, DirectoryUserRecord } from "@mattrax/directory-sync";
+import { makeDb, runEffect } from "./helpers.js";
+
+/**
+ * Directory reconciliation reads a page's rows in bulk and diffs them in
+ * memory. These cases run the page functions against the in-memory store and
+ * count statements, so a regression back to one query per row fails loudly
+ * instead of only showing up in production latency.
+ */
+
+const organizationId = "org-1";
+
+type Counts = Record<string, number>;
+
+/** Count writes per table by wrapping the injected database's builders. */
+const countingDb = () => {
+  const db = makeDb();
+  const counts: Counts = {};
+
+  const record = (key: string) => {
+    counts[key] = (counts[key] ?? 0) + 1;
+  };
+
+  const insert = db.insert.bind(db);
+  const update = db.update.bind(db);
+  const remove = db.delete.bind(db);
+
+  const tableName = (table: unknown) => getTableName(table as never);
+
+  db.insert = ((table: never) => {
+    record(`insert:${tableName(table)}`);
+
+    return insert(table);
+  }) as typeof db.insert;
+  db.update = ((table: never) => {
+    record(`update:${tableName(table)}`);
+
+    return update(table);
+  }) as typeof db.update;
+  db.delete = ((table: never) => {
+    record(`delete:${tableName(table)}`);
+
+    return remove(table);
+  }) as typeof db.delete;
+
+  return { db, counts };
+};
+
+const userRecords = (count: number): DirectoryUserRecord[] =>
+  Array.from({ length: count }, (_, index) => ({
+    externalId: `idp-${index}`,
+    email: `person${index}@example.com`,
+    name: `Person ${index}`,
+  }));
+
+const applyUsers = (
+  db: ReturnType<typeof makeDb>,
+  users: ReadonlyArray<DirectoryUserRecord>,
+  changedUserIds = new Set<string>(),
+) =>
+  runEffect(
+    applyUserPage(db, users, {
+      organizationId,
+      source: "google",
+      seenExternalIds: new Set<string>(),
+      changedUserIds,
+    }),
+  );
+
+const applyGroups = (
+  db: ReturnType<typeof makeDb>,
+  groups: ReadonlyArray<DirectoryGroupRecord>,
+  options: { authoritative?: boolean; changedUserIds?: Set<string> } = {},
+) =>
+  runEffect(
+    applyGroupPage(db, groups, {
+      organizationId,
+      source: "google",
+      seenExternalIds: new Set<string>(),
+      changedUserIds: options.changedUserIds ?? new Set<string>(),
+      ...(options.authoritative === undefined ? {} : { authoritative: options.authoritative }),
+    }),
+  );
+
+describe("directory page batching", () => {
+  it("inserts a large user page in bounded chunks with one lookup", async () => {
+    const { db, counts } = countingDb();
+
+    await applyUsers(db, userRecords(450));
+
+    expect(db.store.user).toHaveLength(450);
+    expect(counts["insert:user"]).toBe(3);
+    expect(counts["update:user"] ?? 0).toBe(0);
+  });
+
+  it("updates a large user page in one chunked write, not one per row", async () => {
+    const { db, counts } = countingDb();
+
+    await applyUsers(db, userRecords(450));
+    counts["insert:user"] = 0;
+
+    const renames = userRecords(450).map((user) => ({
+      ...user,
+      name: `${user.name} (renamed)`,
+    }));
+
+    await applyUsers(db, renames);
+
+    expect(counts["insert:user"]).toBe(3);
+    expect(counts["update:user"] ?? 0).toBe(0);
+    expect(db.store.user.every((row) => String(row.name).endsWith("(renamed)"))).toBe(true);
+  });
+
+  it("applies a changed address by id without touching another person", async () => {
+    const { db } = countingDb();
+
+    await applyUsers(db, userRecords(2));
+
+    const [first, second] = db.store.user;
+
+    await applyUsers(db, [
+      {
+        externalId: first.externalId,
+        email: "renamed@example.com",
+        name: first.name,
+      },
+      { externalId: second.externalId, email: second.email, name: second.name },
+    ]);
+
+    expect(db.store.user).toHaveLength(2);
+    expect(db.store.user.find((row) => row.id === first.id)).toMatchObject({
+      email: "renamed@example.com",
+    });
+    expect(db.store.user.find((row) => row.id === second.id)).toMatchObject({
+      email: second.email,
+    });
+  });
+
+  it("drops a disabled person's memberships with one delete for the page", async () => {
+    const db = makeDb({
+      ["user_group"]: [
+        { id: "group-1", organizationId, name: "One", source: "google" },
+        { id: "group-2", organizationId, name: "Two", source: "google" },
+      ],
+    });
+
+    await applyUsers(db, userRecords(2));
+
+    const [first, second] = db.store.user;
+    db.store.user_group_member.push(
+      { groupId: "group-1", userId: first.id },
+      { groupId: "group-2", userId: first.id },
+      { groupId: "group-1", userId: second.id },
+    );
+
+    const changed = new Set<string>();
+
+    await applyUsers(
+      db,
+      [
+        { externalId: first.externalId, email: first.email, name: first.name, disabled: true },
+        { externalId: second.externalId, email: second.email, name: second.name },
+      ],
+      changed,
+    );
+
+    expect(db.store.user.find((row) => row.id === first.id)).toMatchObject({ disabled: true });
+    expect(db.store.user_group_member).toEqual([{ groupId: "group-1", userId: second.id }]);
+    expect([...changed]).toEqual([first.id]);
+  });
+
+  it("links a large group in bounded chunks with one read per table", async () => {
+    const { db, counts } = countingDb();
+
+    await applyUsers(db, userRecords(450));
+
+    await applyGroups(db, [
+      {
+        externalId: "group-1",
+        name: "Everyone",
+        members: userRecords(450).map((user) => ({ externalId: user.externalId })),
+      },
+    ]);
+
+    expect(db.store.user_group).toHaveLength(1);
+    expect(db.store.user_group_member).toHaveLength(450);
+    expect(counts["insert:user_group_member"]).toBe(3);
+
+    // A second identical page writes no memberships.
+    counts["insert:user_group_member"] = 0;
+    await applyGroups(db, [
+      {
+        externalId: "group-1",
+        name: "Everyone",
+        members: userRecords(450).map((user) => ({ externalId: user.externalId })),
+      },
+    ]);
+
+    expect(counts["insert:user_group_member"]).toBe(0);
+    expect(counts["delete:user_group_member"] ?? 0).toBe(0);
+  });
+
+  it("removes authoritative members in one delete per affected group", async () => {
+    const { db, counts } = countingDb();
+
+    await applyUsers(db, userRecords(300));
+    const members = userRecords(300).map((user) => ({ externalId: user.externalId }));
+
+    await applyGroups(db, [{ externalId: "group-1", name: "Everyone", members }]);
+
+    const changed = new Set<string>();
+    counts["delete:user_group_member"] = 0;
+
+    await applyGroups(
+      db,
+      [
+        {
+          externalId: "group-1",
+          name: "Everyone",
+          members: members.slice(0, 50),
+        },
+      ],
+      { authoritative: true, changedUserIds: changed },
+    );
+
+    expect(db.store.user_group_member).toHaveLength(50);
+    expect(counts["delete:user_group_member"]).toBe(2);
+    expect(changed.size).toBe(250);
+  });
+});

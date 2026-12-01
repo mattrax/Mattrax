@@ -426,7 +426,7 @@ import {
   sendTestWebhook,
   setAutoAdminPasswordPayload,
   syncDirectoryGroup,
-  syncDirectoryGroupsForTenant,
+  syncDirectoryGroupsForUsers,
   syncDynamicGroup,
   syncDynamicGroupDependents,
   syncDynamicGroupsForDevice,
@@ -4701,10 +4701,11 @@ const createEnterpriseServiceImpl = ({
 
       if (ids.length === 0) return;
 
-      // Re-derive every linked device group before waking devices: a membership
-      // change can add or remove a device from a group whose policies are
-      // device-targeted, not only the user's own user-scoped policies.
-      yield* syncDirectoryGroupsForTenant(db, organizationId);
+      // Re-derive only the linked device groups these people can affect before
+      // waking devices: a membership change can add or remove a device from a
+      // group whose policies are device-targeted, not only the user's own
+      // user-scoped policies.
+      yield* syncDirectoryGroupsForUsers(db, organizationId, ids);
 
       const links = yield* db
         .select({ deviceId: schema.deviceUser.deviceId })
@@ -29512,6 +29513,18 @@ const createEnterpriseServiceImpl = ({
         const userIds = [...new Set(body.userIds)];
         yield* assertTenantUsers(ctx.organization.id, userIds);
 
+        // A person removed from this device must still have the groups their
+        // old link contributed to recomputed.
+        const previousLinks = yield* db
+          .select({ userId: schema.deviceUser.userId })
+          .from(schema.deviceUser)
+          .where(
+            and(
+              eq(schema.deviceUser.organizationId, ctx.organization.id),
+              eq(schema.deviceUser.deviceId, deviceId),
+            ),
+          );
+
         yield* db.transaction((tx) =>
           Effect.gen(function* () {
             yield* tx
@@ -29536,9 +29549,12 @@ const createEnterpriseServiceImpl = ({
           }),
         );
 
-        // Device links feed directory-linked device groups, so re-derive them
-        // before recomputing this device's policy.
-        yield* syncDirectoryGroupsForTenant(db, ctx.organization.id);
+        // Device links feed directory-linked device groups, so re-derive only
+        // the groups these people can affect before recomputing this device's
+        // policy.
+        yield* syncDirectoryGroupsForUsers(db, ctx.organization.id, [
+          ...new Set([...previousLinks.map((link) => link.userId), ...userIds]),
+        ]);
         yield* refreshDevicePolicies(ctx.organization.id, [deviceId]);
         yield* audit(ctx, "device.users_changed", "device", deviceId, {
           users: userIds.length,
