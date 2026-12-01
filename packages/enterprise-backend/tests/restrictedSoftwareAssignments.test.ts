@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { DeviceId, GroupId } from "@mattrax/crypto";
 import { describe, expect, it } from "vitest";
 import { PatchRestrictedSoftwareAssignmentsRequest } from "@mattrax/enterprise-domain";
 import { patchRestrictedSoftwareAssignments } from "../src/Policy/restrictedSoftware.ts";
@@ -20,12 +21,12 @@ describe("restricted software assignment validation", () => {
         "rule-1",
         {
           assign: [
-            { targetType: "device", targetId: "device-1" },
-            { targetType: "device", targetId: "device-1" },
-            { targetType: "device", targetId: "device-2" },
-            { targetType: "group", targetId: "group-1" },
+            { targetType: "device", targetId: DeviceId.fromParam("device-1") },
+            { targetType: "device", targetId: DeviceId.fromParam("device-1") },
+            { targetType: "device", targetId: DeviceId.fromParam("device-2") },
+            { targetType: "group", targetId: GroupId.fromParam("group-1") },
           ],
-          unassign: [{ targetType: "device", targetId: "device-2" }],
+          unassign: [{ targetType: "device", targetId: DeviceId.fromParam("device-2") }],
         },
         now,
       ),
@@ -60,7 +61,7 @@ describe("restricted software assignment validation", () => {
         {
           assign: Array.from({ length: 501 }, (_, index) => ({
             targetType: "device" as const,
-            targetId: `device-${index}`,
+            targetId: DeviceId.fromParam(`device-${index}`),
           })),
         },
         now,
@@ -136,8 +137,8 @@ describe("restricted software assignment validation", () => {
         "rule-1",
         {
           assign: [
-            { targetType: "device", targetId: "device-1" },
-            { targetType: "device", targetId: "device-2" },
+            { targetType: "device", targetId: DeviceId.fromParam("device-1") },
+            { targetType: "device", targetId: DeviceId.fromParam("device-2") },
           ],
         },
         now,
@@ -152,7 +153,7 @@ describe("restricted software assignment validation", () => {
   });
 
   it("caps the assignment request schema before the handler runs", () => {
-    const target = { targetType: "device" as const, targetId: "device-1" };
+    const target = { targetType: "device" as const, targetId: DeviceId.fromParam("device-1") };
     const oversized = Array.from({ length: 501 }, () => target);
 
     expect(Schema.is(PatchRestrictedSoftwareAssignmentsRequest)({ assign: oversized })).toBe(false);

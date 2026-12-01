@@ -449,7 +449,7 @@ export const updateRestrictedSoftware = (
   | { readonly notFound: true }
   | { readonly problem: string }
   | { readonly stale: true; readonly current: RuleRow }
-  | { readonly status: "ok" },
+  | { readonly status: "ok"; readonly executableChanged: boolean },
   unknown
 > =>
   Effect.gen(function* () {
@@ -517,7 +517,20 @@ export const updateRestrictedSoftware = (
             ),
           );
 
-        return { status: "ok" as const };
+        // A name or message is embedded in the delivered `.mobileconfig`
+        // (display name, description and the agent's block message), so it is
+        // executable. Only notification recipients are pure metadata: they
+        // change nothing a device enforces, so the caller can skip the sweep.
+        const executableChanged =
+          current.name !== built.values.name ||
+          current.message !== built.values.message ||
+          current.platform !== built.values.platform ||
+          current.matchType !== built.values.matchType ||
+          current.matchValue !== built.values.matchValue ||
+          current.action !== built.values.action ||
+          current.enabled !== built.values.enabled;
+
+        return { status: "ok" as const, executableChanged };
       }),
     );
   });
@@ -547,6 +560,7 @@ export const deleteRestrictedSoftware = (
 type AssignmentTarget = {
   readonly targetType: "device" | "group";
   readonly targetId: string;
+  readonly mode?: "include" | "exclude";
 };
 
 /**
@@ -589,12 +603,12 @@ const missingAssignmentTarget = (
 
     const deviceIds = [
       ...new Set(
-        targets.filter((target) => target.targetType === "device").map((target) => target.targetId),
+        targets.flatMap((target) => (target.targetType === "device" ? [target.targetId] : [])),
       ),
     ];
     const groupIds = [
       ...new Set(
-        targets.filter((target) => target.targetType === "group").map((target) => target.targetId),
+        targets.flatMap((target) => (target.targetType === "group" ? [target.targetId] : [])),
       ),
     ];
 

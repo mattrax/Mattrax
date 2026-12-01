@@ -2741,6 +2741,65 @@ const createEnterpriseServiceImpl = ({
     });
 
   /**
+   * Re-judge existing inventory and wake the devices a rule change affects.
+   *
+   * Hosts with a delivery queue (the Node process) run this after the response
+   * returns; Workers and tests, which have no queue, run it inline. Devices
+   * still poll, so a dropped job delays convergence instead of losing it.
+   */
+  const applyRestrictedSoftwareChanges = (
+    organizationId: string,
+    deviceIds: ReadonlyArray<string>,
+  ): Effect.Effect<void, unknown, HttpClient.HttpClient> =>
+    Effect.gen(function* () {
+      const ids = [...new Set(deviceIds)];
+
+      if (ids.length === 0) return;
+
+      const android = yield* Effect.serviceOption(AndroidManagement);
+
+      // One pipeline for both hosts: reconcile the inventory, wake Apple and
+      // refresh Android policy for the same devices. Only the execution point
+      // differs: inline here, or as one queued job after the response.
+      const changes = Effect.gen(function* () {
+        yield* reconcileRestrictedSoftwareForOrganization(db, {
+          organizationId,
+          deviceIds: ids,
+          at: now(),
+        });
+        yield* applePush.pushAppleDevices(ids, { organizationId });
+
+        if (Option.isSome(android))
+          yield* syncAndroidDevices(organizationId, ids).pipe(
+            Effect.provideService(AndroidManagement, android.value),
+          );
+      });
+
+      const httpClient = yield* Effect.serviceOption(HttpClient.HttpClient);
+
+      // Without a delivery queue (Workers, tests) or an HTTP client to carry
+      // into the job, run inline. Queue workers are forked from the host graph
+      // and do not inherit this request context, so the client is captured.
+      if (!backgroundDelivery || Option.isNone(httpClient)) {
+        yield* changes;
+
+        return;
+      }
+
+      const accepted = yield* backgroundDelivery.enqueue(
+        "restricted-software.reconcile",
+        changes.pipe(Effect.provideService(HttpClient.HttpClient, httpClient.value)),
+        { organizationId },
+      );
+
+      if (accepted) return;
+
+      yield* Effect.logWarning(
+        `Restricted software reconciliation for ${ids.length} device(s) was dropped by the delivery queue; devices will poll`,
+      );
+    });
+
+  /**
    * A tenant-wide MFA requirement applies to every role, including token-bound
    * ceremonies such as accepting ownership, which grant owner authority.
    */
@@ -21763,10 +21822,10 @@ const createEnterpriseServiceImpl = ({
         if ("notFound" in result)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Rule not found" }));
 
-        if ("problem" in result && result.problem)
+        if ("problem" in result)
           return yield* Effect.fail(new EnterpriseBadRequest({ message: result.problem }));
 
-        if ("stale" in result && result.current)
+        if ("stale" in result)
           return yield* Effect.fail(
             preconditionFailure({
               resource: "restricted_software",
@@ -21796,17 +21855,17 @@ const createEnterpriseServiceImpl = ({
           fields: Object.keys(payload).filter((field) => field !== "expectedUpdatedAt"),
         });
 
-        const devices = yield* restrictedSoftwareDeviceIds(db, ctx.organization.id, ruleId);
+        // Only a notification-recipient edit is pure metadata. The name and
+        // message are embedded in the delivered profile, so a change to either
+        // still reconciles and re-delivers.
+        if (result.executableChanged) {
+          const devices = yield* restrictedSoftwareDeviceIds(db, ctx.organization.id, ruleId);
 
-        yield* reconcileRestrictedSoftwareForOrganization(db, {
-          organizationId: ctx.organization.id,
-          deviceIds: devices.map((device) => device.id),
-          at: now(),
-        });
-        yield* refreshRestrictedSoftwareDevices(
-          ctx.organization.id,
-          devices.map((device) => device.id),
-        );
+          yield* applyRestrictedSoftwareChanges(
+            ctx.organization.id,
+            devices.map((device) => device.id),
+          );
+        }
 
         return ok;
       }),
@@ -21865,12 +21924,7 @@ const createEnterpriseServiceImpl = ({
           },
         );
 
-        yield* reconcileRestrictedSoftwareForOrganization(db, {
-          organizationId: ctx.organization.id,
-          deviceIds: affected,
-          at: now(),
-        });
-        yield* refreshRestrictedSoftwareDevices(ctx.organization.id, affected);
+        yield* applyRestrictedSoftwareChanges(ctx.organization.id, affected);
 
         return ok;
       }),
