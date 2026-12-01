@@ -721,6 +721,7 @@ export {
 } from "./Policy/dashboardQuery.ts";
 
 export {
+  deviceQueryNeedsApplications,
   loadDeviceSnapshots,
   rowDeviceHealth,
   runDashboardQuery,

@@ -580,6 +580,7 @@ import { DEFAULT_EMAIL_FROM } from "@mattrax/email";
 import { EMAIL_CODE_TTL_MS, emailCodeHash, generateEmailCode } from "@mattrax/enterprise-backend";
 import {
   dashboardReportInfo,
+  deviceQueryNeedsApplications,
   listDashboardReportRuns,
   loadDashboardReportDocument,
   loadDeviceSnapshots,
@@ -30423,7 +30424,13 @@ const createEnterpriseServiceImpl = ({
           // apps) behave identically everywhere.
           const candidates = yield* db.select().from(schema.device).where(where);
 
-          const matches = (yield* loadDeviceSnapshots(db, ctx.organization.id, candidates)).filter(
+          // Health/status views do not read installed applications; only a
+          // rule that filters on `application` needs that inventory.
+          const matches = (
+            yield* loadDeviceSnapshots(db, ctx.organization.id, candidates, {
+              includeApplications: deviceQueryNeedsApplications(filters.query),
+            })
+          ).filter(
             (snapshot) =>
               evaluateDeviceQuery(
                 filters.query,
@@ -31610,7 +31617,13 @@ const createEnterpriseServiceImpl = ({
         if (filters.query) {
           const candidates = yield* db.select().from(schema.device).where(where);
 
-          const matches = (yield* loadDeviceSnapshots(db, ctx.organization.id, candidates)).filter(
+          // Health/status views do not read installed applications; only a
+          // rule that filters on `application` needs that inventory.
+          const matches = (
+            yield* loadDeviceSnapshots(db, ctx.organization.id, candidates, {
+              includeApplications: deviceQueryNeedsApplications(filters.query),
+            })
+          ).filter(
             (snapshot) =>
               evaluateDeviceQuery(
                 filters.query,
