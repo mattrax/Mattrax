@@ -148,6 +148,41 @@ describe("stale device sweep", () => {
     expect(db.store.device.find((row: any) => row.id === "stale").status).toBe("unenrolled");
     expect(db.store.device.find((row: any) => row.id === "fresh").status).toBe("enrolled");
   });
+
+  it("writes one system audit row for each stale unenrollment", async () => {
+    const db = makeDb();
+    db.store.organization.push(organization());
+    db.store.device.push(
+      device("stale", { lastSeenAt: new Date(now.getTime() - 40 * DAY) }),
+      device("fresh"),
+    );
+
+    await run(db, runStaleDeviceSweep({ now, staleDeviceDays: 30 }));
+
+    const audits = db.store.audit_log.filter(
+      (row: any) => row.action === "device.unenrolled" && row.organizationId === "org-1",
+    );
+
+    expect(audits).toHaveLength(1);
+    expect(audits[0]).toMatchObject({
+      organizationId: "org-1",
+      actorAccountId: null,
+      actorType: "system",
+      targetType: "device",
+      targetId: "stale",
+      deviceId: "stale",
+      metadata: { reason: "stale" },
+    });
+
+    // The transition is recorded once; a later run finds nothing enrolled to
+    // unenroll and must not append a duplicate.
+    await run(db, runStaleDeviceSweep({ now, staleDeviceDays: 30 }));
+    expect(
+      db.store.audit_log.filter(
+        (row: any) => row.action === "device.unenrolled" && row.targetId === "stale",
+      ),
+    ).toHaveLength(1);
+  });
 });
 
 describe("auth session sweep", () => {

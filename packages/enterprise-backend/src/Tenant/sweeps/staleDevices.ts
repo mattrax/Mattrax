@@ -2,7 +2,7 @@ import { and, asc, eq, inArray, lt } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import type { HttpClient } from "effect/http";
 import { Db } from "@mattrax/enterprise-core";
-import { dispatchWebhookEvent } from "@mattrax/mdm-core";
+import { SYSTEM_AUDIT_ACTIONS, dispatchWebhookEvent, writeSystemAudit } from "@mattrax/mdm-core";
 import type { WebhookDeliveryOptions } from "@mattrax/mdm-core";
 import { schema as s } from "../../schema.ts";
 import { DAY_MS, MAINTENANCE_DELETE_BATCH_SIZE } from "./shared.ts";
@@ -80,8 +80,29 @@ export const runStaleDeviceSweep = (
       if (staleDevices.length === 0) break;
 
       result.staleDevices += staleDevices.length;
-      // Staleness is a real unenrollment transition, so it is a webhook
-      // event too. Dispatch is bounded and never fails maintenance.
+      // Staleness is a real unenrollment transition, so it records the same
+      // tenant audit row as every other unenrollment path. This is independent
+      // of webhook configuration: the device activity timeline is derived from
+      // audit rows, and a delivery is not a record of the transition.
+      yield* Effect.forEach(
+        staleDevices,
+        (device) =>
+          writeSystemAudit(
+            db,
+            {
+              organizationId: device.organizationId,
+              action: SYSTEM_AUDIT_ACTIONS.deviceUnenrolled,
+              targetType: "device",
+              targetId: device.id,
+              deviceId: device.id,
+              metadata: { reason: "stale" },
+            },
+            { now },
+          ),
+        { concurrency: 4, discard: true },
+      );
+
+      // Dispatch is bounded and never fails maintenance.
       yield* Effect.forEach(
         staleDevices,
         (device) =>
