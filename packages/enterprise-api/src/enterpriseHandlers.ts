@@ -233,7 +233,13 @@ import {
   osComplianceRank,
   osPolicyDeferralEndsAt,
   osPolicyPlatformForDevice,
+  osPolicyRuleFromConfiguration,
   osPolicyRuleFromRow,
+  osUpdateConfigurationFromRule,
+  osUpdateConfigurationKind,
+  parseScriptConfigurationKind,
+  OS_UPDATE_SYSTEM_POLICY_KEY,
+  OS_UPDATE_SYSTEM_POLICY_NAME,
   unsupportedAppleOsPolicyFamily,
   APP_STORE_REFRESH_MAX_REGIONS,
   DEFAULT_STOREFRONT_REGION,
@@ -3415,6 +3421,10 @@ const createEnterpriseServiceImpl = ({
     readonly configurationKinds?: ReadonlyArray<string>;
     /** Final delivery scope per kind, for cross-kind S/MIME validation. */
     readonly configurationScopes?: Readonly<Record<string, "device" | "user">>;
+    /** Caller's permissions, used to gate script delivery edges. */
+    readonly permissions?: ReadonlySet<string>;
+    /** Caller's role, so a denial names the role the same way elsewhere does. */
+    readonly role?: { readonly roleName: string; readonly roleKind: "built-in" | "custom" };
   }) =>
     Effect.gen(function* () {
       if (input.entries.length === 0) return;
@@ -3435,6 +3445,45 @@ const createEnterpriseServiceImpl = ({
           configurationKinds: input.configurationKinds,
           configurationScopes: input.configurationScopes,
         }).pipe(Effect.mapError((message) => new EnterpriseBadRequest({ message })));
+
+        const scriptId = parseScriptConfigurationKind(kind);
+
+        if (scriptId) {
+          // Assigning a script is granting code execution, so it needs the
+          // same permission as editing the script itself. The body and run
+          // history stay behind scripts.read; a policy only names the id.
+          if (input.permissions && !hasPermission(input.permissions, "scripts.write"))
+            return yield* Effect.fail(
+              new EnterprisePermissionDenied({
+                message: `Your role (${input.role?.roleName ?? "current role"}) does not include the scripts.write permission required to assign a script.`,
+                permission: "scripts.write",
+                roleName: input.role?.roleName ?? "current role",
+                roleKind: input.role?.roleKind ?? "built-in",
+              }),
+            );
+
+          const [script] = yield* queryEffect(
+            db
+              .select({ id: schema.script.id })
+              .from(schema.script)
+              .where(
+                and(
+                  eq(schema.script.id, scriptId),
+                  eq(schema.script.organizationId, input.organizationId),
+                ),
+              )
+              .limit(1),
+          );
+
+          if (!script)
+            return yield* Effect.fail(
+              new EnterpriseBadRequest({
+                message: `"${kind}" references a script that does not exist in this tenant.`,
+              }),
+            );
+
+          continue;
+        }
 
         const variableProblem = policyConfigurationVariableProblem(configuration, attributeKeys);
 
@@ -27449,6 +27498,8 @@ const createEnterpriseServiceImpl = ({
           configurationScopes: Object.fromEntries(
             prepared.map((entry) => [entry.kind, entry.scope]),
           ),
+          permissions: ctx.permissions,
+          role: ctx.role,
         });
 
         yield* db.transaction((tx) =>
@@ -27673,6 +27724,8 @@ const createEnterpriseServiceImpl = ({
           escrowCertificateFingerprintSha256: escrowFingerprint,
           configurationKinds: finalKinds,
           configurationScopes: finalScopes,
+          permissions: ctx.permissions,
+          role: ctx.role,
         });
 
         // A certificate kind that is deleted or moved between channels can

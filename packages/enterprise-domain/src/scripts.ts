@@ -209,6 +209,30 @@ export const cronExpressionProblem = (expression: string): string | undefined =>
   );
 };
 
+// ─── Policy delivery ─────────────────────────────────────────────
+
+/**
+ * Configuration kind prefix that places a script in a policy.
+ *
+ * Scripts are one kind per script rather than one kind carrying a list. The
+ * resolver picks one winner per kind, so a shared kind would make a
+ * higher-priority policy replace every script in a lower-priority one. A
+ * per-script kind unions naturally and still lets priority decide if the same
+ * script appears in two policies. The script body stays in `script`; the kind
+ * is only the delivery edge, which is why `scripts.read` still gates it.
+ */
+export const SCRIPT_CONFIGURATION_KIND_PREFIX = "mttx.apple.script.";
+
+export const scriptConfigurationKind = (scriptId: string): string =>
+  `${SCRIPT_CONFIGURATION_KIND_PREFIX}${scriptId}`;
+
+/** The script id a configuration kind delivers, or null for another kind. */
+export const parseScriptConfigurationKind = (kind: string): string | null =>
+  kind.startsWith(SCRIPT_CONFIGURATION_KIND_PREFIX) &&
+  kind.length > SCRIPT_CONFIGURATION_KIND_PREFIX.length
+    ? kind.slice(SCRIPT_CONFIGURATION_KIND_PREFIX.length)
+    : null;
+
 /** The script fields validation needs; every mutation builds one of these. */
 export type ScriptDraft = {
   readonly name: string;

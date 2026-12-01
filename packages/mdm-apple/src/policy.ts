@@ -23,10 +23,16 @@ import {
   AppleMailConfiguration,
   PkcsCertificateConfiguration,
   PfxCertificateConfiguration,
+  APPLE_SOFTWARE_UPDATE_ENFORCEMENT_TYPE,
+  appleSoftwareUpdateEnforcementDeclaration,
   certificateKindPlatformSupport,
   isIdentityCertificateKind,
+  isOsUpdateConfigurationKind,
   normalizeAppleLockScreenMessage,
   parseAppleLockScreenMessageConfiguration,
+  parseOsUpdateConfiguration,
+  parseScriptConfigurationKind,
+  osPolicyRuleFromConfiguration,
   parseWindowsLapsPolicy,
   windowsLapsPolicyProblem,
 } from "@mattrax/enterprise-domain";
@@ -634,6 +640,38 @@ export const validateConfiguration = (
 
         if (record.camera !== undefined && !Schema.is(Schema.Boolean)(record.camera))
           return yield* Effect.fail(`"${kind}.camera" must be a boolean`);
+
+        return;
+      }
+
+      case "script": {
+        if (scope === "user")
+          return yield* Effect.fail(
+            `"${kind}" is delivered by the device channel and cannot be user-scoped.`,
+          );
+
+        const scriptId = parseScriptConfigurationKind(kind);
+
+        if (!scriptId)
+          return yield* Effect.fail(
+            `"${kind}" must name a script, for example mttx.apple.script.<scriptId>.`,
+          );
+
+        return;
+      }
+
+      case "osUpdate": {
+        if (scope === "user")
+          return yield* Effect.fail(
+            `"${kind}" is a device-wide operating system rule and cannot be user-scoped.`,
+          );
+
+        const parsed = parseOsUpdateConfiguration(data);
+
+        if (!parsed.ok)
+          return yield* Effect.fail(
+            `"${kind}" must contain minimumVersion (null or a dotted version), enforcement ("off", "warn" or "enforce") and deferralDays (0-365). Enforcement other than "off" requires a minimum.`,
+          );
 
         return;
       }

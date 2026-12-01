@@ -112,7 +112,11 @@ import {
   profileDigest,
 } from "./legacyDelivery.js";
 import { policyApplicationKey } from "@mattrax/enterprise-domain";
-import { resolveAssignedScriptIds, scriptAgentToken } from "@mattrax/enterprise-domain";
+import {
+  parseScriptConfigurationKind,
+  resolveAssignedScriptIds,
+  scriptAgentToken,
+} from "@mattrax/enterprise-domain";
 import {
   InternalServerError,
   ManagementBackend,
@@ -3530,10 +3534,24 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
           .from(s.groupDevice)
           .where(eq(s.groupDevice.deviceId, device.id));
 
-        const assigned = resolveAssignedScriptIds(assignments, {
-          deviceId: device.id,
-          groupIds: new Set(memberships.map((row) => row.groupId)),
-        });
+        const assigned = new Set(
+          resolveAssignedScriptIds(assignments, {
+            deviceId: device.id,
+            groupIds: new Set(memberships.map((row) => row.groupId)),
+          }),
+        );
+
+        // Policy delivery is the primary path: a script configuration kind
+        // resolves through scope, priority and exclusion like any other
+        // setting. `script_assignment` rows remain a compatibility shim, so
+        // the two sources are unioned and a script still runs once.
+        const effective = yield* resolveEffectivePolicyForDevice(db, device);
+
+        for (const configuration of effective.configurations) {
+          const scriptId = parseScriptConfigurationKind(configuration.kind);
+
+          if (scriptId) assigned.add(scriptId);
+        }
 
         const candidates = scripts.filter((script) => assigned.has(script.id));
 

@@ -381,3 +381,46 @@ describe("mobileconfig preview scope", () => {
     expect(preview.scope).toBe("user");
   });
 });
+
+describe("script policy configurations", () => {
+  it("accepts an existing tenant script and rejects an unknown one", async () => {
+    const context = makeContext();
+    const tenant = await makeTenant(context, "acme");
+
+    context.db.store.script.push({
+      id: "sc_one",
+      organizationId: tenant.id,
+      name: "Rotate logs",
+      description: null,
+      language: "bash",
+      body: "echo ok",
+      runAs: "root",
+      timeoutSeconds: 300,
+      environment: [],
+      triggerType: "manual",
+      intervalSeconds: null,
+      cronExpression: null,
+      enabled: true,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    const created = await runEffect(
+      context.service.createPolicy(request(headers), tenant.id, {
+        name: "Scripts",
+        configurations: { "mttx.apple.script.sc_one": {} },
+      }),
+    );
+
+    expect(created.id).toBeTruthy();
+
+    await expect(
+      runEffect(
+        context.service.createPolicy(request(headers), tenant.id, {
+          name: "Missing script",
+          configurations: { "mttx.apple.script.sc_missing": {} },
+        }),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseBadRequest);
+  });
+});
