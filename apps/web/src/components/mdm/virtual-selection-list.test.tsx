@@ -47,6 +47,34 @@ const renderedIndices = (container: HTMLElement) =>
     Number(row.dataset.selectionIndex),
   );
 
+const controls = (container: HTMLElement) => [
+  ...container.querySelectorAll<HTMLInputElement>("input[type=checkbox]"),
+];
+
+const controlIndex = (control: HTMLElement | undefined) => {
+  const row = control?.closest<HTMLElement>("[data-selection-index]");
+
+  return row ? Number(row.dataset.selectionIndex) : Number.NaN;
+};
+
+const activeControl = (container: HTMLElement) =>
+  controls(container).find((control) => control.tabIndex === 0);
+
+const scrollTo = (container: HTMLElement, top: number) => {
+  const scroller = container.querySelector<HTMLElement>("[data-virtual-selection]")!;
+
+  scroller.scrollTop = top;
+  scroller.dispatchEvent(new Event("scroll"));
+  flush();
+};
+
+const settle = async () => {
+  await new Promise<void>((resolve) => {
+    queueMicrotask(resolve);
+  });
+  flush();
+};
+
 describe("VirtualSelectionList", () => {
   it("renders the empty fallback with no rows", () => {
     const container = mount(0, "No devices");
@@ -87,29 +115,81 @@ describe("VirtualSelectionList", () => {
 
   it("roves the tab stop and moves it with the arrow keys", async () => {
     const container = mount(VIRTUAL_SELECTION_THRESHOLD + 50);
-    const controls = () => [
-      ...container.querySelectorAll<HTMLInputElement>("input[type=checkbox]"),
-    ];
-    const activeControl = () => controls().find((control) => control.tabIndex === 0);
 
     flush();
 
-    expect(
-      activeControl()?.closest("[data-selection-index]")?.getAttribute("data-selection-index"),
-    ).toBe("0");
+    expect(controlIndex(activeControl(container))).toBe(0);
 
-    activeControl()!.focus();
-    activeControl()!.dispatchEvent(
+    activeControl(container)!.focus();
+    activeControl(container)!.dispatchEvent(
       new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
     );
-    await new Promise<void>((resolve) => {
-      queueMicrotask(resolve);
-    });
-    flush();
+    await settle();
 
-    expect(
-      activeControl()?.closest("[data-selection-index]")?.getAttribute("data-selection-index"),
-    ).toBe("1");
-    expect(document.activeElement).toBe(activeControl());
+    expect(controlIndex(activeControl(container))).toBe(1);
+    expect(document.activeElement).toBe(activeControl(container));
+  });
+
+  it("keeps Home and End reachable from a scrolled position", async () => {
+    const container = mount(VIRTUAL_SELECTION_THRESHOLD + 200);
+
+    scrollTo(container, 4_000);
+
+    const scrolledControl = controls(container)[0]!;
+
+    scrolledControl.focus();
+    await settle();
+
+    scrolledControl.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+    await settle();
+
+    expect(controlIndex(activeControl(container))).toBe(VIRTUAL_SELECTION_THRESHOLD + 199);
+    expect(document.activeElement).toBe(activeControl(container));
+
+    activeControl(container)!.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Home", bubbles: true }),
+    );
+    await settle();
+
+    expect(controlIndex(activeControl(container))).toBe(0);
+    expect(document.activeElement).toBe(activeControl(container));
+  });
+
+  it("moves past the rendered window edge with one arrow press", async () => {
+    const container = mount(VIRTUAL_SELECTION_THRESHOLD + 200);
+
+    scrollTo(container, 4_000);
+
+    const lastIndex = renderedIndices(container).at(-1)!;
+    const lastControl = controls(container).at(-1)!;
+
+    lastControl.focus();
+    await settle();
+
+    expect(controlIndex(activeControl(container))).toBe(lastIndex);
+
+    lastControl.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    await settle();
+
+    expect(controlIndex(activeControl(container))).toBe(lastIndex + 1);
+    expect(document.activeElement).toBe(activeControl(container));
+  });
+
+  it("moves the roving tab stop to a pointer-focused row after scrolling", async () => {
+    const container = mount(VIRTUAL_SELECTION_THRESHOLD + 200);
+
+    scrollTo(container, 4_000);
+
+    const target = controls(container)[2]!;
+    const targetIndex = controlIndex(target);
+
+    target.focus();
+    await settle();
+
+    const tabStops = controls(container).filter((control) => control.tabIndex === 0);
+
+    expect(tabStops).toHaveLength(1);
+    expect(controlIndex(tabStops[0])).toBe(targetIndex);
+    expect(document.activeElement).toBe(target);
   });
 });

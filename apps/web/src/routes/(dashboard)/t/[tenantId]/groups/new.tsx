@@ -2,7 +2,7 @@ import { useParams } from "@solidjs/router";
 import { useNavigate } from "~/lib/navigation";
 import { Option, Schema } from "effect";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
-import { createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, For, Show } from "solid-js";
 import { ErrorText, Field, Page, PageHeader, Panel, QueryError } from "~/components/mdm/common";
 import VirtualSelectionList from "~/components/mdm/virtual-selection-list";
 import GroupRuleBuilder from "~/components/mdm/group-rules";
@@ -21,6 +21,8 @@ export default function NewGroupPage() {
   const [name, setName] = createSignal("");
   const [notes, setNotes] = createSignal("");
   const [kind, setKind] = createSignal<DynamicGroupKind>("manual");
+  const [directoryMode, setDirectoryMode] = createSignal(false);
+  const [directoryAutoSelect, setDirectoryAutoSelect] = createSignal(false);
   const [directoryGroupId, setDirectoryGroupId] = createSignal<string | null>(null);
   const [rules, setRules] = createSignal<DynamicGroupRules>({ version: 1 });
   const [devices, setDevices] = createSignal<Set<string>>(new Set());
@@ -51,10 +53,24 @@ export default function NewGroupPage() {
 
   const directory = useQuery(() => ({
     ...enterpriseQueries.directory(params.tenantId),
-    enabled: Boolean(directoryGroupId()),
+    enabled: directoryMode(),
   }));
 
-  const membershipMode = () => (directoryGroupId() ? "directory" : kind());
+  const membershipMode = () => (directoryMode() ? "directory" : kind());
+
+  // The directory query only starts once directory mode is selected. Pick its
+  // first group when the list arrives, unless the operator already chose one.
+  createEffect(
+    () => ({ auto: directoryAutoSelect(), groups: directory.data?.groups }),
+    ({ auto, groups }) => {
+      const first = groups?.[0];
+
+      if (!auto || !first) return;
+
+      setDirectoryGroupId((current) => current ?? first.id);
+      setDirectoryAutoSelect(false);
+    },
+  );
 
   const create = useMutation(() => ({
     meta: { inlineError: true },
@@ -136,14 +152,20 @@ export default function NewGroupPage() {
                     );
 
                     if (value === "dynamic") {
+                      setDirectoryMode(false);
+                      setDirectoryAutoSelect(false);
                       setDirectoryGroupId(null);
                       setDevices(new Set<string>());
                       setKind("dynamic");
                     } else if (value === "directory") {
                       setKind("manual");
+                      setDirectoryMode(true);
+                      setDirectoryAutoSelect(true);
                       setDevices(new Set<string>());
-                      setDirectoryGroupId((directory.data?.groups ?? [])[0]?.id ?? "");
+                      setDirectoryGroupId(null);
                     } else if (value === "manual") {
+                      setDirectoryMode(false);
+                      setDirectoryAutoSelect(false);
                       setDirectoryGroupId(null);
                       setKind("manual");
                     }

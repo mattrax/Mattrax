@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { getTableRenderWindow } from "./table-render-window";
 
@@ -39,17 +39,18 @@ export default function VirtualSelectionList<T>(props: {
   const [activeIndex, setActiveIndex] = createSignal(0);
   let containerRef: HTMLDivElement | undefined;
 
+  const items = createMemo(() => props.items);
   const rowHeight = () => props.rowHeight ?? 36;
   const viewportHeight = () => props.viewportHeight ?? 256;
   const virtualized = () =>
-    props.items.length > (props.virtualizeThreshold ?? VIRTUAL_SELECTION_THRESHOLD);
+    items().length > (props.virtualizeThreshold ?? VIRTUAL_SELECTION_THRESHOLD);
   const offsets = createMemo(() =>
-    Array.from({ length: props.items.length + 1 }, (_, index) => index * rowHeight()),
+    Array.from({ length: items().length + 1 }, (_, index) => index * rowHeight()),
   );
   const renderWindow = createMemo(() =>
     virtualized()
       ? getTableRenderWindow({
-          rowCount: props.items.length,
+          rowCount: items().length,
           offsets: offsets(),
           scrollTop: scrollTop(),
           viewportHeight: viewportHeight(),
@@ -57,9 +58,31 @@ export default function VirtualSelectionList<T>(props: {
           maxRows: Math.max(1, Math.ceil(viewportHeight() / rowHeight()) + 8),
           focusIndex: activeIndex(),
         })
-      : { start: 0, end: props.items.length, top: 0, bottom: 0 },
+      : { start: 0, end: items().length, top: 0, bottom: 0 },
   );
-  const rendered = createMemo(() => props.items.slice(renderWindow().start, renderWindow().end));
+  const rendered = createMemo(() => items().slice(renderWindow().start, renderWindow().end));
+  // Reuse one entry object per item so For keeps the DOM node (and with it the
+  // focused control) across window changes instead of recreating every row.
+  const entries = new Map<T, { readonly item: T; readonly index: number }>();
+  const renderedRows = createMemo(() => {
+    const window = renderWindow();
+    const visible = rendered();
+    const present = new Set(visible);
+
+    for (const item of entries.keys()) if (!present.has(item)) entries.delete(item);
+
+    return visible.map((item, offset) => {
+      const index = window.start + offset;
+      const existing = entries.get(item);
+
+      if (existing && existing.index === index) return existing;
+
+      const entry = { item, index };
+      entries.set(item, entry);
+
+      return entry;
+    });
+  });
 
   // Keep the roving tab stop inside the list. Only the active row's control is
   // tabbable, so Tab enters the list once rather than walking every row.
@@ -80,14 +103,31 @@ export default function VirtualSelectionList<T>(props: {
   );
 
   createEffect(
-    () => props.items.length,
+    () => items().length,
     (length) => {
       if (length === 0) setActiveIndex(0);
       else if (activeIndex() >= length) setActiveIndex(length - 1);
     },
   );
 
+  /** Scroll the target index into the middle of the viewport, clamped. */
+  const revealRow = (index: number) => {
+    const container = containerRef;
+
+    if (!container) return;
+
+    const maxScroll = Math.max(0, items().length * rowHeight() - viewportHeight());
+    const centered = index * rowHeight() - (viewportHeight() - rowHeight()) / 2;
+    const next = Math.min(Math.max(centered, 0), maxScroll);
+
+    container.scrollTop = next;
+    setScrollTop(next);
+  };
+
   const focusRow = (index: number) => {
+    // Move the window first: a Home/End jump or an arrow past the current
+    // window would otherwise focus a row that is not in the DOM.
+    revealRow(index);
     // The window updates synchronously with the signal, but wait one microtask
     // so the For block has produced the new row before focusing it.
     queueMicrotask(() => {
@@ -99,8 +139,20 @@ export default function VirtualSelectionList<T>(props: {
     });
   };
 
+  /** Pointer focus moves the roving tab stop to the row that was clicked. */
+  const syncActiveFromFocus = (event: FocusEvent) => {
+    if (!virtualized()) return;
+
+    const row = (event.target as HTMLElement | null)?.closest<HTMLElement>(
+      "[data-selection-index]",
+    );
+    const index = row ? Number(row.dataset.selectionIndex) : Number.NaN;
+
+    if (Number.isInteger(index) && index !== activeIndex()) setActiveIndex(index);
+  };
+
   const moveActive = (delta: number) => {
-    const next = Math.min(Math.max(activeIndex() + delta, 0), props.items.length - 1);
+    const next = Math.min(Math.max(activeIndex() + delta, 0), items().length - 1);
 
     if (next === activeIndex()) return;
     setActiveIndex(next);
@@ -120,13 +172,26 @@ export default function VirtualSelectionList<T>(props: {
       setActiveIndex(0);
       focusRow(0);
     } else if (event.key === "End") {
-      const last = props.items.length - 1;
+      const last = items().length - 1;
       setActiveIndex(last);
       focusRow(last);
     } else return;
 
     event.preventDefault();
   };
+
+  // Native listeners on the scroll region keep the roving key handling off a
+  // JSX handler: the container is a scroll region with native controls inside,
+  // not a custom interactive widget.
+  const attachContainer = (element: HTMLDivElement) => {
+    if (containerRef && containerRef !== element)
+      containerRef.removeEventListener("keydown", onKeyDown);
+
+    containerRef = element;
+    element.addEventListener("keydown", onKeyDown);
+  };
+
+  onCleanup(() => containerRef?.removeEventListener("keydown", onKeyDown));
 
   const row = (item: T, index: number) => (
     <div
@@ -140,7 +205,7 @@ export default function VirtualSelectionList<T>(props: {
   );
 
   return (
-    <Show when={props.items.length > 0} fallback={props.empty}>
+    <Show when={items().length > 0} fallback={props.empty}>
       <Show
         when={virtualized()}
         fallback={
@@ -149,33 +214,28 @@ export default function VirtualSelectionList<T>(props: {
             class="max-h-(--selection-viewport) overflow-auto overscroll-contain divide-y divide-border/60"
             style={{ "--selection-viewport": `${viewportHeight()}px` }}
           >
-            <For each={props.items}>{(item, index) => row(item, index())}</For>
+            <For each={items()}>{(item, index) => row(item, index())}</For>
           </div>
         }
       >
         <div
-          ref={containerRef}
-          role="listbox"
+          ref={attachContainer}
           tabindex="-1"
-          aria-multiselectable="true"
-          aria-label="Selectable rows"
           data-virtual-selection="true"
           class="max-h-(--selection-viewport) overflow-auto overscroll-contain"
           style={{ "--selection-viewport": `${viewportHeight()}px` }}
           onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
-          onKeyDown={onKeyDown}
+          onFocusIn={syncActiveFromFocus}
         >
           <div
             class="relative h-(--selection-total)"
-            style={{ "--selection-total": `${props.items.length * rowHeight()}px` }}
+            style={{ "--selection-total": `${items().length * rowHeight()}px` }}
           >
             <div
               class="absolute inset-x-0 top-(--selection-top) divide-y divide-border/60"
               style={{ "--selection-top": `${renderWindow().top}px` }}
             >
-              <For each={rendered()}>
-                {(item, index) => row(item, renderWindow().start + index())}
-              </For>
+              <For each={renderedRows()}>{(entry) => row(entry.item, entry.index)}</For>
             </div>
           </div>
         </div>

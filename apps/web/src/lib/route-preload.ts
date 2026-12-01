@@ -12,13 +12,6 @@ export type PreloadLoader = {
   anyPermission?: ReadonlyArray<Permission>;
   /** The loader only runs when the cached membership grants every one of these. */
   allPermissions?: ReadonlyArray<Permission>;
-  /**
-   * Skip this loader for the router's `"preload"` intent, which covers hover,
-   * focus, touch and viewport/idle warming. Bulk collections (devices, groups,
-   * the directory) can be a whole fleet; they wait for navigation, or for the
-   * picker that reads them to actually open.
-   */
-  skipOnHover?: boolean;
   // oxlint-disable-next-line quality/no-unknown-returns -- the preload only awaits settlement.
   load: () => Promise<unknown>;
 };
@@ -47,7 +40,6 @@ export function preloadPageWithPermissions(
 
   return preloadPage(
     loaders.flatMap((loader) => {
-      if (loader.skipOnHover && args.intent === "preload") return [];
       if (loader.permission && !permissions.has(loader.permission)) return [];
       if (
         loader.anyPermission &&
