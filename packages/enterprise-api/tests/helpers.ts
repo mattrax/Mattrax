@@ -13,6 +13,7 @@ import type {
   SoftwareUpdateCache,
 } from "@mattrax/enterprise-backend";
 import type { ApnsService } from "@mattrax/apns";
+import type { BackgroundDeliveryService } from "@mattrax/mdm-core";
 import type { AzureGraphService } from "@mattrax/azure-graph";
 import type { AppleApiConfig } from "@mattrax/apple-business-manager";
 import type { ApnsIdentityClient, BillingOperations } from "@mattrax/enterprise-billing";
@@ -67,6 +68,8 @@ export type FlatEnterpriseTestConfig = {
   readonly billing?: BillingOperations;
   readonly planLimits?: PlanLimitsConfig;
   readonly apns?: ApnsService.Service;
+  /** Host-owned delivery queue; omitted keeps the inline path. */
+  readonly backgroundDelivery?: BackgroundDeliveryService;
   readonly android?: AndroidDeliveryConfig;
   readonly appleApi?: AppleApiConfig;
   readonly applicationStore?: ApplicationStoreService["Service"];
@@ -115,6 +118,7 @@ export const makeTestEnterpriseConfig = (
   billing: { operations: input.billing, planLimits: input.planLimits },
   apple: {
     apns: input.apns,
+    backgroundDelivery: input.backgroundDelivery,
     android: input.android,
     appleApi: input.appleApi,
     profileSigning: input.appleProfileSigning,

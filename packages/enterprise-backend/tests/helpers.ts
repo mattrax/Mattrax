@@ -416,6 +416,26 @@ const project = (fields: any, row: Row) => {
   );
 };
 
+/**
+ * Evaluate the aggregate surface grouped summaries use. `queryFor` renders a
+ * drizzle `count()` to the same SQL the production builder sends, and the fake
+ * derives the value from the bucket instead of reading a stored column.
+ */
+const aggregateValue = (field: any, rows: Row[]): RowValue | undefined => {
+  const query = queryFor(field);
+  const sql = query?.sql?.trim();
+
+  if (!sql) return undefined;
+  if (/^count\(\*\)$/i.test(sql)) return rows.length;
+
+  const distinct = /^count\(distinct\s+"([^"]+)"\."([^"]+)"\)$/i.exec(sql);
+
+  if (distinct)
+    return new Set(rows.map((row) => comparable(rowValue(row, distinct[1], distinct[2])))).size;
+
+  return undefined;
+};
+
 const prefix = (table: string, row: Row) =>
   Object.fromEntries(Object.entries(row).map(([key, value]) => [`${table}.${key}`, value]));
 
@@ -427,9 +447,13 @@ const unprefix = (row: Row) =>
     ]),
   );
 
+/** Observer for one executed select, used to prove a query stayed bounded. */
+export type SelectObserver = (table: string, rows: Row[]) => void;
+
 class SelectBuilder {
   private readonly store: Store;
   private readonly fields?: any;
+  private readonly observe?: SelectObserver;
   private table = "";
   private joined?: string;
   private joinCondition?: any;
@@ -438,10 +462,12 @@ class SelectBuilder {
   private limitCount?: number;
   private offsetCount?: number;
   private order: Array<{ table: string; name: string; descending: boolean }> = [];
+  private group: Array<{ table: string; name: string }> = [];
 
-  constructor(store: Store, fields?: any) {
+  constructor(store: Store, fields?: any, observe?: SelectObserver) {
     this.store = store;
     this.fields = fields;
+    this.observe = observe;
   }
 
   from(table: any) {
@@ -491,6 +517,16 @@ class SelectBuilder {
     return this;
   }
 
+  groupBy(...columns: any[]) {
+    this.group = columns.flatMap((column) => {
+      const found = flattenChunks(column).find(isColumnChunk);
+
+      return found ? [{ table: columnTable(found), name: found.name }] : [];
+    });
+
+    return this;
+  }
+
   limit(count: number) {
     this.limitCount = count;
 
@@ -508,10 +544,30 @@ class SelectBuilder {
     return this;
   }
 
+  /** Aggregate a bucket of rows for `groupBy`, keeping plain selected columns. */
+  private projectGrouped(rows: Row[]) {
+    const projected = project(this.fields, rows[0]);
+
+    if (!this.fields) return projected;
+
+    for (const key of Object.keys(this.fields)) {
+      const aggregate = aggregateValue(this.fields[key], rows);
+
+      if (aggregate !== undefined) projected[key] = aggregate;
+    }
+
+    return projected;
+  }
+
   private execute() {
     let rows: Row[];
+    const singleCount =
+      this.group.length === 0 &&
+      this.fields &&
+      "value" in this.fields &&
+      Object.keys(this.fields).length === 1;
 
-    if (this.fields && "value" in this.fields && Object.keys(this.fields).length === 1) {
+    if (singleCount) {
       rows = [
         {
           value: (this.store[this.table] ?? []).filter((row) => matches(this.condition, row))
@@ -519,13 +575,28 @@ class SelectBuilder {
         },
       ];
     } else if (this.joined) {
-      rows = this.joinRows()
-        .filter((row) => matches(this.condition, row))
-        .map((row) => project(this.fields, row));
+      rows = this.joinRows().filter((row) => matches(this.condition, row));
     } else {
-      rows = (this.store[this.table] ?? [])
-        .filter((row) => matches(this.condition, row))
-        .map((row) => project(this.fields, row));
+      rows = (this.store[this.table] ?? []).filter((row) => matches(this.condition, row));
+    }
+
+    if (this.group.length > 0) {
+      const buckets = new Map<string, Row[]>();
+
+      for (const row of rows) {
+        const key = JSON.stringify(
+          this.group.map((column) => comparable(rowValue(row, column.table, column.name))),
+        );
+
+        const bucket = buckets.get(key) ?? [];
+
+        bucket.push(row);
+        buckets.set(key, bucket);
+      }
+
+      rows = [...buckets.values()].map((bucket) => this.projectGrouped(bucket));
+    } else if (!singleCount) {
+      rows = rows.map((row) => project(this.fields, row));
     }
 
     if (this.order.length > 0)
@@ -545,8 +616,11 @@ class SelectBuilder {
       });
     const start = this.offsetCount ?? 0;
     const sliced = start > 0 ? rows.slice(start) : rows;
+    const result = this.limitCount === undefined ? sliced : sliced.slice(0, this.limitCount);
 
-    return this.limitCount === undefined ? sliced : sliced.slice(0, this.limitCount);
+    this.observe?.(this.table, result);
+
+    return result;
   }
 
   [Symbol.iterator]() {
@@ -903,6 +977,7 @@ class DeleteBuilder {
 export const makeDb = (
   initial: Partial<Store> = {},
   tables: Record<string, DrizzleTable> = defaultTables,
+  observe?: SelectObserver,
 ): TestDb => {
   const store: Store = Object.fromEntries(
     Object.values(tables).map((table) => [tableName(table), []]),
@@ -940,7 +1015,7 @@ export const makeDb = (
     insert: (table: any) => new InsertBuilder(store, tableName(table), beforeWrite),
     update: (table: any) => new UpdateBuilder(store, tableName(table), beforeWrite),
     delete: (table: any) => new DeleteBuilder(store, tableName(table), beforeWrite),
-    select: (fields?: any) => new SelectBuilder(store, fields),
+    select: (fields?: any) => new SelectBuilder(store, fields, observe),
     /** Fail the next matching write so transaction rollback is observable. */
     failNextWrite: (operation: WriteOperation, table: string, error?: Error) => {
       failures.push({

@@ -3082,6 +3082,31 @@ export const deviceCommand = mysqlTable(
   ],
 );
 
+/**
+ * Compact record of the `com.mattrax.restricted-software` profiles a Mac has
+ * installed, plus the profile command it was derived from.
+ *
+ * `formatVersion` identifies the profile builder that produced the stored
+ * digests. A deploy that changes the builder bytes bumps
+ * `RESTRICTED_SOFTWARE_PROFILE_FORMAT_VERSION`, so an existing record no longer
+ * matches and every Mac refreshes once instead of keeping stale profiles until
+ * its next rule edit.
+ */
+export type RestrictedSoftwareProfileState = {
+  readonly formatVersion: number;
+  readonly throughCommandId: string | null;
+  /** API origin the installed profiles point at. */
+  readonly serverUrl: string;
+  /** Digest of the agent token embedded in those profiles. */
+  readonly tokenDigest: string;
+  readonly profiles: ReadonlyArray<{
+    readonly ruleId: string;
+    readonly identifier: string;
+    readonly digest: string;
+    readonly updatedAt: string;
+  }>;
+};
+
 export const deviceApple = mysqlTable("device_apple", {
   deviceId: id("device_id")
     .primaryKey()
@@ -3202,6 +3227,17 @@ export const deviceApple = mysqlTable("device_apple", {
    * older command must not flip the state after a newer request superseded it.
    */
   lostModeCommandId: shortText("lost_mode_command_id"),
+  /**
+   * Compact record of the `com.mattrax.restricted-software` profiles Mattrax
+   * believes this Mac has installed, plus the newest successful profile
+   * command the record was derived from.
+   *
+   * A steady-state check-in compares this with the rules that apply and skips
+   * replaying the device's sealed profile history entirely. `throughCommandId`
+   * null means the record is unknown (never written, or a command was queued
+   * and its outcome is not confirmed yet), so the next sync replays once.
+   */
+  restrictedSoftwareProfiles: json("restricted_software_profiles").$type<RestrictedSoftwareProfileState>(),
   /** When a `UserList` answer last replaced the local-account inventory. */
   localAccountsUpdatedAt: timestamp("local_accounts_updated_at"),
   /** When Mattrax last queued `UserList`; throttles the daily refresh. */

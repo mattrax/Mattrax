@@ -51,6 +51,12 @@ export type Query = {
   joins?: string[];
 };
 
+/** Rows one executed select returned, recorded separately from `Query`. */
+export type SelectedRows = {
+  readonly table: string;
+  readonly rows: number;
+};
+
 // Test tables are arbitrary Drizzle mocks; the helper only reads their symbols.
 // oxlint-disable-next-line quality/no-object-parameters -- test helper receives arbitrary table mocks.
 const tableSymbol = (description: string) => (value: object) =>
@@ -242,6 +248,7 @@ class SelectBuilder {
     private readonly rows: () => Row[],
     private readonly fields?: Fields,
     record?: (query: Query) => void,
+    private readonly recordRows?: (selection: SelectedRows) => void,
   ) {
     this.query = { operation: "select", table: "", joins: [] };
     record?.(this.query);
@@ -277,17 +284,30 @@ class SelectBuilder {
   }
 
   orderBy(...columns: any[]) {
-    this.order = columns
-      .map((column) => column?.queryChunks?.find((chunk: any) => chunk?.table && chunk?.name)?.name)
-      .filter((column): column is string => Boolean(column));
+    this.order = columns.flatMap((column) => {
+      const chunks = flattenChunks(column);
+      const found = chunks.find((chunk: any) => chunk?.table && chunk?.name);
+
+      if (!found) return [];
+
+      const descending = chunks.some(
+        (chunk: any) =>
+          Schema.is(Schema.String)(chunk?.value) && chunk.value.toLowerCase().trim() === "desc",
+      );
+
+      return [{ name: found.name as string, descending }];
+    });
 
     return this;
   }
 
   limit(count: number) {
     const start = this.offsetCount;
+    const rows = this.run().slice(start, start + count);
 
-    return Effect.succeed(this.execute().slice(start, start + count));
+    this.recordRows?.({ table: this.table, rows: rows.length });
+
+    return Effect.succeed(rows);
   }
 
   offset(count: number) {
@@ -301,10 +321,18 @@ class SelectBuilder {
   }
 
   private condition: any = undefined;
-  private order: string[] = [];
+  private order: Array<{ name: string; descending: boolean }> = [];
   private offsetCount = 0;
 
   private execute() {
+    const rows = this.run();
+
+    this.recordRows?.({ table: this.table, rows: rows.length });
+
+    return rows;
+  }
+
+  private run() {
     let rows: Row[] = this.rows()
       .filter((row) => row.__table === this.table)
       .map((row) => prefix(this.table, row));
@@ -334,10 +362,11 @@ class SelectBuilder {
     for (let index = this.order.length - 1; index >= 0; index--) {
       const column = this.order[index]!;
       rows.sort((left, right) => {
-        const a = comparable(columnValue(left, column));
-        const b = comparable(columnValue(right, column));
+        const a = comparable(columnValue(left, column.name));
+        const b = comparable(columnValue(right, column.name));
+        const compared = a < b ? -1 : a > b ? 1 : 0;
 
-        return a < b ? -1 : a > b ? 1 : 0;
+        return column.descending ? -compared : compared;
       });
     }
 
@@ -406,9 +435,12 @@ class SelectBuilder {
 }
 
 const columnValue = (row: Row, column: string): RowValue => {
-  const qualified = Object.keys(row).find((key) => key.endsWith(`.${column}`));
+  const camelColumn = camel(column);
+  const qualified = Object.keys(row).find(
+    (key) => key.endsWith(`.${column}`) || key.endsWith(`.${camelColumn}`),
+  );
 
-  return qualified ? row[qualified]! : (row[column] ?? row[camel(column)] ?? null);
+  return qualified ? row[qualified]! : (row[column] ?? row[camelColumn] ?? null);
 };
 
 const unprefix = (row: Row) =>
@@ -577,9 +609,11 @@ export const makeDb = (initial: Partial<Store> = {}) => {
 
   const queries: Query[] = [];
   const record = (query: Query) => queries.push(query);
+  const selections: SelectedRows[] = [];
   const db = {
     store,
     queries,
+    selections,
     insert: (table: any) =>
       new InsertBuilder(() => ensure(tableName(table)), tableName(table), record),
     update: (table: any) =>
@@ -587,7 +621,12 @@ export const makeDb = (initial: Partial<Store> = {}) => {
     delete: (table: any) =>
       new DeleteBuilder(() => ensure(tableName(table)), tableName(table), record),
     select: (fields?: Fields) =>
-      new SelectBuilder(() => Object.values(store).flat(), fields, record),
+      new SelectBuilder(
+        () => Object.values(store).flat(),
+        fields,
+        record,
+        (selection) => selections.push(selection),
+      ),
     // The production Db exposes a transaction; the in-memory fake applies the
     // work directly so transactional code paths can be exercised.
     transaction: <Result>(work: (tx: any) => Result): Result => work(db),

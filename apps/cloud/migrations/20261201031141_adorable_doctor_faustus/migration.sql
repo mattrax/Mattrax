@@ -1,0 +1,1 @@
+ALTER TABLE `device_apple` ADD `restricted_software_profiles` json;
