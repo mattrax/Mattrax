@@ -1028,8 +1028,15 @@ export const syncDynamicGroupsForDevice = (
     const changedGroups = [...new Set([...toAdd, ...toPromote, ...toRemove])];
     const changed = new Set(changedGroups);
 
+    // Only groups the loop actually evaluated produce a result. A group with
+    // unreadable rules was skipped before evaluation, so stamping it would
+    // hide the rule problem behind a fresh "Evaluated ..." timestamp.
+    const evaluatedGroups = new Set(results.map((result) => result.groupId));
+
     const stampedGroups = scheduled
       .filter((group) => {
+        if (!evaluatedGroups.has(group.id)) return false;
+
         if (changed.has(group.id)) return true;
 
         const evaluatedAt = group.lastEvaluatedAt;

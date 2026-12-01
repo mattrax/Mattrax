@@ -424,6 +424,19 @@ describe("dynamic group materialisation", () => {
     ]);
   });
 
+  it("does not stamp a group whose rules were never evaluated", async () => {
+    const db = makeDb();
+    // An unsupported rule version is skipped before evaluation; a fresh
+    // timestamp would hide the problem from the group page and CLI.
+    seedGroup(db, { rules: { version: 2 } });
+    seedDevice(db, "apple-1");
+
+    await runEffect(syncDynamicGroupsForDevice(db, "org-1", "apple-1", { now }));
+
+    expect(db.store.enterprise_group[0].lastEvaluatedAt).toBeNull();
+    expect(db.store.group_device).toEqual([]);
+  });
+
   it("previews live matches and current manual members", async () => {
     const db = makeDb();
     seedGroup(db);
