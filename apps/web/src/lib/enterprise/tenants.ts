@@ -167,6 +167,7 @@ export const createTenantsClient = () => ({
       metadata: Record<string, Schema.Json> | null;
       appStoreRegion: string | null;
       autoUnlinkUnavailableApplications: boolean;
+      appleWatchEnrollmentEnabled: boolean;
     }>,
   ) =>
     endpoint((api) =>

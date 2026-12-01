@@ -364,13 +364,15 @@ links back to its iPhone. Watch inventory (model, watchOS version, passcode and 
 status) is collected like any other Apple device.
 
 **Limitations.** Apple exposes no command to install, remove or update watch apps, and
-Mattrax does not manage watchOS software updates. Compatible restrictions flow from the
-paired iPhone's policy; unsupported declarations are omitted rather than sent. The
-`com.apple.mdm.token` capability is advertised only when Apple Business Manager is
-connected, because the same capability makes Managed Apple Account sign-in ask for a MAID
-token Mattrax does not issue. Automatic `com.apple.configuration.watch.enrollment`
-delivery is not shipped; a custom declaration policy can carry the declaration for a pilot,
-but validate the full flow on real hardware before enabling it for a fleet.
+Mattrax does not manage watchOS software updates. WatchOS applies a subset of the paired
+iPhone's restrictions as Apple documents, but Mattrax does not deliver watch-specific
+declarations or verify which settings reach the watch; test the exact policy on hardware.
+The `com.apple.mdm.token` capability is advertised only when Apple Business Manager is
+connected **and** the tenant has explicitly enabled Apple Watch enrollment in settings,
+because the same capability makes Managed Apple Account sign-in ask for a MAID token
+Mattrax does not issue. Automatic `com.apple.configuration.watch.enrollment` delivery is
+not shipped; a custom declaration policy can carry the declaration for a pilot, but
+validate the full flow on real hardware before enabling it for a fleet.
 
 ### SCEP
 

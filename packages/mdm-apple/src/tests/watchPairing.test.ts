@@ -45,6 +45,7 @@ const setup = () => {
         osEdition: "iOS",
         osVersion: "18.0",
         dmIdentifier: "phone-udid",
+        dmIdentityFingerprint: "fingerprint-phone",
         enrolledAt: now,
         lastSeenAt: now,
         createdAt: now,
@@ -112,6 +113,23 @@ describe("Apple Watch pairing", () => {
       watchUdid: "watch-udid",
       securityToken: "11111111-2222-3333-4444-555555555555",
     });
+  });
+
+  it("rejects a token request carrying a certificate that is not the phone's", async () => {
+    const { backend } = setup();
+
+    await expect(
+      run(
+        backend.appleDeviceEvent(
+          { ...phoneScope, identityCertificateFingerprintSha256: "forged-fingerprint" },
+          WatchPairingEvent.make({
+            phoneUdid: "phone-udid",
+            watchUdid: "watch-udid",
+            securityToken: "11111111-2222-3333-4444-555555555555",
+          }),
+        ),
+      ),
+    ).rejects.toMatchObject({ _tag: "UnknownDevice" });
   });
 
   it("rejects a token request that names another phone", async () => {

@@ -32,7 +32,7 @@ export const isAppleWatchDevice = (input: {
  * watch app or watchOS update command.
  */
 export const APPLE_WATCH_MANAGEMENT_LIMITATIONS =
-  "Apple Watch enrols through its paired, supervised iPhone. Passcode and restriction settings that watchOS supports arrive through that pairing, but Apple provides no watch app install/update command and Mattrax does not manage watchOS software updates.";
+  "Apple Watch enrols through its paired, supervised iPhone. WatchOS applies a subset of the iPhone's restrictions through that pairing; Mattrax does not deliver watch-specific declarations or verify which settings reach the watch. Apple provides no watch app install/update command and Mattrax does not manage watchOS software updates.";
 
 /** Why a watch cannot enrol without the iPhone pairing token. */
 export const APPLE_WATCH_PAIRING_REQUIRED =

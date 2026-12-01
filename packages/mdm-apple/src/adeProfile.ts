@@ -117,12 +117,24 @@ export const buildAdeEnrollmentProfile = <SignError>(
     // Watch pairing is gated on Apple Business Manager: the capability makes
     // Managed Apple Account sign-in ask for a MAID token Mattrax does not issue,
     // so only tenants with the ABM configuration Apple expects receive it.
-    const abmRows = yield* input.db
-      .select({ organizationId: s.appleBusinessManager.organizationId })
-      .from(s.appleBusinessManager)
-      .where(eq(s.appleBusinessManager.organizationId, input.organizationId))
+    const [organization] = yield* input.db
+      .select({ enabled: s.organization.appleWatchEnrollmentEnabled })
+      .from(s.organization)
+      .where(eq(s.organization.id, input.organizationId))
       .limit(1)
       .pipe(Effect.orElseSucceed(() => []));
+
+    // ABM is necessary but not sufficient: the capability also triggers a
+    // Managed Apple Account token request, so the tenant must opt in.
+    const abmRows =
+      organization?.enabled === true
+        ? yield* input.db
+            .select({ organizationId: s.appleBusinessManager.organizationId })
+            .from(s.appleBusinessManager)
+            .where(eq(s.appleBusinessManager.organizationId, input.organizationId))
+            .limit(1)
+            .pipe(Effect.orElseSucceed(() => []))
+        : [];
     const abm = abmRows[0];
 
     const { challenge } = yield* issueScepChallenge(input.db, {

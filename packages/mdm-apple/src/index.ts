@@ -5293,28 +5293,17 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
           Effect.gen(function* () {
             return yield* Effect.gen(function* () {
               if (Predicate.isTagged("WatchPairing")(event)) {
-                const organizationId = certificateOu(scope.identityCertificate);
+                // Bind the request to the certificate that is actually on the
+                // connection. The plist's PhoneUDID is caller-controlled, so a
+                // plain lookup by that UDID would let any enrolled device ask
+                // for another phone's watch pairing token.
+                const phone = yield* findDeviceByScope(scope, true);
 
-                if (!organizationId) return yield* Effect.fail(new UnknownDevice());
-
-                // Only the phone whose identity certificate is on this request
-                // may ask for a token, and the phone must still be enrolled.
-                if (event.phoneUdid !== scope.udid)
-                  return yield* Effect.fail(new UnknownDevice());
-
-                const [phone] = yield* db
-                  .select({ id: s.device.id, status: s.device.status })
-                  .from(s.device)
-                  .where(
-                    and(
-                      eq(s.device.organizationId, organizationId),
-                      eq(s.device.proto, "apple"),
-                      eq(s.device.dmIdentifier, event.phoneUdid),
-                    ),
-                  )
-                  .limit(1);
-
-                if (!phone || phone.status !== "enrolled")
+                if (
+                  !phone ||
+                  phone.status !== "enrolled" ||
+                  phone.dmIdentifier !== event.phoneUdid
+                )
                   return yield* Effect.fail(new UnknownDevice());
 
                 // A User Enrollment (BYOD) phone is not supervised, so Apple's
