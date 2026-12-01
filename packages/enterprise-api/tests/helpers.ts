@@ -293,7 +293,15 @@ const caseAssignment = (
   const shape =
     /^case\s+"([^"]+)"\."([^"]+)"\s+([\s\S]+)\s+else\s+"([^"]+)"\."([^"]+)"\s+end$/i.exec(text);
 
-  if (!shape) return { found: false };
+  if (!shape) {
+    // A CASE the fake cannot evaluate must fail loudly: silently storing the
+    // SQL object would make a new bulk write look correct while never applying
+    // its per-row values.
+    if (/^case\b/i.test(text))
+      throw new Error(`Unsupported CASE assignment in the test database fake: ${text}`);
+
+    return { found: false };
+  }
 
   const subject = rowValue(row, shape[1], shape[2]);
 
@@ -305,6 +313,13 @@ const caseAssignment = (
   }
 
   return { found: true, value: rowValue(row, shape[4]!, shape[5]!) };
+};
+
+/** Resolve one SET assignment for a row, interpreting the supported bulk CASE. */
+const resolveAssignment = (assignment: any, row: Row): RowValue => {
+  const conditional = caseAssignment(assignment, row);
+
+  return conditional.found ? (conditional.value ?? null) : assignment;
 };
 
 /** Values the fake orders and compares: everything normalises to one of these. */
@@ -1059,8 +1074,7 @@ class UpdateBuilder {
           for (const [key, value] of Object.entries(this.patch)) {
             if (value === undefined) continue;
 
-            const conditional = caseAssignment(value, row);
-            const assigned = conditional.found ? (conditional.value ?? null) : value;
+            const assigned = resolveAssignment(value, row);
 
             if (!sameValue(row[key], assigned)) changed = true;
 
