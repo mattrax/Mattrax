@@ -11,6 +11,7 @@ import {
 } from "@mattrax/enterprise-domain";
 import {
   certificateMaterialKey,
+  claimEnrollmentAnswers,
   loadCertificateMaterials,
   windowsPfxCertInstallParent,
   windowsPolicyNodes,
@@ -2543,6 +2544,14 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
 
         if (Object.keys(inventoryColumns).length > 0)
           yield* db.update(s.device).set(inventoryColumns).where(eq(s.device.id, device.id));
+
+        // The hardware serial only arrives with inventory. Claim once, when it
+        // is first learned: submissions for this serial can then be applied
+        // without a device read ever writing.
+        if (inventoryUpdate.serial && inventoryUpdate.serial !== device.serial)
+          yield* claimEnrollmentAnswers(db, organizationId, [
+            { id: device.id, serial: inventoryUpdate.serial },
+          ]);
 
         // Refresh liveness (and dynamic groups, which read model/OS/storage)
         // after the inventory write so group rules see the new values.

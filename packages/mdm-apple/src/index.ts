@@ -69,6 +69,7 @@ import { applePolicySupport } from "./applePolicySupport.js";
 import { parseAppleUserProfiles } from "./appleUsers.js";
 import {
   certificateMaterialKey,
+  claimEnrollmentAnswers,
   isAppleCertificateKind,
   isAppleConfigurationKind,
   isAppleIdentityCertificateKind,
@@ -5339,6 +5340,12 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
                 } else {
                   yield* db.insert(s.device).values({ id: deviceId, enrolledAt: now(), ...common });
                 }
+
+                // Enrollment answers submitted on the public page are applied
+                // here, on the device write path, instead of by the first read.
+                yield* claimEnrollmentAnswers(db, organizationId, [
+                  { id: deviceId, serial: serialNumber },
+                ]);
 
                 if (preRegistration) {
                   // The group is tenant-scoped at import time; re-check

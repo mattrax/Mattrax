@@ -19337,6 +19337,23 @@ const createEnterpriseServiceImpl = ({
           }),
         );
 
+        // The device may already exist when the public page is submitted (a
+        // re-enrolment or a late answer). Apply the answers now, on this write
+        // path, so a device read never has to write them.
+        const [existingDevice] = yield* db
+          .select({ id: schema.device.id, serial: schema.device.serial })
+          .from(schema.device)
+          .where(
+            and(
+              eq(schema.device.organizationId, enrollment.organizationId),
+              eq(schema.device.serial, serial),
+            ),
+          )
+          .limit(1);
+
+        if (existingDevice)
+          yield* claimEnrollmentAnswers(db, enrollment.organizationId, [existingDevice]);
+
         yield* writeSystemAudit(db, {
           organizationId: enrollment.organizationId,
           action: "enrollment.answers_submitted",
@@ -30380,12 +30397,8 @@ const createEnterpriseServiceImpl = ({
 
         const ids = rows.map((row) => row.id);
 
-        // Claiming enrollment answers writes `device_attribute` rows, so it must
-        // finish before the attribute read. Setup and Android state are
-        // independent of both and of each other, so they share its wave.
-        const [, appleByDevice, androidByDevice] = yield* Effect.all(
+        const [appleByDevice, androidByDevice] = yield* Effect.all(
           [
-            queryEffect(claimEnrollmentAnswers(db, ctx.organization.id, rows)),
             queryEffect(deviceSetupStateFor(ids)),
             queryEffect(androidDeviceAccessFor(ctx.organization.id, ids)),
           ],
@@ -30478,16 +30491,9 @@ const createEnterpriseServiceImpl = ({
           const page = matches.slice(filters.offset, filters.offset + filters.limit);
           const pageIds = page.map((snapshot) => snapshot.row.id);
 
-          const [groups, , setup, androidByDevice] = yield* Effect.all(
+          const [groups, setup, androidByDevice] = yield* Effect.all(
             [
               queryEffect(deviceGroupsFor(ctx.organization.id, pageIds)),
-              queryEffect(
-                claimEnrollmentAnswers(
-                  db,
-                  ctx.organization.id,
-                  page.map((snapshot) => snapshot.row),
-                ),
-              ),
               queryEffect(deviceSetupStateFor(pageIds)),
               queryEffect(androidDeviceAccessFor(ctx.organization.id, pageIds)),
             ],
@@ -30571,10 +30577,9 @@ const createEnterpriseServiceImpl = ({
           const page = matches.slice(filters.offset, filters.offset + filters.limit);
           const pageIds = page.map((row) => row.id);
 
-          const [groups, , androidByDevice] = yield* Effect.all(
+          const [groups, androidByDevice] = yield* Effect.all(
             [
               queryEffect(deviceGroupsFor(ctx.organization.id, pageIds)),
-              queryEffect(claimEnrollmentAnswers(db, ctx.organization.id, page)),
               queryEffect(androidDeviceAccessFor(ctx.organization.id, pageIds)),
             ],
             { concurrency: "unbounded" },
@@ -30627,9 +30632,7 @@ const createEnterpriseServiceImpl = ({
 
         const ids = rows.map((row) => row.id);
 
-        // Groups, health and setup state are independent reads; claiming
-        // enrollment answers is a write that the attribute read depends on.
-        const [groups, declarations, , setup, androidByDevice, localAccounts] = yield* Effect.all(
+        const [groups, declarations, setup, androidByDevice, localAccounts] = yield* Effect.all(
           [
             queryEffect(deviceGroupsFor(ctx.organization.id, ids)),
             queryEffect(
@@ -30638,7 +30641,6 @@ const createEnterpriseServiceImpl = ({
                 .from(schema.deviceDeclaration)
                 .where(inArray(schema.deviceDeclaration.deviceId, ids)),
             ),
-            queryEffect(claimEnrollmentAnswers(db, ctx.organization.id, rows)),
             queryEffect(deviceSetupStateFor(ids)),
             queryEffect(androidDeviceAccessFor(ctx.organization.id, ids)),
             queryEffect(deviceLocalAccountsFor(ids)),
@@ -31686,8 +31688,6 @@ const createEnterpriseServiceImpl = ({
           exportedRows.map((row) => row.id),
         );
 
-        yield* claimEnrollmentAnswers(db, ctx.organization.id, exportedRows);
-
         const definitions = yield* listAttributeDefinitions(db, ctx.organization.id);
 
         const attributes = yield* loadDeviceAttributes(
@@ -31840,7 +31840,6 @@ const createEnterpriseServiceImpl = ({
 
         const bypassCode = secrets.find((secret) => secret.kind === "activation_lock_bypass_code");
 
-        yield* claimEnrollmentAnswers(db, ctx.organization.id, [row]);
         const attributes = yield* loadDeviceAttributes(db, ctx.organization.id, [row.id]);
 
         // The lock screen default lives in the device's effective policy, so
@@ -33530,8 +33529,6 @@ const createEnterpriseServiceImpl = ({
 
         if (!row)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Device not found" }));
-
-        yield* claimEnrollmentAnswers(db, ctx.organization.id, [row]);
 
         return yield* resolveEffectivePolicyForDevice(
           db,

@@ -49,6 +49,7 @@ const COMMAND_STATUS_OUTCOME = new Map<string | undefined, "succeeded" | "failed
 import {
   ACTIVE_COMMAND_STATUSES,
   assignedApplicationIdsForDevice,
+  claimEnrollmentAnswers,
   commandDedupeKeyEffect,
   commandIsExpired,
   deviceCommandExpiresAt,
@@ -1270,7 +1271,7 @@ const upsertAndroidDevice = (input: {
   readonly enterpriseName: string;
   readonly resource: AndroidDeviceResource;
   readonly planLimits?: PlanLimitsConfig;
-}): Effect.Effect<UpsertAndroidDeviceResult, unknown> =>
+}): Effect.Effect<UpsertAndroidDeviceResult, unknown, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const existingMapping = yield* input.db.query.androidDevice.findFirst({
       where: { organizationId: input.organizationId, deviceName: input.resource.name },
@@ -1367,6 +1368,12 @@ const upsertAndroidDevice = (input: {
         ddmDeclarationsToken: null,
       });
     }
+
+    // Answers keyed by this device's serial are applied on the device write
+    // path. A later serial change (the resource did not report one before) is
+    // the other moment the pairing can become possible.
+    if (serial && serial !== existingDevice?.serial)
+      yield* claimEnrollmentAnswers(input.db, input.organizationId, [{ id: deviceId, serial }]);
 
     const infoPatch = mergeAndroidDeviceInfo(input.resource);
     const mapping = yield* input.db.query.androidDevice.findFirst({ where: { deviceId } });
