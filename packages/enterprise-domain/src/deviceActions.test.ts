@@ -227,6 +227,12 @@ describe("deviceAvailableActions", () => {
     expect(deviceAvailableActions({ proto: "apple", status: "unenrolled" })).not.toContain(
       "set-device-name",
     );
+    expect(
+      deviceAvailableActions({ proto: "apple", status: "enrolled", osEdition: "watchOS" }),
+    ).not.toContain("set-device-name");
+    expect(
+      deviceAvailableActions({ proto: "apple", status: "enrolled", osEdition: "visionOS" }),
+    ).not.toContain("set-device-name");
   });
 
   it("explains why set-device-name is unavailable", () => {
@@ -240,6 +246,13 @@ describe("deviceAvailableActions", () => {
         "set-device-name",
       ),
     ).toContain("User Enrollment");
+
+    expect(
+      deviceActionUnavailableReason(
+        { proto: "apple", status: "enrolled", osEdition: "watchOS" },
+        "set-device-name",
+      ),
+    ).toContain("watchOS");
   });
 
   it("offers ScheduleOSUpdate only where the DDM declaration is unavailable", () => {

@@ -6,8 +6,9 @@ import { infiniteQueryOptions, keepPreviousData } from "@tanstack/solid-query";
 import type { InfiniteData } from "@tanstack/solid-query";
 import { isServer } from "@solidjs/web";
 import { DEVICE_SEARCH_MAX_OFFSET } from "@mattrax/enterprise-domain/client";
-import type { ApplicationSearchQuery, ApplicationSearchResponse, CatalogueSearchQuery, CatalogueSearchResponse, DeviceSearchQuery, DeviceSearchResponse, DirectoryGroupSearchQuery, DirectoryGroupSearchResponse, Entity, GroupSearchQuery, GroupSearchResponse, PolicySearchQuery, PolicySearchResponse, UserSearchQuery, UserSearchResponse } from "@mattrax/enterprise-domain/client";
+import type { ApplicationSearchQuery, ApplicationSearchResponse, CatalogueSearchQuery, CatalogueSearchResponse, DeviceSearchQuery, DeviceSearchResponse, DirectoryGroupSearchQuery, DirectoryGroupSearchResponse, Entity, GroupSearchQuery, GroupSearchResponse, LegacyListQuery, PolicySearchQuery, PolicySearchResponse, UserSearchQuery, UserSearchResponse } from "@mattrax/enterprise-domain/client";
 
+import { legacyListWindow } from "./complete-list";
 import type { Enterprise } from "./clients";
 
 /** Cross-entity search, device views and the software catalogue search. */
@@ -18,10 +19,11 @@ export const createSearchQueries = (api: Enterprise) => {
     entity: E,
     group?: string,
     context: EnterpriseRequestContext = {},
+    query?: LegacyListQuery,
   ) =>
     enterpriseQueryOptions({
-      queryKey: enterpriseKeys.list(tenantId, entity, group),
-      queryFn: () => api.list(tenantId, entity, group, context),
+      queryKey: [...enterpriseKeys.list(tenantId, entity, group), ...legacyListWindow(query)],
+      queryFn: () => api.list(tenantId, entity, group, context, query),
       onData: (data, client) => cacheEntityRows(client, tenantId, entity, data.rows),
       enabled: Boolean(tenantId),
     }),

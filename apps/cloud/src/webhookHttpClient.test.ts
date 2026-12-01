@@ -3,6 +3,7 @@ import { Effect, Layer } from "effect";
 import { FetchHttpClient, HttpRouter, HttpServerResponse } from "effect/http";
 import { sealSecret } from "@mattrax/crypto";
 import { dispatchWebhookEvent } from "@mattrax/mdm-core";
+import { WebhookDestinationPolicyTest } from "@mattrax/mdm-core/testing";
 
 const authSecret = "raw-route-webhook-secret";
 
@@ -61,6 +62,7 @@ describe("HttpClient in raw route context", () => {
         Layer.provideMerge(
           FetchHttpClient.layer.pipe(Layer.provide(Layer.succeed(FetchHttpClient.Fetch, fetch))),
         ),
+        Layer.provideMerge(WebhookDestinationPolicyTest),
       ),
     );
 

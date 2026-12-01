@@ -30,7 +30,10 @@ import {
   ReturnToServicePlist,
   appleReturnToServiceResponse,
   resolveCheckinChannel,
+  appleWatchAuthenticate,
 } from "./schema.js";
+import { AppleMdmConfig } from "./config.js";
+import { verifyAppleWatchPairingToken } from "./tokens.js";
 import type { appleMdmApi } from "./domain.js";
 import type { CheckinScope } from "@mattrax/management-backend";
 
@@ -209,11 +212,69 @@ function handleMdm(request: HttpServerRequest.HttpServerRequest, maxBodySize: By
                 Effect.mapError((err) => new Error(String(err))),
               );
 
+              // Apple Watch has no standalone enrolment. Apple's flow is: the
+              // watch's first Authenticate is answered with a 403 that carries
+              // a random security token, the paired iPhone exchanges that token
+              // for a signed pairing token through GetToken, and the watch
+              // retries with PAIRING_TOKEN. Rejecting the first attempt this
+              // way is the documented handshake, not a generic failure.
+              const watch = appleWatchAuthenticate(auth);
+              let watchPairing: { phoneUdid: string; watchUdid: string } | undefined;
+
+              if (watch.isWatch) {
+                const securityToken = crypto.randomUUID();
+
+                if (!watch.pairingToken)
+                  return json(
+                    {
+                      code: "com.apple.watch.pairing.token.missing",
+                      description: "The Apple Watch enrolment is missing its pairing token.",
+                      details: { "security-token": securityToken },
+                      message:
+                        "Start Apple Watch enrolment from the paired iPhone. The watch needs a pairing token from the iPhone's MDM server.",
+                    },
+                    403,
+                  );
+
+                const config = yield* AppleMdmConfig;
+
+                if (!config.authSecret)
+                  return HttpServerResponse.empty({ status: 500 });
+
+                const pairing = yield* Effect.tryPromise({
+                  try: () =>
+                    verifyAppleWatchPairingToken(config.authSecret!, watch.pairingToken!, {
+                      watchUdid: auth.UDID,
+                    }),
+                  catch: (cause) => new Error(String(cause)),
+                });
+
+                if (!pairing)
+                  return json(
+                    {
+                      // Apple documents only the missing-token error. Reusing it
+                      // makes the watch restart the pairing flow instead of
+                      // failing with an undocumented code.
+                      code: "com.apple.watch.pairing.token.missing",
+                      description: "The Apple Watch pairing token is invalid or expired.",
+                      details: { "security-token": securityToken },
+                      message:
+                        "The Apple Watch pairing token was rejected. Start pairing again from the iPhone.",
+                    },
+                    403,
+                  );
+
+                watchPairing = {
+                  phoneUdid: pairing.phoneUdid,
+                  watchUdid: pairing.watchUdid,
+                };
+              }
+
               // An ADE device can receive its tenant's signed enrollment profile
               // directly from the check-in response, which removes the manual
               // profile install from the Setup Assistant flow. The signed URL
               // remains the canonical fallback, so no payload is valid here.
-              const result = yield* checkin.handleAuthenticate(auth);
+              const result = yield* checkin.handleAuthenticate(auth, watchPairing);
 
               if (!result?.enrollmentProfile) return HttpServerResponse.empty({ status: 200 });
 
@@ -352,20 +413,26 @@ function handleMdm(request: HttpServerRequest.HttpServerRequest, maxBodySize: By
             }
 
             case "GetToken": {
-              // `GetToken` is Apple's token-service check-in (Managed Apple Account
-              // access management via `com.apple.maid`, and Apple Watch pairing) —
-              // not the user channel's `AuthToken`, which `UserAuthenticate`
-              // negotiates. Mattrax issues neither token: the MAID token must be
-              // signed with the ABM-assigned server UUID, and watches are not
-              // managed. Apple requires a 400 for a service type the server does
-              // not support, and the enrollment profile no longer advertises the
-              // `com.apple.mdm.token` capability, so a conforming device will not
-              // ask.
-              yield* Schema.decodeUnknownEffect(GetTokenPlist)(plist).pipe(
+              // `GetToken` covers Managed Apple Account access (`com.apple.maid`)
+              // and Apple Watch pairing. Mattrax only issues the watch pairing
+              // token: the MAID JWT needs the ABM-assigned server UUID and Apple's
+              // registered signing certificate, which this deployment does not
+              // have. Apple requires a 400 for a service type the server does not
+              // support.
+              const token = yield* Schema.decodeUnknownEffect(GetTokenPlist)(plist).pipe(
                 Effect.mapError((err) => new Error(String(err))),
               );
 
-              return HttpServerResponse.empty({ status: 400 });
+              const result = yield* checkin.handleGetToken(token);
+
+              if (!result) return HttpServerResponse.empty({ status: 400 });
+
+              return HttpServerResponse.text(
+                yield* serializePlist({
+                  TokenData: new TextEncoder().encode(result.tokenData),
+                } satisfies PlistValue),
+                { contentType: "application/xml" },
+              );
             }
 
             case "ReturnToService": {

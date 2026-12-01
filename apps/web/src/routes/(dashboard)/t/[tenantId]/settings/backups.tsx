@@ -1,6 +1,6 @@
 import { useParams } from "@solidjs/router";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
+import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { Option, Schema } from "effect";
 import { TENANT_IMPORT_MAX_BYTES, TenantExportEnvelope } from "@mattrax/enterprise-domain/client";
 import type {
@@ -25,6 +25,7 @@ import { Input } from "@mattrax/ui";
 import { useTenantProfileDraft } from "~/components/settings/tenant-profile-draft";
 import StatusChip from "~/components/settings/status-chip";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
+import { collectAllPages } from "~/lib/enterprise/complete-list";
 import type { BackupRunInfo } from "~/lib/enterprise";
 import {
   optimisticallyRemoveCollectionItems,
@@ -90,23 +91,36 @@ function DiffSummary(props: {
   diff: RestoreCollectionDiff;
   collection: RestoreCollectionKey;
   pending: boolean;
+  incomplete: boolean;
 }) {
   const counts = () => !props.pending && props.diff.comparable;
+  // Loading and "too large to compare" both have no numbers, but they mean
+  // different things to the reader.
+  const missing = () => (props.incomplete ? "too large" : "—");
 
   return (
     <tr>
       <td class="px-3 py-2 text-muted-foreground">{collectionLabels[props.collection]}</td>
       <td class="px-3 py-2 text-muted-foreground">{props.diff.inFile}</td>
-      <td class="px-3 py-2 text-success">{counts() ? `+${props.diff.added.length}` : "—"}</td>
-      <td class="px-3 py-2 text-destructive">{counts() ? `−${props.diff.removed.length}` : "—"}</td>
+      <td class="px-3 py-2 text-success">
+        {counts() ? `+${props.diff.added.length}` : missing()}
+      </td>
+      <td class="px-3 py-2 text-destructive">
+        {counts() ? `−${props.diff.removed.length}` : missing()}
+      </td>
       <td class="px-3 py-2 text-warning-foreground">
-        {counts() ? props.diff.changed.length : "—"}
+        {counts() ? props.diff.changed.length : missing()}
       </td>
     </tr>
   );
 }
 
-function RestoreDiff(props: { preview: RestorePreview; pending: boolean; currentSlug?: string }) {
+function RestoreDiff(props: {
+  preview: RestorePreview;
+  pending: boolean;
+  incomplete: boolean;
+  currentSlug?: string;
+}) {
   const collectionKeys = Object.keys(collectionLabels) as RestoreCollectionKey[];
 
   const entries = (kind: "removed" | "changed" | "added") =>
@@ -191,6 +205,7 @@ function RestoreDiff(props: { preview: RestorePreview; pending: boolean; current
                   diff={props.preview.collections[key]}
                   collection={key}
                   pending={props.pending}
+                  incomplete={props.incomplete}
                 />
               )}
             </For>
@@ -201,7 +216,14 @@ function RestoreDiff(props: { preview: RestorePreview; pending: boolean; current
       <Show when={props.pending}>
         <p class="text-xs text-muted-foreground">Comparing with this tenant…</p>
       </Show>
-      <Show when={!props.pending && !comparable()}>
+      <Show when={!props.pending && props.incomplete}>
+        <p class="text-xs text-warning-foreground">
+          This tenant has more groups, policies or applications than the browser comparison reads
+          in one pass (10,000 rows per collection), so this file is too large to compare here. Only
+          the counts in the file are shown.
+        </p>
+      </Show>
+      <Show when={!props.pending && !props.incomplete && !comparable()}>
         <p class="text-xs text-muted-foreground">
           Your role cannot read some current groups, policies, applications or pre-registrations, so
           only the counts in the file are shown.
@@ -439,27 +461,74 @@ export default function BackupsSettingsPage() {
   }));
 
   // The diff only needs the current rows once a file has been chosen, and only
-  // for collections this role can read.
-  const compareGroups = useQuery(() => ({
-    ...enterpriseQueries.list(params.tenantId, "group"),
-    enabled: restoreBundle() !== null && can("groups.read"),
-    retry: false,
-  }));
-  const comparePolicies = useQuery(() => ({
-    ...enterpriseQueries.list(params.tenantId, "policy"),
-    enabled: restoreBundle() !== null && can("policies.read"),
-    retry: false,
-  }));
-  const compareApplications = useQuery(() => ({
-    ...enterpriseQueries.applications(params.tenantId),
-    enabled: restoreBundle() !== null && can("applications.read"),
-    retry: false,
-  }));
+  // for collections this role can read. A comparison is only meaningful over
+  // the whole collection, so these read every page (bounded) instead of the
+  // single capped page the rest of the UI shows.
+  const compareGroups = useQuery(() =>
+    queryOptions({
+      queryKey: [...enterpriseKeys.list(params.tenantId, "group"), "restore-compare"],
+      queryFn: () =>
+        collectAllPages(async (offset, limit) => {
+          const page = await enterprise.list(
+            params.tenantId,
+            "group",
+            undefined,
+            {},
+            { limit, offset },
+          );
+
+          return { items: page.rows, total: page.total };
+        }),
+      enabled: restoreBundle() !== null && can("groups.read"),
+      retry: false,
+    }),
+  );
+  const comparePolicies = useQuery(() =>
+    queryOptions({
+      queryKey: [...enterpriseKeys.list(params.tenantId, "policy"), "restore-compare"],
+      queryFn: () =>
+        collectAllPages(async (offset, limit) => {
+          const page = await enterprise.list(
+            params.tenantId,
+            "policy",
+            undefined,
+            {},
+            { limit, offset },
+          );
+
+          return { items: page.rows, total: page.total };
+        }),
+      enabled: restoreBundle() !== null && can("policies.read"),
+      retry: false,
+    }),
+  );
+  const compareApplications = useQuery(() =>
+    queryOptions({
+      queryKey: [...enterpriseKeys.applications(params.tenantId), "restore-compare"],
+      queryFn: () =>
+        collectAllPages(async (offset, limit) => {
+          const page = await enterprise.listApplications(params.tenantId, { limit, offset });
+
+          return { items: page.applications, total: page.total };
+        }),
+      enabled: restoreBundle() !== null && can("applications.read"),
+      retry: false,
+    }),
+  );
   const comparePreRegistrations = useQuery(() => ({
     ...enterpriseQueries.devicePreRegistrations(params.tenantId),
     enabled: restoreBundle() !== null && can("devices.read"),
     retry: false,
   }));
+
+  /**
+   * A collection past the comparison ceiling is not comparable; it must read
+   * differently from a still-loading collection.
+   */
+  const comparisonIncomplete = () =>
+    (compareGroups.data !== undefined && !compareGroups.data.complete) ||
+    (comparePolicies.data !== undefined && !comparePolicies.data.complete) ||
+    (compareApplications.data !== undefined && !compareApplications.data.complete);
 
   const comparisonPending = () =>
     (can("groups.read") && compareGroups.isPending) ||
@@ -472,12 +541,15 @@ export default function BackupsSettingsPage() {
 
     if (!bundle) return undefined;
 
+    // Only a complete read can be diffed. An incomplete one is handed over as
+    // missing so the preview reports "cannot compare" instead of mislabelling
+    // every row past the page as added.
     return previewTenantRestore(bundle, {
       organizationId: tenant.data?.id,
       profile: tenant.data ?? null,
-      groups: compareGroups.data?.rows,
-      policies: comparePolicies.data?.rows,
-      applications: compareApplications.data?.applications,
+      groups: compareGroups.data?.complete ? compareGroups.data.rows : undefined,
+      policies: comparePolicies.data?.complete ? comparePolicies.data.rows : undefined,
+      applications: compareApplications.data?.complete ? compareApplications.data.rows : undefined,
       preRegistrations: comparePreRegistrations.data?.rows,
       policyConfigurationChanges: changedPolicies(),
     });
@@ -862,6 +934,7 @@ export default function BackupsSettingsPage() {
                       <RestoreDiff
                         preview={preview()}
                         pending={comparisonPending() || previewPending()}
+                        incomplete={comparisonIncomplete()}
                         currentSlug={tenant.data?.slug}
                       />
                     )}

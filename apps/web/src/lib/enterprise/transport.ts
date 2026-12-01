@@ -107,6 +107,8 @@ const restrictedSoftwareClientCache = createClientCache();
 type EndpointPromise<A, E> = Promise<A> & { readonly __error?: E };
 
 type EnterpriseApiClient = Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseApi"] &
+  Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseDashboard"] &
+  Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseVppUser"] &
   Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseApplication"] &
   Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseSoftwareCatalogue"] &
   Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseGroup"] &
@@ -442,6 +444,8 @@ function endpoint<A, E>(
     (context) =>
       Effect.map(clientEffect(context), (client) => ({
         ...client.EnterpriseApi,
+        ...client.EnterpriseDashboard,
+        ...client.EnterpriseVppUser,
         ...client.EnterpriseApplication,
         ...client.EnterpriseSoftwareCatalogue,
         ...client.EnterpriseGroup,

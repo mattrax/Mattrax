@@ -41,6 +41,8 @@ export * from "./entraCompliance.ts";
 export * from "./certificates.ts";
 
 export * from "./deviceActions.ts";
+
+export * from "./appleWatch.ts";
 export * from "./windowsSecurity.ts";
 
 export * from "./scripts.ts";

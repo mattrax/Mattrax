@@ -7,9 +7,12 @@ import {
   WINDOWS_LAPS_CONFIGURATION_KIND,
   certificateKeyLocationValue,
   parseCertificateConfigurationKind,
+  parseOsUpdateConfigurationKind,
+  parseScriptConfigurationKind,
   parseWindowsLapsPolicy,
   windowsLapsPolicyNodes,
 } from "@mattrax/enterprise-domain";
+import type { OsPolicyPlatform } from "@mattrax/enterprise-domain";
 import type { PolicyCertificateMaterial } from "./certificateProfiles.js";
 
 export type PolicyConfigurationRow = {
@@ -20,6 +23,11 @@ export type PolicyConfigurationRow = {
   readonly hash: string;
   /** Owning tenant. Optional for older call sites. */
   readonly organizationId?: string;
+  /**
+   * When the providing policy was last saved. OS-update rules anchor their
+   * deferral window to it; other kinds ignore it.
+   */
+  readonly updatedAt?: Date | string;
 };
 
 export type ConfigurationKind =
@@ -46,6 +54,8 @@ export type ConfigurationKind =
   | { readonly type: "windows-laps" }
   | { readonly type: "android"; readonly id: string }
   | { readonly type: "lockScreenMessage" }
+  | { readonly type: "osUpdate"; readonly platform: OsPolicyPlatform }
+  | { readonly type: "script"; readonly id: string }
   | { readonly type: "unknown" };
 
 const IDENTIFIER_PATTERN = /^[A-Za-z0-9]{1,20}$/;
@@ -53,6 +63,14 @@ const IDENTIFIER_PATTERN = /^[A-Za-z0-9]{1,20}$/;
 export const parseConfigurationKind = (kind: string): ConfigurationKind => {
   if (kind === "mttx.apple.device") return { type: "device" };
   if (kind === APPLE_LOCK_SCREEN_MESSAGE_CONFIGURATION_KIND) return { type: "lockScreenMessage" };
+
+  const osUpdate = parseOsUpdateConfigurationKind(kind);
+
+  if (osUpdate) return { type: "osUpdate", platform: osUpdate };
+
+  const script = parseScriptConfigurationKind(kind);
+
+  if (script) return { type: "script", id: script };
 
   const android = /^mttx\.android\.policy\.(.+)$/.exec(kind);
 
@@ -164,6 +182,12 @@ export const isAppleConfigurationKind = (kind: string): boolean => {
     case "lockScreenMessage":
     case "appleMail":
       return true;
+    case "osUpdate":
+      return kindPlatform(parsed.platform) === "apple";
+    // Scripts are delivered as imperative `com.mattrax.script` profiles, not
+    // DDM declarations, so they never enter the declaration set.
+    case "script":
+      return false;
     case "pkcs":
     case "pfx":
       return parsed.platform === "apple";
@@ -174,6 +198,20 @@ export const isAppleConfigurationKind = (kind: string): boolean => {
 
 export const isApplicationKind = (kind: string): boolean =>
   parseConfigurationKind(kind).type === "application";
+
+/** The delivery transport an OS-update kind targets. */
+const kindPlatform = (platform: OsPolicyPlatform): "apple" | "windows" | "android" => {
+  switch (platform) {
+    case "macos":
+    case "ios":
+    case "ipados":
+      return "apple";
+    case "windows":
+      return "windows";
+    case "android":
+      return "android";
+  }
+};
 
 export const CATALOGUE_APPLICATION_ASSET_KIND = "catalogue-application";
 

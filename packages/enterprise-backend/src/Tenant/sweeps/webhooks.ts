@@ -2,6 +2,7 @@ import { Effect } from "effect";
 import type { HttpClient } from "effect/http";
 import { Db } from "@mattrax/enterprise-core";
 import { pruneWebhookDeliveries, retryFailedWebhookDeliveries } from "@mattrax/mdm-core";
+import type { WebhookDestinationPolicyService } from "@mattrax/mdm-core";
 
 export type WebhookSweepOptions = {
   /** Injectable clock for tests. Defaults to `new Date()`. */
@@ -15,6 +16,8 @@ export type WebhookSweepOptions = {
   readonly webhookRetry?: boolean;
   /** Application secret needed to sign retried deliveries. */
   readonly webhookAuthSecret?: string;
+  /** Resolved-address policy shared with the deployment's webhook delivery. */
+  readonly webhookDestination?: WebhookDestinationPolicyService;
   /** Maximum recorded attempts for a retried delivery. Defaults to 3. */
   readonly webhookMaxAttempts?: number;
 };
@@ -56,6 +59,7 @@ export const runWebhookSweep = (
       const retried = yield* retryFailedWebhookDeliveries(db, {
         now,
         authSecret: options.webhookAuthSecret,
+        destination: options.webhookDestination,
         maxAttempts: options.webhookMaxAttempts,
       });
 

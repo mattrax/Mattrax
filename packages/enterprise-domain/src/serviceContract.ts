@@ -23,6 +23,7 @@ import type {
   enterpriseSoftwareCatalogueApi,
   enterpriseSoftwareUpdateApi,
   enterpriseUserApi,
+  enterpriseVppUserApi,
   enterpriseWindowsApi,
   fleetMigrationApi,
   restrictedSoftwareAgentApi,
@@ -54,6 +55,7 @@ type EnterpriseEndpointGroup =
   | typeof enterpriseSoftwareCatalogueApi
   | typeof enterpriseSoftwareUpdateApi
   | typeof enterpriseUserApi
+  | typeof enterpriseVppUserApi
   | typeof enterpriseWindowsApi
   | typeof fleetMigrationApi
   | typeof restrictedSoftwareAgentApi
@@ -230,6 +232,12 @@ export type EnterpriseServiceContract<R> = {
     tenantId: ParamOf<"assignAppleBusinessManagerDevice", "tenantId">,
     serial: ParamOf<"assignAppleBusinessManagerDevice", "serial">,
   ) => ServiceEffect<"assignAppleBusinessManagerDevice", R>;
+  assignVppUsers: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"assignVppUsers", "tenantId">,
+    adamId: ParamOf<"assignVppUsers", "adamId">,
+    payload: PayloadOf<"assignVppUsers">,
+  ) => ServiceEffect<"assignVppUsers", R>;
   assignAutopilotProfile: (
     request: HttpServerRequest,
     tenantId: ParamOf<"assignAutopilotProfile", "tenantId">,
@@ -709,6 +717,7 @@ export type EnterpriseServiceContract<R> = {
       readonly platform?: string | null;
       readonly ip?: string | null;
       readonly userAgent?: string | null;
+      readonly headers?: Readonly<Record<string, string | undefined>>;
     },
   ) => Effect.Effect<
     { readonly profile: Uint8Array; readonly filename: string },
@@ -819,6 +828,7 @@ export type EnterpriseServiceContract<R> = {
       readonly platform?: string | null;
       readonly ip?: string | null;
       readonly userAgent?: string | null;
+      readonly headers?: Readonly<Record<string, string | undefined>>;
     },
   ) => Effect.Effect<SuccessOf<"getEnrollment">, ErrorOf<"getEnrollment">, R>;
   getEntraCompliance: (
@@ -1044,6 +1054,7 @@ export type EnterpriseServiceContract<R> = {
   listApplications: (
     request: HttpServerRequest,
     tenantId: ParamOf<"listApplications", "tenantId">,
+    query?: QueryOf<"listApplications">,
   ) => ServiceEffect<"listApplications", R>;
   listApprovalPolicies: (
     request: HttpServerRequest,
@@ -1126,10 +1137,12 @@ export type EnterpriseServiceContract<R> = {
   listDevices: (
     request: HttpServerRequest,
     tenantId: ParamOf<"listDevices", "tenantId">,
+    query?: QueryOf<"listDevices">,
   ) => ServiceEffect<"listDevices", R>;
   listDirectory: (
     request: HttpServerRequest,
     tenantId: ParamOf<"listDirectory", "tenantId">,
+    query?: QueryOf<"listDirectory">,
   ) => ServiceEffect<"listDirectory", R>;
   listEnrollmentAttempts: (
     request: HttpServerRequest,
@@ -1151,12 +1164,14 @@ export type EnterpriseServiceContract<R> = {
   listGroups: (
     request: HttpServerRequest,
     tenantId: ParamOf<"listGroups", "tenantId">,
+    query?: QueryOf<"listGroups">,
   ) => ServiceEffect<"listGroups", R>;
   listLoginAttempts: (request: HttpServerRequest) => ServiceEffect<"listLoginAttempts", R>;
   listMcpConnections: (request: HttpServerRequest) => ServiceEffect<"listMcpConnections", R>;
   listPolicies: (
     request: HttpServerRequest,
     tenantId: ParamOf<"listPolicies", "tenantId">,
+    query?: QueryOf<"listPolicies">,
   ) => ServiceEffect<"listPolicies", R>;
   listPolicyDeployments: (
     request: HttpServerRequest,
@@ -1212,6 +1227,7 @@ export type EnterpriseServiceContract<R> = {
   listUsers: (
     request: HttpServerRequest,
     tenantId: ParamOf<"listUsers", "tenantId">,
+    query?: QueryOf<"listUsers">,
   ) => ServiceEffect<"listUsers", R>;
   listVppAssets: (
     request: HttpServerRequest,
@@ -1524,6 +1540,12 @@ export type EnterpriseServiceContract<R> = {
     adamId: ParamOf<"releaseVppAsset", "adamId">,
     payload: PayloadOf<"releaseVppAsset">,
   ) => ServiceEffect<"releaseVppAsset", R>;
+  releaseVppUsers: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"releaseVppUsers", "tenantId">,
+    adamId: ParamOf<"releaseVppUsers", "adamId">,
+    payload: PayloadOf<"releaseVppUsers">,
+  ) => ServiceEffect<"releaseVppUsers", R>;
   removeAccountPasskey: (
     request: HttpServerRequest,
     credentialId: ParamOf<"removeAccountPasskey", "credentialId">,
@@ -1733,6 +1755,7 @@ export type EnterpriseServiceContract<R> = {
   submitEnrollmentAnswers: (
     id: ParamOf<"submitEnrollmentAnswers", "id">,
     payload: PayloadOf<"submitEnrollmentAnswers">,
+    options?: { readonly headers?: Readonly<Record<string, string | undefined>> },
   ) => ServiceEffect<"submitEnrollmentAnswers", R>;
   syncAppleBusinessManager: (
     request: HttpServerRequest,
