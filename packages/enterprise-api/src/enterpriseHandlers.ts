@@ -7440,6 +7440,71 @@ const createEnterpriseServiceImpl = ({
         ? windowsUpdateSettingsFromRow(row)
         : windowsUpdateSettingsDefaultsForRule(rule);
 
+      // Most tenants have no scoped ring. Keep that path to one grouped read
+      // instead of loading the assignment graph and resolving every device.
+      const scopedConfiguration = yield* queryEffect(
+        db
+          .select({ policyId: schema.configuration.policyId })
+          .from(schema.configuration)
+          .innerJoin(schema.policy, eq(schema.policy.id, schema.configuration.policyId))
+          .where(
+            and(
+              eq(schema.policy.organizationId, organizationId),
+              eq(schema.configuration.kind, WINDOWS_UPDATE_CONFIGURATION_KIND),
+            ),
+          )
+          .limit(1),
+      );
+
+      if (scopedConfiguration.length === 0) {
+        const grouped = settings.featureTargetVersion
+          ? yield* queryEffect(
+              db
+                .select({
+                  osVersion: schema.device.osVersion,
+                  osBuild: schema.device.osBuild,
+                  value: count(),
+                })
+                .from(schema.device)
+                .where(
+                  and(
+                    eq(schema.device.organizationId, organizationId),
+                    eq(schema.device.proto, "win"),
+                    eq(schema.device.status, "enrolled"),
+                  ),
+                )
+                .groupBy(schema.device.osVersion, schema.device.osBuild),
+            )
+          : [];
+
+        const buckets = grouped.map((device) => ({
+          osVersion: device.osVersion,
+          osBuild: device.osBuild,
+          count: Number(device.value) || 0,
+        }));
+        const progress = windowsFeatureTargetProgress(buckets, settings);
+
+        return {
+          settings: windowsUpdateSettingsPayload(settings),
+          updatedAt: row ? row.updatedAt.toISOString() : null,
+          applies: rule?.enforcement === "enforce",
+          capability: WINDOWS_UPDATE_CAPABILITY,
+          featureTarget: progress,
+          featureTargets: progress
+            ? [
+                {
+                  source: "default" as const,
+                  policyId: null,
+                  policyName: null,
+                  priority: null,
+                  ...progress,
+                  versions: windowsFeatureTargetVersionBuckets(buckets, settings),
+                },
+              ]
+            : [],
+        };
+      }
+
       const { devices, effective } = yield* windowsUpdateRingsForFleet(organizationId);
 
       type Ring = {
