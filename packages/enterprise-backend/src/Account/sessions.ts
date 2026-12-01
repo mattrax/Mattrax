@@ -48,47 +48,51 @@ const SessionRecord = Schema.Struct({
 export const SESSION_CONTEXT_REFRESH_MILLIS = 5 * 60 * 1000;
 
 /**
- * How many sessions one database handle remembers as recently captured. A warm
- * session only needs its last-used time refreshed once per window, so the read
- * that decides whether to write can be skipped entirely for the rest.
+ * How many sessions one isolate remembers as recently captured. A warm session
+ * only needs its last-used time refreshed once per window, so the read that
+ * decides whether to write can be skipped entirely for the rest.
  */
 const SESSION_CONTEXT_CACHE_LIMIT = 4096;
 
 /**
- * Captured sessions, per database handle, with the instant they were recorded.
+ * Captured sessions, with the instant they were recorded.
  *
- * Keying on the handle keeps isolated callers (tests, separate deployments)
- * apart and lets a long-lived host share the cache across requests while a
- * short-lived one simply starts empty. Entries older than the refresh window
- * are ignored, and the map is bounded so a busy deployment cannot grow it
- * without limit.
+ * This is module state on purpose: the Cloudflare entry rebuilds the service
+ * graph (and its database handle) on every request, so keying on the handle
+ * would never hit there. Module scope is per isolate and survives requests, and
+ * a long-lived Node host shares the same map for its process. Entries older
+ * than the refresh window are ignored and the map is bounded, so it can only
+ * suppress refresh work the five-minute floor already skips.
  */
-const capturedSessions = new WeakMap<EnterpriseDb, Map<string, number>>();
+const capturedSessions = new Map<string, number>();
 
-const recentlyCaptured = (db: EnterpriseDb, sessionId: string, atMillis: number) => {
-  const capturedAt = capturedSessions.get(db)?.get(sessionId);
+const capturedKey = (accountId: string, sessionId: string) => `${accountId}\u0000${sessionId}`;
+
+const recentlyCaptured = (sessionId: string, accountId: string, atMillis: number) => {
+  const capturedAt = capturedSessions.get(capturedKey(accountId, sessionId));
 
   return capturedAt !== undefined && atMillis - capturedAt < SESSION_CONTEXT_REFRESH_MILLIS;
 };
 
-const rememberCaptured = (db: EnterpriseDb, sessionId: string, atMillis: number) => {
-  let sessions = capturedSessions.get(db);
-
-  if (!sessions) {
-    sessions = new Map();
-    capturedSessions.set(db, sessions);
-  }
+const rememberCaptured = (sessionId: string, accountId: string, atMillis: number) => {
+  const key = capturedKey(accountId, sessionId);
 
   // Refresh insertion order so the oldest idle session is evicted first.
-  sessions.delete(sessionId);
-  sessions.set(sessionId, atMillis);
+  capturedSessions.delete(key);
+  capturedSessions.set(key, atMillis);
 
-  if (sessions.size <= SESSION_CONTEXT_CACHE_LIMIT) return;
+  if (capturedSessions.size <= SESSION_CONTEXT_CACHE_LIMIT) return;
 
-  const oldest = sessions.keys().next().value;
+  const oldest = capturedSessions.keys().next().value;
 
-  if (oldest !== undefined) sessions.delete(oldest);
+  if (oldest !== undefined) capturedSessions.delete(oldest);
 };
+
+/**
+ * Drop the in-isolate capture cache. Entries only suppress redundant refresh
+ * work, so this is safe at any time; tests call it to keep fixtures isolated.
+ */
+export const resetSessionContextCache = () => capturedSessions.clear();
 
 const asMillis: (value: bigint | number) => number = Number;
 
@@ -140,7 +144,7 @@ export const captureSessionContext = (
     // A session captured within the window has nothing to do: the only write
     // it could cause is a refresh the floor already excludes, so skip the read
     // that would have to prove it.
-    if (recentlyCaptured(db, input.sessionId, now.getTime())) return { created: false };
+    if (recentlyCaptured(input.sessionId, input.accountId, now.getTime())) return { created: false };
 
     const existing = yield* db.query.accountSessionContext.findFirst({
       where: { sessionId: input.sessionId },
@@ -158,7 +162,7 @@ export const captureSessionContext = (
         lastUsedAt: now,
       });
 
-      rememberCaptured(db, input.sessionId, now.getTime());
+      rememberCaptured(input.sessionId, input.accountId, now.getTime());
 
       return { created: true };
     }
@@ -178,11 +182,11 @@ export const captureSessionContext = (
         .set({ lastUsedAt: now })
         .where(eq(schema.accountSessionContext.sessionId, input.sessionId));
 
-      rememberCaptured(db, input.sessionId, now.getTime());
+      rememberCaptured(input.sessionId, input.accountId, now.getTime());
     } else {
       // Align the cache with the stored timestamp so the refresh happens when
       // the database would have decided it was due.
-      rememberCaptured(db, input.sessionId, lastUsedAt.getTime());
+      rememberCaptured(input.sessionId, input.accountId, lastUsedAt.getTime());
     }
 
     return { created: false };

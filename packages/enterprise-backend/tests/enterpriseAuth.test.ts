@@ -1,5 +1,5 @@
 import { Effect, Exit, Layer } from "effect";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { Db, schema } from "@mattrax/enterprise-core";
 import {
   EnterpriseAuth,
@@ -13,6 +13,7 @@ import {
 import { makeEnterpriseAuthLive } from "../src/Identity/enterpriseAuth.ts";
 import { makeEmailTransport } from "@mattrax/enterprise-backend";
 import { signStepUpGrant } from "../src/Account/stepUp.ts";
+import { resetSessionContextCache } from "../src/Account/sessions.ts";
 import {
   redeemRecoveryToken,
   requestAccountRecovery,
@@ -29,6 +30,8 @@ const RANDOM_TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const origin = "https://enterprise.test";
 
 const authSecret = "enterprise-auth-test-secret";
+
+beforeEach(() => resetSessionContextCache());
 
 const sha256 = async (value: string) =>
   Array.from(

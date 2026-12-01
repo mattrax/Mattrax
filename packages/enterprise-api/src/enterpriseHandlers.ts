@@ -34337,7 +34337,7 @@ const createEnterpriseServiceImpl = ({
       ),
     createApiToken: (request, payload) =>
       Effect.gen(function* () {
-        const webRequest = webRequestFromRequest(request, origin);
+        const webRequest = authWebRequest(request, origin);
 
         // Step-up is checked here first so an unproven session cannot create
         // approval requests. `auth.createApiToken` re-checks the same grant

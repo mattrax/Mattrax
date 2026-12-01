@@ -1,7 +1,7 @@
 import { Effect, Layer } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { Db } from "@mattrax/enterprise-core";
 import {
   EnterpriseAuth,
@@ -13,6 +13,7 @@ import {
 } from "@mattrax/enterprise-domain";
 import { makeEnterpriseAuthLive } from "@mattrax/enterprise-backend";
 import { signStepUpGrant } from "../../enterprise-backend/src/Account/stepUp.ts";
+import { resetSessionContextCache } from "../../enterprise-backend/src/Account/sessions.ts";
 import {
   createEnterpriseService,
   enterpriseAccountHandlers,
@@ -31,6 +32,9 @@ import { enterpriseSecurityHeaders } from "../../../apps/web/src/lib/enterprise-
 const origin = "https://enterprise.test";
 const authSecret = "account-auth-http-test-secret";
 const email = "owner@example.com";
+
+// Sign-in capture is cached in module state so it can survive requests.
+beforeEach(() => resetSessionContextCache());
 
 const sha256Hex = async (value: string) =>
   Array.from(
@@ -762,6 +766,38 @@ describe("native-router account authentication", () => {
       secret: expect.stringMatching(/^whsec_/),
     });
     expect(db.store.webhook_endpoint).toHaveLength(1);
+  });
+
+  it("does not reuse one request's auth resolution for another request", async () => {
+    const { handler, rawOAuthToken } = await makeAuthHandler({
+      credential: "oauth",
+      tenant: true,
+    });
+    const url = "http://localhost/api/v1/tenants/tenant-1/security";
+
+    const allowed = await handler(new Request(url, { headers: bearerHeaders(rawOAuthToken) }));
+    expect(allowed.status).toBe(200);
+
+    // A second request resolves its own credential; an unknown token is not
+    // served from the first request's memoised resolution.
+    const unknown = await handler(new Request(url, { headers: bearerHeaders("mcp_at_unknown") }));
+    expect(unknown.status).toBe(401);
+  });
+
+  it("rejects a credential revoked after an earlier request", async () => {
+    const { handler, db, rawOAuthToken } = await makeAuthHandler({
+      credential: "oauth",
+      tenant: true,
+    });
+    const url = "http://localhost/api/v1/tenants/tenant-1/security";
+
+    const allowed = await handler(new Request(url, { headers: bearerHeaders(rawOAuthToken) }));
+    expect(allowed.status).toBe(200);
+
+    db.store.mcp_oauth_token[0]!.revokedAt = new Date();
+
+    const revoked = await handler(new Request(url, { headers: bearerHeaders(rawOAuthToken) }));
+    expect(revoked.status).toBe(401);
   });
 
   it("refreshes MCP OAuth usage timestamps at most once per window", async () => {
