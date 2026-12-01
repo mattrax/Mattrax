@@ -83,6 +83,51 @@ const configurationRows = (configurations: ReadonlyArray<DeploymentConfiguration
         sql` UNION ALL `,
       );
 
+/** The version's device-scoped configuration rows. */
+const configurationsCte = (input: DeploymentQueryInput): SQL => sql`
+configurations AS (
+  ${configurationRows(input.configurations)}
+)
+`;
+
+/**
+ * Declaration outcomes for a device set.
+ *
+ * The page query uses every evidence device; the failed-kinds read passes only
+ * the page's devices, so it never materialises the fleet's kind rows.
+ */
+const kindStatusCte = (input: DeploymentQueryInput, source: SQL): SQL => sql`
+kind_status AS (
+  SELECT ed.device_id, c.kind, c.ordinal,
+    CASE
+      WHEN decl.identifier IS NULL THEN
+        CASE WHEN EXISTS (
+          SELECT 1 FROM device_declaration other
+          WHERE other.device_id = ed.device_id
+            AND BINARY ${declarationKind(sql`other.identifier`)} = BINARY c.kind
+            AND BINARY ${declarationPolicyId(sql`other.identifier`)} <> BINARY ''
+            AND BINARY ${declarationPolicyId(sql`other.identifier`)} <> BINARY ${input.policyId}
+        ) THEN 'overridden' ELSE 'unreported' END
+      WHEN (c.is_legacy = 1
+        OR c.has_variables = 1
+        OR decl.server_token IS NULL
+        OR decl.server_token = ''
+        OR BINARY decl.server_token = BINARY c.hash) = 0 THEN
+        CASE WHEN LOWER(TRIM(decl.valid)) IN ('invalid', 'failed', 'error')
+          THEN 'ignored' ELSE 'unreported' END
+      WHEN LOWER(TRIM(decl.valid)) IN ('invalid', 'failed', 'error') THEN 'failed'
+      WHEN LOWER(TRIM(decl.valid)) <> 'valid' THEN 'unreported'
+      WHEN decl.active = 0 THEN 'unreported'
+      ELSE 'delivered'
+    END AS outcome
+  FROM ${source} ed
+  JOIN configurations c ON c.ordinal IS NOT NULL
+  LEFT JOIN device_declaration decl
+    ON decl.device_id = ed.device_id
+    AND BINARY decl.identifier = BINARY CONCAT(${input.policyId}, ':', c.kind)
+)
+`;
+
 /**
  * One row per device the version's progress view reports, before paging.
  *
@@ -288,42 +333,12 @@ legacy_installs AS (
     AND dc.status = 'succeeded'
   GROUP BY dc.device_id
 ),
-configurations AS (
-  ${configurationRows(input.configurations)}
-),
+${configurationsCte(input)},
 -- This mirrors resolveAppleDeviceDelivery rather than policySummary.ts's
 -- aggregate: the deployment view also needs out-of-scope evidence and legacy
 -- command times. Like the resolver's evidence map, declarations whose parsed
 -- policy id is empty are ignored, hence the explicit <> '' override check.
-kind_status AS (
-  SELECT ed.device_id, c.kind, c.ordinal,
-    CASE
-      WHEN decl.identifier IS NULL THEN
-        CASE WHEN EXISTS (
-          SELECT 1 FROM device_declaration other
-          WHERE other.device_id = ed.device_id
-            AND BINARY ${declarationKind(sql`other.identifier`)} = BINARY c.kind
-            AND BINARY ${declarationPolicyId(sql`other.identifier`)} <> BINARY ''
-            AND BINARY ${declarationPolicyId(sql`other.identifier`)} <> BINARY ${input.policyId}
-        ) THEN 'overridden' ELSE 'unreported' END
-      WHEN (c.is_legacy = 1
-        OR c.has_variables = 1
-        OR decl.server_token IS NULL
-        OR decl.server_token = ''
-        OR BINARY decl.server_token = BINARY c.hash) = 0 THEN
-        CASE WHEN LOWER(TRIM(decl.valid)) IN ('invalid', 'failed', 'error')
-          THEN 'ignored' ELSE 'unreported' END
-      WHEN LOWER(TRIM(decl.valid)) IN ('invalid', 'failed', 'error') THEN 'failed'
-      WHEN LOWER(TRIM(decl.valid)) <> 'valid' THEN 'unreported'
-      WHEN decl.active = 0 THEN 'unreported'
-      ELSE 'delivered'
-    END AS outcome
-  FROM evidence_devices ed
-  JOIN configurations c ON c.ordinal IS NOT NULL
-  LEFT JOIN device_declaration decl
-    ON decl.device_id = ed.device_id
-    AND BINARY decl.identifier = BINARY CONCAT(${input.policyId}, ':', c.kind)
-),
+${kindStatusCte(input, sql`evidence_devices`)},
 device_delivery AS (
   SELECT device_id,
     SUM(outcome = 'failed') AS failed_kinds,
@@ -481,7 +496,7 @@ export const buildPolicyDeploymentFailedKindsQuery = (
   input: DeploymentQueryInput,
   deviceIds: ReadonlyArray<string>,
 ): SQL => sql`
-${scopeCtes(input)},
+WITH ${configurationsCte(input)},
 page_devices AS (
   ${
     deviceIds.length === 0
@@ -491,7 +506,8 @@ page_devices AS (
           sql` UNION ALL `,
         )
   }
-)
+),
+${kindStatusCte(input, sql`page_devices`)}
 SELECT ks.device_id AS deviceId, ks.kind AS kind
 FROM kind_status ks
 JOIN page_devices pd ON pd.device_id = ks.device_id

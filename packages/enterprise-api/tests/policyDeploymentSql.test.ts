@@ -60,9 +60,13 @@ describe("policy deployment query shape", () => {
     );
 
     expect(compiled.sql).toContain("kind_status ks");
+    expect(compiled.sql).toContain("FROM page_devices ed");
     expect(compiled.sql).toContain("ks.outcome = 'failed'");
     expect(compiled.sql).toContain("ORDER BY ks.device_id, ks.ordinal");
     expect(compiled.sql).not.toContain("GROUP_CONCAT");
+    // The body is page-bounded: no scope CTEs or fleet-wide evidence set.
+    expect(compiled.sql).not.toContain("scoped_devices");
+    expect(compiled.sql).not.toContain("evidence_devices");
     expect(compiled.params).toEqual(expect.arrayContaining(["device-1", "device-2"]));
   });
 
@@ -106,6 +110,28 @@ describe("policy deployment SQL row mapping", () => {
       lastEvidenceAt: "2026-11-20T10:01:00.000Z",
       reason: "Invalid declaration: mttx.apple.declaration.files.",
     });
+  });
+
+  it("uses a generic reason when a failed row has no kind detail", () => {
+    expect(
+      policyDeploymentDeviceFromRow(
+        {
+          deviceId: "device-1",
+          name: "Device 1",
+          proto: "apple",
+          status: "failed",
+          applicableKinds: 1,
+          deliveredKinds: 0,
+          lastEvidenceAt: null,
+        },
+        {
+          declarableConfigurations: 1,
+          deviceConfigurationCount: 1,
+          hasUserScopedConfigurations: false,
+          failedKinds: [],
+        },
+      ).reason,
+    ).toBe("This device reports an invalid declaration for this version.");
   });
 
   it("distinguishes a user-channel-only version from non-Apple kinds", () => {

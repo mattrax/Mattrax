@@ -112,7 +112,10 @@ const kindList = (kinds: ReadonlyArray<string>) => kinds.join(", ");
  * cannot word the same evidence differently.
  */
 export const deploymentDeviceReason = {
-  failed: (kinds: ReadonlyArray<string>) => "Invalid declaration: " + kindList(kinds) + ".",
+  failed: (kinds: ReadonlyArray<string>) =>
+    kinds.length === 0
+      ? "This device reports an invalid declaration for this version."
+      : "Invalid declaration: " + kindList(kinds) + ".",
   delivered: (configurations: number) =>
     configurations === 1
       ? "The configuration is reported valid and active."
@@ -123,10 +126,7 @@ export const deploymentDeviceReason = {
   pending: (deliveredKinds: number, applicableKinds: number) =>
     deliveredKinds === 0
       ? "No report for this version yet."
-      : String(deliveredKinds) +
-        " of " +
-        String(applicableKinds) +
-        " configurations reported.",
+      : String(deliveredKinds) + " of " + String(applicableKinds) + " configurations reported.",
   untracked: (platform: "windows" | "android") =>
     platform === "windows"
       ? "Windows does not report declaration status."
@@ -298,7 +298,9 @@ export const resolvePolicyDeployment = (
         applicableKinds: 0,
         deliveredKinds: 0,
         lastEvidenceAt: null,
-        reason: deploymentDeviceReason.noDeclarableKinds(input.configurations.length === 0 ? !!input.hasUserScopedConfigurations : false),
+        reason: deploymentDeviceReason.noDeclarableKinds(
+          input.configurations.length === 0 ? !!input.hasUserScopedConfigurations : false,
+        ),
       });
       continue;
     }
