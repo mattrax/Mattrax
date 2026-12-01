@@ -17223,29 +17223,50 @@ const createEnterpriseServiceImpl = ({
 
         const accountIds = [...new Set(body.accountIds)];
 
-        const members = accountIds.length
-          ? yield* db
-              .select()
-              .from(schema.member)
-              .where(
-                and(
-                  eq(schema.member.organizationId, tenantId),
-                  inArray(schema.member.accountId, accountIds),
-                ),
-              )
-          : [];
-
-        const membersByAccount = new Map(members.map((member) => [member.accountId, member]));
-
         const actorIsOwner = isBuiltInOwnerMember(ctx.member);
         const assignsOwner = !customRole && hasOwnerRole(role);
-        const owners = assignsOwner ? 0 : yield* ownerCount(tenantId);
 
         // One failed write must not leave a bulk selection half-applied. Row
         // refusals are recorded as per-item results; a database failure rolls
         // the whole batch back.
         const outcome = yield* db.transaction((tx) =>
           Effect.gen(function* () {
+            // Serialise the whole batch with single-account changes and
+            // removals: without this lock two requests can each observe enough
+            // owners for their own demotion and together leave none.
+            const [locked] = yield* tx
+              .select({ id: schema.organization.id })
+              .from(schema.organization)
+              .where(eq(schema.organization.id, tenantId))
+              .for("update");
+
+            if (!locked)
+              return yield* Effect.fail(new EnterpriseNotFound({ message: "Tenant not found" }));
+
+            // Read the targets and the owner set inside the lock. The rows
+            // loaded before the transaction are only a hint.
+            const members = accountIds.length
+              ? yield* tx
+                  .select()
+                  .from(schema.member)
+                  .where(
+                    and(
+                      eq(schema.member.organizationId, tenantId),
+                      inArray(schema.member.accountId, accountIds),
+                    ),
+                  )
+                  .for("update")
+              : [];
+
+            const membersByAccount = new Map(members.map((member) => [member.accountId, member]));
+
+            const owners = assignsOwner
+              ? []
+              : yield* tx
+                  .select({ role: schema.member.role, customRoleId: schema.member.customRoleId })
+                  .from(schema.member)
+                  .where(eq(schema.member.organizationId, tenantId));
+
             let removedOwners = 0;
             const updated: string[] = [];
             const failed: Array<{ id: string; reason: string }> = [];
@@ -17272,7 +17293,10 @@ const createEnterpriseServiceImpl = ({
 
               const removingOwner = targetIsOwner && !assignsOwner;
 
-              if (removingOwner && owners - removedOwners <= 1) {
+              if (
+                removingOwner &&
+                owners.filter(isBuiltInOwnerMember).length - removedOwners <= 1
+              ) {
                 failed.push({ id: accountId, reason: "lastOwner" });
                 continue;
               }
@@ -17289,6 +17313,23 @@ const createEnterpriseServiceImpl = ({
               }
 
               updated.push(accountId);
+            }
+
+            // Final postcondition for a batch that demoted an owner: the
+            // committed tenant keeps at least one built-in owner. A tenant that
+            // arrived without an owner is not made uneditable by this request.
+            if (removedOwners > 0) {
+              const remaining = yield* tx
+                .select({ role: schema.member.role, customRoleId: schema.member.customRoleId })
+                .from(schema.member)
+                .where(eq(schema.member.organizationId, tenantId));
+
+              if (!remaining.some(isBuiltInOwnerMember))
+                return yield* Effect.fail(
+                  new EnterpriseConflict({
+                    message: "The change would leave the tenant without an owner",
+                  }),
+                );
             }
 
             return { updated, failed };
@@ -17384,26 +17425,89 @@ const createEnterpriseServiceImpl = ({
 
         const targetIsOwner = isBuiltInOwnerMember(member);
         const assignsOwner = !customRole && hasOwnerRole(role);
+        const actorIsOwner = isBuiltInOwnerMember(ctx.member);
 
-        if ((targetIsOwner || assignsOwner) && !isBuiltInOwnerMember(ctx.member))
+        if ((targetIsOwner || assignsOwner) && !actorIsOwner)
           return yield* Effect.fail(
             new EnterpriseForbidden({ message: "Only an owner can change owner roles" }),
           );
 
-        const removingOwner = targetIsOwner && !assignsOwner;
+        const timestamp = now();
 
-        if (removingOwner && (yield* ownerCount(tenantId)) <= 1)
-          return yield* Effect.fail(
-            new EnterpriseForbidden({ message: "Cannot remove the last tenant owner" }),
-          );
-        yield* db
-          .update(schema.member)
-          .set({
-            role,
-            customRoleId: customRole?.id ?? null,
-            updatedAt: now(),
-          })
-          .where(eq(schema.member.id, member.id));
+        yield* db.transaction((tx) =>
+          Effect.gen(function* () {
+            // Every path that can change the owner set takes this organisation
+            // row lock first, so two requests cannot each pass the
+            // "another owner remains" check against the same snapshot.
+            const [locked] = yield* tx
+              .select({ id: schema.organization.id })
+              .from(schema.organization)
+              .where(eq(schema.organization.id, tenantId))
+              .for("update");
+
+            if (!locked)
+              return yield* Effect.fail(new EnterpriseNotFound({ message: "Tenant not found" }));
+
+            // Re-read the target under the lock: the membership loaded before
+            // the transaction may already have changed or gone.
+            const [current] = yield* tx
+              .select({
+                role: schema.member.role,
+                customRoleId: schema.member.customRoleId,
+              })
+              .from(schema.member)
+              .where(eq(schema.member.id, member.id))
+              .for("update");
+
+            if (!current)
+              return yield* Effect.fail(
+                new EnterpriseNotFound({ message: "Tenant account not found" }),
+              );
+
+            const currentIsOwner = isBuiltInOwnerMember(current);
+
+            if ((currentIsOwner || assignsOwner) && !actorIsOwner)
+              return yield* Effect.fail(
+                new EnterpriseForbidden({ message: "Only an owner can change owner roles" }),
+              );
+
+            if (currentIsOwner && !assignsOwner) {
+              const owners = yield* tx
+                .select({ role: schema.member.role, customRoleId: schema.member.customRoleId })
+                .from(schema.member)
+                .where(eq(schema.member.organizationId, tenantId));
+
+              if (owners.filter(isBuiltInOwnerMember).length <= 1)
+                return yield* Effect.fail(
+                  new EnterpriseForbidden({ message: "Cannot remove the last tenant owner" }),
+                );
+            }
+
+            yield* tx
+              .update(schema.member)
+              .set({
+                role,
+                customRoleId: customRole?.id ?? null,
+                updatedAt: timestamp,
+              })
+              .where(eq(schema.member.id, member.id));
+
+            // Final postcondition in the same transaction: a demotion can
+            // never commit a tenant without a built-in owner.
+            if (currentIsOwner && !assignsOwner) {
+              const remaining = yield* tx
+                .select({ role: schema.member.role, customRoleId: schema.member.customRoleId })
+                .from(schema.member)
+                .where(eq(schema.member.organizationId, tenantId));
+
+              if (!remaining.some(isBuiltInOwnerMember))
+                return yield* Effect.fail(
+                  new EnterpriseForbidden({ message: "Cannot remove the last tenant owner" }),
+                );
+            }
+          }),
+        );
+
         const roleAudit = { memberId: member.id, role };
 
         if (customRole)
@@ -17494,6 +17598,49 @@ const createEnterpriseServiceImpl = ({
         // them untouched.
         yield* db.transaction((tx) =>
           Effect.gen(function* () {
+            // Owner-set changes are serialised on the organisation row. Re-read
+            // the target under the lock so a concurrent demotion or removal
+            // cannot leave the tenant without a built-in owner.
+            const [locked] = yield* tx
+              .select({ id: schema.organization.id })
+              .from(schema.organization)
+              .where(eq(schema.organization.id, tenantId))
+              .for("update");
+
+            if (!locked)
+              return yield* Effect.fail(new EnterpriseNotFound({ message: "Tenant not found" }));
+
+            const [current] = yield* tx
+              .select({
+                role: schema.member.role,
+                customRoleId: schema.member.customRoleId,
+              })
+              .from(schema.member)
+              .where(eq(schema.member.id, member.id))
+              .for("update");
+
+            if (!current)
+              return yield* Effect.fail(
+                new EnterpriseNotFound({ message: "Tenant account not found" }),
+              );
+
+            if (isBuiltInOwnerMember(current)) {
+              if (!isBuiltInOwnerMember(ctx.member))
+                return yield* Effect.fail(
+                  new EnterpriseForbidden({ message: "Only an owner can remove an owner" }),
+                );
+
+              const owners = yield* tx
+                .select({ role: schema.member.role, customRoleId: schema.member.customRoleId })
+                .from(schema.member)
+                .where(eq(schema.member.organizationId, tenantId));
+
+              if (owners.filter(isBuiltInOwnerMember).length <= 1)
+                return yield* Effect.fail(
+                  new EnterpriseForbidden({ message: "Cannot remove the last tenant owner" }),
+                );
+            }
+
             yield* tx.delete(schema.member).where(eq(schema.member.id, member.id));
             // A removed member cannot reach their private views any more; a
             // tenant view stays for the team to manage.
@@ -17515,6 +17662,20 @@ const createEnterpriseServiceImpl = ({
                 ),
               );
             yield* clearTenantAccountDirectoryState(tx, tenantId, member.accountId);
+
+            // Final postcondition for a removal that took an owner: the
+            // committed tenant still has a built-in owner.
+            if (isBuiltInOwnerMember(current)) {
+              const remaining = yield* tx
+                .select({ role: schema.member.role, customRoleId: schema.member.customRoleId })
+                .from(schema.member)
+                .where(eq(schema.member.organizationId, tenantId));
+
+              if (!remaining.some(isBuiltInOwnerMember))
+                return yield* Effect.fail(
+                  new EnterpriseForbidden({ message: "Cannot remove the last tenant owner" }),
+                );
+            }
           }),
         );
 
