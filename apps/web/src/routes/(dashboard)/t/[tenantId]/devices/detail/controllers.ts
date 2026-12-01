@@ -14,8 +14,9 @@ import type {
   DeviceActionName,
   DeviceRow,
 } from "@mattrax/enterprise-domain/client";
-import type { enterprise } from "~/lib/enterprise";
-import { enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
+import type { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import { mergeActivityPages } from "~/lib/device-activity";
 import { policyDeliveryLabel, policyDeliveryState } from "~/lib/device-scope";
@@ -282,7 +283,6 @@ export function useDeviceActivity(scope: DeviceControllerScope) {
   };
 }
 
-/** Device health plus the compliance/certificate derivations its cards render. */
 export function useDeviceHealth(scope: DeviceControllerScope, proto: () => string | undefined) {
   const health = useQuery(() =>
     scope.enterpriseQueries.deviceHealth(scope.tenantId, scope.deviceId),
@@ -338,8 +338,9 @@ export function useDeviceApplications(
   });
 
   const appNames = () => settledQueryData(applications)?.applications ?? [];
+  const catalogue = () => settledQueryData(applications)?.catalogue ?? [];
 
-  return { applications, restrictedSoftware, appNames };
+  return { applications, restrictedSoftware, appNames, catalogue };
 }
 
 /** The generic device command mutation plus the transient lock PIN result. */

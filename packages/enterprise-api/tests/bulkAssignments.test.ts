@@ -352,6 +352,69 @@ describe("bulk member role changes", () => {
     expect(context.db.store.member[1].customRoleId).toBeNull();
   });
 
+  it("writes a 500-member role change as one statement", async () => {
+    const context = makeContext();
+    const tenant = await makeTenant(context);
+    const accountIds = Array.from({ length: 500 }, (_, index) => `user-${index + 2}`);
+
+    for (const accountId of accountIds) seedMember(context, tenant.id, accountId);
+
+    // Only the write this test is about: seeding happened before the request.
+    context.db.writes.length = 0;
+
+    const result = await runEffect(
+      context.service.patchTenantAccountRoles(request(headers), tenant.id, {
+        accountIds,
+        role: "admin",
+      }),
+    );
+
+    expect(result).toEqual({ updated: accountIds, failed: [] });
+
+    const memberUpdates = context.db.writes.filter(
+      (write) => write.operation === "update" && write.table === "member",
+    );
+
+    // The old implementation issued one UPDATE per member; the batch is now
+    // bounded by the chunk size, not by the selection size.
+    expect(memberUpdates).toHaveLength(1);
+    expect(
+      context.db.store.member
+        .filter((member: any) => accountIds.includes(member.accountId))
+        .every((member: any) => member.role === "admin"),
+    ).toBe(true);
+  });
+
+  it("chunks selections larger than one statement without losing rows", async () => {
+    const context = makeContext();
+    const tenant = await makeTenant(context);
+    const accountIds = Array.from({ length: 1_201 }, (_, index) => `user-${index + 2}`);
+
+    for (const accountId of accountIds) seedMember(context, tenant.id, accountId);
+
+    context.db.writes.length = 0;
+
+    const result = await runEffect(
+      context.service.patchTenantAccountRoles(request(headers), tenant.id, {
+        accountIds,
+        role: "auditor",
+      }),
+    );
+
+    expect(result.updated).toHaveLength(accountIds.length);
+
+    const memberUpdates = context.db.writes.filter(
+      (write) => write.operation === "update" && write.table === "member",
+    );
+
+    expect(memberUpdates).toHaveLength(3);
+    expect(
+      context.db.store.member
+        .filter((member: any) => accountIds.includes(member.accountId))
+        .every((member: any) => member.role === "auditor"),
+    ).toBe(true);
+  });
+
   it("is idempotent and bounds the ids recorded in the audit entry", async () => {
     const context = makeContext();
     const tenant = await makeTenant(context);

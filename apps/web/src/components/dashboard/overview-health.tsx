@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/solid-query";
 import type { DeviceHealthSummaryResponse } from "@mattrax/enterprise-domain/client";
 import { createContext, useContext } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { enterpriseQueries } from "~/lib/enterprise";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
 
 /**
  * The overview response already carries the health and software rollups.
@@ -30,9 +30,7 @@ export function OverviewHealthProvider(props: {
 }) {
   const source: OverviewHealthSource = { health: () => props.health };
 
-  return (
-    <OverviewHealthContext value={source}>{props.children}</OverviewHealthContext>
-  );
+  return <OverviewHealthContext value={source}>{props.children}</OverviewHealthContext>;
 }
 
 type HealthSummaryLookup = {
@@ -48,10 +46,7 @@ type HealthSummaryLookup = {
  * when there is no provider. The query is always created (disabled inside the
  * provider) so Solid sees a stable hook order.
  */
-export function useOverviewHealthSummary(
-  tenantId: string,
-  canRead = true,
-): HealthSummaryLookup {
+export function useOverviewHealthSummary(tenantId: string, canRead = true): HealthSummaryLookup {
   const provided = useContext(OverviewHealthContext);
   const query = useQuery(() => ({
     ...enterpriseQueries.deviceHealthSummary(tenantId),

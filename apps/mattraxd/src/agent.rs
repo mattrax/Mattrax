@@ -8,6 +8,7 @@ use crate::restricted::{self, LiveRestrictedRunner};
 use crate::result::{self, RestrictedResultQueue, ScriptResult};
 use crate::state::{self, AgentState, ScriptState};
 use crate::trigger::{self, TriggerKind};
+use crate::usage::{self, CurlUsageReporter};
 use chrono::{DateTime, Local};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -81,6 +82,22 @@ impl Agent {
             host::collect(),
             &LiveRestrictedRunner::new(self.restricted_results.clone()),
         );
+        self.flush_usage_once();
+    }
+
+    /// A one-shot run has no previous monotonic sample, so it reports any
+    /// completed day that is still queued and leaves sampling to the daemon.
+    fn flush_usage_once(&self) {
+        let mut tracker = usage::tracker_from_system(&self.state_path);
+        let path = usage::usage_state_path(&self.state_path);
+
+        usage::flush_once(
+            &mut tracker,
+            &path,
+            &CurlUsageReporter,
+            &self.logger,
+            chrono::Utc::now(),
+        );
     }
 
     fn run_once_with(
@@ -142,6 +159,7 @@ impl Agent {
             .log(format!("mattraxd {} starting", crate::VERSION));
 
         let _restricted_result_worker = self.restricted_results.start_worker();
+        let _usage_worker = usage::start_system_worker(&self.state_path);
 
         loop {
             self.run_live_tick();

@@ -45,6 +45,11 @@ export const SYSTEM_AUDIT_ACTIONS = {
   complianceChanged: "device.compliance_changed",
   deviceUnenrolled: "device.unenrolled",
 
+  // Software licence compliance. The audit row is also the alert dedupe store:
+  // one row per licence and kind per cooldown window.
+  softwareLicenceOverAllocated: "software_licence.over_allocated",
+  softwareLicenceUnused: "software_licence.unused",
+
   // MDM ingress.
   /**
    * A device presented a check-in: an Apple MDM check-in (device or user

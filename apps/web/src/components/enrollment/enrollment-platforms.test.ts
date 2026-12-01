@@ -6,7 +6,7 @@ import type {
   EnrollmentResponse,
   PlatformEnrollment,
   WindowsEnrollment,
-} from "~/lib/enterprise";
+} from "@mattrax/enterprise-domain/client";
 import EnrollmentOptions from "./enrollment-platforms";
 
 const enrollment = (input: {

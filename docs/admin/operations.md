@@ -240,6 +240,8 @@ Webhooks stream selected events to your HTTPS endpoint.
 | `device.compliance_changed`  | Derived health level changes                            |
 | `policy.deployment_failed`   | A policy applied but at least one APNs wake-up failed   |
 | `enrollment.attempt_failed`  | A public enrollment attempt failed                      |
+| `software.licence_over_allocated` | Installed devices exceed a licence's seats        |
+| `software.licence_unused`    | A licensed title has no reported use for the window     |
 | `webhook.test`               | Sent by the test button                                 |
 
 An empty event filter subscribes to all events, including future ones.
@@ -778,6 +780,7 @@ time: report mail carries tenant data and must not land in an unverified mailbox
 | Active devices                           | Devices dataset (status, health, check-in age)    |
 | OS versions                              | Devices dataset (group by OS version)             |
 | Installed/outdated software              | Software dataset (managed/update state, versions) |
+| Application usage and licence compliance | Usage dataset (top apps by foreground time, unused titles, over-allocated licences, seats and renewals) |
 | Device inventory                         | Devices dataset (table with model, serial, dates) |
 | User inventory and active/inactive users | Users dataset (name, email, status, source)       |
 

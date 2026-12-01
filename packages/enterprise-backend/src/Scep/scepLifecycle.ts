@@ -264,7 +264,6 @@ export const loadTrustedScepCaCertificates = (
   });
 
 export type ScepCaRotationSweepResult = {
-  /** Tenants with a CA that were examined. */
   readonly checked: number;
   readonly rotated: number;
   readonly failed: number;

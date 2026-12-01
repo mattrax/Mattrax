@@ -52,14 +52,15 @@ describe("application usage ingestion", () => {
     expect(applicationUsageDay("2026-12-05", now)).toHaveProperty("problem");
   });
 
-  it("trims, merges duplicate ids and caps a day of usage", () => {
+  it("trims, lowercases ids, bounds names and caps a day of usage", () => {
+    const longName = "x".repeat(400);
     const normalised = normaliseApplicationUsageReport(
       {
         day: "2026-12-01",
         apps: [
-          { applicationId: " com.example.app ", name: "Example", activeSeconds: 100 },
+          { applicationId: " com.example.APP ", name: "Example", activeSeconds: 100 },
           { applicationId: "com.example.app", activeSeconds: 50 },
-          { applicationId: "com.example.other", activeSeconds: 999_999 },
+          { applicationId: "com.example.other", name: longName, activeSeconds: 999_999 },
         ],
       },
       now,
@@ -70,7 +71,7 @@ describe("application usage ingestion", () => {
         day: "2026-12-01",
         rows: [
           { applicationId: "com.example.app", name: "Example", activeSeconds: 150 },
-          { applicationId: "com.example.other", name: null, activeSeconds: 86_400 },
+          { applicationId: "com.example.other", name: longName.slice(0, 255), activeSeconds: 86_400 },
         ],
       },
     });
@@ -272,6 +273,33 @@ describe("licence compliance", () => {
       annualCostCents: 12_500,
     });
     expect(result.totals.renewalsDue).toBe(1);
+  });
+
+  it("does not present unmeasured usage as zero", () => {
+    const result = report({
+      installed: [
+        {
+          applicationId: "com.example.app",
+          name: "Example App",
+          platform: "apple",
+          appleFamily: "macos",
+          deviceCount: 2,
+          lastReportedAt: now,
+        },
+      ],
+      licences: [licence({ seatsOwned: 5 })],
+    });
+
+    expect(result.applications[0]?.usageReported).toBe(false);
+    expect(result.licences[0]?.usageReported).toBe(false);
+
+    const [header, row] = softwareComplianceCsv(result).split("\n");
+    const columns = header!.split(",");
+    const cells = row!.split(",");
+
+    expect(cells[columns.indexOf("used_30_days")]).toBe("");
+    expect(cells[columns.indexOf("used_90_days")]).toBe("");
+    expect(cells[columns.indexOf("last_used_at")]).toBe("");
   });
 
   it("includes usage-only and unlicensed applications without inventing a platform", () => {

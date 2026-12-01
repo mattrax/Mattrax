@@ -8,7 +8,10 @@ import type {
   LicensedSoftwareInput,
   LicensedSoftwarePlatform,
 } from "@mattrax/enterprise-domain/client";
-import { softwareComplianceCsv } from "@mattrax/enterprise-domain/client";
+import {
+  softwareComplianceCsv,
+  softwareComplianceSummaryText,
+} from "@mattrax/enterprise-domain/client";
 import {
   EmptyState,
   ErrorText,
@@ -22,7 +25,9 @@ import {
 import ApplicationViewTabs from "~/components/mdm/application-view-tabs";
 import TimeHoverCard from "~/components/time-hover-card";
 import { toast } from "~/components/toast";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
 import { preloadPageWithPermissions } from "~/lib/route-preload";
 import { queryClient } from "~/lib/query-client";
 import { ReadOnlyNotice, useCan } from "~/lib/permissions";
@@ -235,6 +240,21 @@ export default function SoftwareLicencesPage() {
       <Show when={report.data}>
         {(data) => (
           <>
+            <Show when={data().totals.overAllocated + data().totals.unused > 0}>
+              <div
+                role="status"
+                class="rounded-lg border border-warning/25 bg-warning/[0.07] px-4 py-3"
+              >
+                <p class="text-sm font-medium text-warning-foreground">
+                  {softwareComplianceSummaryText(data())}
+                </p>
+                <p class="mt-0.5 text-xs text-muted-foreground">
+                  A daily sweep records an audit event and sends webhooks for new issues, with a
+                  cooldown so the same title is not repeated every day.
+                </p>
+              </div>
+            </Show>
+
             <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <Panel title="Titles" description="Licence records in this tenant">
                 <p class="p-4 text-2xl font-semibold tabular-nums">{data().totals.licences}</p>
@@ -460,8 +480,16 @@ export default function SoftwareLicencesPage() {
                               </Show>
                             </td>
                             <Show when={data().usage.enabled}>
-                              <td class="px-3 py-2 text-right tabular-nums">{row.usedLast30Days}</td>
-                              <td class="px-3 py-2 text-right tabular-nums">{row.usedLast90Days}</td>
+                              <td class="px-3 py-2 text-right tabular-nums">
+                                <Show when={row.usageReported} fallback="—">
+                                  {row.usedLast30Days}
+                                </Show>
+                              </td>
+                              <td class="px-3 py-2 text-right tabular-nums">
+                                <Show when={row.usageReported} fallback="—">
+                                  {row.usedLast90Days}
+                                </Show>
+                              </td>
                             </Show>
                             <td class="px-3 py-2">
                               <Badge variant={statusVariant(row.status)}>{statusLabel(row.status)}</Badge>

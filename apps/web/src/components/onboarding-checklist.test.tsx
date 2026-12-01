@@ -8,7 +8,7 @@ import { createSignal, Errored, flush, Show } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installGlobal } from "../../../../packages/config/testing/globals.ts";
 import { asFake, recorder } from "../../../../packages/config/testing/recorder.ts";
-import type { enterprise } from "~/lib/enterprise";
+import type { enterprise } from "~/lib/enterprise/clients";
 import type { TenantPermissionsApi } from "~/lib/permissions";
 import { readOnboardingDismissal, writeOnboardingDismissal } from "~/lib/onboarding-query";
 import OnboardingChecklist from "./onboarding-checklist";

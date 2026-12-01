@@ -12,11 +12,11 @@ import {
   createSignal,
   For,
   Match,
-  onSettled,
   Show,
   Switch,
   untrack,
 } from "solid-js";
+import { createEventListener } from "@solid-primitives/event-listener";
 import { ErrorText, Page, PageHeader, Panel, QueryError } from "~/components/mdm/common";
 import DocumentationLink from "~/components/mdm/documentation-link";
 import { NativeSelect, Checkbox } from "@mattrax/ui";
@@ -28,7 +28,8 @@ import { CertificateEditor, MailEditor } from "~/components/mdm/policy-certifica
 import StaleWriteBanner from "~/components/stale-write-banner";
 import { toast } from "~/components/toast";
 import { chord, useCommands } from "~/lib/commands";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import { optimisticallyPatchItem } from "~/lib/optimistic";
 import {
@@ -320,15 +321,13 @@ export default function PolicyConfigurationEditor() {
     },
   ]);
 
-  onSettled(() => {
-    const handler = (event: KeyboardEvent) => {
+  createEventListener(
+    () => (typeof window === "undefined" ? undefined : window),
+    "keydown",
+    (event: KeyboardEvent) => {
       if (event.key === "Escape" && canEdit()) cancel();
-    };
-
-    window.addEventListener("keydown", handler);
-
-    return () => window.removeEventListener("keydown", handler);
-  });
+    },
+  );
 
   return (
     <Page wide>
@@ -701,7 +700,11 @@ function WindowsUpdateRingSection(props: {
   setKey: (key: string, value: Schema.Json) => void;
   tenantId: string;
 }) {
-  const defaultRing = useQuery(() => enterpriseQueries.windowsUpdatePolicy(props.tenantId));
+  const defaultRing = useQuery(() => ({
+    queryKey: enterpriseKeys.windowsUpdatePolicy(props.tenantId),
+    queryFn: () => enterprise.getWindowsUpdatePolicy(props.tenantId),
+    enabled: Boolean(props.tenantId),
+  }));
 
   const configured = () => {
     const value = props.config[WINDOWS_UPDATE_CONFIGURATION_KIND];

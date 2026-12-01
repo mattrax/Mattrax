@@ -7,7 +7,7 @@ import { useSearchParams } from "@solidjs/router";
 import { useNavigate } from "~/lib/navigation";
 import { isServer } from "@solidjs/web";
 import { createSignal, onSettled, Show } from "solid-js";
-import { enterprise } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
 import { authClient } from "~/lib/auth";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 

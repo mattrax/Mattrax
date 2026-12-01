@@ -3,6 +3,7 @@ import type { HighlighterCore } from "@shikijs/core";
 import { createJavaScriptRegexEngine } from "@shikijs/engine-javascript";
 import powershell from "@shikijs/langs/powershell";
 import shellscript from "@shikijs/langs/shellscript";
+import typescript from "@shikijs/langs/typescript";
 import githubDark from "@shikijs/themes/github-dark-default";
 import githubLight from "@shikijs/themes/github-light-default";
 import type { ScriptLanguage } from "~/lib/script-editor-options";
@@ -10,8 +11,9 @@ import type { ScriptLanguage } from "~/lib/script-editor-options";
 /**
  * The script body highlighter. This module is imported lazily by the editor,
  * so the grammars and the TextMate engine never reach the scripts list or the
- * initial dashboard bundle. The shell grammar covers bash, zsh and sh; the
- * PowerShell grammar covers pwsh.
+ * initial dashboard bundle. The shell grammar covers bash, zsh and sh, the
+ * PowerShell grammar covers pwsh, and the TypeScript grammar covers the
+ * compiled script language.
  */
 export type ScriptHighlightLanguage = ScriptLanguage;
 
@@ -23,7 +25,7 @@ const THEMES = {
 } as const;
 
 const languageFor = (language: ScriptHighlightLanguage) =>
-  language === "pwsh" ? "powershell" : "shellscript";
+  language === "pwsh" ? "powershell" : language === "typescript" ? "typescript" : "shellscript";
 
 let highlighter: Promise<HighlighterCore> | undefined;
 
@@ -32,7 +34,7 @@ const loadHighlighter = () =>
     themes: [githubLight, githubDark],
     // The shell grammar declares bash, sh, shell and zsh as aliases, so one
     // grammar highlights every Unix shell the script service accepts.
-    langs: [shellscript, powershell],
+    langs: [shellscript, powershell, typescript],
     engine: createJavaScriptRegexEngine({ forgiving: true }),
   }));
 

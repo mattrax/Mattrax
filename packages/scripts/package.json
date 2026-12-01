@@ -1,0 +1,23 @@
+{
+  "name": "@mattrax/scripts",
+  "version": "0.1.0",
+  "private": true,
+  "description": "TypeScript types for Mattrax on-device scripts",
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "exports": {
+    ".": {
+      "types": "./global.d.ts",
+      "default": "./src/index.ts"
+    },
+    "./package.json": "./package.json"
+  },
+  "types": "./global.d.ts",
+  "files": ["global.d.ts", "src"],
+  "scripts": {
+    "test:types": "node scripts/typecheck-consumer.mjs"
+  },
+  "devDependencies": {
+    "typescript": "catalog:"
+  }
+}

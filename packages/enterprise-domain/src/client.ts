@@ -6,7 +6,37 @@
  * whole `@yielded/auth` stack (WebAuthn, sessions, proofs) into the dashboard
  * bundle even though only a handful of schemas are used.
  */
-export * from "./enterprise.ts";
+export * from "./Http/Params.ts";
+export * from "./Errors.ts";
+export * from "./Tenant.ts";
+export * from "./Autopilot.ts";
+export * from "./Scim.ts";
+export * from "./Audit.ts";
+export * from "./Account.ts";
+export * from "./Device.ts";
+export * from "./softwareUpdates.ts";
+export * from "./osPolicy.ts";
+export * from "./Group.ts";
+export * from "./Policy.ts";
+export * from "./PolicyDeployment.ts";
+export * from "./PolicyDocument.ts";
+export * from "./PolicyScope.ts";
+export * from "./Application.ts";
+export * from "./SoftwareCatalogue.ts";
+export * from "./Backup.ts";
+export * from "./Job.ts";
+export * from "./Common.ts";
+export * from "./Directory.ts";
+export * from "./User.ts";
+export * from "./Search.ts";
+export * from "./entityQuery.ts";
+export * from "./Android.ts";
+export * from "./Apple.ts";
+export * from "./Enrollment.ts";
+export * from "./Credential.ts";
+export * from "./Billing.ts";
+export * from "./sso.ts";
+export * from "./Http/index.ts";
 
 export * from "./attributes.ts";
 

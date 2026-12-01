@@ -37,8 +37,8 @@ The domain and service packages follow Cap's Effect layout:
 - `enterprise-domain` keeps one PascalCase module per entity (`Device.ts`,
   `Tenant.ts`, `Application.ts`, …). Each module owns its IDs, schemas, models,
   errors, RPC/HTTP groups and pure helpers. `enterprise-domain/src/Http/` owns
-  the HTTP groups and shared parameter declarations; `enterprise.ts` is only a
-  compatibility barrel.
+  the HTTP groups and shared parameter declarations. The package entry point
+  (`src/index.ts`) is the only place that publishes them as one surface.
 - Service packages expose implementations, not contracts. An integration gets
   its own package when it has a distinct external dependency or deployment
   concern: `entra-id`, `apple-business-manager`, `enterprise-billing`,
@@ -56,6 +56,58 @@ The domain and service packages follow Cap's Effect layout:
   legacy monolithic RPC record is migrated incrementally.
 - `mdm-core` owns the shared policy, command, SCEP and webhook engine;
   `mdm-apple` and `mdm-windows` own only their platform-specific backend.
+
+### Re-exports
+
+A module exports what it defines. `export … from` is banned by the
+`architecture/no-reexports` oxlint rule: a re-export makes a symbol resolvable
+from a module that does not own it, so a reader cannot tell where a change
+belongs. Import the defining module instead, and update consumers when a
+barrel goes away.
+
+The allowlist in `oxlint.config.ts` is limited to declared public entry points:
+
+- `packages/*/src/index.ts` — every package's `"."` export.
+- `packages/enterprise-domain/src/{client.ts,admx/index.ts,Http/index.ts}` — the
+  `./client`, `./admx` and `./http` subpath exports.
+- `apps/cloud/src/app.ts` — the `@mattrax/cloud/runtime` export.
+- `packages/docs-api/sdk.ts` — the generated docs API surface.
+- `packages/scripts/global.d.ts` — the ambient `types` entry for `@mattrax/scripts`;
+  a declaration file cannot own runtime bindings.
+- `docs/.config/theme/index.tsx` — Rspress requires the theme entry to republish
+  the default theme.
+
+Application-level barrels (for example the former
+`apps/web/src/lib/enterprise`) are not entry points: import the module that
+defines the symbol.
+
+### Solid primitives
+
+Browser-only reactive plumbing uses the official `solid-primitives` packages where
+they replace an in-house helper without changing cleanup or SSR behaviour. The
+packages are pinned to their Solid 2-compatible majors in the workspace catalog
+(`@solid-primitives/*` `latest` still targets Solid 1 for some packages).
+
+- `@solid-primitives/scheduled`: `createDebounced` backs the shared picker search
+  helper and the account-activity search; `debounce` is used directly for the
+  command-palette search and policy-designer autosave, where the callback form
+  fits better than a derived accessor.
+- `@solid-primitives/storage`: `lib/persisted-signal.ts` wraps `makePersisted`
+  for the command-palette recents and persisted table columns. The wrapper keeps
+  the existing schema decode and treats an unavailable or quota-full store as an
+  in-memory signal, so a preference can never break a page.
+- `@solid-primitives/event-listener`: dashboard presence focus/visibility, the
+  unsaved-changes `beforeunload` guard, the policy editor's Escape shortcut and
+  the settings section-tab resize listener.
+- `@solid-primitives/resize-observer`: the settings section-tab band.
+- `@solid-primitives/media`: the theme's `prefers-color-scheme` listener uses the
+  imperative `makeMediaQueryListener` form because `installTheme` can run from an
+  effect when the signed-in account changes.
+
+The realtime client remains Effect-native. Its cursor, stream token, exponential
+backoff, visibility pause and polling fallback are one state machine; replacing it
+with a websocket/SSE primitive would lose those guarantees rather than remove
+plumbing. Landing motion likewise keeps its single scroll/RAF loop.
 
 ## Cloud topology
 
@@ -349,7 +401,7 @@ so Android devices are skipped with a reason.
 | File                                                    | Why                                     |
 | ------------------------------------------------------- | --------------------------------------- |
 | `apps/cloud/src/index.ts`                               | Worker composition and request pipeline |
-| `packages/enterprise-domain/src/enterprise.ts`          | REST contract                           |
+| `packages/enterprise-domain/src/index.ts`               | REST contract surface                   |
 | `packages/enterprise-backend/src/enterpriseHandlers.ts` | Enterprise handlers                     |
 | `packages/mdm-apple/src/index.ts`                       | Apple/Windows management                |
 | `packages/enterprise-core/src/schema.ts`                | Database schema                         |

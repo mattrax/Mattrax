@@ -1,2 +1,4 @@
 /** Browser-test config; the implementation lives in `@mattrax/config`. */
-export { default } from "./packages/config/playwright.config.ts";
+import config from "./packages/config/playwright.config.ts";
+
+export default config;

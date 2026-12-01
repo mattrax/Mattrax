@@ -7,6 +7,7 @@ import type { Sessions } from "@yielded/auth";
 import { Schema as AuthSchema } from "@yielded/auth";
 import {
   AuthDefinition,
+  DEVICE_STATUSES,
   LOGIN_ATTEMPT_FACTORS,
   LOGIN_ATTEMPT_METHODS,
   PASSKEY_MANAGEMENT_POLICY,
@@ -1243,9 +1244,8 @@ export const accountSessionContext = mysqlTable(
     createdAt: timestamp("created_at").notNull(),
     lastUsedAt: timestamp("last_used_at").notNull(),
   },
-  // Sessions are only ever read for one account (the session list), so the
-  // account is the leading column. There is no deployment-wide `last_used_at`
-  // sweep: expired rows are removed by session id after the auth sweep.
+  // Sessions are read for one account at a time (the session list), so the
+  // account is the leading column; the primary key serves the per-session read.
   (table) => [index("account_session_context_account_idx").on(table.accountId, table.lastUsedAt)],
 );
 
@@ -2566,6 +2566,99 @@ export const softwareUpdateFeed = mysqlTable("software_update_feed", {
 });
 
 /**
+ * One concrete release of a catalogue title, refreshed from upstream metadata.
+ *
+ * The row is global rather than tenant-scoped: versions, URLs and digests are
+ * facts about the vendor's package, and every tenant reads the same feed. A
+ * tenant still chooses whether to add a method, so the table carries no
+ * organization column and no per-tenant state.
+ *
+ * A release is never overwritten by a newer version. When a refresh stops
+ * seeing it, "missingAt" is set instead of deleting the row so an audit can
+ * still explain an install and a pinned application keeps its provenance.
+ */
+export const catalogueRelease = mysqlTable(
+  "catalogue_release",
+  {
+    /** Stable derived id: title + method + version. */
+    id: varchar("id", { length: 255 }).primaryKey(),
+    titleId: varchar("title_id", { length: 128 }).notNull(),
+    methodId: varchar("method_id", { length: 64 }).notNull(),
+    /** Upstream that supplied the release, for example "homebrew-cask". */
+    source: varchar("source", { length: 32 }).notNull(),
+    /** Homebrew cask token; lets an operator re-check the same upstream row. */
+    caskToken: varchar("cask_token", { length: 128 }).notNull(),
+    version: varchar("version", { length: 128 }).notNull(),
+    downloadUrl: text("download_url").notNull(),
+    /** Lower-case SHA-256 hex, or null when upstream publishes no digest. */
+    sha256: varchar("sha256", { length: 64 }),
+    bundleId: varchar("bundle_id", { length: 255 }).notNull(),
+    minOsVersion: varchar("min_os_version", { length: 32 }),
+    /** Expected Developer ID team, from the Installomator label. */
+    signingTeamId: varchar("signing_team_id", { length: 32 }),
+    signingTeamIdSource: text("signing_team_id_source"),
+    artifact: varchar("artifact", {
+      length: 16,
+      enum: ["pkg", "dmg", "zip", "unknown"],
+    }).notNull(),
+    /** The app updates itself outside Mattrax; never report it as current. */
+    autoUpdates: boolean("auto_updates").notNull().default(false),
+    deprecated: boolean("deprecated").notNull().default(false),
+    disabled: boolean("disabled").notNull().default(false),
+    deprecationReason: text("deprecation_reason"),
+    /** Normalised uninstall hints, retained for #562 and never claimed as live. */
+    uninstall: json("uninstall"),
+    releaseNotesUrl: text("release_notes_url"),
+    homepage: text("homepage"),
+    /** Upstream revision (Homebrew tap commit) at refresh time. */
+    sourceRevision: varchar("source_revision", { length: 64 }),
+    firstSeenAt: timestamp("first_seen_at").notNull(),
+    lastSeenAt: timestamp("last_seen_at").notNull(),
+    /** Set when a successful refresh no longer lists this version. */
+    missingAt: timestamp("missing_at"),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("catalogue_release_version_unique").on(
+      table.titleId,
+      table.methodId,
+      table.version,
+    ),
+    index("catalogue_release_source_last_seen_idx").on(table.source, table.lastSeenAt),
+  ],
+);
+
+/**
+ * The audit trail for catalogue feed refreshes.
+ *
+ * Each scheduled (or manual) refresh appends one row. A failed refresh is kept
+ * so the dashboard can explain why a release is stale instead of showing an
+ * older version as if it were current. Rows are global, like the feed itself.
+ */
+export const catalogueFeedRun = mysqlTable(
+  "catalogue_feed_run",
+  {
+    id: id().primaryKey(),
+    source: varchar("source", { length: 32 }).notNull(),
+    /** "ok" when every curated cask refreshed, "partial" when some failed. */
+    status: varchar("status", { length: 16, enum: ["ok", "partial", "failed"] }).notNull(),
+    startedAt: timestamp("started_at").notNull(),
+    finishedAt: timestamp("finished_at"),
+    titlesSeen: int("titles_seen").notNull().default(0),
+    releasesSeen: int("releases_seen").notNull().default(0),
+    failures: int("failures").notNull().default(0),
+    revision: varchar("revision", { length: 64 }),
+    /** Sanitised failure summary; never an upstream body or stack trace. */
+    error: varchar("error", { length: 255 }),
+    createdAt: timestamp("created_at").notNull(),
+  },
+  (table) => [
+    index("catalogue_feed_run_source_started_idx").on(table.source, table.startedAt),
+  ],
+);
+
+/**
  * Tenant OS update policy, one row per platform family.
  *
  * `minimum_version` is the operator's target, `enforcement` says whether it is
@@ -2666,7 +2759,7 @@ export const device = mysqlTable(
     proto: varchar("proto", { length: 16, enum: ["apple", "win", "android"] }).notNull(),
     status: varchar("status", {
       length: 32,
-      enum: ["enrolling", "enrolled", "unenrolling", "unenrolled"],
+      enum: [...DEVICE_STATUSES],
     })
       .notNull()
       .default("enrolling"),
@@ -2868,6 +2961,10 @@ export const device = mysqlTable(
     // identifier. The per-tenant indexes cannot serve that lookup, so this is
     // the single most important index on the table.
     index("device_dm_identifier_idx").on(table.dmIdentifier),
+    // Tenant-scoped prefix search on the protocol identifier. The global index
+    // above serves check-ins; this one keeps `dmIdentifier LIKE 'x%'` a
+    // tenant-leading range instead of a fleet-wide range filtered afterwards.
+    index("device_organization_dm_identifier_idx").on(table.organizationId, table.dmIdentifier),
     // Enrollment proves a departing device by protocol and serial across
     // tenants (a serial is only unique inside one tenant).
     index("device_proto_serial_idx").on(table.proto, table.serial),
@@ -5720,9 +5817,23 @@ export const script = mysqlTable(
       .references(() => organization.id, { onDelete: "cascade" }),
     name: shortText("name").notNull(),
     description: text("description"),
-    /** Interpreter the agent invokes. `pwsh` is the Windows agent's shell. */
-    language: varchar("language", { length: 8, enum: ["bash", "zsh", "sh", "pwsh"] }).notNull(),
+    /**
+     * Interpreter the agent invokes. `pwsh` is the Windows agent's shell;
+     * `typescript` is compiled to JavaScript at save time and run by the
+     * agent's embedded runtime.
+     */
+    language: varchar("language", {
+      length: 16,
+      enum: ["bash", "zsh", "sh", "pwsh", "typescript"],
+    }).notNull(),
+    /** The body an operator wrote and edits. */
     body: text("body").notNull(),
+    /**
+     * Compiled JavaScript for `typescript` scripts, produced and validated at
+     * save time. Null for shell languages. Delivery sends this instead of the
+     * original body, so the agent never needs a TypeScript parser.
+     */
+    compiledBody: text("compiled_body"),
     /** `root` runs elevated; `user` runs as the logged-in console user. */
     runAs: varchar("run_as", { length: 8, enum: ["root", "user"] })
       .notNull()

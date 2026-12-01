@@ -13,7 +13,7 @@ import {
   PortablePolicy as PortablePolicySchema,
   PortablePolicyDocument as PortablePolicyDocumentSchema,
 } from "@mattrax/enterprise-domain/client";
-import { CliFailure } from "./settings.ts";
+import { CliFailure } from "./failure.ts";
 
 type PolicyList = typeof PolicyListResponseSchema.Type;
 

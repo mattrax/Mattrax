@@ -222,7 +222,6 @@ export const PatchTenantRequest = Schema.Struct({
   metadata: Schema.optional(Schema.NullOr(JsonRecord)),
   appStoreRegion: Schema.optional(NullableString),
   autoUnlinkUnavailableApplications: Schema.optional(Schema.Boolean),
-  /** Turn the macOS local-account health reasons on or off for this tenant. */
   localAccountHealthEnabled: Schema.optional(Schema.Boolean),
   /** Turn per-application usage collection on or off. */
   applicationUsageEnabled: Schema.optional(Schema.Boolean),
@@ -521,6 +520,13 @@ export const DirectorySyncCounts = Schema.Struct({
 });
 
 export type DirectorySyncCounts = typeof DirectorySyncCounts.Type;
+
+/**
+ * How long a `running` directory sync may sit before another request may take
+ * over. Long enough for a large tenant's pages, short enough that a crashed
+ * Worker does not wedge sync until someone edits the database.
+ */
+export const ENTRA_SYNC_STALE_MS = 15 * 60_000;
 
 export const EntraDirectorySyncStatus = Schema.Struct({
   configured: Schema.Boolean,

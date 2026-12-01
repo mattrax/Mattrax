@@ -10,6 +10,9 @@ import type { PlistValue } from "@mattrax/plist";
  * the payload when its trigger fires. This mirrors the legacy `mattraxd`
  * payload so an existing agent keeps working, while adding the fields the
  * hosted queue needs (timeout, environment, run id and the result endpoint).
+ *
+ * `Shell` is the language. For `typescript`, `Content` is the JavaScript the
+ * server compiled when the script was saved; the agent never parses TypeScript.
  */
 
 export const MATTRAX_SCRIPT_PAYLOAD_TYPE = "com.mattrax.script";
@@ -32,7 +35,7 @@ export type ScriptPayloadInput = {
   readonly scriptId: string;
   readonly name: string;
   readonly description?: string | null;
-  readonly language: "bash" | "zsh" | "sh" | "pwsh";
+  readonly language: "bash" | "zsh" | "sh" | "pwsh" | "typescript";
   readonly body: string;
   readonly runAs: "root" | "user";
   readonly timeoutSeconds: number;

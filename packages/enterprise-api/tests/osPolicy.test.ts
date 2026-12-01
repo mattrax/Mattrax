@@ -1,12 +1,12 @@
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
-import type { UpdateWindowsUpdatePolicyRequest } from "@mattrax/enterprise-domain";
 import {
   EnterpriseBadRequest,
   EnterprisePermissionDenied,
   EnterpriseUnauthorized,
   StepUpRequired,
 } from "@mattrax/enterprise-domain";
+import type { UpdateWindowsUpdatePolicyRequest } from "@mattrax/enterprise-domain";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
 import { SOFA_MACOS_FEED_URL } from "@mattrax/enterprise-backend";
 import {

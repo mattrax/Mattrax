@@ -42,7 +42,12 @@ export * from "./services.js";
 
 export * from "./sessionPresence.js";
 
-export * from "./telemetry/index.js";
+export * from "./telemetry/endpoint.js";
+export * from "./telemetry/metrics.js";
+export * from "./telemetry/route.js";
+export * from "./telemetry/telemetry.js";
+export * from "./telemetry/traceContext.js";
+export * from "./telemetry/tracer.js";
 
 export * from "./sessionShell.js";
 

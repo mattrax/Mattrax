@@ -20,14 +20,16 @@ import {
   ShieldCheck,
   Smartphone,
 } from "~/components/ui/app-icons";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
 import type {
   AndroidEnterpriseInfo,
   AppleBusinessManagerInfo,
   AutopilotDeviceInfo,
   AutopilotProfileInfo,
   VppInfo,
-} from "~/lib/enterprise";
+} from "@mattrax/enterprise-domain/client";
 import { optimisticallyUpdateCollection, optimisticUpdate } from "~/lib/optimistic";
 import { useCan } from "~/lib/permissions";
 import { arrayBufferToBase64, selectFile } from "~/lib/upload-file";
@@ -1196,8 +1198,8 @@ export default function ManagementSettingsPage(props: { section: ManagementSecti
                                     {asset.name}
                                   </span>
                                   <span class="text-xs tabular-nums text-muted-foreground">
-                                    {asset.availableLicenses} available ·{" "}
-                                    {asset.assignedLicenses} assigned · {asset.totalLicenses} total
+                                    {asset.availableLicenses} available · {asset.assignedLicenses}{" "}
+                                    assigned · {asset.totalLicenses} total
                                   </span>
                                   <Show when={asset.availableLicenses === 0}>
                                     <Chip tone="warning">No seats</Chip>

@@ -17,7 +17,7 @@ import {
   UsersRound,
 } from "~/components/ui/app-icons";
 import { Input } from "@mattrax/ui";
-import { formatDeviceQueryText, parseDeviceQueryText } from "~/lib/enterprise";
+import { formatDeviceQueryText, parseDeviceQueryText } from "@mattrax/enterprise-domain/client";
 
 type FieldKind = "text" | "number" | "select";
 
@@ -293,6 +293,25 @@ export const USER_QUERY_FIELDS: ReadonlyArray<FieldDefinition> = [
  * `in` matches any listed group and `notIn` matches none. Group options are
  * supplied by the caller because they are tenant data.
  */
+/**
+ * Catalogue title state. Only the dynamic-group builder offers it because the
+ * evaluator needs per-device release state, which a device table does not load.
+ */
+export const CATALOGUE_QUERY_FIELDS: ReadonlyArray<FieldDefinition> = [
+  {
+    id: "catalogueRelease",
+    label: "Catalogue version",
+    kind: "text",
+    defaultOp: "behind",
+    defaultValue: "",
+    ops: [
+      { value: "behind", label: "is behind on" },
+      { value: "current", label: "is current on" },
+      { value: "unknown", label: "has unknown state for" },
+    ],
+  },
+];
+
 export const GROUP_QUERY_FIELDS: ReadonlyArray<FieldDefinition> = [
   {
     id: "group",
@@ -348,6 +367,7 @@ const fieldIcons = {
   staleDays: RefreshCw,
   enrolledDays: RefreshCw,
   application: SlidersHorizontal,
+  catalogueRelease: RefreshCw,
   osEdition: SlidersHorizontal,
   group: UsersRound,
 } satisfies Partial<Record<DeviceConditionField, typeof Activity>>;
@@ -378,6 +398,7 @@ const filterFieldsFor = (
     placeholder: Match.value(field.id).pipe(
       Match.when("osVersion", () => "14.4"),
       Match.when("application", () => "com.apple.Safari"),
+      Match.when("catalogueRelease", () => "title id or bundle id"),
       Match.when("userEmail", () => "person@example.com"),
       Match.when("userDomain", () => "example.com"),
       Match.when("userName", () => "Alex Doe"),
@@ -436,6 +457,12 @@ export function DeviceQueryBuilder(props: {
    */
   includeUserConditions?: boolean;
   /**
+   * Offer the catalogue release criterion. Only the dynamic-group builder sets
+   * this; the evaluator needs per-device catalogue state that a device table
+   * does not load.
+   */
+  includeCatalogueConditions?: boolean;
+  /**
    * Offer the group criterion. Only the dynamic-group builder sets this, and
    * only when the tenant's groups are available as options.
    */
@@ -449,6 +476,7 @@ export function DeviceQueryBuilder(props: {
   const fields = () => [
     ...QUERY_FIELDS,
     ...(props.includeUserConditions ? USER_QUERY_FIELDS : []),
+    ...(props.includeCatalogueConditions ? CATALOGUE_QUERY_FIELDS : []),
     ...(groupOptions() !== undefined ? GROUP_QUERY_FIELDS : []),
   ];
 
@@ -503,7 +531,9 @@ export function DeviceQueryBuilder(props: {
 
       <FilterBar
         fields={
-          props.includeUserConditions || groupOptions() !== undefined
+          props.includeUserConditions ||
+          props.includeCatalogueConditions ||
+          groupOptions() !== undefined
             ? filterFieldsFor(fields(), groupOptions())
             : deviceFilterFields
         }
@@ -515,9 +545,7 @@ export function DeviceQueryBuilder(props: {
 
       <details class="group">
         <summary class="flex w-fit cursor-pointer list-none items-center gap-1 rounded-md px-1 py-0.5 text-xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/30">
-          <span class="transition-transform duration-150 group-open:rotate-90">
-            ›
-          </span>
+          <span class="transition-transform duration-150 group-open:rotate-90">›</span>
           Edit as text
         </summary>
         <div class="mt-1.5 space-y-1">

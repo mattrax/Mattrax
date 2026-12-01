@@ -33,6 +33,10 @@ import type {
   DashboardReportSweepOptions,
   DashboardReportSweepResult,
 } from "./dashboardReports.ts";
+import type {
+  SoftwareComplianceAlertSweepOptions,
+  SoftwareComplianceAlertSweepResult,
+} from "./softwareCompliance.ts";
 import type { EmailOutboxSweepOptions, EmailOutboxSweepResult } from "./emailOutbox.ts";
 import type { BillingUsageSweepOptions, BillingUsageSweepResult } from "./billing.ts";
 import type { TenantJobSweepOptions, TenantJobSweepResult } from "./tenantJobs.ts";
@@ -58,6 +62,7 @@ export type MaintenanceOptions = InvitationExpirySweepOptions &
   FleetMigrationSweepOptions &
   ArchiveRetentionSweepOptions &
   DashboardReportSweepOptions &
+  SoftwareComplianceAlertSweepOptions &
   EmailOutboxSweepOptions &
   BillingUsageSweepOptions &
   TenantJobSweepOptions;
@@ -84,6 +89,7 @@ export type MaintenanceResult = InvitationExpirySweepResult &
   FleetMigrationSweepResult &
   ArchiveRetentionSweepResult &
   DashboardReportSweepResult &
+  SoftwareComplianceAlertSweepResult &
   EmailOutboxSweepResult &
   BillingUsageSweepResult &
   TenantJobSweepResult;
@@ -144,6 +150,7 @@ export const EMPTY_MAINTENANCE_RESULT: MaintenanceResult = Object.freeze({
   reportsSkipped: 0,
   reportsFailed: 0,
   purgedReportRuns: 0,
+  softwareLicenceAlerts: 0,
   vppSynced: 0,
   vppFailed: 0,
   tenantJobsClaimed: 0,

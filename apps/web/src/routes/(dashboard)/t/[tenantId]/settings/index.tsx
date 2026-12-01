@@ -24,7 +24,8 @@ import { flagOf, regionName } from "~/components/region-label";
 import { LOGO_UPLOAD_MAX_BYTES, readLogoDataUrl } from "~/lib/logo-upload";
 import { deleteTenantConfirmationMatches } from "~/lib/tenant-deletion";
 import { useTenantProfileDraft } from "~/components/settings/tenant-profile-draft";
-import { enterprise, enterpriseKeys } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
 import { ReadOnlyNotice, useCan } from "~/lib/permissions";
 
 /**

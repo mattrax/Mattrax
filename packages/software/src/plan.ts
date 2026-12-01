@@ -8,6 +8,7 @@ import {
   methodName,
   normaliseCatalogueProductCode,
 } from "./availability.js";
+import { isCatalogueSha256 } from "./releases.js";
 import { catalogueTitleById } from "./search.js";
 import { CATALOGUE_TITLES } from "./titles.js";
 
@@ -20,12 +21,25 @@ import { CATALOGUE_TITLES } from "./titles.js";
  * cannot perform.
  */
 
+export type CatalogueReleaseSelection = {
+  readonly id: string;
+  readonly version: string;
+  readonly downloadUrl: string;
+  readonly sha256: string | null;
+  readonly minOsVersion: string | null;
+};
+
 export type CatalogueMethodSelection = {
   readonly methodId: string;
   /** Required when the method reports `needs-product-code`. */
   readonly productCode?: string;
   /** Optional installer version, particularly for a Windows MSI. */
   readonly version?: string;
+  /**
+   * A release resolved from the catalogue feed. It overrides the method's
+   * static vendor URL and pins the installer to the feed's version and digest.
+   */
+  readonly release?: CatalogueReleaseSelection;
 };
 
 export type PlannedCatalogueApplication = {
@@ -39,6 +53,9 @@ export type PlannedCatalogueApplication = {
   readonly manifestUrl: string | null;
   readonly storeId: string | null;
   readonly version: string | null;
+  readonly sha256: string | null;
+  readonly minOsVersion: string | null;
+  readonly releaseId: string | null;
   readonly notes: string;
 };
 
@@ -142,7 +159,49 @@ export const planCatalogueAddition = (input: {
       productCode = normaliseCatalogueProductCode(supplied);
     }
 
-    const version = selection.version?.trim().slice(0, 100) || null;
+    let release: CatalogueReleaseSelection | null = null;
+
+    if (selection.release) {
+      if (method.kind !== "apple-pkg")
+        return {
+          ok: false,
+          problem: methodName(method) + ": a versioned release only applies to a macOS PKG method",
+        };
+
+      const candidate = selection.release;
+
+      if (!candidate.id.trim() || !candidate.version.trim())
+        return { ok: false, problem: methodName(method) + ": the release is missing its identity" };
+
+      if (!candidate.downloadUrl.startsWith("https://"))
+        return {
+          ok: false,
+          problem: methodName(method) + ": the release download URL is not HTTPS",
+        };
+
+      if (!isCatalogueSha256(candidate.sha256))
+        return {
+          ok: false,
+          problem:
+            methodName(method) +
+            ": the release has no SHA-256, so Mattrax cannot pin the downloaded package",
+        };
+
+      release = candidate;
+    }
+
+    if (availability.status === "needs-release" && !release)
+      return {
+        ok: false,
+        problem: methodName(method) + ": choose a catalogue release before adding this method",
+      };
+
+    const version = (release?.version ?? selection.version?.trim().slice(0, 128)) || null;
+    const releaseFields = {
+      sha256: release?.sha256 ?? null,
+      minOsVersion: release?.minOsVersion ?? null,
+      releaseId: release?.id ?? null,
+    };
 
     switch (method.kind) {
       case "apple-app-store":
@@ -157,10 +216,19 @@ export const planCatalogueAddition = (input: {
           manifestUrl: null,
           storeId: method.storeId!,
           version,
+          ...releaseFields,
           notes: provenanceNotes(title, method),
         });
         break;
-      case "apple-pkg":
+      case "apple-pkg": {
+        const manifestUrl = release?.downloadUrl ?? method.url;
+
+        if (!manifestUrl)
+          return {
+            ok: false,
+            problem: methodName(method) + ": choose a catalogue release before adding this method",
+          };
+
         applications.push({
           methodId: method.id,
           kind: method.kind,
@@ -169,12 +237,14 @@ export const planCatalogueAddition = (input: {
           name: applicationName(title, method),
           source: "manifest",
           bundleId: method.bundleId!,
-          manifestUrl: method.url!,
+          manifestUrl,
           storeId: null,
           version,
+          ...releaseFields,
           notes: provenanceNotes(title, method),
         });
         break;
+      }
       case "apple-upload":
         applications.push({
           methodId: method.id,
@@ -187,6 +257,7 @@ export const planCatalogueAddition = (input: {
           manifestUrl: null,
           storeId: null,
           version,
+          ...releaseFields,
           notes: provenanceNotes(title, method),
         });
         break;
@@ -202,6 +273,7 @@ export const planCatalogueAddition = (input: {
           manifestUrl: method.url!,
           storeId: null,
           version: version ?? "1.0.0",
+          ...releaseFields,
           notes: provenanceNotes(title, method),
         });
         break;
@@ -217,6 +289,7 @@ export const planCatalogueAddition = (input: {
           manifestUrl: null,
           storeId: null,
           version,
+          ...releaseFields,
           notes: provenanceNotes(title, method),
         });
         break;

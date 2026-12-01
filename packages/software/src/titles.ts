@@ -12,7 +12,8 @@ import type { CatalogueDeployment, CatalogueTitle } from "./schema.js";
  *   Blender MSI) are deliberately absent; their method points at the vendor page
  *   and says an administrator must supply the package.
  * - The catalogue never carries a SHA-256 or version. A vendor "latest" URL has
- *   neither, and a versioned URL would go stale the day it was written.
+ *   neither, and a versioned URL would go stale the day it was written. Concrete
+ *   macOS PKG releases live in the generated feed (`releases.ts`) instead.
  */
 
 const appStore = (
@@ -52,6 +53,26 @@ const appleUpload = (bundleId: string, url: string, note: string): CatalogueDepl
   url,
   bundleId,
   note,
+});
+
+/**
+ * A macOS PKG delivered only from the generated release feed.
+ *
+ * There is no static "latest" URL to fall back on: the feed supplies the
+ * version, exact download URL, SHA-256 and expected signing team. When the feed
+ * has never been refreshed and the bundled snapshot is missing, the method is
+ * visible but cannot be selected.
+ */
+const applePkgFeed = (bundleId: string, note?: string): CatalogueDeployment => ({
+  id: "macos-pkg",
+  platform: "apple",
+  target: "macos",
+  kind: "apple-pkg",
+  bundleId,
+  requiresRelease: true,
+  note:
+    note ??
+    "Installed from the signed vendor PKG recorded in the versioned catalogue feed. Mattrax pins the feed's SHA-256 and records the expected Developer ID team; a changed package fails the install instead of quietly replacing the pinned bytes.",
 });
 
 const windowsMsi = (
@@ -494,13 +515,16 @@ export const CATALOGUE_TITLES: ReadonlyArray<CatalogueTitle> = [
     name: "Microsoft OneDrive",
     vendor: "Microsoft",
     description:
-      "Microsoft's file sync client for iPhone, iPad and Android. Desktop OneDrive is installed by the Microsoft 365 Apps suite.",
+      "Microsoft's file sync client. The macOS desktop app is a standalone signed PKG; the Microsoft 365 Apps suite also installs it.",
     category: "utilities",
     aliases: ["onedrive", "ms onedrive", "file sync"],
     website: "https://www.microsoft.com/microsoft-365/onedrive",
-    platforms: ["ios", "ipados", "android", "web"],
+    platforms: ["macos", "ios", "ipados", "android", "web"],
     popularity: 75,
-    deployments: microsoftMobile("477537958", "com.microsoft.skydrive", "com.microsoft.skydrive"),
+    deployments: [
+      applePkgFeed("com.microsoft.OneDrive"),
+      ...microsoftMobile("477537958", "com.microsoft.skydrive", "com.microsoft.skydrive"),
+    ],
   },
   {
     id: "microsoft-onenote",
@@ -891,6 +915,7 @@ export const CATALOGUE_TITLES: ReadonlyArray<CatalogueTitle> = [
     notes:
       "VPN profiles and team credentials are provisioned in Nord's admin console; the installer alone does not enrol a device in a team.",
     deployments: [
+      applePkgFeed("com.nordvpn.macos"),
       vendorDownload(
         "macos",
         "apple",
@@ -1141,6 +1166,7 @@ export const CATALOGUE_TITLES: ReadonlyArray<CatalogueTitle> = [
     notes:
       "Unattended access and corporate licensing are configured in the TeamViewer Management Console. The installer alone does not assign a device to your company profile.",
     deployments: [
+      applePkgFeed("com.teamviewer.TeamViewer"),
       appleUpload(
         "com.teamviewer.TeamViewer",
         "https://download.teamviewer.com/download/TeamViewer.dmg",

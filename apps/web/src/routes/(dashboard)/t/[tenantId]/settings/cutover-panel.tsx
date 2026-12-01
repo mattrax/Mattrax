@@ -22,9 +22,10 @@ import {
 import { Input } from "@mattrax/ui";
 import { CircleAlert, CheckCircle2, Download, ShieldCheck } from "~/components/ui/app-icons";
 import { useNavigate } from "~/lib/navigation";
-import { enterprise, enterpriseKeys } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
 import type { CutoverPreflightSeverity } from "@mattrax/enterprise-domain/client";
-import type { TenantDetail } from "~/lib/enterprise";
+import type { TenantDetail } from "@mattrax/enterprise-domain/client";
 import { describeTenantJob, pollTenantJob, saveTenantJobArtifact } from "~/lib/tenant-job";
 import { useCan } from "~/lib/permissions";
 import { cn } from "~/lib/utils";
@@ -145,12 +146,9 @@ export default function CutoverPanel(props: { tenant: TenantDetail | undefined }
           audit: includeAudit(),
         },
       });
-      const job = await pollTenantJob(
-        tenantId(),
-        started.jobId,
-        setExportProgress,
-        { signal: beginJobPoll() },
-      );
+      const job = await pollTenantJob(tenantId(), started.jobId, setExportProgress, {
+        signal: beginJobPoll(),
+      });
 
       if (job.status !== "succeeded")
         throw new Error(job.lastError ?? "The cutover export did not complete.");
@@ -753,9 +751,9 @@ export default function CutoverPanel(props: { tenant: TenantDetail | undefined }
                     <Show when={importCreatedTenantId() && !importing()}>
                       {(created) => (
                         <p class="rounded-lg border border-warning/25 bg-warning/[0.07] px-3 py-2 text-xs text-warning-foreground">
-                          A new tenant ({created()}) was created, but the import did not
-                          finish. Review it before retrying; the job can be resumed from the
-                          same tenant if it is still queued.
+                          A new tenant ({created()}) was created, but the import did not finish.
+                          Review it before retrying; the job can be resumed from the same tenant if
+                          it is still queued.
                         </p>
                       )}
                     </Show>

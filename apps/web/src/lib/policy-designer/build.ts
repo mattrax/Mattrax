@@ -1,7 +1,7 @@
 import { Option, Schema } from "effect";
 import { admxInstallOmaUri, translateAdmxPolicy } from "@mattrax/enterprise-domain/admx";
 import type { AdmxElementKind, AdmxElementValue } from "@mattrax/enterprise-domain/admx";
-import { collectionProperties, Property as PropertySchema } from "./catalog";
+import { collectionProperties, Property as PropertySchema, valueKey } from "./catalog";
 import type { Collection, PlatformId, Property } from "./catalog";
 import { buildZip } from "./zip";
 
@@ -146,13 +146,7 @@ const uuid = () => crypto.randomUUID();
 
 const identifierSafe = (value: string) => value.replaceAll(/[^A-Za-z0-9._-]+/g, "-");
 
-/**
- * Windows vector/CSP settings are identified by OMA-URI, not just the key.
- * An ADMX policy delivers one payload to one OMA-URI, so its fields override
- * the key with their element id to stay individually addressable.
- */
-export const valueKey = (property: Property, platform: PlatformId) =>
-  property.valueKey ?? (platform === "windows" ? (property.address ?? property.key) : property.key);
+export { valueKey };
 
 const isEnvelope = (property: Property) => property.category === "Envelope";
 
@@ -174,11 +168,6 @@ const payloadValues = (selection: Selection) => {
   return values;
 };
 
-/**
- * Some catalogue entries declare a scalar default for a structured setting
- * (for example `0` on an array). Treat those as "no default" rather than
- * seeding a draft with a value that cannot be serialized.
- */
 const enumDomainKind = (property: Property): "boolean" | "number" | "string" => {
   const values = property.enum?.map((option) => option.value) ?? [];
 
@@ -216,6 +205,11 @@ const coerceEnumValue = (property: Property, value: PolicyValue): PolicyValue =>
   return value;
 };
 
+/**
+ * Some catalogue entries declare a scalar default for a structured setting
+ * (for example `0` on an array). Treat those as "no default" rather than
+ * seeding a draft with a value that cannot be serialized.
+ */
 export const catalogDefault = (property: Property): PolicyValue | undefined => {
   const value = property.defaultValue;
 

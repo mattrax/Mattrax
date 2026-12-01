@@ -33,6 +33,8 @@ export const SOFTWARE_COMPLIANCE_MAX_ANNUAL_COST_CENTS = 10_000_000_000;
 /** Bound on the tenant-wide compliance report's application rows. */
 export const SOFTWARE_COMPLIANCE_MAX_APPLICATIONS = 2_000;
 export const APPLICATION_USAGE_MAX_SECONDS_PER_APP = 86_400;
+/** The application name column is a varchar(255); truncate rather than reject. */
+export const APPLICATION_USAGE_MAX_NAME_LENGTH = 255;
 
 export const ApplicationUsagePlatform = Schema.Literals(["macos", "windows", "android"]);
 export type ApplicationUsagePlatform = typeof ApplicationUsagePlatform.Type;
@@ -54,7 +56,7 @@ export const APPLICATION_USAGE_CAPABILITIES: ReadonlyArray<ApplicationUsageCapab
     label: "macOS",
     reportsUsage: true,
     reason:
-      "The macOS usage ingestion contract is implemented, but no macOS sampler ships in this build. Reports contain only active seconds per bundle id per day, never window titles or document names. Usage stays unknown until a device actually reports.",
+      "The mattraxd agent samples the frontmost application every 15 seconds and reports active seconds per bundle id per day. It pauses while the screen is asleep or the user is idle, and never sends window titles or document names. Usage stays unknown until a device with agent credentials actually reports.",
   },
   {
     platform: "windows",
@@ -194,7 +196,10 @@ export const normaliseApplicationUsageReport = (
   const rows = new Map<string, ApplicationUsageUpsertRow>();
 
   for (const entry of payload.apps) {
-    const applicationId = entry.applicationId.trim();
+    // Bundle ids, MSI ProductCodes and Android packages are case-insensitive.
+    // Normalising here means a retry or a differently-cased report cannot
+    // create a second row that the case-insensitive MySQL key would reject.
+    const applicationId = entry.applicationId.trim().toLowerCase();
 
     if (!applicationId) return { problem: "An application id is required." };
 
@@ -204,7 +209,7 @@ export const normaliseApplicationUsageReport = (
     if (!Number.isFinite(entry.activeSeconds) || entry.activeSeconds < 0)
       return { problem: `${applicationId} reported an invalid active-seconds value.` };
 
-    const name = entry.name?.trim() || null;
+    const name = entry.name?.trim().slice(0, APPLICATION_USAGE_MAX_NAME_LENGTH) || null;
     const existing = rows.get(applicationId);
 
     rows.set(applicationId, {
@@ -397,6 +402,8 @@ export type ApplicationUsageSummary = {
   readonly platform: LicensedSoftwarePlatform | null;
   readonly deviceCount: number;
   readonly lastDay: string | null;
+  /** Foreground seconds in the same window; absent in older callers. */
+  readonly activeSeconds?: number;
 };
 
 export type LicensedSoftwareRecord = LicensedSoftwareNode & {
@@ -411,6 +418,8 @@ export type ApplicationComplianceRow = {
   readonly installedDevices: number;
   readonly usedLast30Days: number;
   readonly usedLast90Days: number;
+  /** Aggregate foreground seconds in the last 30 days. */
+  readonly activeSeconds: number;
   readonly lastUsedAt: string | null;
   readonly lastReportedAt: string | null;
   /** Usage is only meaningful on a platform that reports it. */
@@ -438,6 +447,8 @@ export type LicenceComplianceRow = {
   readonly seatsAvailable: number;
   readonly overBy: number;
   readonly status: LicenceComplianceStatus;
+  /** True only when this tenant reports usage and every match can report it. */
+  readonly usageReported: boolean;
   readonly renewalAt: string | null;
   readonly renewalDue: boolean;
   readonly annualCostCents: number | null;
@@ -490,6 +501,7 @@ export const LicenceComplianceRowSchema = Schema.Struct({
   seatsAvailable: Schema.Finite,
   overBy: Schema.Finite,
   status: LicenceComplianceStatus,
+  usageReported: Schema.Boolean,
   renewalAt: Schema.NullOr(Schema.String),
   renewalDue: Schema.Boolean,
   annualCostCents: Schema.NullOr(Schema.Finite),
@@ -507,6 +519,7 @@ export const ApplicationComplianceRowSchema = Schema.Struct({
   installedDevices: Schema.Finite,
   usedLast30Days: Schema.Finite,
   usedLast90Days: Schema.Finite,
+  activeSeconds: Schema.Finite,
   lastUsedAt: Schema.NullOr(Schema.String),
   lastReportedAt: Schema.NullOr(Schema.String),
   usageReported: Schema.Boolean,
@@ -734,6 +747,7 @@ export const buildSoftwareComplianceReport = (
       seatsAvailable: Math.max(0, licence.seatsOwned - installedDevices),
       overBy: Math.max(0, installedDevices - licence.seatsOwned),
       status,
+      usageReported: usageObserved,
       renewalAt: licence.renewalAt,
       renewalDue: renewalDue(licence.renewalAt, input.now),
       annualCostCents: licence.annualCostCents,
@@ -758,9 +772,14 @@ export const buildSoftwareComplianceReport = (
           usage30.get(usageKey(app.applicationId, app.platform))?.deviceCount ?? 0,
         usedLast90Days:
           usage90.get(usageKey(app.applicationId, app.platform))?.deviceCount ?? 0,
+        activeSeconds:
+          usage30.get(usageKey(app.applicationId, app.platform))?.activeSeconds ?? 0,
         lastUsedAt: app.lastDay,
         lastReportedAt: app.lastReportedAt?.toISOString() ?? null,
-        usageReported: installedApplicationUsageCapability(app)?.reportsUsage ?? false,
+        usageReported:
+          input.usageEnabled &&
+          input.devicesReportingUsage > 0 &&
+          (installedApplicationUsageCapability(app)?.reportsUsage ?? false),
         licence: {
           id: licence.id,
           name: licence.name,
@@ -803,9 +822,16 @@ export const buildSoftwareComplianceReport = (
         app.platform === null
           ? 0
           : (usage90.get(usageKey(app.applicationId, app.platform))?.deviceCount ?? 0),
+      activeSeconds:
+        app.platform === null
+          ? 0
+          : (usage30.get(usageKey(app.applicationId, app.platform))?.activeSeconds ?? 0),
       lastUsedAt: app.lastDay,
       lastReportedAt: app.lastReportedAt?.toISOString() ?? null,
-      usageReported: platformCapability?.reportsUsage ?? false,
+      usageReported:
+        input.usageEnabled &&
+        input.devicesReportingUsage > 0 &&
+        (platformCapability?.reportsUsage ?? false),
       licence: null,
     });
   }
@@ -884,8 +910,8 @@ export const softwareComplianceCsv = (report: SoftwareComplianceReport): string 
       row.licenseMetric,
       row.seatsOwned,
       row.installedDevices,
-      row.usedLast30Days,
-      row.usedLast90Days,
+      row.usageReported ? row.usedLast30Days : null,
+      row.usageReported ? row.usedLast90Days : null,
       row.seatsAvailable,
       row.overBy,
       row.status,
@@ -893,7 +919,7 @@ export const softwareComplianceCsv = (report: SoftwareComplianceReport): string 
       row.renewalDue ? "yes" : "no",
       row.annualCostCents,
       row.currency,
-      row.lastUsedAt,
+      row.usageReported ? row.lastUsedAt : null,
       row.countBasis,
       row.notes,
     ]

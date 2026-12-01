@@ -4,15 +4,15 @@ import { rootCommand } from "../global.ts";
 import type { GlobalFlags } from "../global.ts";
 import { line, formatJson } from "../output.ts";
 import { CliRuntime } from "../runtime.ts";
+import { CliFailure } from "../failure.ts";
 import {
-  CliFailure,
   configPath,
   environmentValue,
-  redactToken,
   removeStoredSettings,
   requireToken,
   writeStoredSettings,
 } from "../settings.ts";
+import { redactToken } from "../redact.ts";
 import { resolveTenantId } from "./shared.ts";
 
 const login = Command.make(
