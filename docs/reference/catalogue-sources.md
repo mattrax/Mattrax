@@ -93,6 +93,44 @@ This is a curated catalogue, not a wholesale import:
 - Tests validate the schema and every compiled platform artefact; adding an application is
   a data edit.
 
+
+## macOS third-party releases
+
+**Sources:**
+
+- [Homebrew Cask API](https://formulae.brew.sh/api/cask/) — one JSON document per cask at
+  `https://formulae.brew.sh/api/cask/<token>.json`.
+- [Installomator labels](https://github.com/Installomator/Installomator) — `fragments/labels/*.sh`
+  on `main`.
+
+Homebrew supplies the concrete release facts: `version`, `url`, `sha256`, `artifacts` (a `pkg`
+or `app` artifact plus uninstall hints), `depends_on.macos`, `auto_updates`, deprecation state
+and `tap_git_head`. The API is public and needs no authentication. Homebrew is BSD-2-Clause
+licensed. Individual casks describe third-party packages; the catalogue redistributes a small
+structured subset (version, URL, digest, identifiers), not the packages themselves.
+
+Homebrew has no signing identity. Installomator labels publish `expectedTeamID` for the app, so
+the generator fetches the curated label and records it. Installomator is Apache-2.0 licensed.
+A label that cannot be fetched leaves the release without a team id; it stays visible but is not
+offered for a new install until the identity is available.
+
+The curated mapping (cask token, label, title id, method id, bundle id) lives in
+`packages/software/src/releases.ts`. Version, URL and digest are never hand-written. Regenerate
+the bundled snapshot with:
+
+```bash
+pnpm catalog:macos
+```
+
+The script refuses to write an empty feed. The scheduled job fetches the same sources in the
+Worker and writes `catalogue_release` / `catalogue_feed_run`; the bundled module is the offline
+fallback. A live refresh is best-effort per cask: a failed fetch is recorded and leaves the last
+known release in place rather than withdrawing it.
+
+Only PKG releases with a real SHA-256 and expected team id are installable. DMG/ZIP artifacts,
+`no_check` digests, deprecated/disabled casks and releases without an identity are displayed with
+the reason and refused by the add flow.
+
 ## Licensing summary
 
 | Platform | Upstream licence             | Notes                                            |
@@ -100,6 +138,7 @@ This is a curated catalogue, not a wholesale import:
 | Apple    | MIT                          | Safe to redistribute with attribution.           |
 | Android  | Google APIs Terms of Service | Public discovery document; follow the API terms. |
 | Windows  | Not declared by the mirror   | Microsoft Graph output; licensing needs review.  |
+| macOS releases | Homebrew BSD-2-Clause; Installomator Apache-2.0 | Structured release metadata only. |
 
 The sync code itself is part of this repository. The generated JSON keeps the upstream
 source URL and revision in `manifest.json` so provenance travels with the data.

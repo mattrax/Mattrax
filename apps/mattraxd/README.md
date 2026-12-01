@@ -7,6 +7,11 @@ command that runs a shell script, Windows MDM has no arbitrary-script CSP
 Management API has no script command. `mattraxd` closes that gap for Apple and
 Windows and posts one signed result per run back to Mattrax.
 
+A script body is either a shell script or TypeScript. TypeScript is compiled and
+validated on the server when the script is saved; the device receives JavaScript
+and runs it in an embedded engine. Both languages share delivery, triggers,
+timeouts, redaction, output caps and the result contract.
+
 The Swift implementation this replaces lived in `macos/Sources/main.swift` until
 1.0. The Rust crate is now the only implementation; `scripts/build-macos.sh`
 builds it and packages the same payload layout.
@@ -91,6 +96,7 @@ runtime command explicitly:
 | `mattraxd update --channel stable\|latest [--check] [--restart] [--force]` | public | Self-update from a signed release manifest. |
 | `mattraxd agent run` | hidden | The daemon loop (30 second ticks). The launchd invocation. |
 | `mattraxd agent once` | hidden | Evaluate every script trigger once and exit. |
+| `mattraxd agent js` | hidden | Run a compiled TypeScript body from stdin. The daemon re-executes itself for a `typescript` script so the normal timeout, output cap and run-as path apply. |
 | `mattraxd run`, `mattraxd once` | hidden | 1.0 compatibility aliases. A device updated in place keeps its old plist until the next pkg install, so these must keep working. |
 | `mattraxd` (no command) | hidden default | Same as `agent run`, kept so an old plist or operator habit keeps working. |
 
@@ -320,6 +326,45 @@ The server re-applies the 64 KiB per-stream cap, redacts environment values
 marked secret, stores the result and writes one `script.run_completed` or
 `script.run_failed` entry to the device timeline.
 
+## TypeScript scripts
+
+A `typescript` script is one file. The server parses it with the TypeScript
+grammar, rejects syntax errors and unsupported constructs with a line/column
+message, erases type-only syntax and stores the compiled JavaScript next to the
+source. The source is what the operator edits; the compiled output is what the
+profile or agent sync delivers. Server-side compilation is syntax validation and
+type erasure, not a full type check; install `@mattrax/scripts` in a local
+project and run `tsc` for editor and CI type checking.
+
+The embedded runtime is Boa. The daemon runs it as a short-lived child process
+(`mattraxd agent js`) rather than inside the daemon loop, so:
+
+- the configured timeout sends SIGTERM and then SIGKILL to the runtime exactly
+  as it does for a shell;
+- a `user` script still goes through `launchctl asuser`, and a `root` script
+  needs the daemon to be elevated;
+- stdout/stderr are capped and redacted by the same result path;
+- a runtime panic cannot take the supervisor down.
+
+The host surface is deliberately small:
+
+| Global | Behaviour |
+| --- | --- |
+| `console.log/info/debug` | Append a line to stdout. |
+| `console.warn/error` | Append a line to stderr. |
+| `mattrax.env` | Read-only map of the script environment plus `MATTRAX_TRIGGER_TYPE`, `MATTRAX_SCRIPT_ID` and `MATTRAX_RUN_AS`. |
+| `mattrax.scriptId`, `mattrax.trigger`, `mattrax.runAs` | Metadata about the run. |
+| `mattrax.exit(code)` | Finish with that exit code (masked to 8 bits, like an OS exit status). |
+
+There is no `fetch`, filesystem, process-spawning, timer or module API, and the
+body cannot import modules. A script that throws exits 1 and the exception text
+is written to stderr. Object arguments to `console` are encoded as JSON so
+attribute collection can print `JSON.stringify(...)` or an object directly.
+
+Output remains the contract: print one value per line (or a JSON object keyed by
+attribute key) for device attributes. A TypeScript script cannot run a shell
+command; use a shell script for that.
+
 ## State and privacy
 
 - `/var/lib/mattrax/mattraxd-state.json` holds executed manual run ids, trigger
@@ -332,4 +377,6 @@ marked secret, stores the result and writes one `script.run_completed` or
   no console user is logged in (with a reason in the result).
 - Captured output is capped at 64 KiB per stream. A timed-out script receives
   SIGTERM (as before) and, after a five second grace period, SIGKILL so a body
-  that ignores SIGTERM cannot wedge the daemon.
+  that ignores SIGTERM cannot wedge the daemon. The TypeScript runtime is a
+  child process, so the same deadline applies to a runaway program; the engine
+  also has a loop-iteration limit as a fast backstop.

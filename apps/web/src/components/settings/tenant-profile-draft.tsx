@@ -2,8 +2,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { validateTenantBranding } from "@mattrax/enterprise-domain/client";
 import { createContext, createEffect, createMemo, createSignal, useContext } from "solid-js";
 import type { Accessor, Setter } from "solid-js";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
-import type { MeResponse, TenantDetail } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
+import type { MeResponse, TenantDetail } from "@mattrax/enterprise-domain/client";
 import { combineRestores, optimisticUpdate } from "~/lib/optimistic";
 import { useCan } from "~/lib/permissions";
 import { rememberTenantAlias } from "~/lib/tenant";
@@ -23,6 +25,7 @@ type Profile = {
   brandColor: string;
   appStoreRegion: string;
   autoUnlink: boolean;
+  appleWatchEnrollmentEnabled: boolean;
 };
 
 export type TenantProfileDraft = {
@@ -44,6 +47,8 @@ export type TenantProfileDraft = {
   readonly setAppStoreRegion: Setter<string>;
   readonly autoUnlink: Accessor<boolean>;
   readonly setAutoUnlink: Setter<boolean>;
+  readonly appleWatchEnrollmentEnabled: Accessor<boolean>;
+  readonly setAppleWatchEnrollmentEnabled: Setter<boolean>;
   readonly brandingErrors: Accessor<ReturnType<typeof validateTenantBranding>>;
   readonly hasBrandingErrors: Accessor<boolean>;
   readonly validationProblem: Accessor<string | null>;
@@ -92,6 +97,7 @@ export function createTenantProfileDraft(tenantId: string): TenantProfileDraft {
   const [brandColor, setBrandColor] = createSignal("");
   const [appStoreRegion, setAppStoreRegion] = createSignal("");
   const [autoUnlink, setAutoUnlink] = createSignal(false);
+  const [appleWatchEnrollmentEnabled, setAppleWatchEnrollmentEnabled] = createSignal(false);
   const [baseline, setBaseline] = createSignal<Profile | null>(null);
   const [seeded, setSeeded] = createSignal(false);
   const [saved, setSaved] = createSignal(false);
@@ -106,6 +112,7 @@ export function createTenantProfileDraft(tenantId: string): TenantProfileDraft {
     brandColor: brandColor(),
     appStoreRegion: appStoreRegion().trim().toUpperCase(),
     autoUnlink: autoUnlink(),
+    appleWatchEnrollmentEnabled: appleWatchEnrollmentEnabled(),
   });
 
   createEffect(
@@ -122,6 +129,7 @@ export function createTenantProfileDraft(tenantId: string): TenantProfileDraft {
       setBrandColor(data.brandColor ?? "");
       setAppStoreRegion(data.appStoreRegion ?? "");
       setAutoUnlink(data.autoUnlinkUnavailableApplications ?? false);
+      setAppleWatchEnrollmentEnabled(data.appleWatchEnrollmentEnabled ?? false);
       // Build the baseline from the row rather than reading the signals that
       // were just written: this keeps the seed independent of effect scheduling.
       setBaseline({
@@ -133,6 +141,7 @@ export function createTenantProfileDraft(tenantId: string): TenantProfileDraft {
         brandColor: data.brandColor ?? "",
         appStoreRegion: data.appStoreRegion ?? "",
         autoUnlink: data.autoUnlinkUnavailableApplications ?? false,
+        appleWatchEnrollmentEnabled: data.appleWatchEnrollmentEnabled ?? false,
       });
       setSeeded(true);
     },
@@ -171,7 +180,8 @@ export function createTenantProfileDraft(tenantId: string): TenantProfileDraft {
       supportEmail() !== (current.supportEmail ?? "") ||
       brandColor() !== (current.brandColor ?? "") ||
       appStoreRegion().trim().toUpperCase() !== (current.appStoreRegion ?? "") ||
-      autoUnlink() !== savedAutoUnlink(current)
+      autoUnlink() !== savedAutoUnlink(current) ||
+      appleWatchEnrollmentEnabled() !== (current.appleWatchEnrollmentEnabled ?? false)
     );
   };
 
@@ -193,6 +203,7 @@ export function createTenantProfileDraft(tenantId: string): TenantProfileDraft {
         brandColor: brandColor() || null,
         appStoreRegion: appStoreRegion().trim().toUpperCase() || null,
         autoUnlinkUnavailableApplications: autoUnlink(),
+        appleWatchEnrollmentEnabled: appleWatchEnrollmentEnabled(),
       }),
     onMutate: async () => {
       const patch = {
@@ -204,6 +215,7 @@ export function createTenantProfileDraft(tenantId: string): TenantProfileDraft {
         brandColor: brandColor() || null,
         appStoreRegion: appStoreRegion().trim().toUpperCase() || null,
         autoUnlinkUnavailableApplications: autoUnlink(),
+        appleWatchEnrollmentEnabled: appleWatchEnrollmentEnabled(),
       };
       const organizationId = tenantQuery.data?.id;
 
@@ -275,6 +287,7 @@ export function createTenantProfileDraft(tenantId: string): TenantProfileDraft {
     setBrandColor(current.brandColor ?? "");
     setAppStoreRegion(current.appStoreRegion ?? "");
     setAutoUnlink(savedAutoUnlink(current));
+    setAppleWatchEnrollmentEnabled(current.appleWatchEnrollmentEnabled ?? false);
     setSaved(false);
     setSlugConfirmOpen(false);
   };
@@ -298,6 +311,8 @@ export function createTenantProfileDraft(tenantId: string): TenantProfileDraft {
     setAppStoreRegion,
     autoUnlink,
     setAutoUnlink,
+    appleWatchEnrollmentEnabled,
+    setAppleWatchEnrollmentEnabled,
     brandingErrors,
     hasBrandingErrors,
     validationProblem,

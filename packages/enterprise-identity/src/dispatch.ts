@@ -358,6 +358,7 @@ export const DISPATCH_DESCRIPTORS = {
 
   // management.write ----------------------------------------------
   assignAppleBusinessManagerDevice: tenant("management.write"),
+  assignVppUsers: tenant("management.write"),
   assignAutopilotProfile: tenant("management.write"),
   createAndroidSignup: tenant("management.write"),
   createAutopilotProfile: tenant("management.write"),
@@ -371,6 +372,7 @@ export const DISPATCH_DESCRIPTORS = {
   installVppAsset: tenant("management.write"),
   patchTenantAndroid: tenant("management.write"),
   releaseVppAsset: tenant("management.write"),
+  releaseVppUsers: tenant("management.write"),
   syncAppleBusinessManager: tenant("management.write"),
   syncAutopilotDevices: tenant("management.write"),
   syncTenantAndroid: tenant("management.write"),

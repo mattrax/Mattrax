@@ -2,9 +2,13 @@
 
 import { render } from "@solidjs/web";
 import { Button, Input } from "@mattrax/ui";
-import { createSignal, flush } from "solid-js";
-import { afterEach, describe, expect, it } from "vitest";
-import PagedPicker, { createPickerOptionIndex, mergePickerOptions } from "./paged-picker";
+import { createRoot, createSignal, flush } from "solid-js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import PagedPicker, {
+  createDebouncedSignal,
+  createPickerOptionIndex,
+  mergePickerOptions,
+} from "./paged-picker";
 import type { PickerOption } from "./paged-picker";
 
 let dispose: (() => void) | undefined;
@@ -50,6 +54,39 @@ describe("mergePickerOptions", () => {
     const merged = mergePickerOptions([option("device-1")], new Set(["device-1"]), new Map());
 
     expect(merged.map((row) => row.id)).toEqual(["device-1"]);
+  });
+});
+
+describe("createDebouncedSignal", () => {
+  it("keeps the initial value synchronous and delays later changes", async () => {
+    vi.useFakeTimers();
+
+    try {
+      const [source, setSource] = createSignal("first");
+      let dispose!: () => void;
+      const value = createRoot((rootDispose) => {
+        dispose = rootDispose;
+
+        return createDebouncedSignal(source, 50);
+      });
+
+      expect(value()).toBe("first");
+
+      setSource("second");
+      flush();
+      expect(value()).toBe("first");
+
+      await vi.advanceTimersByTimeAsync(49);
+      expect(value()).toBe("first");
+
+      await vi.advanceTimersByTimeAsync(1);
+      flush();
+      expect(value()).toBe("second");
+
+      dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

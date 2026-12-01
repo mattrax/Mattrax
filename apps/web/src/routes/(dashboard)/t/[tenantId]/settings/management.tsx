@@ -6,8 +6,8 @@ import SectionTabs from "~/components/settings/section-tabs";
 
 /**
  * Management is split by operating system so each page only shows the
- * integrations for the fleet it describes. All three share `management.read`
- * for now; splitting the permission is a separate decision.
+ * integrations for the fleet it describes. All three require `management.read`;
+ * the contract defines no per-platform management permission.
  */
 const tabs = [
   { id: "apple", label: "Apple" },

@@ -1,6 +1,6 @@
-export {
-  handleMcpRequest as DELETE,
-  handleMcpRequest as GET,
-  handleMcpRequest as OPTIONS,
-  handleMcpRequest as POST,
-} from "~/server/mcp";
+import { handleMcpRequest } from "~/server/mcp";
+
+export const DELETE = handleMcpRequest;
+export const GET = handleMcpRequest;
+export const OPTIONS = handleMcpRequest;
+export const POST = handleMcpRequest;

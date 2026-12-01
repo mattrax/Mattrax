@@ -4,7 +4,7 @@ import { createEffect, For, Show } from "solid-js";
 import { Badge } from "@mattrax/ui";
 import { CircleAlert } from "~/components/ui/app-icons";
 import DocumentationLink from "~/components/mdm/documentation-link";
-import { enterprise } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import { applePayloadDocumentationUrl } from "~/lib/policy-designer/documentation";
 
@@ -120,9 +120,7 @@ export default function MobileconfigPreview(props: { content: string }) {
           </Show>
           <div class="flex items-center justify-between gap-2">
             <h4 class="text-xs font-semibold text-foreground">Payloads</h4>
-            <Badge variant="secondary">
-              {rows().length} payloads
-            </Badge>
+            <Badge variant="secondary">{rows().length} payloads</Badge>
           </div>
           <Show
             when={rows().length > 0}
@@ -134,9 +132,7 @@ export default function MobileconfigPreview(props: { content: string }) {
                   <div class="space-y-1 bg-muted/10 px-3 py-2.5 text-xs">
                     <div class="flex flex-wrap items-center gap-2">
                       <Show when={item.category}>
-                        <Badge variant="outline">
-                          {item.category}
-                        </Badge>
+                        <Badge variant="outline">{item.category}</Badge>
                       </Show>
                       <span class="font-medium text-foreground">
                         {item.displayName ?? item.type ?? "Payload"}

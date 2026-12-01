@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Effect, Option, Schema } from "effect";
 import { bytesToBase64Url, Crypto, CryptoError } from "@mattrax/crypto";
 
 /**
@@ -230,6 +230,116 @@ export const verifyAppleAssetToken = async (
   };
 
   return (await verify(secret, assetMessage(context), signature)) ? context : null;
+};
+
+/**
+ * Apple Watch pairing tokens.
+ *
+ * Apple leaves the `com.apple.watch.pairing` token format to the MDM server:
+ * the phone hands the watch a value, and the same server verifies it when the
+ * watch retries enrolment. Mattrax signs a short-lived, phone-bound payload
+ * with the deployment secret. The security token Apple puts in the
+ * `ErrorCodePairingTokenMissing` response is covered by the signature, so a
+ * token minted for one pairing attempt cannot be replayed for another.
+ */
+export type AppleWatchPairingTokenContext = {
+  readonly phoneUdid: string;
+  readonly watchUdid: string;
+  readonly securityToken: string;
+  /** Unix seconds after which the pairing token is rejected. */
+  readonly expiresAt: number;
+};
+
+/** Watches retry enrolment promptly; a short window limits a leaked token. */
+export const APPLE_WATCH_PAIRING_TOKEN_TTL_SECONDS = 10 * 60;
+
+export const appleWatchPairingTokenExpiresAt = (now: number = Date.now()): number =>
+  Math.floor(now / 1000) + APPLE_WATCH_PAIRING_TOKEN_TTL_SECONDS;
+
+const AppleWatchPairingTokenSchema = Schema.Struct({
+  phoneUdid: Schema.String,
+  watchUdid: Schema.String,
+  securityToken: Schema.String,
+  expiresAt: Schema.Number,
+});
+
+const watchPairingMessage = (context: AppleWatchPairingTokenContext): string =>
+  [
+    "watch-pairing",
+    "v1",
+    context.phoneUdid,
+    context.watchUdid,
+    context.securityToken,
+    String(context.expiresAt),
+  ].join("\u0000");
+
+export const signAppleWatchPairingToken = (
+  secret: string,
+  context: AppleWatchPairingTokenContext,
+): Promise<string> => {
+  if (!Number.isSafeInteger(context.expiresAt) || context.expiresAt <= 0)
+    throw new Error("Watch pairing token expiry must be a positive Unix timestamp");
+
+  const payload = bytesToBase64Url(encoder.encode(JSON.stringify(context)));
+
+  return sign(secret, watchPairingMessage(context)).then(
+    (signature) => `${payload}.${signature}`,
+  );
+};
+
+export const signAppleWatchPairingTokenEffect = (
+  secret: string,
+  context: AppleWatchPairingTokenContext,
+): Effect.Effect<string, CryptoError> => {
+  if (!Number.isSafeInteger(context.expiresAt) || context.expiresAt <= 0)
+    return Effect.fail(
+      new CryptoError({ message: "Watch pairing token expiry must be a positive Unix timestamp" }),
+    );
+
+  const payload = bytesToBase64Url(encoder.encode(JSON.stringify(context)));
+
+  return signEffect(secret, watchPairingMessage(context)).pipe(
+    Effect.map((signature) => `${payload}.${signature}`),
+  );
+};
+
+/** Verify a pairing token, returning the covered context or null. */
+export const verifyAppleWatchPairingToken = async (
+  secret: string,
+  token: string,
+  expected: { readonly watchUdid?: string; readonly phoneUdid?: string },
+  now: number = Date.now(),
+): Promise<AppleWatchPairingTokenContext | null> => {
+  const separator = token.indexOf(".");
+  const encodedPayload = separator === -1 ? token : token.slice(0, separator);
+  const signature = separator === -1 ? "" : token.slice(separator + 1);
+
+  if (encodedPayload.length === 0 || signature.length === 0 || signature.includes("."))
+    return null;
+
+  const payload = fromBase64Url(encodedPayload);
+
+  if (payload === null) return null;
+
+  let decoded: unknown;
+
+  try {
+    decoded = JSON.parse(payload);
+  } catch {
+    return null;
+  }
+
+  const context = Option.getOrUndefined(
+    Schema.decodeUnknownOption(AppleWatchPairingTokenSchema)(decoded),
+  );
+
+  if (!context) return null;
+
+  if (!Number.isSafeInteger(context.expiresAt) || context.expiresAt * 1000 <= now) return null;
+  if (expected.watchUdid !== undefined && context.watchUdid !== expected.watchUdid) return null;
+  if (expected.phoneUdid !== undefined && context.phoneUdid !== expected.phoneUdid) return null;
+
+  return (await verify(secret, watchPairingMessage(context), signature)) ? context : null;
 };
 
 export const verifyAppleAssetTokenEffect = (

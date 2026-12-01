@@ -239,7 +239,7 @@ export const readBoundedBody = (
 /** Apple follows at most three same-domain hops during discovery. */
 export const APPLE_BYOD_DISCOVERY_MAX_HOPS = 3;
 
-/** A hanging discovery endpoint must fail the test, not the request. */
+/** Upper bound for one discovery request, so a hanging endpoint fails with a timeout. */
 export const APPLE_BYOD_DISCOVERY_TIMEOUT_MS = 5_000;
 
 /**

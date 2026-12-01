@@ -8,10 +8,11 @@ const enrollmentSsrTests = [
   "src/components/enrollment/enrollment-states.test.ts",
 ];
 
-// Fake clocks leak through a shared module graph, so these files keep their
-// own worker environment. The list is derived from source; everything else
-// injects dependencies through Effect layers.
-const mockedTests = isolatedTestFiles
+// Tests that pin the clock or replace process globals leak through a shared
+// module graph, so these files keep their own worker environment. The list is
+// derived from source; everything else injects dependencies through Effect
+// layers.
+const isolatedWebTests = isolatedTestFiles
   .filter((file) => file.startsWith("apps/web/"))
   .map((file) => file.slice("apps/web/".length));
 
@@ -66,7 +67,7 @@ export default defineConfig({
           name: "web",
           environment: "node",
           include: ["src/**/*.test.{ts,tsx}"],
-          exclude: [...enrollmentSsrTests, ...mockedTests],
+          exclude: [...enrollmentSsrTests, ...isolatedWebTests],
         },
       },
       {
@@ -80,7 +81,7 @@ export default defineConfig({
           name: "web-isolated",
           environment: "node",
           isolate: true,
-          include: mockedTests,
+          include: isolatedWebTests,
         },
       },
     ],

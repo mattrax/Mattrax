@@ -1,4 +1,4 @@
-import type { TenantAccount } from "~/lib/enterprise";
+import type { TenantAccount } from "@mattrax/enterprise-domain/client";
 
 /** Owner authority is the built-in role only, never a custom-role delegation. */
 export const isBuiltInOwnerUser = (account: { role: string; roleId?: string | null }): boolean =>

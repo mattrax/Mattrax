@@ -6,7 +6,7 @@ import { Page, PageHeader, QueryError } from "~/components/mdm/common";
 import TimeHoverCard from "~/components/time-hover-card";
 import DashboardReportsPanel from "~/components/dashboard/reports";
 import { Button } from "@mattrax/ui";
-import { enterpriseQueries } from "~/lib/enterprise";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
 import { preloadPageWithPermissions } from "~/lib/route-preload";
 import { queryClient } from "~/lib/query-client";
 import { routes } from "~/lib/routes";

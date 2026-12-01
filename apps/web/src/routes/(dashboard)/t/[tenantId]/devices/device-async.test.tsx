@@ -12,11 +12,9 @@ import { flush } from "solid-js";
 import { Option, Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DeviceRow } from "@mattrax/enterprise-domain/client";
-import {
-  enterprise as realEnterprise,
-  enterpriseKeys,
-  enterpriseQueries as realEnterpriseQueries,
-} from "~/lib/enterprise";
+import { enterprise as realEnterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries as realEnterpriseQueries } from "~/lib/enterprise/queries";
 import { asFake, recorder } from "../../../../../../../../packages/config/testing/recorder.ts";
 import DeviceDetailPage from "./[deviceId]";
 import DevicesPage from "./index";
@@ -296,6 +294,21 @@ const makeDeps = (): DevicePageDeps =>
         settled(enterpriseKeys.deviceUsers(tenantId, deviceId), { users: [] }),
       directory: (tenantId: string | undefined) =>
         settled(enterpriseKeys.directory(tenantId), { users: [], groups: [] }),
+      vppAssignments: (tenantId: string | undefined) =>
+        settled(enterpriseKeys.vppAssignments(tenantId), {
+          assignments: [
+            {
+              deviceId: "dv_device-apple",
+              serial: "SERIAL-apple",
+              adamId: "361309726",
+              state: "assigned",
+              eventId: null,
+              lastError: null,
+              updatedAt: at,
+            },
+          ],
+          userAssignments: [],
+        }),
       searchUsers: (
         tenantId: string | undefined,
         query: Parameters<typeof realEnterpriseQueries.searchUsers>[1] = {},
@@ -871,6 +884,7 @@ describe("device detail async boundary", () => {
         expect(host.querySelector('[aria-label="Sync device now"]')).not.toBeNull();
       });
       expect(host.textContent).toContain("Device inventory");
+      if (platform.proto === "apple") expect(host.textContent).toContain("Apps & Books licences");
       expect(host.textContent).toContain("Health");
       expect(host.textContent).toContain("Healthy");
       expect(host.textContent).toContain("Remote actions");

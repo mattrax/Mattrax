@@ -2,7 +2,8 @@
 import { QueryClient, QueryObserver } from "@tanstack/solid-query";
 import { describe, expect, it } from "vitest";
 import { recorder } from "../../../../packages/config/testing/recorder.ts";
-import { enterprise, enterpriseQueries } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
 
 describe("enterprise query options", () => {
   it("does not refetch a preloaded key when the route mounts", async () => {

@@ -17,7 +17,12 @@ import {
   UsersRound,
 } from "~/components/ui/app-icons";
 import { healthLabel } from "~/lib/device-health";
-import type { DeviceRow, GroupRow, PolicyRow, TenantAccount } from "~/lib/enterprise";
+import type {
+  DeviceRow,
+  GroupRow,
+  PolicyRow,
+  TenantAccount,
+} from "@mattrax/enterprise-domain/client";
 import {
   isPolicyEnabled,
   policyDeliveryPresentation,
@@ -162,10 +167,7 @@ function Header(props: {
         </p>
         <Show when={props.subtitle}>
           {(subtitle) => (
-            <p
-              class="mt-1 truncate text-xs leading-4 text-muted-foreground"
-              title={subtitle()}
-            >
+            <p class="mt-1 truncate text-xs leading-4 text-muted-foreground" title={subtitle()}>
               {subtitle()}
             </p>
           )}

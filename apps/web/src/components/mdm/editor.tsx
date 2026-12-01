@@ -8,13 +8,13 @@ import {
   createSignal,
   For,
   Match,
-  onSettled,
   Show,
   Switch,
 } from "solid-js";
+import { createEventListener } from "@solid-primitives/event-listener";
 import { ErrorText, Page, PageHeader, Panel, QueryError } from "~/components/mdm/common";
 import DocumentationLink from "~/components/mdm/documentation-link";
-import { NativeSelect , Checkbox } from "@mattrax/ui";
+import { NativeSelect, Checkbox } from "@mattrax/ui";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
 import { ChevronDown, Plus } from "~/components/ui/app-icons";
@@ -23,7 +23,8 @@ import { CertificateEditor, MailEditor } from "~/components/mdm/policy-certifica
 import StaleWriteBanner from "~/components/stale-write-banner";
 import { toast } from "~/components/toast";
 import { chord, useCommands } from "~/lib/commands";
-import { enterprise, enterpriseKeys } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import { optimisticallyPatchItem } from "~/lib/optimistic";
 import {
@@ -305,15 +306,13 @@ export default function PolicyConfigurationEditor() {
     },
   ]);
 
-  onSettled(() => {
-    const handler = (event: KeyboardEvent) => {
+  createEventListener(
+    () => (typeof window === "undefined" ? undefined : window),
+    "keydown",
+    (event: KeyboardEvent) => {
       if (event.key === "Escape" && canEdit()) cancel();
-    };
-
-    window.addEventListener("keydown", handler);
-
-    return () => window.removeEventListener("keydown", handler);
-  });
+    },
+  );
 
   return (
     <Page wide>
@@ -395,11 +394,7 @@ export default function PolicyConfigurationEditor() {
           description={sectionDescription(active())}
           actions={
             <Show when={dirty()}>
-              <Badge
-                variant="warning"
-              >
-                Unsaved
-              </Badge>
+              <Badge variant="warning">Unsaved</Badge>
             </Show>
           }
         >
@@ -648,9 +643,7 @@ function DeviceSection(props: {
       <label class="flex items-center justify-between gap-4 rounded-lg border border-border bg-muted/15 p-3 text-xs transition-colors hover:bg-muted/30">
         <span>
           <strong class="block font-medium text-foreground">Allow camera</strong>
-          <span class="text-xs text-muted-foreground">
-            Disable the camera on managed devices.
-          </span>
+          <span class="text-xs text-muted-foreground">Disable the camera on managed devices.</span>
         </span>
         <Checkbox
           class="size-4 shrink-0"
@@ -807,8 +800,8 @@ function CustomSection(props: {
           <p class="text-xs font-medium text-foreground">Existing profiles</p>
           <p class="mt-0.5 text-xs leading-relaxed text-muted-foreground">
             Signed profiles keep their signature and deploy byte-for-byte. User-scoped profiles must
-            declare <code class="font-mono text-xs">PayloadScope User</code> and are delivered
-            on the Apple user channel; device-scoped profiles stay on the device channel.
+            declare <code class="font-mono text-xs">PayloadScope User</code> and are delivered on
+            the Apple user channel; device-scoped profiles stay on the device channel.
           </p>
         </div>
         <DocumentationLink
@@ -840,11 +833,7 @@ function CustomSection(props: {
                     </span>
                     <ScopeSelect kind={kind} scopes={props.scopes} setScope={props.setScope} />
                     <Show when={profile.signed}>
-                      <Badge
-                        variant="success"
-                      >
-                        Signed · read-only
-                      </Badge>
+                      <Badge variant="success">Signed · read-only</Badge>
                     </Show>
                     <Show when={profile.signed}>
                       <Button
@@ -879,9 +868,7 @@ function CustomSection(props: {
                       }
                     >
                       <label class="space-y-1.5">
-                        <span class="text-xs font-medium text-foreground/90">
-                          Profile plist
-                        </span>
+                        <span class="text-xs font-medium text-foreground/90">Profile plist</span>
                         <textarea
                           class={`${textareaClass} min-h-56 font-mono text-xs leading-relaxed`}
                           value={decodeText(profile.content)}
@@ -929,7 +916,9 @@ function VariableHints(props: {
           Policy variables{" "}
           <span class="font-normal text-muted-foreground">(resolved per device at delivery)</span>
         </span>
-        <span class="disclosure-chevron ml-auto text-muted-foreground"><ChevronDown class="size-3.5 shrink-0" /></span>
+        <span class="disclosure-chevron ml-auto text-muted-foreground">
+          <ChevronDown class="size-3.5 shrink-0" />
+        </span>
       </summary>
       <Show
         when={!props.loading}
@@ -939,12 +928,8 @@ function VariableHints(props: {
           <For each={props.variables}>
             {(variable) => (
               <li class="min-w-0">
-                <code class="break-all font-mono text-xs text-foreground">
-                  {variable.name}
-                </code>
-                <p class="text-xs leading-relaxed text-muted-foreground">
-                  {variable.description}
-                </p>
+                <code class="break-all font-mono text-xs text-foreground">{variable.name}</code>
+                <p class="text-xs leading-relaxed text-muted-foreground">{variable.description}</p>
               </li>
             )}
           </For>

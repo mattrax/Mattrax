@@ -1,4 +1,4 @@
-import { useParams, useSearchParams } from "@solidjs/router";
+import { useLocation, useParams, useSearchParams } from "@solidjs/router";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useNavigate } from "~/lib/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
@@ -33,8 +33,10 @@ import {
 } from "@mattrax/ui";
 import { BookOpen, GripVertical, Plus, Star, X } from "~/components/ui/app-icons";
 import { Input } from "@mattrax/ui";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
-import type { DashboardWidget } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
+import type { DashboardWidget } from "@mattrax/enterprise-domain/client";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import { optimisticUpdate } from "~/lib/optimistic";
 import { preloadPageWithPermissions } from "~/lib/route-preload";
@@ -107,6 +109,12 @@ const widgetConfig = (widget: DashboardWidget): MutableJsonObject => {
 };
 
 const isDataset = Schema.is(DashboardDataset);
+
+/** A dashboard just created from the overview or the gallery asks us to refresh them. */
+const requestsDashboardCacheRefresh = (state: unknown): boolean =>
+  typeof state === "object" &&
+  state !== null &&
+  (state as { refreshDashboardCaches?: unknown }).refreshDashboardCaches === true;
 
 const configString = (config: MutableJsonObject, key: string) => {
   const value = config[key];
@@ -276,6 +284,7 @@ function DashboardWidgetsSkeleton() {
 export default function DashboardPage() {
   const params = useParams();
   const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const { can } = useCan();
@@ -337,6 +346,27 @@ export default function DashboardPage() {
   const widgets = () => settledQueryData(dashboard)?.widgets ?? [];
 
   const currentLayout = (widget: DashboardWidget): DashboardLayout => layout()[widget.id] ?? widget;
+
+  // A dashboard created from the overview or the gallery is opened by an action
+  // that is still settling. Refreshing those caches from that action holds the
+  // router's transition open, so this page would render once and then never
+  // update. Wait until this page has its data, then refresh them.
+  let refreshedCreatedDashboardCaches = false;
+  createEffect(
+    () => ({
+      data: settledQueryData(dashboard),
+      refreshLists: requestsDashboardCacheRefresh(location.state),
+    }),
+    ({ data, refreshLists }) => {
+      if (!data || !refreshLists || refreshedCreatedDashboardCaches) return;
+
+      refreshedCreatedDashboardCaches = true;
+      void Promise.all([
+        queryClient.invalidateQueries({ queryKey: enterpriseKeys.dashboards(params.tenantId) }),
+        queryClient.invalidateQueries({ queryKey: enterpriseKeys.overview(params.tenantId) }),
+      ]);
+    },
+  );
 
   createEffect(
     () => settledQueryData(dashboard),

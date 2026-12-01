@@ -1,7 +1,7 @@
 import { useParams } from "@solidjs/router";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
-import { useQuery } from "@tanstack/solid-query";
-import { For, Show, createSignal } from "solid-js";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
+import { For, Show, createMemo, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { MergeDuplicateNotice, MergeUsersDialog } from "~/components/mdm/merge-users";
 import {
@@ -23,8 +23,14 @@ import {
   UsersRound,
 } from "~/components/ui/app-icons";
 import { Card, CardContent } from "@mattrax/ui";
-import { enterpriseQueries } from "~/lib/enterprise";
-import type { UserDetail, UserPolicyAssignment, UserGroupRef } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
+import type {
+  UserDetail,
+  UserPolicyAssignment,
+  UserGroupRef,
+} from "@mattrax/enterprise-domain/client";
 import { initials } from "~/lib/names";
 import { preloadPageWithPermissions } from "~/lib/route-preload";
 import { useCan } from "~/lib/permissions";
@@ -198,6 +204,28 @@ export default function UserDetailPage() {
   const mergeCandidates = useQuery(() => ({
     ...enterpriseQueries.userMergeCandidates(params.tenantId, params.userId),
     enabled: can("members.write"),
+  }));
+
+  const vppAssignments = useQuery(() => ({
+    ...enterpriseQueries.vppAssignments(params.tenantId),
+    enabled: can("management.read"),
+  }));
+  const qc = useQueryClient();
+
+  const userLicences = createMemo(() =>
+    (vppAssignments.data?.userAssignments ?? []).filter(
+      (assignment) => assignment.userId === params.userId,
+    ),
+  );
+
+  const releaseLicence = useMutation(() => ({
+    meta: { inlineError: true },
+    mutationFn: (input: { adamId: string }) =>
+      enterprise.releaseVppUsers(params.tenantId, input.adamId, {
+        users: [params.userId!],
+      }),
+    onSuccess: () =>
+      qc.invalidateQueries({ queryKey: enterpriseKeys.vppAssignments(params.tenantId) }),
   }));
 
   const externalUrl = () => {
@@ -478,6 +506,63 @@ export default function UserDetailPage() {
                       </Show>
                     </Panel>
                   )}
+                </Show>
+
+                <Show when={can("management.read")}>
+                  <Panel
+                    title="Apps & Books licences"
+                    description="App Store licences associated with this person's Apple Account. Releasing one returns the seat to the tenant pool."
+                    flush
+                  >
+                    <Show
+                      when={userLicences().length > 0}
+                      fallback={
+                        <div class="p-4">
+                          <EmptyState
+                            icon={Laptop}
+                            title="No user licences"
+                            description="Assign a user licence from an application's Apps & Books panel. Only apps with a VPP pool can be assigned."
+                          />
+                        </div>
+                      }
+                    >
+                      <ul class="divide-y divide-border">
+                        <For each={userLicences()}>
+                          {(assignment) => (
+                            <li class="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5">
+                              <a
+                                href={routes.tenant(params.tenantId).applications()}
+                                class="min-w-0 flex-1 truncate text-xs font-medium text-foreground hover:underline"
+                              >
+                                {assignment.applicationName ?? `App ${assignment.adamId}`}
+                              </a>
+                              <Badge variant="outline">{assignment.state}</Badge>
+                              <span class="truncate text-xs text-muted-foreground">
+                                {assignment.clientUserId}
+                              </span>
+                              <Show
+                                when={can("management.write") && assignment.state === "assigned"}
+                              >
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  disabled={releaseLicence.isPending}
+                                  onClick={() =>
+                                    releaseLicence.mutate({ adamId: assignment.adamId })
+                                  }
+                                >
+                                  Release
+                                </Button>
+                              </Show>
+                            </li>
+                          )}
+                        </For>
+                      </ul>
+                      <div class="px-4 py-2">
+                        <ErrorText error={releaseLicence.error} />
+                      </div>
+                    </Show>
+                  </Panel>
                 </Show>
               </div>
 

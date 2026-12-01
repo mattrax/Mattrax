@@ -12,6 +12,11 @@ import {
   formatAppleLocalDateTime,
   normalizeMinimumVersion,
   osPolicyDeferralEndsAt,
+  osPolicyRuleFromConfiguration,
+  osUpdateConfigurationFromRule,
+  osUpdateConfigurationKind,
+  parseOsUpdateConfiguration,
+  parseOsUpdateConfigurationKind,
   unsupportedAppleOsPolicyFamily,
   windowsOsUpdatePolicyNodes,
 } from "./index.js";
@@ -604,5 +609,66 @@ describe("completeOsPolicy", () => {
     expect(completed[0]?.minimumVersion).toBe("14.6");
     expect(completed[1]?.enforcement).toBe("off");
     expect(completed[2]?.minimumVersion).toBeNull();
+  });
+});
+
+describe("OS update policy configuration", () => {
+  it("names one kind per platform and round-trips it", () => {
+    const expected = {
+      macos: "mttx.apple.osUpdate.macos",
+      ios: "mttx.apple.osUpdate.ios",
+      ipados: "mttx.apple.osUpdate.ipados",
+      windows: "mttx.windows.osUpdate",
+      android: "mttx.android.osUpdate",
+    } as const;
+
+    for (const [platform, kind] of Object.entries(expected)) {
+      expect(osUpdateConfigurationKind(platform as keyof typeof expected)).toBe(kind);
+      expect(parseOsUpdateConfigurationKind(kind)).toBe(platform);
+    }
+
+    expect(parseOsUpdateConfigurationKind("mttx.apple.device")).toBeNull();
+  });
+
+  it("rejects an invalid rule instead of guessing", () => {
+    expect(
+      parseOsUpdateConfiguration({
+        minimumVersion: "Sonoma",
+        enforcement: "warn",
+        deferralDays: 0,
+      }),
+    ).toEqual({ ok: false });
+    expect(
+      parseOsUpdateConfiguration({ minimumVersion: null, enforcement: "enforce", deferralDays: 0 }),
+    ).toEqual({ ok: false });
+    expect(
+      parseOsUpdateConfiguration({ minimumVersion: "15.0", enforcement: "warn", deferralDays: 366 }),
+    ).toEqual({ ok: false });
+    expect(
+      parseOsUpdateConfiguration({
+        minimumVersion: "macOS 15.0",
+        enforcement: "warn",
+        deferralDays: 7,
+      }),
+    ).toEqual({
+      ok: true,
+      value: { minimumVersion: "15.0", enforcement: "warn", deferralDays: 7 },
+    });
+  });
+
+  it("anchors the deferral window to the providing policy's save time", () => {
+    const rule = osPolicyRuleFromConfiguration({
+      kind: "mttx.apple.osUpdate.macos",
+      data: { minimumVersion: "15.0", enforcement: "enforce", deferralDays: 7 },
+      updatedAt: "2026-11-15T12:00:00.000Z",
+    });
+
+    expect(rule).toMatchObject({ platform: "macos", enforcement: "enforce", minimumVersion: "15.0" });
+    expect(osPolicyDeferralEndsAt(rule!)).toEqual(new Date("2026-11-22T12:00:00.000Z"));
+    expect(osUpdateConfigurationFromRule(rule!)).toEqual({
+      minimumVersion: "15.0",
+      enforcement: "enforce",
+      deferralDays: 7,
+    });
   });
 });

@@ -64,8 +64,12 @@ describe("catalogue data", () => {
           method.kind === "windows-msix" ||
           method.kind === "windows-exe" ||
           method.kind === "vendor-download"
-        )
-          expect(method.url, title.id + "/" + method.id).toMatch(/^https:\/\//);
+        ) {
+          // A feed-only PKG deliberately has no static "latest" URL; the
+          // release snapshot supplies the exact, hash-pinned download.
+          if (!(method.kind === "apple-pkg" && method.requiresRelease))
+            expect(method.url, title.id + "/" + method.id).toMatch(/^https:\/\//);
+        }
 
         if (method.kind === "windows-msi") {
           expect(method.platform, title.id).toBe("win");
@@ -88,11 +92,7 @@ describe("catalogue data", () => {
     }
   });
 
-  it("does not invent versions or hashes", () => {
-    const serialised = JSON.stringify(titles).toLowerCase();
-
-    expect(serialised).not.toContain("sha256");
-    expect(serialised).not.toContain("sha-256");
+  it("does not invent versions or hashes in the curated title data", () => {
     for (const title of titles)
       for (const method of title.deployments) {
         expect(method).not.toHaveProperty("version");
