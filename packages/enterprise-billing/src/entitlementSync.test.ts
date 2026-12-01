@@ -1,6 +1,6 @@
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
-import { makeEntitlementSync } from "./entitlementSync.ts";
+import { entitlementTargetProblem, makeEntitlementSync } from "./entitlementSync.ts";
 
 const entitlement = {
   organizationId: "org-1",
@@ -10,6 +10,21 @@ const entitlement = {
 } as const;
 
 describe("entitlement sync", () => {
+  it("reports the destination problem so composition roots can fail fast", () => {
+    expect(entitlementTargetProblem("https://app.example.com")).toBeNull();
+    expect(entitlementTargetProblem("ftp://app.example.com")).toBe(
+      "CLOUD_URL must be an http(s) URL",
+    );
+    expect(entitlementTargetProblem("http://app.example.com")).toContain("must be an https URL");
+    expect(entitlementTargetProblem("http://localhost:8787")).toContain("must be an https URL");
+    expect(
+      entitlementTargetProblem("http://localhost:8787", { allowInsecureHttp: "development-only" }),
+    ).toBeNull();
+    expect(
+      entitlementTargetProblem("http://app.example.com", { allowInsecureHttp: "development-only" }),
+    ).toContain("must be an https URL");
+  });
+
   it("sends the billing revision with the authenticated entitlement snapshot", async () => {
     let request: Request | undefined;
     const sync = makeEntitlementSync({

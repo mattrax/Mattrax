@@ -68,6 +68,9 @@ Worker secrets (never in source):
 - `SERVICES_TOKEN` — shared machine-to-machine token used by the application
   for hosted billing and as the APNs relay HMAC key on the legacy service.
 - `MATTRAX_CLOUD_URL` — application origin that receives entitlement updates.
+  Must be `https:`; each push carries `SERVICES_TOKEN`. For a local loopback
+  development origin only, set `MATTRAX_ALLOW_INSECURE_CLOUD_URL=true` to
+  permit `http://localhost`. Never enable that flag on a hosted deployment.
 - `MATTRAX_PLAN_LIMITS` — the same plan catalogue the application enforces.
 - `POSTHOG_KEY` — optional PostHog project key for Worker-side analytics and
   the ingestion proxy. The proxy rejects any other project key.

@@ -131,6 +131,29 @@ describe("services Worker app", () => {
     ]);
   });
 
+  it("refuses a plaintext entitlement destination when composing the Worker", () => {
+    expect(() =>
+      createServicesHandler({
+        dbLayer: Layer.succeed(ServicesDbService, fixture.db),
+        servicesToken: "services-token",
+        cloudUrl: "http://cloud.test",
+        postHogProxy: { enabled: false },
+      }),
+    ).toThrow(/must be an https URL/);
+  });
+
+  it("allows an explicitly-enabled loopback development destination", () => {
+    expect(() =>
+      createServicesHandler({
+        dbLayer: Layer.succeed(ServicesDbService, fixture.db),
+        servicesToken: "services-token",
+        cloudUrl: "http://localhost:8787",
+        allowInsecureCloudUrl: true,
+        postHogProxy: { enabled: false },
+      }),
+    ).not.toThrow();
+  });
+
   it("rejects an unsigned Stripe webhook", async () => {
     const response = await handler(
       new Request("https://services.test/api/v1/billing/webhook", {

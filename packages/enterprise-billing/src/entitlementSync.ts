@@ -27,7 +27,13 @@ export type EntitlementSyncOptions = {
   readonly httpClient?: HttpClient.HttpClient;
 };
 
-/** Loopback names and addresses a development deployment can use over HTTP. */
+/**
+ * Loopback names and addresses a development deployment can use over HTTP.
+ *
+ * Kept local instead of importing `@mattrax/cloud-services` (its dev mailbox is
+ * not a billing dependency). Keep it in step with `isLoopbackHost` in
+ * `packages/cloud-services/src/devMailbox.ts`.
+ */
 export const isLoopbackHostname = (hostname: string) => {
   const host = hostname.toLowerCase().replaceAll(/^\[|\]$/g, "");
 
@@ -113,34 +119,53 @@ export const EntitlementSyncErrors = [
 const fetchClientLayer = (fetchImpl: typeof globalThis.fetch) =>
   FetchHttpClient.layer.pipe(Layer.provide(Layer.succeed(FetchHttpClient.Fetch, fetchImpl)));
 
+export type EntitlementSyncTargetOptions = {
+  readonly allowInsecureHttp?: "development-only";
+};
+
+/**
+ * The reason `url` cannot receive the shared services token, or `null` when it
+ * can. Exporting this lets the services composition roots fail at startup
+ * instead of booting and then dropping every entitlement push.
+ */
+export const entitlementTargetProblem = (
+  url: string,
+  options: EntitlementSyncTargetOptions = {},
+): string | null => {
+  let target: URL;
+
+  try {
+    target = new URL("/api/internal/billing/entitlement", url.endsWith("/") ? url : url + "/");
+  } catch {
+    return "CLOUD_URL must be an http(s) URL";
+  }
+
+  if (target.protocol === "https:") return null;
+
+  if (target.protocol !== "http:") return "CLOUD_URL must be an http(s) URL";
+
+  if (options.allowInsecureHttp === "development-only" && isLoopbackHostname(target.hostname))
+    return null;
+
+  return "CLOUD_URL must be an https URL; plaintext HTTP is only allowed for an explicit loopback development origin.";
+};
+
 export const makeEntitlementSync =
   ({ url, token, allowInsecureHttp, fetch, httpClient }: EntitlementSyncOptions) =>
   (entitlement: Entitlement): Effect.Effect<void, EntitlementSyncError> =>
     Effect.gen(function* () {
+      const problem = entitlementTargetProblem(
+        url,
+        allowInsecureHttp === undefined ? {} : { allowInsecureHttp },
+      );
+
+      if (problem)
+        return yield* Effect.fail(new EntitlementSyncMisconfigured({ message: problem }));
+
       const target = new URL(
         "/api/internal/billing/entitlement",
         url.endsWith("/") ? url : url + "/",
       );
-
-      if (target.protocol !== "https:" && target.protocol !== "http:")
-        return yield* Effect.fail(
-          new EntitlementSyncMisconfigured({ message: "CLOUD_URL must be an http(s) URL" }),
-        );
-
-      // The request attaches the shared services token, which also authenticates
-      // privileged hosted billing routes. A hostile observer on a plaintext
-      // path could replay it, so HTTP is only allowed for an explicit local
-      // development origin.
-      if (
-        target.protocol === "http:" &&
-        !(allowInsecureHttp === "development-only" && isLoopbackHostname(target.hostname))
-      )
-        return yield* Effect.fail(
-          new EntitlementSyncMisconfigured({
-            message:
-              "CLOUD_URL must be an https URL; plaintext HTTP is only allowed for an explicit loopback development origin.",
-          }),
-        );
 
       const client =
         httpClient ?? Option.getOrUndefined(yield* Effect.serviceOption(HttpClient.HttpClient));
