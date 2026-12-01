@@ -524,7 +524,10 @@ deployment exposes.
   FTS index, so schedule a maintenance window proportional to fleet size. The
   migration is guarded/resumable: triggers are installed before the backfill,
   each step checks `information_schema`, and re-running it skips completed
-  steps. The FTS columns/index/triggers are outside the drizzle snapshot.
+  steps. The UPDATE trigger only recomputes `search_org` when
+  `organization_id` changes, so a normal check-in pays the equality check
+  (about 21 µs/row over 1,000 local updates) rather than the normalisation
+  regexp. The FTS columns/index/triggers are outside the drizzle snapshot.
 - **Backups.** Back up MySQL and the `mattrax-data` volume. The volume holds
   tenant file uploads, configuration profiles, app packages and backups created
   by the scheduled job.
