@@ -637,6 +637,57 @@ describe("fixed-window check-in coalescing", () => {
     expect(auditRows(db)[1].metadata).toMatchObject({ checkIns: 2 });
   });
 
+  it("publishes one realtime notification per bucket, and none on folds", async () => {
+    const db = makeDb();
+    const base = new Date("2026-11-11T10:00:00.000Z");
+    const events = () => dbRows(db, tableName(schema.realtimeEvent));
+
+    await checkin(db, base);
+    expect(events()).toHaveLength(1);
+
+    // Folds inside the same bucket must not keep appending notifications: that
+    // is the write amplification the audit row was already folding away.
+    await checkin(db, new Date(base.getTime() + 5 * 60_000));
+    await checkin(db, new Date(base.getTime() + 10 * 60_000));
+    expect(auditRows(db)).toHaveLength(1);
+    expect(auditRows(db)[0].metadata).toMatchObject({ checkIns: 3 });
+    expect(events()).toHaveLength(1);
+
+    // The next bucket is a new row, so it notifies once more.
+    await checkin(db, new Date(base.getTime() + 15 * 60_000));
+    expect(auditRows(db)).toHaveLength(2);
+    expect(events()).toHaveLength(2);
+  });
+
+  it("still publishes every state change immediately", async () => {
+    const db = makeDb();
+    const base = new Date("2026-11-11T10:00:00.000Z");
+    const events = () => dbRows(db, tableName(schema.realtimeEvent));
+
+    const enrolled = (at: Date) =>
+      run(
+        writeSystemAudit(
+          // SAFETY: the fake store implements the select/update/insert chains.
+          db as any,
+          {
+            organizationId: "org-1",
+            action: "device.enrolled",
+            targetType: "device",
+            targetId: "device-1",
+            deviceId: "device-1",
+            protocol: "apple",
+          },
+          { now: at },
+        ),
+      );
+
+    await enrolled(base);
+    await enrolled(new Date(base.getTime() + 60_000));
+
+    expect(auditRows(db)).toHaveLength(2);
+    expect(events()).toHaveLength(2);
+  });
+
   it("keeps two devices in separate rows", async () => {
     const db = makeDb();
     const at = new Date("2026-11-11T10:00:00.000Z");

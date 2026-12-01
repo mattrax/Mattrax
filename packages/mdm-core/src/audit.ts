@@ -1,6 +1,7 @@
 import { Cause, Effect, Option, Schema } from "effect";
 import type { HttpClient } from "effect/http";
 import { and, desc, eq, sql } from "drizzle-orm";
+import { sha256 } from "@mattrax/crypto";
 import type { AnyColumn, SQL } from "drizzle-orm";
 import type { Db } from "@mattrax/enterprise-core";
 import { schema as s } from "@mattrax/enterprise-core";
@@ -185,6 +186,48 @@ export const DEFAULT_AUDIT_CHECKIN_COALESCE_WINDOW_MS = 15 * 60 * 1_000;
 export const auditCoalesceBucketStart = (at: Date, windowMs: number): Date =>
   new Date(Math.floor(at.getTime() / windowMs) * windowMs);
 
+export type AuditCoalesceKeyInput = {
+  readonly organizationId: string;
+  readonly action: string;
+  readonly targetType: string;
+  readonly targetId: string;
+  readonly bucketStart: Date;
+  readonly principalId: string | null;
+  readonly certificateFingerprint: string | null;
+  readonly certificateSerial: string | null;
+  readonly ip: string | null;
+};
+
+/**
+ * Canonical text for a folded row's unique key. Every field of the fold
+ * predicate is included, so a different principal, certificate or address
+ * starts its own row instead of folding into someone else's.
+ */
+export const auditCoalesceKeyText = (input: AuditCoalesceKeyInput): string =>
+  [
+    input.organizationId,
+    input.action,
+    input.targetType,
+    input.targetId,
+    input.bucketStart.toISOString(),
+    input.principalId ?? "",
+    input.certificateFingerprint ?? "",
+    input.certificateSerial ?? "",
+    input.ip ?? "",
+  ].join("\u001f");
+
+/** SHA-256 of {@link auditCoalesceKeyText}; fits the 64-character column. */
+export const auditCoalesceKey = (input: AuditCoalesceKeyInput) =>
+  Effect.promise(async () => {
+    const digest = await sha256(
+      new TextEncoder().encode(auditCoalesceKeyText(input)).buffer as ArrayBuffer,
+    );
+
+    return [...new Uint8Array(digest)]
+      .map((byte) => byte.toString(16).padStart(2, "0"))
+      .join("");
+  });
+
 /** Maximum length of each stored audit string. Matches the schema columns. */
 const AUDIT_TEXT_LIMITS = {
   ip: 64,
@@ -316,7 +359,23 @@ export const writeSystemAudit = (
 
     const principalId = bound(event.principalId, 255);
 
+    const coalesceKey =
+      coalesceTargetId === null
+        ? null
+        : yield* auditCoalesceKey({
+            organizationId: event.organizationId,
+            action: event.action,
+            targetType: event.targetType,
+            targetId: coalesceTargetId,
+            bucketStart,
+            principalId,
+            certificateFingerprint,
+            certificateSerial,
+            ip,
+          });
+
     const values = {
+      coalesceKey,
       organizationId: event.organizationId,
       actorAccountId: null,
       actorEmail: SYSTEM_AUDIT_ACTOR,
@@ -361,6 +420,11 @@ export const writeSystemAudit = (
             .limit(1))[0]
         : undefined;
 
+    // A folded check-in publishes at most one realtime notification per
+    // bucket: the first request creates the row, later folds only update it.
+    // State changes never coalesce, so they still publish immediately.
+    let publish = true;
+
     if (previous) {
       const previousMetadata = Option.getOrUndefined(
         Schema.decodeUnknownOption(Schema.Json)(previous.metadata),
@@ -379,13 +443,36 @@ export const writeSystemAudit = (
           }),
         })
         .where(eq(s.auditLog.id, previous.id));
+
+      publish = false;
     } else {
-      yield* db.insert(s.auditLog).values({
+      const inserted = {
         id: id(),
         ...values,
         metadata:
           coalesceTargetId === null ? values.metadata : initialCheckInMetadata(event.metadata, now),
-      });
+      };
+
+      if (coalesceKey === null) yield* db.insert(s.auditLog).values(inserted);
+      else
+        // The unique fold key makes two concurrent first check-ins converge on
+        // one row: the loser folds into the winner's row instead of appending
+        // a duplicate. Only the bucket fields that describe liveness advance;
+        // `checkIns` is incremented inside SQL so no fold is lost.
+        yield* db
+          .insert(s.auditLog)
+          .values(inserted)
+          .onDuplicateKeyUpdate({
+            set: {
+              metadata: sql`json_set(${s.auditLog.metadata}, '$.checkIns', coalesce(json_extract(${s.auditLog.metadata}, '$.checkIns'), 1) + 1, '$.lastSeenAt', ${now.toISOString()})`,
+              ip: values.ip,
+              userAgent: values.userAgent,
+              deviceCertificateFingerprint: values.deviceCertificateFingerprint,
+              deviceCertificateSerial: values.deviceCertificateSerial,
+              principalId: values.principalId,
+              protocol: values.protocol,
+            },
+          });
     }
 
     // Tell open dashboards which cached queries became stale. Every protocol
@@ -393,13 +480,14 @@ export const writeSystemAudit = (
     // single publish point for check-ins, enrollments, command results,
     // declarations and status changes. Failed notification writes are
     // swallowed: the audit row is the record, the event is only a hint.
-    yield* publishRealtimeEvent(db, {
-      organizationId: event.organizationId,
-      action: event.action,
-      deviceId: event.deviceId,
-      protocol: event.protocol,
-      now,
-    });
+    if (publish)
+      yield* publishRealtimeEvent(db, {
+        organizationId: event.organizationId,
+        action: event.action,
+        deviceId: event.deviceId,
+        protocol: event.protocol,
+        now,
+      });
 
     // Device lifecycle transitions are mirrored to customer webhooks. Only
     // mapped actions are delivered; dispatch swallows every failure so audit

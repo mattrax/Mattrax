@@ -1982,9 +1982,19 @@ export const auditLog = mysqlTable(
      */
     principalId: shortText("principal_id"),
     protocol: varchar("protocol", { length: 16, enum: ["apple", "win", "android"] }),
+    /**
+     * SHA-256 of the full fold key for a coalesced row (organisation, action,
+     * target, bucket, principal and presenting identity). Unique so two
+     * concurrent first check-ins in one bucket cannot append duplicate rows;
+     * null for every row that never coalesces.
+     */
+    coalesceKey: varchar("coalesce_key", { length: 64 }),
     createdAt: timestamp("created_at").notNull(),
   },
   (table) => [
+    // One folded row per fold key. MySQL allows many nulls in a unique index,
+    // so ordinary (non-coalesced) audit rows are unaffected.
+    uniqueIndex("audit_log_coalesce_key_unique").on(table.coalesceKey),
     index("audit_log_organization_created_idx").on(table.organizationId, table.createdAt),
     // Search/export add one equality filter before paging newest-first. The
     // descending keys match the query exactly: MySQL otherwise prefers the
