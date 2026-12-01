@@ -228,7 +228,7 @@ describe("Entra compliance reporting", () => {
   it("does not turn an unknown state into a Graph blocking update", async () => {
     const db = makeDb();
     configure(db, "org-1");
-    device(db, "org-1", { status: "mystery" });
+    device(db, "org-1", { status: undefined });
     const { graph, patches } = fakeGraph();
 
     const outcome = await run(
