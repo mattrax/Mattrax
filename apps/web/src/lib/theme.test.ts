@@ -1,10 +1,17 @@
+// @vitest-environment happy-dom
+
+import { flush } from "solid-js";
 import { describe, expect, test } from "vitest";
-import { installGlobal } from "../../../../packages/config/testing/globals.ts";
+import { installGlobal, installGlobals } from "../../../../packages/config/testing/globals.ts";
 import {
+  installTheme,
   parseThemePreference,
   readThemePreference,
   resolveTheme,
+  resolvedTheme,
+  setThemePreference,
   THEME_COLOURS,
+  THEME_STORAGE_KEY,
   themeBootstrapScript,
   userThemeKey,
   writeThemePreference,
@@ -61,6 +68,64 @@ describe("theme preference", () => {
   test("theme colours match the documented paper colours", () => {
     expect(THEME_COLOURS.light).toBe("#e9e9e6");
     expect(THEME_COLOURS.dark).toBe("#10100f");
+  });
+});
+
+describe("installed theme", () => {
+  test("follows the OS only while the preference is system", () => {
+    let dark = false;
+    const mediaListeners = new Set<() => void>();
+    const media = {
+      get matches() {
+        return dark;
+      },
+      addEventListener: (_type: string, listener: () => void) => mediaListeners.add(listener),
+      removeEventListener: (_type: string, listener: () => void) => mediaListeners.delete(listener),
+    };
+    const classes = new Set<string>();
+    const document = {
+      documentElement: {
+        classList: {
+          toggle: (name: string, on: boolean) => (on ? classes.add(name) : classes.delete(name)),
+        },
+        dataset: {} as Record<string, string>,
+        style: {} as Record<string, string>,
+      },
+      querySelectorAll: () => [],
+    };
+    const window = {
+      matchMedia: () => media,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+
+    const restore = installGlobals({
+      localStorage: fakeStorage({ [THEME_STORAGE_KEY]: "system" }),
+      window,
+      document,
+    });
+
+    try {
+      installTheme("media-user");
+      expect(resolvedTheme()).toBe("light");
+
+      dark = true;
+      for (const listener of mediaListeners) listener();
+      flush();
+      expect(resolvedTheme()).toBe("dark");
+      expect(classes.has("dark")).toBe(true);
+
+      // An explicit choice ignores later OS changes; re-installing for the
+      // same account must repaint without adding another listener.
+      setThemePreference("light", "media-user");
+      dark = false;
+      for (const listener of mediaListeners) listener();
+      flush();
+      expect(resolvedTheme()).toBe("light");
+      expect(mediaListeners.size).toBe(1);
+    } finally {
+      restore();
+    }
   });
 });
 
