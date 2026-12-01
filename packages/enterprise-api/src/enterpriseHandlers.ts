@@ -2387,13 +2387,10 @@ const OWNERSHIP_TRANSFER_DEMOTED_ROLE = "admin";
 const MAX_PENDING_INVITATIONS_PER_TENANT = 50;
 
 /**
- * Rows per bulk membership UPDATE.
- *
- * The endpoint accepts at most `BULK_MEMBER_LIMIT` (500) ids, so one statement
- * covers a full selection. The chunk stays explicit so a future limit change
- * cannot build an unbounded IN list.
+ * Rows per bulk membership UPDATE. One statement covers the largest selection
+ * the endpoint accepts; deriving it keeps the two limits from drifting.
  */
-const BULK_MEMBER_WRITE_CHUNK = 500;
+const BULK_MEMBER_WRITE_CHUNK = Common.BULK_MEMBER_LIMIT;
 
 const INVITATION_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
