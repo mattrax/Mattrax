@@ -68,6 +68,7 @@ describe("sidebar preference validation", () => {
       "groups",
       "policies",
       "applications",
+      "patch-management",
       "scripts",
       "restricted-software",
     ]);

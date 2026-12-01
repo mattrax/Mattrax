@@ -125,6 +125,14 @@ const SOFTWARE_COLUMNS = new Map([
   ["bundleId", "Bundle ID"],
 ]);
 
+const PATCH_COLUMNS = new Map([
+  ["name", "Application"],
+  ["status", "Patch state"],
+  ["version", "Target version"],
+  ["deviceCount", "Devices"],
+  ["bundleId", "Bundle ID"],
+]);
+
 const USER_COLUMNS = new Map([
   ["name", "Name"],
   ["email", "Email"],
@@ -152,6 +160,8 @@ const columnsFor = (dataset: string | undefined) => {
 
   if (dataset === "users") return USER_COLUMNS;
 
+  if (dataset === "patch") return PATCH_COLUMNS;
+
   if (dataset === "usage") return USAGE_COLUMNS;
 
   return DEVICE_COLUMNS;
@@ -161,6 +171,8 @@ const defaultColumns = (dataset: string | undefined) => {
   if (dataset === "software") return ["name", "version", "managed", "deviceCount"];
 
   if (dataset === "users") return ["name", "email", "status", "source"];
+
+  if (dataset === "patch") return ["name", "status", "version", "deviceCount"];
 
   if (dataset === "usage")
     return ["name", "usageSeconds", "usedLast30Days", "licenceStatus", "seatsOwned", "deviceCount"];
@@ -172,6 +184,7 @@ const datasetNoun = (dataset: string | undefined) =>
   Match.value(dataset).pipe(
     Match.when("software", () => "applications"),
     Match.when("users", () => "users"),
+    Match.when("patch", () => "patch states"),
     Match.when("usage", () => "applications"),
     Match.orElse(() => "devices"),
   );
@@ -180,6 +193,7 @@ const datasetCaption = (dataset: string | undefined) =>
   Match.value(dataset).pipe(
     Match.when("software", () => "matching installed software"),
     Match.when("users", () => "matching the directory filter"),
+    Match.when("patch", () => "devices in the matching patch states"),
     Match.when("usage", () => "with reported usage and licence status"),
     Match.orElse(() => "matching the current query"),
   );
@@ -188,6 +202,7 @@ const datasetRowsLabel = (dataset: string | undefined) =>
   Match.value(dataset).pipe(
     Match.when("software", () => "Applications"),
     Match.when("users", () => "Users"),
+    Match.when("patch", () => "Patch states"),
     Match.when("usage", () => "Applications and licences"),
     Match.orElse(() => "Devices"),
   );

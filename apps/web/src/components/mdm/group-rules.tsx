@@ -45,6 +45,7 @@ export default function GroupRuleBuilder(props: {
       disabled={props.disabled}
       includeUserConditions
       includeCatalogueConditions
+      includePatchConditions
       groupOptions={props.groups?.map((group) => ({ value: group.id, label: group.name }))}
       excludeGroupId={props.groupId}
       onChange={(next) =>

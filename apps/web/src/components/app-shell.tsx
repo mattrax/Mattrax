@@ -575,6 +575,9 @@ function navFor(tenantId: string | undefined): NavItem[] {
     item("applications", "Applications", tenant.applications(), Package, "tenant", {
       permission: "applications.read",
     }),
+    item("patch-management", "Patch management", tenant.patchPolicies(), RefreshCw, "tenant", {
+      permission: "applications.read",
+    }),
     item("scripts", "Scripts", tenant.scripts(), CommandIcon, "tenant", {
       permission: "scripts.read",
     }),

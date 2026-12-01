@@ -16,13 +16,23 @@ export type DashboardWidgetType = typeof DashboardWidgetType.Type;
  * dashboard can report on user inventory and active/inactive users without a
  * separate report type.
  *
+ * `patch` reads third-party patch compliance: rows are application/state
+ * buckets with target versions and device counts, and buckets are the five
+ * compliance states. It requires `applications.read`.
+ *
  * `usage` reads application usage and licence compliance: rows are installed
  * or used applications with their matched licence status, seats and active
  * seconds, so one dataset covers top apps by usage, unused titles and
  * over-allocated licences. It requires `applications.read` and ignores the
  * device query.
  */
-export const DashboardDataset = Schema.Literals(["devices", "software", "users", "usage"]);
+export const DashboardDataset = Schema.Literals([
+  "devices",
+  "software",
+  "users",
+  "usage",
+  "patch",
+]);
 
 export type DashboardDataset = typeof DashboardDataset.Type;
 

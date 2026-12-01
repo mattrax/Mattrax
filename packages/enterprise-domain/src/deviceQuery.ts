@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import type { CatalogueDeviceUpdateState } from "./catalogueState.js";
+import type { PatchComplianceState } from "./patchPolicy.js";
 import { WindowsActivationStatus } from "./deviceInventory.js";
 
 /**
@@ -156,6 +157,29 @@ const CatalogueReleaseCondition = Schema.Struct({
   value: Schema.String,
 });
 
+/**
+ * Patch compliance for one application on this device.
+ *
+ * The value is the catalogue application id or the bundle identifier/package
+ * the inventory uses, matching how the patch page identifies a title. A device
+ * whose patch state was never loaded fails every operator, so a rule cannot
+ * silently match the whole fleet just because data is missing.
+ */
+const PatchStateCondition = Schema.Struct({
+  field: Schema.Literal("patchState"),
+  op: Schema.optional(
+    Schema.Literals([
+      "behind",
+      "current",
+      "unknown",
+      "update-available",
+      "below-minimum",
+      "not-installed",
+    ]),
+  ),
+  value: Schema.String,
+});
+
 export const DeviceCondition = Schema.Union([
   TextCondition,
   UserSourceCondition,
@@ -169,6 +193,7 @@ export const DeviceCondition = Schema.Union([
   ApplicationCondition,
   GroupCondition,
   CatalogueReleaseCondition,
+  PatchStateCondition,
 ]);
 
 export type DeviceCondition = typeof DeviceCondition.Type;
@@ -193,10 +218,14 @@ export const deviceConditionGroupIds = (condition: DeviceCondition): ReadonlyArr
 };
 
 /** Every group id a query references, across all three condition lists. */
+/** Whether a query references patch state that the caller must load. */
+export const deviceQueryNeedsPatchStates = (query: DeviceQuery | null | undefined): boolean =>
+  [...(query?.all ?? []), ...(query?.any ?? []), ...(query?.none ?? [])].some(
+    (condition) => condition.field === "patchState",
+  );
+
 /** Whether a query references catalogue state that the caller must load. */
-export const deviceQueryNeedsCatalogueReleases = (
-  query: DeviceQuery | null | undefined,
-): boolean =>
+export const deviceQueryNeedsCatalogueReleases = (query: DeviceQuery | null | undefined): boolean =>
   [...(query?.all ?? []), ...(query?.any ?? []), ...(query?.none ?? [])].some(
     (condition) => condition.field === "catalogueRelease",
   );
@@ -297,6 +326,18 @@ export type DeviceQueryDevice = {
     readonly bundleId?: string | null;
     readonly state: CatalogueDeviceUpdateState;
     readonly behind: boolean;
+  }>;
+  /**
+   * Patch compliance for this device, loaded by dynamic groups. A missing
+   * list makes a patch condition fail rather than treating "not loaded" as
+   * "not behind".
+   */
+  readonly patchStates?: ReadonlyArray<{
+    readonly applicationId: string;
+    readonly bundleId?: string | null;
+    readonly state: PatchComplianceState;
+    readonly installedVersion?: string | null;
+    readonly targetVersion?: string | null;
   }>;
   /**
    * Directory users linked to the device. `undefined` means "not loaded" and
@@ -497,6 +538,37 @@ const matchesCatalogueRelease = (
       return entry.state === "unknown";
     default:
       return entry.behind || entry.state === "behind";
+  }
+};
+
+const matchesPatchState = (
+  device: DeviceQueryDevice,
+  condition: Extract<DeviceCondition, { field: "patchState" }>,
+) => {
+  const expected = normalized(condition.value);
+
+  if (!expected) return false;
+
+  const entry = (device.patchStates ?? []).find(
+    (patch) =>
+      normalized(patch.applicationId) === expected || normalized(patch.bundleId) === expected,
+  );
+
+  if (!entry) return false;
+
+  switch (condition.op ?? "behind") {
+    case "current":
+      return entry.state === "current";
+    case "unknown":
+      return entry.state === "unknown";
+    case "update-available":
+      return entry.state === "update-available";
+    case "below-minimum":
+      return entry.state === "below-minimum";
+    case "not-installed":
+      return entry.state === "not-installed";
+    default:
+      return entry.state === "update-available" || entry.state === "below-minimum";
   }
 };
 
@@ -702,6 +774,9 @@ const matchesCondition = (
       return matchesApplication(device, condition);
     case "catalogueRelease":
       return matchesCatalogueRelease(device, condition);
+
+    case "patchState":
+      return matchesPatchState(device, condition);
     case "group":
       return matchesGroupCondition(condition, context);
     default:
@@ -918,7 +993,8 @@ const parseOperator = (field: string, operator: string, value: string): ParsedCo
 
       if (op === "is current on" || op === "current") return { field, op: "current", value };
 
-      if (op === "has unknown state for" || op === "unknown") return { field, op: "unknown", value };
+      if (op === "has unknown state for" || op === "unknown")
+        return { field, op: "unknown", value };
 
       return null;
     }

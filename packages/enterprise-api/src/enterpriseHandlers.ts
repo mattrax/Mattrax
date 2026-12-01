@@ -65,6 +65,7 @@ import type {
   enterpriseWindowsApi,
   enterpriseApprovalApi,
   fleetMigrationApi,
+  patchPolicyApi,
   restrictedSoftwareAgentApi,
   restrictedSoftwareApi,
   scriptAgentApi,
@@ -304,6 +305,7 @@ import type {
   TenantImportRequest,
   TenantImportResponse,
   DashboardQueryBatchRequest,
+  DashboardQueryRequest,
   StepUpAction,
   ApprovalAction,
   ApprovalPolicy,
@@ -511,8 +513,16 @@ import {
 } from "@mattrax/mdm-windows";
 import {
   LOGIN_ATTEMPT_LIST_LIMIT,
+  createPatchPolicy,
+  deletePatchPolicy,
+  devicePatchStatus,
+  getPatchPolicyDetail,
   isTenantApplicationObjectKey,
   listLoginAttempts,
+  listPatchPolicies,
+  markPatchUpdatesSkipped,
+  queuePatchPolicyUpdates,
+  updatePatchPolicy,
   loginAttemptEntry,
   normalizeEntityListQuery,
   redactAuditObjectKeys,
@@ -13908,6 +13918,797 @@ const createEnterpriseServiceImpl = ({
       ),
     );
 
+  /**
+   * Queue a catalogue application install for a tenant.
+   *
+   * Extracted from the HTTP method so a patch policy can limit delivery to the
+   * devices that are actually out of date. onlyDeviceIds narrows the assigned
+   * fleet; installer selection, command de-duplication, install provenance and
+   * inventory reconciliation are the same path every other install uses.
+   */
+  const installApplicationForTenant = (
+    ctx: Effect.Success<ReturnType<typeof requireTenant>>,
+    applicationId: string,
+    onlyDeviceIds?: ReadonlySet<string>,
+  ) =>
+    Effect.gen(function* () {
+      const app = yield* db.query.application.findFirst({
+        where: { id: applicationId, organizationId: ctx.organization.id },
+      });
+
+      if (!app)
+        return yield* Effect.fail(new EnterpriseNotFound({ message: "Application not found" }));
+
+      const installerRows = yield* applicationInstallers(ctx.organization.id, applicationId);
+
+      // Rows created before multi-installer support (or by older importers)
+      // still carry a complete installer in the application columns.
+      const installers: ReadonlyArray<EnterpriseApplicationInstaller> =
+        installerRows.length > 0
+          ? installerRows
+          : [
+              {
+                id: app.id,
+                organizationId: app.organizationId,
+                applicationId: app.id,
+                platform: app.platform,
+                source: app.source,
+                bundleId: app.bundleId,
+                version: app.version,
+                manifestUrl: app.manifestUrl,
+                storeId: app.storeId,
+                fileName: app.fileName,
+                contentType: app.contentType,
+                size: app.size,
+                sha256: app.sha256,
+                r2Key: app.r2Key,
+                minOsVersion: null,
+                requiredCapability: null,
+                priority: 0,
+                provisioningExpiresAt: null,
+                createdAt: app.createdAt,
+                updatedAt: app.updatedAt,
+              },
+            ];
+
+      const assignedDevices = yield* applicationAssignedDeviceIds(
+        ctx.organization.id,
+        applicationId,
+      );
+      const devices = onlyDeviceIds
+        ? assignedDevices.filter((device) => onlyDeviceIds.has(device.id))
+        : assignedDevices;
+
+      const appleEnrollment = yield* appleEnrollmentModes(
+        devices.flatMap((device) => (device.proto === "apple" ? [device.id] : [])),
+      );
+
+      const storefronts = yield* applicationStorefronts(ctx.organization.id, applicationId);
+
+      // A pulled app stays assigned and keeps its install history, but there
+      // is nothing honest to queue until an admin relinks or unlinks it.
+      if (app.availability === "unavailable") {
+        const message =
+          app.availabilityReason ?? "This application is unavailable in its App Store storefronts.";
+
+        yield* audit(ctx, "application.install_blocked", "application", applicationId, {
+          reason: message,
+          devices: devices.length,
+        });
+
+        return {
+          status: "ok" as const,
+          queued: 0,
+          skipped: devices.length,
+          message,
+        };
+      }
+
+      const selected = new Map<
+        string,
+        { installer: EnterpriseApplicationInstaller; devices: EnterpriseDevice[] }
+      >();
+
+      const reasons: string[] = [];
+      let skipped = 0;
+
+      for (const device of devices) {
+        if (device.status !== "enrolled") {
+          skipped++;
+          continue;
+        }
+
+        // A .pkg only installs on macOS and an .ipa only on iOS/iPadOS.
+        // Filter before selection so the device falls through to whichever
+        // artefact (or manifest/store option) it can actually install.
+        const candidates = installers.filter(
+          (item) =>
+            item.platform !== "apple" ||
+            item.source !== "upload" ||
+            appleUploadKind({ fileName: item.fileName, contentType: item.contentType }) ===
+              undefined ||
+            appleUploadSupportsDevice({
+              fileName: item.fileName,
+              contentType: item.contentType,
+              osEdition: device.osEdition,
+            }),
+        );
+
+        const installer = selectInstaller(candidates, {
+          proto: device.proto,
+          osVersion: device.osVersion,
+          capabilities: Array.isArray(device.capabilities)
+            ? device.capabilities.filter((value): value is string => typeof value === "string")
+            : undefined,
+        });
+
+        if (!installer) {
+          skipped++;
+
+          const uploadKinds = new Set<"pkg" | "ipa">();
+
+          for (const item of installers) {
+            if (item.platform !== "apple" || item.source !== "upload") continue;
+            const kind = appleUploadKind({
+              fileName: item.fileName,
+              contentType: item.contentType,
+            });
+
+            if (kind) uploadKinds.add(kind);
+          }
+
+          const reason =
+            candidates.length === 0 && uploadKinds.size > 0
+              ? uploadKinds.size === 1 && uploadKinds.has("pkg")
+                ? "Uploaded .pkg installers target macOS only, and no assigned Mac is enrolled."
+                : uploadKinds.size === 1 && uploadKinds.has("ipa")
+                  ? "Uploaded .ipa installers target iOS and iPadOS only, and no assigned iPhone or iPad is enrolled."
+                  : "An uploaded .pkg installs on macOS and an .ipa on iOS/iPadOS; no assigned device matches either artefact."
+              : installerSkipReason(candidates, {
+                  proto: device.proto,
+                  osVersion: device.osVersion,
+                  capabilities: Array.isArray(device.capabilities)
+                    ? device.capabilities.filter(
+                        (value): value is string => typeof value === "string",
+                      )
+                    : undefined,
+                });
+
+          if (reason) reasons.push(reason);
+
+          continue;
+        }
+
+        const group = selected.get(installer.id) ?? { installer, devices: [] };
+
+        group.devices.push(device);
+        selected.set(installer.id, group);
+      }
+
+      let queued = 0;
+      const at = now();
+
+      for (const { installer, devices: groupDevices } of selected.values()) {
+        const catalogueDeployment =
+          app.catalogueTitleId && app.catalogueMethodId
+            ? catalogueTitleById(app.catalogueTitleId)?.deployments.find(
+                (deployment) => deployment.id === app.catalogueMethodId,
+              )
+            : undefined;
+        const catalogueMsi =
+          catalogueDeployment?.kind === "windows-msi" || app.catalogueKind === "windows-msi";
+
+        if (installer.platform === "android") {
+          const packageName = installer.bundleId?.trim();
+
+          if (!packageName) {
+            skipped += groupDevices.length;
+            reasons.push("an Android installer is missing its package name");
+            continue;
+          }
+
+          if (!isAndroidConfigured(androidConfig)) {
+            skipped += groupDevices.length;
+            reasons.push("Android Management is not configured for this deployment");
+            continue;
+          }
+
+          const sync = yield* syncAndroidPoliciesForTenant({
+            db,
+            config: androidConfig,
+            organizationId: ctx.organization.id,
+            deviceIds: groupDevices.map((device) => device.id),
+          }).pipe(Effect.result);
+
+          if (Predicate.isTagged(sync, "Failure")) {
+            skipped += groupDevices.length;
+            reasons.push(`the Android policy could not be pushed: ${sync.failure.message}`);
+            continue;
+          }
+
+          yield* recordApplicationInstalls(
+            db,
+            groupDevices.map((device) => ({
+              organizationId: ctx.organization.id,
+              deviceId: device.id,
+              applicationId: app.id,
+              installerId: installer.id,
+              platform: "android" as const,
+              bundleId: packageName,
+              at,
+            })),
+          );
+
+          queued += sync.success.updated;
+          skipped += sync.success.failed;
+          continue;
+        }
+
+        if (installer.platform === "win") {
+          if (installer.source === "store") {
+            skipped += groupDevices.length;
+            reasons.push(
+              "Windows Store applications cannot be installed through OMA-DM; deploy an MSI installer",
+            );
+            continue;
+          }
+
+          const productId = installer.bundleId?.trim();
+
+          if (!productId || !isMsiProductCode(productId)) {
+            skipped += groupDevices.length;
+            reasons.push("a Windows installer needs the MSI ProductCode (a GUID)");
+            continue;
+          }
+
+          const installerUrl = installer.manifestUrl?.trim();
+
+          if (!installerUrl) {
+            skipped += groupDevices.length;
+            reasons.push("a Windows installer needs an installer URL");
+            continue;
+          }
+
+          let url: URL;
+
+          try {
+            url = new URL(installerUrl);
+          } catch {
+            skipped += groupDevices.length;
+            reasons.push("a Windows installer URL is not absolute");
+            continue;
+          }
+
+          if (url.protocol !== "https:") {
+            skipped += groupDevices.length;
+            reasons.push("a Windows installer URL must use HTTPS");
+            continue;
+          }
+
+          if (
+            !catalogueMsi &&
+            !isMsiInstaller({
+              fileName: installer.fileName,
+              contentType: installer.contentType,
+              installerUrl,
+            })
+          ) {
+            skipped += groupDevices.length;
+            reasons.push(
+              "Only .msi packages can be installed by the Windows MDM channel. Package this app as an MSI (an .exe or .intunewin needs the Intune Management Extension).",
+            );
+            continue;
+          }
+
+          const payload = windowsMsiInstallPayload({
+            appId: app.id,
+            productId: normalizeMsiProductCode(productId),
+            version: installer.version ?? "1.0.0",
+            url: url.toString(),
+            sha256: installer.sha256,
+          });
+
+          yield* queueDeviceCommands(
+            groupDevices.map((device) => ({
+              organizationId: ctx.organization.id,
+              deviceId: device.id,
+              requestType: "InstallApplication",
+              payload,
+              at,
+            })),
+          );
+          yield* recordApplicationInstalls(
+            db,
+            groupDevices.map((device) => ({
+              organizationId: ctx.organization.id,
+              deviceId: device.id,
+              applicationId: app.id,
+              installerId: installer.id,
+              platform: "win" as const,
+              bundleId: productId,
+              at,
+            })),
+          );
+
+          queued += groupDevices.length;
+          continue;
+        }
+
+        // Apple: one installer may be a .pkg or .ipa upload, an OTA manifest
+        // or a store listing. The selected installer already matched the
+        // device's platform, OS version and reported capabilities.
+        if (installer.source === "upload") {
+          // A manifest must not be signed for a key outside this tenant, even
+          // if the row predates key validation.
+          if (
+            !installer.r2Key ||
+            !installer.sha256 ||
+            !installer.fileName ||
+            !isTenantApplicationObjectKey(ctx.organization.id, installer.r2Key)
+          ) {
+            skipped += groupDevices.length;
+            reasons.push("Upload the installer before installing this application.");
+            continue;
+          }
+
+          const bundleId = installer.bundleId?.trim();
+
+          if (!bundleId) {
+            skipped += groupDevices.length;
+            reasons.push("an uploaded Apple installer needs a bundle identifier");
+            continue;
+          }
+
+          const uploadKind = appleUploadKind({
+            fileName: installer.fileName,
+            contentType: installer.contentType,
+          });
+
+          if (!uploadKind) {
+            skipped += groupDevices.length;
+            reasons.push(
+              "The uploaded file is neither a signed .pkg nor an .ipa, so there is no install command for it.",
+            );
+            continue;
+          }
+
+          const targets = groupDevices.filter(
+            (device) =>
+              appleUploadSupportsDevice({
+                fileName: installer.fileName,
+                contentType: installer.contentType,
+                osEdition: device.osEdition,
+              }) &&
+              // Apple User Enrollment (BYOD) does not accept managed app
+              // installs or removals.
+              !(uploadKind === "ipa" && appleEnrollment.get(device.id) === "user"),
+          );
+
+          skipped += groupDevices.length - targets.length;
+
+          if (targets.length === 0) {
+            const userEnrolledTargets = groupDevices.filter(
+              (device) =>
+                uploadKind === "ipa" &&
+                appleEnrollment.get(device.id) === "user" &&
+                appleUploadSupportsDevice({
+                  fileName: installer.fileName,
+                  contentType: installer.contentType,
+                  osEdition: device.osEdition,
+                }),
+            );
+
+            reasons.push(
+              userEnrolledTargets.length > 0
+                ? "Apple User Enrollment (BYOD) devices cannot install a managed .ipa."
+                : uploadKind === "pkg"
+                  ? "Uploaded .pkg installers target macOS only, and no assigned Mac is enrolled."
+                  : "Uploaded .ipa installers target iOS and iPadOS only, and no assigned iPhone or iPad is enrolled.",
+            );
+            continue;
+          }
+
+          const identifier = catalogueApplicationAssetIdentifier(installer.id);
+
+          const commands: Array<{
+            deviceId: string;
+            requestType: string;
+            payload: CommandPayload;
+          }> = [];
+
+          for (const device of targets) {
+            const token = yield* Effect.tryPromise(() =>
+              signAppleAssetToken(authSecret ?? "", {
+                policyId: installer.id,
+                kind: CATALOGUE_APPLICATION_ASSET_KIND,
+                deviceId: device.id,
+                expiresAt: appleInstallAssetExpiresAt(at.getTime()),
+              }),
+            );
+
+            const tokenQuery = `?token=${encodeURIComponent(token)}`;
+
+            if (uploadKind === "pkg") {
+              const url = `${origin.replace(/\/+$/, "")}/mdm/apple/assets/${encodeURIComponent(
+                identifier,
+              )}${tokenQuery}`;
+
+              commands.push({
+                deviceId: device.id,
+                requestType: "InstallEnterpriseApplication",
+                payload: buildInstallEnterpriseApplicationPayload({
+                  manifest: buildAppleManifest({
+                    url,
+                    sha256: installer.sha256,
+                    bundleId,
+                    version: installer.version?.trim() || "0",
+                    title: app.name,
+                  }),
+                  managementFlags: 1,
+                }),
+              });
+
+              continue;
+            }
+
+            // InstallApplication cannot carry an inline manifest, so Mattrax
+            // hosts the OTA plist itself and points the device at it. The
+            // URL is signed and device-bound exactly like the package.
+            const manifestUrl = `${origin.replace(/\/+$/, "")}/mdm/apple/manifests/${encodeURIComponent(
+              identifier,
+            )}${tokenQuery}`;
+
+            commands.push({
+              deviceId: device.id,
+              requestType: "InstallApplication",
+              payload: buildInstallApplicationPayload({
+                manifestUrl,
+                managementFlags: 1,
+              }),
+            });
+          }
+
+          yield* queueDeviceCommands(
+            commands.map((command) => ({
+              organizationId: ctx.organization.id,
+              ...command,
+              at,
+            })),
+          );
+          yield* recordApplicationInstalls(
+            db,
+            targets.map((device) => ({
+              organizationId: ctx.organization.id,
+              deviceId: device.id,
+              applicationId: app.id,
+              installerId: installer.id,
+              platform: "apple" as const,
+              bundleId,
+              at,
+            })),
+          );
+
+          yield* applePush.pushAppleDevices(
+            targets.map((device) => device.id),
+            {
+              organizationId: ctx.organization.id,
+            },
+          );
+          queued += targets.length;
+          continue;
+        }
+
+        /**
+         * A vendor PKG URL is an inline manifest, not an OTA plist.
+         *
+         * The application may have been created from the curated catalogue's
+         * `apple-pkg` method, whose stable URL can be a redirect (Microsoft's
+         * fwlink) that hides the extension. Fall back to the URL suffix for
+         * hand-built entries. No hash exists for a vendor "latest" URL, so the
+         * manifest carries none; this is documented on the catalogue page.
+         */
+        const vendorPkgUrl = installer.manifestUrl?.trim();
+        const cataloguePkg =
+          catalogueDeployment?.kind === "apple-pkg" || app.catalogueKind === "apple-pkg";
+
+        if (
+          installer.source === "manifest" &&
+          cataloguePkg &&
+          (!vendorPkgUrl || !vendorPkgUrl.startsWith("https://"))
+        ) {
+          skipped += groupDevices.length;
+          reasons.push("a catalogue vendor PKG must use an HTTPS URL");
+          continue;
+        }
+
+        if (
+          installer.source === "manifest" &&
+          vendorPkgUrl &&
+          (cataloguePkg || isApplePackageUrl(vendorPkgUrl))
+        ) {
+          const bundleId = installer.bundleId?.trim() ?? app.bundleId?.trim();
+
+          if (!bundleId) {
+            skipped += groupDevices.length;
+            reasons.push("a vendor PKG install needs a bundle identifier");
+            continue;
+          }
+
+          const targets = groupDevices.filter((device) =>
+            appleUploadSupportsDevice({ fileName: "installer.pkg", osEdition: device.osEdition }),
+          );
+
+          skipped += groupDevices.length - targets.length;
+
+          if (targets.length === 0) {
+            reasons.push("A vendor PKG installs on macOS only, and no assigned Mac is enrolled.");
+            continue;
+          }
+
+          const vendorPayload = buildInstallEnterpriseApplicationPayload({
+            manifest: buildAppleManifest({
+              url: vendorPkgUrl,
+              sha256: installer.sha256 ?? undefined,
+              bundleId,
+              version: installer.version?.trim() || "0",
+              title: app.name,
+            }),
+            managementFlags: 1,
+          });
+
+          yield* queueDeviceCommands(
+            targets.map((device) => ({
+              organizationId: ctx.organization.id,
+              deviceId: device.id,
+              requestType: "InstallEnterpriseApplication",
+              payload: vendorPayload,
+              at,
+            })),
+          );
+          yield* recordApplicationInstalls(
+            db,
+            targets.map((device) => ({
+              organizationId: ctx.organization.id,
+              deviceId: device.id,
+              applicationId: app.id,
+              installerId: installer.id,
+              platform: "apple" as const,
+              bundleId,
+              at,
+            })),
+          );
+
+          yield* applePush.pushAppleDevices(
+            targets.map((device) => device.id),
+            {
+              organizationId: ctx.organization.id,
+            },
+          );
+          queued += targets.length;
+          continue;
+        }
+
+        if (installer.source === "store") {
+          // The region mapping wins over the legacy single store id: it can
+          // name a different id for the device's storefront. When no row is
+          // available the installer column keeps prior behaviour.
+          const resolution = resolveApplicationStoreId({
+            storefronts,
+            preferredRegion: ctx.organization.appStoreRegion,
+            legacyStoreId: installer.storeId,
+          });
+
+          const storeId = resolution?.storeId;
+
+          if (!storeId) {
+            skipped += groupDevices.length;
+            reasons.push("the store installer is missing its store ID");
+            continue;
+          }
+
+          // Apple store ids are per app record, not per OS family. A macOS
+          // App Store app and its iOS counterpart share the same Apple
+          // platform, so the catalogue target decides which devices are
+          // eligible. Manual entries without a target keep prior behaviour.
+          const targetFamily: "iOS" | "macOS" | "tvOS" | "visionOS" | "watchOS" | null =
+            app.catalogueTarget ? appleOsFamily(app.catalogueTarget) : null;
+          const storeDevices: typeof groupDevices = targetFamily
+            ? groupDevices.filter((device) => appleOsFamily(device.osEdition) === targetFamily)
+            : groupDevices;
+
+          skipped += groupDevices.length - storeDevices.length;
+
+          if (storeDevices.length === 0) {
+            reasons.push(
+              "the catalogue target does not match any assigned Apple device (macOS versus iOS/iPadOS)",
+            );
+            continue;
+          }
+
+          const vpp = yield* db.query.vppToken.findFirst({
+            where: { organizationId: ctx.organization.id },
+          });
+
+          if (vpp) {
+            if (vpp.status !== "active")
+              return yield* Effect.fail(
+                new EnterpriseBadRequest({
+                  message:
+                    "The Apps and Books token is not active. Re-upload a valid token before installing VPP apps.",
+                }),
+              );
+
+            const asset = yield* findVppAssetByStoreId(vppStore, ctx.organization.id, storeId);
+
+            if (!asset) {
+              skipped += storeDevices.length;
+              reasons.push("no VPP licence pool exists for this app yet");
+              continue;
+            }
+
+            // A tenant-wide failure fails every target rather than aborting
+            // the request after an earlier installer already queued work.
+            const licenceOutcome = yield* mapVppFailure(
+              assignVppLicences({
+                store: vppStore,
+                organizationId: ctx.organization.id,
+                deviceIds: storeDevices.map((device) => device.id),
+                adamId: storeId,
+                authSecret,
+                config: appleApi ? appleApi : undefined,
+              }),
+            ).pipe(Effect.result);
+
+            if (Predicate.isTagged(licenceOutcome, "Failure")) {
+              skipped += storeDevices.length;
+              reasons.push(licenceOutcome.failure.message);
+              continue;
+            }
+
+            const licences = licenceOutcome.success;
+            const assignedIds = new Set(licences.assigned.map((entry) => entry.deviceId));
+            const queuedDevices = storeDevices.filter((device) => assignedIds.has(device.id));
+
+            skipped += licences.failed.length;
+
+            const storeBundleId = installer.bundleId?.trim() ?? app.bundleId?.trim();
+
+            if (queuedDevices.length > 0) {
+              yield* queueDeviceCommands(
+                queuedDevices.map((device) => ({
+                  organizationId: ctx.organization.id,
+                  deviceId: device.id,
+                  requestType: "InstallApplication",
+                  payload: vppInstallPayload(storeId),
+                  at,
+                })),
+              );
+
+              if (storeBundleId)
+                yield* recordApplicationInstalls(
+                  db,
+                  queuedDevices.map((device) => ({
+                    organizationId: ctx.organization.id,
+                    deviceId: device.id,
+                    applicationId: app.id,
+                    installerId: installer.id,
+                    platform: "apple" as const,
+                    bundleId: storeBundleId,
+                    at,
+                  })),
+                );
+
+              yield* applePush.pushAppleDevices(
+                queuedDevices.map((device) => device.id),
+                {
+                  organizationId: ctx.organization.id,
+                },
+              );
+            }
+
+            queued += queuedDevices.length;
+            continue;
+          }
+
+          const payload: CommandPayload = {
+            iTunesStoreID: Number(storeId),
+            ManagementFlags: 1,
+            InstallAsManaged: true,
+            Options: { PurchaseMethod: 1 },
+          };
+          const storeBundleId = installer.bundleId?.trim() ?? app.bundleId?.trim();
+
+          yield* queueDeviceCommands(
+            storeDevices.map((device) => ({
+              organizationId: ctx.organization.id,
+              deviceId: device.id,
+              requestType: "InstallApplication",
+              payload,
+              at,
+            })),
+          );
+
+          if (storeBundleId)
+            yield* recordApplicationInstalls(
+              db,
+              storeDevices.map((device) => ({
+                organizationId: ctx.organization.id,
+                deviceId: device.id,
+                applicationId: app.id,
+                installerId: installer.id,
+                platform: "apple" as const,
+                bundleId: storeBundleId,
+                at,
+              })),
+            );
+
+          queued += storeDevices.length;
+          continue;
+        }
+
+        const manifestUrl = installer.manifestUrl?.trim();
+
+        if (!manifestUrl) {
+          skipped += groupDevices.length;
+          reasons.push("the manifest installer is missing its manifest URL");
+          continue;
+        }
+
+        const payload: CommandPayload = {
+          ManifestURL: manifestUrl,
+          ManagementFlags: 1,
+          InstallAsManaged: true,
+          Options: { PurchaseMethod: 1 },
+        };
+        const manifestBundleId = installer.bundleId?.trim() ?? app.bundleId?.trim();
+
+        yield* queueDeviceCommands(
+          groupDevices.map((device) => ({
+            organizationId: ctx.organization.id,
+            deviceId: device.id,
+            requestType: "InstallApplication",
+            payload,
+            at,
+          })),
+        );
+
+        if (manifestBundleId)
+          yield* recordApplicationInstalls(
+            db,
+            groupDevices.map((device) => ({
+              organizationId: ctx.organization.id,
+              deviceId: device.id,
+              applicationId: app.id,
+              installerId: installer.id,
+              platform: "apple" as const,
+              bundleId: manifestBundleId,
+              at,
+            })),
+          );
+
+        queued += groupDevices.length;
+      }
+
+      yield* audit(ctx, "application.install_queued", "application", applicationId, {
+        queued,
+        skipped,
+        installers: [...selected.values()].map(({ installer, devices: group }) => ({
+          id: installer.id,
+          platform: installer.platform,
+          source: installer.source,
+          version: installer.version,
+          devices: group.length,
+        })),
+      });
+
+      return {
+        status: "ok" as const,
+        queued,
+        skipped,
+        message: queued === 0 ? reasons[0] : reasons.length > 0 ? reasons[0] : undefined,
+      };
+    });
+
   const service = {
     /**
      * The account and tenant shell. Kept as one helper so bootstrap reuses the
@@ -25509,6 +26310,190 @@ const createEnterpriseServiceImpl = ({
           duplicate: result.duplicate,
         };
       }),
+    listPatchPolicies: (request, tenantId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+
+        return yield* listPatchPolicies(db, ctx.organization.id);
+      }),
+    getPatchPolicy: (request, tenantId, policyId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+        const detail = yield* getPatchPolicyDetail(db, ctx.organization.id, policyId);
+
+        if (!detail)
+          return yield* Effect.fail(new EnterpriseNotFound({ message: "Patch policy not found" }));
+
+        return detail;
+      }),
+    createPatchPolicy: (request, tenantId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+        yield* requireStepUp(auth, request, origin, "patch-policy-change");
+
+        const result = yield* createPatchPolicy(
+          db,
+          ctx.organization.id,
+          ctx.account.id,
+          payload,
+          now(),
+        );
+
+        if ("applicationNotFound" in result)
+          return yield* Effect.fail(new EnterpriseNotFound({ message: "Application not found" }));
+
+        if ("problem" in result)
+          return yield* Effect.fail(new EnterpriseBadRequest({ message: result.problem }));
+
+        yield* audit(ctx, "patch_policy.created", "patch_policy", result.id, {
+          name: payload.name.trim(),
+          applicationId: payload.applicationId,
+          targetVersion: payload.targetVersion ?? null,
+          action: payload.action ?? "enforce",
+        });
+
+        return { id: result.id };
+      }),
+    patchPatchPolicy: (request, tenantId, policyId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+        yield* requireStepUp(auth, request, origin, "patch-policy-change");
+
+        const precondition = yield* preconditionFromRequest(request, payload.expectedUpdatedAt);
+        const result = yield* updatePatchPolicy(
+          db,
+          ctx.organization.id,
+          policyId,
+          payload,
+          now(),
+          precondition,
+        );
+
+        if ("notFound" in result)
+          return yield* Effect.fail(new EnterpriseNotFound({ message: "Patch policy not found" }));
+
+        if ("problem" in result)
+          return yield* Effect.fail(new EnterpriseBadRequest({ message: result.problem }));
+
+        if ("stale" in result)
+          return yield* Effect.fail(
+            preconditionFailure({
+              resource: "patch_policy",
+              precondition,
+              current: {
+                id: result.current.id,
+                name: result.current.name,
+                updatedAt: result.current.updatedAt,
+              },
+              record: {
+                id: result.current.id,
+                name: result.current.name,
+                applicationId: result.current.applicationId,
+                targetVersion: result.current.targetVersion,
+                action: result.current.action,
+                delivery: result.current.delivery,
+                enabled: result.current.enabled,
+                priority: result.current.priority,
+                createdAt: result.current.createdAt.toISOString(),
+                updatedAt: result.current.updatedAt.toISOString(),
+              },
+            }),
+          );
+
+        yield* audit(ctx, "patch_policy.updated", "patch_policy", policyId, {
+          fields: Object.keys(payload).filter((field) => field !== "expectedUpdatedAt"),
+        });
+
+        return ok;
+      }),
+    deletePatchPolicy: (request, tenantId, policyId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+        yield* requireStepUp(auth, request, origin, "patch-policy-change");
+
+        const result = yield* deletePatchPolicy(db, ctx.organization.id, policyId);
+
+        if (!result.deleted)
+          return yield* Effect.fail(new EnterpriseNotFound({ message: "Patch policy not found" }));
+
+        yield* audit(ctx, "patch_policy.deleted", "patch_policy", policyId);
+
+        return ok;
+      }),
+    queuePatchPolicyUpdates: (request, tenantId, policyId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+        yield* requireStepUp(auth, request, origin, "patch-policy-change");
+
+        const at = now();
+        const result = yield* queuePatchPolicyUpdates(
+          db,
+          ctx.organization.id,
+          policyId,
+          payload ?? {},
+          at,
+        );
+
+        if ("notFound" in result)
+          return yield* Effect.fail(new EnterpriseNotFound({ message: "Patch policy not found" }));
+
+        if ("blocked" in result)
+          return yield* Effect.fail(new EnterpriseBadRequest({ message: result.reason }));
+
+        let message = result.result.message;
+
+        // Queue the install through the same catalogue path every other install
+        // uses. It respects installer selection, command dedupe and uninstall
+        // provenance; only the outdated devices are passed through.
+        if (result.queuedDeviceIds.length > 0) {
+          const install = yield* installApplicationForTenant(
+            ctx,
+            result.application.id,
+            new Set(result.queuedDeviceIds),
+          );
+
+          message = install.message ?? message;
+
+          if (install.queued === 0) {
+            yield* markPatchUpdatesSkipped(
+              db,
+              ctx.organization.id,
+              policyId,
+              result.queuedDeviceIds,
+              install.message ?? "The update command could not be queued.",
+              at,
+            );
+
+            return yield* Effect.fail(
+              new EnterpriseBadRequest({
+                message:
+                  install.message ??
+                  "The update command could not be queued for any device in this policy.",
+              }),
+            );
+          }
+        }
+
+        yield* audit(ctx, "patch_policy.updates_queued", "patch_policy", policyId, {
+          queued: result.result.queued,
+          deferred: result.result.deferred,
+          notified: result.result.notified,
+          skipped: result.result.skipped,
+          dryRun: result.result.dryRun,
+        });
+
+        return { ...result.result, message };
+      }),
+    getDevicePatchStatus: (request, tenantId, deviceId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+        const status = yield* devicePatchStatus(db, ctx.organization.id, deviceId);
+
+        if (!status)
+          return yield* Effect.fail(new EnterpriseNotFound({ message: "Device not found" }));
+
+        return status;
+      }),
     listRestrictedSoftware: (request, tenantId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
@@ -33743,776 +34728,7 @@ const createEnterpriseServiceImpl = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
 
-        const app = yield* db.query.application.findFirst({
-          where: { id: applicationId, organizationId: ctx.organization.id },
-        });
-
-        if (!app)
-          return yield* Effect.fail(new EnterpriseNotFound({ message: "Application not found" }));
-
-        const installerRows = yield* applicationInstallers(ctx.organization.id, applicationId);
-
-        // Rows created before multi-installer support (or by older importers)
-        // still carry a complete installer in the application columns.
-        const installers: ReadonlyArray<EnterpriseApplicationInstaller> =
-          installerRows.length > 0
-            ? installerRows
-            : [
-                {
-                  id: app.id,
-                  organizationId: app.organizationId,
-                  applicationId: app.id,
-                  platform: app.platform,
-                  source: app.source,
-                  bundleId: app.bundleId,
-                  version: app.version,
-                  manifestUrl: app.manifestUrl,
-                  storeId: app.storeId,
-                  fileName: app.fileName,
-                  contentType: app.contentType,
-                  size: app.size,
-                  sha256: app.sha256,
-                  r2Key: app.r2Key,
-                  minOsVersion: null,
-                  requiredCapability: null,
-                  priority: 0,
-                  provisioningExpiresAt: null,
-                  createdAt: app.createdAt,
-                  updatedAt: app.updatedAt,
-                },
-              ];
-
-        const devices = yield* applicationAssignedDeviceIds(ctx.organization.id, applicationId);
-
-        const appleEnrollment = yield* appleEnrollmentModes(
-          devices.flatMap((device) => (device.proto === "apple" ? [device.id] : [])),
-        );
-
-        const storefronts = yield* applicationStorefronts(ctx.organization.id, applicationId);
-
-        // A pulled app stays assigned and keeps its install history, but there
-        // is nothing honest to queue until an admin relinks or unlinks it.
-        if (app.availability === "unavailable") {
-          const message =
-            app.availabilityReason ??
-            "This application is unavailable in its App Store storefronts.";
-
-          yield* audit(ctx, "application.install_blocked", "application", applicationId, {
-            reason: message,
-            devices: devices.length,
-          });
-
-          return {
-            status: "ok" as const,
-            queued: 0,
-            skipped: devices.length,
-            message,
-          };
-        }
-
-        const selected = new Map<
-          string,
-          { installer: EnterpriseApplicationInstaller; devices: EnterpriseDevice[] }
-        >();
-
-        const reasons: string[] = [];
-        let skipped = 0;
-
-        for (const device of devices) {
-          if (device.status !== "enrolled") {
-            skipped++;
-            continue;
-          }
-
-          // A .pkg only installs on macOS and an .ipa only on iOS/iPadOS.
-          // Filter before selection so the device falls through to whichever
-          // artefact (or manifest/store option) it can actually install.
-          const candidates = installers.filter(
-            (item) =>
-              item.platform !== "apple" ||
-              item.source !== "upload" ||
-              appleUploadKind({ fileName: item.fileName, contentType: item.contentType }) ===
-                undefined ||
-              appleUploadSupportsDevice({
-                fileName: item.fileName,
-                contentType: item.contentType,
-                osEdition: device.osEdition,
-              }),
-          );
-
-          const installer = selectInstaller(candidates, {
-            proto: device.proto,
-            osVersion: device.osVersion,
-            capabilities: Array.isArray(device.capabilities)
-              ? device.capabilities.filter((value): value is string => typeof value === "string")
-              : undefined,
-          });
-
-          if (!installer) {
-            skipped++;
-
-            const uploadKinds = new Set<"pkg" | "ipa">();
-
-            for (const item of installers) {
-              if (item.platform !== "apple" || item.source !== "upload") continue;
-              const kind = appleUploadKind({
-                fileName: item.fileName,
-                contentType: item.contentType,
-              });
-
-              if (kind) uploadKinds.add(kind);
-            }
-
-            const reason =
-              candidates.length === 0 && uploadKinds.size > 0
-                ? uploadKinds.size === 1 && uploadKinds.has("pkg")
-                  ? "Uploaded .pkg installers target macOS only, and no assigned Mac is enrolled."
-                  : uploadKinds.size === 1 && uploadKinds.has("ipa")
-                    ? "Uploaded .ipa installers target iOS and iPadOS only, and no assigned iPhone or iPad is enrolled."
-                    : "An uploaded .pkg installs on macOS and an .ipa on iOS/iPadOS; no assigned device matches either artefact."
-                : installerSkipReason(candidates, {
-                    proto: device.proto,
-                    osVersion: device.osVersion,
-                    capabilities: Array.isArray(device.capabilities)
-                      ? device.capabilities.filter(
-                          (value): value is string => typeof value === "string",
-                        )
-                      : undefined,
-                  });
-
-            if (reason) reasons.push(reason);
-
-            continue;
-          }
-
-          const group = selected.get(installer.id) ?? { installer, devices: [] };
-
-          group.devices.push(device);
-          selected.set(installer.id, group);
-        }
-
-        let queued = 0;
-        const at = now();
-
-        for (const { installer, devices: groupDevices } of selected.values()) {
-          const catalogueDeployment =
-            app.catalogueTitleId && app.catalogueMethodId
-              ? catalogueTitleById(app.catalogueTitleId)?.deployments.find(
-                  (deployment) => deployment.id === app.catalogueMethodId,
-                )
-              : undefined;
-          const catalogueMsi =
-            catalogueDeployment?.kind === "windows-msi" || app.catalogueKind === "windows-msi";
-
-          if (installer.platform === "android") {
-            const packageName = installer.bundleId?.trim();
-
-            if (!packageName) {
-              skipped += groupDevices.length;
-              reasons.push("an Android installer is missing its package name");
-              continue;
-            }
-
-            if (!isAndroidConfigured(androidConfig)) {
-              skipped += groupDevices.length;
-              reasons.push("Android Management is not configured for this deployment");
-              continue;
-            }
-
-            const sync = yield* syncAndroidPoliciesForTenant({
-              db,
-              config: androidConfig,
-              organizationId: ctx.organization.id,
-              deviceIds: groupDevices.map((device) => device.id),
-            }).pipe(Effect.result);
-
-            if (Predicate.isTagged(sync, "Failure")) {
-              skipped += groupDevices.length;
-              reasons.push(`the Android policy could not be pushed: ${sync.failure.message}`);
-              continue;
-            }
-
-            yield* recordApplicationInstalls(
-              db,
-              groupDevices.map((device) => ({
-                organizationId: ctx.organization.id,
-                deviceId: device.id,
-                applicationId: app.id,
-                installerId: installer.id,
-                platform: "android" as const,
-                bundleId: packageName,
-                at,
-              })),
-            );
-
-            queued += sync.success.updated;
-            skipped += sync.success.failed;
-            continue;
-          }
-
-          if (installer.platform === "win") {
-            if (installer.source === "store") {
-              skipped += groupDevices.length;
-              reasons.push(
-                "Windows Store applications cannot be installed through OMA-DM; deploy an MSI installer",
-              );
-              continue;
-            }
-
-            const productId = installer.bundleId?.trim();
-
-            if (!productId || !isMsiProductCode(productId)) {
-              skipped += groupDevices.length;
-              reasons.push("a Windows installer needs the MSI ProductCode (a GUID)");
-              continue;
-            }
-
-            const installerUrl = installer.manifestUrl?.trim();
-
-            if (!installerUrl) {
-              skipped += groupDevices.length;
-              reasons.push("a Windows installer needs an installer URL");
-              continue;
-            }
-
-            let url: URL;
-
-            try {
-              url = new URL(installerUrl);
-            } catch {
-              skipped += groupDevices.length;
-              reasons.push("a Windows installer URL is not absolute");
-              continue;
-            }
-
-            if (url.protocol !== "https:") {
-              skipped += groupDevices.length;
-              reasons.push("a Windows installer URL must use HTTPS");
-              continue;
-            }
-
-            if (
-              !catalogueMsi &&
-              !isMsiInstaller({
-                fileName: installer.fileName,
-                contentType: installer.contentType,
-                installerUrl,
-              })
-            ) {
-              skipped += groupDevices.length;
-              reasons.push(
-                "Only .msi packages can be installed by the Windows MDM channel. Package this app as an MSI (an .exe or .intunewin needs the Intune Management Extension).",
-              );
-              continue;
-            }
-
-            const payload = windowsMsiInstallPayload({
-              appId: app.id,
-              productId: normalizeMsiProductCode(productId),
-              version: installer.version ?? "1.0.0",
-              url: url.toString(),
-              sha256: installer.sha256,
-            });
-
-            yield* queueDeviceCommands(
-              groupDevices.map((device) => ({
-                organizationId: ctx.organization.id,
-                deviceId: device.id,
-                requestType: "InstallApplication",
-                payload,
-                at,
-              })),
-            );
-            yield* recordApplicationInstalls(
-              db,
-              groupDevices.map((device) => ({
-                organizationId: ctx.organization.id,
-                deviceId: device.id,
-                applicationId: app.id,
-                installerId: installer.id,
-                platform: "win" as const,
-                bundleId: productId,
-                at,
-              })),
-            );
-
-            queued += groupDevices.length;
-            continue;
-          }
-
-          // Apple: one installer may be a .pkg or .ipa upload, an OTA manifest
-          // or a store listing. The selected installer already matched the
-          // device's platform, OS version and reported capabilities.
-          if (installer.source === "upload") {
-            // A manifest must not be signed for a key outside this tenant, even
-            // if the row predates key validation.
-            if (
-              !installer.r2Key ||
-              !installer.sha256 ||
-              !installer.fileName ||
-              !isTenantApplicationObjectKey(ctx.organization.id, installer.r2Key)
-            ) {
-              skipped += groupDevices.length;
-              reasons.push("Upload the installer before installing this application.");
-              continue;
-            }
-
-            const bundleId = installer.bundleId?.trim();
-
-            if (!bundleId) {
-              skipped += groupDevices.length;
-              reasons.push("an uploaded Apple installer needs a bundle identifier");
-              continue;
-            }
-
-            const uploadKind = appleUploadKind({
-              fileName: installer.fileName,
-              contentType: installer.contentType,
-            });
-
-            if (!uploadKind) {
-              skipped += groupDevices.length;
-              reasons.push(
-                "The uploaded file is neither a signed .pkg nor an .ipa, so there is no install command for it.",
-              );
-              continue;
-            }
-
-            const targets = groupDevices.filter(
-              (device) =>
-                appleUploadSupportsDevice({
-                  fileName: installer.fileName,
-                  contentType: installer.contentType,
-                  osEdition: device.osEdition,
-                }) &&
-                // Apple User Enrollment (BYOD) does not accept managed app
-                // installs or removals.
-                !(uploadKind === "ipa" && appleEnrollment.get(device.id) === "user"),
-            );
-
-            skipped += groupDevices.length - targets.length;
-
-            if (targets.length === 0) {
-              const userEnrolledTargets = groupDevices.filter(
-                (device) =>
-                  uploadKind === "ipa" &&
-                  appleEnrollment.get(device.id) === "user" &&
-                  appleUploadSupportsDevice({
-                    fileName: installer.fileName,
-                    contentType: installer.contentType,
-                    osEdition: device.osEdition,
-                  }),
-              );
-
-              reasons.push(
-                userEnrolledTargets.length > 0
-                  ? "Apple User Enrollment (BYOD) devices cannot install a managed .ipa."
-                  : uploadKind === "pkg"
-                    ? "Uploaded .pkg installers target macOS only, and no assigned Mac is enrolled."
-                    : "Uploaded .ipa installers target iOS and iPadOS only, and no assigned iPhone or iPad is enrolled.",
-              );
-              continue;
-            }
-
-            const identifier = catalogueApplicationAssetIdentifier(installer.id);
-
-            const commands: Array<{
-              deviceId: string;
-              requestType: string;
-              payload: CommandPayload;
-            }> = [];
-
-            for (const device of targets) {
-              const token = yield* Effect.tryPromise(() =>
-                signAppleAssetToken(authSecret ?? "", {
-                  policyId: installer.id,
-                  kind: CATALOGUE_APPLICATION_ASSET_KIND,
-                  deviceId: device.id,
-                  expiresAt: appleInstallAssetExpiresAt(at.getTime()),
-                }),
-              );
-
-              const tokenQuery = `?token=${encodeURIComponent(token)}`;
-
-              if (uploadKind === "pkg") {
-                const url = `${origin.replace(/\/+$/, "")}/mdm/apple/assets/${encodeURIComponent(
-                  identifier,
-                )}${tokenQuery}`;
-
-                commands.push({
-                  deviceId: device.id,
-                  requestType: "InstallEnterpriseApplication",
-                  payload: buildInstallEnterpriseApplicationPayload({
-                    manifest: buildAppleManifest({
-                      url,
-                      sha256: installer.sha256,
-                      bundleId,
-                      version: installer.version?.trim() || "0",
-                      title: app.name,
-                    }),
-                    managementFlags: 1,
-                  }),
-                });
-
-                continue;
-              }
-
-              // InstallApplication cannot carry an inline manifest, so Mattrax
-              // hosts the OTA plist itself and points the device at it. The
-              // URL is signed and device-bound exactly like the package.
-              const manifestUrl = `${origin.replace(/\/+$/, "")}/mdm/apple/manifests/${encodeURIComponent(
-                identifier,
-              )}${tokenQuery}`;
-
-              commands.push({
-                deviceId: device.id,
-                requestType: "InstallApplication",
-                payload: buildInstallApplicationPayload({
-                  manifestUrl,
-                  managementFlags: 1,
-                }),
-              });
-            }
-
-            yield* queueDeviceCommands(
-              commands.map((command) => ({
-                organizationId: ctx.organization.id,
-                ...command,
-                at,
-              })),
-            );
-            yield* recordApplicationInstalls(
-              db,
-              targets.map((device) => ({
-                organizationId: ctx.organization.id,
-                deviceId: device.id,
-                applicationId: app.id,
-                installerId: installer.id,
-                platform: "apple" as const,
-                bundleId,
-                at,
-              })),
-            );
-
-            yield* applePush.pushAppleDevices(
-              targets.map((device) => device.id),
-              {
-                organizationId: ctx.organization.id,
-              },
-            );
-            queued += targets.length;
-            continue;
-          }
-
-          /**
-           * A vendor PKG URL is an inline manifest, not an OTA plist.
-           *
-           * The application may have been created from the curated catalogue's
-           * `apple-pkg` method, whose stable URL can be a redirect (Microsoft's
-           * fwlink) that hides the extension. Fall back to the URL suffix for
-           * hand-built entries. No hash exists for a vendor "latest" URL, so the
-           * manifest carries none; this is documented on the catalogue page.
-           */
-          const vendorPkgUrl = installer.manifestUrl?.trim();
-          const cataloguePkg =
-            catalogueDeployment?.kind === "apple-pkg" || app.catalogueKind === "apple-pkg";
-
-          if (
-            installer.source === "manifest" &&
-            cataloguePkg &&
-            (!vendorPkgUrl || !vendorPkgUrl.startsWith("https://"))
-          ) {
-            skipped += groupDevices.length;
-            reasons.push("a catalogue vendor PKG must use an HTTPS URL");
-            continue;
-          }
-
-          if (
-            installer.source === "manifest" &&
-            vendorPkgUrl &&
-            (cataloguePkg || isApplePackageUrl(vendorPkgUrl))
-          ) {
-            const bundleId = installer.bundleId?.trim() ?? app.bundleId?.trim();
-
-            if (!bundleId) {
-              skipped += groupDevices.length;
-              reasons.push("a vendor PKG install needs a bundle identifier");
-              continue;
-            }
-
-            const targets = groupDevices.filter((device) =>
-              appleUploadSupportsDevice({ fileName: "installer.pkg", osEdition: device.osEdition }),
-            );
-
-            skipped += groupDevices.length - targets.length;
-
-            if (targets.length === 0) {
-              reasons.push("A vendor PKG installs on macOS only, and no assigned Mac is enrolled.");
-              continue;
-            }
-
-            const vendorPayload = buildInstallEnterpriseApplicationPayload({
-              manifest: buildAppleManifest({
-                url: vendorPkgUrl,
-                sha256: installer.sha256 ?? undefined,
-                bundleId,
-                version: installer.version?.trim() || "0",
-                title: app.name,
-              }),
-              managementFlags: 1,
-            });
-
-            yield* queueDeviceCommands(
-              targets.map((device) => ({
-                organizationId: ctx.organization.id,
-                deviceId: device.id,
-                requestType: "InstallEnterpriseApplication",
-                payload: vendorPayload,
-                at,
-              })),
-            );
-            yield* recordApplicationInstalls(
-              db,
-              targets.map((device) => ({
-                organizationId: ctx.organization.id,
-                deviceId: device.id,
-                applicationId: app.id,
-                installerId: installer.id,
-                platform: "apple" as const,
-                bundleId,
-                at,
-              })),
-            );
-
-            yield* applePush.pushAppleDevices(
-              targets.map((device) => device.id),
-              {
-                organizationId: ctx.organization.id,
-              },
-            );
-            queued += targets.length;
-            continue;
-          }
-
-          if (installer.source === "store") {
-            // The region mapping wins over the legacy single store id: it can
-            // name a different id for the device's storefront. When no row is
-            // available the installer column keeps prior behaviour.
-            const resolution = resolveApplicationStoreId({
-              storefronts,
-              preferredRegion: ctx.organization.appStoreRegion,
-              legacyStoreId: installer.storeId,
-            });
-
-            const storeId = resolution?.storeId;
-
-            if (!storeId) {
-              skipped += groupDevices.length;
-              reasons.push("the store installer is missing its store ID");
-              continue;
-            }
-
-            // Apple store ids are per app record, not per OS family. A macOS
-            // App Store app and its iOS counterpart share the same Apple
-            // platform, so the catalogue target decides which devices are
-            // eligible. Manual entries without a target keep prior behaviour.
-            const targetFamily: "iOS" | "macOS" | "tvOS" | "visionOS" | "watchOS" | null =
-              app.catalogueTarget ? appleOsFamily(app.catalogueTarget) : null;
-            const storeDevices: typeof groupDevices = targetFamily
-              ? groupDevices.filter((device) => appleOsFamily(device.osEdition) === targetFamily)
-              : groupDevices;
-
-            skipped += groupDevices.length - storeDevices.length;
-
-            if (storeDevices.length === 0) {
-              reasons.push(
-                "the catalogue target does not match any assigned Apple device (macOS versus iOS/iPadOS)",
-              );
-              continue;
-            }
-
-            const vpp = yield* db.query.vppToken.findFirst({
-              where: { organizationId: ctx.organization.id },
-            });
-
-            if (vpp) {
-              if (vpp.status !== "active")
-                return yield* Effect.fail(
-                  new EnterpriseBadRequest({
-                    message:
-                      "The Apps and Books token is not active. Re-upload a valid token before installing VPP apps.",
-                  }),
-                );
-
-              const asset = yield* findVppAssetByStoreId(vppStore, ctx.organization.id, storeId);
-
-              if (!asset) {
-                skipped += storeDevices.length;
-                reasons.push("no VPP licence pool exists for this app yet");
-                continue;
-              }
-
-              // A tenant-wide failure fails every target rather than aborting
-              // the request after an earlier installer already queued work.
-              const licenceOutcome = yield* mapVppFailure(
-                assignVppLicences({
-                  store: vppStore,
-                  organizationId: ctx.organization.id,
-                  deviceIds: storeDevices.map((device) => device.id),
-                  adamId: storeId,
-                  authSecret,
-                  config: appleApi ? appleApi : undefined,
-                }),
-              ).pipe(Effect.result);
-
-              if (Predicate.isTagged(licenceOutcome, "Failure")) {
-                skipped += storeDevices.length;
-                reasons.push(licenceOutcome.failure.message);
-                continue;
-              }
-
-              const licences = licenceOutcome.success;
-              const assignedIds = new Set(licences.assigned.map((entry) => entry.deviceId));
-              const queuedDevices = storeDevices.filter((device) => assignedIds.has(device.id));
-
-              skipped += licences.failed.length;
-
-              const storeBundleId = installer.bundleId?.trim() ?? app.bundleId?.trim();
-
-              if (queuedDevices.length > 0) {
-                yield* queueDeviceCommands(
-                  queuedDevices.map((device) => ({
-                    organizationId: ctx.organization.id,
-                    deviceId: device.id,
-                    requestType: "InstallApplication",
-                    payload: vppInstallPayload(storeId),
-                    at,
-                  })),
-                );
-
-                if (storeBundleId)
-                  yield* recordApplicationInstalls(
-                    db,
-                    queuedDevices.map((device) => ({
-                      organizationId: ctx.organization.id,
-                      deviceId: device.id,
-                      applicationId: app.id,
-                      installerId: installer.id,
-                      platform: "apple" as const,
-                      bundleId: storeBundleId,
-                      at,
-                    })),
-                  );
-
-                yield* applePush.pushAppleDevices(
-                  queuedDevices.map((device) => device.id),
-                  {
-                    organizationId: ctx.organization.id,
-                  },
-                );
-              }
-
-              queued += queuedDevices.length;
-              continue;
-            }
-
-            const payload: CommandPayload = {
-              iTunesStoreID: Number(storeId),
-              ManagementFlags: 1,
-              InstallAsManaged: true,
-              Options: { PurchaseMethod: 1 },
-            };
-            const storeBundleId = installer.bundleId?.trim() ?? app.bundleId?.trim();
-
-            yield* queueDeviceCommands(
-              storeDevices.map((device) => ({
-                organizationId: ctx.organization.id,
-                deviceId: device.id,
-                requestType: "InstallApplication",
-                payload,
-                at,
-              })),
-            );
-
-            if (storeBundleId)
-              yield* recordApplicationInstalls(
-                db,
-                storeDevices.map((device) => ({
-                  organizationId: ctx.organization.id,
-                  deviceId: device.id,
-                  applicationId: app.id,
-                  installerId: installer.id,
-                  platform: "apple" as const,
-                  bundleId: storeBundleId,
-                  at,
-                })),
-              );
-
-            queued += storeDevices.length;
-            continue;
-          }
-
-          const manifestUrl = installer.manifestUrl?.trim();
-
-          if (!manifestUrl) {
-            skipped += groupDevices.length;
-            reasons.push("the manifest installer is missing its manifest URL");
-            continue;
-          }
-
-          const payload: CommandPayload = {
-            ManifestURL: manifestUrl,
-            ManagementFlags: 1,
-            InstallAsManaged: true,
-            Options: { PurchaseMethod: 1 },
-          };
-          const manifestBundleId = installer.bundleId?.trim() ?? app.bundleId?.trim();
-
-          yield* queueDeviceCommands(
-            groupDevices.map((device) => ({
-              organizationId: ctx.organization.id,
-              deviceId: device.id,
-              requestType: "InstallApplication",
-              payload,
-              at,
-            })),
-          );
-
-          if (manifestBundleId)
-            yield* recordApplicationInstalls(
-              db,
-              groupDevices.map((device) => ({
-                organizationId: ctx.organization.id,
-                deviceId: device.id,
-                applicationId: app.id,
-                installerId: installer.id,
-                platform: "apple" as const,
-                bundleId: manifestBundleId,
-                at,
-              })),
-            );
-
-          queued += groupDevices.length;
-        }
-
-        yield* audit(ctx, "application.install_queued", "application", applicationId, {
-          queued,
-          skipped,
-          installers: [...selected.values()].map(({ installer, devices: group }) => ({
-            id: installer.id,
-            platform: installer.platform,
-            source: installer.source,
-            version: installer.version,
-            devices: group.length,
-          })),
-        });
-
-        return {
-          status: "ok" as const,
-          queued,
-          skipped,
-          message: queued === 0 ? reasons[0] : reasons.length > 0 ? reasons[0] : undefined,
-        };
+        return yield* installApplicationForTenant(ctx, applicationId);
       }),
     uninstallApplication: (request, tenantId, applicationId) =>
       Effect.gen(function* () {
@@ -35999,6 +36215,16 @@ const createEnterpriseServiceImpl = ({
         const ctx = yield* requireTenant(request, tenantId, "write");
         const dashboardRow = yield* requireDashboard(ctx, dashboardId);
 
+        if (
+          (payload.config as { dataset?: string } | undefined)?.dataset === "patch" &&
+          !hasPermission(ctx.permissions, "applications.read")
+        )
+          return yield* Effect.fail(
+            new EnterpriseForbidden({
+              message: "Patch widgets require the applications.read permission.",
+            }),
+          );
+
         const body: {
           type?: string;
           title?: string;
@@ -36058,6 +36284,16 @@ const createEnterpriseServiceImpl = ({
 
         if (!existing)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Widget not found" }));
+
+        if (
+          (payload.config as { dataset?: string } | undefined)?.dataset === "patch" &&
+          !hasPermission(ctx.permissions, "applications.read")
+        )
+          return yield* Effect.fail(
+            new EnterpriseForbidden({
+              message: "Patch widgets require the applications.read permission.",
+            }),
+          );
 
         const body: {
           type?: DashboardWidgetType;
@@ -36233,6 +36469,13 @@ const createEnterpriseServiceImpl = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
 
+        if (payload.dataset === "patch" && !hasPermission(ctx.permissions, "applications.read"))
+          return yield* Effect.fail(
+            new EnterpriseForbidden({
+              message: "Reading patch compliance requires the applications.read permission.",
+            }),
+          );
+
         return yield* runDashboardQuery(
           db,
           ctx.organization.id,
@@ -36243,6 +36486,16 @@ const createEnterpriseServiceImpl = ({
     queryDashboardBatch: (request, tenantId, payload: DashboardQueryBatchRequest) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
+
+        if (
+          payload.queries.some((query) => query.dataset === "patch") &&
+          !hasPermission(ctx.permissions, "applications.read")
+        )
+          return yield* Effect.fail(
+            new EnterpriseForbidden({
+              message: "Reading patch compliance requires the applications.read permission.",
+            }),
+          );
 
         return yield* runDashboardQueryBatch(
           db,
@@ -36312,12 +36565,30 @@ const createEnterpriseServiceImpl = ({
           { concurrency: "unbounded" },
         );
 
+        // Patch compliance is patch-management data, not ordinary dashboard
+        // data. A dashboards-only role still gets its patches: they render an
+        // empty patch widget instead of leaking title/version state.
+        const canReadApplications = hasPermission(ctx.permissions, "applications.read");
+        const overviewQueries: ReadonlyArray<DashboardQueryRequest> = canReadApplications
+          ? queries
+          : queries.map((query) =>
+              query.dataset === "patch"
+                ? {
+                    ...query,
+                    dataset: "devices" as const,
+                    query: {
+                      all: [{ field: "name" as const, op: "eq" as const, value: "__redacted__" }],
+                    },
+                  }
+                : query,
+            );
+
         const results = yield* runDashboardQueryBatch(
           db,
           ctx.organization.id,
-          queries,
+          overviewQueries,
           snapshots,
-          hasPermission(ctx.permissions, "applications.read"),
+          canReadApplications,
         );
 
         return {
@@ -42027,6 +42298,50 @@ export const fleetMigrationHandlers = (
  * Device-facing script channel. It shares the `EnterpriseService` handlers but
  * has no session middleware: the device token is the credential.
  */
+/**
+ * Patch policy handlers. Registered against a dedicated group so the generated
+ * client type stays small, matching scripts and restricted software.
+ */
+export const patchPolicyHandlers = (
+  handlers: HttpApiBuilder.Handlers.FromGroup<typeof patchPolicyApi>,
+) =>
+  handlers
+    .handle("listPatchPolicies", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.listPatchPolicies(request, params.tenantId),
+      ),
+    )
+    .handle("getPatchPolicy", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getPatchPolicy(request, params.tenantId, params.id),
+      ),
+    )
+    .handle("createPatchPolicy", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.createPatchPolicy(request, params.tenantId, payload),
+      ),
+    )
+    .handle("patchPatchPolicy", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.patchPatchPolicy(request, params.tenantId, params.id, payload),
+      ),
+    )
+    .handle("deletePatchPolicy", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.deletePatchPolicy(request, params.tenantId, params.id),
+      ),
+    )
+    .handle("queuePatchPolicyUpdates", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.queuePatchPolicyUpdates(request, params.tenantId, params.id, payload),
+      ),
+    )
+    .handle("getDevicePatchStatus", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getDevicePatchStatus(request, params.tenantId, params.id),
+      ),
+    );
+
 /**
  * Restricted-software configuration handlers. Registered against a dedicated
  * group so the generated client type stays small.

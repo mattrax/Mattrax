@@ -1,0 +1,4 @@
+-- Snapshot reconciliation only: the usage, licence and Windows ring tables
+-- were created by earlier integration migrations, and the patch tables by
+-- 20261201154818_tense_risque. This folder records the merged schema so the
+-- next db:generate starts from a complete snapshot.

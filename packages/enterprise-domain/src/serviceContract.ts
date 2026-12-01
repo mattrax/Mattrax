@@ -28,6 +28,7 @@ import type {
   softwareComplianceApi,
   applicationUsageAgentApi,
   fleetMigrationApi,
+  patchPolicyApi,
   restrictedSoftwareAgentApi,
   restrictedSoftwareApi,
   scriptAgentApi,
@@ -64,6 +65,7 @@ type EnterpriseEndpointGroup =
   | typeof fleetMigrationApi
   | typeof restrictedSoftwareAgentApi
   | typeof restrictedSoftwareApi
+  | typeof patchPolicyApi
   | typeof scriptAgentApi
   | typeof scriptApi;
 
@@ -392,6 +394,42 @@ export type EnterpriseServiceContract<R> = {
     tenantId: ParamOf<"createPolicy", "tenantId">,
     payload: PayloadOf<"createPolicy">,
   ) => ServiceEffect<"createPolicy", R>;
+  createPatchPolicy: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"createPatchPolicy", "tenantId">,
+    payload: PayloadOf<"createPatchPolicy">,
+  ) => ServiceEffect<"createPatchPolicy", R>;
+  deletePatchPolicy: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"deletePatchPolicy", "tenantId">,
+    id: ParamOf<"deletePatchPolicy", "id">,
+  ) => ServiceEffect<"deletePatchPolicy", R>;
+  getDevicePatchStatus: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"getDevicePatchStatus", "tenantId">,
+    id: ParamOf<"getDevicePatchStatus", "id">,
+  ) => ServiceEffect<"getDevicePatchStatus", R>;
+  getPatchPolicy: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"getPatchPolicy", "tenantId">,
+    id: ParamOf<"getPatchPolicy", "id">,
+  ) => ServiceEffect<"getPatchPolicy", R>;
+  listPatchPolicies: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"listPatchPolicies", "tenantId">,
+  ) => ServiceEffect<"listPatchPolicies", R>;
+  patchPatchPolicy: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"patchPatchPolicy", "tenantId">,
+    id: ParamOf<"patchPatchPolicy", "id">,
+    payload: PayloadOf<"patchPatchPolicy">,
+  ) => ServiceEffect<"patchPatchPolicy", R>;
+  queuePatchPolicyUpdates: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"queuePatchPolicyUpdates", "tenantId">,
+    id: ParamOf<"queuePatchPolicyUpdates", "id">,
+    payload: PayloadOf<"queuePatchPolicyUpdates">,
+  ) => ServiceEffect<"queuePatchPolicyUpdates", R>;
   createRestrictedSoftware: (
     request: HttpServerRequest,
     tenantId: ParamOf<"createRestrictedSoftware", "tenantId">,

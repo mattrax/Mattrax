@@ -202,6 +202,12 @@ export const enterpriseKeys = {
   application: (tenantId: RouteParam, id: RouteParam) =>
     ["enterprise", "application", keyTenant(tenantId), id ?? ""] as const,
   scripts: (tenantId: RouteParam) => ["enterprise", "scripts", keyTenant(tenantId)] as const,
+  patchPolicies: (tenantId: RouteParam) =>
+    ["enterprise", "patch-policies", keyTenant(tenantId)] as const,
+  patchPolicy: (tenantId: RouteParam, id: RouteParam) =>
+    ["enterprise", "patch-policy", keyTenant(tenantId), id ?? ""] as const,
+  devicePatchStatus: (tenantId: RouteParam, id: RouteParam) =>
+    ["enterprise", "device-patch-status", keyTenant(tenantId), id ?? ""] as const,
   restrictedSoftware: (tenantId: RouteParam) =>
     ["enterprise", "restricted-software", keyTenant(tenantId)] as const,
   restrictedSoftwareRule: (tenantId: RouteParam, id: RouteParam) =>

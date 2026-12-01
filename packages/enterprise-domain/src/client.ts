@@ -70,6 +70,8 @@ export * from "./scripts.ts";
 
 export * from "./restrictedSoftware.ts";
 
+export * from "./patchPolicy.ts";
+
 export * from "./fleetMigration.ts";
 
 export * from "./dynamicGroups.ts";

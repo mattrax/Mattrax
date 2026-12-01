@@ -44,6 +44,7 @@ import {
   StepUpRequired,
   fleetMigrationHttpApi,
   makeEnterpriseClient,
+  patchPolicyHttpApi,
   restrictedSoftwareHttpApi,
   scriptHttpApi,
 } from "@mattrax/enterprise-domain/client";
@@ -103,6 +104,7 @@ const enterpriseClientCache = createClientCache();
 const scriptClientCache = createClientCache();
 const migrationClientCache = createClientCache();
 const restrictedSoftwareClientCache = createClientCache();
+const patchPolicyClientCache = createClientCache();
 
 type EndpointPromise<A, E> = Promise<A> & { readonly __error?: E };
 
@@ -278,6 +280,22 @@ const scriptClientEffect = (context: EnterpriseRequestContext = {}) => {
         HttpApiClient.make(scriptHttpApi, { baseUrl, transformClient: withRequestHeaders }).pipe(
           Effect.provideService(HttpClient.HttpClient, transport),
         ),
+      ),
+    ),
+  );
+};
+
+/** Patch policies are their own contract for the same declaration-size reason. */
+const patchPolicyClientEffect = (context: EnterpriseRequestContext = {}) => {
+  const baseUrl = clientBaseUrl(context);
+
+  return Effect.map(HttpClient.HttpClient, (transport) =>
+    patchPolicyClientCache(transport, baseUrl, () =>
+      Effect.runSync(
+        HttpApiClient.make(patchPolicyHttpApi, {
+          baseUrl,
+          transformClient: withRequestHeaders,
+        }).pipe(Effect.provideService(HttpClient.HttpClient, transport)),
       ),
     ),
   );
@@ -591,6 +609,19 @@ type RestrictedSoftwareApiClient = Effect.Success<
   ReturnType<typeof restrictedSoftwareClientEffect>
 >["RestrictedSoftwareApi"];
 
+type PatchPolicyApiClient = Effect.Success<ReturnType<typeof patchPolicyClientEffect>>["PatchPolicyApi"];
+
+function patchPolicyEndpoint<A, E>(
+  call: (api: PatchPolicyApiClient) => Effect.Effect<A, E, never>,
+  options: EndpointStepUp = { stepUp: false },
+): EndpointPromise<A, E | EnterpriseBadRequest> {
+  return endpointWith(
+    (context) => Effect.map(patchPolicyClientEffect(context), (client) => client.PatchPolicyApi),
+    call,
+    options,
+  );
+}
+
 function restrictedSoftwareEndpoint<A, E>(
   call: (api: RestrictedSoftwareApiClient) => Effect.Effect<A, E, never>,
   options: EndpointStepUp = { stepUp: false },
@@ -651,6 +682,7 @@ export {
   listEndpoint,
   windowsEndpoint,
   migrationEndpoint,
+  patchPolicyEndpoint,
   restrictedSoftwareEndpoint,
   scriptEndpoint,
   download,

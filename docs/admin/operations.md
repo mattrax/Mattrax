@@ -786,10 +786,13 @@ time: report mail carries tenant data and must not land in an unverified mailbox
 
 Two gaps are deliberate rather than accidental:
 
-- **Patch state.** A macOS device's SOFA update status is derived on the device page and
-  is not part of the dashboard query row, so a dashboard can filter and group by OS
-  version but cannot ask "which Macs are behind on patches". Adding it means extending
-  the shared device projection, not inventing a report-only query.
+- **OS patch state.** A macOS device's SOFA update status is derived on the device page
+  and is not part of the dashboard query row, so a dashboard can filter and group by OS
+  version but cannot ask "which Macs are behind on OS updates". Third-party application
+  patch compliance has its own page and API (see
+  [Patch management](../manage/patch-management.md)), but it is not yet a dashboard
+  dataset or a dynamic-group criterion. Adding either means extending the shared device
+  projection, not inventing a report-only query.
 - **Spending.** Mattrax and app spending live behind the billing service and Stripe,
   which the dashboard query layer does not read. A spending widget would need a new
   dataset (and a tenant-scoped billing read) rather than a query on the device snapshot.

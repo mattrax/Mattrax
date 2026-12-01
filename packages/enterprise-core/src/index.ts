@@ -36,6 +36,8 @@ export {
   type ResolvedRestrictedSoftwareRule,
 } from "./restrictedSoftware.ts";
 
+export { loadPatchDeviceStates, type PatchDeviceState } from "./patchPolicies.ts";
+
 export {
   MAX_DEVICE_APPLICATIONS,
   clearDeviceApplications,

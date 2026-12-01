@@ -1,8 +1,5 @@
 import { Match, Option, Schema } from "effect";
-import {
-  DASHBOARD_REPORT_MAX_RECIPIENTS,
-  DashboardWidgetConfig,
-} from "@mattrax/enterprise-domain";
+import { DASHBOARD_REPORT_MAX_RECIPIENTS, DashboardWidgetConfig } from "@mattrax/enterprise-domain";
 import type {
   DashboardQueryResponse,
   DashboardReportFormat,
@@ -229,6 +226,14 @@ const SOFTWARE_COLUMNS: ReadonlyArray<Column> = [
   { id: "bundleId", label: "Bundle ID" },
 ];
 
+const PATCH_COLUMNS: ReadonlyArray<Column> = [
+  { id: "name", label: "Application" },
+  { id: "status", label: "Patch state" },
+  { id: "version", label: "Target version" },
+  { id: "deviceCount", label: "Devices" },
+  { id: "bundleId", label: "Bundle ID" },
+];
+
 const USER_COLUMNS: ReadonlyArray<Column> = [
   { id: "name", label: "Name" },
   { id: "email", label: "Email" },
@@ -255,19 +260,21 @@ const DEFAULT_COLUMNS = {
   devices: ["name", "platform", "osVersion", "status", "health", "lastSeenAt"],
   software: ["name", "version", "managed", "deviceCount"],
   users: ["name", "email", "status", "source"],
+  patch: ["name", "status", "version", "deviceCount"],
   usage: ["name", "usageSeconds", "usedLast30Days", "licenceStatus", "seatsOwned", "deviceCount"],
 } as const satisfies Record<
-  "devices" | "software" | "users" | "usage",
+  "devices" | "software" | "users" | "patch" | "usage",
   ReadonlyArray<string>
 >;
 
 const columnsFor = (
-  dataset: "devices" | "software" | "users" | "usage",
+  dataset: "devices" | "software" | "users" | "patch" | "usage",
   configured: ReadonlyArray<string> | undefined,
 ): ReadonlyArray<Column> => {
   const available = Match.value(dataset).pipe(
     Match.when("software", () => SOFTWARE_COLUMNS),
     Match.when("users", () => USER_COLUMNS),
+    Match.when("patch", () => PATCH_COLUMNS),
     Match.when("usage", () => USAGE_COLUMNS),
     Match.orElse(() => DEVICE_COLUMNS),
   );
@@ -406,6 +413,7 @@ export const buildReportDocument = (input: {
     const datasetLabel = Match.value(dataset).pipe(
       Match.when("software", () => "applications"),
       Match.when("users", () => "users"),
+      Match.when("patch", () => "patch states"),
       Match.when("usage", () => "applications"),
       Match.orElse(() => "devices"),
     );

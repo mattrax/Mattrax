@@ -104,8 +104,11 @@ export const DISPATCH_DESCRIPTORS = {
   getApplication: tenant("applications.read"),
   getApplicationInventory: tenant("applications.read"),
   getApplicationCompliance: tenant("applications.read"),
+  getDevicePatchStatus: tenant("applications.read"),
+  getPatchPolicy: tenant("applications.read"),
   getSoftwareCompliance: tenant("applications.read"),
   exportSoftwareCompliance: tenant("applications.read"),
+  listPatchPolicies: tenant("applications.read"),
   getSoftwareCatalogueTitle: tenant("applications.read"),
   listApplications: tenant("applications.read"),
   searchApplications: tenant("applications.read"),
@@ -126,6 +129,10 @@ export const DISPATCH_DESCRIPTORS = {
   unlinkApplicationAssignments: tenant("applications.write"),
   uploadApplication: tenant("applications.write"),
   uploadApplicationInstaller: tenant("applications.write"),
+  createPatchPolicy: tenant("applications.write"),
+  deletePatchPolicy: tenant("applications.write"),
+  patchPatchPolicy: tenant("applications.write"),
+  queuePatchPolicyUpdates: tenant("applications.write"),
 
   // approvals.read ------------------------------------------------
   // Four-eyes approvals. Reading the queue exposes destructive intent and who
