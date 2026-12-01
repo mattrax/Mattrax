@@ -191,6 +191,15 @@ const AUDIT_TEXT_LIMITS = {
   userAgent: 512,
   certificateFingerprint: 64,
   certificateSerial: 128,
+  /**
+   * `audit_log.target_id` is a varchar(255). A caller can supply a protocol
+   * identifier (a Windows DeviceID is attacker-controlled and unbounded), and
+   * a strict-mode MySQL rejects an oversized value, which the swallowed write
+   * error would turn into a silently missing audit row. Bound the id to the
+   * column so the row is always written and both the coalescing lookup and the
+   * webhook payload use the same value the row stores.
+   */
+  targetId: 255,
 } as const;
 
 const bound = (value: string | null | undefined, limit: number): string | null => {
@@ -297,8 +306,9 @@ export const writeSystemAudit = (
     const now = options.now ?? new Date();
     const window = options.coalesceWindowMs ?? DEFAULT_AUDIT_CHECKIN_COALESCE_WINDOW_MS;
 
-    const coalesceTargetId =
-      event.coalesce === true && window > 0 && event.targetId ? event.targetId : null;
+    const targetId = bound(event.targetId, AUDIT_TEXT_LIMITS.targetId);
+
+    const coalesceTargetId = event.coalesce === true && window > 0 && targetId ? targetId : null;
 
     const bucketStart = coalesceTargetId === null ? now : auditCoalesceBucketStart(now, window);
 
@@ -324,7 +334,7 @@ export const writeSystemAudit = (
       category: event.category ?? defaultAuditCategory(event.action),
       action: event.action,
       targetType: event.targetType,
-      targetId: event.targetId ?? null,
+      targetId,
       metadata: event.metadata === undefined ? null : event.metadata,
       ip,
       userAgent: bound(event.userAgent, AUDIT_TEXT_LIMITS.userAgent),
@@ -419,7 +429,7 @@ export const writeSystemAudit = (
       organizationId: event.organizationId,
       type: webhookEvent,
       data: Object.assign(
-        { targetType: event.targetType, targetId: event.targetId ?? null },
+        { targetType: event.targetType, targetId },
         metadata,
       ),
     };

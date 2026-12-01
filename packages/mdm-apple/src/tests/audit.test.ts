@@ -840,6 +840,65 @@ describe("failure attribution", () => {
   });
 });
 
+describe("system audit target bounds", () => {
+  it("bounds an over-long asserted target id so the row is still written", async () => {
+    const db = makeDb();
+    const identifier = "A".repeat(256);
+
+    await run(
+      writeSystemAudit(
+        // SAFETY: the fake store implements the select/update/insert chains.
+        db as any,
+        {
+          organizationId: "org-1",
+          action: "mdm.failure",
+          targetType: "device",
+          targetId: identifier,
+          protocol: "win",
+          metadata: { phase: "wstep", code: "invalid_token" },
+        },
+      ),
+    );
+
+    const rows = rowsFor(db, "mdm.failure");
+    expect(rows).toHaveLength(1);
+    expect(rows[0].targetId).toBe("A".repeat(255));
+  });
+
+  it("uses the bounded id as the coalescing key", async () => {
+    const db = makeDb();
+    const identifier = "B".repeat(256);
+    const at = new Date("2026-11-11T10:00:00.000Z");
+
+    const write = () =>
+      run(
+        writeSystemAudit(
+          // SAFETY: the fake store implements the select/update/insert chains.
+          db as any,
+          {
+            organizationId: "org-1",
+            action: "mdm.checkin",
+            targetType: "device",
+            targetId: identifier,
+            deviceId: "device-1",
+            protocol: "apple",
+            coalesce: true,
+            metadata: { channels: ["device"] },
+          },
+          { now: at },
+        ),
+      );
+
+    await write();
+    await write();
+
+    const rows = auditRows(db).filter((row) => row.action === "mdm.checkin");
+    expect(rows).toHaveLength(1);
+    expect(rows[0].targetId).toBe("B".repeat(255));
+    expect(rows[0].metadata).toMatchObject({ checkIns: 2 });
+  });
+});
+
 describe("system audit category classifier", () => {
   it("classifies device protocol traffic, enrollment and background work", () => {
     expect(defaultAuditCategory("device.enrolled")).toBe("mdm");

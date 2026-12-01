@@ -101,6 +101,17 @@ const bound = (value: string | null | undefined, limit: number): string | null =
   return trimmed.length > limit ? trimmed.slice(0, limit) : trimmed;
 };
 
+/**
+ * Bound an asserted device identifier to the stored column width.
+ *
+ * A Windows DeviceID comes straight from the SOAP ContextItem, so it can be
+ * longer than the audit and diagnostic columns. Both sinks must receive the
+ * same normalised value: otherwise the diagnostic row is written while the
+ * audit row is rejected (and the audit writer deliberately swallows it).
+ */
+export const boundWindowsDeviceIdentifier = (value: string | null | undefined): string | null =>
+  bound(value, COLUMN_LIMIT);
+
 const boundCode = (value: string): string =>
   value
     .replaceAll(/[^A-Za-z0-9_.-]/g, "_")
@@ -139,7 +150,7 @@ export const recordWindowsFailure = (
   Effect.gen(function* () {
     const now = options.now ?? new Date();
     const code = boundCode(input.code);
-    const deviceIdentifier = bound(input.deviceIdentifier, COLUMN_LIMIT);
+    const deviceIdentifier = boundWindowsDeviceIdentifier(input.deviceIdentifier);
     const cutoff = new Date(now.getTime() - WINDOWS_FAILURE_COALESCE_SECONDS * 1_000);
 
     const [recent] = yield* db

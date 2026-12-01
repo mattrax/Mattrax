@@ -47,6 +47,7 @@ import {
 } from "./windowsCommands.ts";
 import type { WindowsDeliveredPolicyNode, WindowsPolicyFailure } from "./windowsCommands.ts";
 import {
+  boundWindowsDeviceIdentifier,
   describeWindowsFailure,
   deviceLimitForOrganization,
   recordWindowsFailure,
@@ -841,52 +842,63 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
     readonly userAgent?: string | null;
     /** How the device was identified: a bound certificate or an asserted id. */
     readonly attribution?: "bound" | "asserted";
-  }): Effect.Effect<boolean, never, HttpClient.HttpClient> =>
-    input.organizationId
-      ? recordWindowsFailure(db, {
-          organizationId: input.organizationId,
-          deviceId: input.deviceId,
-          deviceIdentifier: input.deviceIdentifier,
-          serial: input.serial,
-          hostname: input.hostname,
-          phase: input.phase,
-          code: input.code,
-          message: input.message,
-          detail: input.detail == null ? null : describeWindowsFailure(input.detail),
-        }).pipe(
+  }): Effect.Effect<boolean, never, HttpClient.HttpClient> => {
+    // Bind before the generator: narrowing a property is lost inside the
+    // callback, and every sink below needs the same attributed tenant.
+    const organizationId = input.organizationId;
+
+    return organizationId
+      ? Effect.gen(function* () {
+          // A Windows DeviceID is asserted by the device and has no length
+          // bound on the wire. Normalise it once so the diagnostic history, the
+          // audit target and the audit metadata all describe the same value.
+          const deviceIdentifier = boundWindowsDeviceIdentifier(input.deviceIdentifier);
+
+          yield* recordWindowsFailure(db, {
+            organizationId,
+            deviceId: input.deviceId,
+            deviceIdentifier,
+            serial: input.serial,
+            hostname: input.hostname,
+            phase: input.phase,
+            code: input.code,
+            message: input.message,
+            detail: input.detail == null ? null : describeWindowsFailure(input.detail),
+          });
+
           // The durable failure history is the operator view; the audit row is
           // the organisation event. Both are best effort so a diagnostic write
           // can never change the SOAP fault the device receives.
-          Effect.andThen(
-            writeSystemAudit(
-              db,
-              {
-                organizationId: input.organizationId,
-                action: SYSTEM_AUDIT_ACTIONS.mdmFailure,
-                targetType: "device",
-                // Prefer the internal device row so the device page's activity
-                // feed (targetId = device.id) includes the failure. A first
-                // enrollment that failed has no row, so the asserted Windows
-                // DeviceID is the best attribution available.
-                targetId: input.deviceId ?? input.deviceIdentifier ?? null,
-                deviceId: input.deviceId ?? null,
-                protocol: "win",
-                ip: input.clientIp ?? null,
-                userAgent: input.userAgent ?? null,
-                metadata: {
-                  phase: input.phase,
-                  code: input.code,
-                  reason: describeAuditFailure(input.message),
-                  ...(input.attribution ? { attribution: input.attribution } : {}),
-                  ...(input.deviceIdentifier ? { deviceIdentifier: input.deviceIdentifier } : {}),
-                },
+          yield* writeSystemAudit(
+            db,
+            {
+              organizationId,
+              action: SYSTEM_AUDIT_ACTIONS.mdmFailure,
+              targetType: "device",
+              // Prefer the internal device row so the device page's activity
+              // feed (targetId = device.id) includes the failure. A first
+              // enrollment that failed has no row, so the normalised Windows
+              // DeviceID is the best attribution available.
+              targetId: input.deviceId ?? deviceIdentifier ?? null,
+              deviceId: input.deviceId ?? null,
+              protocol: "win",
+              ip: input.clientIp ?? null,
+              userAgent: input.userAgent ?? null,
+              metadata: {
+                phase: input.phase,
+                code: input.code,
+                reason: describeAuditFailure(input.message),
+                ...(input.attribution ? { attribution: input.attribution } : {}),
+                ...(deviceIdentifier ? { deviceIdentifier } : {}),
               },
-              auditOptions,
-            ),
-          ),
-          Effect.as(true),
-        )
+            },
+            auditOptions,
+          );
+
+          return true;
+        })
       : Effect.succeed(false);
+  };
 
   /** Low-cardinality code for an error that reached the method boundary. */
   const failureCode = (cause: unknown): string => {
