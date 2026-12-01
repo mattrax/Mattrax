@@ -236,6 +236,11 @@ snapshots:
 					"specifier": "^14.1.0",
 					"version": "14.1.0",
 				},
+				"@solid-primitives/event-listener": "3.0.0",
+				"@solid-primitives/media": "4.0.0",
+				"@solid-primitives/resize-observer": "4.1.0",
+				"@solid-primitives/scheduled": "2.1.0",
+				"@solid-primitives/storage": "5.0.1",
 				"@solidjs/meta": "2.0.0",
 				"@solidjs/router": "2.0.0",
 				"@solidjs/vite-plugin": "3.0.1",
@@ -570,6 +575,11 @@ snapshots:
 				"@shikijs/langs": "catalog:",
 				"@shikijs/themes": "catalog:",
 				"@simplewebauthn/browser": "catalog:",
+				"@solid-primitives/event-listener": "catalog:",
+				"@solid-primitives/media": "catalog:",
+				"@solid-primitives/resize-observer": "catalog:",
+				"@solid-primitives/scheduled": "catalog:",
+				"@solid-primitives/storage": "catalog:",
 				"@solidjs/meta": "catalog:",
 				"@solidjs/router": "catalog:",
 				"@solidjs/web": "catalog:",
@@ -4906,6 +4916,23 @@ snapshots:
 			},
 		},
 
+		"@solid-primitives/event-listener@3.0.0": {
+			"integrity": "sha512-dRluvmXarq/aVYl01UPgljuyU8ROYO0aYKQNJRmmAO1KzS2nmwMVCRUqmx3uayKu88vFEKSTqqr5dxIxI7A+bA==",
+			"peerDependencies": {
+				"@solidjs/web": {
+					"specifier": "^2.0.0",
+					"version": "2.0.0",
+				},
+				"solid-js": {
+					"specifier": "^2.0.0",
+					"version": "2.0.0",
+				},
+			},
+			"dependencies": {
+				"@solid-primitives/utils": "7.0.1",
+			},
+		},
+
 		"@solid-primitives/event-listener@3.0.0-next.9": {
 			"integrity": "sha512-7o9rHPwQFkO+pi/AQX57+cN0FXzuntzuwpLOgY6gK8IabEGh6sVwHQy/6AJzz5rS3K2eilRQPi3EuRA2RuxKLQ==",
 			"peerDependencies": {
@@ -4936,7 +4963,7 @@ snapshots:
 				},
 			},
 			"dependencies": {
-				"@solid-primitives/event-listener": "3.0.0-next.9",
+				"@solid-primitives/event-listener": "3.0.0",
 				"@solid-primitives/utils": "7.0.0-next.7",
 			},
 		},
@@ -4955,7 +4982,7 @@ snapshots:
 			},
 			"dependencies": {
 				"@solid-primitives/a11y": "1.0.0-next.3",
-				"@solid-primitives/event-listener": "3.0.0-next.9",
+				"@solid-primitives/event-listener": "3.0.0",
 				"@solid-primitives/utils": "7.0.0-next.7",
 			},
 		},
@@ -5004,7 +5031,7 @@ snapshots:
 				},
 			},
 			"dependencies": {
-				"@solid-primitives/event-listener": "3.0.0-next.9",
+				"@solid-primitives/event-listener": "3.0.0",
 				"@solid-primitives/rootless": "2.0.0-next.4",
 				"@solid-primitives/utils": "7.0.0-next.7",
 			},
@@ -5041,6 +5068,26 @@ snapshots:
 			},
 		},
 
+		"@solid-primitives/media@4.0.0": {
+			"integrity": "sha512-/HzxuE2UMx4fHCePy79DNaZvuPVKhN3p2njCGHxdjeLsybnVohlj3C6ca6YPnAXZAhAUHWk4tWriUDr5TadJlw==",
+			"peerDependencies": {
+				"@solidjs/web": {
+					"specifier": "^2.0.0",
+					"version": "2.0.0",
+				},
+				"solid-js": {
+					"specifier": "^2.0.0",
+					"version": "2.0.0",
+				},
+			},
+			"dependencies": {
+				"@solid-primitives/event-listener": "3.0.0",
+				"@solid-primitives/rootless": "2.0.0",
+				"@solid-primitives/static-store": "1.0.0",
+				"@solid-primitives/utils": "7.0.1",
+			},
+		},
+
 		"@solid-primitives/media@4.0.0-next.5": {
 			"integrity": "sha512-V47RZ39K5NY7n81RrdvTyixDZxGKfIoDNhm+QRHR1OwG1UCwA0IWws4fGLJvGsWSQVjCNrcx0Gml+X0QZUK0TA==",
 			"peerDependencies": {
@@ -5054,7 +5101,7 @@ snapshots:
 				},
 			},
 			"dependencies": {
-				"@solid-primitives/event-listener": "3.0.0-next.9",
+				"@solid-primitives/event-listener": "3.0.0",
 				"@solid-primitives/rootless": "2.0.0-next.4",
 				"@solid-primitives/static-store": "1.0.0-next.5",
 				"@solid-primitives/utils": "7.0.0-next.7",
@@ -5139,10 +5186,47 @@ snapshots:
 				},
 			},
 			"dependencies": {
-				"@solid-primitives/event-listener": "3.0.0-next.9",
+				"@solid-primitives/event-listener": "3.0.0",
 				"@solid-primitives/rootless": "2.0.0-next.4",
 				"@solid-primitives/static-store": "1.0.0-next.5",
 				"@solid-primitives/utils": "7.0.0-next.7",
+			},
+		},
+
+		"@solid-primitives/resize-observer@4.1.0": {
+			"integrity": "sha512-/7fCgnblzeDxC5P+vOb271wMoJrKcJCUScIlYFfVfhlKyAOznbf4mBGA/PR+m6xKiziVciSpkOQ9O1GBjzfXcg==",
+			"peerDependencies": {
+				"@solidjs/web": {
+					"specifier": "^2.0.0",
+					"version": "2.0.0",
+				},
+				"solid-js": {
+					"specifier": "^2.0.0",
+					"version": "2.0.0",
+				},
+			},
+			"dependencies": {
+				"@solid-primitives/event-listener": "3.0.0",
+				"@solid-primitives/rootless": "2.0.0",
+				"@solid-primitives/static-store": "1.0.0",
+				"@solid-primitives/utils": "7.0.1",
+			},
+		},
+
+		"@solid-primitives/rootless@2.0.0": {
+			"integrity": "sha512-+JJAa9xNfrmNpOXC7wGZSBItn1jm8maMZ4TMnJrDfTOUh0nHGw/mk5UMTmBUfkEbCi5ws9TpAsZY6Jtc5MWGTQ==",
+			"peerDependencies": {
+				"@solidjs/web": {
+					"specifier": "^2.0.0",
+					"version": "2.0.0",
+				},
+				"solid-js": {
+					"specifier": "^2.0.0",
+					"version": "2.0.0",
+				},
+			},
+			"dependencies": {
+				"@solid-primitives/utils": "7.0.1",
 			},
 		},
 
@@ -5163,6 +5247,20 @@ snapshots:
 			},
 		},
 
+		"@solid-primitives/scheduled@2.1.0": {
+			"integrity": "sha512-+bUxyl/HCG7yXOeOhtIdVZxcDW7BGsVKgW46VyfwYQnZBtBbg/y7bDRlem831XF7hvg8UNefpm4nfkQVDsp/Xg==",
+			"peerDependencies": {
+				"@solidjs/web": {
+					"specifier": "^2.0.0",
+					"version": "2.0.0",
+				},
+				"solid-js": {
+					"specifier": "^2.0.0",
+					"version": "2.0.0",
+				},
+			},
+		},
+
 		"@solid-primitives/scroll@3.0.0-next.7": {
 			"integrity": "sha512-liPnzqwthLrzMZSR2DcEjS/h7BgAo2XxRFgWOLXYHB+QqPYFihpb099/Md5EWbL9mcpSIL7rgQyDzrQFu2b8Rw==",
 			"peerDependencies": {
@@ -5176,10 +5274,27 @@ snapshots:
 				},
 			},
 			"dependencies": {
-				"@solid-primitives/event-listener": "3.0.0-next.9",
+				"@solid-primitives/event-listener": "3.0.0",
 				"@solid-primitives/rootless": "2.0.0-next.4",
 				"@solid-primitives/static-store": "1.0.0-next.5",
 				"@solid-primitives/utils": "7.0.0-next.7",
+			},
+		},
+
+		"@solid-primitives/static-store@1.0.0": {
+			"integrity": "sha512-mvVXrvXpPzNMMuiWF1c8eMvUJrpCyouOlNMAYmwx/7yRW2+Rhmcvnu/gBb3M/4PRdRm/Ncux2v7oUfAp+tuuGA==",
+			"peerDependencies": {
+				"@solidjs/web": {
+					"specifier": "^2.0.0",
+					"version": "2.0.0",
+				},
+				"solid-js": {
+					"specifier": "^2.0.0",
+					"version": "2.0.0",
+				},
+			},
+			"dependencies": {
+				"@solid-primitives/utils": "7.0.1",
 			},
 		},
 
@@ -5197,6 +5312,27 @@ snapshots:
 			},
 			"dependencies": {
 				"@solid-primitives/utils": "7.0.0-next.7",
+			},
+		},
+
+		"@solid-primitives/storage@5.0.1": {
+			"integrity": "sha512-euC7xJ/skaiAbgv3k6wmM7I6IuEpsp55CKCwx01XT4kN1Y5EKj50Duce/h0QifmHAyT+7ZCq/7x442ml0R1R+Q==",
+			"peerDependencies": {
+				"@solidjs/web": {
+					"specifier": "^2.0.0",
+					"version": "2.0.0",
+				},
+				"@tauri-apps/plugin-store": {
+					"specifier": "*",
+					"optional": true,
+				},
+				"solid-js": {
+					"specifier": "^2.0.0",
+					"version": "2.0.0",
+				},
+			},
+			"dependencies": {
+				"@solid-primitives/utils": "7.0.1",
 			},
 		},
 
@@ -5243,6 +5379,20 @@ snapshots:
 				},
 				"solid-js": {
 					"specifier": "^2.0.0-rc.14",
+					"version": "2.0.0",
+				},
+			},
+		},
+
+		"@solid-primitives/utils@7.0.1": {
+			"integrity": "sha512-g5gcdsAF/lI2Pa/U+Hrj4FzE2CUCQiu7QCFcNrmX8jAPJvf8qOOYEA3DjcHHUCcIW2HSo9T5MEXkfYdZ9m5J4w==",
+			"peerDependencies": {
+				"@solidjs/web": {
+					"specifier": "^2.0.0",
+					"version": "2.0.0",
+				},
+				"solid-js": {
+					"specifier": "^2.0.0",
 					"version": "2.0.0",
 				},
 			},
