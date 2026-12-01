@@ -4468,14 +4468,26 @@ const createEnterpriseServiceImpl = ({
       return members?.value ?? 0;
     });
 
-  const ownerCount = (tenantId: string) =>
+  /**
+   * Lock a tenant's organisation row inside a transaction.
+   *
+   * Every path that can change the member or owner set takes this lock before
+   * reading or writing memberships, so two requests decide the last-owner rule
+   * one after the other instead of against the same pre-transaction snapshot.
+   * Returns false when the tenant row is gone.
+   */
+  const lockOrganization = (
+    tx: Parameters<Parameters<EnterpriseDb["transaction"]>[0]>[0],
+    tenantId: string,
+  ) =>
     Effect.gen(function* () {
-      const members = yield* db
-        .select({ role: schema.member.role, customRoleId: schema.member.customRoleId })
-        .from(schema.member)
-        .where(eq(schema.member.organizationId, tenantId));
+      const [organization] = yield* tx
+        .select({ id: schema.organization.id })
+        .from(schema.organization)
+        .where(eq(schema.organization.id, tenantId))
+        .for("update");
 
-      return members.filter((member) => isBuiltInOwnerMember(member)).length;
+      return Boolean(organization);
     });
 
   const assertTenantDevices = (tenantId: string, ids: ReadonlyArray<string>) =>
@@ -17250,13 +17262,7 @@ const createEnterpriseServiceImpl = ({
             // Serialise the whole batch with single-account changes and
             // removals: without this lock two requests can each observe enough
             // owners for their own demotion and together leave none.
-            const [locked] = yield* tx
-              .select({ id: schema.organization.id })
-              .from(schema.organization)
-              .where(eq(schema.organization.id, tenantId))
-              .for("update");
-
-            if (!locked)
+            if (!(yield* lockOrganization(tx, tenantId)))
               return yield* Effect.fail(new EnterpriseNotFound({ message: "Tenant not found" }));
 
             // Read the targets and the owner set inside the lock. The rows
@@ -17276,12 +17282,19 @@ const createEnterpriseServiceImpl = ({
 
             const membersByAccount = new Map(members.map((member) => [member.accountId, member]));
 
-            const owners = assignsOwner
-              ? []
-              : yield* tx
+            // Only a batch that demotes a current owner needs the tenant's
+            // owner set, and reading it under the organisation lock makes it
+            // stable for the whole batch. A batch with no owner target must not
+            // pay for a full membership scan.
+            const demotesOwner =
+              !assignsOwner && members.some((member) => isBuiltInOwnerMember(member));
+            const owners = demotesOwner
+              ? yield* tx
                   .select({ role: schema.member.role, customRoleId: schema.member.customRoleId })
                   .from(schema.member)
-                  .where(eq(schema.member.organizationId, tenantId));
+                  .where(eq(schema.member.organizationId, tenantId))
+              : [];
+            const ownerCountBefore = owners.filter(isBuiltInOwnerMember).length;
 
             let removedOwners = 0;
             const updated: string[] = [];
@@ -17309,10 +17322,7 @@ const createEnterpriseServiceImpl = ({
 
               const removingOwner = targetIsOwner && !assignsOwner;
 
-              if (
-                removingOwner &&
-                owners.filter(isBuiltInOwnerMember).length - removedOwners <= 1
-              ) {
+              if (removingOwner && ownerCountBefore - removedOwners <= 1) {
                 failed.push({ id: accountId, reason: "lastOwner" });
                 continue;
               }
@@ -17332,21 +17342,17 @@ const createEnterpriseServiceImpl = ({
             }
 
             // Final postcondition for a batch that demoted an owner: the
-            // committed tenant keeps at least one built-in owner. A tenant that
-            // arrived without an owner is not made uneditable by this request.
-            if (removedOwners > 0) {
-              const remaining = yield* tx
-                .select({ role: schema.member.role, customRoleId: schema.member.customRoleId })
-                .from(schema.member)
-                .where(eq(schema.member.organizationId, tenantId));
-
-              if (!remaining.some(isBuiltInOwnerMember))
-                return yield* Effect.fail(
-                  new EnterpriseConflict({
-                    message: "The change would leave the tenant without an owner",
-                  }),
-                );
-            }
+            // committed tenant keeps at least one built-in owner. The count
+            // read under the lock minus the demotions this batch committed is
+            // the final owner count; every other path that changes an owner
+            // takes the same lock. A tenant that arrived without an owner is
+            // not made uneditable by this request.
+            if (removedOwners > 0 && ownerCountBefore - removedOwners <= 0)
+              return yield* Effect.fail(
+                new EnterpriseConflict({
+                  message: "The change would leave the tenant without an owner",
+                }),
+              );
 
             return { updated, failed };
           }),
@@ -17455,13 +17461,7 @@ const createEnterpriseServiceImpl = ({
             // Every path that can change the owner set takes this organisation
             // row lock first, so two requests cannot each pass the
             // "another owner remains" check against the same snapshot.
-            const [locked] = yield* tx
-              .select({ id: schema.organization.id })
-              .from(schema.organization)
-              .where(eq(schema.organization.id, tenantId))
-              .for("update");
-
-            if (!locked)
+            if (!(yield* lockOrganization(tx, tenantId)))
               return yield* Effect.fail(new EnterpriseNotFound({ message: "Tenant not found" }));
 
             // Re-read the target under the lock: the membership loaded before
@@ -17563,15 +17563,12 @@ const createEnterpriseServiceImpl = ({
 
         if (isBuiltInOwnerMember(member)) {
           // Removing an owner is an owner-level action even when other owners
-          // remain; an administrator can never remove their superior.
+          // remain; an administrator can never remove their superior. The
+          // last-owner rule is decided in the transaction under the lock: this
+          // snapshot may already be stale.
           if (!isBuiltInOwnerMember(ctx.member))
             return yield* Effect.fail(
               new EnterpriseForbidden({ message: "Only an owner can remove an owner" }),
-            );
-
-          if ((yield* ownerCount(tenantId)) <= 1)
-            return yield* Effect.fail(
-              new EnterpriseForbidden({ message: "Cannot remove the last tenant owner" }),
             );
         }
 
@@ -17617,13 +17614,7 @@ const createEnterpriseServiceImpl = ({
             // Owner-set changes are serialised on the organisation row. Re-read
             // the target under the lock so a concurrent demotion or removal
             // cannot leave the tenant without a built-in owner.
-            const [locked] = yield* tx
-              .select({ id: schema.organization.id })
-              .from(schema.organization)
-              .where(eq(schema.organization.id, tenantId))
-              .for("update");
-
-            if (!locked)
+            if (!(yield* lockOrganization(tx, tenantId)))
               return yield* Effect.fail(new EnterpriseNotFound({ message: "Tenant not found" }));
 
             const [current] = yield* tx

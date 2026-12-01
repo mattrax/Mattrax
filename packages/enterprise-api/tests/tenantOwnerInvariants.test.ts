@@ -109,23 +109,18 @@ const roleOf = (context: ReturnType<typeof makeContext>, accountId: string) =>
  *
  * Both requests read the owner set before that boundary; applying the other
  * request's committed change there reproduces the interleaving without relying
- * on real database concurrency (the fake store is single-threaded).
+ * on real database concurrency (the fake store is single-threaded). The patch
+ * is removed before the transaction runs, so a failing assertion cannot leave
+ * the fake wrapped.
  */
 const raceBeforeTransaction = (context: ReturnType<typeof makeContext>, compete: () => void) => {
   const original = context.db.transaction;
-  let fired = false;
 
   context.db.transaction = (work: any) => {
-    if (!fired) {
-      fired = true;
-      compete();
-    }
+    context.db.transaction = original;
+    compete();
 
     return original(work);
-  };
-
-  return () => {
-    context.db.transaction = original;
   };
 };
 
@@ -152,14 +147,13 @@ describe("tenant owner invariants", () => {
     addMember(context, tenant.id, "user-2", "owner");
 
     // The competing request demoted user-1 after this request read two owners.
-    const restore = raceBeforeTransaction(context, () => {
+    raceBeforeTransaction(context, () => {
       context.db.store.member.find((member: any) => member.accountId === "user-1").role = "admin";
     });
 
     await expect(demote(context, tenant.id, "user-2", "admin")).rejects.toBeInstanceOf(
       EnterpriseForbidden,
     );
-    restore();
 
     // The stale snapshot must not let the second demotion commit.
     expect(roleOf(context, "user-1")).toBe("admin");
@@ -171,12 +165,11 @@ describe("tenant owner invariants", () => {
     const tenant = await createTenant(context);
     addMember(context, tenant.id, "user-2", "owner");
 
-    const restore = raceBeforeTransaction(context, () => {
+    raceBeforeTransaction(context, () => {
       context.db.store.member.find((member: any) => member.accountId === "user-1").role = "admin";
     });
 
     await expect(remove(context, tenant.id, "user-2")).rejects.toBeInstanceOf(EnterpriseForbidden);
-    restore();
 
     expect(roleOf(context, "user-2")).toBe("owner");
   });
@@ -186,7 +179,7 @@ describe("tenant owner invariants", () => {
     const tenant = await createTenant(context);
     addMember(context, tenant.id, "user-2", "owner");
 
-    const restore = raceBeforeTransaction(context, () => {
+    raceBeforeTransaction(context, () => {
       context.db.store.member.find((member: any) => member.accountId === "user-1").role = "admin";
     });
 
@@ -196,7 +189,6 @@ describe("tenant owner invariants", () => {
         role: "admin",
       }),
     );
-    restore();
 
     expect(result).toEqual({ updated: [], failed: [{ id: "user-2", reason: "lastOwner" }] });
     expect(roleOf(context, "user-2")).toBe("owner");
