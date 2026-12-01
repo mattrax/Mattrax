@@ -17,6 +17,7 @@ import type {
   DashboardWidgetConfig,
 } from "@mattrax/enterprise-domain/client";
 import { asFake, recorder } from "../../../../../packages/config/testing/recorder.ts";
+import { installGlobals } from "../../../../../packages/config/testing/globals.ts";
 import {
   WIDGET_TABLE_ROW_HEIGHT,
   createDashboardWidgetConfigResolver,
@@ -269,6 +270,98 @@ describe("dashboard widget config decoding", () => {
     expect(html).toContain('aria-rowcount="201"');
     expect(text).toContain("200 of 200 rows");
     expect(accesses).toEqual(probe.accesses);
+  });
+
+  it("uses measured row heights when the observer reports taller rows", () => {
+    class StubResizeObserver {
+      static instances: StubResizeObserver[] = [];
+      readonly targets = new Set<Element>();
+
+      constructor(readonly callback: ResizeObserverCallback) {
+        StubResizeObserver.instances.push(this);
+      }
+
+      observe(target: Element) {
+        this.targets.add(target);
+      }
+
+      unobserve(target: Element) {
+        this.targets.delete(target);
+      }
+
+      disconnect() {
+        this.targets.clear();
+      }
+    }
+
+    const restore = installGlobals({ ResizeObserver: StubResizeObserver });
+    const container = document.createElement("div");
+
+    document.body.append(container);
+
+    try {
+      cleanups.push(
+        render(
+          () =>
+            withServices(() =>
+              createComponent(DashboardWidgetView, {
+                widget: widget(),
+                tenantId: "tenant-1",
+                batch,
+              }),
+            ),
+          container,
+        ),
+      );
+      flush();
+
+      const rowObserver = StubResizeObserver.instances.find((observer) =>
+        [...observer.targets].some(
+          (target) => (target as HTMLElement).dataset.widgetRowId !== undefined,
+        ),
+      );
+
+      expect(rowObserver).toBeTruthy();
+
+      // Every initially mounted row becomes 60px tall, as a wrapped cell would.
+      rowObserver!.callback(
+        [...rowObserver!.targets].map((target) =>
+          asFake<ResizeObserverEntry>({
+            target,
+            contentRect: asFake<DOMRectReadOnly>({
+              height: 60,
+              width: 200,
+              top: 0,
+              left: 0,
+              bottom: 60,
+              right: 200,
+              x: 0,
+              y: 0,
+            }),
+            borderBoxSize: [],
+            contentBoxSize: [],
+            devicePixelContentBoxSize: [],
+          }),
+        ),
+        asFake<ResizeObserver>(rowObserver!),
+      );
+      flush();
+
+      const viewport = container.querySelector<HTMLElement>("[data-widget-table-viewport]")!;
+
+      viewport.scrollTop = TABLE_HEADER_HEIGHT + 60 * 6;
+      viewport.dispatchEvent(new Event("scroll"));
+      flush();
+
+      const first = container.querySelector("tbody tr[aria-rowindex]");
+
+      // Six 60px rows scrolled away, four rows of overscan: row 2 is first.
+      // The 28px fallback would have placed the window much later (row 8).
+      expect(Number(first?.getAttribute("aria-rowindex"))).toBe(4);
+    } finally {
+      restore();
+      StubResizeObserver.instances = [];
+    }
   });
 
   it("keeps the row window aligned when the header scrolls away", () => {
