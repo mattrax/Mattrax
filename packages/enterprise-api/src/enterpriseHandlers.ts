@@ -2384,6 +2384,15 @@ const OWNERSHIP_TRANSFER_DEMOTED_ROLE = "admin";
 
 const MAX_PENDING_INVITATIONS_PER_TENANT = 50;
 
+/**
+ * Rows per bulk membership UPDATE.
+ *
+ * The endpoint accepts at most `BULK_MEMBER_LIMIT` (500) ids, so one statement
+ * covers a full selection. The chunk stays explicit so a future limit change
+ * cannot build an unbounded IN list.
+ */
+const BULK_MEMBER_WRITE_CHUNK = 500;
+
 const INVITATION_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const DEFAULT_INVITATION_FROM = "hello@mattrax.cloud";
@@ -18573,7 +18582,9 @@ const createEnterpriseServiceImpl = ({
 
             let removedOwners = 0;
             const updated: string[] = [];
+            const changedMemberIds: string[] = [];
             const failed: Array<{ id: string; reason: string }> = [];
+            const nextRoleId = customRole?.id ?? null;
 
             for (const accountId of accountIds) {
               const member = membersByAccount.get(accountId);
@@ -18602,18 +18613,29 @@ const createEnterpriseServiceImpl = ({
                 continue;
               }
 
-              const nextRoleId = customRole?.id ?? null;
-
+              // Every accepted row receives the same role, so the refusals
+              // above are the only per-item decision. Collect the rows and
+              // write them together: a wide selection costs bounded
+              // statements instead of one round trip per member.
               if (member.role !== role || (member.customRoleId ?? null) !== nextRoleId) {
-                yield* tx
-                  .update(schema.member)
-                  .set({ role, customRoleId: nextRoleId, updatedAt: now() })
-                  .where(eq(schema.member.id, member.id));
+                changedMemberIds.push(member.id);
 
                 if (removingOwner) removedOwners++;
               }
 
               updated.push(accountId);
+            }
+
+            for (const memberIds of chunkValues(changedMemberIds, BULK_MEMBER_WRITE_CHUNK)) {
+              yield* tx
+                .update(schema.member)
+                .set({ role, customRoleId: nextRoleId, updatedAt: now() })
+                .where(
+                  and(
+                    eq(schema.member.organizationId, tenantId),
+                    inArray(schema.member.id, memberIds),
+                  ),
+                );
             }
 
             // Final postcondition for a batch that demoted an owner: the
