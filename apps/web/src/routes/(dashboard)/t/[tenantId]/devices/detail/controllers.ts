@@ -282,7 +282,6 @@ export function useDeviceActivity(scope: DeviceControllerScope) {
   };
 }
 
-/** Device health plus the compliance/certificate derivations its cards render. */
 export function useDeviceHealth(scope: DeviceControllerScope, proto: () => string | undefined) {
   const health = useQuery(() =>
     scope.enterpriseQueries.deviceHealth(scope.tenantId, scope.deviceId),

@@ -149,7 +149,6 @@ export const WindowsFailureReport = Schema.Struct({
   identityCertificateSerial: Schema.optional(Schema.String),
   /** Windows `DeviceID` the request asserted, when it got that far. */
   deviceId: Schema.optional(Schema.String),
-  /** Verified client address for the audit log. */
   clientIp: Schema.optional(Schema.String),
   /** Bounded request `User-Agent` (audit only). */
   userAgent: Schema.optional(Schema.String),

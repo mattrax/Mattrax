@@ -1411,12 +1411,6 @@ export const mcpActivityErrorStatus = (error: unknown): number => {
 };
 
 /**
- * The proxy provides the deployment's R2 service to every method, so the
- * returned service no longer asks its caller for one. Stripping that
- * requirement here keeps `EnterpriseService` methods callable from a route
- * without inventing a second request-scoped R2 dependency.
- */
-/**
  * Services the assembled app layer supplies around every handler. R2 is also
  * provided by the proxy; HttpClient and Android delivery arrive through the
  * request context. Stripping exactly these keeps a future method that reaches
@@ -11038,8 +11032,8 @@ const createEnterpriseServiceImpl = ({
 
     if (condition.op === "in") return values.length ? inArray(target, values) : sql`false`;
 
-    // The table treats a missing value as an empty string, so `is ""` and
-    // `is not ""` must include NULL rows too.
+    // The table treats a missing value as an empty string, so `is ""` also
+    // matches NULL while `is not ""` requires a non-null value.
     const empty = condition.value.trim() === "";
 
     if (condition.op === "is")
@@ -28480,7 +28474,8 @@ const createEnterpriseServiceImpl = ({
                 ),
               );
 
-            // Nested groups: an edge is written only after the cycle/depth check.
+            // Nested groups: edges are deleted here and only inserted after the
+            // cycle/depth check below.
             if (unassignChildGroups.length)
               yield* tx
                 .delete(schema.groupGroup)

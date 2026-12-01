@@ -38,7 +38,6 @@ import { Button } from "@mattrax/ui";
  * aggregate query stays disabled until membership permissions are known and
  * remains disabled for a dismissed checklist.
  */
-/** Read secondary query data only after success so pending async values never throw or suspend during render. */
 /**
  * Test seam for the account, permissions and enterprise calls. Production
  * callers omit it; tests inject fakes instead of replacing modules.

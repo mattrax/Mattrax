@@ -437,8 +437,8 @@ export type DdmDeclarationItemsResponseMatchesCanonical = Assert<
 >;
 
 // The per-type tokens are backend bookkeeping; only the combined declarations
-// token crosses to the device. A new canonical field must still be classified
-// here instead of being dropped silently.
+// token crosses to the device. `satisfies` forces new canonical fields to be
+// classified here instead of being dropped silently.
 const ddmTokensKeys = {
   declarationsToken: "DeclarationsToken",
 } as const satisfies WireKeys<

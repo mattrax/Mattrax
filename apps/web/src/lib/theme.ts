@@ -20,7 +20,7 @@ export type ResolvedTheme = "light" | "dark";
 /** Device-wide preference, used before a user is known and by public pages. */
 export const THEME_STORAGE_KEY = "mattrax:theme";
 
-/** `theme-color` per resolved theme. Keep in sync with `apps/web/src/Document.tsx`. */
+/** `theme-color` per resolved theme, also read by the pre-hydration script. */
 export const THEME_COLOURS = {
   light: "#e9e9e6",
   dark: "#10100f",

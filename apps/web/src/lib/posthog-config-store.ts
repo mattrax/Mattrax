@@ -14,7 +14,6 @@ export const postHogEnvironment = (hostname: string): string => {
 
 const configs = new WeakMap<Request, PostHogBrowserConfig>();
 
-/** Store the public PostHog config for the current document render. */
 export const setPostHogConfig = (request: Request, config: PostHogBrowserConfig): void => {
   configs.set(request, config);
 };

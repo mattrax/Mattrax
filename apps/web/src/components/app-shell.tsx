@@ -1258,11 +1258,6 @@ export function AppShell(props: {
   });
 
   /**
-   * Switch tenants from the shell, which outlives the mobile navigation sheet.
-   * The switcher lives inside that sheet; navigating from the sheet's own
-   * component is lost when the sheet unmounts on close.
-   */
-  /**
    * Switch tenants with a document navigation.
    *
    * This is a full account context change, and the SPA transition is discarded

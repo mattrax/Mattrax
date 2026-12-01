@@ -1008,7 +1008,7 @@ export const DeviceManagedCertificateInfo = Schema.Struct({
 
 export type DeviceManagedCertificateInfo = typeof DeviceManagedCertificateInfo.Type;
 
-/** APNs delivery state for a single Apple device. */
+/** Error codes Apple reports when a push cannot be delivered. */
 export const DevicePushErrorCode = Schema.Literals(["invalid_token", "delivery_failed"]);
 
 export type DevicePushErrorCode = typeof DevicePushErrorCode.Type;

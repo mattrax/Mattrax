@@ -28,7 +28,6 @@ const SCEP_MESSAGE_TYPE = "2.16.840.1.113733.1.9.2";
 
 const SCEP_PKI_STATUS = "2.16.840.1.113733.1.9.3";
 
-// OID .4 = failInfo (unused in success path)
 const SCEP_SENDER_NONCE = "2.16.840.1.113733.1.9.5";
 
 const SCEP_RECIPIENT_NONCE = "2.16.840.1.113733.1.9.6";
@@ -93,9 +92,9 @@ async function decryptEnvelopedData(
 
   const recipientInfo = recipient;
 
-  // Export JWK → PKCS8 DER so Node.js privateDecrypt can use it for PKCS#1 v1.5.
-  // We can't use a KeyObject here because Vite's module context causes instanceof
-  // checks in privateDecrypt to fail; passing raw DER avoids that.
+  // Export the JWK as PKCS#8 PEM for Node's privateDecrypt (PKCS#1 v1.5).
+  // Avoid constructing a KeyObject: Vite's module context breaks the
+  // instanceof checks privateDecrypt performs on one.
   const signingKey = await crypto.subtle.importKey(
     "jwk",
     privateKeyJwk,
