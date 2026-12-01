@@ -4563,6 +4563,13 @@ export const policy = mysqlTable(
      */
     priority: int("priority").notNull().default(0),
     /**
+     * Reserved key for a system-owned policy the product edits directly.
+     * `os-updates` is the default OS-update policy behind the settings page.
+     * Null for ordinary policies; the unique index still allows many of those
+     * because MySQL treats NULLs as distinct.
+     */
+    systemKey: varchar("system_key", { length: 64 }),
+    /**
      * Disabled policies keep their configuration and assignments but
      * contribute nothing to resolution, so their settings are withdrawn from
      * devices. Enabling one deploys it again exactly like an edit.
@@ -4571,7 +4578,12 @@ export const policy = mysqlTable(
     createdAt: timestamp("created_at").notNull(),
     updatedAt: timestamp("updated_at").notNull(),
   },
-  (table) => [index("policy_organization_id_idx").on(table.organizationId)],
+  // The unique (organization, systemKey) index already serves tenant reads:
+  // systemKey is nullable, so ordinary policies keep their NULL row while the
+  // index still leads with organizationId.
+  (table) => [
+    uniqueIndex("policy_organization_system_key_unique").on(table.organizationId, table.systemKey),
+  ],
 );
 
 export const configuration = mysqlTable(

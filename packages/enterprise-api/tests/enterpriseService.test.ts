@@ -3043,6 +3043,172 @@ describe("enterprise service policy flow", () => {
       failed: [{ id: "missing-policy", reason: "notFound" }],
     });
   });
+
+  it("protects product-owned system policies from the generic policy API", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+    const now = new Date();
+
+    db.store.policy.push({
+      id: "policy-system",
+      organizationId: tenant.id,
+      name: "OS updates",
+      notes: null,
+      priority: -1000,
+      systemKey: "os-updates",
+      enabled: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const list = await runEffect(service.listPolicies(request(headers), tenant.id));
+    expect(list.rows.map((row: any) => row.id)).not.toContain("policy-system");
+
+    await expect(
+      runEffect(
+        service.patchPolicy(request(headers), tenant.id, "policy-system", { name: "Renamed" }),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseBadRequest);
+
+    await expect(
+      runEffect(
+        service.duplicatePolicy(request(headers), tenant.id, "policy-system", { name: "Copy" }),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseBadRequest);
+
+    db.store.device.push({
+      id: "device-os-exclude",
+      organizationId: tenant.id,
+      proto: "apple",
+      status: "enrolled",
+      name: "Excluded Mac",
+      enrolledAt: now,
+      lastSeenAt: now,
+    });
+
+    await runEffect(
+      service.patchPolicyAssignments(request(headers), tenant.id, "policy-system", {
+        assign: [{ id: "device-os-exclude", mode: "exclude" }],
+      }),
+    );
+
+    await expect(
+      runEffect(
+        service.patchPolicyAssignments(request(headers), tenant.id, "policy-system", {
+          assign: [{ id: "device-os-exclude", mode: "include" }],
+        }),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseBadRequest);
+
+    const deleted = await runEffect(
+      service.deletePolicies(request(headers), tenant.id, ["policy-system"]),
+    );
+
+    expect(deleted).toEqual({
+      deleted: [],
+      failed: [{ id: "policy-system", reason: "system" }],
+    });
+  });
+
+  it("requires scripts.write to duplicate or roll back a script policy", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+    const now = new Date();
+
+    db.store.script.push({
+      id: "sc_review",
+      organizationId: tenant.id,
+      name: "Review script",
+      description: null,
+      language: "bash",
+      body: "echo ok",
+      runAs: "root",
+      timeoutSeconds: 300,
+      environment: [],
+      triggerType: "manual",
+      intervalSeconds: null,
+      cronExpression: null,
+      enabled: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const policy = { id: "policy-script-review" };
+
+    db.store.policy.push({
+      id: policy.id,
+      organizationId: tenant.id,
+      name: "Script policy",
+      notes: null,
+      priority: 0,
+      systemKey: null,
+      enabled: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.configuration.push({
+      policyId: policy.id,
+      kind: "mttx.apple.script.sc_review",
+      scope: "device",
+      data: {},
+      hash: "script-hash",
+    });
+
+    db.store.policy_deployment.push({
+      id: "dep_script",
+      organizationId: tenant.id,
+      policyId: policy.id,
+      version: 1,
+      snapshot: { "mttx.apple.script.sc_review": {} },
+      createdByAccountId: null,
+      createdAt: now,
+    });
+
+    const role = await runEffect(
+      service.createTenantRole(request(headers), tenant.id, {
+        name: "Policy editor",
+        permissions: ["tenant.read", "policies.read", "policies.write"],
+      }),
+    );
+
+    db.store.member[0].customRoleId = role.id;
+
+    const duplicate = runEffect(
+      service.duplicatePolicy(request(headers), tenant.id, policy.id, { name: "Copy" }),
+    );
+    await expect(duplicate).rejects.toBeInstanceOf(EnterprisePermissionDenied);
+    await expect(duplicate).rejects.toMatchObject({ permission: "scripts.write" });
+
+    const rollback = runEffect(
+      service.rollbackPolicy(request(headers), tenant.id, policy.id, "dep_script"),
+    );
+    await expect(rollback).rejects.toBeInstanceOf(EnterprisePermissionDenied);
+    await expect(rollback).rejects.toMatchObject({ permission: "scripts.write" });
+
+    db.store.device.push({
+      id: "device-assign",
+      organizationId: tenant.id,
+      proto: "apple",
+      status: "enrolled",
+      name: "Assign target",
+      enrolledAt: now,
+      lastSeenAt: now,
+    });
+
+    const assignment = runEffect(
+      service.patchPolicyAssignments(request(headers), tenant.id, policy.id, {
+        assign: [{ id: "device-assign", mode: "include" }],
+      }),
+    );
+    await expect(assignment).rejects.toBeInstanceOf(EnterprisePermissionDenied);
+    await expect(assignment).rejects.toMatchObject({ permission: "scripts.write" });
+  });
 });
 
 describe("enterprise service policy list", () => {
@@ -9555,6 +9721,104 @@ describe("tenant ownership error mapping", () => {
       message: "One or more users are not in this tenant's directory.",
     });
     expect(enterpriseErrorStatus(error._tag)).toBe(400);
+  });
+
+  it("rejects a link write that names only a disabled directory user", async () => {
+    const { db, service, headers, first } = await setup();
+    const now = new Date();
+
+    db.store.user.push(
+      {
+        id: "user-enabled",
+        organizationId: first.id,
+        name: "Current Person",
+        email: "current@example.com",
+        externalId: null,
+        source: "manual",
+        disabled: false,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: "user-disabled",
+        organizationId: first.id,
+        name: "Former Person",
+        email: "former@example.com",
+        externalId: null,
+        source: "manual",
+        disabled: true,
+        createdAt: now,
+        updatedAt: now,
+      },
+    );
+
+    db.store.device_user.push({
+      organizationId: first.id,
+      deviceId: "own-device",
+      userId: "user-enabled",
+      source: "manual",
+      createdAt: now,
+    });
+
+    const error = await errorOf(
+      runEffect(
+        service.setDeviceUsers(request(headers), first.id, "own-device", {
+          userIds: ["user-disabled"],
+        }),
+      ),
+    );
+
+    expect(error).toMatchObject({
+      _tag: "EnterpriseBadRequest",
+      message: "A disabled directory user cannot be linked to a device.",
+    });
+    expect(db.store.device_user).toEqual([
+      expect.objectContaining({ userId: "user-enabled" }),
+    ]);
+  });
+
+  it("prunes disabled ids from a mixed link write and clears on an empty one", async () => {
+    const { db, service, headers, first } = await setup();
+    const now = new Date();
+
+    db.store.user.push(
+      {
+        id: "mixed-enabled",
+        organizationId: first.id,
+        name: "Current",
+        email: "current-mixed@example.com",
+        externalId: null,
+        source: "manual",
+        disabled: false,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: "mixed-disabled",
+        organizationId: first.id,
+        name: "Former",
+        email: "former-mixed@example.com",
+        externalId: null,
+        source: "manual",
+        disabled: true,
+        createdAt: now,
+        updatedAt: now,
+      },
+    );
+
+    await runEffect(
+      service.setDeviceUsers(request(headers), first.id, "own-device", {
+        userIds: ["mixed-enabled", "mixed-disabled"],
+      }),
+    );
+
+    expect(db.store.device_user.map((row: any) => row.userId)).toEqual(["mixed-enabled"]);
+
+    await runEffect(
+      service.setDeviceUsers(request(headers), first.id, "own-device", { userIds: [] }),
+    );
+
+    expect(db.store.device_user).toEqual([]);
   });
 
   it("answers a foreign directory group id with 400 BadRequest", async () => {

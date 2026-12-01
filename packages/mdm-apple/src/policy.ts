@@ -23,10 +23,15 @@ import {
   AppleMailConfiguration,
   PkcsCertificateConfiguration,
   PfxCertificateConfiguration,
+  APPLE_SOFTWARE_UPDATE_ENFORCEMENT_TYPE,
+  appleSoftwareUpdateEnforcementDeclaration,
   certificateKindPlatformSupport,
   isIdentityCertificateKind,
   normalizeAppleLockScreenMessage,
   parseAppleLockScreenMessageConfiguration,
+  parseOsUpdateConfiguration,
+  parseScriptConfigurationKind,
+  osPolicyRuleFromConfiguration,
   parseWindowsLapsPolicy,
   windowsLapsPolicyProblem,
 } from "@mattrax/enterprise-domain";
@@ -608,7 +613,7 @@ export const validateConfiguration = (
     switch (parsed.type) {
       case "unknown":
         return yield* Effect.fail(
-          `Unknown configuration kind "${kind}". Supported kinds are mttx.apple.device, mttx.apple.custom.<id>, mttx.apple.certificate.<id>, mttx.apple.pkcs.<id>, mttx.apple.pfx.<id>, mttx.apple.mail.<id>, mttx.apple.declaration.<id>, mttx.windows.custom.<id>, mttx.windows.laps, mttx.windows.certificate.<id>, mttx.windows.pkcs.<id>, mttx.windows.pfx.<id>, mttx.android.policy.<id> and mttx.android.certificate.<id>.`,
+          `Unknown configuration kind "${kind}". Supported kinds are mttx.apple.device, mttx.apple.custom.<id>, mttx.apple.certificate.<id>, mttx.apple.pkcs.<id>, mttx.apple.pfx.<id>, mttx.apple.mail.<id>, mttx.apple.declaration.<id>, mttx.apple.script.<id>, mttx.apple.osUpdate.<family>, mttx.windows.custom.<id>, mttx.windows.laps, mttx.windows.certificate.<id>, mttx.windows.pkcs.<id>, mttx.windows.pfx.<id>, mttx.windows.osUpdate, mttx.android.policy.<id>, mttx.android.certificate.<id> and mttx.android.osUpdate.`,
         );
       case "application": {
         if (scope === "user")
@@ -634,6 +639,38 @@ export const validateConfiguration = (
 
         if (record.camera !== undefined && !Schema.is(Schema.Boolean)(record.camera))
           return yield* Effect.fail(`"${kind}.camera" must be a boolean`);
+
+        return;
+      }
+
+      case "script": {
+        if (scope === "user")
+          return yield* Effect.fail(
+            `"${kind}" is delivered by the device channel and cannot be user-scoped.`,
+          );
+
+        const scriptId = parseScriptConfigurationKind(kind);
+
+        if (!scriptId)
+          return yield* Effect.fail(
+            `"${kind}" must name a script, for example mttx.apple.script.<scriptId>.`,
+          );
+
+        return;
+      }
+
+      case "osUpdate": {
+        if (scope === "user")
+          return yield* Effect.fail(
+            `"${kind}" is a device-wide operating system rule and cannot be user-scoped.`,
+          );
+
+        const parsed = parseOsUpdateConfiguration(data);
+
+        if (!parsed.ok)
+          return yield* Effect.fail(
+            `"${kind}" must contain minimumVersion (null or a dotted version), enforcement ("off", "warn" or "enforce") and deferralDays (0-365). Enforcement other than "off" requires a minimum.`,
+          );
 
         return;
       }
@@ -1060,6 +1097,8 @@ const declarationTypeFor = (row: PolicyConfigurationRow): string | null => {
 
       return Schema.is(Schema.String)(kind) ? kind : null;
     }
+    case "osUpdate":
+      return APPLE_SOFTWARE_UPDATE_ENFORCEMENT_TYPE;
 
     default:
       return null;
@@ -1081,6 +1120,9 @@ export const configurationServerToken = async (
   row: PolicyConfigurationRow,
   context: Pick<DeclarationContext, "origin" | "deviceToken">,
 ): Promise<string> => {
+  // The OS-update payload carries its own savedAtMs anchor, so the content
+  // hash already changes when a rule is re-saved. The token is therefore the
+  // stored hash, which is also what declaration reports are compared with.
   if (isLegacyKind(row.kind)) {
     return (
       await sha256Hex(
@@ -1271,6 +1313,27 @@ export const buildConfigurationDeclaration = async (
         Identifier: identifier,
         ServerToken: serverToken,
         Payload: isJsonObject(payload) ? payload : {},
+      };
+    }
+    case "osUpdate": {
+      const rule = osPolicyRuleFromConfiguration({
+        kind: row.kind,
+        data: row.data,
+        updatedAt: row.updatedAt ?? new Date(0),
+      });
+
+      // Only an enforcing Apple rule produces a declaration. A warn/off rule
+      // still exists so compliance and the policy page describe it, but it
+      // changes no device.
+      const declaration = appleSoftwareUpdateEnforcementDeclaration(rule);
+
+      if (!declaration) return null;
+
+      return {
+        Type: type,
+        Identifier: identifier,
+        ServerToken: serverToken,
+        Payload: declaration.Payload,
       };
     }
 

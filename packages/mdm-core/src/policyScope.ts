@@ -219,11 +219,18 @@ const platformOf = (kind: ConfigurationKind): PolicyPlatform | null => {
     case "declaration":
     case "device":
     case "lockScreenMessage":
+    case "script":
       return "apple";
     case "windowsCertificate":
       return "windows";
     case "androidCertificate":
       return "android";
+    case "osUpdate":
+      return kind.platform === "windows"
+        ? "windows"
+        : kind.platform === "android"
+          ? "android"
+          : "apple";
     case "pkcs":
     case "pfx":
       return kind.platform;
