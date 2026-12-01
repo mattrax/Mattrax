@@ -2202,6 +2202,59 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
             .set(commandPatch)
             .where(and(eq(s.deviceCommand.id, row.id), eq(s.deviceCommand.deviceId, device.id)));
 
+          // Packaged Windows apps are not part of Win32AppInventory, so an
+          // uninstall for one is confirmed by this command result rather than
+          // by pretending its absence from that inventory proves removal.
+          if (row.requestType === "WindowsRemoveApplication" && outcome.status !== "queued") {
+            const succeeded = outcome.status === "succeeded";
+            const [uninstall] = yield* db
+              .select({
+                applicationId: s.applicationUninstall.applicationId,
+                status: s.applicationUninstall.status,
+                verification: s.applicationUninstall.verification,
+              })
+              .from(s.applicationUninstall)
+              .where(
+                and(
+                  eq(s.applicationUninstall.commandId, row.id),
+                  eq(s.applicationUninstall.deviceId, device.id),
+                ),
+              )
+              .limit(1);
+
+            if (uninstall?.verification === "command" && uninstall.status === "queued") {
+              yield* db
+                .update(s.applicationUninstall)
+                .set({
+                  status: succeeded ? "succeeded" : "failed",
+                  resultDetail: succeeded
+                    ? "The device accepted the removal request. Packaged Windows apps are not included in the application inventory, so this command result is the available confirmation."
+                    : `The device rejected the removal request with SyncML status ${outcome.resultStatus}.`,
+                  updatedAt: timestamp,
+                })
+                .where(
+                  and(
+                    eq(s.applicationUninstall.commandId, row.id),
+                    eq(s.applicationUninstall.deviceId, device.id),
+                    eq(s.applicationUninstall.status, "queued"),
+                    eq(s.applicationUninstall.verification, "command"),
+                  ),
+                );
+
+              // Provenance describes a current install. A confirmed removal
+              // must clear it so a later user-installed copy is not claimed.
+              if (succeeded)
+                yield* db
+                  .delete(s.applicationInstall)
+                  .where(
+                    and(
+                      eq(s.applicationInstall.deviceId, device.id),
+                      eq(s.applicationInstall.applicationId, uninstall.applicationId),
+                    ),
+                  );
+            }
+          }
+
           // One row per result transition. Inventory `Get`s are omitted: their
           // outcome is already represented by `mdm.status_report` when the
           // values changed, and recording every daily poll result would drown
@@ -2209,10 +2262,7 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
           // A rejected ArchiveDefinition can never upload. Mark the archive
           // failed now so the device page explains the CSP status instead of
           // leaving it pending until the 24-hour deadline.
-          if (
-            row.requestType === "WindowsCollectDiagnostics" &&
-            outcome.status === "failed"
-          ) {
+          if (row.requestType === "WindowsCollectDiagnostics" && outcome.status === "failed") {
             const archiveId = payloadString(commandPayload(row.payload), "archiveId");
 
             if (archiveId)
@@ -2306,10 +2356,7 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
           }
 
           const uri = (alert.items ?? [])
-            .map(
-              (item) =>
-                (item.source?.locURI ?? "").trim() || (item.target?.locURI ?? "").trim(),
-            )
+            .map((item) => (item.source?.locURI ?? "").trim() || (item.target?.locURI ?? "").trim())
             .find(Boolean);
           const row = uri ? replaceRowsByUri.get(uri) : undefined;
 
@@ -2470,10 +2517,7 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
               row.requestType === "WindowsLapsResetPasswordStatus") &&
             value !== undefined
           ) {
-            const execCommandId = payloadString(
-              commandPayload(row.payload),
-              "execCommandId",
-            );
+            const execCommandId = payloadString(commandPayload(row.payload), "execCommandId");
             const terminal = windowsRotationTerminalOutcome(
               row.requestType === "WindowsBitLockerRotateStatus" ? "bitlocker" : "laps",
               value,
@@ -2485,8 +2529,7 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
                 .set({
                   status: terminal,
                   resultStatus: "Status " + value.trim().slice(0, 200),
-                  resultDetail:
-                    "Rotation finished with status " + value.trim().slice(0, 200) + ".",
+                  resultDetail: "Rotation finished with status " + value.trim().slice(0, 200) + ".",
                   dedupeKey: null,
                   updatedAt: timestamp,
                 })
@@ -2775,7 +2818,8 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
 
           if (reverting.delete(uri)) policyStateChanged = true;
           if (parent && reverting.delete(parent)) policyStateChanged = true;
-          const deleteRow = deleteRowsByUri.get(uri) ?? (parent ? deleteRowsByUri.get(parent) : undefined);
+          const deleteRow =
+            deleteRowsByUri.get(uri) ?? (parent ? deleteRowsByUri.get(parent) : undefined);
 
           if (deleteRow && commandStatusIsActive(deleteRow.status)) {
             yield* db
@@ -2878,15 +2922,12 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
                     eq(s.deviceCommand.deviceId, device.id),
                   ),
                 );
-
           }
 
           const row = deleteRowsByUri.get(target);
           const commandId =
             row?.id ??
-            (yield* Effect.promise(() =>
-              windowsPolicyCommandId(device.id, "delete", target),
-            ));
+            (yield* Effect.promise(() => windowsPolicyCommandId(device.id, "delete", target)));
 
           yield* writeStateCommand({
             id: commandId,
@@ -3056,7 +3097,7 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
           const format = payloadString(payload, "format");
 
           const syncCommand: WindowsCommand = {
-            kind: ["Get", "Replace", "Delete", "Exec"].includes(kind) ? kind : "Exec",
+            kind: ["Get", "Add", "Replace", "Delete", "Exec"].includes(kind) ? kind : "Exec",
             cmdID: command.id,
             locURI: locURI ?? "./Device/Vendor/MSFT/RemoteWipe/doWipeProtected",
             data: data ?? "",
@@ -3439,7 +3480,9 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
      * SyncML body). Tenant attribution is best effort: an unattributable
      * request is dropped rather than guessed.
      */
-    windowsRecordFailure: (report: WindowsFailureReport): Effect.Effect<void, never, HttpClient.HttpClient> =>
+    windowsRecordFailure: (
+      report: WindowsFailureReport,
+    ): Effect.Effect<void, never, HttpClient.HttpClient> =>
       Effect.gen(function* () {
         const organizationId = yield* resolveOrganization({
           tenantToken: report.tenantToken,
@@ -3491,4 +3534,3 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
       ),
   };
 };
-

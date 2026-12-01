@@ -502,8 +502,9 @@ describe("application uninstall", () => {
     expect(command!.payload.data).toBe("/quiet /norestart");
   });
 
-  it("reports a Windows app without an MSI ProductCode instead of queueing", async () => {
+  it("queues a packaged-app removal and records command verification", async () => {
     const { db, service, headers } = makeContext();
+    const packageFamilyName = "Microsoft.WindowsCalculator_8wekyb3d8bbwe";
 
     db.store.device.push({
       id: "win-1",
@@ -518,9 +519,9 @@ describe("application uninstall", () => {
     db.store.application.push({
       id: "win-store",
       organizationId,
-      name: "Store app",
+      name: "Calculator",
       platform: "win",
-      bundleId: "Microsoft.WindowsCalculator",
+      bundleId: packageFamilyName,
       source: "manifest",
       manifestUrl: "https://example.test/app.msix",
       createdAt: now,
@@ -532,8 +533,27 @@ describe("application uninstall", () => {
       organizationId,
       deviceId: "win-1",
       requestType: "InstallApplication",
-      payload: { ManifestURL: "https://example.test/app.msix" },
+      payload: {
+        kind: "Exec",
+        locURI:
+          "./Device/Vendor/MSFT/EnterpriseModernAppManagement/AppInstallation/" +
+          packageFamilyName +
+          "/HostedInstall",
+        data: "xml",
+        format: "xml",
+      },
       status: "succeeded",
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.application_install.push({
+      id: "provenance-win-store",
+      organizationId,
+      deviceId: "win-1",
+      applicationId: "win-store",
+      installerId: null,
+      platform: "win",
+      bundleId: packageFamilyName,
       createdAt: now,
       updatedAt: now,
     });
@@ -542,11 +562,23 @@ describe("application uninstall", () => {
       service.uninstallApplication(request(headers), organizationId, "win-store"),
     );
 
-    expect(result).toMatchObject({ queued: 0, failed: 1 });
-    expect(result.message).toContain("MSI ProductCode");
-    expect(
-      db.store.device_command.some((row) => row.requestType === "WindowsRemoveApplication"),
-    ).toBe(false);
+    expect(result).toMatchObject({ queued: 1, failed: 0 });
+    expect(db.store.application_uninstall[0]).toMatchObject({
+      platform: "win",
+      bundleId: packageFamilyName,
+      verification: "command",
+      status: "queued",
+    });
+
+    const command = db.store.device_command.find(
+      (row) => row.requestType === "WindowsRemoveApplication",
+    );
+
+    expect(command?.payload.kind).toBe("Delete");
+    expect(command?.payload.locURI).toBe(
+      "./Device/Vendor/MSFT/EnterpriseModernAppManagement/AppManagement/nonStore/" +
+        packageFamilyName,
+    );
   });
 
   it("refuses to remove a managed app from an Apple User Enrollment device", async () => {

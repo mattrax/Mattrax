@@ -799,9 +799,17 @@ import {
 import {
   isMsiInstaller,
   isMsiProductCode,
+  isWindowsPackageFamilyName,
   normalizeMsiProductCode,
   windowsMsiInstallPayload,
+  windowsMsixInstallPayloads,
+  windowsMsixUninstallPayload,
+  windowsPackageKindFor,
+  windowsPackageKindUnsupportedReason,
+  windowsStoreInstallPayload,
+  windowsStoreUninstallPayload,
 } from "@mattrax/enterprise-backend";
+import type { WindowsPackageKind } from "@mattrax/enterprise-backend";
 import { AndroidManagement } from "@mattrax/dm-android";
 import { collectTenantStorageUsage, StorageUsageCache } from "@mattrax/enterprise-backend";
 import {
@@ -3736,7 +3744,6 @@ const createEnterpriseServiceImpl = ({
       } else yield* run;
     });
 
-
   type AuditContext = {
     readonly account: { readonly id: string; readonly email: string };
     readonly organization: { readonly id: string };
@@ -5666,15 +5673,20 @@ const createEnterpriseServiceImpl = ({
         )
           return true;
 
-        // A Windows MSI install carries the ProductCode in the CSP locURI
-        // rather than a top-level Apple/Store identifier.
+        // A Windows install carries the ProductCode or Package Family Name in
+        // the CSP locURI rather than a top-level Apple/Store identifier.
         if (platform !== "win" || !bundleId) return false;
 
-        const normalized = normalizeMsiProductCode(bundleId).toUpperCase();
-        const encoded = encodeURIComponent(normalized).toUpperCase();
         const payload = JSON.stringify(row.payload ?? null).toUpperCase();
+        const bare = bundleId.toUpperCase();
 
-        return payload.includes(normalized) || payload.includes(encoded);
+        if (payload.includes(bare) || payload.includes(encodeURIComponent(bare))) return true;
+
+        if (!isMsiProductCode(bundleId)) return false;
+
+        const normalized = normalizeMsiProductCode(bundleId).toUpperCase();
+
+        return payload.includes(normalized) || payload.includes(encodeURIComponent(normalized));
       });
 
       if (matchedHistory) return true;
@@ -5741,6 +5753,7 @@ const createEnterpriseServiceImpl = ({
       const platform = input.installer?.platform ?? input.application.platform;
 
       let commandId: string | null = null;
+      let verification: "inventory" | "command" = "inventory";
 
       if (platform === "android" && input.removal === "manual" && input.assigned)
         return {
@@ -5764,26 +5777,83 @@ const createEnterpriseServiceImpl = ({
 
         commandId = command.id;
       } else if (platform === "win") {
-        if (!isMsiProductCode(input.bundleId))
+        const kind = windowsPackageKindFor({
+          windowsKind: input.installer?.windowsKind,
+          source: input.installer?.source ?? input.application.source,
+          fileName: input.installer?.fileName ?? input.application.fileName,
+          contentType: input.installer?.contentType ?? input.application.contentType,
+          installerUrl: input.installer?.manifestUrl ?? input.application.manifestUrl,
+          bundleId: input.bundleId,
+        });
+        const context = input.installer?.installContext ?? "system";
+
+        if (kind === "win32")
           return {
             queued: false,
             failed: true,
             reason:
-              "Windows can only uninstall an MSI product Mattrax installed. This installer has no MSI ProductCode, so there is no silent uninstall command to queue.",
+              "Win32 packages need the mattraxd management extension to run their uninstall command. Windows MDM has no CSP for that, so nothing was queued.",
           };
 
-        const command = yield* queueDeviceCommand(
-          {
-            organizationId: input.organizationId,
-            deviceId: input.device.id,
-            requestType: "WindowsRemoveApplication",
-            payload: windowsMsiUninstallPayload({ productId: input.bundleId }),
-            at: input.at,
-          },
-          exec,
-        );
+        if (kind === "store" || kind === "msix" || kind === "appx") {
+          if (!isWindowsPackageFamilyName(input.bundleId))
+            return {
+              queued: false,
+              failed: true,
+              reason:
+                "A packaged Windows app needs its Package Family Name so Windows can address the removal.",
+            };
 
-        commandId = command.id;
+          const payload =
+            kind === "store"
+              ? windowsStoreUninstallPayload({
+                  packageFamilyName: input.bundleId,
+                  context,
+                })
+              : windowsMsixUninstallPayload({
+                  packageFamilyName: input.bundleId,
+                  kind,
+                  context,
+                });
+
+          const command = yield* queueDeviceCommand(
+            {
+              organizationId: input.organizationId,
+              deviceId: input.device.id,
+              requestType: "WindowsRemoveApplication",
+              payload,
+              at: input.at,
+            },
+            exec,
+          );
+
+          commandId = command.id;
+
+          // Windows does not include packaged apps in Win32AppInventory, so
+          // the command result is the only confirmation available.
+          verification = "command";
+        } else {
+          if (!isMsiProductCode(input.bundleId))
+            return {
+              queued: false,
+              failed: true,
+              reason:
+                "Windows can only uninstall an MSI product Mattrax installed. This installer has no MSI ProductCode, so there is no silent uninstall command to queue.",
+            };
+
+          const command = yield* queueDeviceCommand(
+            {
+              organizationId: input.organizationId,
+              deviceId: input.device.id,
+              requestType: "WindowsRemoveApplication",
+              payload: windowsMsiUninstallPayload({ productId: input.bundleId }),
+              at: input.at,
+            },
+            exec,
+          );
+
+          commandId = command.id;
+        }
       }
 
       // Only return a licence that is actually assigned; an app installed
@@ -5816,6 +5886,7 @@ const createEnterpriseServiceImpl = ({
         bundleId: input.bundleId,
         adamId,
         commandId,
+        verification,
         status: "queued" as const,
         requestedAt: input.at,
         deadline: new Date(input.at.getTime() + APPLICATION_UNINSTALL_DEADLINE_MS),
@@ -7922,12 +7993,121 @@ const createEnterpriseServiceImpl = ({
     storeId?: string | null;
     minOsVersion?: string | null;
     requiredCapability?: string | null;
+    windowsKind?: WindowsPackageKind | null;
+    installCommand?: string | null;
+    uninstallCommand?: string | null;
+    installContext?: "system" | "user" | null;
+    detectionRules?: ReadonlyArray<{
+      type: "file" | "registry" | "msi";
+      path?: string | null;
+      key?: string | null;
+      valueName?: string | null;
+      productCode?: string | null;
+      exists?: boolean | null;
+      equals?: string | null;
+      version?: string | null;
+    }> | null;
+    dependencies?: ReadonlyArray<string> | null;
+    successReturnCodes?: ReadonlyArray<number> | null;
     priority?: number;
   };
 
-  const installerSource = (input: InstallerInput): "manifest" | "store" | "upload" =>
+  const installerSource = (
+    input: InstallerInput,
+    windowsKind?: WindowsPackageKind | null,
+  ): "manifest" | "store" | "upload" =>
     input.source ??
-    (input.storeId?.trim() ? "store" : input.platform === "android" ? "store" : "manifest");
+    (input.storeId?.trim() || windowsKind === "store"
+      ? "store"
+      : input.platform === "android"
+        ? "store"
+        : "manifest");
+
+  const WINDOWS_PACKAGE_KINDS: ReadonlySet<string> = new Set([
+    "msi",
+    "msix",
+    "appx",
+    "store",
+    "win32",
+  ]);
+
+  /** Validate the Win32 command/detection shape before anything is stored. */
+  const windowsInstallerProblem = (input: {
+    kind: WindowsPackageKind | null;
+    bundleId: string | null;
+    manifestUrl: string | null;
+    source: "manifest" | "store" | "upload";
+    installCommand: string | null;
+    installContext: "system" | "user" | null;
+    detectionRules: ReadonlyArray<{
+      type: "file" | "registry" | "msi";
+      path?: string | null;
+      key?: string | null;
+      productCode?: string | null;
+      exists?: boolean | null;
+      equals?: string | null;
+      version?: string | null;
+    }>;
+    dependencies: ReadonlyArray<string>;
+  }): string | undefined => {
+    const pfn = input.bundleId;
+
+    if (input.kind === "win32") {
+      if (!input.installCommand)
+        return "A Win32 installer needs an install command (for example setup.exe /silent).";
+
+      if (!input.bundleId)
+        return "A Win32 installer needs a stable identifier so its install and inventory can be matched.";
+
+      if (input.detectionRules.length === 0)
+        return "A Win32 installer needs at least one detection rule so an installed app is not reinstalled on every check-in.";
+
+      for (const rule of input.detectionRules) {
+        if (rule.type === "file" && !rule.path?.trim())
+          return "A file detection rule needs a path.";
+
+        if (rule.type === "registry" && !rule.key?.trim())
+          return "A registry detection rule needs a registry key.";
+
+        if (rule.type === "msi" && !isMsiProductCode(rule.productCode ?? ""))
+          return "An MSI detection rule needs a valid ProductCode GUID.";
+      }
+
+      return undefined;
+    }
+
+    if (input.kind === "store" && !isWindowsPackageFamilyName(pfn))
+      return "A Microsoft Store app needs its Package Family Name (for example Microsoft.WindowsCalculator_8wekyb3d8bbwe).";
+
+    if ((input.kind === "msix" || input.kind === "appx") && !isWindowsPackageFamilyName(pfn))
+      return "An MSIX/AppX package needs its Package Family Name (for example Contoso.App_8wekyb3d8bbwe).";
+
+    if (
+      (input.kind === "msix" || input.kind === "appx") &&
+      input.source === "manifest" &&
+      !input.manifestUrl
+    )
+      return "An MSIX/AppX installer needs a hosted package URL or an uploaded package.";
+
+    for (const dependency of input.dependencies) {
+      try {
+        if (new URL(dependency).protocol !== "https:")
+          return "MSIX dependencies must be HTTPS URLs.";
+      } catch {
+        return "MSIX dependencies must be absolute HTTPS URLs.";
+      }
+    }
+
+    if (input.kind === "msi") {
+      if (!isMsiProductCode(input.bundleId ?? ""))
+        return "A Windows MSI installer needs its ProductCode (a GUID) in the application identifier.";
+
+      if (input.source === "manifest" && !input.manifestUrl)
+        return "A Windows MSI needs a hosted .msi URL or an uploaded package.";
+    }
+
+    return undefined;
+  };
 
   /**
    * Whether a patch's installer list is identical to the stored rows after the
@@ -7967,6 +8147,15 @@ const createEnterpriseServiceImpl = ({
           current.storeId !== values.storeId ||
           current.minOsVersion !== values.minOsVersion ||
           current.requiredCapability !== values.requiredCapability ||
+          (current.windowsKind ?? null) !== values.windowsKind ||
+          (current.installCommand ?? null) !== values.installCommand ||
+          (current.uninstallCommand ?? null) !== values.uninstallCommand ||
+          (current.installContext ?? null) !== values.installContext ||
+          JSON.stringify(current.detectionRules ?? null) !==
+            JSON.stringify(values.detectionRules) ||
+          JSON.stringify(current.dependencies ?? null) !== JSON.stringify(values.dependencies) ||
+          JSON.stringify(current.successReturnCodes ?? null) !==
+            JSON.stringify(values.successReturnCodes) ||
           current.priority !== values.priority
         )
           return false;
@@ -7977,11 +8166,43 @@ const createEnterpriseServiceImpl = ({
 
   const normaliseInstaller = (input: InstallerInput) =>
     Effect.gen(function* () {
-      const source = installerSource(input);
+      const bundleId = input.bundleId?.trim() || null;
+      const explicitWindowsKind = input.windowsKind?.trim().toLowerCase();
+
+      if (
+        input.platform === "win" &&
+        explicitWindowsKind &&
+        !WINDOWS_PACKAGE_KINDS.has(explicitWindowsKind)
+      )
+        return yield* Effect.fail(
+          new EnterpriseBadRequest({ message: "Unknown Windows package type" }),
+        );
+
+      const windowsKind =
+        input.platform === "win"
+          ? (windowsPackageKindFor({
+              windowsKind: input.windowsKind,
+              source: input.source,
+              fileName: null,
+              installerUrl: input.manifestUrl,
+              bundleId,
+            }) ?? null)
+          : null;
+      const source = installerSource(input, windowsKind);
       const manifestUrl = input.manifestUrl?.trim() || null;
       const storeId = input.storeId?.trim() || null;
-      const bundleId = input.bundleId?.trim() || null;
       const minOsVersion = input.minOsVersion?.trim() || null;
+      const installCommand = input.platform === "win" ? input.installCommand?.trim() || null : null;
+      const uninstallCommand =
+        input.platform === "win" ? input.uninstallCommand?.trim() || null : null;
+      const installContext =
+        input.platform === "win" &&
+        (windowsKind === "msix" ||
+          windowsKind === "appx" ||
+          windowsKind === "store" ||
+          windowsKind === "win32")
+          ? (input.installContext ?? "system")
+          : null;
 
       if (minOsVersion && !/^\d+(\.\d+)*$/.test(minOsVersion))
         return yield* Effect.fail(
@@ -8004,21 +8225,58 @@ const createEnterpriseServiceImpl = ({
           );
       }
 
-      if (
-        input.platform === "win" &&
-        (source === "manifest" || source === "upload") &&
-        !manifestUrl
-      )
-        return yield* Effect.fail(
-          new EnterpriseBadRequest({ message: "Windows installers require an installer URL" }),
-        );
-
       if (input.platform === "android" && source !== "store" && !bundleId)
         return yield* Effect.fail(
           new EnterpriseBadRequest({
             message: "Android applications require a Managed Google Play package name",
           }),
         );
+
+      const dependencies = (input.dependencies ?? []).flatMap((dependency) => {
+        const trimmed = dependency.trim();
+
+        return trimmed ? [trimmed] : [];
+      });
+
+      const detectionRules = (input.detectionRules ?? []).map((rule) => ({
+        type: rule.type,
+        ...(rule.path?.trim() ? { path: rule.path.trim() } : {}),
+        ...(rule.key?.trim() ? { key: rule.key.trim() } : {}),
+        ...(rule.valueName?.trim() ? { valueName: rule.valueName.trim() } : {}),
+        ...(rule.productCode?.trim() ? { productCode: rule.productCode.trim() } : {}),
+        ...(rule.exists === null || rule.exists === undefined ? {} : { exists: rule.exists }),
+        ...(rule.equals?.trim() ? { equals: rule.equals.trim() } : {}),
+        ...(rule.version?.trim() ? { version: rule.version.trim() } : {}),
+      }));
+
+      const successReturnCodes = (input.successReturnCodes ?? [0, 3010]).map((code) =>
+        Math.trunc(code),
+      );
+
+      if (
+        successReturnCodes.length === 0 ||
+        successReturnCodes.some((code) => !Number.isSafeInteger(code) || code < 0)
+      )
+        return yield* Effect.fail(
+          new EnterpriseBadRequest({
+            message: "Windows success return codes must be non-negative integers.",
+          }),
+        );
+
+      if (input.platform === "win") {
+        const problem = windowsInstallerProblem({
+          kind: windowsKind,
+          bundleId,
+          manifestUrl,
+          source,
+          installCommand,
+          installContext,
+          detectionRules,
+          dependencies,
+        });
+
+        if (problem) return yield* Effect.fail(new EnterpriseBadRequest({ message: problem }));
+      }
 
       return {
         platform: input.platform,
@@ -8029,6 +8287,13 @@ const createEnterpriseServiceImpl = ({
         storeId,
         minOsVersion,
         requiredCapability: input.requiredCapability?.trim() || null,
+        windowsKind,
+        installCommand,
+        uninstallCommand,
+        installContext,
+        detectionRules: detectionRules.length > 0 ? detectionRules : null,
+        dependencies: dependencies.length > 0 ? dependencies : null,
+        successReturnCodes: windowsKind === "win32" ? successReturnCodes : null,
         priority: Number.isFinite(input.priority) ? Math.trunc(input.priority!) : 0,
       };
     });
@@ -8047,6 +8312,13 @@ const createEnterpriseServiceImpl = ({
     sha256: row.sha256,
     minOsVersion: row.minOsVersion,
     requiredCapability: row.requiredCapability,
+    windowsKind: row.windowsKind,
+    installCommand: row.installCommand,
+    uninstallCommand: row.uninstallCommand,
+    installContext: row.installContext,
+    detectionRules: row.detectionRules,
+    dependencies: row.dependencies,
+    successReturnCodes: row.successReturnCodes,
     priority: row.priority,
     provisioningExpiresAt: row.provisioningExpiresAt ? iso(row.provisioningExpiresAt) : null,
     createdAt: iso(row.createdAt),
@@ -13486,8 +13758,7 @@ const createEnterpriseServiceImpl = ({
           Effect.mapError(() => new EnterpriseDbError({ message: "Could not load the job" })),
         );
 
-        if (!row)
-          return yield* Effect.fail(new EnterpriseNotFound({ message: "Job not found" }));
+        if (!row) return yield* Effect.fail(new EnterpriseNotFound({ message: "Job not found" }));
 
         return tenantJobInfo(row);
       }),
@@ -13579,9 +13850,10 @@ const createEnterpriseServiceImpl = ({
           content: artifact.text,
           filename:
             artifact.manifest?.filename ??
-            `tenant-${safeFilename(ctx.organization.slug)}-backup-${iso(
-              run.startedAt,
-            ).slice(0, 10)}.json`,
+            `tenant-${safeFilename(ctx.organization.slug)}-backup-${iso(run.startedAt).slice(
+              0,
+              10,
+            )}.json`,
         };
       }),
     pinTenantBackup: (request, tenantId, backupId) =>
@@ -13857,9 +14129,7 @@ const createEnterpriseServiceImpl = ({
         }).pipe(
           // Rejecting a concurrent restore must not leave its staged bundle
           // behind in object storage.
-          Effect.tapError(() =>
-            r2.delete(inputKey).pipe(Effect.catch(() => Effect.void)),
-          ),
+          Effect.tapError(() => r2.delete(inputKey).pipe(Effect.catch(() => Effect.void))),
           Effect.mapError((cause) =>
             cause instanceof TenantJobConflict
               ? new EnterpriseConflict({ message: cause.message })
@@ -30248,6 +30518,7 @@ const createEnterpriseServiceImpl = ({
           methods: payload.methods.map((method) => ({
             methodId: method.methodId,
             productCode: method.productCode ?? undefined,
+            packageFamilyName: method.packageFamilyName ?? undefined,
             version: method.version ?? undefined,
           })),
         });
@@ -31282,6 +31553,13 @@ const createEnterpriseServiceImpl = ({
                   r2Key: app.r2Key,
                   minOsVersion: null,
                   requiredCapability: null,
+                  windowsKind: null,
+                  installCommand: null,
+                  uninstallCommand: null,
+                  installContext: null,
+                  detectionRules: null,
+                  dependencies: null,
+                  successReturnCodes: null,
                   priority: 0,
                   provisioningExpiresAt: null,
                   createdAt: app.createdAt,
@@ -31458,83 +31736,282 @@ const createEnterpriseServiceImpl = ({
           }
 
           if (installer.platform === "win") {
-            if (installer.source === "store") {
+            const kind = windowsPackageKindFor({
+              windowsKind: installer.windowsKind,
+              source: installer.source,
+              fileName: installer.fileName,
+              contentType: installer.contentType,
+              installerUrl: installer.manifestUrl,
+              bundleId: installer.bundleId,
+            });
+
+            const unsupported = windowsPackageKindUnsupportedReason(kind);
+
+            if (unsupported) {
               skipped += groupDevices.length;
-              reasons.push(
-                "Windows Store applications cannot be installed through OMA-DM; deploy an MSI installer",
-              );
+              reasons.push(unsupported);
               continue;
             }
 
+            const context = installer.installContext ?? "system";
+
+            /**
+             * A signed, device-bound URL for an uploaded package. The same
+             * endpoint Apple uses serves the object; it verifies the token,
+             * tenant and enrolled state, so the URL cannot be replayed by
+             * another device.
+             */
+            const uploadedUrl = (
+              device: EnterpriseDevice,
+            ): Effect.Effect<string | null, unknown, never> =>
+              Effect.gen(function* () {
+                if (!installer.r2Key || !installer.sha256) return null;
+
+                if (!authSecret) return null;
+
+                const token = yield* Effect.tryPromise(() =>
+                  signAppleAssetToken(authSecret, {
+                    policyId: installer.id,
+                    kind: CATALOGUE_APPLICATION_ASSET_KIND,
+                    deviceId: device.id,
+                    expiresAt: appleInstallAssetExpiresAt(at.getTime()),
+                  }),
+                );
+
+                return `${origin.replace(/\/+$/, "")}/mdm/apple/assets/${encodeURIComponent(
+                  catalogueApplicationAssetIdentifier(installer.id),
+                )}?token=${encodeURIComponent(token)}`;
+              });
+
+            const hostedUrlFor = (device: EnterpriseDevice) =>
+              Effect.gen(function* () {
+                const manifestUrl = installer.manifestUrl?.trim();
+
+                if (manifestUrl) {
+                  let url: URL | undefined;
+
+                  try {
+                    url = new URL(manifestUrl);
+                  } catch {
+                    url = undefined;
+                  }
+
+                  if (!url || url.protocol !== "https:")
+                    return {
+                      problem: "A Windows package URL must be an absolute HTTPS URL.",
+                      url: null,
+                    } as const;
+
+                  return { url: url.toString(), problem: null } as const;
+                }
+
+                const uploaded = yield* uploadedUrl(device);
+
+                return uploaded
+                  ? ({ url: uploaded, problem: null } as const)
+                  : ({
+                      url: null,
+                      problem:
+                        "Upload the package before installing it, or provide an HTTPS package URL.",
+                    } as const);
+              });
+
+            if (kind === "store") {
+              const candidate = installer.bundleId ?? installer.storeId;
+              const packageFamilyName = candidate?.trim();
+
+              if (!packageFamilyName || !isWindowsPackageFamilyName(packageFamilyName)) {
+                skipped += groupDevices.length;
+                reasons.push(
+                  "A Microsoft Store app needs its Package Family Name (for example Microsoft.WindowsCalculator_8wekyb3d8bbwe); the numeric Store product id cannot be installed over MDM.",
+                );
+                continue;
+              }
+
+              const payload = windowsStoreInstallPayload({ packageFamilyName, context });
+
+              yield* queueDeviceCommands(
+                groupDevices.map((device) => ({
+                  organizationId: ctx.organization.id,
+                  deviceId: device.id,
+                  requestType: "InstallApplication",
+                  payload,
+                  at,
+                })),
+              );
+              yield* recordApplicationInstalls(
+                db,
+                groupDevices.map((device) => ({
+                  organizationId: ctx.organization.id,
+                  deviceId: device.id,
+                  applicationId: app.id,
+                  installerId: installer.id,
+                  platform: "win" as const,
+                  bundleId: packageFamilyName,
+                  at,
+                })),
+              );
+
+              queued += groupDevices.length;
+              continue;
+            }
+
+            if (kind === "msix" || kind === "appx") {
+              const packageFamilyName = installer.bundleId?.trim();
+
+              if (!packageFamilyName || !isWindowsPackageFamilyName(packageFamilyName)) {
+                skipped += groupDevices.length;
+                reasons.push(
+                  "An MSIX/AppX package needs its Package Family Name (for example Contoso.App_8wekyb3d8bbwe).",
+                );
+                continue;
+              }
+
+              const targets: Array<{ device: EnterpriseDevice; url: string }> = [];
+              let packageProblem: string | null = null;
+
+              for (const device of groupDevices) {
+                const hosted = yield* hostedUrlFor(device);
+
+                if (!hosted.url) {
+                  packageProblem = hosted.problem;
+                  continue;
+                }
+
+                targets.push({ device, url: hosted.url });
+              }
+
+              if (targets.length === 0) {
+                skipped += groupDevices.length;
+                reasons.push(packageProblem ?? "No device could receive this package.");
+                continue;
+              }
+
+              skipped += groupDevices.length - targets.length;
+
+              for (const target of targets) {
+                const payloads = windowsMsixInstallPayloads({
+                  packageFamilyName,
+                  packageUri: target.url,
+                  dependencies: installer.dependencies ?? [],
+                  context,
+                });
+
+                // Add first: it creates the package-family node Windows needs
+                // to clean the app up at unenrollment. One millisecond keeps
+                // the delivery planner's stable createdAt order.
+                const add = payloads.find((payload) => payload.kind === "Add");
+
+                if (add)
+                  yield* queueDeviceCommands([
+                    {
+                      organizationId: ctx.organization.id,
+                      deviceId: target.device.id,
+                      requestType: "WindowsAddApplication",
+                      payload: add,
+                      at,
+                    },
+                  ]);
+
+                const install = payloads.find((payload) => payload.kind === "Exec");
+
+                if (!install) continue;
+
+                yield* queueDeviceCommands([
+                  {
+                    organizationId: ctx.organization.id,
+                    deviceId: target.device.id,
+                    requestType: "InstallApplication",
+                    payload: install,
+                    at: new Date(at.getTime() + 1),
+                  },
+                ]);
+              }
+
+              yield* recordApplicationInstalls(
+                db,
+                targets.map((target) => ({
+                  organizationId: ctx.organization.id,
+                  deviceId: target.device.id,
+                  applicationId: app.id,
+                  installerId: installer.id,
+                  platform: "win" as const,
+                  bundleId: packageFamilyName,
+                  at,
+                })),
+              );
+
+              queued += targets.length;
+              continue;
+            }
+
+            // MSI. A catalogue row may identify the package as MSI even when
+            // the URL has no extension (a signed vendor redirect); otherwise
+            // the file name/content type must agree.
             const productId = installer.bundleId?.trim();
 
             if (!productId || !isMsiProductCode(productId)) {
               skipped += groupDevices.length;
-              reasons.push("a Windows installer needs the MSI ProductCode (a GUID)");
+              reasons.push("a Windows MSI installer needs the ProductCode (a GUID)");
               continue;
             }
 
-            const installerUrl = installer.manifestUrl?.trim();
+            const targets: Array<{ device: EnterpriseDevice; url: string }> = [];
+            let packageProblem: string | null = null;
 
-            if (!installerUrl) {
+            for (const device of groupDevices) {
+              const hosted = yield* hostedUrlFor(device);
+
+              if (!hosted.url) {
+                packageProblem = hosted.problem;
+                continue;
+              }
+
+              if (
+                !catalogueMsi &&
+                !installer.r2Key &&
+                !isMsiInstaller({
+                  fileName: installer.fileName,
+                  contentType: installer.contentType,
+                  installerUrl: hosted.url,
+                })
+              ) {
+                packageProblem =
+                  "Only .msi packages can be installed by the Windows MDM channel. Package this app as an MSI (an .exe or .intunewin needs the Intune Management Extension).";
+                continue;
+              }
+
+              targets.push({ device, url: hosted.url });
+            }
+
+            if (targets.length === 0) {
               skipped += groupDevices.length;
-              reasons.push("a Windows installer needs an installer URL");
+              reasons.push(packageProblem ?? "No device could receive this package.");
               continue;
             }
 
-            let url: URL;
-
-            try {
-              url = new URL(installerUrl);
-            } catch {
-              skipped += groupDevices.length;
-              reasons.push("a Windows installer URL is not absolute");
-              continue;
-            }
-
-            if (url.protocol !== "https:") {
-              skipped += groupDevices.length;
-              reasons.push("a Windows installer URL must use HTTPS");
-              continue;
-            }
-
-            if (
-              !catalogueMsi &&
-              !isMsiInstaller({
-                fileName: installer.fileName,
-                contentType: installer.contentType,
-                installerUrl,
-              })
-            ) {
-              skipped += groupDevices.length;
-              reasons.push(
-                "Only .msi packages can be installed by the Windows MDM channel. Package this app as an MSI (an .exe or .intunewin needs the Intune Management Extension).",
-              );
-              continue;
-            }
-
-            const payload = windowsMsiInstallPayload({
-              appId: app.id,
-              productId: normalizeMsiProductCode(productId),
-              version: installer.version ?? "1.0.0",
-              url: url.toString(),
-              sha256: installer.sha256,
-            });
+            skipped += groupDevices.length - targets.length;
 
             yield* queueDeviceCommands(
-              groupDevices.map((device) => ({
+              targets.map((target) => ({
                 organizationId: ctx.organization.id,
-                deviceId: device.id,
+                deviceId: target.device.id,
                 requestType: "InstallApplication",
-                payload,
+                payload: windowsMsiInstallPayload({
+                  appId: app.id,
+                  productId: normalizeMsiProductCode(productId),
+                  version: installer.version ?? "1.0.0",
+                  url: target.url,
+                  sha256: installer.sha256,
+                }),
                 at,
               })),
             );
             yield* recordApplicationInstalls(
               db,
-              groupDevices.map((device) => ({
+              targets.map((target) => ({
                 organizationId: ctx.organization.id,
-                deviceId: device.id,
+                deviceId: target.device.id,
                 applicationId: app.id,
                 installerId: installer.id,
                 platform: "win" as const,
@@ -31543,7 +32020,7 @@ const createEnterpriseServiceImpl = ({
               })),
             );
 
-            queued += groupDevices.length;
+            queued += targets.length;
             continue;
           }
 
