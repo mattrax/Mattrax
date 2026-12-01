@@ -16040,27 +16040,6 @@ const createEnterpriseServiceImpl = ({
             }),
           );
 
-        // Re-validate the delegated role at accept time. A deleted custom role
-        // falls back to the least-privileged built-in role instead of failing
-        // the invitation or granting stale permissions.
-        const customRole = invitation.customRoleId
-          ? yield* db.query.tenantRole.findFirst({
-              where: { id: invitation.customRoleId, organizationId: invitation.organizationId },
-            })
-          : undefined;
-
-        const roleFallback = Boolean(invitation.customRoleId) && !customRole;
-
-        // A custom role's built-in fallback is never authoritative. Store
-        // `member` so deleting the role later cannot promote the member.
-        const role = invitation.customRoleId
-          ? "member"
-          : invitation.role && validRoles(invitation.role)
-            ? invitation.role
-            : "member";
-
-        const assignedCustomRoleId = roleFallback ? null : (customRole?.id ?? null);
-
         const existing = yield* db.query.member.findFirst({
           where: { accountId: user.id, organizationId: invitation.organizationId },
         });
@@ -16082,21 +16061,49 @@ const createEnterpriseServiceImpl = ({
 
         const acceptedAt = now();
 
-        const authorityWithheld = yield* db.transaction((tx) =>
+        const accepted = yield* db.transaction((tx) =>
           Effect.gen(function* () {
             // Accepting changes the member set, and the granted role is the
             // inviter's delegated authority. Take the organisation lock the
-            // role-change paths use and re-read the inviter inside it, so a
-            // concurrent demotion cannot slip between the checks above and the
-            // membership insert.
-            const [locked] = yield* tx
-              .select({ id: schema.organization.id })
-              .from(schema.organization)
-              .where(eq(schema.organization.id, invitation.organizationId))
-              .for("update");
-
-            if (!locked)
+            // role-change paths use, then re-read the delegated role and the
+            // inviter inside it: both may have changed since the token was
+            // issued, and the membership below references these exact rows.
+            if (!(yield* lockOrganization(tx, invitation.organizationId)))
               return yield* Effect.fail(new EnterpriseNotFound({ message: "Tenant not found" }));
+
+            const delegatedRoleId = invitation.customRoleId;
+
+            const [customRole] = delegatedRoleId
+              ? yield* tx
+                  .select({
+                    id: schema.tenantRole.id,
+                    name: schema.tenantRole.name,
+                    permissions: schema.tenantRole.permissions,
+                  })
+                  .from(schema.tenantRole)
+                  .where(
+                    and(
+                      eq(schema.tenantRole.id, delegatedRoleId),
+                      eq(schema.tenantRole.organizationId, invitation.organizationId),
+                    ),
+                  )
+                  .for("update")
+              : [];
+
+            // A deleted custom role falls back to the least-privileged built-in
+            // role instead of failing the invitation or granting stale
+            // permissions.
+            const roleFallback = Boolean(delegatedRoleId) && !customRole;
+
+            // A custom role's built-in fallback is never authoritative. Store
+            // `member` so deleting the role later cannot promote the member.
+            const role = delegatedRoleId
+              ? "member"
+              : invitation.role && validRoles(invitation.role)
+                ? invitation.role
+                : "member";
+
+            const assignedCustomRoleId = roleFallback ? null : (customRole?.id ?? null);
 
             const [inviter] = yield* tx
               .select({
@@ -16143,7 +16150,7 @@ const createEnterpriseServiceImpl = ({
                   ),
                 );
 
-              return withheld;
+              return { withheld, role, assignedCustomRoleId, roleFallback };
             }
 
             // Conditional update keeps a concurrent accept from reviving a row
@@ -16177,20 +16184,20 @@ const createEnterpriseServiceImpl = ({
                 .set({ status: "superseded", tokenHash: null, updatedAt: acceptedAt })
                 .where(eq(schema.invitation.id, siblingId));
 
-            return null;
+            return { withheld: null, role, assignedCustomRoleId, roleFallback };
           }),
         );
 
-        if (authorityWithheld)
-          return yield* Effect.fail(new EnterpriseForbidden({ message: authorityWithheld }));
+        if (accepted.withheld)
+          return yield* Effect.fail(new EnterpriseForbidden({ message: accepted.withheld }));
 
         const joinedAudit: MemberJoinedAuditMetadata = {
           invitationId: invitation.id,
-          role,
-          roleId: assignedCustomRoleId,
+          role: accepted.role,
+          roleId: accepted.assignedCustomRoleId,
         };
 
-        if (roleFallback) Object.assign(joinedAudit, { roleFallback: "member" });
+        if (accepted.roleFallback) Object.assign(joinedAudit, { roleFallback: "member" });
 
         yield* audit(
           { account: user, organization: { id: invitation.organizationId } },
@@ -17578,33 +17585,6 @@ const createEnterpriseServiceImpl = ({
 
         const targetEmail = targetAccount?.email.trim().toLowerCase();
 
-        // A pending invitation is delegated authority from its inviter. It
-        // cannot outlive the inviter's membership, and an invitation addressed
-        // to the removed account must not be redeemed to re-add them.
-        const pendingInvitations = yield* db
-          .select({
-            id: schema.invitation.id,
-            email: schema.invitation.email,
-            inviterId: schema.invitation.inviterId,
-          })
-          .from(schema.invitation)
-          .where(
-            and(
-              eq(schema.invitation.organizationId, tenantId),
-              eq(schema.invitation.status, "pending"),
-            ),
-          );
-
-        for (const invitation of pendingInvitations)
-          if (
-            invitation.inviterId === member.accountId ||
-            (targetEmail && invitation.email.trim().toLowerCase() === targetEmail)
-          )
-            yield* db
-              .update(schema.invitation)
-              .set({ status: "canceled", tokenHash: null, updatedAt: now() })
-              .where(eq(schema.invitation.id, invitation.id));
-
         // The membership and its SSO link go together. Directory users are a
         // separate identity: their device links and user policies belong to the
         // person, not to dashboard access, so removing an administrator leaves
@@ -17647,6 +17627,41 @@ const createEnterpriseServiceImpl = ({
                   new EnterpriseForbidden({ message: "Cannot remove the last tenant owner" }),
                 );
             }
+
+            // A pending invitation is delegated authority from its inviter. It
+            // cannot outlive the inviter's membership, and an invitation
+            // addressed to the removed account must not be redeemed to re-add
+            // them. Cancelling inside the transaction means a refused removal
+            // leaves every invitation untouched, and the conditional update
+            // cannot overwrite an invitation a concurrent accept completed.
+            const pendingInvitations = yield* tx
+              .select({
+                id: schema.invitation.id,
+                email: schema.invitation.email,
+                inviterId: schema.invitation.inviterId,
+              })
+              .from(schema.invitation)
+              .where(
+                and(
+                  eq(schema.invitation.organizationId, tenantId),
+                  eq(schema.invitation.status, "pending"),
+                ),
+              );
+
+            for (const invitation of pendingInvitations)
+              if (
+                invitation.inviterId === member.accountId ||
+                (targetEmail && invitation.email.trim().toLowerCase() === targetEmail)
+              )
+                yield* tx
+                  .update(schema.invitation)
+                  .set({ status: "canceled", tokenHash: null, updatedAt: now() })
+                  .where(
+                    and(
+                      eq(schema.invitation.id, invitation.id),
+                      eq(schema.invitation.status, "pending"),
+                    ),
+                  );
 
             yield* tx.delete(schema.member).where(eq(schema.member.id, member.id));
             // A removed member cannot reach their private views any more; a

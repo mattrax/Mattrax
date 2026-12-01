@@ -233,6 +233,49 @@ describe("invitation delegated authority", () => {
     expect(memberFor(owner, tenant.id, "user-3")).toBeUndefined();
   });
 
+  it("cancels a delegated custom role that disappears before acceptance commits", async () => {
+    const owner = makeContext();
+    const tenant = await createTenant(owner);
+
+    const custom = await createRole(owner, tenant.id, "Devices only", [
+      "tenant.read",
+      "devices.read",
+    ]);
+
+    const created = await invite(owner, tenant.id, {
+      email: "race@example.com",
+      roleId: custom.id,
+    });
+    const token = tokenFrom(created.inviteUrl);
+
+    // The role is deleted after the handler's pre-transaction checks but
+    // before its transaction reads the row the membership will reference.
+    const originalTransaction = owner.db.transaction;
+    owner.db.transaction = (work: any) => {
+      owner.db.transaction = originalTransaction;
+      owner.db.store.tenant_role = owner.db.store.tenant_role.filter(
+        (row: any) => row.id !== custom.id,
+      );
+
+      return originalTransaction(work);
+    };
+
+    const invitee = makeContext({
+      db: owner.db,
+      user: { id: "user-3", name: "Invitee", email: "race@example.com" },
+    });
+
+    await expect(
+      runEffect(invitee.service.acceptInvitation(request(invitee.headers), { token })),
+    ).resolves.toEqual({ tenantId: tenant.id, alreadyMember: false });
+
+    // The membership references the in-transaction role read, not a stale one.
+    expect(memberFor(owner, tenant.id, "user-3")).toMatchObject({
+      role: "member",
+      customRoleId: null,
+    });
+  });
+
   it("refuses a custom-role invitation after the inviter loses that role", async () => {
     const owner = makeContext();
     const tenant = await createTenant(owner);
@@ -273,5 +316,33 @@ describe("invitation delegated authority", () => {
 
     const membership = memberFor(owner, tenant.id, "user-3");
     expect(membership).toBeUndefined();
+  });
+
+  it("leaves invitations pending when the removal that would cancel them is refused", async () => {
+    const owner = makeContext();
+    const tenant = await createTenant(owner);
+
+    // A second member keeps the "last tenant user" gate out of the way, so the
+    // removal reaches the last-owner rule in the transaction.
+    const other = addUser(owner, {
+      id: "user-2",
+      name: "Member",
+      email: "member@example.com",
+    });
+    addMember(owner, tenant.id, other, "member");
+
+    const created = await invite(owner, tenant.id, {
+      email: "invitee@example.com",
+      role: "admin",
+    });
+
+    await expect(
+      runEffect(
+        owner.service.removeTenantAccount(request(owner.headers), tenant.id, owner.user.id),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseForbidden);
+
+    expect(invitationRow(owner, created.id)).toMatchObject({ status: "pending" });
+    expect(invitationRow(owner, created.id)?.tokenHash).toBeTruthy();
   });
 });
