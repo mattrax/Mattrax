@@ -503,6 +503,7 @@ export const DISPATCH_DESCRIPTORS = {
   // read-only member can still hide their own card.
   getTenantOnboarding: tenant("tenant.read"),
   // Tenant security settings are tenant-wide, not a device or member surface.
+  getSidebarPreference: tenant("tenant.read"),
   getTenantSecurity: tenant("tenant.read"),
   // A requester can always list their own requests and cancel one without
   // holding the queue permission. The handlers enforce that restriction: the
@@ -518,6 +519,7 @@ export const DISPATCH_DESCRIPTORS = {
   approveAccountRecovery: tenant("tenant.write"),
   generateAppleFdeEscrowKey: tenant("tenant.write"),
   patchTenant: tenant("tenant.write"),
+  saveSidebarPreference: tenant("tenant.read"),
   patchTenantSecurity: tenant("tenant.write"),
   uploadAppleFdeEscrowKey: tenant("tenant.write"),
 

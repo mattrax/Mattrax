@@ -952,6 +952,15 @@ export type EnterpriseServiceContract<R> = {
     request: HttpServerRequest,
     tenantId: ParamOf<"getTenantSecurity", "tenantId">,
   ) => ServiceEffect<"getTenantSecurity", R>;
+  getSidebarPreference: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"getSidebarPreference", "tenantId">,
+  ) => ServiceEffect<"getSidebarPreference", R>;
+  saveSidebarPreference: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"saveSidebarPreference", "tenantId">,
+    payload: PayloadOf<"saveSidebarPreference">,
+  ) => ServiceEffect<"saveSidebarPreference", R>;
   getUser: (
     request: HttpServerRequest,
     tenantId: ParamOf<"getUser", "tenantId">,

@@ -148,7 +148,12 @@ import {
   DEVICE_SECURITY_INFO_STALE_AFTER_DAYS,
   defaultOverviewWidgets,
   dashboardQueryForWidget,
+  dashboardIconProblem,
   DashboardWidgetConfig,
+  emptySidebarPreference,
+  normalizeSidebarPreference,
+  sidebarPreferenceProblem,
+  SIDEBAR_DASHBOARD_PREFIX,
   DirectorySyncCounts,
   DASHBOARD_REPORTS_PER_DASHBOARD,
   DASHBOARD_LAYOUT_MAX_CHANGES,
@@ -259,6 +264,7 @@ import { DEVICE_HANDOVER_SECRET_KINDS } from "@mattrax/enterprise-domain";
 import { MCP_EXPOSED_TOOL_ENDPOINTS } from "@mattrax/enterprise-domain/mcpRoutes";
 import type { DeviceHandoverSecretKind } from "@mattrax/enterprise-domain";
 import type { HeaderRecord } from "@mattrax/enterprise-domain";
+import type { SidebarPinnedDashboard, SidebarPreference } from "@mattrax/enterprise-domain";
 import type {
   AttributeSource,
   DevicePreRegistrationImportResponse,
@@ -9907,7 +9913,7 @@ const createEnterpriseServiceImpl = ({
   const dashboardSummaryRow = (
     row: Pick<
       typeof schema.dashboard.$inferSelect,
-      "id" | "name" | "description" | "isDefault" | "createdAt" | "updatedAt"
+      "id" | "name" | "description" | "icon" | "iconUrl" | "isDefault" | "createdAt" | "updatedAt"
     >,
     widgetCount: number,
     previewWidgets: ReadonlyArray<Effect.Success<ReturnType<typeof dashboardWidgetRow>>> = [],
@@ -9916,6 +9922,8 @@ const createEnterpriseServiceImpl = ({
     id: row.id,
     name: row.name,
     description: row.description,
+    icon: (row.icon ?? null) as "devices" | "it" | "school" | "business" | null,
+    iconUrl: row.iconUrl ?? null,
     isDefault: row.isDefault,
     widgetCount,
     previewWidgets,
@@ -9940,6 +9948,50 @@ const createEnterpriseServiceImpl = ({
 
       return row;
     });
+
+  /** Names and artwork for the dashboards a member pinned to their rail. */
+  const sidebarPinnedDashboards = (
+    organizationId: string,
+    preference: { readonly pinned: ReadonlyArray<string> },
+  ) => {
+    const ids = preference.pinned
+      .filter((token) => token.startsWith(SIDEBAR_DASHBOARD_PREFIX))
+      .map((token) => token.slice(SIDEBAR_DASHBOARD_PREFIX.length));
+
+    if (ids.length === 0) return Effect.succeed([]);
+
+    return db
+      .select({
+        id: schema.dashboard.id,
+        name: schema.dashboard.name,
+        icon: schema.dashboard.icon,
+        iconUrl: schema.dashboard.iconUrl,
+      })
+      .from(schema.dashboard)
+      .where(
+        and(eq(schema.dashboard.organizationId, organizationId), inArray(schema.dashboard.id, ids)),
+      )
+      .pipe(
+        Effect.map((rows) => {
+          const byId = new Map(rows.map((row) => [row.id, row]));
+
+          return ids.flatMap((id) => {
+            const row = byId.get(id);
+
+            return row
+              ? [
+                  {
+                    id: row.id,
+                    name: row.name,
+                    icon: (row.icon ?? null) as "devices" | "it" | "school" | "business" | null,
+                    iconUrl: row.iconUrl ?? null,
+                  } satisfies SidebarPinnedDashboard,
+                ]
+              : [];
+          });
+        }),
+      );
+  };
 
   const loadDashboardWidgets = (dashboardId: string) =>
     db
@@ -15708,6 +15760,113 @@ const createEnterpriseServiceImpl = ({
         const ctx = yield* requireTenant(request, tenantId);
 
         return { requireMfa: ctx.organization.requireMfa };
+      }),
+    getSidebarPreference: (request, tenantId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+        const [row] = yield* db
+          .select({
+            order: schema.accountSidebarPreference.order,
+            pinned: schema.accountSidebarPreference.pinned,
+          })
+          .from(schema.accountSidebarPreference)
+          .where(
+            and(
+              eq(schema.accountSidebarPreference.accountId, ctx.account.id),
+              eq(schema.accountSidebarPreference.organizationId, ctx.organization.id),
+            ),
+          )
+          .limit(1);
+
+        const stored: SidebarPreference = row ?? emptySidebarPreference();
+        const canReadDashboards = hasPermission(ctx.permissions, "dashboards.read");
+        const dashboards = canReadDashboards
+          ? yield* sidebarPinnedDashboards(ctx.organization.id, stored)
+          : [];
+        const existing = new Set(dashboards.map((dashboard) => dashboard.id));
+        const normalized = normalizeSidebarPreference(stored);
+        const preference: SidebarPreference = {
+          order: normalized.order,
+          // A deleted dashboard must not leave a dead rail entry. Keep the
+          // token only while this role can see the dashboard inventory.
+          pinned: normalized.pinned.filter(
+            (token) =>
+              !token.startsWith(SIDEBAR_DASHBOARD_PREFIX) ||
+              !canReadDashboards ||
+              existing.has(token.slice(SIDEBAR_DASHBOARD_PREFIX.length)),
+          ),
+        };
+
+        return { preference, dashboards };
+      }),
+    saveSidebarPreference: (request, tenantId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+        const candidate: SidebarPreference = {
+          order: [...payload.order],
+          pinned: [...payload.pinned],
+        };
+        const problem = sidebarPreferenceProblem(candidate);
+
+        if (problem) return yield* Effect.fail(new EnterpriseBadRequest({ message: problem }));
+
+        const dashboardIds = candidate.pinned
+          .filter((token) => token.startsWith(SIDEBAR_DASHBOARD_PREFIX))
+          .map((token) => token.slice(SIDEBAR_DASHBOARD_PREFIX.length));
+        const existing = new Set<string>();
+
+        if (dashboardIds.length > 0) {
+          const rows = yield* db
+            .select({ id: schema.dashboard.id })
+            .from(schema.dashboard)
+            .where(
+              and(
+                eq(schema.dashboard.organizationId, ctx.organization.id),
+                inArray(schema.dashboard.id, dashboardIds),
+              ),
+            );
+
+          for (const row of rows) existing.add(row.id);
+        }
+
+        // A dashboard deleted in another tab (or while pins lived only in
+        // browser storage) must not reject the whole layout. Drop the dead
+        // token and keep every valid pin.
+        const preference: SidebarPreference = {
+          order: candidate.order,
+          pinned: candidate.pinned.filter(
+            (token) =>
+              !token.startsWith(SIDEBAR_DASHBOARD_PREFIX) ||
+              existing.has(token.slice(SIDEBAR_DASHBOARD_PREFIX.length)),
+          ),
+        };
+
+        const timestamp = now();
+        yield* db
+          .insert(schema.accountSidebarPreference)
+          .values({
+            id: crypto.randomUUID(),
+            accountId: ctx.account.id,
+            organizationId: ctx.organization.id,
+            order: [...preference.order],
+            pinned: [...preference.pinned],
+            createdAt: timestamp,
+            updatedAt: timestamp,
+          })
+          .onDuplicateKeyUpdate({
+            set: {
+              order: [...preference.order],
+              pinned: [...preference.pinned],
+              updatedAt: timestamp,
+            },
+          });
+
+        return {
+          preference,
+          dashboards: hasPermission(ctx.permissions, "dashboards.read")
+            ? yield* sidebarPinnedDashboards(ctx.organization.id, preference)
+            : [],
+        };
       }),
     patchTenantSecurity: (request, tenantId, payload) =>
       Effect.gen(function* () {
@@ -28343,9 +28502,7 @@ const createEnterpriseServiceImpl = ({
           // Production MySQL evaluates the page and its totals in one set-based
           // query: the application only transfers the requested rows, not the
           // reachable fleet, declarations and command history.
-          const declarable = configurations.filter((row) =>
-            isDeclarableAppleKind(row.kind),
-          );
+          const declarable = configurations.filter((row) => isDeclarableAppleKind(row.kind));
           const input = {
             organizationId: ctx.organization.id,
             policyId,
@@ -28366,12 +28523,10 @@ const createEnterpriseServiceImpl = ({
           // the end has no row, so the totals come from the same CTE instead.
           const aggregateRow =
             rows[0] ??
-            (
-              yield* db.execute<RawDeploymentRow>(
-                buildPolicyDeploymentCountsQuery(input),
-                "objects",
-              )
-            )[0];
+            (yield* db.execute<RawDeploymentRow>(
+              buildPolicyDeploymentCountsQuery(input),
+              "objects",
+            ))[0];
 
           if (!aggregateRow)
             return yield* Effect.fail(
@@ -28383,18 +28538,17 @@ const createEnterpriseServiceImpl = ({
           // Only a failed page needs its failing kinds, and only for the page's
           // devices. Keeping them out of the aggregate avoids GROUP_CONCAT's
           // silent `group_concat_max_len` truncation.
-          const failedKinds =
-            rows.some((row) => String(row.status) === "failed")
-              ? policyDeploymentFailedKindsByDevice(
-                  yield* db.execute<RawDeploymentRow>(
-                    buildPolicyDeploymentFailedKindsQuery(
-                      input,
-                      rows.map((row) => String(row.deviceId)),
-                    ),
-                    "objects",
+          const failedKinds = rows.some((row) => String(row.status) === "failed")
+            ? policyDeploymentFailedKindsByDevice(
+                yield* db.execute<RawDeploymentRow>(
+                  buildPolicyDeploymentFailedKindsQuery(
+                    input,
+                    rows.map((row) => String(row.deviceId)),
                   ),
-                )
-              : undefined;
+                  "objects",
+                ),
+              )
+            : undefined;
 
           const devices = rows.map((row) =>
             policyDeploymentDeviceFromRow(row, {
@@ -28420,9 +28574,7 @@ const createEnterpriseServiceImpl = ({
             devices,
             offset,
             nextOffset:
-              offset + devices.length < aggregate.counts.total
-                ? offset + devices.length
-                : null,
+              offset + devices.length < aggregate.counts.total ? offset + devices.length : null,
           };
         }
 
@@ -33133,13 +33285,24 @@ const createEnterpriseServiceImpl = ({
     createDashboard: (request, tenantId, payload) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
-        const body: { name?: string; description?: string | null; template?: string } = payload;
+        const body: {
+          name?: string;
+          description?: string | null;
+          icon?: "devices" | "it" | "school" | "business" | null;
+          iconUrl?: string | null;
+          template?: string;
+        } = payload;
         const name = body.name?.trim();
 
         if (!name)
           return yield* Effect.fail(
             new EnterpriseBadRequest({ message: "Dashboard name is required" }),
           );
+
+        const iconProblem = dashboardIconProblem(body.iconUrl);
+
+        if (iconProblem)
+          return yield* Effect.fail(new EnterpriseBadRequest({ message: iconProblem }));
 
         const existing = yield* db
           .select({ id: schema.dashboard.id })
@@ -33154,6 +33317,8 @@ const createEnterpriseServiceImpl = ({
           organizationId: ctx.organization.id,
           name: name.slice(0, 120),
           description: body.description?.trim().slice(0, 2000) || null,
+          icon: body.iconUrl?.trim() ? null : (body.icon ?? null),
+          iconUrl: body.iconUrl?.trim() || null,
           isDefault: existing.length === 0,
           createdByAccountId: ctx.account.id,
           createdAt: timestamp,
@@ -33211,6 +33376,8 @@ const createEnterpriseServiceImpl = ({
         const body: {
           name?: string;
           description?: string | null;
+          icon?: "devices" | "it" | "school" | "business" | null;
+          iconUrl?: string | null;
           isDefault?: boolean;
         } = payload;
 
@@ -33218,6 +33385,11 @@ const createEnterpriseServiceImpl = ({
           return yield* Effect.fail(
             new EnterpriseBadRequest({ message: "Dashboard name is required" }),
           );
+
+        const iconProblem = dashboardIconProblem(body.iconUrl);
+
+        if (iconProblem)
+          return yield* Effect.fail(new EnterpriseBadRequest({ message: iconProblem }));
 
         if (body.isDefault === true) {
           yield* db
@@ -33239,6 +33411,11 @@ const createEnterpriseServiceImpl = ({
               body.description !== undefined
                 ? body.description?.trim().slice(0, 2000) || null
                 : undefined,
+            // An explicit preset wins: the settings form sends `icon` and
+            // `iconUrl` together, and an upload sends `icon: null` first.
+            icon:
+              body.icon !== undefined ? body.icon : body.iconUrl !== undefined ? null : undefined,
+            iconUrl: body.iconUrl !== undefined ? body.iconUrl?.trim() || null : undefined,
             isDefault: body.isDefault === true ? true : undefined,
             updatedAt: now(),
           })
@@ -33533,6 +33710,8 @@ const createEnterpriseServiceImpl = ({
             id: schema.dashboard.id,
             name: schema.dashboard.name,
             description: schema.dashboard.description,
+            icon: schema.dashboard.icon,
+            iconUrl: schema.dashboard.iconUrl,
             isDefault: schema.dashboard.isDefault,
             createdAt: schema.dashboard.createdAt,
             updatedAt: schema.dashboard.updatedAt,
@@ -33554,9 +33733,7 @@ const createEnterpriseServiceImpl = ({
         // no dashboard. Evaluating it here keeps the first visit to one
         // request instead of sending the preview widgets through the batch
         // endpoint straight after this response.
-        const queries = (
-          selected ? widgetRows : defaultOverviewWidgets()
-        ).flatMap((widget) =>
+        const queries = (selected ? widgetRows : defaultOverviewWidgets()).flatMap((widget) =>
           widget.type === "markdown" ? [] : [dashboardQueryForWidget(widget)],
         );
 
@@ -33564,8 +33741,7 @@ const createEnterpriseServiceImpl = ({
         // every widget. Applications are loaded only when a widget filter
         // actually reads them.
         const includeApplications = queries.some(
-          (query) =>
-            query.dataset === "devices" && deviceQueryNeedsApplications(query.query),
+          (query) => query.dataset === "devices" && deviceQueryNeedsApplications(query.query),
         );
 
         const canReadDevices = hasPermission(ctx.permissions, "devices.read");
@@ -33582,12 +33758,7 @@ const createEnterpriseServiceImpl = ({
           { concurrency: "unbounded" },
         );
 
-        const results = yield* runDashboardQueryBatch(
-          db,
-          ctx.organization.id,
-          queries,
-          snapshots,
-        );
+        const results = yield* runDashboardQueryBatch(db, ctx.organization.id, queries, snapshots);
 
         return {
           // A dashboards-only role still gets the dashboard and its widgets;
@@ -38084,6 +38255,16 @@ export const enterpriseHandlers = (
     .handle("getTenantSecurity", ({ request, params }) =>
       Effect.flatMap(EnterpriseService, (service) =>
         service.getTenantSecurity(request, params.tenantId),
+      ),
+    )
+    .handle("getSidebarPreference", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getSidebarPreference(request, params.tenantId),
+      ),
+    )
+    .handle("saveSidebarPreference", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.saveSidebarPreference(request, params.tenantId, payload),
       ),
     )
     .handle("patchTenantSecurity", ({ request, params, payload }) =>

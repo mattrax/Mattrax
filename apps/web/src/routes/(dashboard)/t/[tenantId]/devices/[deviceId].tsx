@@ -2306,7 +2306,7 @@ function DeviceDetailContent() {
                                 <code class="font-mono text-xs text-foreground">{reference}</code>.{" "}
                                 <a
                                   class="font-medium text-foreground underline underline-offset-2"
-                                  href={`/t/${params.tenantId}/settings/management`}
+                                  href={`/t/${params.tenantId}/settings/management/apple`}
                                 >
                                   Open Apple Business Manager settings
                                 </a>

@@ -47,6 +47,8 @@ export * from "./storageUsage.ts";
 
 export * from "./dashboard.ts";
 
+export * from "./Sidebar.ts";
+
 export * from "./overview.ts";
 
 export * from "./onboarding.ts";

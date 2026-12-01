@@ -133,6 +133,8 @@ export const enterpriseKeys = {
     ["enterprise", "search", keyTenant(tenantId), term, limit] as const,
   mcpConnections: () => ["enterprise", "mcp-connections"] as const,
   dashboards: (tenantId: RouteParam) => ["enterprise", "dashboards", keyTenant(tenantId)] as const,
+  sidebarPreference: (tenantId: RouteParam) =>
+    ["enterprise", "sidebar-preference", keyTenant(tenantId)] as const,
   /** The single overview response: dashboard, widgets and health rollups. */
   overview: (tenantId: RouteParam) => ["enterprise", "overview", keyTenant(tenantId)] as const,
   onboarding: (tenantId: RouteParam) => ["enterprise", "onboarding", keyTenant(tenantId)] as const,
