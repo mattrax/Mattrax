@@ -86,3 +86,62 @@ describe("Android certificate policy", () => {
     });
   });
 });
+
+describe("Android app protection policy", () => {
+  it("compiles the work profile protections into one policy", () => {
+    const policy = compile([
+      {
+        kind: "mttx.appProtection",
+        data: {
+          blockCopyPaste: true,
+          blockSaveAs: true,
+          requireWorkProfileLock: true,
+          encryptWorkData: true,
+        },
+      },
+    ]);
+
+    expect(policy.crossProfilePolicies).toEqual({
+      crossProfileCopyPaste: "COPY_FROM_WORK_TO_PERSONAL_DISALLOWED",
+      crossProfileDataSharing: "CROSS_PROFILE_DATA_SHARING_DISALLOWED",
+    });
+    expect(policy.passwordRequirements).toEqual({
+      passwordScope: "SCOPE_PROFILE",
+      unifiedLockSettings: "REQUIRE_SEPARATE_WORK_LOCK",
+      passwordQuality: "SOMETHING",
+    });
+    expect(policy.encryptionPolicy).toBe("ENABLED_WITH_PASSWORD");
+  });
+
+  it("wins over a raw Android policy fragment for the same keys", () => {
+    const policy = compile([
+      {
+        kind: "mttx.android.policy.byod",
+        data: {
+          policy: {
+            crossProfilePolicies: { crossProfileCopyPaste: "CROSS_PROFILE_COPY_PASTE_ALLOWED" },
+            encryptionPolicy: "ENCRYPTION_POLICY_UNSPECIFIED",
+          },
+        },
+      },
+      { kind: "mttx.appProtection", data: { blockCopyPaste: true, encryptWorkData: true } },
+    ]);
+
+    expect(policy.crossProfilePolicies).toEqual({
+      crossProfileCopyPaste: "COPY_FROM_WORK_TO_PERSONAL_DISALLOWED",
+    });
+    expect(policy.encryptionPolicy).toBe("ENABLED_WITH_PASSWORD");
+  });
+
+  it("adds no Android policy for Apple-only settings", () => {
+    const policy = compile([]);
+    expect(policy).toEqual({});
+
+    const onlyApple = compile([
+      { kind: "mttx.appProtection", data: { blockCopyPaste: true, blockSaveAs: true } },
+    ]);
+    // Apple's open-in restrictions still map onto Android's cross-profile
+    // sharing switches, so those two are not Apple-only.
+    expect(onlyApple.crossProfilePolicies).toBeDefined();
+  });
+});

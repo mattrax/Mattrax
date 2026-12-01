@@ -39,6 +39,7 @@ export * from "./osPolicy.ts";
 export * from "./certificates.ts";
 
 export * from "./deviceActions.ts";
+export * from "./appProtection.ts";
 export * from "./windowsSecurity.ts";
 
 export * from "./scripts.ts";

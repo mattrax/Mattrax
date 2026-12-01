@@ -1,4 +1,8 @@
-import { WINDOWS_LAPS_MIN_BUILD } from "@mattrax/enterprise-domain";
+import {
+  WINDOWS_LAPS_MIN_BUILD,
+  androidAppProtectionPolicy,
+  appleAppProtectionPayload,
+} from "@mattrax/enterprise-domain";
 import { parseConfigurationKind } from "./configuration.ts";
 import type { ConfigurationKind } from "./configuration.ts";
 import { resolveEffectivePolicy } from "./policyResolution.ts";
@@ -219,6 +223,7 @@ const platformOf = (kind: ConfigurationKind): PolicyPlatform | null => {
     case "declaration":
     case "device":
     case "lockScreenMessage":
+    case "appProtection":
       return "apple";
     case "windowsCertificate":
       return "windows";
@@ -314,6 +319,18 @@ export const derivePolicyPlatformSupport = async (
     else channels.add("device");
 
     const parsed = parseConfigurationKind(configuration.kind);
+
+    if (parsed.type === "appProtection") {
+      // App protection is one policy with a per-platform projection: Apple
+      // gets managed open-in restrictions, Android gets work-profile settings.
+      const apple = appleAppProtectionPayload(configuration.data);
+      const android = androidAppProtectionPolicy(configuration.data);
+
+      if (apple) platforms.add("apple");
+      if (android) platforms.add("android");
+      if (!apple) continue;
+    }
+
     const platform = platformOf(parsed);
 
     if (!platform) continue;

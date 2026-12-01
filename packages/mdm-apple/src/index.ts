@@ -31,12 +31,14 @@ import {
   APPLE_DEVICE_NAME_MAX_LENGTH,
   latestKnownDeviceName,
   APPLE_LOCK_SCREEN_MESSAGE_CONFIGURATION_KIND,
+  APP_PROTECTION_CONFIGURATION_KIND,
   APPLICATION_UNINSTALL_DEADLINE_MS,
   AppleMailConfiguration,
   LOCK_SCREEN_MESSAGE_PUSH_RETRY_MS,
   isAppleLockScreenMessageDevice,
   isConfirmedMacOsDevice,
   isTenantApplicationObjectKey,
+  appleAppProtectionPayload,
   parseAppleLockScreenMessageConfiguration,
   resolveAppleLockScreenMessage,
 } from "@mattrax/enterprise-domain";
@@ -629,6 +631,21 @@ const scopedConfigurations = (
 
     const appleFamily = appleOsFamily(device.osEdition);
     const configurations = delivered.filter((configuration) => {
+      if (
+        configuration.kind === APP_PROTECTION_CONFIGURATION_KIND &&
+        !appleAppProtectionPayload(configuration.data)
+      ) {
+        skipped.push({
+          policyId: configuration.policyId,
+          kind: configuration.kind,
+          reason:
+            "its app protection settings only apply to Android (a work profile lock or device encryption); Apple needs managed open-in settings or an app SDK",
+        });
+
+        return false;
+      }
+
+
       if (
         isAppleMailKind(configuration.kind) &&
         appleFamily === "macOS" &&

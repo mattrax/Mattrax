@@ -1,5 +1,6 @@
 import { Option, Schema } from "effect";
 import { certificateDer } from "@mattrax/scep";
+import { APP_PROTECTION_CONFIGURATION_KIND } from "@mattrax/enterprise-domain";
 import {
   APPLE_LOCK_SCREEN_MESSAGE_CONFIGURATION_KIND,
   PkcsCertificateConfiguration,
@@ -44,6 +45,7 @@ export type ConfigurationKind =
   | { readonly type: "application"; readonly id: string }
   | { readonly type: "windows"; readonly id: string }
   | { readonly type: "windows-laps" }
+  | { readonly type: "appProtection" }
   | { readonly type: "android"; readonly id: string }
   | { readonly type: "lockScreenMessage" }
   | { readonly type: "unknown" };
@@ -53,6 +55,7 @@ const IDENTIFIER_PATTERN = /^[A-Za-z0-9]{1,20}$/;
 export const parseConfigurationKind = (kind: string): ConfigurationKind => {
   if (kind === "mttx.apple.device") return { type: "device" };
   if (kind === APPLE_LOCK_SCREEN_MESSAGE_CONFIGURATION_KIND) return { type: "lockScreenMessage" };
+  if (kind === APP_PROTECTION_CONFIGURATION_KIND) return { type: "appProtection" };
 
   const android = /^mttx\.android\.policy\.(.+)$/.exec(kind);
 
@@ -115,7 +118,9 @@ export const parseConfigurationKind = (kind: string): ConfigurationKind => {
 export const isLegacyKind = (kind: string): boolean => {
   const parsed = parseConfigurationKind(kind);
 
-  return parsed.type === "device" || parsed.type === "custom";
+  return (
+    parsed.type === "device" || parsed.type === "custom" || parsed.type === "appProtection"
+  );
 };
 
 export const isCertificateKind = (kind: string): boolean => {
@@ -163,6 +168,7 @@ export const isAppleConfigurationKind = (kind: string): boolean => {
     case "application":
     case "lockScreenMessage":
     case "appleMail":
+    case "appProtection":
       return true;
     case "pkcs":
     case "pfx":

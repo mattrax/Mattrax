@@ -1,6 +1,10 @@
 import { Data, Effect, Result, Schema } from "effect";
 import { Digest } from "effect/crypto";
-import { parseCertificateConfigurationKind } from "@mattrax/enterprise-domain";
+import {
+  APP_PROTECTION_CONFIGURATION_KIND,
+  androidAppProtectionPolicy,
+  parseCertificateConfigurationKind,
+} from "@mattrax/enterprise-domain";
 
 /**
  * Raised when a policy cannot be merged safely.
@@ -375,6 +379,17 @@ export function compileAndroidPolicy(
       if (isAndroidPolicyKind(configuration.kind)) {
         policies.push(yield* policyFromConfiguration(configuration));
       }
+    }
+
+    // A dedicated app protection policy is merged after the tenant's raw
+    // `mttx.android.policy.*` fragments so its work-profile settings win for
+    // the same keys. The fragment is empty when only Apple settings are on.
+    for (const configuration of configurations) {
+      if (configuration.kind !== APP_PROTECTION_CONFIGURATION_KIND) continue;
+
+      const fragment = androidAppProtectionPolicy(configuration.data);
+
+      if (fragment) policies.push(fragment);
     }
 
     return yield* mergeAndroidPolicies([
