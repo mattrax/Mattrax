@@ -15,10 +15,28 @@ export type EntitlementSyncOptions = {
   readonly url: string;
   /** Shared machine-to-machine token. */
   readonly token: string;
+  /**
+   * Permit plaintext HTTP to a loopback origin for local development. The
+   * request carries the shared services token, so every other destination must
+   * use HTTPS.
+   */
+  readonly allowInsecureHttp?: "development-only";
   /** Injected fetch seam for tests; production uses the shared HttpClient. */
   readonly fetch?: typeof globalThis.fetch;
   /** Shared Effect transport supplied by the composition root. */
   readonly httpClient?: HttpClient.HttpClient;
+};
+
+/** Loopback names and addresses a development deployment can use over HTTP. */
+export const isLoopbackHostname = (hostname: string) => {
+  const host = hostname.toLowerCase().replaceAll(/^\[|\]$/g, "");
+
+  return (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host === "::1" ||
+    /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)
+  );
 };
 
 /**
@@ -96,7 +114,7 @@ const fetchClientLayer = (fetchImpl: typeof globalThis.fetch) =>
   FetchHttpClient.layer.pipe(Layer.provide(Layer.succeed(FetchHttpClient.Fetch, fetchImpl)));
 
 export const makeEntitlementSync =
-  ({ url, token, fetch, httpClient }: EntitlementSyncOptions) =>
+  ({ url, token, allowInsecureHttp, fetch, httpClient }: EntitlementSyncOptions) =>
   (entitlement: Entitlement): Effect.Effect<void, EntitlementSyncError> =>
     Effect.gen(function* () {
       const target = new URL(
@@ -107,6 +125,21 @@ export const makeEntitlementSync =
       if (target.protocol !== "https:" && target.protocol !== "http:")
         return yield* Effect.fail(
           new EntitlementSyncMisconfigured({ message: "CLOUD_URL must be an http(s) URL" }),
+        );
+
+      // The request attaches the shared services token, which also authenticates
+      // privileged hosted billing routes. A hostile observer on a plaintext
+      // path could replay it, so HTTP is only allowed for an explicit local
+      // development origin.
+      if (
+        target.protocol === "http:" &&
+        !(allowInsecureHttp === "development-only" && isLoopbackHostname(target.hostname))
+      )
+        return yield* Effect.fail(
+          new EntitlementSyncMisconfigured({
+            message:
+              "CLOUD_URL must be an https URL; plaintext HTTP is only allowed for an explicit loopback development origin.",
+          }),
         );
 
       const client =

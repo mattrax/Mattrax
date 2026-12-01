@@ -43,6 +43,84 @@ describe("entitlement sync", () => {
     });
   });
 
+  it("refuses to send the shared token to a non-loopback HTTP origin", async () => {
+    let requested = false;
+    const sync = makeEntitlementSync({
+      url: "http://cloud.example.com",
+      token: "services-token",
+      fetch: async () => {
+        requested = true;
+
+        return new Response(null, { status: 204 });
+      },
+    });
+
+    const error = await Effect.runPromise(sync(entitlement).pipe(Effect.flip));
+
+    expect(error).toMatchObject({ _tag: "EntitlementSyncMisconfigured" });
+    expect(requested).toBe(false);
+  });
+
+  it("refuses loopback HTTP unless development mode is explicit", async () => {
+    let requested = false;
+    const sync = makeEntitlementSync({
+      url: "http://127.0.0.1:8787",
+      token: "services-token",
+      fetch: async () => {
+        requested = true;
+
+        return new Response(null, { status: 204 });
+      },
+    });
+
+    const error = await Effect.runPromise(sync(entitlement).pipe(Effect.flip));
+
+    expect(error).toMatchObject({
+      _tag: "EntitlementSyncMisconfigured",
+      message:
+        "CLOUD_URL must be an https URL; plaintext HTTP is only allowed for an explicit loopback development origin.",
+    });
+    expect(requested).toBe(false);
+  });
+
+  it("allows loopback HTTP only in the explicit development mode", async () => {
+    let request: Request | undefined;
+    const sync = makeEntitlementSync({
+      url: "http://localhost:8787",
+      token: "services-token",
+      allowInsecureHttp: "development-only",
+      fetch: async (input, init) => {
+        request = new Request(input, init);
+
+        return new Response(null, { status: 204 });
+      },
+    });
+
+    await Effect.runPromise(sync(entitlement));
+
+    expect(request?.url).toBe("http://localhost:8787/api/internal/billing/entitlement");
+    expect(request?.headers.get("authorization")).toBe("Bearer services-token");
+  });
+
+  it("keeps development mode loopback-only", async () => {
+    let requested = false;
+    const sync = makeEntitlementSync({
+      url: "http://cloud.example.com",
+      token: "services-token",
+      allowInsecureHttp: "development-only",
+      fetch: async () => {
+        requested = true;
+
+        return new Response(null, { status: 204 });
+      },
+    });
+
+    const error = await Effect.runPromise(sync(entitlement).pipe(Effect.flip));
+
+    expect(error).toMatchObject({ _tag: "EntitlementSyncMisconfigured" });
+    expect(requested).toBe(false);
+  });
+
   it("distinguishes a missing HTTP client from a network failure", async () => {
     const sync = makeEntitlementSync({ url: "https://app.example.com", token: "services-token" });
     const error = await Effect.runPromise(sync(entitlement).pipe(Effect.flip));
