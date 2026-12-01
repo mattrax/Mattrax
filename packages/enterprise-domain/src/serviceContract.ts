@@ -937,6 +937,10 @@ export type EnterpriseServiceContract<R> = {
     request: HttpServerRequest,
     tenantId: ParamOf<"getTenantOsPolicy", "tenantId">,
   ) => ServiceEffect<"getTenantOsPolicy", R>;
+  getTenantOverview: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"getTenantOverview", "tenantId">,
+  ) => ServiceEffect<"getTenantOverview", R>;
   getTenantOwnershipTransfer: (
     request: HttpServerRequest,
     tenantId: ParamOf<"getTenantOwnershipTransfer", "tenantId">,

@@ -1,9 +1,8 @@
 import { settledQueryData } from "~/lib/settled-query-data";
-import { useQuery } from "@tanstack/solid-query";
 import { Show } from "solid-js";
 import { Button } from "@mattrax/ui";
 import { CircleAlert } from "~/components/ui/app-icons";
-import { enterpriseQueries } from "~/lib/enterprise";
+import { useOverviewHealthSummary } from "~/components/dashboard/overview-health";
 import { useCan } from "~/lib/permissions";
 import { routes } from "~/lib/routes";
 
@@ -25,10 +24,7 @@ export default function SoftwareUpdatesBanner(props: { tenantId: string }) {
 
   // The health summary returns the software rollup from the same fleet
   // snapshot, so the overview pays for one fleet read across its banners.
-  const summary = useQuery(() => ({
-    ...enterpriseQueries.deviceHealthSummary(props.tenantId),
-    enabled: can("devices.read"),
-  }));
+  const summary = useOverviewHealthSummary(props.tenantId, can("devices.read"));
 
   const software = () => settledQueryData(summary)?.software;
   const counts = () => software()?.counts;

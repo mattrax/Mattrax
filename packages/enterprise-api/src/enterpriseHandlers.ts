@@ -146,6 +146,8 @@ import {
   isConfirmedMacOsDevice,
   DEVICE_SECURITY_INFO_STALE_AFTER_DAYS,
   defaultOverviewWidgets,
+  dashboardQueryForWidget,
+  DashboardWidgetConfig,
   DirectorySyncCounts,
   DASHBOARD_REPORTS_PER_DASHBOARD,
   DASHBOARD_LAYOUT_MAX_CHANGES,
@@ -6913,6 +6915,58 @@ const createEnterpriseServiceImpl = ({
   };
 
   /**
+   * The overview health and software rollups over one already-loaded fleet.
+   *
+   * Both the standalone health endpoint and the overview endpoint call this so
+   * their counts cannot drift, and the overview derives widgets from the same
+   * snapshot instead of scanning the tenant again.
+   */
+  const deviceHealthSummaryFor = (
+    snapshots: ReadonlyArray<DeviceDashboardSnapshot>,
+    softwareUpdates: Effect.Success<ReturnType<typeof loadSoftwareUpdates>>,
+  ) => {
+    const summaries = snapshots.map((snapshot) => snapshot.health);
+
+    const levelRank = {
+      critical: 0,
+      missing: 1,
+      attention: 2,
+      unknown: 3,
+      healthy: 4,
+    } as const;
+
+    const attention = snapshots
+      .flatMap((snapshot) =>
+        snapshot.health.level === "healthy"
+          ? []
+          : [{ device: snapshot.row, summary: snapshot.health }],
+      )
+      .sort(
+        (left, right) =>
+          levelRank[left.summary.level] - levelRank[right.summary.level] ||
+          (right.summary.lastSeenAt ?? "").localeCompare(left.summary.lastSeenAt ?? ""),
+      )
+      .slice(0, 6)
+      .map(({ device, summary }) => ({
+        id: device.id,
+        name: device.name,
+        level: summary.level,
+        reasons: [...summary.reasons],
+        lastSeenAt: summary.lastSeenAt,
+      }));
+
+    return {
+      counts: countDeviceHealth(summaries),
+      reasons: groupDeviceHealthReasons(summaries),
+      devices: attention,
+      software: softwareUpdateSummaryFor(
+        snapshots.map((snapshot) => snapshot.row),
+        softwareUpdates,
+      ),
+    };
+  };
+
+  /**
    * Every persisted platform rule for one tenant. A missing platform is simply
    * absent from the result; callers use `completeOsPolicy` to add defaults.
    */
@@ -9692,7 +9746,12 @@ const createEnterpriseServiceImpl = ({
         id: row.id,
         type,
         title: row.title,
-        config: row.config,
+        // Stored configs are normalised on write; decode here so every caller
+        // (list previews, detail, overview) returns the contract type.
+        config: Option.getOrElse(
+          Schema.decodeUnknownOption(DashboardWidgetConfig)(row.config),
+          () => ({}),
+        ),
         x: row.x,
         y: row.y,
         w: row.w,
@@ -25688,42 +25747,7 @@ const createEnterpriseServiceImpl = ({
           { concurrency: "unbounded" },
         );
 
-        const summaries = snapshots.map((snapshot) => snapshot.health);
-
-        const levelRank = {
-          critical: 0,
-          missing: 1,
-          attention: 2,
-          unknown: 3,
-          healthy: 4,
-        } as const;
-
-        const attention = snapshots
-          .map((snapshot) => ({ device: snapshot.row, summary: snapshot.health }))
-          .filter((row) => row.summary.level !== "healthy")
-          .sort(
-            (left, right) =>
-              levelRank[left.summary.level] - levelRank[right.summary.level] ||
-              (right.summary.lastSeenAt ?? "").localeCompare(left.summary.lastSeenAt ?? ""),
-          )
-          .slice(0, 6)
-          .map(({ device, summary }) => ({
-            id: device.id,
-            name: device.name,
-            level: summary.level,
-            reasons: [...summary.reasons],
-            lastSeenAt: summary.lastSeenAt,
-          }));
-
-        return {
-          counts: countDeviceHealth(summaries),
-          reasons: groupDeviceHealthReasons(summaries),
-          devices: attention,
-          software: softwareUpdateSummaryFor(
-            snapshots.map((snapshot) => snapshot.row),
-            softwareUpdates,
-          ),
-        };
+        return deviceHealthSummaryFor(snapshots, softwareUpdates);
       }),
     getSoftwareUpdateSummary: (request, tenantId) =>
       Effect.gen(function* () {
@@ -32793,6 +32817,79 @@ const createEnterpriseServiceImpl = ({
 
         return yield* runDashboardQueryBatch(db, ctx.organization.id, payload.queries);
       }),
+    getTenantOverview: (request, tenantId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+
+        // The overview opens the default dashboard, or the first one by name.
+        // This is the same selection the dashboards list used to make, so the
+        // gallery and the overview cannot disagree about which is default.
+        const rows = yield* db
+          .select()
+          .from(schema.dashboard)
+          .where(eq(schema.dashboard.organizationId, ctx.organization.id))
+          .orderBy(asc(schema.dashboard.name));
+
+        const selected = rows.find((row) => row.isDefault) ?? rows[0];
+        const widgetRows = selected
+          ? yield* Effect.all(
+              (yield* loadDashboardWidgets(selected.id)).map((widget) =>
+                dashboardWidgetRow(widget),
+              ),
+            )
+          : [];
+
+        // The preview is rendered with the built-in layout when the tenant has
+        // no dashboard. Evaluating it here keeps the first visit to one
+        // request instead of sending the preview widgets through the batch
+        // endpoint straight after this response.
+        const queries = (
+          selected ? widgetRows : defaultOverviewWidgets()
+        ).flatMap((widget) =>
+          widget.type === "markdown" ? [] : [dashboardQueryForWidget(widget)],
+        );
+
+        // One fleet snapshot feeds the health summary, the software rollup and
+        // every widget. Applications are loaded only when a widget filter
+        // actually reads them.
+        const includeApplications = queries.some(
+          (query) =>
+            query.dataset === "devices" && deviceQueryNeedsApplications(query.query),
+        );
+
+        const [snapshots, softwareUpdates] = yield* Effect.all(
+          [
+            loadDeviceSnapshots(db, ctx.organization.id, undefined, {
+              includeApplications,
+            }),
+            loadSoftwareUpdates(),
+          ],
+          { concurrency: "unbounded" },
+        );
+
+        const results = yield* runDashboardQueryBatch(
+          db,
+          ctx.organization.id,
+          queries,
+          snapshots,
+        );
+
+        return {
+          // A dashboards-only role still gets the dashboard and its widgets;
+          // the health banners were hidden for that role before this endpoint
+          // existed, so they stay hidden.
+          health: hasPermission(ctx.permissions, "devices.read")
+            ? deviceHealthSummaryFor(snapshots, softwareUpdates)
+            : null,
+          dashboard: selected
+            ? {
+                ...dashboardSummaryRow(selected, widgetRows.length, widgetRows.slice(0, 3)),
+                widgets: widgetRows,
+              }
+            : null,
+          widgets: results,
+        };
+      }),
     listDashboardReports: (request, tenantId, dashboardId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
@@ -36534,6 +36631,11 @@ export const enterpriseDashboardHandlers = (
     .handle("queryDashboardBatch", ({ request, params, payload }) =>
       Effect.flatMap(EnterpriseService, (service) =>
         service.queryDashboardBatch(request, params.tenantId, payload),
+      ),
+    )
+    .handle("getTenantOverview", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getTenantOverview(request, params.tenantId),
       ),
     )
     .handle("listDashboardReports", ({ request, params }) =>

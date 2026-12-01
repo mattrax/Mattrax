@@ -8,6 +8,17 @@ import type { Enterprise } from "./clients";
 /** Dashboards, widgets, saved queries and reports. */
 export const createDashboardsQueries = (api: Enterprise) => {
   return {
+  /**
+   * The overview page: its default dashboard, batched widget results and the
+   * health/software banners from one shared fleet snapshot. This replaces the
+   * list -> detail -> widget batch waterfall.
+   */
+  overview: (tenantId: RouteParam) =>
+    enterpriseQueryOptions({
+      queryKey: enterpriseKeys.overview(tenantId),
+      queryFn: () => api.getTenantOverview(tenantId),
+      enabled: Boolean(tenantId) && !isServer,
+    }),
   dashboards: (tenantId: RouteParam) =>
     enterpriseQueryOptions({
       queryKey: enterpriseKeys.dashboards(tenantId),

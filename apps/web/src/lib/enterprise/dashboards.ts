@@ -5,6 +5,11 @@ import type { DashboardQueryRequest, DashboardReportFormat, CreateDashboardRepor
 
 /** Dashboards, widgets, saved queries and reports. */
 export const createDashboardsClient = () => ({
+  /** The overview's dashboard, health rollup and widgets in one request. */
+  getTenantOverview: (tenantId: RouteParam) =>
+    dashboardEndpoint((api) =>
+      api.getTenantOverview({ params: { tenantId: required(tenantId, "tenantId") } }),
+    ),
   listDashboards: (tenantId: RouteParam) =>
     endpoint((api) => api.listDashboards({ params: { tenantId: required(tenantId, "tenantId") } })),
   createDashboard: (

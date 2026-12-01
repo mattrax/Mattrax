@@ -31,6 +31,7 @@ import {
   DASHBOARD_LAYOUT_MAX_CHANGES,
   dashboardQueryForWidget,
   defaultOverviewWidgets,
+  TenantOverviewResponse,
   enterpriseErrorStatus,
   scriptAgentToken,
 } from "@mattrax/enterprise-domain";
@@ -660,6 +661,143 @@ describe("enterprise service tenant flow", () => {
     expect(fallback.dashboards[0]?.id).toBe(alpha.id);
     expect(fallback.dashboards[0]?.widgets).toBeDefined();
     expect(fallback.dashboards[1]).not.toHaveProperty("widgets");
+  });
+
+  it("returns the overview dashboard, its widgets and health from one fleet read", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    const alpha = await runEffect(
+      service.createDashboard(request(headers), tenant.id, {
+        name: "Alpha",
+        template: "overview",
+      }),
+    );
+    const beta = await runEffect(
+      service.createDashboard(request(headers), tenant.id, { name: "Beta" }),
+    );
+
+    // A newly created dashboard is default; moving the flag must move the
+    // overview with it, not just the gallery list.
+    await runEffect(
+      service.patchDashboard(request(headers), tenant.id, beta.id, { isDefault: true }),
+    );
+
+    let deviceReads = 0;
+    const select = db.select.bind(db) as (fields?: any) => any;
+
+    (db as any).select = (fields?: any) => {
+      const builder = select(fields);
+      const from = builder.from.bind(builder);
+
+      builder.from = (table: any) => {
+        if (table === schema.device) deviceReads++;
+        return from(table);
+      };
+
+      return builder;
+    };
+
+    const overview = await runEffect(service.getTenantOverview(request(headers), tenant.id));
+
+    // The handler response is the wire contract, not just an internal shape.
+    expect(Schema.decodeUnknownSync(TenantOverviewResponse)(overview)).toEqual(overview);
+    expect(deviceReads).toBe(1);
+    expect(overview.dashboard?.id).toBe(beta.id);
+    expect(overview.dashboard?.isDefault).toBe(true);
+    expect(overview.dashboard?.widgets).toBeDefined();
+    expect(overview.health?.counts).toEqual({
+      total: 0,
+      healthy: 0,
+      attention: 0,
+      critical: 0,
+      missing: 0,
+      stale: 0,
+      unknown: 0,
+    });
+
+    const queries = (overview.dashboard?.widgets ?? [])
+      .filter((widget) => widget.type !== "markdown")
+      .map(dashboardQueryForWidget);
+    const batch = await runEffect(
+      service.queryDashboardBatch(request(headers), tenant.id, { queries }),
+    );
+
+    // The overview's widget payload is the batch endpoint's payload, so a
+    // dashboard editor and the overview can never disagree about a widget.
+    expect(overview.widgets.results).toEqual(batch.results);
+    expect(overview.widgets.results).toHaveLength(queries.length);
+
+    // Clearing the flag falls back to the first dashboard by name. The patch
+    // endpoint cannot unset a default, so clear the stored flag directly.
+    for (const row of db.store.dashboard as Array<{ isDefault: boolean }>) row.isDefault = false;
+
+    const fallback = await runEffect(service.getTenantOverview(request(headers), tenant.id));
+
+    expect(fallback.dashboard?.id).toBe(alpha.id);
+  });
+
+  it("returns the built-in preview widgets from the same overview request", async () => {
+    const { service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    const overview = await runEffect(service.getTenantOverview(request(headers), tenant.id));
+    const queries = defaultOverviewWidgets()
+      .filter((widget) => widget.type !== "markdown")
+      .map(dashboardQueryForWidget);
+
+    expect(overview.dashboard).toBeNull();
+    expect(overview.widgets.results).toEqual(
+      queries.map(() => ({ total: 0, rows: [], buckets: [] })),
+    );
+    expect(overview.health?.counts.total).toBe(0);
+  });
+
+  it("requires dashboards.read for the overview and hides health without devices.read", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    expect(permissionForMethod("getTenantOverview")).toBe("dashboards.read");
+
+    const dashboardRole = await runEffect(
+      service.createTenantRole(request(headers), tenant.id, {
+        name: "Dashboard reader",
+        permissions: ["dashboards.read"],
+      }),
+    );
+    const noDashboardRole = await runEffect(
+      service.createTenantRole(request(headers), tenant.id, {
+        name: "Devices only",
+        permissions: ["devices.read"],
+      }),
+    );
+
+    db.store.member[0].customRoleId = dashboardRole.id;
+
+    const overview = await runEffect(service.getTenantOverview(request(headers), tenant.id));
+
+    // The caller may read the dashboard but not devices, so the health banners
+    // stay hidden exactly as the separately gated query used to hide them.
+    expect(overview.health).toBeNull();
+    expect(overview.dashboard).toBeNull();
+    expect(overview.widgets.results).toHaveLength(
+      defaultOverviewWidgets().filter((widget) => widget.type !== "markdown").length,
+    );
+
+    db.store.member[0].customRoleId = noDashboardRole.id;
+
+    await expect(
+      runEffect(service.getTenantOverview(request(headers), tenant.id)),
+    ).rejects.toBeInstanceOf(EnterprisePermissionDenied);
   });
 
   it("rejects an unsupported widget type as a typed bad request", async () => {

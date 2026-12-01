@@ -654,6 +654,13 @@ export const runDashboardQueryBatch = (
   db: EnterpriseDb,
   organizationId: string,
   payloads: ReadonlyArray<DashboardQueryRequest>,
+  /**
+   * A caller that already loaded the tenant snapshot may share it here. The
+   * overview endpoint derives the health summary and every widget from one
+   * read, so the batch must not load the fleet a second time. Pass `null` when
+   * no widget needs devices (the caller loaded a count-only snapshot).
+   */
+  sharedSnapshot?: ReadonlyArray<DeviceDashboardSnapshot> | null,
 ): Effect.Effect<{ results: DashboardQueryResponse[] }, unknown> =>
   Effect.gen(function* () {
     if (payloads.length === 0) return { results: [] };
@@ -664,13 +671,15 @@ export const runDashboardQueryBatch = (
     // a mixed dashboard does not serialise them.
     const [snapshots, sharedUsers] = yield* Effect.all(
       [
-        payloads.some(needsDeviceSnapshot)
-          ? queryEffect(
-              loadDeviceSnapshots(db, organizationId, undefined, {
-                includeApplications: payloads.some(needsApplicationInventory),
-              }),
-            )
-          : Effect.succeed(null),
+        sharedSnapshot !== undefined
+          ? Effect.succeed(sharedSnapshot)
+          : payloads.some(needsDeviceSnapshot)
+            ? queryEffect(
+                loadDeviceSnapshots(db, organizationId, undefined, {
+                  includeApplications: payloads.some(needsApplicationInventory),
+                }),
+              )
+            : Effect.succeed(null),
         // Every user widget would otherwise select the same full directory.
         // One read for the batch keeps a 24-widget dashboard at one scan.
         payloads.some((payload) => payload.dataset === "users")

@@ -148,6 +148,9 @@ export const realtimeInvalidationKeys = (
         enterpriseKeys.listPrefix(tenantId, "device"),
         enterpriseKeys.entitySummaryPrefix(tenantId, "device"),
         enterpriseKeys.deviceHealthSummary(tenantId),
+        // The overview derives its widgets and banners from one response, so
+        // a fleet change must refetch that response rather than only its parts.
+        enterpriseKeys.overview(tenantId),
         // Fleet/dashboard widgets are cached under these two prefixes.
         ["enterprise", "dashboard-query", tenantId] as const,
         ["enterprise", "dashboard-query-batch", tenantId] as const,
