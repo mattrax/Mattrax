@@ -110,7 +110,31 @@ const PRIMARY_KEYS = new Map<string, ReadonlyArray<string>>([
   ["device_apple", ["deviceId"]],
   ["device", ["id"]],
   ["scep_issued_certificate", ["serial"]],
+  // The audit fold's unique key. A non-coalesced row has no key and must not
+  // conflict with another null-key row.
+  ["audit_log", ["coalesceKey"]],
 ]);
+
+/** A Drizzle SQL expression, as opposed to a plain column value. */
+const isSqlExpression = (value: unknown): boolean =>
+  !!value && typeof value === "object" && Array.isArray((value as { queryChunks?: unknown }).queryChunks);
+
+/**
+ * The narrow subset of the check-in fold's `json_set` this store evaluates:
+ * increment `checkIns` and advance `lastSeenAt`. A real database runs the
+ * expression; tests only need the observable row shape.
+ */
+const foldAuditMetadata = (existing: RowValue, incoming: RowValue) => {
+  const current = (existing ?? {}) as Row;
+  const next = (incoming ?? {}) as Row;
+
+  return {
+    ...current,
+    ...next,
+    checkIns: (typeof current.checkIns === "number" ? current.checkIns : 1) + 1,
+    lastSeenAt: next.lastSeenAt ?? current.lastSeenAt ?? null,
+  };
+};
 
 const comparable = (value: RowValue): number | string => {
   if (value instanceof Date) return value.getTime();
@@ -428,13 +452,21 @@ class InsertBuilder {
         (row) =>
           row.__table === this.table &&
           row !== inserted &&
-          primaryKey.every((column) => row[column] === inserted[column]),
+          primaryKey.every(
+            (column) => inserted[column] != null && row[column] === inserted[column],
+          ),
       );
 
       if (!existing) continue;
 
-      for (const [key, value] of Object.entries(config.set))
-        if (value !== undefined) existing[key] = value;
+      for (const [key, value] of Object.entries(config.set)) {
+        if (value === undefined) continue;
+
+        existing[key] =
+          key === "metadata" && isSqlExpression(value)
+            ? foldAuditMetadata(existing[key] as RowValue, inserted[key] as RowValue)
+            : value;
+      }
 
       const insertedIndex = rows.indexOf(inserted);
 

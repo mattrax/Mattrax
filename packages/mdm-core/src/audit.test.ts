@@ -11,6 +11,7 @@ const input = {
   action: "mdm.checkin",
   targetType: "device",
   targetId: "device-1",
+  deviceId: "device-1",
   bucketStart: new Date("2026-11-11T10:00:00.000Z"),
   principalId: null,
   certificateFingerprint: "fingerprint-1",
@@ -35,6 +36,8 @@ describe("audit coalesce key", () => {
       { ...input, action: "mdm.status_report" },
       { ...input, targetType: "device_command" },
       { ...input, targetId: "device-2" },
+      { ...input, deviceId: "device-2" },
+      { ...input, deviceId: null },
       { ...input, bucketStart: new Date("2026-11-11T10:15:00.000Z") },
       { ...input, principalId: "user-1" },
       { ...input, certificateFingerprint: "fingerprint-2" },
@@ -42,6 +45,14 @@ describe("audit coalesce key", () => {
       { ...input, ip: "203.0.113.10" },
     ])
       expect(auditCoalesceKeyText(changed), JSON.stringify(changed)).not.toBe(base);
+  });
+
+  it("cannot be confused by values containing the old separator", () => {
+    // A plain separator join maps both of these to "a<sep><sep>b".
+    const left = auditCoalesceKeyText({ ...input, targetId: "a\u001f", deviceId: "b" });
+    const right = auditCoalesceKeyText({ ...input, targetId: "a", deviceId: "\u001fb" });
+
+    expect(left).not.toBe(right);
   });
 
   it("aligns buckets to the epoch", () => {

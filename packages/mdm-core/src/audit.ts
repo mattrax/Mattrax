@@ -1,8 +1,8 @@
 import { Cause, Effect, Option, Schema } from "effect";
 import type { HttpClient } from "effect/http";
 import { and, desc, eq, sql } from "drizzle-orm";
-import { sha256 } from "@mattrax/crypto";
 import type { AnyColumn, SQL } from "drizzle-orm";
+import { sha256 } from "@mattrax/crypto";
 import type { Db } from "@mattrax/enterprise-core";
 import { schema as s } from "@mattrax/enterprise-core";
 import { publishRealtimeEvent } from "./realtime.ts";
@@ -191,6 +191,7 @@ export type AuditCoalesceKeyInput = {
   readonly action: string;
   readonly targetType: string;
   readonly targetId: string;
+  readonly deviceId: string | null;
   readonly bucketStart: Date;
   readonly principalId: string | null;
   readonly certificateFingerprint: string | null;
@@ -209,12 +210,17 @@ export const auditCoalesceKeyText = (input: AuditCoalesceKeyInput): string =>
     input.action,
     input.targetType,
     input.targetId,
+    input.deviceId ?? "",
     input.bucketStart.toISOString(),
     input.principalId ?? "",
     input.certificateFingerprint ?? "",
     input.certificateSerial ?? "",
     input.ip ?? "",
-  ].join("\u001f");
+  ]
+    // Length-prefix each part so a value containing the join separator (or a
+    // value that looks like a later field) cannot collide with another key.
+    .map((part) => `${part.length}:${part}`)
+    .join("");
 
 /** SHA-256 of {@link auditCoalesceKeyText}; fits the 64-character column. */
 export const auditCoalesceKey = (input: AuditCoalesceKeyInput) =>
@@ -367,6 +373,7 @@ export const writeSystemAudit = (
             action: event.action,
             targetType: event.targetType,
             targetId: coalesceTargetId,
+            deviceId: event.deviceId ?? null,
             bucketStart,
             principalId,
             certificateFingerprint,
@@ -406,6 +413,7 @@ export const writeSystemAudit = (
                 eq(s.auditLog.action, event.action),
                 eq(s.auditLog.targetType, event.targetType),
                 eq(s.auditLog.targetId, coalesceTargetId),
+                sameOrAbsent(s.auditLog.deviceId, event.deviceId ?? null),
                 eq(s.auditLog.actorType, "system"),
                 // The exact bucket, not a moving window: a device that keeps
                 // checking in rolls over to a new row when the bucket ends.

@@ -8,6 +8,8 @@ import { Db, schema } from "@mattrax/enterprise-core";
 import { ManagementBackend, MdmOrigin } from "@mattrax/management-backend";
 import { ManagementBackendEnterpriseLive } from "@mattrax/mdm-apple";
 import {
+  auditCoalesceBucketStart,
+  auditCoalesceKey,
   commandFailureTransition,
   declarationFailedTransition,
   defaultAuditCategory,
@@ -635,6 +637,66 @@ describe("fixed-window check-in coalescing", () => {
     expect(auditRows(db)).toHaveLength(2);
     expect(auditRows(db)[0].createdAt).toEqual(base);
     expect(auditRows(db)[1].metadata).toMatchObject({ checkIns: 2 });
+  });
+
+  it("folds a concurrent first check-in into the winner instead of appending", async () => {
+    const db = makeDb();
+    const base = new Date("2026-11-11T10:05:00.000Z");
+    const bucket = auditCoalesceBucketStart(base, windowMs);
+
+    // Simulate the losing insert racing a winner whose row this request did
+    // not see: the unique coalesce key makes the insert take the fold path.
+    const key = await Effect.runPromise(
+      auditCoalesceKey({
+        organizationId: "org-1",
+        action: "mdm.checkin",
+        targetType: "device",
+        targetId: "device-1",
+        deviceId: "device-1",
+        bucketStart: bucket,
+        principalId: null,
+        certificateFingerprint: null,
+        certificateSerial: null,
+        ip: null,
+      }),
+    );
+
+    db.store[tableName(schema.auditLog)] = [
+      {
+        __table: tableName(schema.auditLog),
+        id: "checkin-winner",
+        organizationId: "org-1",
+        actorAccountId: null,
+        actorEmail: "system",
+        actorType: "system",
+        category: "mdm",
+        action: "mdm.checkin",
+        targetType: "device",
+        targetId: "device-1",
+        deviceId: "device-1",
+        metadata: { checkIns: 1, firstSeenAt: base.toISOString(), lastSeenAt: base.toISOString() },
+        ip: null,
+        userAgent: null,
+        deviceCertificateFingerprint: null,
+        deviceCertificateSerial: null,
+        principalId: null,
+        protocol: "apple",
+        coalesceKey: key,
+        // The winner's row is not in the snapshot this request read, so the
+        // bucket lookup misses and the insert must converge through the key.
+        createdAt: new Date(bucket.getTime() - 1_000),
+      },
+    ];
+
+    await checkin(db, base);
+
+    expect(auditRows(db)).toHaveLength(1);
+    expect(auditRows(db)[0]).toMatchObject({
+      id: "checkin-winner",
+      coalesceKey: key,
+      metadata: { checkIns: 2 },
+    });
+    expect(auditRows(db)[0].metadata).toMatchObject({ checkIns: 2, lastSeenAt: base.toISOString() });
   });
 
   it("publishes one realtime notification per bucket, and none on folds", async () => {
