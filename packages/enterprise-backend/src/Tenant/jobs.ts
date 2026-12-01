@@ -30,43 +30,64 @@ export class TenantJobClaimLost extends Data.TaggedError("TenantJobClaimLost")<
   Record<never, never>
 > {}
 
-/** Another non-terminal job of the same kind already owns this tenant. */
+/** Another non-terminal mutating transfer already owns this tenant. */
 export class TenantJobConflict extends Data.TaggedError("TenantJobConflict")<{
   readonly message: string;
 }> {}
 
 /**
- * Refuse a mutating transfer while a previous one is queued or running. Two
- * restore/cutover jobs would interleave `reset` with inserts from the other.
+ * Refuse a mutating transfer while a restore or cutover import is queued or
+ * running. Both execute the same `reset` phase, so letting them overlap would
+ * delete rows the other is inserting. A cutover export is read-only and does
+ * not participate.
+ *
+ * This is a best-effort check, not a database constraint: two simultaneous
+ * requests can both read an empty set before either inserts. The second write
+ * still cannot interleave a running restore because the claim fence owns the
+ * row; the residual race is between two requests that have not claimed yet.
  */
-export const assertNoActiveTenantJob = (
+export const assertNoActiveTenantTransfer = (
   db: TenantJobDb,
   organizationId: string,
-  kind: TenantJobKind,
 ): Effect.Effect<void, TenantJobConflict | unknown> =>
   Effect.gen(function* () {
     const rows = yield* db
-      .select({ id: schema.tenantJob.id })
+      .select({ id: schema.tenantJob.id, kind: schema.tenantJob.kind, input: schema.tenantJob.input })
       .from(schema.tenantJob)
       .where(
         and(
           eq(schema.tenantJob.organizationId, organizationId),
-          eq(schema.tenantJob.kind, kind),
+          inArray(schema.tenantJob.kind, ["restore", "cutover"]),
           inArray(schema.tenantJob.status, ["queued", "running"]),
         ),
-      )
-      .limit(1);
+      );
 
-    if (rows.length > 0)
+    const mutating = rows.some((row) => {
+      if (row.kind === "restore") return true;
+
+      const input = (row.input ?? {}) as { readonly action?: unknown };
+
+      return row.kind === "cutover" && input.action === "import";
+    });
+
+    if (mutating)
       return yield* Effect.fail(
         new TenantJobConflict({
-          message: `A ${kind} job is already running for this tenant. Wait for it to finish or fail before starting another.`,
+          message:
+            "A restore or cutover import is already running for this tenant. Wait for it to finish or fail before starting another.",
         }),
       );
   });
 
-/** Total attempts (including the first) before a job is terminally failed. */
+/** Failed attempts (not claims) before a job is terminally failed. */
 export const TENANT_JOB_MAX_ATTEMPTS = 5;
+
+/**
+ * A job interrupted before it can fail is requeued on every stale sweep. Stop
+ * after this many claims so a permanently crashing job cannot block the tenant
+ * behind the active-transfer guard forever.
+ */
+export const TENANT_JOB_MAX_CLAIMS = 50;
 
 /** First retry delay; doubled per attempt and capped at one hour. */
 export const TENANT_JOB_RETRY_BASE_MS = 30_000;
@@ -603,12 +624,19 @@ export const runTenantJobSweep = (
         lt(schema.tenantJob.updatedAt, cutoff),
       );
 
-      if (job.attempts >= TENANT_JOB_MAX_ATTEMPTS) {
+      const exhausted = job.attempts >= TENANT_JOB_MAX_ATTEMPTS;
+      const claimExhausted = job.claims >= TENANT_JOB_MAX_CLAIMS;
+
+      if (exhausted || claimExhausted) {
+        const lastError = claimExhausted
+          ? "The job was interrupted too many times to resume safely. Start it again."
+          : "The job stopped responding before it completed.";
+
         const updated = yield* db
           .update(schema.tenantJob)
           .set({
             status: "failed",
-            lastError: "The job stopped responding before it completed.",
+            lastError,
             completedAt: now,
             updatedAt: now,
           })
@@ -617,7 +645,7 @@ export const runTenantJobSweep = (
         if (updated.affectedRows === 0) continue;
 
         yield* recordAudit(db, job, auditAction(job, "failed"), {
-          lastError: "The job stopped responding before it completed.",
+          lastError,
           terminal: true,
         });
         recovered++;
@@ -634,8 +662,9 @@ export const runTenantJobSweep = (
 
         if (updated.affectedRows === 0) continue;
 
+        // `recovered` counts this requeue; `retried` is reserved for a run
+        // attempt that fails and is requeued, so one cycle is not counted twice.
         recovered++;
-        retried++;
       }
     }
 

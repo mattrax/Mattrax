@@ -69,7 +69,7 @@ export const pollTenantJob = async (
 
     if (Date.now() >= deadline)
       throw new Error(
-        "The job is still running. It will continue in the background; reopen this page to check again.",
+        "The job is still running and will continue in the background. Check its status again from this page later.",
       );
 
     await delay(interval, options.signal);

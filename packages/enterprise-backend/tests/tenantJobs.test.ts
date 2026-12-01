@@ -8,6 +8,7 @@ import { enqueueTenantExport, runTenantExportJob } from "../src/Tenant/tenantExp
 import { cutoverJobArchiveKey } from "../src/Tenant/cutoverJob.ts";
 import { cleanupTenantJobInputs } from "../src/Tenant/jobHandlers.ts";
 import {
+  assertNoActiveTenantTransfer,
   claimTenantJob,
   completeTenantJob,
   enqueueTenantJob,
@@ -18,6 +19,7 @@ import {
   TenantJobConflict,
   updateTenantJobStep,
   TENANT_JOB_MAX_ATTEMPTS,
+  TENANT_JOB_MAX_CLAIMS,
 } from "../src/Tenant/jobs.ts";
 import {
   enqueueTenantRestore,
@@ -268,7 +270,7 @@ describe("tenant job lifecycle", () => {
     );
 
     expect(result.recovered).toBe(1);
-    expect(result.retried).toBe(1);
+    expect(result.retried).toBe(0);
     expect(db.store.tenant_job[0]).toMatchObject({ id: job.id, status: "succeeded" });
   });
 });
@@ -741,6 +743,71 @@ describe("restore input safety", () => {
       storage,
     );
 
+    expect(error).toBeInstanceOf(TenantJobConflict);
+  });
+});
+
+describe("stale recovery ceiling and mutating-transfer guard", () => {
+  it("fails a job that has been requeued too many times", async () => {
+    const { db } = makeContext();
+    const job = await runEffect(
+      enqueueTenantJob(db, { organizationId: "org-1", kind: "export", now: at }),
+    );
+
+    db.store.tenant_job[0] = {
+      ...db.store.tenant_job[0],
+      status: "running",
+      claims: TENANT_JOB_MAX_CLAIMS,
+      updatedAt: new Date(at.getTime() - 60 * 60 * 1000),
+      startedAt: at,
+    };
+
+    const result = await runEffect(
+      runTenantJobSweep(db, {
+        now: at,
+        staleAfterMs: 60_000,
+        handlers: { export: () => Effect.succeed({ artifactKey: "jobs/org-1/out.json" }) },
+      }),
+    );
+
+    expect(result.recovered).toBe(1);
+    expect(db.store.tenant_job[0]).toMatchObject({
+      id: job.id,
+      status: "failed",
+      lastError: expect.stringContaining("interrupted too many times"),
+    });
+  });
+
+  it("blocks restore alongside a cutover import but not a cutover export", async () => {
+    const { db } = makeContext();
+
+    db.store.tenant_job.push({
+      id: "job-export",
+      organizationId: "org-1",
+      kind: "cutover",
+      status: "running",
+      attempts: 0,
+      claims: 1,
+      input: { action: "export" },
+      cursor: null,
+      progress: null,
+      result: null,
+      lastError: null,
+      nextAttemptAt: at,
+      requestedByAccountId: null,
+      artifactKey: null,
+      subjectId: null,
+      createdAt: at,
+      startedAt: at,
+      completedAt: null,
+      updatedAt: at,
+    });
+
+    await runEffect(assertNoActiveTenantTransfer(db, "org-1"));
+
+    db.store.tenant_job[0].input = { action: "import" };
+
+    const error = await runEffect(Effect.flip(assertNoActiveTenantTransfer(db, "org-1")));
     expect(error).toBeInstanceOf(TenantJobConflict);
   });
 });

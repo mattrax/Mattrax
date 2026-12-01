@@ -14,7 +14,7 @@ import { buildTenantCutover, TenantCutoverError } from "./cutover.ts";
 import { analyze, decodeCutover, loadExistingState, roleForMember } from "./cutoverImport.ts";
 import type { CutoverTarget } from "./cutoverImport.ts";
 import {
-  assertNoActiveTenantJob,
+  assertNoActiveTenantTransfer,
   enqueueTenantJob,
   updateTenantJobStep,
   withTenantJobHeartbeat,
@@ -242,7 +242,7 @@ export const enqueueTenantCutoverImport = (
 
     const existing = options.target.kind === "existing" ? options.target.organization : null;
 
-    if (existing) yield* assertNoActiveTenantJob(db, existing.id, "cutover");
+    if (existing) yield* assertNoActiveTenantTransfer(db, existing.id);
 
     const escrow = payload.escrowKey;
     const parsed = existing
@@ -374,13 +374,13 @@ export const runTenantCutoverExportJob = (
       catch: () => new Error("Could not open the archive passphrase"),
     });
 
-    yield* db
-      .update(schema.tenantJob)
-      .set({
-        progress: { phase: "building", processed: 0, total: 1, updatedAt: now.toISOString() },
-        updatedAt: now,
-      })
-      .where(eq(schema.tenantJob.id, job.id));
+    yield* updateTenantJobStep(
+      db,
+      job,
+      job.cursor ?? {},
+      { phase: "building", processed: 0, total: 1 },
+      now,
+    );
 
     const built = yield* withTenantJobHeartbeat(
       db,

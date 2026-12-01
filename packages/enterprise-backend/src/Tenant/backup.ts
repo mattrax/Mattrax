@@ -3,6 +3,7 @@ import type { Schema } from "effect";
 import { Data, Effect } from "effect";
 import { and, desc, eq, inArray, lt } from "drizzle-orm";
 import { R2, schema } from "@mattrax/enterprise-core";
+import { TENANT_IMPORT_MAX_BYTES } from "@mattrax/enterprise-domain";
 import { artifactManifestKey, deleteArtifact, readArtifact } from "./artifact.ts";
 import { initialExportWriteState, writeExportStep } from "./tenantExportWriter.ts";
 import type { ExportWriteState } from "./tenantExportWriter.ts";
@@ -318,6 +319,7 @@ export const runBackupArtifact = (
         prefix,
         state,
         options.now ?? new Date(),
+        TENANT_IMPORT_MAX_BYTES,
       );
 
       state = step.state;
@@ -422,7 +424,7 @@ const markRunRunning = (db: EnterpriseDb, runId: string): Effect.Effect<void, un
   Effect.gen(function* () {
     yield* db
       .update(schema.backupRun)
-      .set({ status: "running", error: null })
+      .set({ status: "running", error: null, completedAt: null })
       .where(eq(schema.backupRun.id, runId));
   });
 

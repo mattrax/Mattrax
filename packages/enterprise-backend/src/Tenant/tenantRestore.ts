@@ -27,7 +27,7 @@ import {
 } from "./tenantRestoreApply.ts";
 import type { RestoreCursor } from "./tenantRestoreApply.ts";
 import {
-  assertNoActiveTenantJob,
+  assertNoActiveTenantTransfer,
   enqueueTenantJob,
   updateTenantJobStep,
   withTenantJobHeartbeat,
@@ -1067,7 +1067,7 @@ export const enqueueTenantRestore = (
   options: EnqueueTenantRestoreOptions,
 ): Effect.Effect<{ jobId: string }, TenantJobConflict | unknown> =>
   Effect.gen(function* () {
-    yield* assertNoActiveTenantJob(db, options.organizationId, "restore");
+    yield* assertNoActiveTenantTransfer(db, options.organizationId);
 
     const job = yield* enqueueTenantJob(db, {
       ...(options.id === undefined ? {} : { id: options.id }),

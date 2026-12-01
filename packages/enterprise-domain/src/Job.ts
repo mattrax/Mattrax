@@ -72,6 +72,7 @@ export const TenantJobInfo = Schema.Struct({
   tenantId: TenantId.schema,
   kind: TenantJobKind,
   status: TenantJobStatus,
+  /** Number of failed attempts; interrupted claims do not consume this budget. */
   attempts: Schema.Number,
   progress: Schema.NullOr(TenantJobProgress),
   /** Truncated, secret-free failure description. */

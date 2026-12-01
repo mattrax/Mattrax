@@ -901,7 +901,7 @@ export {
 } from "./Tenant/tenantRestore.ts";
 
 export {
-  assertNoActiveTenantJob,
+  assertNoActiveTenantTransfer,
   claimTenantJob,
   completeTenantJob,
   describeJobError,
@@ -917,6 +917,7 @@ export {
   runTenantJobSweep as runTenantJobSweepCore,
   tenantJobInfo,
   TENANT_JOB_MAX_ATTEMPTS,
+  TENANT_JOB_MAX_CLAIMS,
   TENANT_JOB_RETRY_BASE_MS,
   TENANT_JOB_STALE_AFTER_MS,
   TENANT_JOB_SWEEP_BATCH,
