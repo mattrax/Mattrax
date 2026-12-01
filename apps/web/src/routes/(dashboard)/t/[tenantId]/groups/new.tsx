@@ -3,7 +3,15 @@ import { useNavigate } from "~/lib/navigation";
 import { Option, Schema } from "effect";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { createEffect, createSignal, For, Show } from "solid-js";
-import { ErrorText, Field, Page, PageHeader, Panel, QueryError } from "~/components/mdm/common";
+import {
+  CappedListNotice,
+  ErrorText,
+  Field,
+  Page,
+  PageHeader,
+  Panel,
+  QueryError,
+} from "~/components/mdm/common";
 import VirtualSelectionList from "~/components/mdm/virtual-selection-list";
 import GroupRuleBuilder from "~/components/mdm/group-rules";
 import { Badge } from "@mattrax/ui";
@@ -196,6 +204,12 @@ export default function NewGroupPage() {
                       )}
                     </For>
                   </select>
+                  <CappedListNotice
+                    class="mt-2 text-xs"
+                    label="directory groups"
+                    loaded={directory.data?.groups.length ?? 0}
+                    total={directory.data?.totalGroups ?? 0}
+                  />
                 </Field>
                 <p class="rounded-lg border border-border bg-surface px-3 py-2 text-xs leading-relaxed text-muted-foreground">
                   Membership is recomputed whenever the directory group's members or a member's
@@ -227,6 +241,12 @@ export default function NewGroupPage() {
               </Show>
               <Show when={kind() === "dynamic"}>
                 <div class="animate-in rounded-lg border border-border bg-surface p-3 motion-reduce:animate-none fade-in-0 slide-in-from-top-1 duration-150 ease-swift">
+                  <CappedListNotice
+                    class="mb-2 text-xs"
+                    label="groups"
+                    loaded={groupList.data?.rows.length ?? 0}
+                    total={groupList.data?.total ?? 0}
+                  />
                   <GroupRuleBuilder
                     rules={rules()}
                     onChange={setRules}
@@ -309,6 +329,12 @@ export default function NewGroupPage() {
                       </Show>
                     }
                   >
+                    <CappedListNotice
+                      class="mx-4 my-2 text-xs sm:mx-5"
+                      label="devices"
+                      loaded={deviceList.data?.rows.length ?? 0}
+                      total={deviceList.data?.total ?? 0}
+                    />
                     <VirtualSelectionList items={deviceList.data?.rows ?? []}>
                       {(device) => (
                         <label class="flex cursor-pointer items-center gap-2.5 accent-brand-solid px-4 text-xs transition-colors duration-150 ease-swift hover:bg-hover sm:px-5">
@@ -372,6 +398,12 @@ export default function NewGroupPage() {
                     </Show>
                   }
                 >
+                  <CappedListNotice
+                    class="mx-4 my-2 text-xs sm:mx-5"
+                    label="policies"
+                    loaded={policyList.data?.rows.length ?? 0}
+                    total={policyList.data?.total ?? 0}
+                  />
                   <div class="max-h-64 divide-y divide-border overflow-auto">
                     <For each={policyList.data?.rows ?? []}>
                       {(policy) => (

@@ -6,7 +6,15 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tansta
 import { GroupNode } from "@mattrax/enterprise-domain/client";
 import { Option, Schema } from "effect";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
-import { ErrorText, Field, Page, PageHeader, Panel, QueryError } from "~/components/mdm/common";
+import {
+  CappedListNotice,
+  ErrorText,
+  Field,
+  Page,
+  PageHeader,
+  Panel,
+  QueryError,
+} from "~/components/mdm/common";
 import TimeHoverCard from "~/components/time-hover-card";
 import GroupRuleBuilder from "~/components/mdm/group-rules";
 import StaleWriteBanner from "~/components/stale-write-banner";
@@ -157,17 +165,11 @@ export default function GroupDetailPage() {
     enterpriseQueries.searchDevices(params.tenantId, deviceQuery()),
   );
 
-  const policies = useQuery(() => ({
-    queryKey: enterpriseKeys.list(params.tenantId, "policy"),
-    queryFn: () => enterprise.list(params.tenantId, "policy"),
-  }));
+  const policies = useQuery(() => enterpriseQueries.list(params.tenantId, "policy"));
 
   // Only needed while editing, to offer child groups that are not already
   // nested here. The list is tenant-scoped by the API.
-  const allGroups = useQuery(() => ({
-    queryKey: enterpriseKeys.list(params.tenantId, "group"),
-    queryFn: () => enterprise.list(params.tenantId, "group"),
-  }));
+  const allGroups = useQuery(() => enterpriseQueries.list(params.tenantId, "group"));
 
   const directory = useQuery(() => enterpriseQueries.directory(params.tenantId));
 
@@ -885,6 +887,12 @@ export default function GroupDetailPage() {
                       )}
                     </For>
                   </select>
+                  <CappedListNotice
+                    class="mt-2 text-xs"
+                    label="directory groups"
+                    loaded={settledQueryData(directory)?.groups.length ?? 0}
+                    total={settledQueryData(directory)?.totalGroups ?? 0}
+                  />
                 </Field>
                 <p class="rounded-lg border border-border bg-surface px-3 py-2 text-xs leading-relaxed text-muted-foreground">
                   Device membership is read-only: each active member contributes the devices linked
@@ -909,6 +917,12 @@ export default function GroupDetailPage() {
                       : ""
                   }`}
                 >
+                  <CappedListNotice
+                    class="mb-2 text-xs"
+                    label="groups"
+                    loaded={settledQueryData(allGroups)?.rows.length ?? 0}
+                    total={settledQueryData(allGroups)?.total ?? 0}
+                  />
                   <GroupRuleBuilder
                     rules={rules()}
                     onChange={setRules}
@@ -1668,6 +1682,12 @@ export default function GroupDetailPage() {
             description="Include delivers the policy to members; exclude removes it for this group."
           >
             <div class="p-3">
+              <CappedListNotice
+                class="mb-2 text-xs"
+                label="policies"
+                loaded={settledQueryData(policies)?.rows.length ?? 0}
+                total={settledQueryData(policies)?.total ?? 0}
+              />
               <MdmSelectionTable<PolicyRow>
                 rows={settledQueryData(policies)?.rows ?? []}
                 selectable={editable() && edit()}

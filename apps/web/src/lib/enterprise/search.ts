@@ -3,17 +3,14 @@ import type { RouteParam, EnterpriseRequestContext } from "./transport";
 import { required, endpoint, listEndpoint } from "./transport";
 import { Effect } from "effect";
 import type { ApplicationSearchQuery, AddCatalogueTitleRequest, CatalogueSearchQuery, DeviceSearchQuery, DeviceViewQuery, Entity, GroupSearchQuery, LegacyListQuery, PolicySearchQuery, RowFor } from "@mattrax/enterprise-domain/client";
-import { LEGACY_LIST_MAX_LIMIT } from "@mattrax/enterprise-domain/client";
+import { COMPLETE_LIST_PAGE } from "./complete-list";
 
 /**
  * Explicit page size for a legacy collection a surface genuinely needs whole.
- *
- * The device, group and policy tables use the paginated search endpoints. The
- * remaining consumers (pickers that render every option, the command palette
- * sources) ask for the largest page instead of relying on the server default,
- * and can surface the returned total so a larger tenant is visible.
+ * It lives in `complete-list` so the request default and the query-key window
+ * share one definition.
  */
-export const COMPLETE_LIST_PAGE: LegacyListQuery = { limit: LEGACY_LIST_MAX_LIMIT };
+export { COMPLETE_LIST_PAGE };
 
 /** Cross-entity search, device views and the software catalogue search. */
 export const createSearchClient = () => ({

@@ -16,6 +16,7 @@ import type {
 } from "@mattrax/enterprise-domain/client";
 import type { enterprise } from "~/lib/enterprise";
 import { enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
+import { legacyListWindow } from "~/lib/enterprise/complete-list";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import { mergeActivityPages } from "~/lib/device-activity";
 import { policyDeliveryLabel, policyDeliveryState } from "~/lib/device-scope";
@@ -1105,7 +1106,9 @@ export function useDeviceScope(
   const membershipState = () => optimisticMemberships() ?? settledQueryData(groupMemberships);
 
   const groupDirectory = useQuery(() => ({
-    queryKey: enterpriseKeys.list(scope.tenantId, "group"),
+    // Same window as enterpriseQueries.list so the device panel shares the
+    // cached group list instead of fetching it under a second key.
+    queryKey: [...enterpriseKeys.list(scope.tenantId, "group"), ...legacyListWindow()],
     queryFn: () => scope.enterprise.list(scope.tenantId, "group"),
     enabled: options.directoryEnabled(),
   }));

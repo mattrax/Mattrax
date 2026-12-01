@@ -119,15 +119,11 @@ export default function ScriptDetailPage() {
     ),
   );
 
-  const groups = useQuery(() => ({
-    queryKey: enterpriseKeys.list(params.tenantId, "group"),
-    queryFn: () => enterprise.list(params.tenantId, "group"),
-  }));
+  // Spread the shared query options so the page shares the windowed cache key
+  // with every other legacy-list consumer.
+  const groups = useQuery(() => enterpriseQueries.list(params.tenantId, "group"));
 
-  const devices = useQuery(() => ({
-    queryKey: enterpriseKeys.list(params.tenantId, "device"),
-    queryFn: () => enterprise.list(params.tenantId, "device"),
-  }));
+  const devices = useQuery(() => enterpriseQueries.list(params.tenantId, "device"));
 
   const [groupIds, setGroupIds] = createSignal<Set<string>>(new Set());
   const [selectedDeviceIds, setSelectedDeviceIds] = createSignal<Set<string>>(new Set());

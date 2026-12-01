@@ -5,6 +5,7 @@ import { Option, Schema } from "effect";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import {
+  CappedListNotice,
   ErrorText,
   LinkButton,
   Page,
@@ -385,6 +386,12 @@ export default function PolicyAssignmentsPage() {
                       </Show>
                     }
                   >
+                    <CappedListNotice
+                      class="mb-2 text-xs"
+                      label="devices"
+                      loaded={settledQueryData(devices)?.rows.length ?? 0}
+                      total={settledQueryData(devices)?.total ?? 0}
+                    />
                     <div class="relative max-w-xs">
                       <Search class="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2" />
                       <div class="pl-8">
@@ -609,6 +616,18 @@ export default function PolicyAssignmentsPage() {
                   </Show>
                 }
               >
+                <CappedListNotice
+                  class="mb-2 text-xs"
+                  label="directory people and groups"
+                  loaded={Math.max(
+                    settledQueryData(directory)?.users.length ?? 0,
+                    assignableUserGroups().length,
+                  )}
+                  total={Math.max(
+                    settledQueryData(directory)?.totalUsers ?? 0,
+                    settledQueryData(directory)?.totalGroups ?? 0,
+                  )}
+                />
                 <Show
                   when={assignableUserGroups().length > 0}
                   fallback={

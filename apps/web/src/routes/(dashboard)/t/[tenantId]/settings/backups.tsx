@@ -89,23 +89,36 @@ function DiffSummary(props: {
   diff: RestoreCollectionDiff;
   collection: RestoreCollectionKey;
   pending: boolean;
+  incomplete: boolean;
 }) {
   const counts = () => !props.pending && props.diff.comparable;
+  // Loading and "too large to compare" both have no numbers, but they mean
+  // different things to the reader.
+  const missing = () => (props.incomplete ? "too large" : "—");
 
   return (
     <tr>
       <td class="px-3 py-2 text-muted-foreground">{collectionLabels[props.collection]}</td>
       <td class="px-3 py-2 text-muted-foreground">{props.diff.inFile}</td>
-      <td class="px-3 py-2 text-success">{counts() ? `+${props.diff.added.length}` : "—"}</td>
-      <td class="px-3 py-2 text-destructive">{counts() ? `−${props.diff.removed.length}` : "—"}</td>
+      <td class="px-3 py-2 text-success">
+        {counts() ? `+${props.diff.added.length}` : missing()}
+      </td>
+      <td class="px-3 py-2 text-destructive">
+        {counts() ? `−${props.diff.removed.length}` : missing()}
+      </td>
       <td class="px-3 py-2 text-warning-foreground">
-        {counts() ? props.diff.changed.length : "—"}
+        {counts() ? props.diff.changed.length : missing()}
       </td>
     </tr>
   );
 }
 
-function RestoreDiff(props: { preview: RestorePreview; pending: boolean; currentSlug?: string }) {
+function RestoreDiff(props: {
+  preview: RestorePreview;
+  pending: boolean;
+  incomplete: boolean;
+  currentSlug?: string;
+}) {
   const collectionKeys = Object.keys(collectionLabels) as RestoreCollectionKey[];
 
   const entries = (kind: "removed" | "changed" | "added") =>
@@ -190,6 +203,7 @@ function RestoreDiff(props: { preview: RestorePreview; pending: boolean; current
                   diff={props.preview.collections[key]}
                   collection={key}
                   pending={props.pending}
+                  incomplete={props.incomplete}
                 />
               )}
             </For>
@@ -200,7 +214,14 @@ function RestoreDiff(props: { preview: RestorePreview; pending: boolean; current
       <Show when={props.pending}>
         <p class="text-xs text-muted-foreground">Comparing with this tenant…</p>
       </Show>
-      <Show when={!props.pending && !comparable()}>
+      <Show when={!props.pending && props.incomplete}>
+        <p class="text-xs text-warning-foreground">
+          This tenant has more groups, policies or applications than the browser comparison reads
+          in one pass (10,000 rows per collection), so this file is too large to compare here. Only
+          the counts in the file are shown.
+        </p>
+      </Show>
+      <Show when={!props.pending && !props.incomplete && !comparable()}>
         <p class="text-xs text-muted-foreground">
           Your role cannot read some current groups, policies, applications or pre-registrations, so
           only the counts in the file are shown.
@@ -448,6 +469,15 @@ export default function BackupsSettingsPage() {
     enabled: restoreBundle() !== null && can("devices.read"),
     retry: false,
   }));
+
+  /**
+   * A collection past the comparison ceiling is not comparable; it must read
+   * differently from a still-loading collection.
+   */
+  const comparisonIncomplete = () =>
+    (compareGroups.data !== undefined && !compareGroups.data.complete) ||
+    (comparePolicies.data !== undefined && !comparePolicies.data.complete) ||
+    (compareApplications.data !== undefined && !compareApplications.data.complete);
 
   const comparisonPending = () =>
     (can("groups.read") && compareGroups.isPending) ||
@@ -845,6 +875,7 @@ export default function BackupsSettingsPage() {
                       <RestoreDiff
                         preview={preview()}
                         pending={comparisonPending() || previewPending()}
+                        incomplete={comparisonIncomplete()}
                         currentSlug={tenant.data?.slug}
                       />
                     )}

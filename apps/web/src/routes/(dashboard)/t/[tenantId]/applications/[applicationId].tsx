@@ -10,6 +10,7 @@ import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import StaleWriteBanner from "~/components/stale-write-banner";
 import { toast } from "~/components/toast";
 import {
+  CappedListNotice,
   ErrorText,
   Field,
   LinkButton,
@@ -1282,6 +1283,12 @@ export default function ApplicationDetailPage() {
                       <span>Groups</span>
                       <span class="tabular-nums">{groupIds().size}</span>
                     </p>
+                    <CappedListNotice
+                      class="mb-2 text-xs"
+                      label="groups"
+                      loaded={settledQueryData(groups)?.rows.length ?? 0}
+                      total={settledQueryData(groups)?.total ?? 0}
+                    />
                     <Show
                       when={(settledQueryData(groups)?.rows.length ?? 0) > 0}
                       fallback={<p class="text-xs text-muted-foreground">No groups yet.</p>}
@@ -1362,6 +1369,12 @@ export default function ApplicationDetailPage() {
                         </div>
                       }
                     >
+                      <CappedListNotice
+                        class="mb-2 text-xs"
+                        label="devices"
+                        loaded={settledQueryData(devices)?.rows.length ?? 0}
+                        total={settledQueryData(devices)?.total ?? 0}
+                      />
                       <Show
                         when={(settledQueryData(devices)?.rows.length ?? 0) > 0}
                         fallback={

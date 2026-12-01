@@ -2,12 +2,21 @@ import { LEGACY_LIST_MAX_LIMIT } from "@mattrax/enterprise-domain/client";
 import type { LegacyListQuery } from "@mattrax/enterprise-domain/client";
 
 /**
+ * The page a surface asks for when it genuinely renders the whole legacy
+ * collection. The web client uses it as the request default, so an omitted
+ * query still requests the capped page rather than the server's smaller
+ * default.
+ */
+export const COMPLETE_LIST_PAGE: LegacyListQuery = { limit: LEGACY_LIST_MAX_LIMIT };
+
+/**
  * The page window part of a legacy-list query key. Two callers asking for
  * different windows must not share a cache entry, and the key has to name the
- * window the client actually requests (which defaults to the capped page).
+ * window the client actually requests: an omitted query is
+ * {@link COMPLETE_LIST_PAGE}, not the server default.
  */
 export const legacyListWindow = (query?: LegacyListQuery): readonly [number, number] => [
-  query?.limit ?? LEGACY_LIST_MAX_LIMIT,
+  query?.limit ?? COMPLETE_LIST_PAGE.limit ?? LEGACY_LIST_MAX_LIMIT,
   query?.offset ?? 0,
 ];
 

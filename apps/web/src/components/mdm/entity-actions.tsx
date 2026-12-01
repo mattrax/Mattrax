@@ -16,7 +16,7 @@ import { Input } from "@mattrax/ui";
 import { ErrorText } from "./common";
 import { DeviceHandoverDialog } from "./device-handover-dialog";
 import { useCan } from "~/lib/permissions";
-import { enterprise, enterpriseKeys } from "~/lib/enterprise";
+import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
 import type { DeviceRow, Entity, GroupRow, PolicyRow } from "~/lib/enterprise";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import {
@@ -176,10 +176,7 @@ function ScopeGroupsAction(props: {
   const [open, setOpen] = createSignal(false);
   const [changes, setChanges] = createSignal<Record<string, "all" | "none">>({});
 
-  const groups = useQuery(() => ({
-    queryKey: enterpriseKeys.list(params.tenantId, "group"),
-    queryFn: () => enterprise.list(params.tenantId, "group"),
-  }));
+  const groups = useQuery(() => enterpriseQueries.list(params.tenantId, "group"));
 
   const groupRows = () => groups.data?.rows ?? [];
   const groupName = (id: string) => groupRows().find((group) => group.id === id)?.name ?? id;
