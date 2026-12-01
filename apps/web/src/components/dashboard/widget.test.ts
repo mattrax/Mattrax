@@ -490,6 +490,71 @@ describe("dashboard pie widget", () => {
   });
 });
 
+describe("dashboard usage widget", () => {
+  const usageWidget = () =>
+    widget({
+      title: "Usage",
+      config: {
+        dataset: "usage",
+        query: { all: [] },
+        licenceStatus: "over-allocated",
+        columns: ["name", "usageSeconds", "licenceStatus", "seatsOwned", "deviceCount"],
+      },
+    });
+
+  it("sends the licence filter with the usage dataset", () => {
+    expect(dashboardWidgetQueryRequest(usageWidget())).toMatchObject({
+      dataset: "usage",
+      licenceStatus: "over-allocated",
+    });
+  });
+
+  it("renders usage time and licence state", () => {
+    const { text } = renderHtml(() =>
+      withServices(() =>
+        createComponent(DashboardWidgetView, {
+          widget: usageWidget(),
+          tenantId: "tenant-1",
+          batch: batchOf({
+            total: 1,
+            buckets: [],
+            rows: [
+              {
+                id: "apple:com.example.app",
+                name: "Example",
+                usageSeconds: 3_600,
+                usedLast30Days: 2,
+                licenceStatus: "over-allocated",
+                seatsOwned: 1,
+                deviceCount: 3,
+                usageReported: true,
+              },
+            ],
+          }),
+        }),
+      ),
+    );
+
+    expect(text).toContain("1h");
+    expect(text).toContain("Over-allocated");
+    expect(text).toContain("Example");
+  });
+
+  it("explains the empty usage case instead of implying no usage", () => {
+    const { text } = renderHtml(() =>
+      withServices(() =>
+        createComponent(DashboardWidgetView, {
+          widget: usageWidget(),
+          tenantId: "tenant-1",
+          batch: batchOf({ total: 0, buckets: [], rows: [] }),
+        }),
+      ),
+    );
+
+    expect(text).toContain("No licensed titles or reported usage yet.");
+  });
+});
+
 describe("dashboard widget enterprise injection", () => {
   it("uses a substituted dashboards client without a widget services provider", async () => {
     const queryDashboard = recorder(async (_tenantId: string, _request: DashboardQueryRequest) => ({

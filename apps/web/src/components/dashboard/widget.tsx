@@ -86,6 +86,7 @@ const queryRequestForConfig = (
   dataset: config.dataset ?? "devices",
   query: config.query ?? { all: [] },
   userFilter: config.userFilter,
+  ...(config.licenceStatus ? { licenceStatus: config.licenceStatus } : {}),
   groupBy: config.dimension,
   limit: config.limit,
   countOnly: widget.type === "stat",
@@ -121,10 +122,27 @@ const USER_COLUMNS = new Map([
   ["source", "Source"],
 ]);
 
+const USAGE_COLUMNS = new Map([
+  ["name", "Application"],
+  ["platform", "Platform"],
+  ["usageSeconds", "Usage (30d)"],
+  ["usedLast30Days", "Used 30d"],
+  ["usedLast90Days", "Used 90d"],
+  ["lastUsedAt", "Last used"],
+  ["licenceStatus", "Licence status"],
+  ["seatsOwned", "Seats"],
+  ["seatsAvailable", "Seats free"],
+  ["deviceCount", "Installed"],
+  ["renewalAt", "Renewal"],
+  ["bundleId", "Bundle ID"],
+]);
+
 const columnsFor = (dataset: string | undefined) => {
   if (dataset === "software") return SOFTWARE_COLUMNS;
 
   if (dataset === "users") return USER_COLUMNS;
+
+  if (dataset === "usage") return USAGE_COLUMNS;
 
   return DEVICE_COLUMNS;
 };
@@ -134,6 +152,9 @@ const defaultColumns = (dataset: string | undefined) => {
 
   if (dataset === "users") return ["name", "email", "status", "source"];
 
+  if (dataset === "usage")
+    return ["name", "usageSeconds", "usedLast30Days", "licenceStatus", "seatsOwned", "deviceCount"];
+
   return ["name", "platform", "osVersion", "status", "health", "lastSeenAt"];
 };
 
@@ -141,6 +162,7 @@ const datasetNoun = (dataset: string | undefined) =>
   Match.value(dataset).pipe(
     Match.when("software", () => "applications"),
     Match.when("users", () => "users"),
+    Match.when("usage", () => "applications"),
     Match.orElse(() => "devices"),
   );
 
@@ -148,6 +170,7 @@ const datasetCaption = (dataset: string | undefined) =>
   Match.value(dataset).pipe(
     Match.when("software", () => "matching installed software"),
     Match.when("users", () => "matching the directory filter"),
+    Match.when("usage", () => "with reported usage and licence status"),
     Match.orElse(() => "matching the current query"),
   );
 
@@ -155,7 +178,39 @@ const datasetRowsLabel = (dataset: string | undefined) =>
   Match.value(dataset).pipe(
     Match.when("software", () => "Applications"),
     Match.when("users", () => "Users"),
+    Match.when("usage", () => "Applications and licences"),
     Match.orElse(() => "Devices"),
+  );
+
+const formatUsage = (seconds: number | null | undefined) => {
+  if (!isNumber(seconds)) return "—";
+
+  if (seconds < 60) return "<1m";
+
+  const minutes = Math.round(seconds / 60);
+
+  if (minutes < 60) return minutes + "m";
+
+  const hours = Math.floor(minutes / 60);
+  const remainder = minutes % 60;
+
+  return remainder === 0 ? hours + "h" : hours + "h " + remainder + "m";
+};
+
+const licenceStatusClass = (value: string | null | undefined) =>
+  Match.value(value).pipe(
+    Match.when("over-allocated", () => "text-warning-foreground"),
+    Match.when("unused", () => "text-info"),
+    Match.when("compliant", () => "text-success"),
+    Match.orElse(() => "text-muted-foreground"),
+  );
+
+const licenceStatusText = (value: string | null | undefined) =>
+  Match.value(value).pipe(
+    Match.when("over-allocated", () => "Over-allocated"),
+    Match.when("unused", () => "Unused"),
+    Match.when("compliant", () => "Compliant"),
+    Match.orElse(() => "Unknown"),
   );
 
 const healthClass = (value: string | null | undefined) =>
@@ -217,7 +272,40 @@ const cellValue = (row: DashboardQueryRow, column: string, dataset: string | und
 
   if (column === "deviceCount") return isNumber(row.deviceCount) ? row.deviceCount : "—";
 
-  if (column === "name" && dataset === "software")
+  if (column === "usageSeconds")
+    return row.usageReported === false ? (
+      <span class="text-muted-foreground" title="This platform does not report usage">
+        —
+      </span>
+    ) : (
+      formatUsage(row.usageSeconds)
+    );
+
+  if (column === "usedLast30Days")
+    return isNumber(row.usedLast30Days) ? row.usedLast30Days : "—";
+
+  if (column === "usedLast90Days")
+    return isNumber(row.usedLast90Days) ? row.usedLast90Days : "—";
+
+  if (column === "licenceStatus")
+    return (
+      <span class={cn("whitespace-nowrap", licenceStatusClass(row.licenceStatus))}>
+        {licenceStatusText(row.licenceStatus)}
+      </span>
+    );
+
+  if (column === "seatsOwned") return isNumber(row.seatsOwned) ? row.seatsOwned : "—";
+
+  if (column === "seatsAvailable")
+    return isNumber(row.seatsAvailable) ? row.seatsAvailable : "—";
+
+  if (column === "lastUsedAt")
+    return isString(row.lastUsedAt) ? row.lastUsedAt.slice(0, 10) : "—";
+
+  if (column === "renewalAt")
+    return isString(row.renewalAt) ? row.renewalAt.slice(0, 10) : "—";
+
+  if (column === "name" && (dataset === "software" || dataset === "usage"))
     return (
       <span class="block min-w-0">
         <span class="block truncate font-medium text-foreground">{row.name}</span>
@@ -558,8 +646,10 @@ export function DashboardWidgetView(props: {
                   <Show
                     when={data().rows.length > 0}
                     fallback={
-                      <div class="flex h-full items-center justify-center text-xs text-muted-foreground">
-                        No rows match this query.
+                      <div class="flex h-full items-center justify-center px-3 text-center text-xs text-muted-foreground">
+                        {dataset() === "usage"
+                          ? "No licensed titles or reported usage yet. Add a licence or let a macOS device report usage."
+                          : "No rows match this query."}
                       </div>
                     }
                   >

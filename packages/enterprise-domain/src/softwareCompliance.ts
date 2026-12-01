@@ -397,6 +397,8 @@ export type ApplicationUsageSummary = {
   readonly platform: LicensedSoftwarePlatform | null;
   readonly deviceCount: number;
   readonly lastDay: string | null;
+  /** Foreground seconds in the same window; absent in older callers. */
+  readonly activeSeconds?: number;
 };
 
 export type LicensedSoftwareRecord = LicensedSoftwareNode & {
@@ -411,6 +413,8 @@ export type ApplicationComplianceRow = {
   readonly installedDevices: number;
   readonly usedLast30Days: number;
   readonly usedLast90Days: number;
+  /** Aggregate foreground seconds in the last 30 days. */
+  readonly activeSeconds: number;
   readonly lastUsedAt: string | null;
   readonly lastReportedAt: string | null;
   /** Usage is only meaningful on a platform that reports it. */
@@ -507,6 +511,7 @@ export const ApplicationComplianceRowSchema = Schema.Struct({
   installedDevices: Schema.Finite,
   usedLast30Days: Schema.Finite,
   usedLast90Days: Schema.Finite,
+  activeSeconds: Schema.Finite,
   lastUsedAt: Schema.NullOr(Schema.String),
   lastReportedAt: Schema.NullOr(Schema.String),
   usageReported: Schema.Boolean,
@@ -758,6 +763,8 @@ export const buildSoftwareComplianceReport = (
           usage30.get(usageKey(app.applicationId, app.platform))?.deviceCount ?? 0,
         usedLast90Days:
           usage90.get(usageKey(app.applicationId, app.platform))?.deviceCount ?? 0,
+        activeSeconds:
+          usage30.get(usageKey(app.applicationId, app.platform))?.activeSeconds ?? 0,
         lastUsedAt: app.lastDay,
         lastReportedAt: app.lastReportedAt?.toISOString() ?? null,
         usageReported: installedApplicationUsageCapability(app)?.reportsUsage ?? false,
@@ -803,6 +810,10 @@ export const buildSoftwareComplianceReport = (
         app.platform === null
           ? 0
           : (usage90.get(usageKey(app.applicationId, app.platform))?.deviceCount ?? 0),
+      activeSeconds:
+        app.platform === null
+          ? 0
+          : (usage30.get(usageKey(app.applicationId, app.platform))?.activeSeconds ?? 0),
       lastUsedAt: app.lastDay,
       lastReportedAt: app.lastReportedAt?.toISOString() ?? null,
       usageReported: platformCapability?.reportsUsage ?? false,

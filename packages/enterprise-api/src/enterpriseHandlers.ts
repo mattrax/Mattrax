@@ -33889,13 +33889,24 @@ const createEnterpriseServiceImpl = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
 
-        return yield* runDashboardQuery(db, ctx.organization.id, payload);
+        return yield* runDashboardQuery(
+          db,
+          ctx.organization.id,
+          payload,
+          hasPermission(ctx.permissions, "applications.read"),
+        );
       }),
     queryDashboardBatch: (request, tenantId, payload: DashboardQueryBatchRequest) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
 
-        return yield* runDashboardQueryBatch(db, ctx.organization.id, payload.queries);
+        return yield* runDashboardQueryBatch(
+          db,
+          ctx.organization.id,
+          payload.queries,
+          undefined,
+          hasPermission(ctx.permissions, "applications.read"),
+        );
       }),
     getTenantOverview: (request, tenantId) =>
       Effect.gen(function* () {
@@ -33963,6 +33974,7 @@ const createEnterpriseServiceImpl = ({
           ctx.organization.id,
           queries,
           snapshots,
+          hasPermission(ctx.permissions, "applications.read"),
         );
 
         return {

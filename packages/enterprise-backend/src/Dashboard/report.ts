@@ -236,19 +236,39 @@ const USER_COLUMNS: ReadonlyArray<Column> = [
   { id: "source", label: "Source" },
 ];
 
+const USAGE_COLUMNS: ReadonlyArray<Column> = [
+  { id: "name", label: "Application" },
+  { id: "platform", label: "Platform" },
+  { id: "usageSeconds", label: "Usage (30d seconds)" },
+  { id: "usedLast30Days", label: "Used 30d" },
+  { id: "usedLast90Days", label: "Used 90d" },
+  { id: "lastUsedAt", label: "Last used" },
+  { id: "licenceStatus", label: "Licence status" },
+  { id: "seatsOwned", label: "Seats" },
+  { id: "seatsAvailable", label: "Seats free" },
+  { id: "deviceCount", label: "Installed" },
+  { id: "renewalAt", label: "Renewal" },
+  { id: "bundleId", label: "Bundle ID" },
+];
+
 const DEFAULT_COLUMNS = {
   devices: ["name", "platform", "osVersion", "status", "health", "lastSeenAt"],
   software: ["name", "version", "managed", "deviceCount"],
   users: ["name", "email", "status", "source"],
-} as const satisfies Record<"devices" | "software" | "users", ReadonlyArray<string>>;
+  usage: ["name", "usageSeconds", "usedLast30Days", "licenceStatus", "seatsOwned", "deviceCount"],
+} as const satisfies Record<
+  "devices" | "software" | "users" | "usage",
+  ReadonlyArray<string>
+>;
 
 const columnsFor = (
-  dataset: "devices" | "software" | "users",
+  dataset: "devices" | "software" | "users" | "usage",
   configured: ReadonlyArray<string> | undefined,
 ): ReadonlyArray<Column> => {
   const available = Match.value(dataset).pipe(
     Match.when("software", () => SOFTWARE_COLUMNS),
     Match.when("users", () => USER_COLUMNS),
+    Match.when("usage", () => USAGE_COLUMNS),
     Match.orElse(() => DEVICE_COLUMNS),
   );
 
@@ -314,6 +334,40 @@ const rowCell = (row: DashboardQueryResponse["rows"][number], column: string): s
       return row.deviceCount === null || row.deviceCount === undefined
         ? ""
         : String(row.deviceCount);
+    case "usageSeconds":
+      return row.usageReported === false
+        ? ""
+        : row.usageSeconds === null || row.usageSeconds === undefined
+          ? ""
+          : String(Math.round(row.usageSeconds));
+    case "usedLast30Days":
+      return row.usedLast30Days === null || row.usedLast30Days === undefined
+        ? ""
+        : String(row.usedLast30Days);
+    case "usedLast90Days":
+      return row.usedLast90Days === null || row.usedLast90Days === undefined
+        ? ""
+        : String(row.usedLast90Days);
+    case "lastUsedAt":
+      return row.lastUsedAt ?? "";
+    case "licenceStatus":
+      return row.licenceStatus === "over-allocated"
+        ? "Over-allocated"
+        : row.licenceStatus === "unused"
+          ? "Unused"
+          : row.licenceStatus === "compliant"
+            ? "Compliant"
+            : "Unknown";
+    case "seatsOwned":
+      return row.seatsOwned === null || row.seatsOwned === undefined
+        ? ""
+        : String(row.seatsOwned);
+    case "seatsAvailable":
+      return row.seatsAvailable === null || row.seatsAvailable === undefined
+        ? ""
+        : String(row.seatsAvailable);
+    case "renewalAt":
+      return row.renewalAt ?? "";
     default:
       return "";
   }
@@ -348,6 +402,7 @@ export const buildReportDocument = (input: {
     const datasetLabel = Match.value(dataset).pipe(
       Match.when("software", () => "applications"),
       Match.when("users", () => "users"),
+      Match.when("usage", () => "applications"),
       Match.orElse(() => "devices"),
     );
 

@@ -125,6 +125,10 @@ const configUserStatus = (config: MutableJsonObject) => {
     : "all";
 };
 
+/** The usage dataset's licence-status filter; `all` is the absent value. */
+const configLicenceStatus = (config: MutableJsonObject) =>
+  Schema.is(Schema.String)(config.licenceStatus) ? config.licenceStatus : "all";
+
 const rowHeight = 64;
 
 const gap = 12;
@@ -211,10 +215,39 @@ const userColumns = [
   ["source", "Source"],
 ] as const;
 
+const usageDimensions = [
+  ["licenceStatus", "Licence status"],
+  ["platform", "Platform"],
+  ["renewal", "Renewal date"],
+] as const;
+
+const usageColumns = [
+  ["name", "Application"],
+  ["platform", "Platform"],
+  ["usageSeconds", "Usage (30d)"],
+  ["usedLast30Days", "Used 30d"],
+  ["usedLast90Days", "Used 90d"],
+  ["lastUsedAt", "Last used"],
+  ["licenceStatus", "Licence status"],
+  ["seatsOwned", "Seats"],
+  ["seatsAvailable", "Seats free"],
+  ["deviceCount", "Installed"],
+  ["renewalAt", "Renewal"],
+  ["bundleId", "Bundle ID"],
+] as const;
+
 const tableColumnsFor = (dataset: DashboardDataset) =>
   Match.value(dataset).pipe(
     Match.when("software", () => ["name", "version", "managed", "deviceCount"]),
     Match.when("users", () => ["name", "email", "status", "source"]),
+    Match.when("usage", () => [
+      "name",
+      "usageSeconds",
+      "usedLast30Days",
+      "licenceStatus",
+      "seatsOwned",
+      "deviceCount",
+    ]),
     Match.orElse(() => ["name", "platform", "osVersion", "status", "health", "lastSeenAt"]),
   );
 
@@ -222,6 +255,7 @@ const pieDimensionFor = (dataset: DashboardDataset) =>
   Match.value(dataset).pipe(
     Match.when("software", () => "managed"),
     Match.when("users", () => "status"),
+    Match.when("usage", () => "licenceStatus"),
     Match.orElse(() => "platform"),
   );
 
@@ -725,6 +759,7 @@ export default function DashboardPage() {
     Match.value(dataset()).pipe(
       Match.when("software", () => softwareDimensions),
       Match.when("users", () => userDimensions),
+      Match.when("usage", () => usageDimensions),
       Match.orElse(() => deviceDimensions),
     );
 
@@ -732,6 +767,7 @@ export default function DashboardPage() {
     Match.value(dataset()).pipe(
       Match.when("software", () => softwareColumns),
       Match.when("users", () => userColumns),
+      Match.when("usage", () => usageColumns),
       Match.orElse(() => deviceColumns),
     );
 
@@ -1097,6 +1133,8 @@ export default function DashboardPage() {
                         } else {
                           delete config.userFilter;
                           config.query = { all: [] };
+
+                          if (nextDataset !== "usage") delete config.licenceStatus;
                         }
 
                         return {
@@ -1109,6 +1147,9 @@ export default function DashboardPage() {
                     <option value="devices">Devices</option>
                     <option value="software">Software inventory</option>
                     <option value="users">Users (directory)</option>
+                    <Show when={can("applications.read")}>
+                      <option value="usage">Usage &amp; licences</option>
+                    </Show>
                   </select>
                 </label>
                 <Show when={draft().type === "pie"}>
@@ -1153,37 +1194,77 @@ export default function DashboardPage() {
               </div>
 
               <Show
-                when={dataset() !== "users"}
+                when={dataset() !== "users" && dataset() !== "usage"}
                 fallback={
-                  <div class="rounded-lg border border-border bg-surface p-2.5">
-                    <label class="block">
-                      <span class="mb-1 block text-xs font-medium text-muted-foreground">
-                        Directory filter
-                      </span>
-                      <select
-                        class="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
-                        value={configUserStatus(draft().config)}
-                        onChange={(event) => {
-                          const status = event.currentTarget.value;
+                  <Show
+                    when={dataset() === "usage"}
+                    fallback={
+                      <div class="rounded-lg border border-border bg-surface p-2.5">
+                        <label class="block">
+                          <span class="mb-1 block text-xs font-medium text-muted-foreground">
+                            Directory filter
+                          </span>
+                          <select
+                            class="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
+                            value={configUserStatus(draft().config)}
+                            onChange={(event) => {
+                              const status = event.currentTarget.value;
 
-                          const userFilter: MutableJsonObject = status === "all" ? {} : { status };
+                              const userFilter: MutableJsonObject =
+                                status === "all" ? {} : { status };
 
-                          setDraft((value) => ({
-                            ...value,
-                            config: { ...value.config, userFilter },
-                          }));
-                        }}
-                      >
-                        <option value="all">All users</option>
-                        <option value="active">Active only</option>
-                        <option value="disabled">Inactive only</option>
-                      </select>
-                    </label>
-                    <p class="mt-1.5 text-xs text-muted-foreground">
-                      The tenant directory, including people who have never signed in. Inactive
-                      people are accounts an administrator disabled.
-                    </p>
-                  </div>
+                              setDraft((value) => ({
+                                ...value,
+                                config: { ...value.config, userFilter },
+                              }));
+                            }}
+                          >
+                            <option value="all">All users</option>
+                            <option value="active">Active only</option>
+                            <option value="disabled">Inactive only</option>
+                          </select>
+                        </label>
+                        <p class="mt-1.5 text-xs text-muted-foreground">
+                          The tenant directory, including people who have never signed in. Inactive
+                          people are accounts an administrator disabled.
+                        </p>
+                      </div>
+                    }
+                  >
+                    <div class="rounded-lg border border-border bg-surface p-2.5">
+                      <label class="block">
+                        <span class="mb-1 block text-xs font-medium text-muted-foreground">
+                          Licence status
+                        </span>
+                        <select
+                          class="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
+                          value={configLicenceStatus(draft().config)}
+                          onChange={(event) => {
+                            const status = event.currentTarget.value;
+
+                            setDraft((value) => {
+                              const config = { ...value.config };
+
+                              if (status === "all") delete config.licenceStatus;
+                              else config.licenceStatus = status;
+
+                              return { ...value, config };
+                            });
+                          }}
+                        >
+                          <option value="all">All titles</option>
+                          <option value="over-allocated">Over-allocated only</option>
+                          <option value="unused">Unused only</option>
+                          <option value="compliant">Compliant only</option>
+                          <option value="unknown">Unknown only</option>
+                        </select>
+                      </label>
+                      <p class="mt-1.5 text-xs text-muted-foreground">
+                        Aggregated foreground time from macOS agents, compared with each
+                        licence's seats. Platforms without a sampler stay unknown, never zero.
+                      </p>
+                    </div>
+                  </Show>
                 }
               >
                 <div class="rounded-lg border border-border bg-surface p-2.5">

@@ -778,6 +778,7 @@ time: report mail carries tenant data and must not land in an unverified mailbox
 | Active devices                           | Devices dataset (status, health, check-in age)    |
 | OS versions                              | Devices dataset (group by OS version)             |
 | Installed/outdated software              | Software dataset (managed/update state, versions) |
+| Application usage and licence compliance | Usage dataset (top apps by foreground time, unused titles, over-allocated licences, seats and renewals) |
 | Device inventory                         | Devices dataset (table with model, serial, dates) |
 | User inventory and active/inactive users | Users dataset (name, email, status, source)       |
 

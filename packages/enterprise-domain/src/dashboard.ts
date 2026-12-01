@@ -1,6 +1,7 @@
 import { AccountId, DashboardId, ReportId, WidgetId } from "@mattrax/crypto";
 import { Option, Schema } from "effect";
 import { DeviceQuery } from "./deviceQuery.js";
+import { LicenceComplianceStatus } from "./softwareCompliance.js";
 
 /** Widgets supported by the dashboard grid. */
 export const DashboardWidgetType = Schema.Literals(["table", "pie", "stat", "markdown"]);
@@ -13,8 +14,14 @@ export type DashboardWidgetType = typeof DashboardWidgetType.Type;
  * `users` reads the tenant directory (name, email, status, source) so a
  * dashboard can report on user inventory and active/inactive users without a
  * separate report type.
+ *
+ * `usage` reads application usage and licence compliance: rows are installed
+ * or used applications with their matched licence status, seats and active
+ * seconds, so one dataset covers top apps by usage, unused titles and
+ * over-allocated licences. It requires `applications.read` and ignores the
+ * device query.
  */
-export const DashboardDataset = Schema.Literals(["devices", "software", "users"]);
+export const DashboardDataset = Schema.Literals(["devices", "software", "users", "usage"]);
 
 export type DashboardDataset = typeof DashboardDataset.Type;
 
@@ -59,6 +66,7 @@ export const DashboardStatConfig = Schema.Struct({
   dataset: DashboardDataset,
   query: DeviceQuery,
   userFilter: Schema.optional(DashboardUserFilter),
+  licenceStatus: Schema.optional(LicenceComplianceStatus),
   label: Schema.optional(Schema.String),
 });
 
@@ -68,6 +76,7 @@ export const DashboardPieConfig = Schema.Struct({
   dataset: DashboardDataset,
   query: DeviceQuery,
   userFilter: Schema.optional(DashboardUserFilter),
+  licenceStatus: Schema.optional(LicenceComplianceStatus),
   dimension: Schema.String,
 });
 
@@ -77,6 +86,7 @@ export const DashboardTableConfig = Schema.Struct({
   dataset: DashboardDataset,
   query: DeviceQuery,
   userFilter: Schema.optional(DashboardUserFilter),
+  licenceStatus: Schema.optional(LicenceComplianceStatus),
   columns: Schema.optional(Schema.Array(Schema.String)),
   limit: Schema.optional(Schema.Number),
 });
@@ -106,6 +116,8 @@ export type DashboardWidgetConfig = {
   readonly dataset?: DashboardDataset;
   readonly query?: DeviceQuery;
   readonly userFilter?: DashboardUserFilter;
+  /** Narrow the `usage` dataset to one licence compliance status. */
+  readonly licenceStatus?: typeof LicenceComplianceStatus.Type;
   readonly dimension?: string;
   readonly columns?: ReadonlyArray<string>;
   readonly limit?: number;
@@ -120,6 +132,7 @@ export const DashboardWidgetConfig: Schema.Codec<DashboardWidgetConfig> = Schema
   dataset: Schema.optional(DashboardDataset),
   query: Schema.optional(DeviceQuery),
   userFilter: Schema.optional(DashboardUserFilter),
+  licenceStatus: Schema.optional(LicenceComplianceStatus),
   dimension: Schema.optional(Schema.String),
   columns: Schema.optional(Schema.Array(Schema.String)),
   limit: Schema.optional(Schema.Number),
@@ -269,6 +282,8 @@ export const DashboardQueryRequest = Schema.Struct({
   query: DeviceQuery,
   /** Directory filter for the `users` dataset. */
   userFilter: Schema.optional(DashboardUserFilter),
+  /** Narrow the `usage` dataset to one licence compliance status. */
+  licenceStatus: Schema.optional(LicenceComplianceStatus),
   /** Bucket dimension for pie widgets. */
   groupBy: Schema.optional(Schema.String),
   limit: Schema.optional(Schema.Number),
@@ -301,6 +316,16 @@ export const DashboardQueryRow = Schema.Struct({
   version: Schema.optional(Schema.NullOr(Schema.String)),
   bundleId: Schema.optional(Schema.NullOr(Schema.String)),
   deviceCount: Schema.optional(Schema.NullOr(Schema.Number)),
+  /** Usage and licence projections. */
+  usageSeconds: Schema.optional(Schema.NullOr(Schema.Number)),
+  usedLast30Days: Schema.optional(Schema.NullOr(Schema.Number)),
+  usedLast90Days: Schema.optional(Schema.NullOr(Schema.Number)),
+  lastUsedAt: Schema.optional(Schema.NullOr(Schema.String)),
+  licenceStatus: Schema.optional(Schema.NullOr(LicenceComplianceStatus)),
+  seatsOwned: Schema.optional(Schema.NullOr(Schema.Number)),
+  seatsAvailable: Schema.optional(Schema.NullOr(Schema.Number)),
+  renewalAt: Schema.optional(Schema.NullOr(Schema.String)),
+  usageReported: Schema.optional(Schema.NullOr(Schema.Boolean)),
   /** User-inventory projections. */
   email: Schema.optional(Schema.NullOr(Schema.String)),
   source: Schema.optional(Schema.NullOr(Schema.String)),
@@ -575,6 +600,7 @@ export const dashboardQueryForWidget = (widget: {
     dataset: config.dataset ?? "devices",
     query: config.query ?? { all: [] },
     userFilter: config.userFilter,
+    ...(config.licenceStatus ? { licenceStatus: config.licenceStatus } : {}),
     groupBy: config.dimension,
     limit: config.limit,
     countOnly: widget.type === "stat",
