@@ -55,14 +55,35 @@ tenant-leading prefix index (or, for status, a broad prefix makes MySQL abandon
 the index), and adding any of them makes the optimizer scan the tenant. Use the
 **Status** filter for status, and **Contains** (`substring`) for the other columns.
 
-Substring mode is the unindexed fallback. It is bounded by the page size
-(`limit`, at most 200) and the `offset` ceiling, but the database still evaluates
-the predicate against the tenant's device rows. Avoid it for high-frequency
-type-ahead requests on fleets with tens of thousands of devices. A MySQL
-FULLTEXT/ngram index is not used for this mode: the parser and token size are
-deployment settings, its word/ngram relevance is not the same as a literal
-substring match, and half the searchable surface (groups, attributes, local
-accounts, formatted timestamps) lives in other tables and would still scan.
+Substring mode (the default) is index-backed for selective terms. The device
+table keeps a generated, normalised `search_document` column (the eleven
+searchable device columns, lower-cased and stripped to `[a-z0-9]`) and a
+normalised `search_org` token, covered by one ngram FULLTEXT index. A bounded
+probe decides the plan:
+
+- Fewer than 1,024 FULLTEXT matches: the query materialises the small union of
+  the FULLTEXT branch and the group/attribute/local-account/platform/status/
+  timestamp branches, then joins the ids back by primary key. The LIKE
+  predicates stay inside the FULLTEXT branch as the exact verifier, so
+  punctuation, cross-column adjacency and tokenisation can never change the
+  result set.
+- 1,024 or more matches: the broad term keeps the ordered-name-index LIKE plan,
+  which can stop once it has a page instead of materialising every match.
+- Terms shorter than 2 characters after normalisation, terms that normalise to
+  nothing, and terms with no device-text FULLTEXT match (for example a group or
+  attribute-only hit) use LIKE directly.
+
+A trigger keeps a normalised organisation token in `search_org`; the ngram
+FULLTEXT index covers that column and the generated document, and the query
+requires the tenant token. A common word in another tenant therefore cannot
+inflate this tenant's FULLTEXT scan.
+
+Requirements: MySQL 8/26 with the built-in `ngram` parser active, and
+`ngram_token_size` at 2 (the server default; the self-host Compose file pins
+`--ngram-token-size=2`). The migration calls a temporary procedure that fails
+if the server's token size is not 2, so a misconfigured deployment cannot apply
+the schema silently. Keep the setting at 2; the 2-character search threshold
+and the parity tests assume it.
 
 Enrollment and last-seen timestamps are stored, searched and shown in **UTC**. A query is
 treated as a timestamp only when it is a real four-digit year (`2026`), an ISO-like date

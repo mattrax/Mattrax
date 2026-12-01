@@ -254,7 +254,8 @@ export const DeviceSearchQuery = Schema.Struct({
    * How `q` is matched.
    *
    * `substring` (the API default) keeps the historical `LIKE '%text%'` coverage
-   * across every searchable column, but it cannot use a B-tree index.
+   * across every searchable column. Selective terms use the ngram FULLTEXT
+   * index with LIKE verification; broad or very short terms keep LIKE.
    * `prefix` matches `LIKE 'text%'` through per-column `UNION ALL` branches on
    * the tenant-leading indexes for name, serial and dmIdentifier. The device
    * table offers it as an opt-in "Starts with" mode. See

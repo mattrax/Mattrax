@@ -379,7 +379,7 @@ import {
   or,
   sql,
 } from "drizzle-orm";
-import type { AnyColumn, SQL } from "drizzle-orm";
+import type { AnyColumn, SQL, SQLWrapper } from "drizzle-orm";
 import type { HttpServerRequest } from "effect/http/HttpServerRequest";
 import {
   applePolicySupport,
@@ -847,7 +847,12 @@ import type {
 } from "@mattrax/enterprise-backend";
 import type { EmailTransport } from "@mattrax/email";
 import { appleBusinessManager } from "./appleBusinessManager.ts";
-import { devicePrefixSearchCondition, invitationMemberExistsWhere } from "./deviceSearchSql.js";
+import {
+  deviceFullTextMatchCondition,
+  devicePrefixSearchCondition,
+  invitationMemberExistsWhere,
+  normalizeDeviceSearchText,
+} from "./deviceSearchSql.js";
 
 const {
   loadAppleBusinessManager,
@@ -2392,6 +2397,20 @@ const MAX_PENDING_INVITATIONS_PER_TENANT = 50;
  * the endpoint accepts; deriving it keeps the two limits from drifting.
  */
 const BULK_MEMBER_WRITE_CHUNK = Common.BULK_MEMBER_LIMIT;
+
+/**
+ * Bounded FULLTEXT probe. When the index reports at least this many matches,
+ * substring search keeps the LIKE plan: the ordered name index can stop once
+ * it has a page, while FULLTEXT would materialise every match first. Selective
+ * terms use the FULLTEXT index with LIKE verification.
+ */
+const FULLTEXT_PROBE_LIMIT = 1_024;
+
+/**
+ * Terms shorter than this use LIKE. The migration asserts `ngram_token_size`
+ * is the default 2, so every 2+ character term has at least one token.
+ */
+const FULLTEXT_MIN_SEARCH_CHARS = 2;
 
 const INVITATION_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -9047,6 +9066,43 @@ const createEnterpriseServiceImpl = ({
   };
 
   /**
+   * Is the FULLTEXT match set small enough to beat the LIKE plan?
+   *
+   * The probe is bounded: once it has seen {@link FULLTEXT_PROBE_LIMIT} rows
+   * the term is treated as broad and the caller keeps LIKE, which can stop
+   * once the ordered name index has produced a page. A selective term pays one
+   * tiny indexed read and then uses the FULLTEXT index.
+   */
+  const deviceSearchTextIsSelective = (
+    organizationId: string,
+    normalizedOrganizationId: string,
+    normalized: string,
+  ) =>
+    Effect.gen(function* () {
+      const [probe] = yield* db
+        .select({ value: count() })
+        .from(
+          db
+            .select({ id: schema.device.id })
+            .from(schema.device)
+            .where(
+              and(
+                eq(schema.device.organizationId, organizationId),
+                deviceFullTextMatchCondition(normalizedOrganizationId, normalized),
+              ),
+            )
+            .limit(FULLTEXT_PROBE_LIMIT)
+            .as("device_fulltext_probe"),
+        );
+
+      const matches = Number(probe?.value ?? 0);
+
+      // No device-text match means no FULLTEXT benefit; keep LIKE so a group
+      // or attribute-only search does not materialise a large membership set.
+      return matches > 0 && matches < FULLTEXT_PROBE_LIMIT;
+    });
+
+  /**
    * Build the tenant-scoped `WHERE` clause shared by the device search and CSV
    * export endpoints. Group filtering resolves the membership list up front
    * (one extra query) instead of joining per row.
@@ -9073,9 +9129,11 @@ const createEnterpriseServiceImpl = ({
             devicePrefixSearchCondition(schema, db, organizationId, pattern),
           );
         } else {
-          // Every branch is a plain predicate or a set-based subquery, so the
-          // caller keeps one `WHERE` (search and CSV export share it).
-          const search: SQL[] = [
+          // The eleven management columns are the FULLTEXT-verified set; every
+          // other branch (platform, status, groups, attributes, local accounts
+          // and timestamps) stays an independent OR branch so FULLTEXT can
+          // never narrow its coverage.
+          const deviceLikes: SQL[] = [
             like(schema.device.name, pattern),
             like(schema.device.serial, pattern),
             like(schema.device.dmIdentifier, pattern),
@@ -9088,89 +9146,195 @@ const createEnterpriseServiceImpl = ({
             like(schema.device.osEdition, pattern),
             like(schema.device.osBuild, pattern),
           ];
+          const deviceLike = or(...deviceLikes);
+          const normalized = normalizeDeviceSearchText(query);
+
+          if (!deviceLike) return;
+
+          // Group names are a column the table shows. The subquery keeps the
+          // membership lookup in SQL and tenant-scoped by the group row it joins.
+          const groupHits = db
+            .select({ id: schema.groupDevice.deviceId })
+            .from(schema.groupDevice)
+            .innerJoin(
+              schema.enterpriseGroup,
+              eq(schema.groupDevice.groupId, schema.enterpriseGroup.id),
+            )
+            .where(
+              and(
+                eq(schema.enterpriseGroup.organizationId, organizationId),
+                like(schema.enterpriseGroup.name, pattern),
+              ),
+            );
+
+          // Attribute values are visible as extra table columns, and local
+          // account names let an operator find the Mac that owns a shared or
+          // unexpected account.
+          const attributeHits = db
+            .select({ id: schema.deviceAttribute.deviceId })
+            .from(schema.deviceAttribute)
+            .where(
+              and(
+                eq(schema.deviceAttribute.organizationId, organizationId),
+                like(schema.deviceAttribute.value, pattern),
+              ),
+            );
+          const localAccountHits = db
+            .select({ id: schema.deviceLocalAccount.deviceId })
+            .from(schema.deviceLocalAccount)
+            .where(
+              and(
+                eq(schema.deviceLocalAccount.organizationId, organizationId),
+                like(schema.deviceLocalAccount.username, pattern),
+              ),
+            );
+
           // The platform column stores `apple`/`win`/`android` while the table
           // renders `Apple`/`Windows`/`Android`, so "windows" can only match by
           // label. Status values are stored verbatim, where the table shows them.
           const platforms = deviceSearchPlatforms(query);
           const statuses = deviceSearchStatuses(query);
-
-          if (platforms.length > 0) search.push(inArray(schema.device.proto, platforms));
-
-          if (statuses.length > 0) search.push(inArray(schema.device.status, statuses));
-
-          // Group names are a column the table shows. The subquery keeps the
-          // membership lookup in SQL and tenant-scoped by the group row it joins.
-          search.push(
-            inArray(
-              schema.device.id,
-              db
-                .select({ deviceId: schema.groupDevice.deviceId })
-                .from(schema.groupDevice)
-                .innerJoin(
-                  schema.enterpriseGroup,
-                  eq(schema.groupDevice.groupId, schema.enterpriseGroup.id),
-                )
-                .where(
-                  and(
-                    eq(schema.enterpriseGroup.organizationId, organizationId),
-                    like(schema.enterpriseGroup.name, pattern),
-                  ),
-                ),
-            ),
-          );
-
-          // Attribute values are visible as extra table columns, and local
-          // account names let an operator find the Mac that owns a shared or
-          // unexpected account.
-          // oxlint-disable-next-line unicorn/prefer-single-call -- one subquery per searchable column.
-          search.push(
-            inArray(
-              schema.device.id,
-              db
-                .select({ deviceId: schema.deviceAttribute.deviceId })
-                .from(schema.deviceAttribute)
-                .where(
-                  and(
-                    eq(schema.deviceAttribute.organizationId, organizationId),
-                    like(schema.deviceAttribute.value, pattern),
-                  ),
-                ),
-            ),
-            inArray(
-              schema.device.id,
-              db
-                .select({ deviceId: schema.deviceLocalAccount.deviceId })
-                .from(schema.deviceLocalAccount)
-                .where(
-                  and(
-                    eq(schema.deviceLocalAccount.organizationId, organizationId),
-                    like(schema.deviceLocalAccount.username, pattern),
-                  ),
-                ),
-            ),
-          );
+          const platformHits =
+            platforms.length > 0
+              ? db
+                  .select({ id: schema.device.id })
+                  .from(schema.device)
+                  .where(
+                    and(
+                      eq(schema.device.organizationId, organizationId),
+                      inArray(schema.device.proto, platforms),
+                    ),
+                  )
+              : undefined;
+          const statusHits =
+            statuses.length > 0
+              ? db
+                  .select({ id: schema.device.id })
+                  .from(schema.device)
+                  .where(
+                    and(
+                      eq(schema.device.organizationId, organizationId),
+                      inArray(schema.device.status, statuses),
+                    ),
+                  )
+              : undefined;
 
           // Timestamps are stored in UTC. Matching them through `date_format`
           // keeps the search set-based; the helper only returns formats for
           // date-shaped queries, so name/serial searches never touch the column.
           const timestampFormats = deviceSearchTimestampFormats(query);
+          const timestampLike =
+            timestampFormats.length > 0
+              ? or(
+                  ...timestampFormats.flatMap((format) => {
+                    const patternFor = (column: AnyColumn) =>
+                      like(sql`date_format(${column}, ${sql.raw(`'${format}'`)})`, pattern);
 
-          if (timestampFormats.length > 0) {
-            const timestamps = or(
-              ...timestampFormats.flatMap((format) => {
-                const patternFor = (column: AnyColumn) =>
-                  like(sql`date_format(${column}, ${sql.raw(`'${format}'`)})`, pattern);
+                    return [
+                      patternFor(schema.device.lastSeenAt),
+                      patternFor(schema.device.enrolledAt),
+                    ];
+                  }),
+                )
+              : undefined;
+          const timestampHits = timestampLike
+            ? db
+                .select({ id: schema.device.id })
+                .from(schema.device)
+                .where(and(eq(schema.device.organizationId, organizationId), timestampLike))
+            : undefined;
 
-                return [patternFor(schema.device.lastSeenAt), patternFor(schema.device.enrolledAt)];
-              }),
+          const normalizedOrganizationId = normalizeDeviceSearchText(organizationId);
+          const selective =
+            normalized.length >= FULLTEXT_MIN_SEARCH_CHARS &&
+            normalizedOrganizationId.length >= 2 &&
+            (yield* deviceSearchTextIsSelective(
+              organizationId,
+              normalizedOrganizationId,
+              normalized,
+            ));
+
+          if (selective) {
+            // A selective substring term: materialise the (small) union of the
+            // FULLTEXT-verified device columns and the other indexed branches,
+            // then join the matched ids back by primary key. Every branch keeps
+            // its own index; LIKE inside the FULLTEXT branch is the exact
+            // verifier, so punctuation and cross-column adjacency cannot change
+            // the result set.
+            const fullTextHits = db
+              .select({ id: schema.device.id })
+              .from(schema.device)
+              .where(
+                and(
+                  eq(schema.device.organizationId, organizationId),
+                  deviceFullTextMatchCondition(normalizedOrganizationId, normalized),
+                  deviceLike,
+                ),
+              );
+            // Every union branch selects device ids from `device` so the set
+            // operation has one shape; the nested subquery keeps each branch's
+            // own index.
+            const deviceIdBranch = (hits: SQLWrapper) =>
+              db
+                .select({ id: schema.device.id })
+                .from(schema.device)
+                .where(
+                  and(
+                    eq(schema.device.organizationId, organizationId),
+                    inArray(schema.device.id, hits),
+                  ),
+                );
+            // Fixed arity keeps the set-operation types simple; an absent
+            // optional branch becomes a never-matching id predicate.
+            const neverHits = () =>
+              db
+                .select({ id: schema.device.id })
+                .from(schema.device)
+                .where(eq(schema.device.id, "__mattrax_no_search_branch__"));
+            const branch = (hits: SQLWrapper | undefined) =>
+              deviceIdBranch(hits ?? neverHits());
+
+            const branches = [
+              branch(groupHits),
+              branch(attributeHits),
+              branch(localAccountHits),
+              branch(platformHits),
+              branch(statusHits),
+              branch(timestampHits),
+            ];
+            // Chaining keeps the in-memory test builder and the effect driver
+            // on the same path; drizzle's standalone unionAll helper requires
+            // its own select instances.
+            const union = (left: typeof fullTextHits, right: typeof fullTextHits) =>
+              // oxlint-disable-next-line quality/no-chained-type-assertions -- the set-operator result narrows methods but keeps the same selection.
+              left.unionAll(right) as unknown as typeof fullTextHits;
+
+            const hits = branches.reduce(union, fullTextHits);
+
+            const matched = hits.as("device_search_hits");
+
+            conditions.push(
+              inArray(
+                schema.device.id,
+                db.select({ id: matched.id }).from(matched),
+              ),
             );
-
-            if (timestamps) search.push(timestamps);
+          } else {
+            // Broad terms keep the historical plan: the ordered name index can
+            // stop once it has a page, while FULLTEXT would materialise every
+            // match first.
+            conditions.push(
+              or(
+                deviceLike,
+                inArray(schema.device.id, groupHits),
+                inArray(schema.device.id, attributeHits),
+                inArray(schema.device.id, localAccountHits),
+                ...(platformHits ? [inArray(schema.device.id, platformHits)] : []),
+                ...(statusHits ? [inArray(schema.device.id, statusHits)] : []),
+                ...(timestampHits ? [inArray(schema.device.id, timestampHits)] : []),
+              )!,
+            );
           }
-
-          const condition = or(...search);
-
-          if (condition) conditions.push(condition);
         }
       }
 

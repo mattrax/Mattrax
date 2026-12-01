@@ -1,4 +1,4 @@
-import { and, eq, inArray, like } from "drizzle-orm";
+import { and, eq, inArray, like, sql } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import type { EnterpriseDb, EnterpriseSchema } from "@mattrax/enterprise-backend";
 
@@ -41,6 +41,36 @@ export const devicePrefixSearchCondition = (
 
   return inArray(schema.device.id, db.select({ id: matched.id }).from(matched));
 };
+
+/**
+ * The generated `device.search_document` normal form: lower-case and only
+ * `[a-z0-9]`. The migration generates the column with the same rules, so the
+ * FULLTEXT index and the query term agree.
+ */
+export const normalizeDeviceSearchText = (value: string) =>
+  value.toLowerCase().replaceAll(/[^a-z0-9]+/g, "");
+
+/**
+ * FULLTEXT predicate over the generated search document.
+ *
+ * FULLTEXT indexes cannot be tenant-leading, so the normalised organisation
+ * id is a separate indexed column and the boolean query requires its token.
+ * Another tenant's common word therefore cannot inflate this tenant's scan.
+ * The phrase then matches the normalised term; punctuation and case are
+ * already removed.
+ *
+ * The caller must still verify with the original `LIKE '%term%'` predicates:
+ * ngram phrases can also match across concatenated columns, and the generated
+ * column does not preserve separators.
+ *
+ * @internal Exported for the opt-in MySQL parity test; not part of the service
+ * contract.
+ */
+export const deviceFullTextMatchCondition = (
+  normalizedOrganizationId: string,
+  normalized: string,
+): SQL =>
+  sql`match(${sql.identifier("search_org")}, ${sql.identifier("search_document")}) against (${`+${normalizedOrganizationId} +"${normalized}"`} in boolean mode)`;
 
 /**
  * The indexed membership lookup used by invites.

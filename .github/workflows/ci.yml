@@ -310,6 +310,7 @@ jobs:
             packages/enterprise-api/tests/policyDeploymentMysql.test.ts \
             packages/enterprise-api/tests/policyDeploymentHandlerMysql.test.ts \
             packages/enterprise-api/tests/deviceSearchPrefixMysql.test.ts \
+            packages/enterprise-api/tests/deviceFullTextParityMysql.test.ts \
             packages/enterprise-api/tests/invitationsEmailMysql.test.ts \
             packages/enterprise-backend/tests/deploymentIdentity.mysql.test.ts \
             packages/enterprise-backend/tests/passkeyRegistration.mysql.test.ts \
@@ -331,6 +332,7 @@ jobs:
               "policyDeploymentMysql.test.ts",
               "policyDeploymentHandlerMysql.test.ts",
               "deviceSearchPrefixMysql.test.ts",
+              "deviceFullTextParityMysql.test.ts",
               "invitationsEmailMysql.test.ts",
               "deploymentIdentity.mysql.test.ts",
               "passkeyRegistration.mysql.test.ts",

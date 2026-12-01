@@ -170,6 +170,33 @@ describe("device free-text search modes", () => {
     expect(patterns.every((pattern) => !pattern.startsWith("%"))).toBe(true);
   });
 
+  it("uses FULLTEXT for selective substring terms and verifies with LIKE", async () => {
+    const context = makeContext();
+
+    await ids(context, { q: "guild" });
+
+    const sql = context.db.reads
+      .filter((read) => read.table === "device")
+      .map((read) => read.sql)
+      .join("\n");
+
+    expect(sql).toMatch(/against \(/i);
+    expect(sql).toMatch(/"name" like/);
+  });
+
+  it("keeps LIKE for terms below the ngram token size", async () => {
+    const context = makeContext();
+
+    await ids(context, { q: "g" });
+
+    const deviceSql = context.db.reads
+      .filter((read) => read.table === "device")
+      .map((read) => read.sql)
+      .join("\n");
+
+    expect(deviceSql).not.toMatch(/against \(/i);
+  });
+
   it("uses the tenant-leading index columns for a prefix search", async () => {
     const context = makeContext();
 
