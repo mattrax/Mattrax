@@ -39,12 +39,17 @@ describe("NativeSelect", () => {
 
     expect(select).not.toBeNull();
     expect(select?.dataset.slot).toBe("native-select");
-    expect(select?.className).toContain("h-8");
+    expect(select?.className).toContain("h-11");
+    expect(select?.className).toContain("text-base");
+    expect(select?.className).toContain("sm:h-8");
+    expect(select?.className).toContain("sm:text-xs");
     expect(select?.className).toContain("rounded-md");
     expect(select?.className).toContain("border-input");
     expect(select?.className).toContain("bg-card");
     expect(select?.className).toContain("shadow-card");
     expect(select?.className).toContain("focus-visible:ring-3");
+    expect(select?.className).toContain("aria-invalid:border-destructive");
+    expect(select?.className).toContain("aria-invalid:ring-destructive/15");
     // The control itself owns layout classes, with no wrapper that would keep
     // the old width when a settings form asks for an inline select.
     expect(el.firstElementChild).toBe(select);

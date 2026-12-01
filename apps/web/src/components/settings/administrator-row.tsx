@@ -1,4 +1,4 @@
-import { Button, Checkbox } from "@mattrax/ui";
+import { Button, Checkbox, NativeSelect } from "@mattrax/ui";
 import { For, Show } from "solid-js";
 import EntityHoverCard from "~/components/entity-hover-card";
 import Chip from "~/components/settings/status-chip";
@@ -103,8 +103,8 @@ export default function AdministratorRow(props: {
             </Chip>
           }
         >
-          <select
-            class="h-11 w-full rounded-lg border border-input bg-surface px-2.5 text-base text-foreground outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50 sm:h-8 sm:w-auto sm:text-xs"
+          <NativeSelect
+            class="sm:w-auto"
             value={props.roleValue}
             onChange={(event) => props.onRoleChange(event.currentTarget.value)}
             disabled={props.changeRolePending || ownerLocked()}
@@ -124,7 +124,7 @@ export default function AdministratorRow(props: {
                 </option>
               )}
             </For>
-          </select>
+          </NativeSelect>
           <Button
             size="sm"
             class="min-h-11 sm:min-h-0"

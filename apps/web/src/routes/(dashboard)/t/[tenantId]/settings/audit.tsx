@@ -6,7 +6,7 @@ import { Option, Schema } from "effect";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { ErrorText, Panel, QueryError } from "~/components/mdm/common";
 import TimeHoverCard from "~/components/time-hover-card";
-import { Badge, FilterBar, LoadingState } from "@mattrax/ui";
+import { Badge, FilterBar, LoadingState, NativeSelect } from "@mattrax/ui";
 import type { FilterCondition, FilterField } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
 import { Input } from "@mattrax/ui";
@@ -94,11 +94,6 @@ const KNOWN_ACTIONS = [
   "approval.consumed",
   "approval.break_glass_used",
 ];
-
-const auditFieldClass =
-  "h-8 rounded-lg border border-input bg-surface px-2.5 text-xs text-foreground outline-none transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50";
-
-const auditSelectClass = `${auditFieldClass} pr-7`;
 
 const isoDay = (date: Date) => {
   const month = String(date.getMonth() + 1).padStart(2, "0");
@@ -580,29 +575,29 @@ export default function AuditSettingsPage() {
                 onInput={(event) => setActor(event.currentTarget.value)}
                 class="w-50"
               />
-              <select
+              <NativeSelect
+                class="w-auto"
                 aria-label="Filter by action"
                 value={action()}
                 onChange={(event) => setAction(event.currentTarget.value)}
-                class={auditSelectClass}
               >
                 <option value="">Any action</option>
                 {KNOWN_ACTIONS.map((value) => (
                   <option value={value}>{value}</option>
                 ))}
-              </select>
-              <select
+              </NativeSelect>
+              <NativeSelect
+                class="w-auto"
                 aria-label="Filter by time period"
                 value={period()}
                 onChange={(event) => applyPeriod(event.currentTarget.value)}
-                class={auditSelectClass}
               >
                 <option value="">Any time</option>
                 <option value="today">Today</option>
                 <option value="7d">Last 7 days</option>
                 <option value="30d">Last 30 days</option>
                 <option value="custom">Custom range</option>
-              </select>
+              </NativeSelect>
             </div>
           </div>
 

@@ -787,8 +787,8 @@ export default function ManagementSettingsPage() {
                       </p>
                       <label class="flex flex-wrap items-center gap-2">
                         <span class="font-medium text-foreground">New devices enroll as</span>
-                        <select
-                          class="h-8 rounded-md border border-input bg-card px-2 text-xs text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/20 disabled:opacity-50"
+                        <NativeSelect
+                          class="w-auto"
                           aria-label="Android provisioning mode"
                           value={data().provisioningMode}
                           disabled={!writable() || setAndroidProvisioning.isPending}
@@ -808,7 +808,7 @@ export default function ManagementSettingsPage() {
                           </option>
                           <option value="fully-managed">Fully managed (company owned)</option>
                           <option value="dedicated">Dedicated device (no user)</option>
-                        </select>
+                        </NativeSelect>
                       </label>
                       <p class="text-xs leading-relaxed text-subtle-foreground">
                         Applies to enrollment tokens issued from now on. Each device page shows the

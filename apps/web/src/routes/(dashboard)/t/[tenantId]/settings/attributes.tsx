@@ -47,6 +47,15 @@ const sourceOptions: ReadonlyArray<{ value: AttributeSource; label: string }> = 
   { value: "script", label: "Script — the bound script reports the value" },
 ];
 
+/**
+ * Rows written while the removed `directory` source existed have no current
+ * label and cannot be saved back. Display them as manual and normalise them if
+ * edited, so a development database never shows a blank cell or rejects the
+ * next save. Production has no such rows.
+ */
+const sourceLabel = (source: string): string =>
+  sourceLabels[source as AttributeSource] ?? sourceLabels.manual;
+
 type Draft = {
   key: string;
   label: string;
@@ -80,7 +89,7 @@ const draftFromRow = (row: AttributeDefinitionRow): Draft => ({
   options: (row.options ?? []).join(", "),
   required: row.required,
   visibility: row.visibility,
-  source: row.source,
+  source: row.source === "script" ? "script" : "manual",
   scriptId: row.scriptId ?? "",
   scriptOutputKey: row.scriptOutputKey ?? "",
   sortOrder: row.sortOrder,
@@ -361,7 +370,7 @@ export default function AttributeSettingsPage() {
                       </td>
                       <td class="px-3 py-2.5">{typeLabels[row.type]}</td>
                       <td class="px-3 py-2.5">
-                        <Show when={row.source === "script"} fallback={sourceLabels[row.source]}>
+                        <Show when={row.source === "script"} fallback={sourceLabel(row.source)}>
                           <span title={`Output key: ${row.scriptOutputKey ?? row.key}`}>
                             Script · {row.scriptName ?? "unavailable"}
                           </span>

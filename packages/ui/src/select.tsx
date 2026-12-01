@@ -11,6 +11,7 @@ import {
 } from "@ui-sdk/solid/select";
 import { SelectTrigger } from "@ui-sdk/solid/select";
 import { cn } from "./lib/cn";
+import { fieldBase } from "./input";
 import { Check, ChevronDown } from "./icons";
 
 type SelectProps = ComponentProps<typeof SelectPrimitive> & { children?: JSX.Element };
@@ -104,10 +105,10 @@ function SelectChevron() {
 /**
  * The dashboard's one native select.
  *
- * It keeps native keyboard, mobile, autofill and arrow behaviour while
- * matching the Input primitive's height, radius, surface and focus ring. It is
- * a single element, so width and alignment classes apply to the control itself
- * rather than to a wrapper the caller cannot see.
+ * It shares the Input field surface (border, radius, surface, focus ring and
+ * invalid state) and keeps native keyboard, mobile, autofill and arrow
+ * behaviour. It is a single element, so width and alignment classes apply to
+ * the control itself rather than to a wrapper the caller cannot see.
  */
 function NativeSelect(props: ComponentProps<"select">) {
   const [local, others] = splitProps(props, ["class"]);
@@ -115,11 +116,7 @@ function NativeSelect(props: ComponentProps<"select">) {
   return (
     <select
       data-slot="native-select"
-      class={cn(
-        "h-8 w-full rounded-md border border-input bg-card pl-2.5 pr-7 text-xs text-foreground shadow-card outline-none transition duration-150",
-        "hover:border-border-strong focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/20 disabled:cursor-not-allowed disabled:opacity-50",
-        local.class,
-      )}
+      class={cn(fieldBase, "h-11 text-base sm:h-8 sm:text-xs", local.class)}
       {...others}
     />
   );

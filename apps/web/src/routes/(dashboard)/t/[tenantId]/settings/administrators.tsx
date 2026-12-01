@@ -1260,6 +1260,7 @@ export default function AdministratorsSettingsPage() {
             </span>
             <span class="h-4 w-px bg-border" aria-hidden="true" />
             <NativeSelect
+              class="sm:w-auto"
               value={bulkRole()}
               onChange={(event) => setBulkRole(event.currentTarget.value)}
               aria-label="Role for selected administrators"
