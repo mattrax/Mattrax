@@ -280,6 +280,9 @@ jobs:
             sudo service mysql status || true
             exit 1
           fi
+          # The device FULLTEXT migration installs triggers; CI MySQL enables
+          # binary logging, which requires this to create routines as root.
+          mysql -h127.0.0.1 -uroot -proot -e "SET GLOBAL log_bin_trust_function_creators = 1;"
       # Vitest keys its on-disk module cache by source content, so restoring
       # the cache cannot serve a stale transform when a file changes.
       - name: Restore the Vitest module cache
@@ -470,6 +473,9 @@ jobs:
             echo "::error::MySQL did not answer after ${attempt} attempts"
             exit 1
           fi
+          # The device FULLTEXT migration installs triggers; CI MySQL enables
+          # binary logging, which requires this to create routines as root.
+          mysql -h127.0.0.1 -uroot -proot -e "SET GLOBAL log_bin_trust_function_creators = 1;"
           mysql -uroot -proot <<'SQL'
           CREATE DATABASE IF NOT EXISTS mattraxe;
           CREATE USER IF NOT EXISTS 'mattrax'@'%' IDENTIFIED BY 'mattrax';
@@ -708,6 +714,9 @@ jobs:
             echo "MySQL did not answer after ${attempt} attempts"
             exit 1
           fi
+          # The device FULLTEXT migration installs triggers; CI MySQL enables
+          # binary logging, which requires this to create routines as root.
+          mysql -h127.0.0.1 -uroot -proot -e "SET GLOBAL log_bin_trust_function_creators = 1;"
           mysql -uroot -proot <<'SQL'
           CREATE DATABASE IF NOT EXISTS mattraxe;
           CREATE USER IF NOT EXISTS 'mattrax'@'%' IDENTIFIED BY 'mattrax';
