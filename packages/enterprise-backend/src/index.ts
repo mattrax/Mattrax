@@ -888,7 +888,13 @@ export {
   TenantRestoreError,
 } from "./Tenant/tenantRestore.ts";
 
-export { collectTenantStorageUsage, STORAGE_SCAN_MAX_OBJECTS } from "./Tenant/storageUsage.ts";
+export {
+  collectTenantStorageUsage,
+  StorageUsageCache,
+  STORAGE_SCAN_MAX_OBJECTS,
+  STORAGE_USAGE_CACHE_TTL_MS,
+  type StorageUsageCacheOptions,
+} from "./Tenant/storageUsage.ts";
 
 export {
   teardownTenant,

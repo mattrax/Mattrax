@@ -162,6 +162,14 @@ describe("injected R2 service", () => {
     expect(usage.objectCount).toBe(1);
     expect(usage.usedBytes).toBeGreaterThan(0);
 
+    // Reopening storage settings serves the recent scan instead of listing the
+    // whole tenant prefix again; the response still names the scan time.
+    const listCalls = context.storage.lists.length;
+    const cached = await runEffect(context.service.storageUsage(request(headers), tenant.id));
+
+    expect(context.storage.lists).toHaveLength(listCalls);
+    expect(cached.computedAt).toBe(usage.computedAt);
+
     const deletesBefore = context.storage.deletes.length;
 
     await runEffect(context.service.deleteTenant(request(headers), tenant.id));

@@ -20,6 +20,11 @@ export const STORAGE_SCAN_MAX_OBJECTS = 20_000;
 const LARGEST_LIMIT = 8;
 const GROWTH_WINDOW_MS = 30 * 24 * 60 * 60 * 1_000;
 
+/** How long a completed scan is served without touching the bucket again. */
+export const STORAGE_USAGE_CACHE_TTL_MS = 60_000;
+
+const DEFAULT_CACHE_MAX_TENANTS = 1_000;
+
 const categoryForPrefix = (prefix: string): StorageCategoryId => {
   if (prefix.startsWith("a/")) return "applications";
   if (prefix.startsWith("p/")) return "policies";
@@ -44,6 +49,101 @@ type Totals = {
 
 const emptyTotals = (): Totals => ({ bytes: 0, objects: 0, growthBytes: 0, growthObjects: 0 });
 
+export type StorageUsageCacheOptions = {
+  /** Age at which a scan is recomputed. Defaults to STORAGE_USAGE_CACHE_TTL_MS. */
+  readonly ttlMs?: number;
+  /** Oldest-tenant eviction threshold. Defaults to 1,000 tenants. */
+  readonly maxTenants?: number;
+};
+
+/**
+ * Process-local cache of completed storage scans.
+ *
+ * The settings page is opened well before a background scan could finish, so a
+ * scan result is reused for a short window instead of repeating up to 20 R2
+ * list calls per visit. The response's computedAt is the scan time, which is
+ * what the dashboard shows as the snapshot age, so a served snapshot is never
+ * mistaken for a fresh one.
+ *
+ * The cache is per service instance (not a module global) so tests and multiple
+ * deployments cannot observe each other's bucket contents.
+ */
+export class StorageUsageCache {
+  private readonly entries = new Map<string, { usage: StorageUsageResponse; storedAt: number }>();
+  private readonly ttlMs: number;
+  private readonly maxTenants: number;
+
+  constructor(options: StorageUsageCacheOptions = {}) {
+    this.ttlMs =
+      options.ttlMs !== undefined && Number.isFinite(options.ttlMs) && options.ttlMs >= 0
+        ? options.ttlMs
+        : STORAGE_USAGE_CACHE_TTL_MS;
+    this.maxTenants =
+      options.maxTenants !== undefined && options.maxTenants > 0
+        ? Math.floor(options.maxTenants)
+        : DEFAULT_CACHE_MAX_TENANTS;
+  }
+
+  get(organizationId: string, now: Date = new Date()): StorageUsageResponse | undefined {
+    const entry = this.entries.get(organizationId);
+
+    if (!entry) return undefined;
+
+    if (now.getTime() - entry.storedAt >= this.ttlMs) {
+      this.entries.delete(organizationId);
+
+      return undefined;
+    }
+
+    // Refresh insertion order so the eviction policy stays least-recently-used.
+    this.entries.delete(organizationId);
+    this.entries.set(organizationId, entry);
+
+    return entry.usage;
+  }
+
+  set(organizationId: string, usage: StorageUsageResponse, now: Date = new Date()): void {
+    this.entries.delete(organizationId);
+    this.entries.set(organizationId, { usage, storedAt: now.getTime() });
+
+    while (this.entries.size > this.maxTenants) {
+      const oldest = this.entries.keys().next().value;
+
+      if (oldest === undefined) break;
+
+      this.entries.delete(oldest);
+    }
+  }
+
+  clear(): void {
+    this.entries.clear();
+  }
+}
+
+/** Ascending by size, then upload time: the first entry is the weakest of the top few. */
+const compareLargest = (left: StorageObject, right: StorageObject) =>
+  left.bytes - right.bytes || left.uploadedAt.localeCompare(right.uploadedAt);
+
+/**
+ * Keep only the largest LARGEST_LIMIT objects while scanning.
+ *
+ * A tenant can hold tens of thousands of objects; materialising all of them
+ * only to sort and slice eight is the allocation this avoids.
+ */
+const offerLargest = (largest: StorageObject[], object: StorageObject) => {
+  if (largest.length < LARGEST_LIMIT) {
+    largest.push(object);
+    largest.sort(compareLargest);
+
+    return;
+  }
+
+  if (compareLargest(object, largest[0]!) <= 0) return;
+
+  largest[0] = object;
+  largest.sort(compareLargest);
+};
+
 /**
  * Sum the tenant's R2 objects by category and collect the largest few. Keys
  * live under the prefixes owned by the tenant, so listing never touches another
@@ -52,8 +152,13 @@ const emptyTotals = (): Totals => ({ bytes: 0, objects: 0, growthBytes: 0, growt
 export const collectTenantStorageUsage = (
   organizationId: string,
   now: Date = new Date(),
+  cache?: StorageUsageCache,
 ): Effect.Effect<StorageUsageResponse, unknown, R2> =>
   Effect.gen(function* () {
+    const cached = cache?.get(organizationId, now);
+
+    if (cached) return cached;
+
     const bucket = yield* R2;
     const totals = new Map<StorageCategoryId, Totals>(
       categories.map((category) => [category.id, emptyTotals()]),
@@ -91,7 +196,7 @@ export const collectTenantStorageUsage = (
             categoryTotals.growthObjects += 1;
           }
 
-          largest.push({
+          offerLargest(largest, {
             key: object.key,
             ...(fileName ? { fileName } : {}),
             category,
@@ -109,20 +214,22 @@ export const collectTenantStorageUsage = (
       } while (cursor);
     }
 
-    largest.sort((a, b) => b.bytes - a.bytes || b.uploadedAt.localeCompare(a.uploadedAt));
-
     const summaries: StorageCategory[] = categories.map(({ id, label }) => ({
       id,
       label,
       ...totals.get(id)!,
     }));
 
-    return {
+    const usage: StorageUsageResponse = {
       usedBytes: summaries.reduce((sum, category) => sum + category.bytes, 0),
       objectCount: scanned,
       categories: summaries,
-      largest: largest.slice(0, LARGEST_LIMIT),
+      largest: [...largest].reverse(),
       truncated,
       computedAt: now.toISOString(),
     };
+
+    cache?.set(organizationId, usage, now);
+
+    return usage;
   });

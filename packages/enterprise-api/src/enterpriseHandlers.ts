@@ -756,7 +756,11 @@ import {
   windowsMsiInstallPayload,
 } from "@mattrax/enterprise-backend";
 import { AndroidManagement } from "@mattrax/dm-android";
-import { buildTenantExport, collectTenantStorageUsage } from "@mattrax/enterprise-backend";
+import {
+  buildTenantExport,
+  collectTenantStorageUsage,
+  StorageUsageCache,
+} from "@mattrax/enterprise-backend";
 import {
   buildTenantCutover,
   importTenantCutover,
@@ -2520,6 +2524,13 @@ const createEnterpriseServiceImpl = ({
 
   /** Per-device cooldown for force refreshes; survives across requests. */
   const bitlockerForcedSyncAt = new Map<string, number>();
+
+  /**
+   * Recent storage scans, so reopening settings does not repeat up to 20 R2
+   * list calls for a tenant whose bucket has not changed. The response carries
+   * the scan time, so the dashboard can show how old the snapshot is.
+   */
+  const storageUsageCache = new StorageUsageCache();
 
   const entraConsentRevocationTimeoutMs = configuredEntraConsentRevocationTimeoutMs ?? 20_000;
 
@@ -33955,7 +33966,7 @@ const createEnterpriseServiceImpl = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
 
-        return yield* collectTenantStorageUsage(ctx.organization.id);
+        return yield* collectTenantStorageUsage(ctx.organization.id, now(), storageUsageCache);
       }),
     billing: (request, tenantId) =>
       Effect.gen(function* () {
