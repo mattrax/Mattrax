@@ -16555,13 +16555,7 @@ const createEnterpriseServiceImpl = ({
           Effect.gen(function* () {
             // Serialise requests for this tenant. Without the row lock two
             // concurrent owners can both observe no pending row and insert.
-            const [organization] = yield* tx
-              .select({ id: schema.organization.id })
-              .from(schema.organization)
-              .where(eq(schema.organization.id, tenantId))
-              .for("update");
-
-            if (!organization)
+            if (!(yield* lockOrganization(tx, tenantId)))
               return yield* Effect.fail(new EnterpriseNotFound({ message: "Tenant not found" }));
 
             const pendingRows = yield* tx
@@ -16664,13 +16658,7 @@ const createEnterpriseServiceImpl = ({
           Effect.gen(function* () {
             // Lock the tenant so a request and a cancellation for the same
             // tenant cannot interleave, then lock every pending row.
-            const [organization] = yield* tx
-              .select({ id: schema.organization.id })
-              .from(schema.organization)
-              .where(eq(schema.organization.id, tenantId))
-              .for("update");
-
-            if (!organization)
+            if (!(yield* lockOrganization(tx, tenantId)))
               return yield* Effect.fail(new EnterpriseNotFound({ message: "Tenant not found" }));
 
             const pendingRows = yield* tx
@@ -16907,13 +16895,7 @@ const createEnterpriseServiceImpl = ({
           Effect.gen(function* () {
             // One lock per tenant serialises request, accept and cancel, and
             // keeps the owner-count post-condition stable.
-            const [lockedOrganization] = yield* tx
-              .select({ id: schema.organization.id })
-              .from(schema.organization)
-              .where(eq(schema.organization.id, transfer.organizationId))
-              .for("update");
-
-            if (!lockedOrganization)
+            if (!(yield* lockOrganization(tx, transfer.organizationId)))
               return yield* Effect.fail(new EnterpriseNotFound({ message: "Tenant not found" }));
 
             const [current] = yield* tx
