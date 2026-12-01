@@ -124,9 +124,7 @@ describe("maintenance orchestrator", () => {
 
         return {
           result,
-          lines: logs.map((entry) =>
-            typeof entry === "string" ? entry : JSON.stringify(entry),
-          ),
+          lines: logs.map((entry) => (typeof entry === "string" ? entry : JSON.stringify(entry))),
         };
       }).pipe(
         Effect.provide(
@@ -206,6 +204,7 @@ describe("maintenance orchestrator", () => {
       "commands",
       "fleet-migrations",
       "archive-retention",
+      "security-retention",
       "billing-usage",
       "tenant-jobs",
     ]);

@@ -65,6 +65,12 @@ export const rowDeviceHealth = (
     | "domainName"
     | "entraDeviceId"
     | "securityUpdatedAt"
+    | "endpointSecurityProduct"
+    | "endpointSecurityInstalled"
+    | "endpointSecurityRunning"
+    | "endpointSecurityCheckedInAt"
+    | "endpointSecurityLastDetectionAt"
+    | "endpointSecurityLastDetectionSeverity"
   >,
   declarations: ReadonlyArray<{
     readonly identifier?: string;
@@ -83,6 +89,7 @@ export const rowDeviceHealth = (
       readonly hasSecureToken?: boolean | null;
     }> | null;
     readonly localAccountHealthEnabled?: boolean;
+    readonly endpointProtectionRequired?: boolean;
   } = {},
 ) =>
   deriveDeviceHealth({
@@ -104,6 +111,13 @@ export const rowDeviceHealth = (
     domainName: device.domainName,
     entraDeviceId: device.entraDeviceId,
     windowsSecurityReported: device.securityUpdatedAt != null,
+    endpointProtectionRequired: options.endpointProtectionRequired,
+    endpointSecurityReportedAt: device.endpointSecurityCheckedInAt,
+    endpointSecurityInstalled: device.endpointSecurityInstalled,
+    endpointSecurityRunning: device.endpointSecurityRunning,
+    endpointSecurityProduct: device.endpointSecurityProduct,
+    endpointSecurityLastDetectionAt: device.endpointSecurityLastDetectionAt,
+    endpointSecurityLastDetectionSeverity: device.endpointSecurityLastDetectionSeverity,
     lostModeEnabled: options.lostModeEnabled ?? null,
     localAccounts: options.localAccounts ?? null,
     localAccountHealthEnabled: options.localAccountHealthEnabled,
@@ -145,7 +159,7 @@ export const loadDeviceSnapshots = (
 
     // Declarations, installed applications and ADE state are independent
     // reads over the same id set; one wave instead of three sequential ones.
-    const [declarations, applications, awaiting, localAccounts, organizationRow] =
+    const [declarations, applications, awaiting, localAccounts, organizationRow, securityRow] =
       yield* Effect.all(
         [
           queryEffect(
@@ -197,6 +211,13 @@ export const loadDeviceSnapshots = (
               .select({ localAccountHealthEnabled: s.organization.localAccountHealthEnabled })
               .from(s.organization)
               .where(eq(s.organization.id, organizationId))
+              .limit(1),
+          ),
+          queryEffect(
+            db
+              .select({ requireEndpointProtection: s.securitySettings.requireEndpointProtection })
+              .from(s.securitySettings)
+              .where(eq(s.securitySettings.organizationId, organizationId))
               .limit(1),
           ),
         ],
@@ -254,6 +275,7 @@ export const loadDeviceSnapshots = (
           lostModeEnabled: lostModeByDevice.get(row.id) ?? null,
           localAccounts: localAccountsByDevice.get(row.id) ?? null,
           localAccountHealthEnabled: organizationRow[0]?.localAccountHealthEnabled,
+          endpointProtectionRequired: securityRow[0]?.requireEndpointProtection ?? false,
         },
       ),
       applications: applicationsByDevice.get(row.id) ?? [],

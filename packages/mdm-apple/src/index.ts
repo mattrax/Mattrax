@@ -1357,6 +1357,12 @@ const updateInventoryFromStatus = (
       .from(s.deviceDeclaration)
       .where(eq(s.deviceDeclaration.deviceId, deviceId));
 
+    const [securitySettingsRow] = yield* db
+      .select({ requireEndpointProtection: s.securitySettings.requireEndpointProtection })
+      .from(s.securitySettings)
+      .where(eq(s.securitySettings.organizationId, organizationId))
+      .limit(1);
+
     const healthInput = (
       device: typeof s.device.$inferSelect,
       declarations: ReadonlyArray<typeof s.deviceDeclaration.$inferSelect>,
@@ -1380,6 +1386,13 @@ const updateInventoryFromStatus = (
       managementApps: Option.getOrUndefined(
         Schema.decodeUnknownOption(Schema.Array(DeviceHealthManagementApp))(device.managementApps),
       ),
+      endpointProtectionRequired: securitySettingsRow?.requireEndpointProtection ?? false,
+      endpointSecurityReportedAt: device.endpointSecurityCheckedInAt,
+      endpointSecurityInstalled: device.endpointSecurityInstalled,
+      endpointSecurityRunning: device.endpointSecurityRunning,
+      endpointSecurityProduct: device.endpointSecurityProduct,
+      endpointSecurityLastDetectionAt: device.endpointSecurityLastDetectionAt,
+      endpointSecurityLastDetectionSeverity: device.endpointSecurityLastDetectionSeverity,
     });
 
     const previousHealth = deviceBefore

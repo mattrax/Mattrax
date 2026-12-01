@@ -1,0 +1,379 @@
+import { Effect, Layer } from "effect";
+import { FetchHttpClient } from "effect/http";
+import { describe, expect, it } from "vitest";
+import { WebhookDestinationPolicyTest } from "@mattrax/mdm-core/testing";
+import { makeEmailTransport } from "@mattrax/email";
+import { sealSecret } from "@mattrax/crypto";
+import { pruneSecurityEventsForOrganization, recordSecurityReport } from "@mattrax/enterprise-core";
+import {
+  createSecurityProvider,
+  deviceSecurity,
+  ingestSecurityWebhook,
+  notifySecuritySignals,
+  securityOverview,
+} from "../src/Security/endpointSecurity.ts";
+import { makeDb, runEffect } from "./helpers.js";
+
+const now = new Date("2026-12-01T12:00:00.000Z");
+
+const organization = (id: string) => ({
+  id,
+  name: id,
+  displayName: id,
+  supportEmail: null,
+});
+
+const device = (id: string, organizationId: string) => ({
+  id,
+  organizationId,
+  proto: "apple" as const,
+  status: "enrolled" as const,
+  name: "MacBook",
+  osEdition: "macOS",
+});
+
+const settings = (
+  organizationId: string,
+  overrides: Record<string, string | number | boolean | null> = {},
+) => ({
+  organizationId,
+  requireEndpointProtection: true,
+  retentionDays: 90,
+  notificationEmails: ["security@example.com"],
+  createdByAccountId: null,
+  updatedByAccountId: null,
+  createdAt: now,
+  updatedAt: now,
+  ...overrides,
+});
+
+const providerRow = (overrides: Record<string, string | number | boolean | null> = {}) => ({
+  id: "sec_1",
+  organizationId: "org-1",
+  kind: "jamf-protect" as const,
+  name: "Jamf Protect",
+  status: "active" as const,
+  credentialSealed: null,
+  credentialSuffix: null,
+  ingestTokenHash: null,
+  ingestTokenSuffix: null,
+  pollUrl: null,
+  lastReportAt: now,
+  lastError: null,
+  enabled: true,
+  createdByAccountId: null,
+  createdAt: now,
+  updatedAt: now,
+  ...overrides,
+});
+
+const event = (overrides: Record<string, string | number | boolean | null> = {}) => ({
+  externalId: "det-1",
+  threatName: "OSX.Evil",
+  path: "/Applications/Evil.app",
+  action: "quarantined" as const,
+  severity: "critical" as const,
+  occurredAt: "2026-12-01T11:59:00.000Z",
+  ...overrides,
+});
+
+const sha256Hex = async (value: string) => {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+};
+
+describe("endpoint security ingestion", () => {
+  it("stores agent state and dedupes a repeated detection", async () => {
+    const db = makeDb({
+      organization: [organization("org-1")],
+      device: [device("device-1", "org-1")],
+      security_settings: [settings("org-1")],
+    });
+
+    const first = await runEffect(
+      recordSecurityReport({
+        db,
+        organizationId: "org-1",
+        deviceId: "device-1",
+        platform: "apple",
+        agent: { product: "Jamf Protect", version: "2.1", installed: true, running: true },
+        events: [event()],
+        providerKind: "mattrax-agent",
+        now,
+      }),
+    );
+
+    expect(first).toMatchObject({ accepted: 1, duplicates: 0, rejected: 0, posture: "threat" });
+    expect(db.store.security_agent).toHaveLength(1);
+    expect(db.store.security_event).toHaveLength(1);
+    expect(db.store.device![0]).toMatchObject({
+      endpointSecurityProduct: "Jamf Protect",
+      endpointSecurityInstalled: true,
+      endpointSecurityRunning: true,
+      endpointSecurityLastDetectionSeverity: "critical",
+    });
+
+    const second = await runEffect(
+      recordSecurityReport({
+        db,
+        organizationId: "org-1",
+        deviceId: "device-1",
+        platform: "apple",
+        agent: { product: "Jamf Protect", version: "2.2", installed: true, running: true },
+        events: [event()],
+        providerKind: "mattrax-agent",
+        now: new Date(now.getTime() + 60_000),
+      }),
+    );
+
+    expect(second).toMatchObject({ accepted: 0, duplicates: 1, rejected: 0 });
+    expect(db.store.security_event).toHaveLength(1);
+    expect(db.store.security_event![0]).toMatchObject({ occurrenceCount: 2 });
+  });
+
+  it("records valid events and rejects malformed ones without losing the agent report", async () => {
+    const db = makeDb({
+      organization: [organization("org-1")],
+      device: [device("device-1", "org-1")],
+      security_settings: [settings("org-1")],
+    });
+
+    const result = await runEffect(
+      recordSecurityReport({
+        db,
+        organizationId: "org-1",
+        deviceId: "device-1",
+        platform: "apple",
+        agent: { product: "Jamf Protect", installed: false, running: false },
+        events: [event({ threatName: "   " }), event({ externalId: "det-2" })],
+        providerKind: "mattrax-agent",
+        now,
+      }),
+    );
+
+    expect(result).toMatchObject({ accepted: 1, rejected: 1 });
+    expect(db.store.security_agent![0]).toMatchObject({ installed: false, running: false });
+    expect(db.store.security_event).toHaveLength(1);
+  });
+
+  it("scopes a provider webhook to its tenant and rejects another tenant's device", async () => {
+    const token = "secwh_test_token";
+    const db = makeDb({
+      organization: [organization("org-1"), organization("org-2")],
+      device: [device("device-1", "org-1"), device("device-2", "org-2")],
+      security_settings: [settings("org-1"), settings("org-2")],
+      security_provider: [providerRow({ ingestTokenHash: await sha256Hex(token) })],
+    });
+
+    const result = await runEffect(
+      ingestSecurityWebhook({
+        db,
+        token,
+        payload: { deviceId: "device-2", events: [event()] },
+        now,
+      }),
+    );
+
+    expect(result).toEqual({ ok: false, reason: "device_not_found" });
+    expect(db.store.security_event ?? []).toHaveLength(0);
+
+    const accepted = await runEffect(
+      ingestSecurityWebhook({
+        db,
+        token,
+        payload: {
+          deviceId: "device-1",
+          agent: { product: "Jamf Protect", installed: true, running: true },
+          events: [event()],
+        },
+        now,
+      }),
+    );
+
+    expect(accepted).toMatchObject({ ok: true, accepted: 1 });
+    expect(db.store.security_event![0]).toMatchObject({
+      organizationId: "org-1",
+      deviceId: "device-1",
+    });
+  });
+
+  it("counts unprotected devices and exposes the device card", async () => {
+    const db = makeDb({
+      organization: [organization("org-1")],
+      device: [device("device-1", "org-1"), device("device-2", "org-1")],
+      security_settings: [settings("org-1")],
+      security_agent: [
+        {
+          deviceId: "device-1",
+          organizationId: "org-1",
+          platform: "apple",
+          product: "Jamf Protect",
+          version: "2.1",
+          installed: true,
+          running: true,
+          source: "mattrax-agent",
+          lastCheckInAt: now,
+          lastDetectionAt: null,
+          lastDetectionSeverity: null,
+          notifiedUnhealthyAt: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+    });
+
+    const overview = await runEffect(securityOverview({ db, organizationId: "org-1", now }));
+
+    expect(overview.counts).toMatchObject({ total: 2, protected: 1, unprotected: 1 });
+    expect(overview.unprotectedDevices[0]).toMatchObject({ id: "device-2" });
+
+    const card = await runEffect(
+      deviceSecurity({ db, organizationId: "org-1", deviceId: "device-1", now }),
+    );
+
+    expect(card).toMatchObject({ posture: "protected", required: true });
+  });
+
+  it("creates a provider and returns its ingest token once", async () => {
+    const db = makeDb({
+      organization: [organization("org-1")],
+      device: [],
+      security_settings: [settings("org-1")],
+      security_provider: [],
+    });
+
+    const created = await runEffect(
+      createSecurityProvider({
+        db,
+        organizationId: "org-1",
+        accountId: "account-1",
+        authSecret: "a".repeat(32),
+        payload: { kind: "jamf-protect", name: "Jamf Protect" },
+        now,
+      }),
+    );
+
+    expect("id" in created && created.ingestToken).toBeTruthy();
+    expect(db.store.security_provider).toHaveLength(1);
+    expect(db.store.security_provider![0]).toMatchObject({
+      name: "Jamf Protect",
+      ingestTokenHash: await sha256Hex((created as { ingestToken: string }).ingestToken),
+    });
+  });
+
+  it("prunes detections beyond the tenant's retention window", async () => {
+    const db = makeDb({
+      organization: [organization("org-1")],
+      security_event: [
+        {
+          id: "sev_old",
+          organizationId: "org-1",
+          deviceId: "device-1",
+          providerId: null,
+          providerKind: "mattrax-agent",
+          dedupeKey: "old",
+          externalId: null,
+          threatName: "Old",
+          path: null,
+          action: "blocked",
+          severity: "low",
+          occurredAt: new Date("2026-01-01T00:00:00.000Z"),
+          receivedAt: new Date("2026-01-01T00:00:00.000Z"),
+          product: null,
+          productVersion: null,
+          detail: null,
+          occurrenceCount: 1,
+          notifiedAt: now,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+    });
+
+    const deleted = await runEffect(
+      pruneSecurityEventsForOrganization({
+        db,
+        organizationId: "org-1",
+        retentionDays: 30,
+        now,
+      }),
+    );
+
+    expect(deleted).toBe(1);
+    expect(db.store.security_event ?? []).toHaveLength(0);
+  });
+
+  it("delivers one webhook and email per new detection", async () => {
+    const deliveries: Array<{ url: string; body: string }> = [];
+    const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      deliveries.push({ url: String(input), body: String(init?.body ?? "") });
+
+      return new Response("ok", { status: 200 });
+    }) as typeof globalThis.fetch;
+    const transport = FetchHttpClient.layer.pipe(
+      Layer.provide(Layer.succeed(FetchHttpClient.Fetch, fakeFetch)),
+    );
+    const db = makeDb({
+      organization: [organization("org-1")],
+      device: [device("device-1", "org-1")],
+      security_settings: [settings("org-1")],
+      security_event: [
+        {
+          id: "sev_1",
+          organizationId: "org-1",
+          deviceId: "device-1",
+          providerId: null,
+          providerKind: "mattrax-agent",
+          dedupeKey: "det-1",
+          externalId: "det-1",
+          threatName: "OSX.Evil",
+          path: "/Applications/Evil.app",
+          action: "quarantined",
+          severity: "critical",
+          occurredAt: now,
+          receivedAt: now,
+          product: "Jamf Protect",
+          productVersion: "2.1",
+          detail: null,
+          occurrenceCount: 1,
+          notifiedAt: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+      webhook_endpoint: [
+        {
+          id: "wh_1",
+          organizationId: "org-1",
+          url: "https://hooks.example.com/mattrax",
+          secret: await sealSecret("a".repeat(32), "whsec_test"),
+          secretPrefix: "test",
+          description: null,
+          eventFilters: [],
+          enabled: true,
+          lastDeliveryAt: null,
+          lastDeliveryStatus: null,
+          consecutiveFailures: 0,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+    });
+
+    const result = await runEffect(
+      notifySecuritySignals({
+        db,
+        authSecret: "a".repeat(32),
+        email: makeEmailTransport(async () => {}),
+        now,
+      }).pipe(Effect.provide(Layer.merge(transport, WebhookDestinationPolicyTest))),
+    );
+
+    expect(result).toEqual({ detections: 1, unhealthy: 0 });
+    expect(deliveries).toHaveLength(1);
+    expect(JSON.parse(deliveries[0]!.body).type).toBe("security.threat_detected");
+    expect(db.store.security_event![0]).toMatchObject({ notifiedAt: now });
+    expect(db.store.email_outbox).toHaveLength(1);
+  });
+});

@@ -1,3 +1,22 @@
+export {
+  createSecurityProvider,
+  deleteSecurityProvider,
+  deviceSecurity,
+  getSecuritySettings,
+  ingestSecurityWebhook,
+  listSecurityEvents,
+  notifySecuritySignals,
+  securityAgentInfoFor,
+  securityOverview,
+  securityProviderInfo,
+  updateSecurityProvider,
+  updateSecuritySettings,
+} from "./Security/endpointSecurity.ts";
+
+export type { SecurityIngestOutcome } from "./Security/endpointSecurity.ts";
+
+export { securityThreatEmail, securityAgentUnhealthyEmail } from "./Mail/securityEmail.ts";
+
 export { billingEntitlementRoutes } from "./billingEntitlement.ts";
 export type { BillingEntitlementConfig } from "./billingEntitlement.ts";
 

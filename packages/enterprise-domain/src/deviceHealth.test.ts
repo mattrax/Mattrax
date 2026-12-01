@@ -381,3 +381,77 @@ describe("Lost Mode and local-account health", () => {
     expect(codes(optedOut)).toEqual([]);
   });
 });
+
+describe("endpoint protection health", () => {
+  const mac = (overrides: Partial<DeviceHealthInput> = {}) =>
+    deriveDeviceHealth({
+      proto: "apple",
+      status: "enrolled",
+      lastSeenAt: now,
+      osEdition: "macOS 15.1",
+      now,
+      ...overrides,
+    });
+
+  const codes = (summary: ReturnType<typeof deriveDeviceHealth>) =>
+    summary.reasons.map((reason) => reason.code);
+
+  it("only flags a missing agent when the tenant requires protection", () => {
+    expect(codes(mac({ endpointProtectionRequired: true }))).toContain(
+      "endpoint_protection_missing",
+    );
+    expect(codes(mac({ endpointProtectionRequired: false }))).not.toContain(
+      "endpoint_protection_missing",
+    );
+  });
+
+  it("flags an installed but stopped agent and names the product", () => {
+    const summary = mac({
+      endpointProtectionRequired: true,
+      endpointSecurityReportedAt: now,
+      endpointSecurityInstalled: true,
+      endpointSecurityRunning: false,
+      endpointSecurityProduct: "Jamf Protect",
+    });
+
+    expect(codes(summary)).toContain("endpoint_protection_stopped");
+    expect(
+      summary.reasons.find((reason) => reason.code === "endpoint_protection_stopped")?.label,
+    ).toContain("Jamf Protect");
+  });
+
+  it("treats a stale report as missing and does not claim it is running", () => {
+    const summary = mac({
+      endpointProtectionRequired: true,
+      endpointSecurityReportedAt: daysAgo(30),
+      endpointSecurityInstalled: true,
+      endpointSecurityRunning: true,
+    });
+
+    expect(codes(summary)).toContain("endpoint_protection_missing");
+    expect(codes(summary)).not.toContain("endpoint_protection_stopped");
+  });
+
+  it("makes a recent critical detection critical health", () => {
+    const summary = mac({
+      endpointSecurityReportedAt: now,
+      endpointSecurityInstalled: true,
+      endpointSecurityRunning: true,
+      endpointSecurityLastDetectionAt: daysAgo(1),
+      endpointSecurityLastDetectionSeverity: "critical",
+    });
+
+    expect(codes(summary)).toContain("endpoint_threat_detected");
+    expect(summary.level).toBe("critical");
+
+    const old = mac({
+      endpointSecurityReportedAt: now,
+      endpointSecurityInstalled: true,
+      endpointSecurityRunning: true,
+      endpointSecurityLastDetectionAt: daysAgo(30),
+      endpointSecurityLastDetectionSeverity: "critical",
+    });
+
+    expect(codes(old)).not.toContain("endpoint_threat_detected");
+  });
+});

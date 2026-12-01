@@ -37,6 +37,8 @@ export * from "./scripts.ts";
 
 export * from "./restrictedSoftware.ts";
 
+export * from "./endpointSecurity.ts";
+
 export * from "./fleetMigration.ts";
 
 export * from "./dynamicGroups.ts";

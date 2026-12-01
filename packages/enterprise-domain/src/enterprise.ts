@@ -48,6 +48,8 @@ export * from "./entityQuery.js";
 
 export * from "./Android.js";
 
+export * from "./endpointSecurity.js";
+
 export * from "./Apple.js";
 
 export * from "./Enrollment.js";
