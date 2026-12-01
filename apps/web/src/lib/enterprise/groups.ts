@@ -107,8 +107,12 @@ export const createGroupsClient = () => ({
         },
         payload: {
           ...header,
-          directoryGroupId:
-            directoryGroupId == null ? directoryGroupId : GroupId.fromParam(directoryGroupId),
+          ...(directoryGroupId === undefined
+            ? {}
+            : {
+                directoryGroupId:
+                  directoryGroupId === null ? null : GroupId.fromParam(directoryGroupId),
+              }),
           ...(membership === undefined
             ? {}
             : {

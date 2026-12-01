@@ -26654,55 +26654,10 @@ const createEnterpriseServiceImpl = ({
     saveGroup: (request, tenantId, groupId, payload) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
-        const existing = yield* assertTenantGroup(ctx.organization.id, groupId);
 
         const body = payload;
         const membership = body.membership;
         const precondition = yield* preconditionFromRequest(request, body.expectedUpdatedAt);
-
-        const kind = body.kind ?? existing.kind ?? "manual";
-
-        const rules =
-          kind === "dynamic"
-            ? body.rules !== undefined
-              ? body.rules
-              : (Option.getOrUndefined(
-                  Schema.decodeUnknownOption(Schema.NullOr(DynamicGroupRules))(existing.rules),
-                ) ?? null)
-            : null;
-
-        if (kind === "dynamic") {
-          const problem = dynamicGroupRulesProblem(rules);
-
-          if (problem) return yield* Effect.fail(new EnterpriseBadRequest({ message: problem }));
-
-          yield* assertDynamicGroupReferences(ctx.organization.id, groupId, rules);
-        } else if (body.rules != null) {
-          return yield* Effect.fail(
-            new EnterpriseBadRequest({ message: "Manual groups do not accept membership rules" }),
-          );
-        }
-
-        const directoryGroupId =
-          body.directoryGroupId === undefined
-            ? (existing.directoryGroupId ?? null)
-            : body.directoryGroupId?.trim() || null;
-
-        if (body.directoryGroupId !== undefined && directoryGroupId) {
-          if (kind === "dynamic")
-            return yield* Effect.fail(
-              new EnterpriseBadRequest({
-                message: "A linked directory group cannot also use dynamic rules",
-              }),
-            );
-
-          yield* assertTenantUserGroups(ctx.organization.id, [directoryGroupId]);
-          yield* assertDirectoryLinkAvailable(ctx.organization.id, directoryGroupId, groupId);
-        }
-
-        // Switching a linked group to dynamic rules must unlink it first; a
-        // dynamic group cannot also derive membership from a directory group.
-        const nextDirectoryGroupId = kind === "dynamic" ? null : directoryGroupId;
 
         const assignPolicies = assignmentRefs(membership?.assign?.policies);
         const unassignPolicies = assignmentRefs(membership?.unassign?.policies);
@@ -26715,7 +26670,7 @@ const createEnterpriseServiceImpl = ({
 
         const membershipTargetsChanged =
           (membership?.assign?.devices?.length ?? 0) +
-            (assignPolicies.length ?? 0) +
+            assignPolicies.length +
             assignChildGroups.length +
             (membership?.unassign?.devices?.length ?? 0) +
             unassignPolicies.length +
@@ -26735,100 +26690,29 @@ const createEnterpriseServiceImpl = ({
         // propagation tail.
         if (headerFields.length === 0 && !membershipTargetsChanged) return ok;
 
-        if (membershipTargetsChanged) {
-          // A dynamic or linked group derives device membership; an explicit
-          // device delta would contradict the next recompute.
-          if (
-            (kind === "dynamic" || nextDirectoryGroupId) &&
-            ((membership?.assign?.devices?.length ?? 0) > 0 ||
-              (membership?.unassign?.devices?.length ?? 0) > 0)
-          )
-            return yield* Effect.fail(
-              new EnterpriseBadRequest({
-                message: nextDirectoryGroupId
-                  ? "Linked directory group device membership is derived from directory membership"
-                  : "Dynamic group device membership is controlled by its rules",
-              }),
-            );
+        const directDeviceIds = [
+          ...(membership?.assign?.devices ?? []),
+          ...(membership?.unassign?.devices ?? []),
+          ...excludeDevices,
+          ...unexcludeDevices,
+        ];
 
-          yield* assertTenantDevices(ctx.organization.id, [
-            ...(membership?.assign?.devices ?? []),
-            ...(membership?.unassign?.devices ?? []),
-            ...excludeDevices,
-            ...unexcludeDevices,
-          ]);
-          yield* assertTenantPolicies(ctx.organization.id, [
-            ...assignPolicies.map((assignment) => assignment.id),
-            ...unassignPolicies.map((assignment) => assignment.id),
-          ]);
-          yield* assertTenantUsers(ctx.organization.id, [...excludeUsers, ...unexcludeUsers]);
-          yield* assertTenantGroups(ctx.organization.id, unassignChildGroups);
-          yield* assertNestableGroups(ctx.organization.id, groupId, assignChildGroups);
-        }
-
-        // An excluded device cannot be re-added by a stale checkbox: the
-        // operator has to remove the exclusion first. Read the current rows so
-        // an invalid save fails before the transaction opens.
-        if ((membership?.assign?.devices?.length ?? 0) > 0) {
-          const currentExclusions = yield* db
-            .select({
-              target: schema.groupExclusion.target,
-              targetId: schema.groupExclusion.targetId,
-            })
-            .from(schema.groupExclusion)
-            .where(eq(schema.groupExclusion.groupId, groupId));
-
-          const excludedDeviceIds = new Set(
-            currentExclusions
-              .filter((exclusion) => exclusion.target === "device")
-              .map((exclusion) => exclusion.targetId),
-          );
-
-          const blocked = (membership?.assign?.devices ?? []).filter((deviceId) =>
-            excludedDeviceIds.has(deviceId),
-          );
-
-          if (blocked.length > 0)
-            return yield* Effect.fail(
-              new EnterpriseBadRequest({
-                message:
-                  "One or more devices are excluded from this group. Remove the exclusion before assigning them.",
-              }),
-            );
-        }
-
-        const wasDynamic = existing.kind === "dynamic";
-        const wasLinked = Boolean(existing.directoryGroupId);
-
-        const existingRules =
-          Option.getOrUndefined(
-            Schema.decodeUnknownOption(Schema.NullOr(DynamicGroupRules))(existing.rules),
-          ) ?? null;
-
-        // Only kind, rules and the directory link derive membership. Name and
-        // notes are labels, so a metadata save must not recompute the graph or
-        // wake devices. A metadata-only save deliberately does not repair stale
-        // derived rows: a mode/rule/link change or a sync owns that.
-        const membershipChanged =
-          kind !== (existing.kind ?? "manual") ||
-          nextDirectoryGroupId !== (existing.directoryGroupId ?? null) ||
-          (kind === "dynamic" && JSON.stringify(rules) !== JSON.stringify(existingRules));
-
-        const recompute = membershipChanged || membershipTargetsChanged;
-
-        // Enclosing groups inherit this group's devices, so a mode change can
-        // move a parent's membership without touching the parent itself.
-        const affectedIds = recompute ? yield* affectedGroupIds(ctx.organization.id, groupId) : [];
-
-        // Capture the old membership so devices that lose the group are woken
-        // too. A linked group can gain or lose every member here without any
-        // device check-in.
-        const beforeDevices = recompute ? yield* applePush.deviceIdsInGroups([...affectedIds]) : [];
+        // The device set is only needed when a policy, child group or user
+        // exclusion moves, or when the header itself derives membership. A
+        // device-only delta wakes just the devices named in the request.
+        const inheritedDelivery =
+          assignPolicies.length > 0 ||
+          unassignPolicies.length > 0 ||
+          assignChildGroups.length > 0 ||
+          unassignChildGroups.length > 0 ||
+          excludeUsers.length > 0 ||
+          unexcludeUsers.length > 0;
 
         const outcome = yield* db.transaction((tx) =>
           Effect.gen(function* () {
-            // Lock the row, compare the loaded version, then write the header
-            // and every membership delta through the same transaction.
+            // Every written header column is derived from the locked row.
+            // Reading them before the lock could let a membership-only save
+            // revert a concurrent kind/rule/link edit.
             const [current] = yield* tx
               .select()
               .from(schema.enterpriseGroup)
@@ -26846,22 +26730,167 @@ const createEnterpriseServiceImpl = ({
             if (!updatedAtSatisfiesPrecondition(current.updatedAt, precondition))
               return { stale: true as const, current };
 
-            yield* tx
-              .update(schema.enterpriseGroup)
-              .set({
-                name: body.name?.trim() ?? current.name,
-                notes: body.notes === undefined ? current.notes : body.notes,
-                kind,
-                rules,
-                directoryGroupId: nextDirectoryGroupId,
-                updatedAt: now(),
-              })
-              .where(
-                and(
-                  eq(schema.enterpriseGroup.id, groupId),
-                  eq(schema.enterpriseGroup.organizationId, ctx.organization.id),
-                ),
+            const currentKind = current.kind ?? "manual";
+            const kind = body.kind ?? currentKind;
+
+            const currentRules =
+              Option.getOrUndefined(
+                Schema.decodeUnknownOption(Schema.NullOr(DynamicGroupRules))(current.rules),
+              ) ?? null;
+
+            const rules =
+              kind === "dynamic" ? (body.rules !== undefined ? body.rules : currentRules) : null;
+
+            if (kind === "dynamic") {
+              const problem = dynamicGroupRulesProblem(rules);
+
+              if (problem)
+                return yield* Effect.fail(new EnterpriseBadRequest({ message: problem }));
+
+              yield* assertDynamicGroupReferences(ctx.organization.id, groupId, rules);
+            } else if (body.rules != null) {
+              return yield* Effect.fail(
+                new EnterpriseBadRequest({
+                  message: "Manual groups do not accept membership rules",
+                }),
               );
+            }
+
+            const currentDirectoryGroupId = current.directoryGroupId ?? null;
+
+            const directoryGroupId =
+              body.directoryGroupId === undefined
+                ? currentDirectoryGroupId
+                : body.directoryGroupId?.trim() || null;
+
+            if (body.directoryGroupId !== undefined && directoryGroupId) {
+              if (kind === "dynamic")
+                return yield* Effect.fail(
+                  new EnterpriseBadRequest({
+                    message: "A linked directory group cannot also use dynamic rules",
+                  }),
+                );
+
+              yield* assertTenantUserGroups(ctx.organization.id, [directoryGroupId]);
+              yield* assertDirectoryLinkAvailable(ctx.organization.id, directoryGroupId, groupId);
+            }
+
+            // Switching a linked group to dynamic rules must unlink it first; a
+            // dynamic group cannot also derive membership from a directory group.
+            const nextDirectoryGroupId = kind === "dynamic" ? null : directoryGroupId;
+
+            if (membershipTargetsChanged) {
+              // A dynamic or linked group derives device membership; an explicit
+              // device delta would contradict the next recompute.
+              if (
+                (kind === "dynamic" || nextDirectoryGroupId) &&
+                ((membership?.assign?.devices?.length ?? 0) > 0 ||
+                  (membership?.unassign?.devices?.length ?? 0) > 0)
+              )
+                return yield* Effect.fail(
+                  new EnterpriseBadRequest({
+                    message: nextDirectoryGroupId
+                      ? "Linked directory group device membership is derived from directory membership"
+                      : "Dynamic group device membership is controlled by its rules",
+                  }),
+                );
+
+              yield* assertTenantDevices(ctx.organization.id, [
+                ...(membership?.assign?.devices ?? []),
+                ...(membership?.unassign?.devices ?? []),
+                ...excludeDevices,
+                ...unexcludeDevices,
+              ]);
+              yield* assertTenantPolicies(ctx.organization.id, [
+                ...assignPolicies.map((assignment) => assignment.id),
+                ...unassignPolicies.map((assignment) => assignment.id),
+              ]);
+              yield* assertTenantUsers(ctx.organization.id, [...excludeUsers, ...unexcludeUsers]);
+              yield* assertTenantGroups(ctx.organization.id, unassignChildGroups);
+              yield* assertNestableGroups(ctx.organization.id, groupId, assignChildGroups);
+            }
+
+            // An excluded device cannot be re-added by a stale checkbox: the
+            // operator has to remove the exclusion first.
+            if ((membership?.assign?.devices?.length ?? 0) > 0) {
+              const currentExclusions = yield* tx
+                .select({
+                  target: schema.groupExclusion.target,
+                  targetId: schema.groupExclusion.targetId,
+                })
+                .from(schema.groupExclusion)
+                .where(eq(schema.groupExclusion.groupId, groupId));
+
+              const excludedDeviceIds = new Set(
+                currentExclusions
+                  .filter((exclusion) => exclusion.target === "device")
+                  .map((exclusion) => exclusion.targetId),
+              );
+
+              const blocked = (membership?.assign?.devices ?? []).filter((deviceId) =>
+                excludedDeviceIds.has(deviceId),
+              );
+
+              if (blocked.length > 0)
+                return yield* Effect.fail(
+                  new EnterpriseBadRequest({
+                    message:
+                      "One or more devices are excluded from this group. Remove the exclusion before assigning them.",
+                  }),
+                );
+            }
+
+            const wasDynamic = currentKind === "dynamic";
+            const wasLinked = Boolean(current.directoryGroupId);
+
+            // Only kind, rules and the directory link derive membership. Name and
+            // notes are labels, so a metadata save must not recompute the graph or
+            // wake devices. A metadata-only save deliberately does not repair stale
+            // derived rows: a mode/rule/link change or a sync owns that.
+            const membershipChanged =
+              kind !== currentKind ||
+              nextDirectoryGroupId !== currentDirectoryGroupId ||
+              (kind === "dynamic" && JSON.stringify(rules) !== JSON.stringify(currentRules));
+
+            const recompute = membershipChanged || membershipTargetsChanged;
+
+            // Enclosing groups inherit this group's devices, so a mode change can
+            // move a parent's membership without touching the parent itself.
+            const affectedIds = recompute
+              ? yield* affectedGroupIds(ctx.organization.id, groupId)
+              : [];
+
+            // A header-derived membership change moves the whole chain; a
+            // policy/child/user-exclusion delta does too. A device-only delta
+            // only wakes the named devices.
+            const needsInheritedSet = inheritedDelivery || membershipChanged;
+
+            // Capture the old membership before any write so devices that lose
+            // the group are woken too.
+            const beforeDevices =
+              needsInheritedSet && affectedIds.length > 0
+                ? yield* applePush.deviceIdsInGroups([...affectedIds])
+                : [];
+
+            // A membership-only save must not bump the row version: an open
+            // editor in another tab would otherwise see a manufactured 412.
+            if (headerFields.length > 0)
+              yield* tx
+                .update(schema.enterpriseGroup)
+                .set({
+                  name: body.name?.trim() ?? current.name,
+                  notes: body.notes === undefined ? current.notes : body.notes,
+                  kind,
+                  rules,
+                  directoryGroupId: nextDirectoryGroupId,
+                  updatedAt: now(),
+                })
+                .where(
+                  and(
+                    eq(schema.enterpriseGroup.id, groupId),
+                    eq(schema.enterpriseGroup.organizationId, ctx.organization.id),
+                  ),
+                );
 
             if (membership?.assign?.devices?.length)
               yield* tx
@@ -27065,7 +27094,13 @@ const createEnterpriseServiceImpl = ({
                 tx,
               );
 
-            return { ok: true as const, current };
+            return {
+              ok: true as const,
+              recomputed: recompute,
+              inheritedDelivery: needsInheritedSet,
+              affectedIds,
+              beforeDevices,
+            };
           }),
         );
 
@@ -27095,17 +27130,21 @@ const createEnterpriseServiceImpl = ({
             }),
           );
 
-        // Delivery runs after the transaction. Membership has already been
-        // recomputed from the final state; a failed push is retried on the
-        // device's next check-in without exposing a half-saved group.
-        if (recompute) {
-          const afterDevices = yield* applePush.deviceIdsInGroups([...affectedIds]);
-          const affected = [...new Set([...beforeDevices, ...afterDevices])];
+        if (outcome.recomputed) {
+          const afterDevices = outcome.inheritedDelivery
+            ? yield* applePush.deviceIdsInGroups([...outcome.affectedIds])
+            : [];
 
-          yield* applePush.pushAppleDevices(affected, {
-            organizationId: ctx.organization.id,
-          });
-          yield* syncAndroidDevices(ctx.organization.id, affected);
+          const affected = [
+            ...new Set([...directDeviceIds, ...outcome.beforeDevices, ...afterDevices]),
+          ];
+
+          if (affected.length > 0) {
+            yield* applePush.pushAppleDevices(affected, {
+              organizationId: ctx.organization.id,
+            });
+            yield* syncAndroidDevices(ctx.organization.id, affected);
+          }
         }
 
         return ok;
@@ -29777,16 +29816,25 @@ const createEnterpriseServiceImpl = ({
         const ctx = yield* requireTenant(request, tenantId, "write");
         yield* assertTenantApplications(ctx.organization.id, [applicationId]);
 
-        const existing = yield* db.query.application.findFirst({
-          where: { id: applicationId, organizationId: ctx.organization.id },
-        });
-
-        if (!existing)
-          return yield* Effect.fail(new EnterpriseNotFound({ message: "Application not found" }));
-
         const body = payload;
         const assignments = body.assignments;
         const precondition = yield* preconditionFromRequest(request, body.expectedUpdatedAt);
+
+        const metadataFields = Object.keys(body).filter(
+          (field) => field !== "expectedUpdatedAt" && field !== "assignments",
+        );
+
+        const assignmentDeltas =
+          (assignments?.assign?.groups?.length ?? 0) +
+            (assignments?.assign?.userGroups?.length ?? 0) +
+            (assignments?.assign?.devices?.length ?? 0) +
+            (assignments?.unassign?.groups?.length ?? 0) +
+            (assignments?.unassign?.userGroups?.length ?? 0) +
+            (assignments?.unassign?.devices?.length ?? 0) >
+          0;
+
+        // An unchanged draft is a no-op; do not manufacture a version bump.
+        if (metadataFields.length === 0 && !assignmentDeltas) return ok;
 
         if (body.name !== undefined && !body.name.trim())
           return yield* Effect.fail(new EnterpriseBadRequest({ message: "Name is required" }));
@@ -29810,14 +29858,6 @@ const createEnterpriseServiceImpl = ({
           ...(assignments?.assign?.devices ?? []),
           ...(assignments?.unassign?.devices ?? []),
         ]);
-
-        // Devices that currently receive the app must be woken after an
-        // unassign too, or the app is only withdrawn on their next unrelated
-        // check-in. Read before the assignment rows are rewritten.
-        const beforeAssigned = yield* applicationAssignedDeviceIds(
-          ctx.organization.id,
-          applicationId,
-        );
 
         // Installer objects are only removed once the transaction commits.
         const removedInstallerObjectKeys: string[] = [];
@@ -29850,23 +29890,33 @@ const createEnterpriseServiceImpl = ({
               tx,
             );
 
-            yield* tx
-              .update(schema.application)
-              .set({
-                name: body.name?.trim() ?? current.name,
-                notes: body.notes === undefined ? current.notes : body.notes,
-                removeOnUnassign:
-                  body.removeOnUnassign === undefined
-                    ? current.removeOnUnassign
-                    : body.removeOnUnassign,
-                updatedAt: now(),
-              })
-              .where(
-                and(
-                  eq(schema.application.id, applicationId),
-                  eq(schema.application.organizationId, ctx.organization.id),
-                ),
-              );
+            // Devices that currently receive the app must be woken after an
+            // unassign too, or the app is only withdrawn on their next unrelated
+            // check-in. Read inside the transaction before the links move.
+            const beforeAssigned = assignmentDeltas
+              ? yield* applicationAssignedDeviceIds(ctx.organization.id, applicationId, tx)
+              : [];
+
+            // A membership-only save must not bump the row version: the app
+            // editor always sends a precondition and would see a false 412.
+            if (metadataFields.length > 0)
+              yield* tx
+                .update(schema.application)
+                .set({
+                  name: body.name?.trim() ?? current.name,
+                  notes: body.notes === undefined ? current.notes : body.notes,
+                  removeOnUnassign:
+                    body.removeOnUnassign === undefined
+                      ? current.removeOnUnassign
+                      : body.removeOnUnassign,
+                  updatedAt: now(),
+                })
+                .where(
+                  and(
+                    eq(schema.application.id, applicationId),
+                    eq(schema.application.organizationId, ctx.organization.id),
+                  ),
+                );
 
             let nextInstallers: ReadonlyArray<InstallerInput> | undefined;
 
@@ -30019,6 +30069,19 @@ const createEnterpriseServiceImpl = ({
               );
 
               if (removedDevices.length > 0) {
+                // Uninstall addressing follows the just-written legacy
+                // columns, not the pre-update snapshot.
+                const [applicationForUninstall] = yield* tx
+                  .select()
+                  .from(schema.application)
+                  .where(
+                    and(
+                      eq(schema.application.id, applicationId),
+                      eq(schema.application.organizationId, ctx.organization.id),
+                    ),
+                  )
+                  .limit(1);
+
                 const appInstallers = yield* applicationInstallers(
                   ctx.organization.id,
                   applicationId,
@@ -30037,7 +30100,7 @@ const createEnterpriseServiceImpl = ({
                 const queued = yield* queueApplicationUninstalls(
                   {
                     organizationId: ctx.organization.id,
-                    application: current,
+                    application: applicationForUninstall ?? current,
                     installers: appInstallers,
                     storefronts: appStorefronts,
                     preferredRegion: ctx.organization.appStoreRegion,
@@ -30080,10 +30143,6 @@ const createEnterpriseServiceImpl = ({
                   );
               }
             }
-
-            const metadataFields = Object.keys(body).filter(
-              (field) => field !== "expectedUpdatedAt" && field !== "assignments",
-            );
 
             if (metadataFields.length > 0)
               yield* audit(
@@ -30128,6 +30187,7 @@ const createEnterpriseServiceImpl = ({
               installersChanged,
               affectsAndroid,
               assignmentsChanged,
+              beforeAssigned,
               afterAssigned,
             };
           }),
@@ -30200,7 +30260,10 @@ const createEnterpriseServiceImpl = ({
         if (outcome.assignmentsChanged) {
           const affected = [
             ...new Map(
-              [...beforeAssigned, ...outcome.afterAssigned].map((device) => [device.id, device]),
+              [...outcome.beforeAssigned, ...outcome.afterAssigned].map((device) => [
+                device.id,
+                device,
+              ]),
             ).values(),
           ];
 
