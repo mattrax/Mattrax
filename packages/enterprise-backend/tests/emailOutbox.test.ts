@@ -120,6 +120,28 @@ describe("email outbox enqueue", () => {
     expect(db.store.email_outbox).toHaveLength(1);
   });
 
+  it("only treats the dedupe-key unique race as a duplicate", async () => {
+    const duplicate = makeDb();
+    duplicate.failNextWrite(
+      "insert",
+      "email_outbox",
+      new Error(
+        "Duplicate entry 'invitation:inv-1:1' for key 'email_outbox.email_outbox_dedupe_key_unique'",
+      ),
+    );
+    await expect(enqueue(duplicate)).resolves.toBe("duplicate");
+
+    // A primary-key or other unique collision is a real failure, not the
+    // idempotent retry path.
+    const primary = makeDb();
+    primary.failNextWrite(
+      "insert",
+      "email_outbox",
+      new Error("Duplicate entry 'outbox-1' for key 'email_outbox.PRIMARY'"),
+    );
+    await expect(enqueue(primary)).resolves.toBe("failed");
+  });
+
   it("never fails the request when the queue write fails", async () => {
     const db = makeDb();
 

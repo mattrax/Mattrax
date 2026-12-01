@@ -1,6 +1,6 @@
 import { OutboxMessageId } from "@mattrax/crypto";
 import { and, asc, eq, inArray, isNull, lt, lte, or } from "drizzle-orm";
-import { Effect, Option, Schema } from "effect";
+import { Cause, Effect, Option, Schema } from "effect";
 import { ACCOUNT_AUDIT } from "../Account/accountAudit.ts";
 import { schema as s } from "../schema.ts";
 import type { EnterpriseDb } from "../schema.ts";
@@ -126,6 +126,14 @@ const describeFailure = (cause: unknown): string => {
   return message.replaceAll(/\s+/g, " ").trim().slice(0, 500) || "delivery failed";
 };
 
+/**
+ * Whether the insert lost the dedupe-key unique race. MySQL names the index in
+ * ER_DUP_ENTRY, so a primary-key collision (or any other duplicate) is not
+ * mistaken for the idempotent path.
+ */
+const duplicateDedupeKey = (error: unknown, dedupeKey: string | null) =>
+  dedupeKey !== null && /email_outbox_dedupe_key_unique/i.test(describeFailure(error));
+
 /** The queue write's outcome, plus the row a caller may deliver right away. */
 type EnqueueEmailRecord = {
   readonly outcome: EnqueueEmailOutcome;
@@ -199,13 +207,15 @@ const enqueueEmailRecord = (
       now,
     ).pipe(
       Effect.as({ outcome: "queued" as const, id }),
-      Effect.catch((error): Effect.Effect<EnqueueEmailRecord> => {
-        // MySQL reports a lost unique race as ER_DUP_ENTRY on the dedupe key.
-        if (dedupeKey !== null && /duplicate entry/i.test(describeFailure(error)))
+      // A driver can surface the race as either a typed failure or a defect,
+      // so inspect the whole cause before falling back to the "failed" answer.
+      Effect.catchCause((cause): Effect.Effect<EnqueueEmailRecord> => {
+        if (duplicateDedupeKey(Cause.squash(cause), dedupeKey))
           return Effect.succeed({ outcome: "duplicate" as const, id: null });
 
         return Effect.logError("Transactional email could not be queued", {
           template: input.template,
+          cause,
         }).pipe(Effect.as({ outcome: "failed" as const, id: null }));
       }),
     );
@@ -253,7 +263,7 @@ export const enqueueEmailAtomic = (
     return yield* writeEmailRecord(db, input, outboxId(), dedupeKey, now).pipe(
       Effect.as("queued" as const),
       Effect.catchIf(
-        (error): boolean => dedupeKey !== null && /duplicate entry/i.test(describeFailure(error)),
+        (error): boolean => duplicateDedupeKey(error, dedupeKey),
         () => Effect.succeed("duplicate" as const),
       ),
     );
