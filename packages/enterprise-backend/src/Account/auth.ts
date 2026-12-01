@@ -39,12 +39,6 @@ import { readStepUpGrant, stepUpServiceLayer, verifyStepUpGrant } from "./stepUp
 
 export const sessionCookie = "__Host-mattrax_session";
 
-/** Short-lived step-up grant. Bound to the session, account and action set. */
-export const stepUpCookie = "__Host-mattrax_stepup";
-
-/** In-flight WebAuthn step-up challenge binding. */
-export const stepUpFlowCookie = "__Host-mattrax_stepup_flow";
-
 /**
  * Derive the WebAuthn relying-party profile from the deployment origin. The
  * origin is the only source of truth: there is no per-request or client-supplied

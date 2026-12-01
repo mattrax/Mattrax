@@ -34,38 +34,3 @@ export const osComplianceTone = (status: OsComplianceStatus): OsComplianceTone =
       return { variant: "outline", dot: "neutral" };
   }
 };
-
-/** Why a device is in the "behind" list, for compact table copy. */
-export const osComplianceShortReason = (info: OsComplianceInfo): string => {
-  switch (info.reason) {
-    case "below_minimum":
-      return info.minimumVersion ? `Below ${info.minimumVersion}` : "Below the minimum";
-    case "deferral_active":
-      return "Deferred";
-    case "update_available":
-      return info.targetVersion ? `${info.targetVersion} available` : "Update available";
-    case "ddm_update_pending":
-      return info.targetVersion ? `${info.targetVersion} pending` : "Update pending";
-    case "up_to_date":
-      return "Up to date";
-    case "up_to_date_minimum_only":
-      return "Meets minimum";
-    case "version_unknown":
-      return "No version reported";
-    case "feed_unavailable":
-    case "feed_disabled":
-      return "Update feed unavailable";
-    case "version_not_in_feed":
-      return "Not in update feed";
-    case "comparison_failed":
-      return "Version not comparable";
-    case "platform_not_covered":
-      return "Platform not covered";
-    case "platform_unsupported":
-      return "Not supported";
-    case "policy_off":
-      return "Policy off";
-    case "policy_not_configured":
-      return "No minimum set";
-  }
-};

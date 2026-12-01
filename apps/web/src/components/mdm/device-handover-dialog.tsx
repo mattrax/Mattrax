@@ -32,9 +32,6 @@ export const DEVICE_HANDOVER_SECRET_LABELS: Record<DeviceHandoverSecretKind, str
   bitlocker_recovery_key: "BitLocker recovery keys",
 };
 
-export const deviceHandoverSecretLabel = (kind: DeviceHandoverSecretKind) =>
-  DEVICE_HANDOVER_SECRET_LABELS[kind];
-
 export const deviceHandoverSecretSummary = (kinds: ReadonlyArray<string>) =>
   kinds
     .map((kind) => DEVICE_HANDOVER_SECRET_LABELS[kind as DeviceHandoverSecretKind] ?? kind)

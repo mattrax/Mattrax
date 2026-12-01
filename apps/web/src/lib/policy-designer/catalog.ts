@@ -495,15 +495,6 @@ export const searchableText = (property: Property) =>
     .replaceAll(/\s+/g, " ")
     .trim();
 
-export const searchProperties = (collection: Collection, query: string): Property[] => {
-  const term = query.trim().toLowerCase();
-  const properties = collectionProperties(collection);
-
-  if (!term) return properties;
-
-  return properties.filter((property) => searchableText(property).includes(term));
-};
-
 export const typeLabel = (type: PropertyType) =>
   ({
     string: "String",

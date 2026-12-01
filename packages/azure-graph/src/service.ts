@@ -1367,5 +1367,3 @@ export const AzureGraphLive = (config: AzureGraphConfig, options: AzureGraphLive
     }),
   );
 
-/** @deprecated Supply HttpClient at the composition root; retained as an alias. */
-export const AzureGraphFetchLive = AzureGraphLive;

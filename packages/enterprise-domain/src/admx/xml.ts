@@ -253,23 +253,6 @@ export const childrenNamed = (element: XmlElement | undefined, name: string): Xm
 export const firstChildNamed = (element: XmlElement | undefined, name: string) =>
   childrenNamed(element, name)[0];
 
-/** Descendants with a local name at any depth, bounded by the parse limits. */
-export const descendantsNamed = (element: XmlElement | undefined, name: string): XmlElement[] => {
-  if (!element) return [];
-  const found: XmlElement[] = [];
-  const queue = [...element.children];
-
-  while (queue.length > 0) {
-    const child = queue.shift()!;
-
-    if (child.name.toLowerCase() === name.toLowerCase()) found.push(child);
-
-    queue.push(...child.children);
-  }
-
-  return found;
-};
-
 export const attribute = (element: XmlElement | undefined, name: string): string | undefined => {
   const value = element?.attributes[name];
 

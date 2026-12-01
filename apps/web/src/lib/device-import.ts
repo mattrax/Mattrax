@@ -1,3 +1,5 @@
+import { parseCsvRecords } from "@mattrax/enterprise-domain/csv";
+
 export const DEVICE_IMPORT_MAX_ROWS = 1000;
 
 export type DeviceImportRow = {
@@ -19,55 +21,6 @@ export type DeviceImportParseResult = {
   readonly rows: ReadonlyArray<DeviceImportRow>;
   readonly issues: ReadonlyArray<DeviceImportIssue>;
   readonly headers: ReadonlyArray<string>;
-};
-
-/** RFC 4180-style CSV reader: quoted fields, escaped quotes and embedded newlines. */
-export const parseCsvRecords = (input: string): string[][] => {
-  const text = input.replace(/^\uFEFF/, "");
-  const records: string[][] = [];
-  let record: string[] = [];
-  let field = "";
-  let quoted = false;
-
-  for (let index = 0; index < text.length; index++) {
-    const character = text[index];
-
-    if (quoted) {
-      if (character === '"') {
-        if (text[index + 1] === '"') {
-          field += '"';
-          index++;
-        } else {
-          quoted = false;
-        }
-      } else {
-        field += character;
-      }
-
-      continue;
-    }
-
-    if (character === '"') {
-      quoted = true;
-    } else if (character === ",") {
-      record.push(field);
-      field = "";
-    } else if (character === "\n") {
-      record.push(field.endsWith("\r") ? field.slice(0, -1) : field);
-      records.push(record);
-      record = [];
-      field = "";
-    } else {
-      field += character;
-    }
-  }
-
-  if (field.length > 0 || record.length > 0) {
-    record.push(field.endsWith("\r") ? field.slice(0, -1) : field);
-    records.push(record);
-  }
-
-  return records.filter((row) => row.some((cell) => cell.trim() !== ""));
 };
 
 const normalizeHeader = (value: string) =>

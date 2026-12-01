@@ -242,20 +242,6 @@ export const attributeValuesProblem = (
   return null;
 };
 
-/** Canonical stored value for a key, or null when the value should be cleared. */
-export const canonicalAttributeValue = (
-  definitions: ReadonlyArray<AttributeDefinition>,
-  key: string,
-  value: string | null | undefined,
-): string | null => {
-  const definition = definitions.find((candidate) => candidate.key === key);
-
-  if (!definition || isEmptyAttributeValue(value)) return null;
-  const result = validateAttributeValue(definition, value);
-
-  return result.ok ? result.value : null;
-};
-
 /**
  * Apply merge/clear semantics to one device's current values.
  *
@@ -624,18 +610,6 @@ export const decodeAttributeFilter = (
 
   return filter.value;
 };
-
-/** One row's worth of canonical values, used by the import handler. */
-export const canonicalCsvValues = (
-  definitions: ReadonlyArray<AttributeDefinition>,
-  values: Readonly<Record<string, string | null>>,
-): Record<string, string | null> =>
-  Object.fromEntries(
-    Object.entries(values).map(([key, value]) => [
-      key,
-      value === null ? null : (canonicalAttributeValue(definitions, key, value) ?? ""),
-    ]),
-  );
 
 // ─── Script collection ────────────────────────────────────────────
 

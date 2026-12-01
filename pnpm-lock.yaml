@@ -194,10 +194,6 @@ snapshots:
 				},
 				"@effect/sql-sqlite-node": "4.1.5",
 				"@effect/tsgo": "0.73.2",
-				"@fontsource-variable/geist": {
-					"specifier": "^5.3.0",
-					"version": "5.3.0",
-				},
 				"@kobalte/core": "2.0.0-alpha.4",
 				"@lhci/cli": {
 					"specifier": "^0.16.1",
@@ -206,10 +202,6 @@ snapshots:
 				"@mbakereth/ldapjs-dn": {
 					"specifier": "^1.1.2",
 					"version": "1.1.2",
-				},
-				"@paralleldrive/cuid2": {
-					"specifier": "^3.3.0",
-					"version": "3.3.0",
 				},
 				"@playwright/test": "1.65.1",
 				"@rolldown/perf-kit": {
@@ -343,10 +335,6 @@ snapshots:
 					"version": "4.23.0",
 				},
 				"solid-js": "2.0.0",
-				"stripe": {
-					"specifier": "^23.1.0",
-					"version": "23.1.0",
-				},
 				"tailwind-merge": {
 					"specifier": "^3.7.0",
 					"version": "3.7.0",
@@ -404,18 +392,14 @@ snapshots:
 		".": {
 			"devDependencies": {
 				"@axe-core/playwright": "catalog:",
-				"@cloudflare/oxlint-config": "catalog:",
 				"@effect/tsgo": "catalog:",
-				"@fontsource-variable/geist": "catalog:",
 				"@lhci/cli": "catalog:",
 				"@playwright/test": "catalog:",
 				"@rspress/core": "catalog:",
 				"@rspress/plugin-llms": "catalog:",
 				"@types/node": "catalog:",
 				"@types/react": "catalog:",
-				"effect": "catalog:",
 				"jsqr": "catalog:",
-				"mysql2": "catalog:",
 				"oxlint": "catalog:",
 				"oxlint-tsgolint": "catalog:",
 				"react": "catalog:",
@@ -454,7 +438,6 @@ snapshots:
 				"@mattrax/crypto": "workspace:*",
 				"@mattrax/dm-apple": "workspace:*",
 				"@mattrax/dm-windows": "workspace:*",
-				"@mattrax/effect-stripe": "workspace:*",
 				"@mattrax/enterprise-api": "workspace:*",
 				"@mattrax/enterprise-backend": "workspace:*",
 				"@mattrax/enterprise-billing": "workspace:*",
@@ -567,12 +550,10 @@ snapshots:
 
 		"apps/web": {
 			"dependencies": {
-				"@fontsource-variable/geist": "catalog:",
 				"@kobalte/core": "catalog:",
 				"@mattrax/crypto": "workspace:*",
 				"@mattrax/enterprise-domain": "workspace:*",
 				"@mattrax/ui": "workspace:*",
-				"@paralleldrive/cuid2": "catalog:",
 				"@shikijs/core": "catalog:",
 				"@shikijs/engine-javascript": "catalog:",
 				"@shikijs/langs": "catalog:",
@@ -584,7 +565,6 @@ snapshots:
 				"@tailwindcss/vite": "catalog:",
 				"@tanstack/solid-query": "catalog:",
 				"@yielded/auth": "catalog:",
-				"class-variance-authority": "catalog:",
 				"clsx": "catalog:",
 				"d3-geo": "catalog:",
 				"effect": "catalog:",
@@ -794,7 +774,6 @@ snapshots:
 			"name": "@mattrax/effect-stripe",
 			"dependencies": {
 				"effect": "catalog:",
-				"stripe": "catalog:",
 			},
 		},
 
@@ -826,7 +805,6 @@ snapshots:
 				"@mattrax/enterprise-core": "workspace:*",
 				"@mattrax/enterprise-domain": "workspace:*",
 				"@mattrax/enterprise-identity": "workspace:*",
-				"@mattrax/enterprise-tokens": "workspace:*",
 				"@mattrax/entra-id": "workspace:*",
 				"@mattrax/google-workspace": "workspace:*",
 				"@mattrax/mdm-apple": "workspace:*",
@@ -858,8 +836,6 @@ snapshots:
 				"@mattrax/crypto": "workspace:*",
 				"@mattrax/directory-sync": "workspace:*",
 				"@mattrax/dm-android": "workspace:*",
-				"@mattrax/dm-apple": "workspace:*",
-				"@mattrax/effect-stripe": "workspace:*",
 				"@mattrax/email": "workspace:*",
 				"@mattrax/enterprise-billing": "workspace:*",
 				"@mattrax/enterprise-core": "workspace:*",
@@ -976,7 +952,6 @@ snapshots:
 				"@mattrax/azure-graph": "workspace:*",
 				"@mattrax/directory-sync": "workspace:*",
 				"@mattrax/enterprise-core": "workspace:*",
-				"@mattrax/enterprise-identity": "workspace:*",
 				"drizzle-orm": "catalog:",
 				"effect": "catalog:",
 			},
@@ -1053,11 +1028,9 @@ snapshots:
 		"packages/mdm-core": {
 			"name": "@mattrax/mdm-core",
 			"dependencies": {
-				"@mattrax/apns": "workspace:*",
 				"@mattrax/crypto": "workspace:*",
 				"@mattrax/enterprise-core": "workspace:*",
 				"@mattrax/enterprise-domain": "workspace:*",
-				"@mattrax/management-backend": "workspace:*",
 				"@mattrax/plist": "workspace:*",
 				"@mattrax/scep": "workspace:*",
 				"drizzle-orm": "catalog:",
@@ -1150,7 +1123,6 @@ snapshots:
 		"packages/ui": {
 			"name": "@mattrax/ui",
 			"dependencies": {
-				"@solidjs/router": "catalog:",
 				"@solidjs/web": "catalog:",
 				"@ui-sdk/core": "catalog:",
 				"@ui-sdk/solid": "catalog:",
@@ -2276,10 +2248,6 @@ snapshots:
 
 		"@floating-ui/utils@0.2.12": {
 			"integrity": "sha512-HpCo8tmWzLVad5s2d19EhAz5zqrrQ6s69qd6moPMQvkOuSwDT1YgRfWSVuc4ennqrgv3OHppiOGMQ7oC13yIww==",
-		},
-
-		"@fontsource-variable/geist@5.3.0": {
-			"integrity": "sha512-j0m+vLQuG5XAYoHtGCVu0spvlGreR3EzpECUVzkFmI1mTVnAO38l/NEPDCFgZ177JxzYJCLSmTQibIiYPilGrA==",
 		},
 
 		"@formatjs/ecma402-abstract@2.3.6": {
@@ -3921,16 +3889,6 @@ snapshots:
 		"@oxlint/plugins@1.94.0": {
 			"integrity": "sha512-YT6htikBOBQ00XDxZpRZLZ0anEDo7h9s4+YvjRU0/Ng/cLd0D6SZQ3tsms4g/GDer/z8UKlegC5iptEfyRXJcw==",
 			"engines": {"node": "^12.22.0 || ^14.17.0 || >=16.0.0"},
-		},
-
-		"@paralleldrive/cuid2@3.3.0": {
-			"integrity": "sha512-OqiFvSOF0dBSesELYY2CAMa4YINvlLpvKOz/rv6NeZEqiyttlHgv98Juwv4Ch+GrEV7IZ8jfI2VcEoYUjXXCjw==",
-			"hasBin": true,
-			"dependencies": {
-				"@noble/hashes": "2.4.0",
-				"bignumber.js": "9.3.1",
-				"error-causes": "3.0.2",
-			},
 		},
 
 		"@paulirish/trace_engine@0.0.67": {
@@ -6935,10 +6893,6 @@ snapshots:
 			"engines": {"node": ">=10.0.0"},
 		},
 
-		"bignumber.js@9.3.1": {
-			"integrity": "sha512-Ko0uX15oIUS7wJ3Rb30Fs6SkVbLmPBAKdlm7q9+ak9bbIeFf0MwuBsQV6z7+X768/cHsfg+WlysDWJcmthjsjQ==",
-		},
-
 		"bl@4.1.0": {
 			"integrity": "sha512-1W07cM9gS6DcLperZfFSj+bWLtaPGSOHWhPiGzXmvVJbRLdG82sH/Kn8EtW1VqWVA54AKf2h5k5BbnIbwF3h6w==",
 			"dependencies": {
@@ -7961,10 +7915,6 @@ snapshots:
 		"env-paths@2.2.1": {
 			"integrity": "sha512-+h1lkLKhZMTYjog1VEpJNG7NZJWcuc2DDk/qsqSTRRCOXiLjeQ1d1/udrUGhqMxUgAlwKNZ0cf2uqan5GLuS2A==",
 			"engines": {"node": ">=6"},
-		},
-
-		"error-causes@3.0.2": {
-			"integrity": "sha512-i0B8zq1dHL6mM85FGoxaJnVtx6LD5nL2v0hlpGdntg5FOSyzQ46c9lmz5qx0xRS2+PWHGOHcYxGIBC5Le2dRMw==",
 		},
 
 		"error-stack-parser-es@1.0.5": {
@@ -12409,18 +12359,6 @@ snapshots:
 		"strip-final-newline@4.0.0": {
 			"integrity": "sha512-aulFJcD6YK8V1G7iRB5tigAP4TsHBZZrOV8pjV++zdUwmeV8uzbY7yn6h9MswN62adStNZFuCIx4haBnRuMDaw==",
 			"engines": {"node": ">=18"},
-		},
-
-		"stripe@23.1.0": {
-			"integrity": "sha512-fVUfMSfTPoukfoV//MUKAx2+YxyKmYaYtnAL9VkfnHfaPNQylFdWZMD+zgUFerI8rjbaiER8Vzj2XEUQ2AhAsQ==",
-			"engines": {"node": ">=20"},
-			"peerDependencies": {
-				"@types/node": {
-					"specifier": ">=20",
-					"version": "26.6.6",
-					"optional": true,
-				},
-			},
 		},
 
 		"stubborn-fs@2.0.0": {

@@ -1,4 +1,4 @@
-import { Context, Layer } from "effect";
+import { Context } from "effect";
 import { getRequestEvent, isServer } from "@solidjs/web";
 
 /** The SSR/browser context this module reads; tests pass their own explicitly. */
@@ -91,11 +91,6 @@ export const setRequestTenantDirectory = (
 
 export const getRequestTenantDirectory = (request: Request): TenantRoutingDirectory =>
   requestDirectories.get(request) ?? emptyDirectory;
-
-export const requestTenantDirectoryLayer = (
-  request: Request,
-): Layer.Layer<TenantDirectoryService> =>
-  Layer.succeed(TenantDirectoryService, getRequestTenantDirectory(request));
 
 /** Browser snapshots are replaced atomically and aliases die with the account. */
 let browserIdentity: string | undefined;

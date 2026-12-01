@@ -20,6 +20,18 @@ const repoRoot = path.resolve(webRoot, "../..");
 
 const catalogDir = path.join(webRoot, "public/catalog/windows");
 
+const splitScript = path.join(webRoot, "scripts/split-policy-catalog.ts");
+
+// The split catalogue is generated, not committed. Most runners generate it via
+// `pnpm web dev`/`build`; a direct Vitest run gets it here so this suite is
+// self-contained.
+if (!existsSync(path.join(catalogDir, "index.json"))) {
+  execFileSync(path.join(repoRoot, "node_modules/.bin/tsx"), [splitScript], {
+    cwd: repoRoot,
+    stdio: "pipe",
+  });
+}
+
 const readJson = <S extends Schema.ConstraintDecoder<unknown>>(
   schema: S,
   name: string,
@@ -165,9 +177,8 @@ describe("split Windows policy catalogue", () => {
   });
 
   it("regenerates byte-for-byte identical output", () => {
-    const script = path.join(repoRoot, "apps/web/scripts/split-policy-catalog.ts");
     expect(() =>
-      execFileSync(path.join(repoRoot, "node_modules/.bin/tsx"), [script, "--check"], {
+      execFileSync(path.join(repoRoot, "node_modules/.bin/tsx"), [splitScript, "--check"], {
         cwd: repoRoot,
         timeout: 120_000,
         stdio: "pipe",

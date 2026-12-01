@@ -3462,8 +3462,3 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
   };
 };
 
-/**
- * @deprecated Use {@link createWindowsBackend}. Kept as an alias for existing
- * external callers.
- */
-export const makeWindowsBackend = createWindowsBackend;

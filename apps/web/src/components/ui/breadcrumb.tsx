@@ -1,4 +1,4 @@
-import { splitProps } from "~/lib/solid";
+import { splitProps } from "@mattrax/ui/solid";
 import type { ComponentProps } from "@solidjs/web";
 import { ChevronRight, Ellipsis } from "~/components/ui/app-icons";
 import { cn } from "~/lib/utils";
