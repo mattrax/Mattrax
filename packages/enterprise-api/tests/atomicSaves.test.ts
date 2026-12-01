@@ -389,6 +389,276 @@ describe("atomic composite saves", () => {
     expect(committed.devices?.map((device) => device.id).sort()).toEqual(["device-1", "device-2"]);
   });
 
+  it("rolls installers back when the assignment step fails", async () => {
+    const context = await makeContext();
+    const tenant = await makeTenant(context);
+    const created = await createApplication(context, tenant.id);
+    const group = await runEffect(
+      context.service.createGroup(request(headers), tenant.id, { name: "Engineering" }),
+    );
+
+    const loaded = await runEffect(
+      context.service.getApplication(request(headers), tenant.id, created.id),
+    );
+
+    context.db.failNextWrite("insert", "application_group");
+
+    await expect(
+      runEffect(
+        context.service.saveApplication(request(headers), tenant.id, created.id, {
+          expectedUpdatedAt: loaded.updatedAt,
+          installers: [
+            {
+              platform: "apple",
+              source: "store",
+              bundleId: "com.apple.Numbers",
+              storeId: "361304891",
+              version: "14.0",
+            },
+          ],
+          assignments: { assign: { groups: [group.id] } },
+        }),
+      ),
+    ).rejects.toBeDefined();
+
+    const saved = await runEffect(
+      context.service.getApplication(request(headers), tenant.id, created.id),
+    );
+
+    expect(saved.installers.map((installer) => installer.bundleId)).toEqual(["com.apple.Pages"]);
+    expect(context.db.store.application_installer).toHaveLength(1);
+    expect(context.db.store.application_group).toHaveLength(0);
+    expect(context.db.transactionViolations).toHaveLength(0);
+  });
+
+  it("rolls the uninstall queue and audits back with the assignment", async () => {
+    const context = await makeContext();
+    const tenant = await makeTenant(context);
+    await seedCertificate(context, tenant.id);
+    seedDevice(context, tenant.id, "device-1");
+    const group = await runEffect(
+      context.service.createGroup(request(headers), tenant.id, {
+        name: "Engineering",
+        devices: ["device-1"],
+      }),
+    );
+    const created = await createApplication(context, tenant.id);
+
+    await runEffect(
+      context.service.saveApplication(request(headers), tenant.id, created.id, {
+        assignments: { assign: { groups: [group.id] } },
+      }),
+    );
+    await runEffect(
+      context.service.saveApplication(request(headers), tenant.id, created.id, {
+        removeOnUnassign: true,
+        expectedUpdatedAt: (
+          await runEffect(context.service.getApplication(request(headers), tenant.id, created.id))
+        ).updatedAt,
+      }),
+    );
+
+    context.db.store.application_install.push({
+      id: "install-1",
+      organizationId: tenant.id,
+      deviceId: "device-1",
+      applicationId: created.id,
+      installerId: null,
+      platform: "apple",
+      bundleId: "com.apple.Pages",
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    const loaded = await runEffect(
+      context.service.getApplication(request(headers), tenant.id, created.id),
+    );
+    const auditBefore = context.db.store.audit_log.length;
+
+    context.db.failNextWrite("insert", "audit_log");
+
+    await expect(
+      runEffect(
+        context.service.saveApplication(request(headers), tenant.id, created.id, {
+          expectedUpdatedAt: loaded.updatedAt,
+          assignments: { unassign: { groups: [group.id] } },
+        }),
+      ),
+    ).rejects.toBeDefined();
+
+    const saved = await runEffect(
+      context.service.getApplication(request(headers), tenant.id, created.id),
+    );
+
+    expect(saved.groups.map((relation) => relation.id)).toEqual([group.id]);
+    expect(context.db.store.application_uninstall).toHaveLength(0);
+    expect(context.db.store.device_command).toHaveLength(0);
+    expect(context.db.store.audit_log).toHaveLength(auditBefore);
+    expect(context.db.transactionViolations).toHaveLength(0);
+  });
+
+  it("rolls the header and edge back when inheritance fails", async () => {
+    const context = await makeContext();
+    const tenant = await makeTenant(context);
+    seedDevice(context, tenant.id, "device-1");
+    const child = await runEffect(
+      context.service.createGroup(request(headers), tenant.id, {
+        name: "Child",
+        devices: ["device-1"],
+      }),
+    );
+    const parent = await runEffect(
+      context.service.createGroup(request(headers), tenant.id, {
+        name: "Parent",
+        childGroups: [child.id],
+      }),
+    );
+
+    const loaded = await runEffect(
+      context.service.getGroup(request(headers), tenant.id, parent.id),
+    );
+
+    // The explicit child edge is removed first; the inheritance refresh then
+    // deletes the inherited device row. Fail that delete so both writes must
+    // roll back together.
+    context.db.failNextWrite("delete", "group_device");
+
+    await expect(
+      runEffect(
+        context.service.saveGroup(request(headers), tenant.id, parent.id, {
+          name: "Parent renamed",
+          expectedUpdatedAt: loaded.updatedAt,
+          membership: { unassign: { childGroups: [child.id] } },
+        }),
+      ),
+    ).rejects.toBeDefined();
+
+    const saved = await runEffect(context.service.getGroup(request(headers), tenant.id, parent.id));
+
+    expect(saved.name).toBe("Parent");
+    expect(saved.childGroups?.map((relation) => relation.id)).toEqual([child.id]);
+    expect(saved.devices?.map((device) => device.id)).toEqual(["device-1"]);
+    expect(context.db.transactionViolations).toHaveLength(0);
+  });
+
+  it("keeps a concurrent kind change when a membership-only save races it", async () => {
+    const context = await makeContext();
+    const tenant = await makeTenant(context);
+    const policy = await runEffect(
+      context.service.createPolicy(request(headers), tenant.id, { name: "Baseline" }),
+    );
+    const group = await runEffect(
+      context.service.createGroup(request(headers), tenant.id, { name: "Engineering" }),
+    );
+
+    // Another administrator commits a mode change after this request's early
+    // reads but before it takes the row lock.
+    const transaction = context.db.transaction;
+    let raced = false;
+    context.db.transaction = (work: any) => {
+      if (!raced) {
+        raced = true;
+        const row = context.db.store.enterprise_group.find((item) => item.id === group.id);
+        row.kind = "dynamic";
+        row.rules = {
+          version: 1,
+          all: [{ field: "platform", op: "eq", value: "apple" }],
+        };
+      }
+
+      return transaction(work);
+    };
+
+    await runEffect(
+      context.service.saveGroup(request(headers), tenant.id, group.id, {
+        membership: { assign: { policies: [policy.id] } },
+      }),
+    );
+
+    const saved = await runEffect(context.service.getGroup(request(headers), tenant.id, group.id));
+
+    expect(saved.kind).toBe("dynamic");
+    expect(saved.rules).toEqual({
+      version: 1,
+      all: [{ field: "platform", op: "eq", value: "apple" }],
+    });
+    expect(saved.policies?.map((assignment) => assignment.id)).toEqual([policy.id]);
+    expect(context.db.transactionViolations).toHaveLength(0);
+  });
+
+  it("wakes only the named device for a device-only membership change", async () => {
+    const context = await makeContext();
+    const tenant = await makeTenant(context);
+    await seedCertificate(context, tenant.id);
+    seedDevice(context, tenant.id, "device-1");
+    seedDevice(context, tenant.id, "device-2");
+    seedDevice(context, tenant.id, "device-3");
+    const group = await runEffect(
+      context.service.createGroup(request(headers), tenant.id, {
+        name: "Engineering",
+        devices: ["device-1", "device-2"],
+      }),
+    );
+
+    const before = context.pushes.length;
+
+    await runEffect(
+      context.service.saveGroup(request(headers), tenant.id, group.id, {
+        membership: { assign: { devices: ["device-3"] } },
+      }),
+    );
+
+    expect(context.pushes.slice(before).map((push) => push.pushToken)).toEqual(["device-3-token"]);
+    expect(context.db.transactionViolations).toHaveLength(0);
+  });
+
+  it("does not bump updatedAt on membership or assignment-only saves", async () => {
+    const context = await makeContext();
+    const tenant = await makeTenant(context);
+    const group = await runEffect(
+      context.service.createGroup(request(headers), tenant.id, { name: "Engineering" }),
+    );
+    const policy = await runEffect(
+      context.service.createPolicy(request(headers), tenant.id, { name: "Baseline" }),
+    );
+    const created = await createApplication(context, tenant.id);
+
+    const loadedGroup = await runEffect(
+      context.service.getGroup(request(headers), tenant.id, group.id),
+    );
+
+    await runEffect(
+      context.service.saveGroup(request(headers), tenant.id, group.id, {
+        membership: { assign: { policies: [policy.id] } },
+      }),
+    );
+
+    const groupAfter = await runEffect(
+      context.service.getGroup(request(headers), tenant.id, group.id),
+    );
+
+    expect(groupAfter.updatedAt).toBe(loadedGroup.updatedAt);
+    expect(groupAfter.policies?.map((assignment) => assignment.id)).toEqual([policy.id]);
+
+    const loadedApplication = await runEffect(
+      context.service.getApplication(request(headers), tenant.id, created.id),
+    );
+
+    await runEffect(
+      context.service.saveApplication(request(headers), tenant.id, created.id, {
+        assignments: { assign: { groups: [group.id] } },
+      }),
+    );
+
+    const applicationAfter = await runEffect(
+      context.service.getApplication(request(headers), tenant.id, created.id),
+    );
+
+    expect(applicationAfter.updatedAt).toBe(loadedApplication.updatedAt);
+    expect(applicationAfter.groups.map((relation) => relation.id)).toEqual([group.id]);
+    expect(context.db.transactionViolations).toHaveLength(0);
+  });
+
   it("requires the same write permissions for the composite endpoints", () => {
     expect(permissionForMethod("saveApplication")).toBe("applications.write");
     expect(permissionForMethod("saveGroup")).toBe("groups.write");

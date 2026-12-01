@@ -362,19 +362,7 @@ describe("deleting an account", () => {
     db.store.auth_credentials.push({ id: "credential-1", subjectId: "user-1" });
     db.store.auth_passkeyCredentials.push({ id: "passkey-1", subjectId: "user-1" });
 
-    const originalDelete = db.delete;
-    const tableName = (table: any) => {
-      const symbol = Object.getOwnPropertySymbols(table).find(
-        (candidate) => candidate.description === "drizzle:Name",
-      );
-
-      return symbol ? table[symbol] : undefined;
-    };
-
-    db.delete = ((table: any) =>
-      tableName(table) === "account"
-        ? { where: () => Effect.fail(new Error("account delete failed")) }
-        : originalDelete(table)) as typeof db.delete;
+    db.failNextWrite("delete", "account");
 
     const failed = await submit(
       service.deleteMe(request(headers), { confirmEmail: "owner@example.com" }),
@@ -393,8 +381,6 @@ describe("deleting an account", () => {
         .flat()
         .filter((row: any) => row.action === "account.deleted"),
     ).toHaveLength(0);
-
-    db.delete = originalDelete;
 
     // The real tenant delete cascades the member row; model that before retry.
     db.store.member = [];

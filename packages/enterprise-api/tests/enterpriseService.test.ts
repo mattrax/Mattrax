@@ -5364,18 +5364,21 @@ describe("enterprise service APNs", () => {
 
   /** Count write builders so a test can prove a path skipped recomputation. */
   const countWrites = (db: any) => {
-    const counts = { insert: 0, update: 0, delete: 0 };
+    const start = db.writes.length;
+    const count = (operation: "insert" | "update" | "delete") =>
+      db.writes.slice(start).filter((write: any) => write.operation === operation).length;
 
-    for (const operation of ["insert", "update", "delete"] as const) {
-      const original = db[operation].bind(db);
-      db[operation] = (...args: any[]) => {
-        counts[operation] += 1;
-
-        return original(...args);
-      };
-    }
-
-    return counts;
+    return {
+      get insert() {
+        return count("insert");
+      },
+      get update() {
+        return count("update");
+      },
+      get delete() {
+        return count("delete");
+      },
+    };
   };
 
   it("does not snapshot or wake devices for a policy metadata edit", async () => {

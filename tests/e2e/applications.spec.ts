@@ -133,8 +133,13 @@ test.describe("application catalogue", () => {
 
     const assignmentRequests: unknown[] = [];
     await page.route(
-      `**/api/v1/tenants/${tenant.id}/applications/${application.id}/assignments`,
+      `**/api/v1/tenants/${tenant.id}/applications/${application.id}`,
       async (route) => {
+        if (route.request().method() !== "PATCH") {
+          await route.continue();
+          return;
+        }
+
         assignmentRequests.push(route.request().postDataJSON());
         await route.continue();
       },
@@ -146,10 +151,12 @@ test.describe("application catalogue", () => {
 
     await expect(page.getByText("Application and assignments saved.")).toBeVisible();
     expect(assignmentRequests).toEqual([
-      {
-        assign: { groups: [group.id], userGroups: [], devices: [] },
-        unassign: { groups: [], userGroups: [], devices: [] },
-      },
+      expect.objectContaining({
+        assignments: {
+          assign: { groups: [group.id], userGroups: [], devices: [] },
+          unassign: { groups: [], userGroups: [], devices: [] },
+        },
+      }),
     ]);
 
     await page.reload();
