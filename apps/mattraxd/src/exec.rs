@@ -6,13 +6,16 @@ use crate::result::ScriptResult;
 use chrono::{SecondsFormat, Utc};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 /// How long a SIGTERM is given before the process group is killed outright.
 /// Swift waited forever; a stuck script must not wedge the daemon.
 const TERMINATE_GRACE: Duration = Duration::from_secs(5);
+
+/// Language whose body is compiled JavaScript run by the embedded runtime.
+pub const TYPESCRIPT_LANGUAGE: &str = "typescript";
 
 pub const TIMEOUT_DETAIL: &str = "The script exceeded its timeout and was stopped.";
 pub const NOT_ROOT_DETAIL: &str = "The agent is not running as root, so a root script cannot run.";
@@ -73,6 +76,10 @@ pub fn child_environment(
         OsString::from("MATTRAX_SCRIPT_ID"),
         OsString::from(&script.id),
     );
+    environment.insert(
+        OsString::from("MATTRAX_RUN_AS"),
+        OsString::from(&script.run_as),
+    );
 
     environment.into_iter().collect()
 }
@@ -128,6 +135,42 @@ pub fn shell_invocation(
     }
 }
 
+/// The command that runs a compiled TypeScript body through the agent's own
+/// `agent js` subcommand. Keeping it in a child process means the existing
+/// timeout, streaming cap, redaction and run-as path apply unchanged.
+pub fn js_invocation(
+    executable: &str,
+    run_as: &str,
+    console_uid: Option<u32>,
+) -> Result<(String, Vec<String>), &'static str> {
+    #[cfg(unix)]
+    {
+        if run_as == "root" {
+            Ok((executable.to_owned(), vec!["agent".into(), "js".into()]))
+        } else {
+            let uid = console_uid.ok_or("no console user")?;
+
+            Ok((
+                "/bin/launchctl".into(),
+                vec![
+                    "asuser".into(),
+                    uid.to_string(),
+                    executable.to_owned(),
+                    "agent".into(),
+                    "js".into(),
+                ],
+            ))
+        }
+    }
+
+    #[cfg(not(unix))]
+    {
+        let _ = (run_as, console_uid);
+
+        Ok((executable.to_owned(), vec!["agent".into(), "js".into()]))
+    }
+}
+
 pub fn execute(script: &InstalledScript, trigger: &str) -> ScriptResult {
     let started = Utc::now();
     let started_instant = Instant::now();
@@ -175,18 +218,33 @@ pub fn execute(script: &InstalledScript, trigger: &str) -> ScriptResult {
         }
     };
 
-    let (program, arguments) =
+    let (program, arguments, body_on_stdin) = if script.language == TYPESCRIPT_LANGUAGE {
+        let executable = match std::env::current_exe() {
+            Ok(path) => path,
+            Err(error) => {
+                return skipped(format!(
+                    "The agent cannot locate its JavaScript runtime: {error}"
+                ));
+            }
+        };
+
+        match js_invocation(&executable.to_string_lossy(), &script.run_as, console) {
+            Ok((program, arguments)) => (program, arguments, true),
+            Err(_) => return skipped(NO_CONSOLE_USER_DETAIL.to_owned()),
+        }
+    } else {
         match shell_invocation(&script.language, &script.body, &script.run_as, console) {
-            Ok(invocation) => invocation,
+            Ok((program, arguments)) => (program, arguments, false),
             Err("unsupported language") => {
                 return skipped(format!(
                     "The agent cannot run '{}' scripts; use {}.",
                     script.language,
-                    shell_list()
+                    language_list()
                 ));
             }
             Err(_) => return skipped(NO_CONSOLE_USER_DETAIL.to_owned()),
-        };
+        }
+    };
 
     let mut command = Command::new(&program);
     command
@@ -197,7 +255,11 @@ pub fn execute(script: &InstalledScript, trigger: &str) -> ScriptResult {
             trigger,
             std::env::vars_os().collect::<Vec<_>>(),
         ))
-        .stdin(Stdio::null())
+        .stdin(if body_on_stdin {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
@@ -207,6 +269,19 @@ pub fn execute(script: &InstalledScript, trigger: &str) -> ScriptResult {
             return skipped(format!("The shell could not be started: {error}"));
         }
     };
+
+    if body_on_stdin {
+        if let Some(mut stdin) = child.stdin.take() {
+            if let Err(error) = stdin.write_all(script.body.as_bytes()) {
+                let _ = child.kill();
+                let _ = child.wait();
+
+                return skipped(format!(
+                    "The JavaScript runtime could not receive the script: {error}"
+                ));
+            }
+        }
+    }
 
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
@@ -317,15 +392,15 @@ fn exit_code(status: &ExitStatus) -> i32 {
     }
 }
 
-fn shell_list() -> &'static str {
+fn language_list() -> &'static str {
     #[cfg(unix)]
     {
-        "bash, zsh or sh"
+        "bash, zsh, sh or typescript"
     }
 
     #[cfg(not(unix))]
     {
-        "pwsh"
+        "pwsh or typescript"
     }
 }
 
@@ -417,6 +492,7 @@ mod tests {
         assert_eq!(lookup("REGION").as_deref(), Some("eu"));
         assert_eq!(lookup("MATTRAX_TRIGGER_TYPE").as_deref(), Some("cron"));
         assert_eq!(lookup("MATTRAX_SCRIPT_ID").as_deref(), Some("script-1"));
+        assert_eq!(lookup("MATTRAX_RUN_AS").as_deref(), Some("user"));
         assert_eq!(lookup("PATH").as_deref(), Some("/usr/bin"));
     }
 
@@ -443,6 +519,33 @@ mod tests {
 
         assert!(shell_invocation("pwsh", "Get-Date", "root", None).is_err());
         assert!(shell_invocation("bash", "true", "user", None).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn typescript_runs_through_the_agents_js_subcommand() {
+        let (program, arguments) =
+            js_invocation("/usr/local/libexec/mattraxd", "root", None).expect("invocation");
+
+        assert_eq!(program, "/usr/local/libexec/mattraxd");
+        assert_eq!(arguments, vec!["agent", "js"]);
+
+        let (program, arguments) =
+            js_invocation("/usr/local/libexec/mattraxd", "user", Some(501)).expect("invocation");
+
+        assert_eq!(program, "/bin/launchctl");
+        assert_eq!(
+            arguments,
+            vec![
+                "asuser",
+                "501",
+                "/usr/local/libexec/mattraxd",
+                "agent",
+                "js"
+            ]
+        );
+
+        assert!(js_invocation("/usr/local/libexec/mattraxd", "user", None).is_err());
     }
 
     #[test]
