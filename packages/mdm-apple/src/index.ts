@@ -3568,7 +3568,8 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
               name: script.name,
               description: script.description,
               language: script.language,
-              body: script.body,
+              // TypeScript is compiled at save time; the device runs JavaScript.
+              body: script.compiledBody ?? script.body,
               runAs: script.runAs,
               timeoutSeconds: script.timeoutSeconds,
               environment: (environment ?? []).map(({ name, value, secret }) => ({

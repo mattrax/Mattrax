@@ -9,6 +9,7 @@ pub mod agent;
 pub mod cron;
 pub mod exec;
 pub mod host;
+pub mod js;
 pub mod logging;
 pub mod profiles;
 pub mod restricted;

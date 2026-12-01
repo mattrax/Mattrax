@@ -177,6 +177,10 @@ snapshots:
 					"specifier": "^4.14.0",
 					"version": "4.14.0",
 				},
+				"@babel/parser": {
+					"specifier": "^7.29.14",
+					"version": "7.29.14",
+				},
 				"@cloudflare/oxlint-config": "0.1.0",
 				"@cloudflare/vite-plugin": "2.0.0-rc.1",
 				"@cloudflare/workers-types": {
@@ -599,6 +603,7 @@ snapshots:
 			},
 			"devDependencies": {
 				"@cloudflare/vite-plugin": "catalog:",
+				"@mattrax/software": "workspace:*",
 				"@rolldown/perf-kit": "catalog:",
 				"@solidjs/vite-plugin": "catalog:",
 				"@types/d3-geo": "catalog:",
@@ -871,6 +876,7 @@ snapshots:
 				"@mattrax/mdm-windows": "workspace:*",
 				"@mattrax/plist": "workspace:*",
 				"@mattrax/scep": "workspace:*",
+				"@mattrax/software": "workspace:*",
 				"@simplewebauthn/server": "catalog:",
 				"@yielded/auth": "catalog:",
 				"@yielded/auth-persistence": "catalog:",
@@ -929,6 +935,7 @@ snapshots:
 		"packages/enterprise-domain": {
 			"name": "@mattrax/enterprise-domain",
 			"dependencies": {
+				"@babel/parser": "catalog:",
 				"@mattrax/crypto": "workspace:*",
 				"@mattrax/management-backend": "workspace:*",
 				"@mattrax/software": "workspace:*",
@@ -1117,6 +1124,12 @@ snapshots:
 			},
 			"devDependencies": {
 				"@types/node": "catalog:",
+			},
+		},
+
+		"packages/scripts": {
+			"devDependencies": {
+				"typescript": "catalog:",
 			},
 		},
 

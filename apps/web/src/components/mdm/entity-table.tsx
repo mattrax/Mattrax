@@ -112,6 +112,12 @@ export type MdmBaseTableProps<T> = MdmColumnStateProps & {
   error?: unknown;
   searchPlaceholder?: string;
   /**
+   * Extra control rendered beside the search box (for example the fleet's
+   * starts-with/contains match mode). It shares the toolbar row so it stays
+   * adjacent to the input it modifies.
+   */
+  searchAdornment?: JSX.Element;
+  /**
    * Controls rendered on the search row itself: a split FilterBar (its applied
    * chips wrap onto their own row) and the page's sort/view actions. Pages
    * that only need a second row keep using `toolbar`.
@@ -1430,6 +1436,7 @@ export function MdmTable<T extends { id: string; name?: string }>(props: MdmTabl
               Clear
             </Button>
           </Show>
+          {props.searchAdornment}
         </div>
         {props.inlineToolbar}
         <div class="ml-auto flex items-center gap-1.5">

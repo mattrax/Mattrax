@@ -1,6 +1,6 @@
 import { OutboxMessageId } from "@mattrax/crypto";
 import { and, asc, eq, inArray, isNull, lt, lte, or } from "drizzle-orm";
-import { Effect, Option, Schema } from "effect";
+import { Cause, Effect, Option, Schema } from "effect";
 import { ACCOUNT_AUDIT } from "../Account/accountAudit.ts";
 import { schema as s } from "../schema.ts";
 import type { EnterpriseDb } from "../schema.ts";
@@ -126,12 +126,47 @@ const describeFailure = (cause: unknown): string => {
   return message.replaceAll(/\s+/g, " ").trim().slice(0, 500) || "delivery failed";
 };
 
+/**
+ * Whether the insert lost the dedupe-key unique race. MySQL names the index in
+ * ER_DUP_ENTRY, so a primary-key collision (or any other duplicate) is not
+ * mistaken for the idempotent path.
+ */
+const duplicateDedupeKey = (error: unknown, dedupeKey: string | null) =>
+  dedupeKey !== null && /email_outbox_dedupe_key_unique/i.test(describeFailure(error));
+
 /** The queue write's outcome, plus the row a caller may deliver right away. */
 type EnqueueEmailRecord = {
   readonly outcome: EnqueueEmailOutcome;
   /** The row this call created, so the caller can try delivery once. */
   readonly id: string | null;
 };
+
+/** Insert the outbox row; the caller owns the dedupe pre-flight. */
+const writeEmailRecord = (
+  db: Pick<EnterpriseDb, "insert">,
+  input: EnqueueEmailInput,
+  id: string,
+  dedupeKey: string | null,
+  now: Date,
+) =>
+  Effect.gen(function* () {
+    yield* db.insert(s.emailOutbox).values({
+      id,
+      organizationId: input.organizationId ?? null,
+      subjectAccountId: input.subjectAccountId ?? null,
+      recipient: input.recipient,
+      template: input.template,
+      dedupeKey,
+      payload: input.message,
+      status: "pending",
+      attempts: 0,
+      nextAttemptAt: now,
+      claimedAt: null,
+      lastError: null,
+      createdAt: now,
+      sentAt: null,
+    });
+  });
 
 /**
  * Insert one message and keep the row id.
@@ -164,33 +199,23 @@ const enqueueEmailRecord = (
 
     const id = outboxId();
 
-    const register: Effect.Effect<EnqueueEmailRecord> = Effect.gen(function* () {
-      yield* db.insert(s.emailOutbox).values({
-        id,
-        organizationId: input.organizationId ?? null,
-        subjectAccountId: input.subjectAccountId ?? null,
-        recipient: input.recipient,
-        template: input.template,
-        dedupeKey,
-        payload: input.message,
-        status: "pending",
-        attempts: 0,
-        nextAttemptAt: now,
-        claimedAt: null,
-        lastError: null,
-        createdAt: now,
-        sentAt: null,
-      });
-
-      return { outcome: "queued" as const, id };
-    }).pipe(
-      Effect.catch((error): Effect.Effect<EnqueueEmailRecord> => {
-        // MySQL reports a lost unique race as ER_DUP_ENTRY on the dedupe key.
-        if (dedupeKey !== null && /duplicate entry/i.test(describeFailure(error)))
+    const register: Effect.Effect<EnqueueEmailRecord> = writeEmailRecord(
+      db,
+      input,
+      id,
+      dedupeKey,
+      now,
+    ).pipe(
+      Effect.as({ outcome: "queued" as const, id }),
+      // A driver can surface the race as either a typed failure or a defect,
+      // so inspect the whole cause before falling back to the "failed" answer.
+      Effect.catchCause((cause): Effect.Effect<EnqueueEmailRecord> => {
+        if (duplicateDedupeKey(Cause.squash(cause), dedupeKey))
           return Effect.succeed({ outcome: "duplicate" as const, id: null });
 
         return Effect.logError("Transactional email could not be queued", {
           template: input.template,
+          cause,
         }).pipe(Effect.as({ outcome: "failed" as const, id: null }));
       }),
     );
@@ -204,6 +229,49 @@ const enqueueEmailRecord = (
       }).pipe(Effect.as({ outcome: "failed" as const, id: null })),
     ),
   );
+
+/**
+ * Queue one message as part of the caller's own transaction.
+ *
+ * This is the strict sibling of {@link sendTransactionalEmail}: a write failure
+ * is a defect instead of a swallowed `failed` outcome, so the surrounding
+ * transaction rolls back and the row that promised the message is never
+ * committed without its queue entry. Use it only when the queue entry and the
+ * business write must commit together (invitations); best-effort notifications
+ * must keep using `sendTransactionalEmail`.
+ */
+export type EmailOutboxWriter = Pick<EnterpriseDb, "select" | "insert">;
+
+export const enqueueEmailAtomic = (
+  db: EmailOutboxWriter,
+  input: EnqueueEmailInput,
+): Effect.Effect<"queued" | "duplicate"> =>
+  Effect.gen(function* () {
+    const now = input.now ?? new Date();
+    const dedupeKey = input.dedupeKey?.trim() || null;
+
+    if (dedupeKey) {
+      const existing = yield* db
+        .select({ id: s.emailOutbox.id })
+        .from(s.emailOutbox)
+        .where(eq(s.emailOutbox.dedupeKey, dedupeKey))
+        .limit(1);
+
+      if (existing.length > 0) return "duplicate" as const;
+    }
+
+    return yield* writeEmailRecord(db, input, outboxId(), dedupeKey, now).pipe(
+      Effect.as("queued" as const),
+      // Drivers may surface the unique race as either a typed failure or a
+      // defect; only the dedupe index is idempotent, everything else aborts
+      // the caller's transaction.
+      Effect.catchCause((cause) =>
+        duplicateDedupeKey(Cause.squash(cause), dedupeKey)
+          ? Effect.succeed("duplicate" as const)
+          : Effect.failCause(cause),
+      ),
+    );
+  }).pipe(Effect.orDie);
 
 /**
  * Insert one message, unless its dedupe key is already present.

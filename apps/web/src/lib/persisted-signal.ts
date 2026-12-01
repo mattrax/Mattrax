@@ -82,12 +82,15 @@ export function createPersistedSignal<T>(options: CreatePersistedSignalOptions<T
 
   // makePersisted intentionally falls back to `globalThis.localStorage` when
   // no storage is supplied, so an unavailable store must bypass it entirely.
-  if (!options.key || !storage) return createSignal<T>(options.initial as Exclude<T, Function>);
+  //
+  // The cast selects Solid's value overload: it excludes function values, and a
+  // persisted preference is never a function.
+  if (!options.key || !storage) return createSignal<T>(options.initial as never);
 
   const guarded = guardedStorage(storage);
   const initial = options.decode(guarded.getItem(options.key)) ?? options.initial;
 
-  const [get, set] = makePersisted(createSignal<T>(initial as Exclude<T, Function>), {
+  const [get, set] = makePersisted(createSignal<T>(initial as never), {
     name: options.key,
     storage: guarded,
     serialize: options.serialize,

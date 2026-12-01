@@ -4,6 +4,7 @@ packages:
 
 catalog:
   "@axe-core/playwright": ^4.14.0
+  "@babel/parser": ^7.29.14
   "@cloudflare/oxlint-config": 0.1.0
   "@cloudflare/vite-plugin": 2.0.0-rc.1
   "@cloudflare/workers-types": ^5.20261129.1
