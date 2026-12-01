@@ -617,6 +617,7 @@ import {
   deviceSearchPlatforms,
   deviceSearchStatuses,
   deviceSearchTimestampFormats,
+  deviceSortDirections,
   normalizeDeviceSearchQuery,
   platformLabel,
   toCsv,
@@ -8345,11 +8346,17 @@ const createEnterpriseServiceImpl = ({
 
   const deviceOrder = (filters: DeviceSearchFilters) => {
     const column = deviceOrderColumn(filters.sort);
+    const directions = deviceSortDirections(filters.direction);
 
-    const primary = filters.direction === "desc" ? desc(column) : asc(column);
+    const primary = directions.primary === "desc" ? desc(column) : asc(column);
 
+    // Match the tiebreaker to the primary direction so an existing
+    // `(organization_id, <column>)` index can satisfy the full sort (InnoDB
+    // appends the primary key ascending, and a backward scan reverses both).
     // A stable tiebreaker keeps offset pagination deterministic.
-    return [primary, asc(schema.device.id)];
+    const tiebreak = directions.tiebreak === "desc" ? desc(schema.device.id) : asc(schema.device.id);
+
+    return [primary, tiebreak];
   };
 
   /** Load group memberships for a page of devices in one query (avoids N+1). */

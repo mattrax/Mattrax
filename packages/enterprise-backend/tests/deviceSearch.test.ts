@@ -4,10 +4,12 @@ import {
   DEVICE_EXPORT_MAX_ROWS,
   DEVICE_SEARCH_DEFAULT_LIMIT,
   DEVICE_SEARCH_MAX_LIMIT,
+  DEVICE_SEARCH_MAX_OFFSET,
   csvEscape,
   deviceSearchPlatforms,
   deviceSearchStatuses,
   deviceSearchTimestampFormats,
+  deviceSortDirections,
   isDeviceTimestampSearch,
   normalizeDeviceSearchQuery,
   platformLabel,
@@ -52,6 +54,15 @@ describe("normalizeDeviceSearchQuery", () => {
     expect(normalizeDeviceSearchQuery({ limit: -5 }, now).limit).toBe(1);
     expect(normalizeDeviceSearchQuery({ offset: -20 }, now).offset).toBe(0);
     expect(normalizeDeviceSearchQuery({ offset: 4.9 }, now).offset).toBe(4);
+    expect(normalizeDeviceSearchQuery({ offset: 1_000_000 }, now).offset).toBe(
+      DEVICE_SEARCH_MAX_OFFSET,
+    );
+    expect(normalizeRaw({ offset: "1000000" }, now).offset).toBe(DEVICE_SEARCH_MAX_OFFSET);
+  });
+
+  it("uses a same-direction tiebreaker for index-backed sorts", () => {
+    expect(deviceSortDirections("asc")).toEqual({ primary: "asc", tiebreak: "asc" });
+    expect(deviceSortDirections("desc")).toEqual({ primary: "desc", tiebreak: "desc" });
   });
 
   it("coerces query-string numbers", () => {

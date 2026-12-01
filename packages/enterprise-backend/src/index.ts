@@ -818,6 +818,7 @@ export {
   deviceSearchPlatforms,
   deviceSearchStatuses,
   deviceSearchTimestampFormats,
+  deviceSortDirections,
   isDeviceTimestampSearch,
   normalizeDeviceSearchQuery,
   platformLabel,
