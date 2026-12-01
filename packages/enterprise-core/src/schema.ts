@@ -863,6 +863,15 @@ export const organization = mysqlTable(
      */
     localAccountHealthEnabled: boolean("local_account_health_enabled").notNull().default(true),
     /**
+     * Advertise the Apple Watch pairing capability in enrollment profiles.
+     * Default off: the same `com.apple.mdm.token` capability also makes Managed
+     * Apple Account sign-in ask for a MAID token, and that flow has not been
+     * validated for every ABM tenant.
+     */
+    appleWatchEnrollmentEnabled: boolean("apple_watch_enrollment_enabled")
+      .notNull()
+      .default(false),
+    /**
      * Days between automatic rotations of the managed local administrator
      * password. Null disables the schedule; the manual action still works.
      */
@@ -2390,7 +2399,17 @@ export const enrollmentAttempt = mysqlTable(
       .default("unknown"),
     outcome: varchar("outcome", {
       length: 16,
-      enum: ["ok", "bad_code", "disabled", "limit", "no_apns", "scep_error", "other"],
+      enum: [
+        "ok",
+        "unauthorized",
+        "reauth_required",
+        "bad_code",
+        "disabled",
+        "limit",
+        "no_apns",
+        "scep_error",
+        "other",
+      ],
     }).notNull(),
     /** Short, secret-free explanation suitable for the activity list. */
     detail: shortText("detail"),
@@ -2412,6 +2431,21 @@ export const enterpriseEnrollment = mysqlTable("enterprise_enrollment", {
     .notNull()
     .references(() => organization.id, { onDelete: "cascade" }),
   code: shortText("code"),
+  /**
+   * Who may start an enrollment: open self-service, a signed-in tenant member,
+   * or a member linked to the tenant's directory provider. New tenants require
+   * an authenticated member by default; `open` is an explicit opt-in. The
+   * migration keeps existing rows on `open` so an upgrade does not break a
+   * running deployment's enrollment link.
+   */
+  enrollmentAccess: varchar("enrollment_access", {
+    length: 16,
+    enum: ["open", "account", "directory"],
+  })
+    .notNull()
+    .default("account"),
+  /** Admins can withdraw directory sign-in even while directory sync is on. */
+  directoryEnrollmentEnabled: boolean("directory_enrollment_enabled").notNull().default(true),
   enabledApple: boolean("enabled_apple").notNull().default(true),
   enabledWindows: boolean("enabled_windows").notNull().default(true),
   enabledAndroid: boolean("enabled_android").notNull().default(false),
@@ -3278,6 +3312,14 @@ export const deviceApple = mysqlTable("device_apple", {
    * and the enrollment belongs to exactly one user.
    */
   enrollmentMode: varchar("enrollment_mode", { length: 16, enum: ["device", "user"] }),
+  /**
+   * For an Apple Watch, the UDID of the paired iPhone that requested its
+   * pairing token (`com.apple.watch.pairing`). Null for every other device and
+   * for a watch that has not completed the pairing flow.
+   */
+  pairedPhoneUdid: shortText("paired_phone_udid"),
+  /** When the pairing token was verified and the watch enrolled. */
+  pairedAt: timestamp("paired_at"),
   token: text("token"),
   pushMagic: shortText("push_magic"),
   topic: shortText("topic"),
@@ -3397,12 +3439,14 @@ export const deviceApple = mysqlTable("device_apple", {
    * null means the record is unknown (never written, or a command was queued
    * and its outcome is not confirmed yet), so the next sync replays once.
    */
-  restrictedSoftwareProfiles: json("restricted_software_profiles").$type<RestrictedSoftwareProfileState>(),
+  restrictedSoftwareProfiles: json(
+    "restricted_software_profiles",
+  ).$type<RestrictedSoftwareProfileState>(),
   /** When a `UserList` answer last replaced the local-account inventory. */
   localAccountsUpdatedAt: timestamp("local_accounts_updated_at"),
   /** When Mattrax last queued `UserList`; throttles the daily refresh. */
   localAccountsRequestedAt: timestamp("local_accounts_requested_at"),
-});
+}, (table) => [index("device_apple_paired_phone_idx").on(table.pairedPhoneUdid)]);
 
 /**
  * One local account reported by macOS `UserList`.
@@ -4002,6 +4046,13 @@ export const appleBusinessManager = mysqlTable(
       .default("unconfigured"),
     lastSyncedAt: timestamp("last_synced_at"),
     lastError: text("last_error"),
+    /**
+     * Progress of an in-flight inventory sync: the inventory fingerprint and
+     * the number of chunks already written. Cleared when a sync completes, so
+     * an interrupted run resumes writing where it stopped instead of replaying
+     * every chunk.
+     */
+    syncCheckpoint: json("sync_checkpoint"),
     createdAt: timestamp("created_at").notNull(),
     updatedAt: timestamp("updated_at").notNull(),
   },
@@ -4169,6 +4220,34 @@ export const autopilotDevice = mysqlTable(
   ],
 );
 
+/**
+ * Progress of an in-flight Autopilot inventory sync.
+ *
+ * Graph pages the inventory with an opaque next link. Persisting the next link
+ * after every applied page lets an interrupted sync continue from the last
+ * committed page instead of walking the whole inventory again. The row is
+ * deleted when the sync completes; an expired or rejected link restarts the
+ * sync from the first page.
+ */
+export const autopilotSync = mysqlTable("autopilot_sync", {
+  organizationId: id("organization_id")
+    .primaryKey()
+    .references(() => organization.id, { onDelete: "cascade" }),
+  /** Graph next-page link for the page that has not been applied yet. */
+  nextLink: text("next_link").notNull(),
+  /** When the interrupted run started, for diagnostics. */
+  startedAt: timestamp("started_at").notNull(),
+  updatedAt: timestamp("updated_at").notNull(),
+  /**
+   * Devices, linked devices and pages the interrupted run had already applied.
+   * A resumed run adds these back to its own counters so the reported totals
+   * describe the whole inventory, not just the resumed tail.
+   */
+  synced: int("synced").notNull().default(0),
+  linked: int("linked").notNull().default(0),
+  pages: int("pages").notNull().default(0),
+});
+
 /** Volume Purchase Program content token and sync state for one tenant. */
 export const vppToken = mysqlTable(
   "vpp_token",
@@ -4189,6 +4268,12 @@ export const vppToken = mysqlTable(
       .default("unconfigured"),
     lastSyncedAt: timestamp("last_synced_at"),
     lastError: text("last_error"),
+    /**
+     * Progress of an in-flight licence sync: the inventory fingerprint and the
+     * number of chunks already written. Cleared when a sync completes so an
+     * interrupted run resumes instead of replaying every chunk.
+     */
+    syncCheckpoint: json("sync_checkpoint"),
     createdAt: timestamp("created_at").notNull(),
     updatedAt: timestamp("updated_at").notNull(),
   },
@@ -4257,6 +4342,68 @@ export const deviceVppAssignment = mysqlTable(
     // organisation scope; no asset-leading index is needed because no query
     // filters by asset alone.
     primaryKey({ columns: [table.organizationId, table.deviceId, table.adamId] }),
+  ],
+);
+
+/**
+ * A VPP licence associated with a directory person's Apple Account.
+ *
+ * Apple identifies a user assignment by `clientUserId` (the Managed Apple
+ * Account, or the personal Apple Account registered for volume purchasing).
+ * `clientUserId` is stored with the assignment so a later directory rename
+ * cannot orphan the seat, and a unique index keeps two directory people from
+ * claiming the same Apple Account for one asset.
+ */
+export const userVppAssignment = mysqlTable(
+  "user_vpp_assignment",
+  {
+    organizationId: id("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    userId: id("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    adamId: varchar("adam_id", { length: 32 }).notNull(),
+    /**
+     * Apple Account the licence is associated with (normally the user email).
+     * Null on a failed attempt with no email; only an active row contributes
+     * to the account uniqueness check.
+     */
+    clientUserId: varchar("client_user_id", { length: 320 }),
+    /**
+     * Active rows only. MySQL has no partial unique index, so a generated
+     * column lets a revoked or failed row keep its history without blocking a
+     * later assignment of the same Apple Account.
+     */
+    activeClientUserId: varchar("active_client_user_id", { length: 320 }).generatedAlwaysAs(
+      sql`case when \`state\` in ('assigned', 'pending') then \`client_user_id\` else null end`,
+      { mode: "stored" },
+    ),
+    pricingParam: shortText("pricing_param"),
+    state: varchar("state", {
+      length: 16,
+      enum: ["assigned", "pending", "revoked", "failed"],
+    })
+      .notNull()
+      .default("assigned"),
+    eventId: shortText("event_id"),
+    lastError: text("last_error"),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.organizationId, table.userId, table.adamId] }),
+    // One Apple Account can only receive one seat of an asset. Two directory
+    // rows with the same email (for example after a provider recreated the
+    // person) must not each consume a licence. Pending rows reserve the
+    // account too, so a retry cannot start a second association.
+    uniqueIndex("user_vpp_assignment_apple_account_unique").on(
+      table.organizationId,
+      table.adamId,
+      table.activeClientUserId,
+    ),
+    // MySQL needs a leading index for the user foreign key.
+    index("user_vpp_assignment_user_idx").on(table.userId),
   ],
 );
 
@@ -4588,6 +4735,13 @@ export const policy = mysqlTable(
      */
     priority: int("priority").notNull().default(0),
     /**
+     * Reserved key for a system-owned policy the product edits directly.
+     * `os-updates` is the default OS-update policy behind the settings page.
+     * Null for ordinary policies; the unique index still allows many of those
+     * because MySQL treats NULLs as distinct.
+     */
+    systemKey: varchar("system_key", { length: 64 }),
+    /**
      * Disabled policies keep their configuration and assignments but
      * contribute nothing to resolution, so their settings are withdrawn from
      * devices. Enabling one deploys it again exactly like an edit.
@@ -4596,7 +4750,12 @@ export const policy = mysqlTable(
     createdAt: timestamp("created_at").notNull(),
     updatedAt: timestamp("updated_at").notNull(),
   },
-  (table) => [index("policy_organization_id_idx").on(table.organizationId)],
+  // The unique (organization, systemKey) index already serves tenant reads:
+  // systemKey is nullable, so ordinary policies keep their NULL row while the
+  // index still leads with organizationId.
+  (table) => [
+    uniqueIndex("policy_organization_system_key_unique").on(table.organizationId, table.systemKey),
+  ],
 );
 
 export const configuration = mysqlTable(
@@ -5824,6 +5983,7 @@ export const relations = defineRelations(
     vppToken,
     vppAsset,
     deviceVppAssignment,
+    userVppAssignment,
     enterpriseGroup,
     dashboard,
     dashboardWidget,
@@ -5868,6 +6028,10 @@ export const relations = defineRelations(
       }),
       devices: r.many.deviceUser({ from: r.user.id, to: r.deviceUser.userId }),
       policies: r.many.userPolicy({ from: r.user.id, to: r.userPolicy.userId }),
+      vppAssignments: r.many.userVppAssignment({
+        from: r.user.id,
+        to: r.userVppAssignment.userId,
+      }),
     },
     organization: {
       members: r.many.member({ from: r.organization.id, to: r.member.organizationId }),

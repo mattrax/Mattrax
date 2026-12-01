@@ -8,6 +8,78 @@ const origin = "https://mattrax.test";
 const token = "mtx_test_token_123456";
 
 describe("Mattrax HttpClient", () => {
+  it("pages through a legacy collection until every row is read", async () => {
+    const at = "2026-01-01T00:00:00.000Z";
+    const group = (id: string, name: string) => ({
+      id: `gr_${id.padEnd(20, "x")}`,
+      name,
+      kind: "manual",
+      createdAt: at,
+      updatedAt: at,
+    });
+
+    const requests: Array<Record<string, string>> = [];
+
+    const client = HttpClient.make((request) =>
+      Effect.sync(() => {
+        // The test harness keeps query parameters on the request rather than
+        // the URL; the production fetch client applies them.
+        const params = Object.fromEntries(
+          ((request as any).urlParams?.params ?? []) as ReadonlyArray<[string, string]>,
+        ) as Record<string, string>;
+        requests.push(params);
+
+        const offset = Number(params.offset ?? 0);
+        const rows =
+          offset === 0 ? [group("1", "Alpha"), group("2", "Bravo")] : [group("3", "Charlie")];
+
+        return HttpClientResponse.fromWeb(
+          request,
+          new Response(JSON.stringify({ rows, total: 3 }), {
+            headers: { "content-type": "application/json" },
+          }),
+        );
+      }),
+    );
+
+    const result = await Effect.runPromise(
+      createHttpApi(client, origin, token).listGroups("tenant-1"),
+    );
+
+    expect(result.total).toBe(3);
+    expect(result.rows.map((row) => row.name)).toEqual(["Alpha", "Bravo", "Charlie"]);
+    expect(requests.map((params) => params.offset)).toEqual(["0", "2"]);
+    expect(requests.every((params) => params.limit === "500")).toBe(true);
+  });
+
+  it("fails instead of returning a partial collection past the row ceiling", async () => {
+    const at = "2026-01-01T00:00:00.000Z";
+    const rows = Array.from({ length: 500 }, (_, index) => ({
+      id: `gr_${String(index).padStart(20, "x")}`,
+      name: `Group ${index}`,
+      kind: "manual",
+      createdAt: at,
+      updatedAt: at,
+    }));
+
+    const client = HttpClient.make((request) =>
+      Effect.sync(() =>
+        HttpClientResponse.fromWeb(
+          request,
+          new Response(JSON.stringify({ rows, total: 20_000 }), {
+            headers: { "content-type": "application/json" },
+          }),
+        ),
+      ),
+    );
+
+    const failure = await Effect.runPromise(
+      Effect.flip(createHttpApi(client, origin, token).listGroups("tenant-1")),
+    );
+
+    expect(failure.message).toContain("more than the 10000 a command reads");
+  });
+
   it("sends authenticated requests and decodes responses", async () => {
     let authorization: string | undefined;
     let accept: string | undefined;

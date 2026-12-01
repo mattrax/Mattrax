@@ -3,15 +3,18 @@ import { enterpriseKeys } from "./keys";
 import { enterpriseQueryOptions } from "./query-options";
 import { isServer } from "@solidjs/web";
 
+import type { LegacyListQuery } from "@mattrax/enterprise-domain/client";
+
+import { legacyListWindow } from "./complete-list";
 import type { Enterprise } from "./clients";
 
 /** Applications, their installers, assignments and storefronts. */
 export const createApplicationsQueries = (api: Enterprise) => {
   return {
-  applications: (tenantId: RouteParam) =>
+  applications: (tenantId: RouteParam, query?: LegacyListQuery) =>
     enterpriseQueryOptions({
-      queryKey: enterpriseKeys.applications(tenantId),
-      queryFn: () => api.listApplications(tenantId),
+      queryKey: [...enterpriseKeys.applications(tenantId), ...legacyListWindow(query)],
+      queryFn: () => api.listApplications(tenantId, query),
       enabled: Boolean(tenantId) && !isServer,
     }),
   application: (tenantId: RouteParam, id: RouteParam) =>

@@ -58,6 +58,7 @@ export * from "./securityInfoRefresh.js";
 export * from "./setup.js";
 
 export * from "./webhooks.js";
+export * from "./webhookDestination.js";
 
 export * from "./internal/plistValue.js";
 

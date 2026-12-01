@@ -2,7 +2,15 @@ import { ViewId } from "@mattrax/crypto";
 import type { RouteParam, EnterpriseRequestContext } from "./transport";
 import { required, endpoint, listEndpoint } from "./transport";
 import { Effect } from "effect";
-import type { ApplicationSearchQuery, AddCatalogueTitleRequest, CatalogueSearchQuery, DeviceSearchQuery, DeviceViewQuery, DirectoryGroupSearchQuery, Entity, GroupSearchQuery, PolicySearchQuery, RowFor, UserSearchQuery } from "@mattrax/enterprise-domain/client";
+import type { ApplicationSearchQuery, AddCatalogueTitleRequest, CatalogueSearchQuery, DeviceSearchQuery, DeviceViewQuery, DirectoryGroupSearchQuery, Entity, GroupSearchQuery, LegacyListQuery, PolicySearchQuery, RowFor, UserSearchQuery } from "@mattrax/enterprise-domain/client";
+import { COMPLETE_LIST_PAGE } from "./complete-list";
+
+/**
+ * Explicit page size for a legacy collection a surface genuinely needs whole.
+ * It lives in `complete-list` so the request default and the query-key window
+ * share one definition.
+ */
+export { COMPLETE_LIST_PAGE };
 
 /** Cross-entity search, device views and the software catalogue search. */
 export const createSearchClient = () => ({
@@ -11,6 +19,7 @@ export const createSearchClient = () => ({
     entity: E,
     _group?: string,
     context: EnterpriseRequestContext = {},
+    query: LegacyListQuery = COMPLETE_LIST_PAGE,
   ) =>
     endpoint(
       (api) => {
@@ -19,8 +28,8 @@ export const createSearchClient = () => ({
         if (entity === "device")
           // SAFETY: the `"device"` branch selects the device endpoint, so its rows
           // are exactly `RowFor<E>` for the caller's entity type parameter.
-          return api.listDevices({ params }) as Effect.Effect<
-            { rows: RowFor<E>[] },
+          return api.listDevices({ params, query }) as Effect.Effect<
+            { rows: RowFor<E>[]; total: number },
             Effect.Error<ReturnType<typeof api.listDevices>>,
             never
           >;
@@ -28,16 +37,16 @@ export const createSearchClient = () => ({
         if (entity === "group")
           // SAFETY: the `"group"` branch selects the group endpoint, so its rows
           // are exactly `RowFor<E>` for the caller's entity type parameter.
-          return api.listGroups({ params }) as Effect.Effect<
-            { rows: RowFor<E>[] },
+          return api.listGroups({ params, query }) as Effect.Effect<
+            { rows: RowFor<E>[]; total: number },
             Effect.Error<ReturnType<typeof api.listGroups>>,
             never
           >;
 
         // SAFETY: the remaining branch selects the policy endpoint, so its rows
         // are exactly `RowFor<E>` for the caller's entity type parameter.
-        return api.listPolicies({ params }) as Effect.Effect<
-          { rows: RowFor<E>[] },
+        return api.listPolicies({ params, query }) as Effect.Effect<
+          { rows: RowFor<E>[]; total: number },
           Effect.Error<ReturnType<typeof api.listPolicies>>,
           never
         >;

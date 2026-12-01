@@ -135,6 +135,8 @@ export type ParsedBundle = {
   metadata: string | null;
   enrollment?: {
     code: string | null;
+    enrollmentAccess?: "open" | "account" | "directory";
+    directoryEnrollmentEnabled?: boolean;
     enabledApple?: boolean;
     enabledWindows?: boolean;
     enabledAndroid?: boolean;
@@ -708,6 +710,8 @@ export const parseTenantRestoreBundle = (
     if (enrollment)
       parsed.enrollment = {
         code: enrollment.code?.trim() || null,
+        enrollmentAccess: enrollment.enrollmentAccess,
+        directoryEnrollmentEnabled: enrollment.directoryEnrollmentEnabled,
         enabledApple: enrollment.enabledApple,
         enabledWindows: enrollment.enabledWindows,
         enabledAndroid: enrollment.enabledAndroid,

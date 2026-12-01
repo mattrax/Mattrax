@@ -206,6 +206,7 @@ export {
   runScript,
   scriptAgentSync,
   scriptAssignedDeviceIds,
+  scriptDeliveryDeviceIdsForTenant,
   scriptDigest,
   scriptExecutionRetentionCutoff,
   scriptExecutionIsDeliverable,

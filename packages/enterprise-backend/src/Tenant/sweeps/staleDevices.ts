@@ -9,7 +9,10 @@ import {
   systemAuditId,
   systemAuditValues,
 } from "@mattrax/mdm-core";
-import type { WebhookDeliveryOptions } from "@mattrax/mdm-core";
+import type {
+  WebhookDeliveryOptions,
+  WebhookDestinationPolicyService,
+} from "@mattrax/mdm-core";
 import { schema as s } from "../../schema.ts";
 import { DAY_MS, MAINTENANCE_DELETE_BATCH_SIZE } from "./shared.ts";
 
@@ -20,6 +23,8 @@ export type StaleDeviceSweepOptions = {
   readonly staleDeviceDays?: number;
   /** Application secret needed to sign webhook events. */
   readonly webhookAuthSecret?: string;
+  /** Resolved-address policy shared with the deployment's webhook delivery. */
+  readonly webhookDestination?: WebhookDestinationPolicyService;
 };
 
 export type StaleDeviceSweepResult = {
@@ -133,6 +138,7 @@ export const runStaleDeviceSweep = (
               {
                 now,
                 authSecret: options.webhookAuthSecret,
+                destination: options.webhookDestination,
               } satisfies WebhookDeliveryOptions,
             );
           }),

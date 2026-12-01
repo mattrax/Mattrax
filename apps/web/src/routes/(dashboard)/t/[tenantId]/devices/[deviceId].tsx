@@ -9,6 +9,7 @@ import {
   normalizeDeviceCommandStatus,
 } from "@mattrax/enterprise-domain/client";
 import type { DeviceActionName, AttributeDefinitionRow } from "@mattrax/enterprise-domain/client";
+import { APPLE_WATCH_MANAGEMENT_LIMITATIONS, isAppleWatchDevice } from "@mattrax/enterprise-domain/client";
 import { Option, Schema } from "effect";
 import { createEffect, createSignal, Errored, For, Loading, Show } from "solid-js";
 import { Badge } from "@mattrax/ui";
@@ -34,6 +35,7 @@ import {
   Smartphone,
 } from "~/components/ui/app-icons";
 import { enterpriseKeys, enterpriseQueries, entitySummaryPlaceholder } from "~/lib/enterprise";
+import { routes } from "~/lib/routes";
 import { preloadPageWithPermissions } from "~/lib/route-preload";
 import { queryClient } from "~/lib/query-client";
 import { commandStatusTone } from "~/lib/device-activity";
@@ -130,7 +132,7 @@ function WindowsSecurityCard(props: {
 }) {
   // Test seam: lookups and presentational helpers come from the page context.
   const deps = useDevicePageDeps();
-  const { enterprise } = deps;
+  const { enterprise, enterpriseQueries } = deps;
   const { ErrorText, QueryError, SkeletonRows } = deps.common;
   const queryClient = useQueryClient();
   const [revealed, setRevealed] = createSignal<string | null>(null);
@@ -1080,6 +1082,22 @@ function DeviceDetailContent() {
     canReadRestricted: () => can("restricted_software.read"),
     overview: () => tab() === "overview",
   });
+
+  const vppAssignments = useQuery(() => ({
+    ...enterpriseQueries.vppAssignments(params.tenantId),
+    enabled: can("management.read"),
+  }));
+  const releaseDeviceLicence = useMutation(() => ({
+    meta: { inlineError: true },
+    mutationFn: (input: { adamId: string }) =>
+      enterprise.releaseVppAsset(params.tenantId, input.adamId, {
+        devices: [params.deviceId!],
+      }),
+    onSuccess: () =>
+      queryClient.invalidateQueries({
+        queryKey: enterpriseKeys.vppAssignments(params.tenantId),
+      }),
+  }));
 
   /**
    * Device detail does not include group memberships, but the tenant-scoped
@@ -2109,6 +2127,151 @@ function DeviceDetailContent() {
                           )}
                         </For>
                       </ul>
+                    </DetailCard>
+                  </Show>
+                  <Show when={row()!.proto === "apple"}>
+                    <DetailCard
+                      title="Apple Watch"
+                      description={
+                        isAppleWatchDevice(row()!)
+                          ? "This device is an Apple Watch paired through an iPhone. Apple does not support standalone watch management or watch app installs."
+                          : "Watches pair through a supervised iPhone and then appear here with their own inventory and compliance state."
+                      }
+                    >
+                      <div class="space-y-3 p-4">
+                        <p class="text-xs leading-relaxed text-muted-foreground">
+                          {APPLE_WATCH_MANAGEMENT_LIMITATIONS}
+                        </p>
+                        <Show when={(row()!.pairedWatches ?? []).length > 0}>
+                          <ul class="divide-y divide-border rounded-lg border border-border">
+                            <For each={row()!.pairedWatches ?? []}>
+                              {(watch) => (
+                                <li class="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2">
+                                  <a
+                                    href={routes.tenant(params.tenantId).device(watch.id)}
+                                    class="min-w-0 flex-1 truncate text-xs font-medium text-foreground hover:underline"
+                                  >
+                                    {watch.name}
+                                  </a>
+                                  <span class="text-xs text-muted-foreground">
+                                    {watch.model ?? "Apple Watch"}
+                                  </span>
+                                  <span class="text-xs text-muted-foreground">
+                                    watchOS {watch.osVersion ?? "unknown"}
+                                  </span>
+                                  <Badge variant="outline">{watch.status}</Badge>
+                                  <span class="text-xs text-muted-foreground">
+                                    Last seen{" "}
+                                    <TimeHoverCard
+                                      label="Last seen"
+                                      value={watch.lastSeenAt}
+                                      display="local"
+                                      class="inline w-auto"
+                                    />
+                                  </span>
+                                </li>
+                              )}
+                            </For>
+                          </ul>
+                        </Show>
+                        <Show when={row()!.pairedPhone}>
+                          {(phone) => (
+                            <p class="text-xs text-muted-foreground">
+                              Paired with{" "}
+                              <a
+                                class="font-medium text-foreground hover:underline"
+                                href={routes.tenant(params.tenantId).device(phone().id)}
+                              >
+                                {phone().name}
+                              </a>
+                              {phone().serial ? ` (${phone().serial})` : ""}.
+                            </p>
+                          )}
+                        </Show>
+                        <Show
+                          when={
+                            isAppleWatchDevice(row()!) &&
+                            (row()!.pairedWatches ?? []).length === 0 &&
+                            !row()!.pairedPhone
+                          }
+                        >
+                          <p class="text-xs leading-relaxed text-warning-foreground">
+                            No paired iPhone is recorded for this watch. It enrolled without the
+                            Apple Watch pairing token, so Mattrax cannot confirm which iPhone owns
+                            it. Start pairing again from the supervised iPhone so the relationship
+                            is verified.
+                          </p>
+                        </Show>
+                        <Show
+                          when={
+                            !isAppleWatchDevice(row()!) &&
+                            (row()!.pairedWatches ?? []).length === 0
+                          }
+                        >
+                          <p class="text-xs leading-relaxed text-muted-foreground">
+                            No paired watch has reported through this iPhone yet. Apple sends a
+                            watch to Mattrax only after it enrols with a pairing token from this
+                            phone.
+                          </p>
+                        </Show>
+                      </div>
+                    </DetailCard>
+                  </Show>
+                  <Show
+                    when={
+                      row()!.proto === "apple" &&
+                      (vppAssignments.data?.assignments ?? []).some(
+                        (assignment) => assignment.deviceId === params.deviceId,
+                      )
+                    }
+                  >
+                    <DetailCard
+                      flush
+                      title="Apps & Books licences"
+                      description="VPP seats consumed by this device. Releasing one returns it to the tenant pool; it does not uninstall the app."
+                    >
+                      <ul class="divide-y divide-border">
+                        <For
+                          each={(vppAssignments.data?.assignments ?? []).filter(
+                            (assignment) => assignment.deviceId === params.deviceId,
+                          )}
+                        >
+                          {(assignment) => (
+                            <li class="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5">
+                              <span class="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
+                                {assignment.adamId}
+                              </span>
+                              <Badge variant="outline">{assignment.state}</Badge>
+                              <span class="text-xs text-muted-foreground">
+                                Updated{" "}
+                                <TimeHoverCard
+                                  label="Licence updated"
+                                  value={assignment.updatedAt}
+                                  display="local"
+                                  class="inline w-auto"
+                                />
+                              </span>
+                              <Show
+                                when={can("management.write") && assignment.state === "assigned"}
+                              >
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  disabled={releaseDeviceLicence.isPending}
+                                  onClick={() =>
+                                    releaseDeviceLicence.mutate({ adamId: assignment.adamId })
+                                  }
+                                >
+                                  Release
+                                </Button>
+                              </Show>
+                            </li>
+                          )}
+                        </For>
+                      </ul>
+                      <div class="px-4 py-2">
+                        <ErrorText error={releaseDeviceLicence.error} />
+                      </div>
                     </DetailCard>
                   </Show>
                   <DetailCard

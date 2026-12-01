@@ -32,6 +32,7 @@ import {
   enterpriseAdeHandlers,
   enterpriseAttributeHandlers,
   enterpriseDashboardHandlers,
+  enterpriseVppUserHandlers,
   enterpriseDeviceViewHandlers,
   enterpriseDeviceHandoverHandlers,
   enterpriseGroupHandlers,
@@ -115,7 +116,17 @@ import {
   BackgroundDeliveryKeepAlive,
   ScepRepositoryLive,
 } from "@mattrax/mdm-core";
-import type { BackgroundDeliveryService } from "@mattrax/mdm-core";
+import {
+  WebhookDestinationCache,
+  WebhookDestinationPolicy,
+  defaultWebhookDestinationCache,
+  makeWebhookDestinationPolicy,
+} from "@mattrax/mdm-core";
+import type {
+  BackgroundDeliveryService,
+  WebhookAddressLookup,
+  WebhookDestinationPolicyService,
+} from "@mattrax/mdm-core";
 import { WindowsCheckinPortFromManagementBackend } from "@mattrax/management-backend/windowsCheckinPort";
 import { managementWebhookOpenApi } from "@mattrax/management-backend-http";
 import {
@@ -432,6 +443,7 @@ const applicationHandlers = Layer.mergeAll(
   HttpApiBuilder.group(apiRoot, "EnterpriseAde", enterpriseAdeHandlers),
   HttpApiBuilder.group(apiRoot, "EnterpriseAttribute", enterpriseAttributeHandlers),
   HttpApiBuilder.group(apiRoot, "EnterpriseDashboard", enterpriseDashboardHandlers),
+  HttpApiBuilder.group(apiRoot, "EnterpriseVppUser", enterpriseVppUserHandlers),
   HttpApiBuilder.group(apiRoot, "EnterpriseDeviceView", enterpriseDeviceViewHandlers),
   HttpApiBuilder.group(apiRoot, "EnterpriseDeviceHandover", enterpriseDeviceHandoverHandlers),
   HttpApiBuilder.group(apiRoot, "EnterpriseIdentity", enterpriseIdentityHandlers),
@@ -771,7 +783,10 @@ const emailOutboxJob = (env: Env) =>
  * new violations with `notifiedAt = null`; this sweep signs the webhook and
  * queues the optional email, then records that the event went out.
  */
-const restrictedSoftwareNotificationsJob = (env: Env) =>
+const restrictedSoftwareNotificationsJob = (
+  env: Env,
+  webhookDestination: WebhookDestinationPolicyService,
+) =>
   Effect.gen(function* () {
     const db = yield* Db;
 
@@ -780,7 +795,15 @@ const restrictedSoftwareNotificationsJob = (env: Env) =>
       authSecret: env.AUTH_SECRET,
       email: resolveMailer(env).transport,
     });
-  }).pipe(Effect.orDie, Effect.provide(Db.layer), Effect.provide(databaseLayer(env)));
+  }).pipe(
+    Effect.orDie,
+    // The notification helper calls dispatchWebhookEvent directly, outside the
+    // request graph; give it the same resolver as the API instead of the DoH
+    // fallback.
+    Effect.provideService(WebhookDestinationPolicy, webhookDestination),
+    Effect.provide(Db.layer),
+    Effect.provide(databaseLayer(env)),
+  );
 
 /**
  * Review the deployment origin's TLS certificate. Runs from the hourly trigger
@@ -1007,6 +1030,8 @@ const makeAppLayer = (
    * Node process supplies direct per-tenant HTTP/2 delivery.
    */
   apns: ApnsService.Service,
+  /** Resolved-address policy shared by API, MDM and maintenance webhooks. */
+  webhookDestination: WebhookDestinationPolicyService,
   /** Self-hosted Ed25519 identity; absent on hosted Cloud. */
   deploymentIdentity?: DeploymentIdentityRuntime,
 ) => {
@@ -1137,6 +1162,7 @@ const makeAppLayer = (
   const managementBackendLayer = ManagementBackendEnterpriseLive.layer(env.ORIGIN, {
     apns,
     authSecret: env.AUTH_SECRET,
+    webhookDestination,
     // Only a cached host graph injects a queue. Workers rebuild per request,
     // and queue workers inherit this graph's request-bound I/O, so a queue
     // cannot be shared across invocations ("AsyncLocalStorage bound function").
@@ -1279,6 +1305,9 @@ const makeAppLayer = (
       azureClientId: env.AZURE_CLIENT_ID,
       googleWorkspace: googleCredentials,
     },
+    operations: {
+      webhookDestination,
+    },
   }).pipe(
     Layer.provide(billing ? BillingServiceLive(billing) : Layer.empty),
     Layer.provideMerge(applicationStoreServiceLayer()),
@@ -1315,6 +1344,9 @@ const makeAppLayer = (
   const servicesLayer = Layer.mergeAll(
     OnboardingEmailWarnings.layer,
     enterpriseServiceLayer,
+    // The check-in route verifies Apple Watch pairing tokens itself, so the
+    // request context needs the same config the MDM service layer consumes.
+    appleMdmConfigLayer,
     appleMdmServicesLayer,
     windowsMdmServicesLayer,
     ScepService,
@@ -1473,6 +1505,12 @@ const makeAppLayer = (
     // construction: raw HttpRouter routes (MDM, SCEP, SCIM) resolve it when an
     // audit/webhook dispatch runs.
     Layer.provideMerge(httpClientLayer),
+    // Raw MDM/audit paths (Windows check-ins in particular) dispatch webhooks
+    // outside the API service graph, so the resolver must be in the request
+    // fibre's context rather than only in layer construction.
+    Layer.provideMerge(
+      Layer.succeed(WebhookDestinationPolicy, webhookDestination),
+    ),
     Layer.provideMerge(telemetryLayer),
   );
 };
@@ -1553,10 +1591,19 @@ const getAppHandler = (
   httpClientLayer: Layer.Layer<HttpClient.HttpClient>,
   backgroundDelivery: BackgroundDeliveryService | undefined,
   apns: ApnsService.Service,
+  webhookDestination: WebhookDestinationPolicyService,
   deploymentIdentity?: DeploymentIdentityRuntime,
 ) => {
   return HttpRouter.toWebHandler(
-    makeAppLayer(env, cryptoLayer, httpClientLayer, backgroundDelivery, apns, deploymentIdentity),
+    makeAppLayer(
+      env,
+      cryptoLayer,
+      httpClientLayer,
+      backgroundDelivery,
+      apns,
+      webhookDestination,
+      deploymentIdentity,
+    ),
   );
 };
 
@@ -1700,12 +1747,31 @@ export const createApiRuntime = (
      * each tenant's certificate is attached to its own push.
      */
     readonly apns?: ApnsService.Service;
+    /**
+     * Platform DNS resolver for webhook destinations. A Node process supplies
+     * one backed by `node:dns`; the Worker omits it and falls back to DoH
+     * because Workers have no resolver API.
+     */
+    readonly webhookAddressLookup?: WebhookAddressLookup;
   } = {},
 ) => {
   const httpClientLayer = options.httpClientLayer ?? FetchHttpClient.layer;
   // Built once per runtime. The relay transport is stateless and resolves the
   // request client from context, so it is safe to share across requests.
   const apns = resolveHostApns(options.apns, makeHostedApns);
+
+  /**
+   * One resolved-address policy for every webhook path: API create/test,
+   * queued MDM delivery and scheduled maintenance retries. A host-supplied
+   * resolver gets its own cache; the default Worker path shares the process
+   * DoH cache.
+   */
+  const webhookDestination = makeWebhookDestinationPolicy({
+    lookup: options.webhookAddressLookup,
+    cache: options.webhookAddressLookup
+      ? new WebhookDestinationCache()
+      : defaultWebhookDestinationCache,
+  });
 
   // A Node process serves many requests from one runtime, so rebuilding the
   // service graph per request would create a new MySQL pool every time. The
@@ -1818,7 +1884,15 @@ export const createApiRuntime = (
     const delivery = await deliveryQueue();
 
     if (!options.cacheHandler)
-      return getAppHandler(env, cryptoLayer, httpClientLayer, delivery, apns, deploymentIdentity);
+      return getAppHandler(
+        env,
+        cryptoLayer,
+        httpClientLayer,
+        delivery,
+        apns,
+        webhookDestination,
+        deploymentIdentity,
+      );
 
     let handler = handlers.get(env);
 
@@ -1829,6 +1903,7 @@ export const createApiRuntime = (
         httpClientLayer,
         delivery,
         apns,
+        webhookDestination,
         deploymentIdentity,
       );
       handlers.set(env, handler);
@@ -2145,7 +2220,7 @@ export const createApiRuntime = (
           ),
           observeJob(
             "Scheduled restricted software notifications failed",
-            restrictedSoftwareNotificationsJob(env),
+            restrictedSoftwareNotificationsJob(env, webhookDestination),
             (result) => {
               if (result.notified > 0)
                 console.log("Scheduled restricted software notifications complete", result);
@@ -2273,6 +2348,7 @@ export const createApiRuntime = (
             // Outbound webhook retries need the same secret used to seal endpoint
             // secrets; retention/pruning runs regardless.
             webhookAuthSecret: apiEnv.AUTH_SECRET,
+            webhookDestination,
             authSecret: apiEnv.AUTH_SECRET,
             notifyCredentialExpiry,
             // Review the public origin certificate as part of the daily run too;

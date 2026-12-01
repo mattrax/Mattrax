@@ -26,6 +26,13 @@ export type AppleEnrollmentProfileOptions = {
   /** Stable ADE profile UUID; defaults to the shared enrollment profile UUID. */
   readonly profileUuid?: string;
   /**
+   * Advertise `com.apple.mdm.token` so the device requests Apple Watch
+   * pairing tokens. Gated by the caller because the capability also makes
+   * Managed Apple Account sign-in ask for a MAID token this server does not
+   * issue.
+   */
+  readonly watchEnrollment?: boolean;
+  /**
    * Issue an Apple User Enrollment (BYOD) profile.
    *
    * Account-driven enrollment requires the profile to name the Managed Apple
@@ -106,7 +113,11 @@ export const buildAppleEnrollmentProfile = (
     : {
         ...commonMdmPayload,
         AccessRights: 8191,
-        ServerCapabilities: ["com.apple.mdm.per-user-connections", "com.apple.mdm.bootstraptoken"],
+        ServerCapabilities: [
+          "com.apple.mdm.per-user-connections",
+          "com.apple.mdm.bootstraptoken",
+          ...(options.watchEnrollment ? ["com.apple.mdm.token"] : []),
+        ],
       };
 
   const profile: AppleEnrollmentProfile = {

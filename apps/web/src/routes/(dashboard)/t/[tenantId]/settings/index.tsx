@@ -100,6 +100,8 @@ export default function GeneralSettingsPage() {
     setAppStoreRegion,
     autoUnlink,
     setAutoUnlink,
+    appleWatchEnrollmentEnabled,
+    setAppleWatchEnrollmentEnabled,
     brandingErrors,
     tenant,
   } = draft;
@@ -402,6 +404,19 @@ export default function GeneralSettingsPage() {
                   />
                 </Loading>
               </Show>
+            </FieldRow>
+            <FieldRow
+              label="Apple Watch enrollment"
+              hint="Advertise the watch pairing capability in enrollment profiles. Off by default: the same capability makes Managed Apple Account sign-in ask for a MAID token this deployment does not issue. Validate on real hardware before enabling."
+            >
+              <label class="flex items-center gap-2 text-xs text-foreground">
+                <Checkbox
+                  disabled={!canWrite()}
+                  checked={appleWatchEnrollmentEnabled()}
+                  onCheckedChange={(checked) => setAppleWatchEnrollmentEnabled(checked === true)}
+                />
+                Allow Apple Watch pairing for this tenant
+              </label>
             </FieldRow>
             <FieldRow
               label="Unlink unavailable apps"

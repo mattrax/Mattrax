@@ -5,11 +5,13 @@ import type {
   PatchApplicationStorefrontsRequest,
   RefreshApplicationStorefrontsRequest,
   SaveApplicationRequest,
+  LegacyListQuery,
   UnlinkApplicationRequest,
 } from "@mattrax/enterprise-domain/client";
 import { InstallerId } from "@mattrax/crypto";
 import type { RouteParam } from "./transport";
 import { required, endpoint } from "./transport";
+import { COMPLETE_LIST_PAGE } from "./search";
 import { ApplicationId, DeviceId, GroupId } from "@mattrax/crypto";
 
 /** Applications, their installers, assignments and storefronts. */
@@ -43,9 +45,9 @@ const assignmentPayloads = (assignments: PatchApplicationAssignmentsRequest) => 
 });
 
 export const createApplicationsClient = () => ({
-  listApplications: (tenantId: RouteParam) =>
+  listApplications: (tenantId: RouteParam, query: LegacyListQuery = COMPLETE_LIST_PAGE) =>
     endpoint((api) =>
-      api.listApplications({ params: { tenantId: required(tenantId, "tenantId") } }),
+      api.listApplications({ params: { tenantId: required(tenantId, "tenantId") }, query }),
     ),
   getApplication: (tenantId: RouteParam, id: RouteParam) =>
     endpoint((api) =>
