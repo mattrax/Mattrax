@@ -252,6 +252,8 @@ function OverviewHeader(props: {
 function LoadedOverview(props: {
   tenantId: string;
   summary: DashboardSummary;
+  /** When the list response that carried the widgets was fetched. */
+  dataUpdatedAt?: number;
   create: () => void;
   creating: boolean;
   error?: unknown;
@@ -263,7 +265,11 @@ function LoadedOverview(props: {
     const options = enterpriseQueries.dashboard(props.tenantId, props.summary.id);
     const initial = overviewDashboard(props.summary);
 
-    return initial ? { ...options, initialData: initial } : options;
+    // Stamp the seed with the list's fetch time: a stale list must start the
+    // normal stale window instead of being treated as a fresh detail read.
+    return initial
+      ? { ...options, initialData: initial, initialDataUpdatedAt: props.dataUpdatedAt }
+      : options;
   });
   const { can } = useCan();
 
@@ -488,6 +494,7 @@ export default function TenantOverviewPage() {
             <LoadedOverview
               tenantId={tenantId()}
               summary={summary()}
+              dataUpdatedAt={dashboards.dataUpdatedAt}
               create={() => create.mutate()}
               creating={create.isPending}
               error={create.error}

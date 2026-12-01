@@ -13,12 +13,7 @@ import {
   sealSecret,
   toArrayBuffer,
 } from "@mattrax/crypto";
-import {
-  ApnsError,
-  buildApnsCsrPlist,
-  generateApnsKeyPair,
-  makeApnsService,
-} from "@mattrax/apns";
+import { ApnsError, buildApnsCsrPlist, generateApnsKeyPair, makeApnsService } from "@mattrax/apns";
 import { AndroidManagement, GoogleApiError } from "@mattrax/dm-android";
 import {
   EnterpriseBadRequest,
@@ -515,6 +510,53 @@ describe("enterprise service tenant flow", () => {
     const afterDelete = await runEffect(service.listDashboards(request(headers), tenant.id));
     expect(afterDelete.dashboards).toHaveLength(1);
     expect(afterDelete.dashboards[0].isDefault).toBe(true);
+  });
+
+  it("returns full widgets only for the overview dashboard in the list", async () => {
+    const { service, db, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    const alpha = await runEffect(
+      service.createDashboard(request(headers), tenant.id, {
+        name: "Alpha",
+        template: "overview",
+      }),
+    );
+
+    const beta = await runEffect(
+      service.createDashboard(request(headers), tenant.id, { name: "Beta" }),
+    );
+
+    const list = await runEffect(service.listDashboards(request(headers), tenant.id));
+    const alphaRow = list.dashboards.find((item: { id: string }) => item.id === alpha.id)!;
+    const betaRow = list.dashboards.find((item: { id: string }) => item.id === beta.id)!;
+
+    // The default dashboard carries the full grid that the overview renders;
+    // the gallery row keeps previews only.
+    expect(alphaRow.isDefault).toBe(true);
+    expect(alphaRow.widgets).toBeDefined();
+    expect(alphaRow.widgets?.length).toBe(alphaRow.widgetCount);
+    expect(alphaRow.widgets!.length).toBeGreaterThan(0);
+    expect(alphaRow.previewWidgets).toHaveLength(Math.min(3, alphaRow.widgets!.length));
+    expect(betaRow).not.toHaveProperty("widgets");
+
+    const detail = await runEffect(service.getDashboard(request(headers), tenant.id, alpha.id));
+    expect(detail.previewWidgets).toEqual(detail.widgets.slice(0, 3));
+
+    // Without a default flag the overview falls back to the first dashboard by
+    // name; that row, and only that row, carries the widgets.
+    const dashboardRows = db.store.dashboard as Array<{ isDefault: boolean }>;
+
+    for (const row of dashboardRows) row.isDefault = false;
+
+    const fallback = await runEffect(service.listDashboards(request(headers), tenant.id));
+
+    expect(fallback.dashboards[0]?.id).toBe(alpha.id);
+    expect(fallback.dashboards[0]?.widgets).toBeDefined();
+    expect(fallback.dashboards[1]).not.toHaveProperty("widgets");
   });
 
   it("rejects an unsupported widget type as a typed bad request", async () => {
@@ -3795,11 +3837,10 @@ describe("enterprise service APNs", () => {
 
   it("falls back to a local CSR when the services route is missing", async () => {
     const apnsIdentity: ApnsIdentityClient = {
-      status: () => Effect.succeed({ available: false, state: "error", message: "missing", approval: null }),
+      status: () =>
+        Effect.succeed({ available: false, state: "error", message: "missing", approval: null }),
       requestCsr: () =>
-        Effect.fail(
-          new ApnsIdentityError({ message: "Not found", status: 404, state: "error" }),
-        ),
+        Effect.fail(new ApnsIdentityError({ message: "Not found", status: 404, state: "error" })),
     };
     const { service, headers } = await makeContext({ apnsIdentity });
     const tenant = await runEffect(
@@ -3815,7 +3856,12 @@ describe("enterprise service APNs", () => {
   it("falls back to a local CSR when the vendor credential is rejected", async () => {
     const apnsIdentity: ApnsIdentityClient = {
       status: () =>
-        Effect.succeed({ available: true, state: "error", message: "unauthorized", approval: null }),
+        Effect.succeed({
+          available: true,
+          state: "error",
+          message: "unauthorized",
+          approval: null,
+        }),
       requestCsr: () =>
         Effect.fail(
           new ApnsIdentityError({ message: "Unauthorized", status: 401, state: "error" }),
@@ -3851,9 +3897,9 @@ describe("enterprise service APNs", () => {
       service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
     );
 
-    await expect(
-      runEffect(service.getApnsCsr(request(headers), tenant.id)),
-    ).rejects.toBeInstanceOf(EnterpriseUpstreamError);
+    await expect(runEffect(service.getApnsCsr(request(headers), tenant.id))).rejects.toBeInstanceOf(
+      EnterpriseUpstreamError,
+    );
   });
 
   it("reports vendor identity signing as unconfigured without a services client", async () => {

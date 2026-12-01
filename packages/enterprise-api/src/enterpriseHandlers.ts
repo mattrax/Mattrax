@@ -31036,7 +31036,7 @@ const createEnterpriseServiceImpl = ({
         const widgetRows = yield* Effect.all(widgets.map((widget) => dashboardWidgetRow(widget)));
 
         return {
-          ...dashboardSummaryRow(row, widgets.length),
+          ...dashboardSummaryRow(row, widgetRows.length, widgetRows.slice(0, 3)),
           widgets: widgetRows,
         };
       }),
