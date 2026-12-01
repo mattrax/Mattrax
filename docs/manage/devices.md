@@ -40,18 +40,20 @@ mode listed below.
 | Attributes        | values of registered attributes              |
 | Timestamps        | enrollment and last seen (UTC)               |
 
-The API exposes two matching modes for `q` through the `match` parameter. The
-dashboard sends `prefix` by default; API clients that omit `match` keep the
-historical `substring` coverage. `prefix` is the index-backed mode: the
-management name (not the device-reported name), serial (not asset tag),
-`dmIdentifier` and the status label are separate `LIKE 'text%'` ranges on their own
-tenant-leading B-tree index, combined with `UNION` so the outer query only reads
-the matched ids. It is the right choice for as-you-type lookups on very large
-fleets. Prefix mode deliberately does not search model, notes, OS, groups, attributes,
-local accounts, timestamps or the platform label, because none of those has a
-tenant-leading prefix index; adding them to a single `OR` makes MySQL pick one
-tenant index and re-check every row in the tenant. A prefix query returns no rows for
-text that only appears in those columns; use **Contains** (`substring`) for that.
+The API exposes two matching modes for `q` through the `match` parameter.
+`substring` is the default for the API and the dashboard. `prefix` is an
+opt-in index-backed mode, selected with **Starts with** beside the search box: the
+management name (not the device-reported name), serial (not asset tag) and
+`dmIdentifier` are separate `LIKE 'text%'` ranges on their own tenant-leading
+B-tree index, combined with `UNION ALL` so the outer query only reads the matched
+ids. It is the right choice for selective as-you-type lookups on very large
+fleets; a broad prefix still materialises every match before ordering, which can
+cost more than Contains, so switch back when a term is short or common. Prefix
+mode deliberately does not search status, model, notes, OS, groups, attributes,
+local accounts, timestamps or the platform label. Those columns have no
+tenant-leading prefix index (or, for status, a broad prefix makes MySQL abandon
+the index), and adding any of them makes the optimizer scan the tenant. Use the
+**Status** filter for status, and **Contains** (`substring`) for the other columns.
 
 Substring mode is the unindexed fallback. It is bounded by the page size
 (`limit`, at most 200) and the `offset` ceiling, but the database still evaluates
@@ -106,7 +108,7 @@ Query parameters:
 | Parameter            | Values                                                                  |
 | -------------------- | ----------------------------------------------------------------------- |
 | `q`                  | Free text (see [What search matches](#what-search-matches))             |
-| `match`              | `substring` (API default), `prefix` (index-backed; the table's default) |
+| `match`              | `substring` (default), `prefix` (opt-in index-backed mode)              |
 | `status`             | `enrolling`, `enrolled`, `unenrolling`, `unenrolled`                    |
 | `proto`              | `apple`, `win`, `android`                                               |
 | `groupId`            | Group id                                                                |

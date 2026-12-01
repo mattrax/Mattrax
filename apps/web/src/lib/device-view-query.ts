@@ -11,15 +11,15 @@ import type { DeviceSearchParams } from "~/lib/routes";
 export const DEVICE_LIST_DEFAULT_PAGE_SIZE = 50;
 
 /**
- * The fleet table searches by prefix by default.
+ * The fleet table keeps the historical substring search by default.
  *
- * Prefix mode is the only free-text mode that can use the tenant-leading
- * B-tree indexes (name, serial, dmIdentifier and status). The table's
- * "Contains" control switches to the wider, unindexed substring fallback for
- * model/notes/group/attribute lookups; the API default stays substring so
- * other clients keep their existing coverage.
+ * Prefix mode is index-backed and available from the "Starts with" control,
+ * but it materialises every match before ordering. A broad prefix therefore
+ * costs more than substring mode, which can stop as soon as the ordered name
+ * index has produced a page. Making it the default would trade a slower broad
+ * search for a faster selective one on every keystroke, so it stays opt-in.
  */
-export const DEVICE_SEARCH_DEFAULT_MATCH = "prefix" as const;
+export const DEVICE_SEARCH_DEFAULT_MATCH = "substring" as const;
 
 /** Free-text match modes the fleet table can request. */
 export type DeviceSearchMatch = "substring" | "prefix";

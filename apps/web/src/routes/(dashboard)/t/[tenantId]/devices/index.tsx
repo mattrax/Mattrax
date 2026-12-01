@@ -1460,8 +1460,8 @@ export default function DevicesPage() {
                 setPage(0);
               }}
             >
-              <option value="prefix">Starts with</option>
               <option value="substring">Contains</option>
+              <option value="prefix">Starts with</option>
             </NativeSelect>
           }
           inlineToolbar={
@@ -1523,9 +1523,23 @@ export default function DevicesPage() {
               }
               action={
                 hasFilters() ? (
-                  <Button variant="outline" size="sm" onClick={clearFilters}>
-                    Clear filters
-                  </Button>
+                  <div class="flex flex-wrap items-center justify-center gap-2">
+                    <Show when={match() === "prefix" && debouncedQ()}>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          setMatch(DEVICE_SEARCH_DEFAULT_MATCH);
+                          setPage(0);
+                        }}
+                      >
+                        Search contains instead
+                      </Button>
+                    </Show>
+                    <Button variant="outline" size="sm" onClick={clearFilters}>
+                      Clear filters
+                    </Button>
+                  </div>
                 ) : (
                   <Show when={can("enrollment.write")}>
                     <LinkButton
