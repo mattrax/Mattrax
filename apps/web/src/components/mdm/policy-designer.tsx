@@ -8,11 +8,11 @@ import {
   createRoot,
   createSignal,
   For,
-  onCleanup,
   onSettled,
   Show,
   untrack,
 } from "solid-js";
+import { debounce } from "@solid-primitives/scheduled";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
 import AdmxImportDialog from "~/components/mdm/admx-import";
@@ -600,34 +600,37 @@ export default function PolicyDesigner(props: PolicyDesignerProps) {
   });
 
   // Autosave drafts so the “design before sign-up” promise is real. The short
-  // delay keeps a large Windows draft off the typing path.
-  let autosaveTimer: ReturnType<typeof setTimeout> | undefined;
-  onCleanup(() => clearTimeout(autosaveTimer));
+  // delay keeps a large Windows draft off the typing path; the primitive also
+  // clears a pending write when the editor unmounts.
+  const autosaveDraft = debounce(
+    (value: { readonly name: string; readonly selections: Record<PlatformId, Selection[]> }) => {
+      try {
+        const policy: PolicyDraft = {
+          version: 2,
+          name: value.name,
+          platforms: value.selections,
+          savedAt: Date.now(),
+        };
+
+        localStorage.setItem(storageKey, JSON.stringify(policy));
+      } catch {
+        // Storage can be unavailable in private mode; exporting still works.
+      }
+    },
+    350,
+  );
+
   createEffect(
     () => ({ name: name(), selections: selectionMap() }),
     (value) => {
-      clearTimeout(autosaveTimer);
-
       // Do not rewrite the browser draft merely because the editor mounted.
       if (
         policyDraftSnapshot({ ...emptyPolicyDraft(value.name), platforms: value.selections }) ===
         initialSnapshot
       )
         return;
-      autosaveTimer = setTimeout(() => {
-        try {
-          const policy: PolicyDraft = {
-            version: 2,
-            name: value.name,
-            platforms: value.selections,
-            savedAt: Date.now(),
-          };
 
-          localStorage.setItem(storageKey, JSON.stringify(policy));
-        } catch {
-          // Storage can be unavailable in private mode; exporting still works.
-        }
-      }, 350);
+      autosaveDraft(value);
     },
   );
 

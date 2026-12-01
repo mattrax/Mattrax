@@ -8,10 +8,10 @@ import {
   createSignal,
   For,
   Match,
-  onSettled,
   Show,
   Switch,
 } from "solid-js";
+import { createEventListener } from "@solid-primitives/event-listener";
 import { ErrorText, Page, PageHeader, Panel, QueryError } from "~/components/mdm/common";
 import DocumentationLink from "~/components/mdm/documentation-link";
 import { NativeSelect , Checkbox } from "@mattrax/ui";
@@ -305,15 +305,13 @@ export default function PolicyConfigurationEditor() {
     },
   ]);
 
-  onSettled(() => {
-    const handler = (event: KeyboardEvent) => {
+  createEventListener(
+    () => (typeof window === "undefined" ? undefined : window),
+    "keydown",
+    (event: KeyboardEvent) => {
       if (event.key === "Escape" && canEdit()) cancel();
-    };
-
-    window.addEventListener("keydown", handler);
-
-    return () => window.removeEventListener("keydown", handler);
-  });
+    },
+  );
 
   return (
     <Page wide>
