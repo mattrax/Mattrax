@@ -103,6 +103,10 @@ export const enterpriseKeys = {
     ["enterprise", "apns-identity", keyTenant(tenantId)] as const,
   android: (tenantId: RouteParam) => ["enterprise", "android", keyTenant(tenantId)] as const,
   abm: (tenantId: RouteParam) => ["enterprise", "abm", keyTenant(tenantId)] as const,
+  asm: (tenantId: RouteParam) => ["enterprise", "asm", keyTenant(tenantId)] as const,
+  asmDevices: (tenantId: RouteParam) => ["enterprise", "asm-devices", keyTenant(tenantId)] as const,
+  asmDevice: (tenantId: RouteParam, serial: RouteParam) =>
+    ["enterprise", "asm-device", keyTenant(tenantId), serial ?? ""] as const,
   abmDevices: (tenantId: RouteParam) => ["enterprise", "abm-devices", keyTenant(tenantId)] as const,
   abmDevice: (tenantId: RouteParam, serial: RouteParam) =>
     ["enterprise", "abm-device", keyTenant(tenantId), serial ?? ""] as const,

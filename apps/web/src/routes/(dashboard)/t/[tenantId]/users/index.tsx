@@ -16,6 +16,7 @@ import { routes } from "~/lib/routes";
 const SOURCE_LABELS: Record<UserListRow["source"], string> = {
   entra: "Entra ID",
   google: "Google",
+  asm: "Apple School Manager",
   scim: "SCIM",
   manual: "Manual",
 };

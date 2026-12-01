@@ -461,6 +461,7 @@ export default function AuditSettingsPage() {
         { value: "apns", label: "APNs" },
         { value: "entra", label: "Entra" },
         { value: "google", label: "Google Workspace" },
+        { value: "asm", label: "Apple School Manager" },
         { value: "sso", label: "SSO" },
         { value: "scim_token", label: "SCIM token" },
       ],

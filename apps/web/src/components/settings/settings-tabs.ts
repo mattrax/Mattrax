@@ -90,7 +90,7 @@ export const SETTINGS_TABS: ReadonlyArray<SettingsTab> = [
     label: "Management",
     group: "Fleet",
     description:
-      "Fleet integrations by platform: Apple push and ABM, Windows Autopilot and Graph, and Android Enterprise.",
+      "Fleet integrations by platform: Apple push, ABM and Apple School Manager, Windows Autopilot and Graph, and Android Enterprise.",
   },
   {
     id: "migration",

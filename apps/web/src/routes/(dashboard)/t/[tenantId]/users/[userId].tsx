@@ -65,6 +65,7 @@ export const route = {
 const SOURCE_LABELS: Record<UserDetail["source"], string> = {
   entra: "Microsoft Entra ID",
   google: "Google Workspace",
+  asm: "Apple School Manager",
   scim: "SCIM",
   manual: "Created manually",
 };
@@ -78,6 +79,7 @@ const PLATFORM_LABELS: Record<"apple" | "win" | "android", string> = {
 const GROUP_SOURCE_LABELS: Record<UserGroupRef["source"], string> = {
   graph: "Entra ID",
   google: "Google Workspace",
+  asm: "Apple School Manager",
   scim: "SCIM",
   manual: "Manual",
 };
@@ -91,7 +93,11 @@ const externalIdentityUrl = (user: UserDetail): string | undefined => user.exter
 
 /** Label for the provider whose admin console the link opens. */
 const externalIdentityLabel = (user: UserDetail): string =>
-  user.source === "google" ? "Open in Google Admin" : "Open in Entra";
+  user.source === "google"
+    ? "Open in Google Admin"
+    : user.source === "asm"
+      ? "Open in Apple School Manager"
+      : "Open in Entra";
 
 function FactRow(props: { label: string; children: JSX.Element }) {
   return (

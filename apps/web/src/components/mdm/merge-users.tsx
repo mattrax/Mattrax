@@ -29,6 +29,7 @@ import type {
 const SOURCE_LABELS: Record<DirectoryUserRef["source"], string> = {
   entra: "Entra ID",
   google: "Google Workspace",
+  asm: "Apple School Manager",
   scim: "SCIM",
   manual: "Manual",
 };
