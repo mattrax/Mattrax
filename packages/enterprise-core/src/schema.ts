@@ -3238,7 +3238,9 @@ export const deviceApple = mysqlTable("device_apple", {
    * null means the record is unknown (never written, or a command was queued
    * and its outcome is not confirmed yet), so the next sync replays once.
    */
-  restrictedSoftwareProfiles: json("restricted_software_profiles").$type<RestrictedSoftwareProfileState>(),
+  restrictedSoftwareProfiles: json(
+    "restricted_software_profiles",
+  ).$type<RestrictedSoftwareProfileState>(),
   /** When a `UserList` answer last replaced the local-account inventory. */
   localAccountsUpdatedAt: timestamp("local_accounts_updated_at"),
   /** When Mattrax last queued `UserList`; throttles the daily refresh. */
@@ -3843,6 +3845,13 @@ export const appleBusinessManager = mysqlTable(
       .default("unconfigured"),
     lastSyncedAt: timestamp("last_synced_at"),
     lastError: text("last_error"),
+    /**
+     * Progress of an in-flight inventory sync: the inventory fingerprint and
+     * the number of chunks already written. Cleared when a sync completes, so
+     * an interrupted run resumes writing where it stopped instead of replaying
+     * every chunk.
+     */
+    syncCheckpoint: json("sync_checkpoint"),
     createdAt: timestamp("created_at").notNull(),
     updatedAt: timestamp("updated_at").notNull(),
   },
@@ -4010,6 +4019,26 @@ export const autopilotDevice = mysqlTable(
   ],
 );
 
+/**
+ * Progress of an in-flight Autopilot inventory sync.
+ *
+ * Graph pages the inventory with an opaque next link. Persisting the next link
+ * after every applied page lets an interrupted sync continue from the last
+ * committed page instead of walking the whole inventory again. The row is
+ * deleted when the sync completes; an expired or rejected link restarts the
+ * sync from the first page.
+ */
+export const autopilotSync = mysqlTable("autopilot_sync", {
+  organizationId: id("organization_id")
+    .primaryKey()
+    .references(() => organization.id, { onDelete: "cascade" }),
+  /** Graph next-page link for the page that has not been applied yet. */
+  nextLink: text("next_link").notNull(),
+  /** When the interrupted run started, for diagnostics. */
+  startedAt: timestamp("started_at").notNull(),
+  updatedAt: timestamp("updated_at").notNull(),
+});
+
 /** Volume Purchase Program content token and sync state for one tenant. */
 export const vppToken = mysqlTable(
   "vpp_token",
@@ -4030,6 +4059,12 @@ export const vppToken = mysqlTable(
       .default("unconfigured"),
     lastSyncedAt: timestamp("last_synced_at"),
     lastError: text("last_error"),
+    /**
+     * Progress of an in-flight licence sync: the inventory fingerprint and the
+     * number of chunks already written. Cleared when a sync completes so an
+     * interrupted run resumes instead of replaying every chunk.
+     */
+    syncCheckpoint: json("sync_checkpoint"),
     createdAt: timestamp("created_at").notNull(),
     updatedAt: timestamp("updated_at").notNull(),
   },

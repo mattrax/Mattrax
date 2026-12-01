@@ -1,9 +1,9 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { ApplicationId } from "@mattrax/crypto";
 import { schema } from "@mattrax/enterprise-core";
 import type { EnterpriseDb } from "@mattrax/enterprise-core";
-import type { VppStore } from "@mattrax/apple-business-manager";
+import type { VppAssetInsert, VppStore, VppSyncCheckpoint } from "@mattrax/apple-business-manager";
 
 /**
  * Drizzle adapter for the Apps and Books persistence port.
@@ -15,15 +15,58 @@ import type { VppStore } from "@mattrax/apple-business-manager";
 
 const now = () => new Date();
 
+/** Rows per tenant-scoped IN list; well under MySQL's placeholder limit. */
+const STALE_CHUNK_SIZE = 1_000;
+
+/**
+ * The checkpoint column is untyped JSON, so a row written by another version
+ * is ignored instead of being trusted as this shape.
+ */
+const syncCheckpoint = (value: unknown): VppSyncCheckpoint | null => {
+  if (!value || typeof value !== "object") return null;
+
+  const record = value as { readonly fingerprint?: unknown; readonly completed?: unknown };
+
+  return typeof record.fingerprint === "string" &&
+    typeof record.completed === "number" &&
+    Number.isInteger(record.completed) &&
+    record.completed >= 0
+    ? { fingerprint: record.fingerprint, completed: record.completed }
+    : null;
+};
+
+const assetValues = (organizationId: string, asset: VppAssetInsert) => ({
+  organizationId,
+  adamId: asset.adamId,
+  name: asset.name ?? `App ${asset.adamId}`,
+  bundleId: asset.bundleId ?? null,
+  totalLicenses: asset.totalLicenses ?? 0,
+  availableLicenses: asset.availableLicenses ?? 0,
+  assignedLicenses: asset.assignedLicenses ?? 0,
+  retiredLicenses: asset.retiredLicenses ?? 0,
+  pricingParam: asset.pricingParam ?? null,
+  deviceAssignable: asset.deviceAssignable ?? false,
+  revocable: asset.revocable ?? false,
+  productType: asset.productType ?? null,
+  supportedPlatforms: asset.supportedPlatforms ?? null,
+  lastSyncedAt: asset.lastSyncedAt ?? null,
+  createdAt: asset.createdAt,
+  updatedAt: asset.updatedAt ?? asset.createdAt,
+});
+
 export const makeVppStore = (db: EnterpriseDb): VppStore => ({
   loadTenant: (organizationId) =>
     Effect.gen(function* () {
-      return yield* db.query.vppToken.findFirst({ where: { organizationId } });
+      const row = yield* db.query.vppToken.findFirst({ where: { organizationId } });
+
+      return row ? { ...row, syncCheckpoint: syncCheckpoint(row.syncCheckpoint) } : undefined;
     }),
 
   listTenants: () =>
     Effect.gen(function* () {
-      return yield* db.select().from(schema.vppToken);
+      const rows = yield* db.select().from(schema.vppToken);
+
+      return rows.map((row) => ({ ...row, syncCheckpoint: syncCheckpoint(row.syncCheckpoint) }));
     }),
 
   insertTenant: (organizationId, patch) =>
@@ -122,26 +165,95 @@ export const makeVppStore = (db: EnterpriseDb): VppStore => ({
 
   insertAsset: (organizationId, asset) =>
     Effect.gen(function* () {
-      const values: typeof schema.vppAsset.$inferInsert = {
-        organizationId,
-        adamId: asset.adamId,
-        name: asset.name ?? `App ${asset.adamId}`,
-        bundleId: asset.bundleId ?? null,
-        totalLicenses: asset.totalLicenses ?? 0,
-        availableLicenses: asset.availableLicenses ?? 0,
-        assignedLicenses: asset.assignedLicenses ?? 0,
-        retiredLicenses: asset.retiredLicenses ?? 0,
-        pricingParam: asset.pricingParam ?? null,
-        deviceAssignable: asset.deviceAssignable ?? false,
-        revocable: asset.revocable ?? false,
-        productType: asset.productType ?? null,
-        supportedPlatforms: asset.supportedPlatforms ?? null,
-        lastSyncedAt: asset.lastSyncedAt ?? null,
-        createdAt: asset.createdAt,
-        updatedAt: asset.updatedAt ?? asset.createdAt,
-      };
+      yield* db.insert(schema.vppAsset).values(assetValues(organizationId, asset));
+    }),
 
-      yield* db.insert(schema.vppAsset).values(values);
+  writeAssetChunk: (organizationId, chunk, checkpoint) =>
+    Effect.gen(function* () {
+      const timestamp = now();
+
+      yield* db.transaction((tx) =>
+        Effect.gen(function* () {
+          if (chunk.assets.length > 0)
+            // One statement per chunk; MySQL checks the tenant-scoped Apple id
+            // and updates the existing row in place, keeping its createdAt.
+            yield* tx
+              .insert(schema.vppAsset)
+              .values(chunk.assets.map((asset) => assetValues(organizationId, asset)))
+              .onDuplicateKeyUpdate({
+                set: {
+                  name: sql`values(${schema.vppAsset.name})`,
+                  bundleId: sql`values(${schema.vppAsset.bundleId})`,
+                  totalLicenses: sql`values(${schema.vppAsset.totalLicenses})`,
+                  availableLicenses: sql`values(${schema.vppAsset.availableLicenses})`,
+                  assignedLicenses: sql`values(${schema.vppAsset.assignedLicenses})`,
+                  retiredLicenses: sql`values(${schema.vppAsset.retiredLicenses})`,
+                  pricingParam: sql`values(${schema.vppAsset.pricingParam})`,
+                  deviceAssignable: sql`values(${schema.vppAsset.deviceAssignable})`,
+                  revocable: sql`values(${schema.vppAsset.revocable})`,
+                  productType: sql`values(${schema.vppAsset.productType})`,
+                  supportedPlatforms: sql`values(${schema.vppAsset.supportedPlatforms})`,
+                  lastSyncedAt: sql`values(${schema.vppAsset.lastSyncedAt})`,
+                  updatedAt: sql`values(${schema.vppAsset.updatedAt})`,
+                },
+              });
+
+          if (chunk.catalogue.length > 0)
+            yield* tx.insert(schema.application).values(
+              chunk.catalogue.map((entry) => ({
+                id: ApplicationId.make(),
+                organizationId,
+                name: entry.name,
+                platform: entry.platform,
+                bundleId: entry.bundleId,
+                version: entry.version,
+                source: entry.source,
+                manifestUrl: entry.manifestUrl,
+                storeId: entry.storeId,
+                fileName: entry.fileName,
+                contentType: entry.contentType,
+                size: entry.size,
+                sha256: entry.sha256,
+                r2Key: entry.r2Key,
+                notes: entry.notes,
+                createdAt: timestamp,
+                updatedAt: timestamp,
+              })),
+            );
+
+          // The checkpoint commits with the chunk, so a failure cannot claim
+          // rows were written when they rolled back.
+          yield* tx
+            .update(schema.vppToken)
+            .set({ syncCheckpoint: checkpoint, updatedAt: timestamp })
+            .where(eq(schema.vppToken.organizationId, organizationId));
+        }),
+      );
+    }),
+
+  markAssetsUnavailable: (organizationId, adamIds) =>
+    Effect.gen(function* () {
+      for (let index = 0; index < adamIds.length; index += STALE_CHUNK_SIZE) {
+        const batch = adamIds.slice(index, index + STALE_CHUNK_SIZE);
+        const timestamp = now();
+
+        yield* db
+          .update(schema.vppAsset)
+          .set({
+            totalLicenses: 0,
+            availableLicenses: 0,
+            assignedLicenses: 0,
+            retiredLicenses: 0,
+            lastSyncedAt: timestamp,
+            updatedAt: timestamp,
+          })
+          .where(
+            and(
+              eq(schema.vppAsset.organizationId, organizationId),
+              inArray(schema.vppAsset.adamId, batch),
+            ),
+          );
+      }
     }),
 
   updateAsset: (organizationId, adamId, patch) =>

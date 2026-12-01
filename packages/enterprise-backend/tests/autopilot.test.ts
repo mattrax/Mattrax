@@ -285,6 +285,122 @@ describe("Autopilot Graph mirroring", () => {
     expect(rows.find((row) => row.serial === "DEF456")?.deviceId).toBeNull();
   });
 
+  it("resumes an interrupted sync from its page checkpoint", async () => {
+    const db = makeDb({
+      ["autopilot_sync"]: [
+        {
+          organizationId,
+          nextLink: "https://graph.test/next?page=1",
+          startedAt: new Date("2026-01-01T00:00:00Z"),
+          updatedAt: new Date("2026-01-01T00:00:00Z"),
+        },
+      ],
+    });
+
+    const { graph, calls } = graphMock({
+      pages: [
+        [device({ id: "graph-1", serialNumber: "ABC123" })],
+        [device({ id: "graph-2", serialNumber: "DEF456" })],
+      ],
+    });
+
+    const result = await run(syncAutopilotDevices({ db, graph, organizationId, azureTenantId }));
+
+    // Only the page after the checkpoint is fetched and applied.
+    expect(result).toEqual({ synced: 1, linked: 0, pages: 1 });
+    expect(calls.lists).toEqual([azureTenantId]);
+    expect((db.store["autopilot_device"] ?? []).map((row) => row.serial)).toEqual(["DEF456"]);
+    expect(db.store["autopilot_sync"] ?? []).toHaveLength(0);
+  });
+
+  it("restarts from the first page when Graph rejects the checkpoint", async () => {
+    const db = makeDb({
+      ["autopilot_sync"]: [
+        {
+          organizationId,
+          nextLink: "https://graph.test/expired?page=9",
+          startedAt: new Date("2026-01-01T00:00:00Z"),
+          updatedAt: new Date("2026-01-01T00:00:00Z"),
+        },
+      ],
+    });
+
+    const lists: Array<string | undefined> = [];
+    const storedLink = db.store["autopilot_sync"][0].nextLink as string;
+
+    const graph = asGraphService({
+      listAutopilotDevices: (_tenantId: string, link?: string) =>
+        Effect.gen(function* () {
+          lists.push(link);
+
+          if (link)
+            return yield* Effect.fail(
+              new AzureGraphConsentRequired({ message: "link expired", status: 403 }),
+            );
+
+          return { items: [device({ id: "graph-1", serialNumber: "ABC123" })], nextLink: null };
+        }),
+    });
+
+    const result = await run(syncAutopilotDevices({ db, graph, organizationId, azureTenantId }));
+
+    expect(result).toEqual({ synced: 1, linked: 0, pages: 1 });
+    expect(lists).toEqual([storedLink, undefined]);
+    expect((db.store["autopilot_device"] ?? []).map((row) => row.serial)).toEqual(["ABC123"]);
+    expect(db.store["autopilot_sync"] ?? []).toHaveLength(0);
+  });
+
+  it("preserves fields Graph stops reporting on a later sync", async () => {
+    const db = makeDb({
+      ["autopilot_device"]: [
+        {
+          organizationId,
+          serial: "ABC123",
+          hardwareHash: "aGFzaA==",
+          graphId: "graph-1",
+          azureAdDeviceId: null,
+          groupTag: "Engineering",
+          model: "Surface Laptop",
+          manufacturer: "Microsoft",
+          profileStatus: "assigned",
+          enrollmentState: "notEnrolled",
+          profileId: null,
+          deviceId: null,
+          lastSyncedAt: new Date("2026-01-01T00:00:00Z"),
+          raw: null,
+          createdAt: new Date("2026-01-01T00:00:00Z"),
+          updatedAt: new Date("2026-01-01T00:00:00Z"),
+        },
+      ],
+    });
+
+    const { graph } = graphMock({
+      pages: [
+        [
+          device({
+            id: "graph-1",
+            serialNumber: "ABC123",
+            groupTag: undefined,
+            model: undefined,
+            manufacturer: undefined,
+            hardwareHash: undefined,
+          }),
+        ],
+      ],
+    });
+
+    await run(syncAutopilotDevices({ db, graph, organizationId, azureTenantId }));
+
+    const [row] = db.store["autopilot_device"];
+    expect(row).toMatchObject({
+      groupTag: "Engineering",
+      model: "Surface Laptop",
+      manufacturer: "Microsoft",
+      hardwareHash: "aGFzaA==",
+      createdAt: new Date("2026-01-01T00:00:00Z"),
+    });
+  });
+
   it("creates a profile and applies its group assignment through Graph", async () => {
     const db = makeDb();
     const { graph, calls } = graphMock();

@@ -350,7 +350,7 @@ describe("Apps and Books asset sync and licences", () => {
     expect(db.store.vpp_asset[0]).toMatchObject({ availableLicenses: 0, assignedLicenses: 5 });
   });
 
-it("assigns a fan-out with one Apple call and one pool update", async () => {
+  it("assigns a fan-out with one Apple call and one pool update", async () => {
     const db = makeDbWithTenant();
     const { fetchImpl, calls } = makeFetch();
     await saveToken(db, fetchImpl);
@@ -443,7 +443,10 @@ it("assigns a fan-out with one Apple call and one pool update", async () => {
 
     expect(result.assigned.map((entry) => entry.deviceId)).toEqual(["device-1"]);
     expect(result.failed).toEqual([
-      expect.objectContaining({ deviceId: "device-2", message: expect.stringMatching(/No VPP licences/) }),
+      expect.objectContaining({
+        deviceId: "device-2",
+        message: expect.stringMatching(/No VPP licences/),
+      }),
     ]);
     expect(db.store.vpp_asset[0]).toMatchObject({ availableLicenses: 0, assignedLicenses: 1 });
     expect(
@@ -615,5 +618,108 @@ it("assigns a fan-out with one Apple call and one pool update", async () => {
       synced: 0,
       failed: 0,
     });
+  });
+
+  it("upserts an asset chunk, its catalogue rows and the checkpoint together", async () => {
+    const db = makeDbWithTenant();
+    const store = makeVppStore(db);
+    const createdAt = new Date("2026-01-01T00:00:00.000Z");
+
+    await runEffect(store.insertTenant(organizationId, { encryptedToken: "sealed" }));
+
+    db.store.vpp_asset.push({
+      organizationId,
+      adamId: "111",
+      name: "Old name",
+      totalLicenses: 1,
+      createdAt,
+    });
+
+    await runEffect(
+      store.writeAssetChunk(
+        organizationId,
+        {
+          assets: [
+            {
+              adamId: "111",
+              createdAt: new Date("2026-06-01T00:00:00.000Z"),
+              name: "Pages",
+              bundleId: "com.apple.Pages",
+              totalLicenses: 5,
+              availableLicenses: 5,
+              assignedLicenses: 0,
+              retiredLicenses: 0,
+              deviceAssignable: true,
+              revocable: true,
+            },
+            {
+              adamId: "222",
+              createdAt: new Date("2026-06-01T00:00:00.000Z"),
+              name: "Numbers",
+              totalLicenses: 2,
+              availableLicenses: 2,
+            },
+          ],
+          catalogue: [
+            {
+              name: "Numbers",
+              bundleId: "com.apple.Numbers",
+              storeId: "222",
+              platform: "apple",
+              source: "store",
+              version: null,
+              manifestUrl: null,
+              fileName: null,
+              contentType: null,
+              size: null,
+              sha256: null,
+              r2Key: null,
+              notes: "Synced from Apple Apps and Books",
+            },
+          ],
+        },
+        { fingerprint: "fingerprint-1", completed: 1 },
+      ),
+    );
+
+    expect(db.store.vpp_asset).toHaveLength(2);
+    expect(db.store.vpp_asset[0]).toMatchObject({
+      adamId: "111",
+      name: "Pages",
+      totalLicenses: 5,
+      createdAt,
+    });
+    expect(db.store.application).toHaveLength(1);
+    expect(db.store.application[0]).toMatchObject({ storeId: "222", source: "store" });
+
+    const tenant = await runEffect(store.loadTenant(organizationId));
+    expect(tenant?.syncCheckpoint).toEqual({ fingerprint: "fingerprint-1", completed: 1 });
+  });
+
+  it("zeroes unavailable assets without touching other tenants", async () => {
+    const db = makeDbWithTenant();
+    const store = makeVppStore(db);
+
+    db.store.vpp_asset.push(
+      {
+        organizationId,
+        adamId: "111",
+        name: "Pages",
+        totalLicenses: 4,
+        availableLicenses: 4,
+      },
+      {
+        organizationId: otherOrganizationId,
+        adamId: "111",
+        name: "Pages",
+        totalLicenses: 4,
+        availableLicenses: 4,
+      },
+    );
+
+    await runEffect(store.markAssetsUnavailable(organizationId, ["111"]));
+
+    expect(db.store.vpp_asset[0]).toMatchObject({ totalLicenses: 0, availableLicenses: 0 });
+    expect(db.store.vpp_asset[1]).toMatchObject({ totalLicenses: 4, availableLicenses: 4 });
   });
 });
