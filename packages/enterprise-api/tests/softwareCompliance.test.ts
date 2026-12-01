@@ -213,6 +213,28 @@ describe("software compliance API", () => {
     });
   });
 
+  it("rejects usage from a platform without a sampler", async () => {
+    const { service, headers, db } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    seedDevice(db, tenant.id, { id: "android-1", proto: "android" });
+    const token = await scriptAgentToken("android-1", authSecret);
+
+    await expect(
+      runEffect(
+        service.reportApplicationUsage(request({ authorization: `Bearer ${token}` }), {
+          day: "2026-12-01",
+          apps: [{ applicationId: "com.example.app", activeSeconds: 60 }],
+        }),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseBadRequest);
+
+    expect(db.store.application_usage_daily).toHaveLength(0);
+  });
+
   it("honours the tenant usage opt-out without discarding the report request", async () => {
     const { service, headers, db } = await makeContext();
 

@@ -39,6 +39,10 @@ Authorization: Bearer <device token>
 The bearer token is the signed agent token already used by the script channel,
 so a device can only report for itself.
 
+The endpoint accepts macOS devices only. A report from Windows, Android or
+iOS/iPadOS is rejected: those platforms have no sampler, and storing a report
+for them would turn "no telemetry" into a fabricated usage figure.
+
 ## What each platform reports
 
 | Platform | Usage | Why |

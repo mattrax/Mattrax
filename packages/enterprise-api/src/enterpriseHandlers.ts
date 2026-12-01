@@ -26476,6 +26476,17 @@ const createEnterpriseServiceImpl = ({
         if (!device || device.status !== "enrolled")
           return yield* Effect.fail(new EnterpriseUnauthorized({ message: "Unauthorized" }));
 
+        // Only macOS has a usage sampler. Accepting a report from a platform
+        // Mattrax does not sample would make the capability table a lie and
+        // could turn "no telemetry" into a fabricated usage figure.
+        if (device.proto !== "apple" || !(device.osEdition ?? "").toLowerCase().startsWith("mac"))
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message:
+                "Application usage is reported by the macOS agent only. Windows, Android and iOS/iPadOS do not report foreground usage.",
+            }),
+          );
+
         const normalised = normaliseApplicationUsageReport(payload, now());
 
         if ("problem" in normalised)
