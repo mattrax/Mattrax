@@ -1,6 +1,7 @@
 import { Effect, Layer } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import * as enterpriseDomainClient from "@mattrax/enterprise-domain/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installGlobal } from "../../../../packages/config/testing/globals.ts";
 import { deviceExportPath, enterprise } from "./enterprise";
 import { ApprovalRequiredError, approvalRetryFor, clearApprovalRetry } from "./approval-retry";
@@ -103,6 +104,25 @@ describe("enterprise client request security headers", () => {
     expect(transportState.requests[0]?.headers["x-effect-auth-csrf"]).toBe("1");
     expect(transportState.requests[0]?.headers.origin).toBe("https://dashboard.test");
     expect(transportState.requests[0]?.headers.cookie).toBe("__Host-mattrax_session=ssr-session");
+  });
+
+  it("constructs the typed client once across repeated calls on one transport", async () => {
+    // This is the one assertion that proves the production cache never
+    // rebuilds the typed client; client-cache.test.ts covers the cache seam.
+    // oxlint-disable-next-line testing/no-vitest-mocking
+    const spy = vi.spyOn(enterpriseDomainClient, "makeEnterpriseClient");
+
+    // A fresh origin guarantees a cold cache entry even though the recording
+    // transport is shared with other cases in this file.
+    restoreLocation();
+    restoreLocation = installGlobal("location", new URL("https://client-reuse.test"));
+    installResponses({ tenants: [] }, { tenants: [] });
+
+    await enterprise.listTenants(context);
+    await enterprise.listTenants(context);
+
+    expect(spy).toHaveBeenCalledTimes(1);
+    spy.mockRestore();
   });
 
   it("keeps SSR request cookies isolated when the typed client is reused", async () => {

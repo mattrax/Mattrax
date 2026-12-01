@@ -72,31 +72,32 @@ const EnterpriseRequestHeaders = Context.Reference<EnterpriseRequestHeadersServi
 /**
  * Apply the current fiber's headers (and CSRF/origin) to every request.
  *
- * The reference has a default, so the cast only hides the service requirement
- * from the client type; the request still reads it from the calling fiber,
- * where `endpointWith` provides the per-call value.
+ * The request runs inside the fiber `endpointWith` scopes, so reading the
+ * reference here needs no provider argument and cannot silently omit the
+ * caller's cookie or step-up grant.
  */
 const withRequestHeaders = (transport: HttpClient.HttpClient): HttpClient.HttpClient =>
-  transport.pipe(
-    HttpClient.mapRequestEffect((request) =>
-      Effect.map(EnterpriseRequestHeaders, (current) =>
-        HttpClientRequest.setHeaders(request, {
-          ...current.headers,
-          ...enterpriseSecurityHeaders(request.method, current.origin),
-        }),
-      ),
-    ),
-  ) as HttpClient.HttpClient;
+  HttpClient.make((request, _url, _signal, fiber) => {
+    const current = fiber.getRef(EnterpriseRequestHeaders);
+
+    return transport.execute(
+      HttpClientRequest.setHeaders(request, {
+        ...current.headers,
+        ...enterpriseSecurityHeaders(request.method, current.origin),
+      }),
+    );
+  });
 
 /**
- * One constructed client per transport recipe and base URL. Headers are not
+ * One constructed client per resolved transport and base URL. Headers are not
  * part of the cache key because they are not baked into the client: the
  * transport wrapper reads them per request from the fiber context.
  *
- * The scope is the layer object, not the resolved client: a layer builds a new
- * (equivalent) client each time it is provided, so identity of the resolved
- * client would never hit. A test injecting its own layer still gets its own
- * cache entry.
+ * Keying on the resolved transport (which `webHttpClientLayer` now supplies
+ * as a module singleton, and test layers supply as a constant) means a client
+ * can never outlive the transport it was built for. A layer that creates a
+ * fresh stateful transport per provide simply misses the cache rather than
+ * reusing request #1's state.
  */
 const enterpriseClientCache = createClientCache();
 const scriptClientCache = createClientCache();
@@ -155,10 +156,9 @@ const migrationClientEffect = (context: EnterpriseRequestContext = {}) => {
   // Resolve the origin while the SSR request context is still current; the
   // effect below may run on a different tick.
   const baseUrl = clientBaseUrl(context);
-  const scope = context.transport ?? webHttpClientLayer;
 
   return Effect.map(HttpClient.HttpClient, (transport) =>
-    migrationClientCache(scope, baseUrl, () =>
+    migrationClientCache(transport, baseUrl, () =>
       Effect.runSync(
         HttpApiClient.make(fleetMigrationHttpApi, {
           baseUrl,
@@ -246,10 +246,9 @@ const clientBaseUrl = (context: EnterpriseRequestContext = {}) => {
 
 const clientEffect = (context: EnterpriseRequestContext = {}) => {
   const baseUrl = clientBaseUrl(context);
-  const scope = context.transport ?? webHttpClientLayer;
 
   return Effect.map(HttpClient.HttpClient, (transport) =>
-    enterpriseClientCache(scope, baseUrl, () =>
+    enterpriseClientCache(transport, baseUrl, () =>
       Effect.runSync(
         makeEnterpriseClient({ baseUrl, transformClient: withRequestHeaders }).pipe(
           Effect.provideService(HttpClient.HttpClient, transport),
@@ -265,10 +264,9 @@ const clientEffect = (context: EnterpriseRequestContext = {}) => {
  */
 const scriptClientEffect = (context: EnterpriseRequestContext = {}) => {
   const baseUrl = clientBaseUrl(context);
-  const scope = context.transport ?? webHttpClientLayer;
 
   return Effect.map(HttpClient.HttpClient, (transport) =>
-    scriptClientCache(scope, baseUrl, () =>
+    scriptClientCache(transport, baseUrl, () =>
       Effect.runSync(
         HttpApiClient.make(scriptHttpApi, { baseUrl, transformClient: withRequestHeaders }).pipe(
           Effect.provideService(HttpClient.HttpClient, transport),
@@ -281,10 +279,9 @@ const scriptClientEffect = (context: EnterpriseRequestContext = {}) => {
 /** Restricted software is its own contract for the same declaration-size reason. */
 const restrictedSoftwareClientEffect = (context: EnterpriseRequestContext = {}) => {
   const baseUrl = clientBaseUrl(context);
-  const scope = context.transport ?? webHttpClientLayer;
 
   return Effect.map(HttpClient.HttpClient, (transport) =>
-    restrictedSoftwareClientCache(scope, baseUrl, () =>
+    restrictedSoftwareClientCache(transport, baseUrl, () =>
       Effect.runSync(
         HttpApiClient.make(restrictedSoftwareHttpApi, {
           baseUrl,
