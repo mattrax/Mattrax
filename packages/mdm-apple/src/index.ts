@@ -5317,6 +5317,26 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
                 if (phoneApple?.enrollmentMode === "user")
                   return yield* Effect.fail(new UnknownDevice());
 
+                // The profile capability is only advertised when the tenant
+                // opted in and ABM is connected. Enforce the same gate at
+                // runtime: disabling the flag or disconnecting ABM must stop
+                // an already-provisioned profile from minting tokens.
+                const [organization] = yield* db
+                  .select({
+                    watchEnabled: s.organization.appleWatchEnrollmentEnabled,
+                    abmConfigured: s.appleBusinessManager.organizationId,
+                  })
+                  .from(s.organization)
+                  .leftJoin(
+                    s.appleBusinessManager,
+                    eq(s.appleBusinessManager.organizationId, s.organization.id),
+                  )
+                  .where(eq(s.organization.id, phone.organizationId))
+                  .limit(1);
+
+                if (!organization?.watchEnabled || !organization.abmConfigured)
+                  return yield* Effect.fail(new UnknownDevice());
+
                 if (!authSecret) return yield* Effect.fail(new InternalServerError());
 
                 const pairingToken = yield* signAppleWatchPairingTokenEffect(authSecret, {

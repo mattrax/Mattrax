@@ -28,6 +28,17 @@ const setup = () => {
         logo: null,
         metadata: null,
         stripeCustomerId: null,
+        appleWatchEnrollmentEnabled: true,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ],
+    [tableName(schema.appleBusinessManager)]: [
+      {
+        organizationId: "org-1",
+        credentialType: "abm_api",
+        encryptedToken: "sealed",
+        status: "active",
         createdAt: now,
         updatedAt: now,
       },
@@ -122,6 +133,43 @@ describe("Apple Watch pairing", () => {
       run(
         backend.appleDeviceEvent(
           { ...phoneScope, identityCertificateFingerprintSha256: "forged-fingerprint" },
+          WatchPairingEvent.make({
+            phoneUdid: "phone-udid",
+            watchUdid: "watch-udid",
+            securityToken: "11111111-2222-3333-4444-555555555555",
+          }),
+        ),
+      ),
+    ).rejects.toMatchObject({ _tag: "UnknownDevice" });
+  });
+
+  it("rejects pairing when the tenant flag is off", async () => {
+    const { db, backend } = setup();
+    const org = db.store[tableName(schema.organization)].find((row) => row.id === "org-1");
+    org!.appleWatchEnrollmentEnabled = false;
+
+    await expect(
+      run(
+        backend.appleDeviceEvent(
+          phoneScope,
+          WatchPairingEvent.make({
+            phoneUdid: "phone-udid",
+            watchUdid: "watch-udid",
+            securityToken: "11111111-2222-3333-4444-555555555555",
+          }),
+        ),
+      ),
+    ).rejects.toMatchObject({ _tag: "UnknownDevice" });
+  });
+
+  it("rejects pairing when ABM is disconnected even if the flag is on", async () => {
+    const { db, backend } = setup();
+    db.store[tableName(schema.appleBusinessManager)] = [];
+
+    await expect(
+      run(
+        backend.appleDeviceEvent(
+          phoneScope,
           WatchPairingEvent.make({
             phoneUdid: "phone-udid",
             watchUdid: "watch-udid",

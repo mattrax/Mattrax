@@ -7276,6 +7276,66 @@ describe("enterprise policy validation and enrollment", () => {
     expect(profile).toContain("com.apple.mdm.per-user-connections");
   });
 
+  it("advertises the watch capability only when the flag and ABM are both present", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    Object.assign(db.store.enterprise_enrollment[0], {
+      enabledApple: true,
+      enabledWindows: true,
+      enabledAndroid: false,
+      enabledAssetTag: false,
+      maxDevices: 100,
+    });
+    db.store.apple_push_certificate.push({
+      organizationId: tenant.id,
+      email: "admin@example.com",
+      topic: "com.apple.mgmt.External.acme",
+      certPem: "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----",
+      encryptedKey: null,
+      updatedAt: new Date(NOW),
+    });
+    const organization = db.store.organization.find((row: any) => row.id === tenant.id);
+    organization.appleWatchEnrollmentEnabled = true;
+    db.store.apple_business_manager.push({
+      organizationId: tenant.id,
+      credentialType: "abm_api",
+      encryptedToken: "sealed",
+      status: "active",
+      createdAt: new Date(NOW),
+      updatedAt: new Date(NOW),
+    });
+
+    const enrollment = await runEffect(service.getTenantEnrollment(request(headers), tenant.id));
+    const result = await runEffect(service.getEnrollment(enrollment.id, undefined));
+
+    if (
+      !result.authenticated ||
+      typeof result.apple !== "object" ||
+      result.apple === null ||
+      !("profile" in result.apple)
+    )
+      throw new Error("expected profile");
+
+    expect(result.apple.profile).toContain("com.apple.mdm.token");
+
+    organization.appleWatchEnrollmentEnabled = false;
+    const off = await runEffect(service.getEnrollment(enrollment.id, undefined));
+
+    if (
+      !off.authenticated ||
+      typeof off.apple !== "object" ||
+      off.apple === null ||
+      !("profile" in off.apple)
+    )
+      throw new Error("expected profile");
+
+    expect(off.apple.profile).not.toContain("com.apple.mdm.token");
+  });
+
   it("brands the Apple enrollment profile and enrollment payload", async () => {
     const { db, service, headers } = await makeContext();
 
