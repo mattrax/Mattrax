@@ -41,6 +41,7 @@
   "devDependencies": {
     "@axe-core/playwright": "catalog:",
     "@effect/tsgo": "catalog:",
+    "@fontsource-variable/geist": "catalog:",
     "@lhci/cli": "catalog:",
     "@playwright/test": "catalog:",
     "@rspress/core": "catalog:",
@@ -51,6 +52,7 @@
     "oxlint": "catalog:",
     "oxlint-tsgolint": "catalog:",
     "react": "catalog:",
+    "react-dom": "catalog:",
     "tar": "catalog:",
     "tsx": "catalog:",
     "typescript": "catalog:",

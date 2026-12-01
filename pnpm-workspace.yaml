@@ -57,6 +57,7 @@ catalog:
   pkijs: ^4.0.1
   posthog-js: ^1.450.1
   react: ^19.3.1
+  react-dom: ^19.3.1
   reflect-metadata: ^0.2.2
   shadcn: ^4.23.0
   solid-js: 2.0.0
