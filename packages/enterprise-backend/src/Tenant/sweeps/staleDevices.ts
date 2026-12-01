@@ -2,7 +2,13 @@ import { and, asc, eq, inArray, lt } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import type { HttpClient } from "effect/http";
 import { Db } from "@mattrax/enterprise-core";
-import { SYSTEM_AUDIT_ACTIONS, dispatchWebhookEvent, writeSystemAudit } from "@mattrax/mdm-core";
+import {
+  SYSTEM_AUDIT_ACTIONS,
+  dispatchWebhookEvent,
+  publishRealtimeEvent,
+  systemAuditId,
+  systemAuditValues,
+} from "@mattrax/mdm-core";
 import type { WebhookDeliveryOptions } from "@mattrax/mdm-core";
 import { schema as s } from "../../schema.ts";
 import { DAY_MS, MAINTENANCE_DELETE_BATCH_SIZE } from "./shared.ts";
@@ -69,6 +75,25 @@ export const runStaleDeviceSweep = (
               ),
             );
 
+          // The audit rows commit with the status flip. Writing them after the
+          // transaction would leave a crash window in which the devices are no
+          // longer enrolled and no later sweep re-emits the transition.
+          for (const row of rows)
+            yield* tx.insert(s.auditLog).values({
+              id: systemAuditId(),
+              ...systemAuditValues(
+                {
+                  organizationId: row.organizationId,
+                  action: SYSTEM_AUDIT_ACTIONS.deviceUnenrolled,
+                  targetType: "device",
+                  targetId: row.id,
+                  deviceId: row.id,
+                  metadata: { reason: "stale" },
+                },
+                { createdAt: now },
+              ),
+            });
+
           return rows.map((row) =>
             Schema.decodeUnknownSync(
               Schema.Struct({ id: Schema.String, organizationId: Schema.String }),
@@ -80,48 +105,37 @@ export const runStaleDeviceSweep = (
       if (staleDevices.length === 0) break;
 
       result.staleDevices += staleDevices.length;
-      // Staleness is a real unenrollment transition, so it records the same
-      // tenant audit row as every other unenrollment path. This is independent
-      // of webhook configuration: the device activity timeline is derived from
-      // audit rows, and a delivery is not a record of the transition.
+      // The audit row is the record and is already committed with the status
+      // flip. The realtime notification is a dashboard hint and the webhook is
+      // a customer notification, so both stay best-effort after the commit.
       yield* Effect.forEach(
         staleDevices,
         (device) =>
-          writeSystemAudit(
-            db,
-            {
+          Effect.gen(function* () {
+            yield* publishRealtimeEvent(db, {
               organizationId: device.organizationId,
               action: SYSTEM_AUDIT_ACTIONS.deviceUnenrolled,
-              targetType: "device",
-              targetId: device.id,
               deviceId: device.id,
-              metadata: { reason: "stale" },
-            },
-            { now },
-          ),
-        { concurrency: 4, discard: true },
-      );
-
-      // Dispatch is bounded and never fails maintenance.
-      yield* Effect.forEach(
-        staleDevices,
-        (device) =>
-          dispatchWebhookEvent(
-            db,
-            {
-              organizationId: device.organizationId,
-              type: "device.unenrolled",
-              data: {
-                reason: "stale",
-                targetType: "device",
-                targetId: device.id,
-              },
-            },
-            {
               now,
-              authSecret: options.webhookAuthSecret,
-            } satisfies WebhookDeliveryOptions,
-          ),
+            });
+
+            yield* dispatchWebhookEvent(
+              db,
+              {
+                organizationId: device.organizationId,
+                type: "device.unenrolled",
+                data: {
+                  reason: "stale",
+                  targetType: "device",
+                  targetId: device.id,
+                },
+              },
+              {
+                now,
+                authSecret: options.webhookAuthSecret,
+              } satisfies WebhookDeliveryOptions,
+            );
+          }),
         { concurrency: 4, discard: true },
       );
 
