@@ -777,11 +777,7 @@ function SidebarPanel(props: {
             </nav>
           )}
         </Show>
-        <UserMenu
-          user={props.user}
-          onSignOut={props.onSignOut}
-          collapsed={props.collapsed}
-        />
+        <UserMenu user={props.user} onSignOut={props.onSignOut} collapsed={props.collapsed} />
       </div>
     </div>
   );
@@ -1267,11 +1263,7 @@ export function AppShell(props: {
                   aria-hidden="true"
                 />
                 <span class="lg:hidden">
-                  <UserMenu
-                    user={props.user}
-                    onSignOut={props.onSignOut}
-                    variant="bar"
-                  />
+                  <UserMenu user={props.user} onSignOut={props.onSignOut} variant="bar" />
                 </span>
               </div>
             </div>
@@ -1304,8 +1296,11 @@ export function AppShell(props: {
                 page markup is data-independent, but the client resolves queries
                 before claiming it, so hydration would silently detach controls
                 (column pickers, filters, sort buttons). Rendering the page once
-                hydration finishes keeps every control live on cold loads. */}
-              <Show when={!isServer && isHydrated()}>
+                hydration finishes keeps every control live on cold loads.
+                The loading frame itself is server-rendered so a cold visit
+                shows content-shaped chrome before the bundle and hydration
+                finish, instead of an empty main region. */}
+              <Show when={!isServer && isHydrated()} fallback={<PageContentLoading />}>
                 <Loading fallback={<PageContentLoading />}>{props.children}</Loading>
               </Show>
             </Errored>

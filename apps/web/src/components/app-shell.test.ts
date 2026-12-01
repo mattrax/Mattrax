@@ -46,6 +46,17 @@ describe("dashboard shell chrome", () => {
     expect(shell).toContain('"group mb-1 flex items-center rounded-md px-2 text-left"');
   });
 
+  it("server-renders a loading frame before page content mounts", () => {
+    const shell = source("app-shell.tsx");
+
+    // The shell gates page children on hydration to protect their controls, so
+    // the fallback must reach the SSR document; otherwise main is empty until
+    // the bundle hydrates.
+    expect(shell).toContain(
+      "<Show when={!isServer && isHydrated()} fallback={<PageContentLoading />}>",
+    );
+  });
+
   it("uses the shared identity row for the account menu header", () => {
     const dropdown = source("user-dropdown.tsx");
 
