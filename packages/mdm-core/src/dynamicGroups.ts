@@ -26,6 +26,14 @@ import {
 /** The query surface these passes use; a transaction exposes the same methods. */
 export type DynamicGroupDb = Pick<EnterpriseDb, "select" | "insert" | "delete" | "update">;
 
+/**
+ * How long a dynamic group's `lastEvaluatedAt` stays fresh before an unchanged
+ * device check-in refreshes it. The value is shown in the group page, hover
+ * card and CLI, so it must not go stale indefinitely; writing it on every poll
+ * would make unrelated devices contend on the same tenant rows.
+ */
+export const DYNAMIC_GROUP_EVALUATED_THROTTLE_MS = 60 * 60 * 1_000;
+
 export type DynamicGroupSyncOptions = {
   /** Injectable clock. Defaults to `new Date()`. */
   readonly now?: Date;
@@ -1012,20 +1020,35 @@ export const syncDynamicGroupsForDevice = (
         .ignore()
         .values(toAdd.map((groupId) => ({ groupId, deviceId, source: "dynamic" as const })));
 
-    // Only a membership change makes a device check-in a write against the
-    // tenant's shared group rows. The device row already records liveness, so
-    // marking every evaluated group's `lastEvaluatedAt` turned unrelated
-    // devices polling into contention on the same rows.
+    // Only a membership change, or an evaluation older than the throttle
+    // window, makes a device check-in a write against the tenant's shared
+    // group rows. The device row already records liveness; stamping every
+    // evaluated group turned unrelated polling into contention on the same
+    // rows, while never stamping left the user-facing timestamp stale.
     const changedGroups = [...new Set([...toAdd, ...toPromote, ...toRemove])];
+    const changed = new Set(changedGroups);
 
-    if (changedGroups.length > 0)
+    const stampedGroups = scheduled
+      .filter((group) => {
+        if (changed.has(group.id)) return true;
+
+        const evaluatedAt = group.lastEvaluatedAt;
+
+        return (
+          evaluatedAt == null ||
+          now.getTime() - evaluatedAt.getTime() >= DYNAMIC_GROUP_EVALUATED_THROTTLE_MS
+        );
+      })
+      .map((group) => group.id);
+
+    if (stampedGroups.length > 0)
       yield* db
         .update(s.enterpriseGroup)
         .set({ lastEvaluatedAt: now })
         .where(
           and(
             eq(s.enterpriseGroup.organizationId, organizationId),
-            inArray(s.enterpriseGroup.id, changedGroups),
+            inArray(s.enterpriseGroup.id, stampedGroups),
           ),
         );
 
