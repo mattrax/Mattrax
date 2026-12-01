@@ -385,6 +385,26 @@ describe("self-service portal", () => {
     expect(portal.scripts.map((script) => script.name)).toEqual(["Repair Wi-Fi"]);
   });
 
+  it("treats reported inventory as installed even without Mattrax install provenance", async () => {
+    const { db, service } = seed();
+
+    db.store.device_application.push({
+      deviceId: "device-member",
+      organizationId: orgId,
+      bundleId: "8a69d345-d564-463c-aff1-a69d9e530f96",
+      name: "Chrome",
+      lastReportedAt: now,
+    });
+
+    const portal = await runAs(
+      "self_service.read",
+      "getSelfServicePortal",
+      service.getSelfServicePortal(request(asMember), orgId),
+    );
+
+    expect(portal.applications[0]?.installedDeviceIds).toEqual(["device-member"]);
+  });
+
   it("hides the portal catalogue when the tenant disables the feature", async () => {
     const { service } = seed({ enabled: false });
 

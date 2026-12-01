@@ -5269,6 +5269,38 @@ const createEnterpriseServiceImpl = ({
         installedByDevice.set(row.deviceId, set);
       }
 
+      // Inventory also proves an app is present when it was installed outside
+      // Mattrax (or before install provenance was recorded). Match the bundle
+      // id case-insensitively; the device reports the vendor's value.
+      const inventory =
+        deviceIds.length > 0
+          ? yield* db
+              .select({
+                deviceId: schema.deviceApplication.deviceId,
+                bundleId: schema.deviceApplication.bundleId,
+              })
+              .from(schema.deviceApplication)
+              .where(
+                and(
+                  eq(schema.deviceApplication.organizationId, ctx.organization.id),
+                  inArray(schema.deviceApplication.deviceId, deviceIds),
+                ),
+              )
+          : [];
+      const inventoryByDevice = new Map<string, Set<string>>();
+
+      for (const row of inventory) {
+        const set = inventoryByDevice.get(row.deviceId) ?? new Set<string>();
+
+        set.add(row.bundleId.toLowerCase());
+        inventoryByDevice.set(row.deviceId, set);
+      }
+
+      const installedOn = (deviceId: string, app: { id: string; bundleId: string | null }) =>
+        installedByDevice.get(deviceId)?.has(app.id) === true ||
+        (app.bundleId != null &&
+          inventoryByDevice.get(deviceId)?.has(app.bundleId.toLowerCase()) === true);
+
       if (!settings.enabled)
         return {
           enabled: false as const,
@@ -5309,7 +5341,7 @@ const createEnterpriseServiceImpl = ({
           .filter((device) => device.status === "enrolled" && device.proto === app.platform)
           .map((device) => device.id);
         const installedDeviceIds = callerDevices
-          .filter((device) => installedByDevice.get(device.id)?.has(app.id))
+          .filter((device) => installedOn(device.id, app))
           .map((device) => device.id);
 
         visibleApplications.push({
