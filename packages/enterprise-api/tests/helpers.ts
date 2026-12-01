@@ -987,6 +987,7 @@ class SelectBuilder {
   private group: Array<{ table: string; name: string }> = [];
   private havingCondition: any;
   private subquery?: SelectBuilder;
+  private setOperators: Array<{ builder: SelectBuilder; all: boolean }> = [];
 
   constructor(
     store: Store,
@@ -1034,6 +1035,20 @@ class SelectBuilder {
 
   innerJoin(table: any, on?: any) {
     this.joins.push({ table: tableName(table), on, kind: "inner" });
+
+    return this;
+  }
+
+  /** `UNION` between two selects; the fake deduplicates the projected rows. */
+  union(builder: SelectBuilder) {
+    this.setOperators.push({ builder, all: false });
+
+    return this;
+  }
+
+  /** `UNION ALL` keeps duplicate projected rows, unlike {@link union}. */
+  unionAll(builder: SelectBuilder) {
+    this.setOperators.push({ builder, all: true });
 
     return this;
   }
@@ -1236,6 +1251,28 @@ class SelectBuilder {
 
         return projected;
       });
+    }
+
+    if (this.setOperators.length > 0) {
+      const combined = [...rows];
+
+      for (const operator of this.setOperators) combined.push(...operator.builder.execute());
+
+      // SQL UNION deduplicates the projected rows; UNION ALL keeps them. Only
+      // prefix search uses this, where every branch selects just `id`.
+      if (this.setOperators.some((operator) => !operator.all)) {
+        const seen = new Set<string>();
+
+        rows = combined.filter((row) => {
+          const key = JSON.stringify(row);
+
+          if (seen.has(key)) return false;
+
+          seen.add(key);
+
+          return true;
+        });
+      } else rows = combined;
     }
 
     if (this.order.length > 0)
