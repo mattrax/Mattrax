@@ -241,6 +241,13 @@ export const APPLE_BYOD_DISCOVERY_MAX_HOPS = 3;
 /** A hanging discovery endpoint must fail the test, not the request. */
 export const APPLE_BYOD_DISCOVERY_TIMEOUT_MS = 5_000;
 
+/**
+ * Cap on the discovery body read from the selected domain. The document is a
+ * few hundred bytes; the cap stops a tenant-controlled endpoint from making the
+ * shared runtime buffer and decode an arbitrarily large response.
+ */
+export const APPLE_BYOD_DISCOVERY_MAX_BODY_BYTES = 64 * 1024;
+
 export const APPLE_BYOD_DISCOVERY_RETRY_ATTEMPTS = 2;
 
 const APPLE_BYOD_DISCOVERY_RETRY_BASE_DELAY_MS = 100;
@@ -286,22 +293,28 @@ export const fetchAppleByodDiscoveryHop = (
       ),
     );
 
-    const text = yield* response.text.pipe(
-      Effect.mapError(
-        (cause) =>
-          new AppleByodDiscoveryError({
-            reason: "body",
-            message: "The discovery response body could not be read.",
-            cause,
-          }),
-      ),
-    );
+    // Read through the body cap instead of `response.text`: the endpoint is
+    // tenant-selected, so the stream is abandoned as soon as it crosses the
+    // limit and no unbounded string is ever materialised.
+    const bounded = yield* readBoundedBody(response, APPLE_BYOD_DISCOVERY_MAX_BODY_BYTES);
+
+    if (!bounded.ok)
+      return yield* Effect.fail(
+        new AppleByodDiscoveryError({
+          reason: "body",
+          message:
+            bounded.reason === "too_large"
+              ? `The discovery response exceeded ${APPLE_BYOD_DISCOVERY_MAX_BODY_BYTES} bytes.`
+              : "The discovery response body could not be read.",
+          cause: new Error(bounded.reason),
+        }),
+      );
 
     return {
       status: response.status,
       location: response.headers["location"],
       contentType: response.headers["content-type"],
-      text,
+      text: new TextDecoder().decode(bounded.body),
     };
   }).pipe(
     Effect.provide(FetchHttpClient.layer),

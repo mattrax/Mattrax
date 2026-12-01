@@ -21,6 +21,7 @@ import {
   appleByodDocumentJson,
   appleByodRoutes,
   appleByodTokenProblem,
+  APPLE_BYOD_DISCOVERY_MAX_BODY_BYTES,
   AppleByodDiscoveryError,
   createEnterpriseService,
   fetchAppleByodDiscoveryHop,
@@ -901,5 +902,49 @@ describe("Apple BYOD discovery probe", () => {
 
     expect(calls).toBe(2);
     expect(report.ok).toBe(true);
+  });
+
+  it("abandons a discovery body before it exceeds the byte cap", async () => {
+    const fetchImpl = (async () =>
+      new Response(
+        JSON.stringify({ Servers: [], padding: "x".repeat(APPLE_BYOD_DISCOVERY_MAX_BODY_BYTES) }),
+        {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        },
+      )) satisfies typeof globalThis.fetch;
+
+    const error = await Effect.runPromise(
+      Effect.flip(
+        fetchAppleByodDiscoveryHop(discoveryUrl("b.example"), {
+          timeoutMs: 1_000,
+          retryAttempts: 0,
+        }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetchImpl)),
+      ),
+    );
+
+    expect(error).toBeInstanceOf(AppleByodDiscoveryError);
+    expect(error).toMatchObject({ reason: "body" });
+    expect(error.message).toContain("exceeded");
+  });
+
+  it("reports an oversized discovery document as a failed probe", async () => {
+    const fetchImpl = (async () =>
+      new Response("x".repeat(APPLE_BYOD_DISCOVERY_MAX_BODY_BYTES + 1), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })) satisfies typeof globalThis.fetch;
+
+    const report = await Effect.runPromise(
+      probeAppleByodDiscovery({
+        organizationId: "org-1",
+        domain: "b.example",
+        timeoutMs: 1_000,
+        retryAttempts: 0,
+      }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetchImpl)),
+    );
+
+    expect(report.ok).toBe(false);
+    expect(report.errors.join(" ")).toContain("exceeded");
   });
 });
