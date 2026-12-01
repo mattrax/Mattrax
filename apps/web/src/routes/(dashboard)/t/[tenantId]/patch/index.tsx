@@ -26,7 +26,8 @@ export const route = {
     preloadPageWithPermissions(args, [
       {
         permission: "applications.read" as const,
-        load: () => queryClient.ensureQueryData(enterpriseQueries.patchPolicies(args.params.tenantId)),
+        load: () =>
+          queryClient.ensureQueryData(enterpriseQueries.patchPolicies(args.params.tenantId)),
       },
     ]),
 };

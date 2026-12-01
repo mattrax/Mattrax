@@ -29,15 +29,13 @@ describe("patch policy validation", () => {
   });
 
   it("rejects a minimum above the target", () => {
-    expect(
-      patchPolicyProblem(policy({ minimumVersion: "122", targetVersion: "121" })),
-    ).toContain("minimum version cannot be higher");
+    expect(patchPolicyProblem(policy({ minimumVersion: "122", targetVersion: "121" }))).toContain(
+      "minimum version cannot be higher",
+    );
   });
 
-  it("requires a version bound", () => {
-    expect(patchPolicyProblem(policy({ minimumVersion: null, targetVersion: null }))).toContain(
-      "Enter a target version",
-    );
+  it("allows an empty target so the newest installer can be followed", () => {
+    expect(patchPolicyProblem(policy({ minimumVersion: null, targetVersion: null }))).toBeNull();
   });
 
   it("bounds the deferral, deadline and retries", () => {
@@ -195,7 +193,13 @@ describe("patch update planning", () => {
   it("queues only devices that need an update", () => {
     expect(
       planPatchUpdates({
-        policy: { action: "enforce", delivery: "automatic", deferralDays: 0, deadlineDays: 7, retryLimit: 2 },
+        policy: {
+          action: "enforce",
+          delivery: "automatic",
+          deferralDays: 0,
+          deadlineDays: 7,
+          retryLimit: 2,
+        },
         targetVersion: "2.0",
         candidates,
         now,
@@ -205,7 +209,13 @@ describe("patch update planning", () => {
 
   it("notifies instead of queueing for notify and Self Service", () => {
     const notify = planPatchUpdates({
-      policy: { action: "enforce", delivery: "automatic", deferralDays: 0, deadlineDays: 7, retryLimit: 2 },
+      policy: {
+        action: "enforce",
+        delivery: "automatic",
+        deferralDays: 0,
+        deadlineDays: 7,
+        retryLimit: 2,
+      },
       targetVersion: "2.0",
       candidates,
       now,
@@ -214,7 +224,13 @@ describe("patch update planning", () => {
 
     expect(
       planPatchUpdates({
-        policy: { action: "notify", delivery: "automatic", deferralDays: 0, deadlineDays: 7, retryLimit: 2 },
+        policy: {
+          action: "notify",
+          delivery: "automatic",
+          deferralDays: 0,
+          deadlineDays: 7,
+          retryLimit: 2,
+        },
         targetVersion: "2.0",
         candidates,
         now,
@@ -223,7 +239,13 @@ describe("patch update planning", () => {
 
     expect(
       planPatchUpdates({
-        policy: { action: "enforce", delivery: "self-service", deferralDays: 0, deadlineDays: 7, retryLimit: 2 },
+        policy: {
+          action: "enforce",
+          delivery: "self-service",
+          deferralDays: 0,
+          deadlineDays: 7,
+          retryLimit: 2,
+        },
         targetVersion: "2.0",
         candidates,
         now,
@@ -233,7 +255,13 @@ describe("patch update planning", () => {
 
   it("defers a first attempt and queues once the window lapses", () => {
     const deferred = planPatchUpdates({
-      policy: { action: "defer", delivery: "automatic", deferralDays: 3, deadlineDays: 7, retryLimit: 2 },
+      policy: {
+        action: "defer",
+        delivery: "automatic",
+        deferralDays: 3,
+        deadlineDays: 7,
+        retryLimit: 2,
+      },
       targetVersion: "2.0",
       candidates,
       now,
@@ -246,13 +274,23 @@ describe("patch update planning", () => {
 
     expect(
       planPatchUpdates({
-        policy: { action: "defer", delivery: "automatic", deferralDays: 3, deadlineDays: 7, retryLimit: 2 },
+        policy: {
+          action: "defer",
+          delivery: "automatic",
+          deferralDays: 3,
+          deadlineDays: 7,
+          retryLimit: 2,
+        },
         targetVersion: "2.0",
         candidates,
         existing: new Map([
           [
             "device-1",
-            { status: "deferred" as const, deferUntil: "2026-12-01T11:00:00.000Z", attemptCount: 1 },
+            {
+              status: "deferred" as const,
+              deferUntil: "2026-12-01T11:00:00.000Z",
+              attemptCount: 1,
+            },
           ],
         ]),
         now,
@@ -260,11 +298,48 @@ describe("patch update planning", () => {
     ).toMatchObject({ status: "queued", attemptCount: 2 });
   });
 
+  it("retries an active update whose deadline passed", () => {
+    const [plan] = planPatchUpdates({
+      policy: {
+        action: "enforce",
+        delivery: "automatic",
+        deferralDays: 0,
+        deadlineDays: 7,
+        retryLimit: 2,
+      },
+      targetVersion: "2.0",
+      candidates,
+      existing: new Map([
+        [
+          "device-1",
+          {
+            status: "queued" as const,
+            deadline: "2026-11-30T12:00:00.000Z",
+            attemptCount: 1,
+          },
+        ],
+      ]),
+      now,
+    });
+
+    expect(plan).toMatchObject({
+      status: "queued",
+      attemptCount: 2,
+      reason: expect.stringContaining("deadline"),
+    });
+  });
+
   it("never duplicates an active update and honours the retry cap", () => {
     for (const status of ["notified", "queued"] as const)
       expect(
         planPatchUpdates({
-          policy: { action: "enforce", delivery: "automatic", deferralDays: 0, deadlineDays: 7, retryLimit: 2 },
+          policy: {
+            action: "enforce",
+            delivery: "automatic",
+            deferralDays: 0,
+            deadlineDays: 7,
+            retryLimit: 2,
+          },
           targetVersion: "2.0",
           candidates,
           existing: new Map([["device-1", { status, attemptCount: 1 }]]),
@@ -274,7 +349,13 @@ describe("patch update planning", () => {
 
     expect(
       planPatchUpdates({
-        policy: { action: "enforce", delivery: "automatic", deferralDays: 0, deadlineDays: 7, retryLimit: 1 },
+        policy: {
+          action: "enforce",
+          delivery: "automatic",
+          deferralDays: 0,
+          deadlineDays: 7,
+          retryLimit: 1,
+        },
         targetVersion: "2.0",
         candidates,
         existing: new Map([["device-1", { status: "failed" as const, attemptCount: 2 }]]),
@@ -285,7 +366,13 @@ describe("patch update planning", () => {
 
   it("sets a deadline from the policy window", () => {
     const [plan] = planPatchUpdates({
-      policy: { action: "enforce", delivery: "automatic", deferralDays: 0, deadlineDays: 5, retryLimit: 2 },
+      policy: {
+        action: "enforce",
+        delivery: "automatic",
+        deferralDays: 0,
+        deadlineDays: 5,
+        retryLimit: 2,
+      },
       targetVersion: "2.0",
       candidates,
       now,

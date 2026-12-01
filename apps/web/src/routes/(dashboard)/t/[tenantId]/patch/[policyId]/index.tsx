@@ -3,19 +3,14 @@ import { useParams } from "@solidjs/router";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
-import {
-  Page,
-  PageHeader,
-  Panel,
-  QueryError,
-} from "~/components/mdm/common";
+import { Page, PageHeader, Panel, QueryError } from "~/components/mdm/common";
 import PagedPicker, {
   createDebouncedSignal,
   createPickerOptionIndex,
   mergePickerOptions,
 } from "~/components/mdm/paged-picker";
 import type { PickerOption } from "~/components/mdm/paged-picker";
-import { Badge, Button, Input, Label, NativeSelect } from "@mattrax/ui";
+import { Badge, Button, Checkbox, CheckboxField, Input, Label, NativeSelect } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
 import { toast, toastFailure } from "~/components/toast";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
@@ -145,10 +140,7 @@ function PatchPolicyEditor() {
   const isNew = () => params.policyId === "new";
 
   const detail = useQuery(() => {
-    const options = enterpriseQueries.patchPolicy(
-      params.tenantId,
-      isNew() ? "" : params.policyId,
-    );
+    const options = enterpriseQueries.patchPolicy(params.tenantId, isNew() ? "" : params.policyId);
 
     return { ...options, enabled: options.enabled && !isNew() };
   });
@@ -244,10 +236,8 @@ function PatchPolicyEditor() {
     pickerType() === "device"
       ? devices.data?.pages.at(-1)?.total
       : groups.data?.pages.at(-1)?.total;
-  const pickerLoading = () =>
-    pickerType() === "device" ? devices.isPending : groups.isPending;
-  const pickerFetching = () =>
-    pickerType() === "device" ? devices.isFetching : groups.isFetching;
+  const pickerLoading = () => (pickerType() === "device" ? devices.isPending : groups.isPending);
+  const pickerFetching = () => (pickerType() === "device" ? devices.isFetching : groups.isFetching);
   const pickerHasMore = () =>
     pickerType() === "device" ? devices.hasNextPage : groups.hasNextPage;
   const pickerLoadingMore = () =>
@@ -278,8 +268,7 @@ function PatchPolicyEditor() {
   const removeAssignment = (targetType: string, targetId: string) =>
     setAssignments((current) =>
       current.filter(
-        (assignment) =>
-          !(assignment.targetType === targetType && assignment.targetId === targetId),
+        (assignment) => !(assignment.targetType === targetType && assignment.targetId === targetId),
       ),
     );
 
@@ -359,8 +348,8 @@ function PatchPolicyEditor() {
           queryKey: enterpriseKeys.patchPolicy(params.tenantId, params.policyId),
         }),
       ]);
-    } catch (cause) {
-      toastFailure("Could not save the patch policy", cause, "Try again in a moment.");
+    } catch (error_) {
+      toastFailure("Could not save the patch policy", error_, "Try again in a moment.");
     } finally {
       setSaving(false);
     }
@@ -372,33 +361,26 @@ function PatchPolicyEditor() {
     setQueuing(true);
 
     try {
-      const result = await enterprise.queuePatchPolicyUpdates(
-        params.tenantId,
-        params.policyId,
-        {},
-      );
+      const result = await enterprise.queuePatchPolicyUpdates(params.tenantId, params.policyId, {});
 
-      toast.success(
-        "Patch queue updated",
-        {
-          description:
-            String(result.queued) +
-            " queued, " +
-            String(result.deferred) +
-            " deferred, " +
-            String(result.notified) +
-            " notified." +
-            (result.message ? " " + result.message : ""),
-        },
-      );
+      toast.success("Patch queue updated", {
+        description:
+          String(result.queued) +
+          " queued, " +
+          String(result.deferred) +
+          " deferred, " +
+          String(result.notified) +
+          " notified." +
+          (result.message ? " " + result.message : ""),
+      });
       await Promise.all([
         qc.invalidateQueries({ queryKey: enterpriseKeys.patchPolicies(params.tenantId) }),
         qc.invalidateQueries({
           queryKey: enterpriseKeys.patchPolicy(params.tenantId, params.policyId),
         }),
       ]);
-    } catch (cause) {
-      toastFailure("Could not queue updates", cause, "Try again in a moment.");
+    } catch (error_) {
+      toastFailure("Could not queue updates", error_, "Try again in a moment.");
     } finally {
       setQueuing(false);
     }
@@ -412,8 +394,8 @@ function PatchPolicyEditor() {
       toast.success("Patch policy deleted");
       await qc.invalidateQueries({ queryKey: enterpriseKeys.patchPolicies(params.tenantId) });
       navigate(routes.tenant(params.tenantId).patchPolicies());
-    } catch (cause) {
-      toastFailure("Could not delete the patch policy", cause, "Try again in a moment.");
+    } catch (error_) {
+      toastFailure("Could not delete the patch policy", error_, "Try again in a moment.");
     } finally {
       setConfirmDelete(false);
     }
@@ -453,8 +435,8 @@ function PatchPolicyEditor() {
         <div class="h-40 animate-pulse rounded-xl bg-muted/40" />
       </Show>
 
-      <div class="grid gap-3 lg:grid-cols-[minmax(0,1fr)_360px]">
-        <div class="space-y-3">
+      <div class="grid gap-3 lg:grid-cols-3">
+        <div class="space-y-3 lg:col-span-2">
           <Panel title="Target">
             <div class="grid gap-3 sm:grid-cols-2">
               <div class="sm:col-span-2">
@@ -632,37 +614,26 @@ function PatchPolicyEditor() {
               </div>
             </div>
 
-            <div class="mt-3 space-y-2 text-sm">
-              <label class="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={draft().enabled}
-                  onChange={(event) =>
-                    setDraft((value) => ({ ...value, enabled: event.currentTarget.checked }))
-                  }
-                />
-                Policy enabled
-              </label>
-              <label class="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={draft().allowDowngrade}
-                  onChange={(event) =>
-                    setDraft((value) => ({ ...value, allowDowngrade: event.currentTarget.checked }))
-                  }
-                />
-                Allow installing the target over a newer build
-              </label>
-              <label class="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={draft().patchUnknown}
-                  onChange={(event) =>
-                    setDraft((value) => ({ ...value, patchUnknown: event.currentTarget.checked }))
-                  }
-                />
-                Update devices that do not report a version
-              </label>
+            <div class="mt-3 space-y-1">
+              <CheckboxField
+                checked={draft().enabled}
+                onCheckedChange={(checked) => setDraft((value) => ({ ...value, enabled: checked }))}
+                label="Policy enabled"
+              />
+              <CheckboxField
+                checked={draft().allowDowngrade}
+                onCheckedChange={(checked) =>
+                  setDraft((value) => ({ ...value, allowDowngrade: checked }))
+                }
+                label="Allow installing the target over a newer build"
+              />
+              <CheckboxField
+                checked={draft().patchUnknown}
+                onCheckedChange={(checked) =>
+                  setDraft((value) => ({ ...value, patchUnknown: checked }))
+                }
+                label="Update devices that do not report a version"
+              />
             </div>
 
             <Show when={current()?.capability}>
@@ -757,7 +728,11 @@ function PatchPolicyEditor() {
           </Panel>
         </div>
 
-        <Panel title="Assignments" description="The policy applies only to included devices and groups.">
+        <Panel
+          title="Assignments"
+          description="The policy applies only to included devices and groups."
+          class="lg:col-span-1"
+        >
           <Show when={writable()}>
             <div class="space-y-2">
               <div class="flex gap-2">
@@ -799,11 +774,12 @@ function PatchPolicyEditor() {
               >
                 {(option: PickerOption) => (
                   <label class="flex cursor-pointer items-center gap-2 px-2 py-1.5">
-                    <input
-                      type="radio"
-                      name="patch-target"
+                    <Checkbox
                       checked={pickerTarget() === option.id}
-                      onChange={() => setPickerTarget(option.id)}
+                      onCheckedChange={(checked) => {
+                        if (checked) setPickerTarget(option.id);
+                      }}
+                      aria-label={"Select " + option.name}
                     />
                     <span class="min-w-0 flex-1 truncate">{option.name}</span>
                     <Show when={option.badge}>
@@ -812,7 +788,12 @@ function PatchPolicyEditor() {
                   </label>
                 )}
               </PagedPicker>
-              <Button size="sm" variant="outline" onClick={addAssignment} disabled={!pickerTarget()}>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={addAssignment}
+                disabled={!pickerTarget()}
+              >
                 Add {pickerMode() === "exclude" ? "exclusion" : "assignment"}
               </Button>
             </div>

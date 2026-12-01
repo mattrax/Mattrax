@@ -1,8 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { Effect } from "effect";
-import { HttpClient } from "effect/http";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
-import { makeDb, makeTestEnterpriseConfig, makeTestR2, request, runEffect, schema } from "./helpers.js";
+import {
+  makeDb,
+  makeTestEnterpriseConfig,
+  makeTestR2,
+  request,
+  runEffect,
+  schema,
+} from "./helpers.js";
 
 const now = new Date("2026-12-01T12:00:00.000Z");
 const orgId = "org-1";
@@ -139,23 +145,13 @@ const inventory = {
   lastReportedAt: now,
 };
 
-/** Fail if an HTTP call is attempted; this suite has no network. */
-const httpClient = HttpClient.make(() => Effect.die(new Error("unexpected HTTP request in test")));
-
-const runRequest = <A, E>(effect: Effect.Effect<A, E, any>) =>
-  Effect.runPromise(
-    effect.pipe(Effect.provideService(HttpClient.HttpClient, httpClient)) as Effect.Effect<
-      A,
-      E,
-      never
-    >,
-  );
-
-const setup = (options: {
-  readonly role?: string;
-  readonly policyOverrides?: Record<string, unknown>;
-  readonly withDeviceAssignment?: boolean;
-} = {}) => {
+const setup = (
+  options: {
+    readonly role?: string;
+    readonly policyOverrides?: Partial<typeof schema.patchPolicy.$inferInsert>;
+    readonly withDeviceAssignment?: boolean;
+  } = {},
+) => {
   const db = makeDb({
     account: [user],
     organization: [organization],
@@ -172,9 +168,10 @@ const setup = (options: {
     ],
     application: [application],
     application_installer: [installer],
-    application_device: options.withDeviceAssignment === false ? [] : [
-      { deviceId: "device-1", applicationId: "app-1" },
-    ],
+    application_device:
+      options.withDeviceAssignment === false
+        ? []
+        : [{ deviceId: "device-1", applicationId: "app-1" }],
     device: [device],
     device_application: [inventory],
     patch_policy: [{ ...policy, ...options.policyOverrides }],
@@ -317,7 +314,9 @@ describe("patch policy HTTP handlers", () => {
   it("reports per-device patch status", async () => {
     const { service, headers } = setup();
 
-    const status = await runEffect(service.getDevicePatchStatus(request(headers), orgId, "device-1"));
+    const status = await runEffect(
+      service.getDevicePatchStatus(request(headers), orgId, "device-1"),
+    );
 
     expect(status).toMatchObject({
       deviceId: "device-1",

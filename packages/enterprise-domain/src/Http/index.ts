@@ -250,8 +250,7 @@ export type EnterpriseClient = HttpApiClient.Client<typeof enterpriseAccountApi>
   HttpApiClient.Client<typeof enterpriseSoftwareCatalogueApi> &
   HttpApiClient.Client<typeof enterpriseWindowsApi> &
   HttpApiClient.Client<typeof enterpriseApprovalApi> &
-  HttpApiClient.Client<typeof enterpriseJobApi> &
-  HttpApiClient.Client<typeof patchPolicyApi>;
+  HttpApiClient.Client<typeof enterpriseJobApi>;
 
 export type EnterpriseClientOptions = NonNullable<Parameters<typeof HttpApiClient.make>[1]>;
 

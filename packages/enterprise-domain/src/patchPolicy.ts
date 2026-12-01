@@ -1,10 +1,4 @@
-import {
-  ApplicationId,
-  DeviceId,
-  GroupId,
-  PatchPolicyId,
-  PatchUpdateId,
-} from "@mattrax/crypto";
+import { ApplicationId, DeviceId, GroupId, PatchPolicyId, PatchUpdateId } from "@mattrax/crypto";
 import { Schema } from "effect";
 import { ApplicationPlatform } from "./Application.js";
 import { compareVersions } from "./applicationInstallers.js";
@@ -91,8 +85,14 @@ export const PATCH_POLICY_LIMITS = {
   maxDeviceRows: 500,
 } as const;
 
-const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
 const VERSION = /^[0-9A-Za-z][0-9A-Za-z.+_-]*(\.[0-9A-Za-z.+_-]+)*$/;
+
+const hasControlCharacter = (value: string): boolean =>
+  [...value].some((character) => {
+    const code = character.charCodeAt(0);
+
+    return code < 32 || code === 127;
+  });
 
 /**
  * Whether a platform can prove a version and queue an update.
@@ -153,9 +153,11 @@ const versionProblem = (value: string | null | undefined, label: string): string
   if (!version) return null;
 
   if (version.length > PATCH_POLICY_LIMITS.maxVersionLength)
-    return "The " + label + " must be " + PATCH_POLICY_LIMITS.maxVersionLength + " characters or fewer.";
+    return (
+      "The " + label + " must be " + PATCH_POLICY_LIMITS.maxVersionLength + " characters or fewer."
+    );
 
-  if (CONTROL_CHARACTERS.test(version) || !VERSION.test(version))
+  if (hasControlCharacter(version) || !VERSION.test(version))
     return "The " + label + " must be a version such as 1.2.3 or 24.1.0.";
 
   return null;
@@ -201,8 +203,6 @@ export const patchPolicyProblem = (input: {
   if (minimum && target && compareVersions(minimum, target) > 0)
     return "The minimum version cannot be higher than the target version.";
 
-  if (!minimum && !target) return "Enter a target version, a minimum version, or both.";
-
   const days = (value: number | null | undefined, label: string, max: number, floor: number) => {
     if (value === undefined || value === null) return null;
     if (!Number.isInteger(value) || value < floor || value > max)
@@ -241,7 +241,11 @@ export const patchPolicyProblem = (input: {
     input.assignmentCount !== null &&
     input.assignmentCount > PATCH_POLICY_LIMITS.maxAssignmentsPerPolicy
   )
-    return "A policy can be scoped to at most " + PATCH_POLICY_LIMITS.maxAssignmentsPerPolicy + " device or group targets.";
+    return (
+      "A policy can be scoped to at most " +
+      PATCH_POLICY_LIMITS.maxAssignmentsPerPolicy +
+      " device or group targets."
+    );
 
   return null;
 };
@@ -513,18 +517,30 @@ export const patchTargetUnreachableDetail = (
 ): string | null => {
   if (!targetVersion) return null;
 
-  const versions = installerVersions
-    .map(normalisePatchVersion)
-    .filter((version): version is string => version !== null);
+  const versions = installerVersions.flatMap((version) => {
+    const normalised = normalisePatchVersion(version);
+
+    return normalised === null ? [] : [normalised];
+  });
 
   if (versions.some((version) => compareVersions(version, targetVersion) >= 0)) return null;
 
   if (versions.length === 0)
-    return "No catalogue installer carries a version, so " + targetVersion + " cannot be delivered automatically.";
+    return (
+      "No catalogue installer carries a version, so " +
+      targetVersion +
+      " cannot be delivered automatically."
+    );
 
   const newest = versions.sort((left, right) => compareVersions(right, left))[0];
 
-  return "The newest catalogue installer is " + newest + ", below the " + targetVersion + " target. Add a newer installer or lower the target.";
+  return (
+    "The newest catalogue installer is " +
+    newest +
+    ", below the " +
+    targetVersion +
+    " target. Add a newer installer or lower the target."
+  );
 };
 
 /** One device inventory evidence for a policy application. */
@@ -545,8 +561,7 @@ export const patchComplianceState = (input: {
   const target = normalisePatchVersion(input.targetVersion);
   const minimum = normalisePatchVersion(input.minimumVersion);
 
-  if (!version)
-    return input.patchUnknown && (target ?? minimum) ? "update-available" : "unknown";
+  if (!version) return input.patchUnknown && (target ?? minimum) ? "update-available" : "unknown";
 
   if (minimum && compareVersions(version, minimum) < 0) return "below-minimum";
 
@@ -708,6 +723,7 @@ export const planPatchUpdates = (input: {
     {
       readonly status: PatchUpdateStatus;
       readonly deferUntil?: Date | string | null;
+      readonly deadline?: Date | string | null;
       readonly attemptCount: number;
     }
   >;
@@ -722,12 +738,20 @@ export const planPatchUpdates = (input: {
     const existing = input.existing?.get(candidate.deviceId);
 
     if (existing && ACTIVE_PATCH_UPDATE_STATUSES.has(existing.status)) {
-      const due =
+      const deferralElapsed =
         existing.status === "deferred" &&
         existing.deferUntil != null &&
         asDate(existing.deferUntil).getTime() <= input.now.getTime();
 
-      if (!due) continue;
+      // A queued/notified update whose deadline passed without inventory
+      // changing is retried like a failure, bounded by the policy retry cap.
+      const overdue =
+        existing.deadline != null &&
+        asDate(existing.deadline).getTime() <= input.now.getTime();
+
+      if (!deferralElapsed && !overdue) continue;
+
+      if (overdue && existing.attemptCount > input.policy.retryLimit) continue;
 
       plans.push({
         deviceId: candidate.deviceId,
@@ -737,7 +761,9 @@ export const planPatchUpdates = (input: {
         deferUntil: null,
         deadline,
         attemptCount: existing.attemptCount + 1,
-        reason: "The deferral period has elapsed.",
+        reason: deferralElapsed
+          ? "The deferral period has elapsed."
+          : "The update deadline passed while the device was still behind.",
       });
       continue;
     }

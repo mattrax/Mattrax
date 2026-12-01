@@ -10,12 +10,13 @@ import {
   queuePatchPolicyUpdates,
   updatePatchPolicy,
 } from "../src/Policy/patchPolicy.ts";
-import { makeDb, runEffect } from "./helpers.js";
+import { makeDb, runEffect, schema } from "./helpers.js";
+import type { Row } from "./helpers.js";
 
 const now = new Date("2026-12-01T12:00:00.000Z");
 const org = "org-1";
 
-const application = (overrides: Record<string, unknown> = {}) => ({
+const application = (overrides: Partial<typeof schema.application.$inferInsert> = {}): Row => ({
   id: "app-1",
   organizationId: org,
   name: "Google Chrome",
@@ -44,7 +45,9 @@ const application = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
-const installer = (overrides: Record<string, unknown> = {}) => ({
+const installer = (
+  overrides: Partial<typeof schema.applicationInstaller.$inferInsert> = {},
+): Row => ({
   id: "installer-1",
   organizationId: org,
   applicationId: "app-1",
@@ -68,7 +71,9 @@ const installer = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
-const device = (id: string, overrides: Record<string, unknown> = {}) => ({
+type DeviceOverrides = Partial<Record<keyof typeof schema.device.$inferInsert, Row[string]>>;
+
+const device = (id: string, overrides: DeviceOverrides = {}): Row => ({
   id,
   organizationId: org,
   proto: "apple",
@@ -81,7 +86,11 @@ const device = (id: string, overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
-const inventory = (deviceId: string, version: string, overrides: Record<string, unknown> = {}) => ({
+const inventory = (
+  deviceId: string,
+  version: string,
+  overrides: Partial<typeof schema.deviceApplication.$inferInsert> = {},
+): Row => ({
   deviceId,
   organizationId: org,
   bundleId: "com.google.Chrome",
@@ -97,7 +106,7 @@ const inventory = (deviceId: string, version: string, overrides: Record<string, 
   ...overrides,
 });
 
-const policy = (overrides: Record<string, unknown> = {}) => ({
+const policy = (overrides: Partial<typeof schema.patchPolicy.$inferInsert> = {}): Row => ({
   id: "policy-1",
   organizationId: org,
   applicationId: "app-1",
@@ -120,7 +129,9 @@ const policy = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
-const assignment = (overrides: Record<string, unknown> = {}) => ({
+const assignment = (
+  overrides: Partial<typeof schema.patchPolicyAssignment.$inferInsert> = {},
+): Row => ({
   patchPolicyId: "policy-1",
   organizationId: org,
   targetType: "device",
@@ -130,7 +141,7 @@ const assignment = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
-const setup = (overrides: Record<string, unknown[]> = {}) =>
+const setup = (overrides: Parameters<typeof makeDb>[0] = {}) =>
   makeDb({
     application: [application()],
     application_installer: [installer()],
@@ -236,6 +247,29 @@ describe("patch policy persistence", () => {
     expect(db.store.patch_policy).toHaveLength(1);
     expect(db.store.patch_policy[0]).toMatchObject({ platform: "apple", action: "enforce" });
     expect(db.store.patch_policy_assignment).toHaveLength(1);
+  });
+
+  it("accepts an empty target when an installer carries a version", async () => {
+    const db = makeDb({
+      application: [application()],
+      application_installer: [installer()],
+    });
+
+    const result = await runEffect(
+      createPatchPolicy(
+        db,
+        org,
+        "account-1",
+        {
+          name: "Follow the newest installer",
+          applicationId: ApplicationId.fromParam("app-1"),
+        },
+        now,
+      ),
+    );
+
+    expect(result).toHaveProperty("id");
+    expect(db.store.patch_policy[0]).toMatchObject({ targetVersion: null });
   });
 
   it("rejects an assignment target outside the tenant", async () => {
@@ -367,10 +401,7 @@ describe("patch update queue", () => {
           priority: -1,
         }),
       ],
-      patch_policy_assignment: [
-        assignment(),
-        assignment({ patchPolicyId: "policy-2" }),
-      ],
+      patch_policy_assignment: [assignment(), assignment({ patchPolicyId: "policy-2" })],
     });
 
     const status = await runEffect(devicePatchStatus(db, org, "device-1"));

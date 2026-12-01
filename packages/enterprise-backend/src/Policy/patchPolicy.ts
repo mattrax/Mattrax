@@ -1,10 +1,4 @@
-import {
-  ApplicationId,
-  DeviceId,
-  GroupId,
-  PatchPolicyId,
-  PatchUpdateId,
-} from "@mattrax/crypto";
+import { ApplicationId, DeviceId, GroupId, PatchPolicyId, PatchUpdateId } from "@mattrax/crypto";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import { Effect } from "effect";
 import {
@@ -68,8 +62,7 @@ type PolicyContext = {
   readonly assignments: ReadonlyArray<AssignmentRow>;
 };
 
-const iso = (value: Date | null | undefined): string | null =>
-  value ? value.toISOString() : null;
+const iso = (value: Date | null | undefined): string | null => (value ? value.toISOString() : null);
 
 const loadPolicy = (
   db: EnterpriseDb,
@@ -80,12 +73,7 @@ const loadPolicy = (
     const rows = yield* db
       .select()
       .from(s.patchPolicy)
-      .where(
-        and(
-          eq(s.patchPolicy.id, policyId),
-          eq(s.patchPolicy.organizationId, organizationId),
-        ),
-      )
+      .where(and(eq(s.patchPolicy.id, policyId), eq(s.patchPolicy.organizationId, organizationId)))
       .limit(1);
 
     return rows[0];
@@ -136,16 +124,21 @@ const loadContext = (
 
 const applicationBundleIds = (context: PolicyContext): ReadonlyArray<string> => [
   ...new Set(
-    [context.application.bundleId, ...context.installers.map((installer) => installer.bundleId)]
-      .map((bundleId) => bundleId?.trim())
-      .filter((bundleId): bundleId is string => Boolean(bundleId)),
+    [
+      context.application.bundleId,
+      ...context.installers.map((installer) => installer.bundleId),
+    ].flatMap((bundleId) => {
+      const trimmed = bundleId?.trim();
+
+      return trimmed ? [trimmed] : [];
+    }),
   ),
 ];
 
 const installerVersions = (context: PolicyContext): ReadonlyArray<string | null | undefined> =>
-  context.installers
-    .filter((installer) => installer.platform === context.policy.platform)
-    .map((installer) => installer.version);
+  context.installers.flatMap((installer) =>
+    installer.platform === context.policy.platform ? [installer.version] : [],
+  );
 
 const targetVersion = (context: PolicyContext): string | null =>
   effectivePatchTargetVersion({
@@ -175,16 +168,16 @@ const scopeDevices = (
   Effect.gen(function* () {
     const directDeviceIds = [
       ...new Set(
-        assignments
-          .filter((assignment) => assignment.targetType === "device")
-          .map((assignment) => assignment.targetId),
+        assignments.flatMap((assignment) =>
+          assignment.targetType === "device" ? [assignment.targetId] : [],
+        ),
       ),
     ];
     const groupIds = [
       ...new Set(
-        assignments
-          .filter((assignment) => assignment.targetType === "group")
-          .map((assignment) => assignment.targetId),
+        assignments.flatMap((assignment) =>
+          assignment.targetType === "group" ? [assignment.targetId] : [],
+        ),
       ),
     ];
 
@@ -363,8 +356,7 @@ const evaluatePolicy = (
                 id: PatchUpdateId.fromParam(update.id),
                 // Inventory is the only proof an update landed; a queued row
                 // on a now-compliant device is shown as succeeded.
-                status:
-                  state === "current" ? ("succeeded" as PatchUpdateStatus) : update.status,
+                status: state === "current" ? ("succeeded" as PatchUpdateStatus) : update.status,
                 fromVersion: update.fromVersion,
                 targetVersion: update.targetVersion,
                 requestedAt: update.createdAt.toISOString(),
@@ -498,7 +490,9 @@ export const getPatchPolicyDetail = (
         : yield* db
             .select({ id: s.device.id, name: s.device.name })
             .from(s.device)
-            .where(and(eq(s.device.organizationId, organizationId), inArray(s.device.id, deviceIds)));
+            .where(
+              and(eq(s.device.organizationId, organizationId), inArray(s.device.id, deviceIds)),
+            );
     const groups =
       groupIds.length === 0
         ? []
@@ -569,10 +563,7 @@ const missingAssignmentTarget = (
             .select({ id: s.device.id })
             .from(s.device)
             .where(
-              and(
-                eq(s.device.organizationId, organizationId),
-                inArray(s.device.id, deviceIds),
-              ),
+              and(eq(s.device.organizationId, organizationId), inArray(s.device.id, deviceIds)),
             );
     const groups =
       groupIds.length === 0
@@ -705,6 +696,27 @@ export const createPatchPolicy = (
 
     if (!application) return { applicationNotFound: true as const };
 
+    const installerVersionsForTarget = yield* db
+      .select({ version: s.applicationInstaller.version })
+      .from(s.applicationInstaller)
+      .where(
+        and(
+          eq(s.applicationInstaller.applicationId, application.id),
+          eq(s.applicationInstaller.organizationId, organizationId),
+          eq(s.applicationInstaller.platform, application.platform),
+        ),
+      );
+    const resolvedTarget = effectivePatchTargetVersion({
+      targetVersion: input.targetVersion,
+      installerVersions: installerVersionsForTarget.map((installer) => installer.version),
+    });
+
+    if (!resolvedTarget && !normalisePatchVersion(input.minimumVersion))
+      return {
+        problem:
+          "Enter a target version or minimum version, or add a catalogue installer that carries a version.",
+      };
+
     const assignments = uniqueAssignments(input.assignments ?? []);
     const problem = problemFor({
       name: input.name,
@@ -797,6 +809,29 @@ export const updatePatchPolicy = (
 
     if (!existing) return { notFound: true as const };
 
+    const existingContext = yield* loadContext(db, organizationId, existing);
+
+    if (!existingContext) return { notFound: true as const };
+
+    const nextMinimum =
+      input.minimumVersion === undefined ? existing.minimumVersion : input.minimumVersion;
+
+    if (
+      !normalisePatchVersion(nextMinimum) &&
+      (input.targetVersion === undefined || normalisePatchVersion(input.targetVersion) === null)
+    ) {
+      const target = effectivePatchTargetVersion({
+        targetVersion: existing.targetVersion,
+        installerVersions: installerVersions(existingContext),
+      });
+
+      if (!target)
+        return {
+          problem:
+            "Enter a target version or minimum version, or add a catalogue installer that carries a version.",
+        };
+    }
+
     const assignments =
       input.assignments === undefined ? undefined : uniqueAssignments(input.assignments);
     const problem = problemFor({
@@ -831,10 +866,7 @@ export const updatePatchPolicy = (
           .select()
           .from(s.patchPolicy)
           .where(
-            and(
-              eq(s.patchPolicy.id, policyId),
-              eq(s.patchPolicy.organizationId, organizationId),
-            ),
+            and(eq(s.patchPolicy.id, policyId), eq(s.patchPolicy.organizationId, organizationId)),
           )
           .limit(1)
           .for("update");
@@ -865,10 +897,7 @@ export const updatePatchPolicy = (
           .update(s.patchPolicy)
           .set({ ...values, updatedAt: now })
           .where(
-            and(
-              eq(s.patchPolicy.id, policyId),
-              eq(s.patchPolicy.organizationId, organizationId),
-            ),
+            and(eq(s.patchPolicy.id, policyId), eq(s.patchPolicy.organizationId, organizationId)),
           );
 
         if (assignments) yield* replaceAssignments(tx, organizationId, policyId, assignments, now);
@@ -902,12 +931,7 @@ export const deletePatchPolicy = (
 
     yield* db
       .delete(s.patchPolicy)
-      .where(
-        and(
-          eq(s.patchPolicy.id, policyId),
-          eq(s.patchPolicy.organizationId, organizationId),
-        ),
-      );
+      .where(and(eq(s.patchPolicy.id, policyId), eq(s.patchPolicy.organizationId, organizationId)));
 
     return { deleted: true };
   });
@@ -976,12 +1000,18 @@ export const queuePatchPolicyUpdates = (
       {
         readonly status: PatchUpdateStatus;
         readonly deferUntil: Date | null;
+        readonly deadline: Date;
         readonly attemptCount: number;
       }
     >(
       updates.map((row) => [
         row.deviceId,
-        { status: row.status, deferUntil: row.deferUntil, attemptCount: row.attemptCount },
+        {
+          status: row.status,
+          deferUntil: row.deferUntil,
+          deadline: row.deadline,
+          attemptCount: row.attemptCount,
+        },
       ]),
     );
     const plan = planPatchUpdates({
@@ -1129,12 +1159,7 @@ export const devicePatchStatus = (
     const policies = yield* db
       .select()
       .from(s.patchPolicy)
-      .where(
-        and(
-          eq(s.patchPolicy.organizationId, organizationId),
-          eq(s.patchPolicy.enabled, true),
-        ),
-      )
+      .where(and(eq(s.patchPolicy.organizationId, organizationId), eq(s.patchPolicy.enabled, true)))
       .limit(PATCH_POLICY_LIMITS.maxPoliciesPerTenant);
     const policyIds = policies.map((policy) => policy.id);
     const assignments =
