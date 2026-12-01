@@ -499,8 +499,19 @@ describe("realtime route token flow", () => {
       authFor(undefined, new EnterpriseUnauthorized({ message: "no session" })),
     );
 
+    // A structurally valid token body signed with the wrong secret.
+    const forged = await Effect.runPromise(
+      signRealtimeStreamToken({
+        secret: "wrong-secret",
+        accountId: user.id,
+        tenantId: "tenant-1",
+        authRevision: user.authRevision,
+        sessionId: "session-1",
+      }),
+    );
+
     const response = await handler(
-      realtimeRequest("tenant-1", "?token=forged.signature"),
+      realtimeRequest("tenant-1", `?token=${encodeURIComponent(forged.token)}`),
     );
 
     expect(response.status).toBe(401);
@@ -517,6 +528,8 @@ describe("realtime route token flow", () => {
     const token = tokenFromBody(body);
 
     expect(response.status).toBe(200);
+    // The token is the first (and, with the stream capped at zero, only) frame.
+    expect(body.startsWith("event: realtime-token\ndata: ")).toBe(true);
     expect(token).toBeDefined();
     await expect(
       Effect.runPromise(
