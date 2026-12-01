@@ -17,7 +17,7 @@ import {
   UsersRound,
 } from "~/components/ui/app-icons";
 import { Input } from "@mattrax/ui";
-import { formatDeviceQueryText, parseDeviceQueryText } from "~/lib/enterprise";
+import { formatDeviceQueryText, parseDeviceQueryText } from "@mattrax/enterprise-domain/client";
 
 type FieldKind = "text" | "number" | "select";
 
@@ -515,9 +515,7 @@ export function DeviceQueryBuilder(props: {
 
       <details class="group">
         <summary class="flex w-fit cursor-pointer list-none items-center gap-1 rounded-md px-1 py-0.5 text-xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/30">
-          <span class="transition-transform duration-150 group-open:rotate-90">
-            ›
-          </span>
+          <span class="transition-transform duration-150 group-open:rotate-90">›</span>
           Edit as text
         </summary>
         <div class="mt-1.5 space-y-1">

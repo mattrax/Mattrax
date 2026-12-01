@@ -14,8 +14,9 @@ import type {
   DeviceActionName,
   DeviceRow,
 } from "@mattrax/enterprise-domain/client";
-import type { enterprise } from "~/lib/enterprise";
-import { enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
+import type { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import { mergeActivityPages } from "~/lib/device-activity";
 import { policyDeliveryLabel, policyDeliveryState } from "~/lib/device-scope";

@@ -19,7 +19,9 @@ import { Button } from "@mattrax/ui";
 import { Input } from "@mattrax/ui";
 import { CheckCircle2, CircleAlert, Info } from "~/components/ui/app-icons";
 import { toast } from "~/components/toast";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import {
   mobileconfigFromBytes,
@@ -100,7 +102,8 @@ export const route = {
     return preloadPageWithPermissions(args, [
       {
         permission: "policies.read",
-        load: () => queryClient.ensureQueryData(enterpriseQueries.item(tenantId, "policy", policyId)),
+        load: () =>
+          queryClient.ensureQueryData(enterpriseQueries.item(tenantId, "policy", policyId)),
       },
     ]);
   },
@@ -404,9 +407,9 @@ export default function ImportPolicyPage() {
           }
         >
           <div
-          class="grid max-w-5xl gap-5 lg:grid-cols-(--import-grid) lg:items-start"
-          style={{ "--import-grid": "minmax(0,1fr) 320px" }}
-        >
+            class="grid max-w-5xl gap-5 lg:grid-cols-(--import-grid) lg:items-start"
+            style={{ "--import-grid": "minmax(0,1fr) 320px" }}
+          >
             <div class="space-y-5">
               <Panel
                 title="Source"
@@ -516,9 +519,9 @@ export default function ImportPolicyPage() {
                     <div class="space-y-4">
                       <Show when={!row()}>
                         <div
-                        class="grid gap-3 sm:grid-cols-(--import-row-grid)"
-                        style={{ "--import-row-grid": "minmax(0,1fr) 120px" }}
-                      >
+                          class="grid gap-3 sm:grid-cols-(--import-row-grid)"
+                          style={{ "--import-row-grid": "minmax(0,1fr) 120px" }}
+                        >
                           <Field label="Policy name">
                             <Input
                               value={name()}
@@ -546,24 +549,16 @@ export default function ImportPolicyPage() {
 
                       <div class="flex flex-wrap items-center gap-1.5 text-xs">
                         <Show when={counts().added > 0}>
-                          <Badge variant="success">
-                            {counts().added} added
-                          </Badge>
+                          <Badge variant="success">{counts().added} added</Badge>
                         </Show>
                         <Show when={counts().replaced > 0}>
-                          <Badge variant="warning">
-                            {counts().replaced} replaced
-                          </Badge>
+                          <Badge variant="warning">{counts().replaced} replaced</Badge>
                         </Show>
                         <Show when={counts().unchanged > 0}>
-                          <Badge variant="outline">
-                            {counts().unchanged} unchanged
-                          </Badge>
+                          <Badge variant="outline">{counts().unchanged} unchanged</Badge>
                         </Show>
                         <Show when={counts().skipped > 0}>
-                          <Badge variant="outline">
-                            {counts().skipped} skipped
-                          </Badge>
+                          <Badge variant="outline">{counts().skipped} skipped</Badge>
                         </Show>
                       </div>
 
@@ -653,13 +648,13 @@ export default function ImportPolicyPage() {
               <ul class="mt-2 space-y-2 text-xs leading-relaxed text-muted-foreground">
                 <li>
                   <span class="font-medium text-foreground">Policy document</span> — the format
-                  written by <code class="font-mono text-xs">mattrax policies export</code>. It
-                  is versioned, accepts YAML or JSON, and holds one policy per import.
+                  written by <code class="font-mono text-xs">mattrax policies export</code>. It is
+                  versioned, accepts YAML or JSON, and holds one policy per import.
                 </li>
                 <li>
                   <span class="font-medium text-foreground">.mobileconfig</span> — stored as
-                  <code class="ml-1 font-mono text-xs">mttx.apple.custom.imported</code>. A
-                  signed profile is kept byte-for-byte.
+                  <code class="ml-1 font-mono text-xs">mttx.apple.custom.imported</code>. A signed
+                  profile is kept byte-for-byte.
                 </li>
                 <li>
                   <span class="font-medium text-foreground">Existing policy</span> — only its

@@ -2,7 +2,7 @@ import { createSignal, For, Show } from "solid-js";
 import { Button } from "@mattrax/ui";
 import { Input, Label } from "@mattrax/ui";
 import { EnrollmentNotice } from "./enrollment-feedback";
-import type { EnrollmentResponse } from "~/lib/enterprise";
+import type { EnrollmentResponse } from "@mattrax/enterprise-domain/client";
 import { submitPublicEnrollmentAnswers } from "~/lib/enrollment.server";
 
 const attributeInputType = (type: string): "text" | "number" | "date" => {

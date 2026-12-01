@@ -20,8 +20,11 @@ import { Button } from "@mattrax/ui";
 import { Input } from "@mattrax/ui";
 import { ArrowUpRight, CheckCircle2, CircleAlert, Info, Package } from "~/components/ui/app-icons";
 import { formatCatalogueVerifiedAt } from "~/lib/catalogue-date";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
-import type { CatalogueDeployment, CatalogueTitleResponse } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
+import type { CatalogueTitleResponse } from "@mattrax/enterprise-domain/client";
+import type { CatalogueDeployment } from "@mattrax/software";
 import { optimisticUpdate } from "~/lib/optimistic";
 import { AccessDenied, ReadOnlyNotice, useCan } from "~/lib/permissions";
 import { preloadPageWithPermissions } from "~/lib/route-preload";
@@ -155,9 +158,7 @@ export const route = {
       {
         permission: "applications.read",
         load: () =>
-          queryClient.ensureQueryData(
-            enterpriseQueries.softwareCatalogueTitle(tenantId, titleId),
-          ),
+          queryClient.ensureQueryData(enterpriseQueries.softwareCatalogueTitle(tenantId, titleId)),
       },
     ]);
   },
@@ -342,7 +343,9 @@ export default function SoftwareCatalogueTitlePage() {
                         <span class="text-muted-foreground/40" aria-hidden="true">
                           ·
                         </span>
-                        <span>Catalogue checked {formatCatalogueVerifiedAt(detail.data?.verifiedAt)}</span>
+                        <span>
+                          Catalogue checked {formatCatalogueVerifiedAt(detail.data?.verifiedAt)}
+                        </span>
                       </Show>
                     </>
                   }
@@ -446,13 +449,8 @@ export default function SoftwareCatalogueTitlePage() {
                     <Show when={current().notes}>
                       <Panel title="Notes and limits">
                         <div class="flex gap-2.5 text-muted-foreground">
-                          <Info
-                            class="mt-0.5 size-4 shrink-0"
-                            aria-hidden="true"
-                          />
-                          <p class="text-xs leading-5 text-muted-foreground">
-                            {current().notes}
-                          </p>
+                          <Info class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                          <p class="text-xs leading-5 text-muted-foreground">{current().notes}</p>
                         </div>
                       </Panel>
                     </Show>
@@ -468,10 +466,7 @@ export default function SoftwareCatalogueTitlePage() {
                           when={current().deployments.some((method) => selectable(method))}
                           fallback={
                             <div class="flex gap-2.5 rounded-lg border border-border bg-surface px-3 py-2.5 text-muted-foreground">
-                              <CircleAlert
-                                class="mt-0.5 size-4 shrink-0"
-                                aria-hidden="true"
-                              />
+                              <CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
                               <p class="text-xs leading-5 text-muted-foreground">
                                 No method for this title can be deployed by Mattrax yet. The vendor
                                 links and identifiers are recorded for when the delivery path lands

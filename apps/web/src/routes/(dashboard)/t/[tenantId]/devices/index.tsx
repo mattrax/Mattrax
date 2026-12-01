@@ -34,20 +34,20 @@ import {
   UsersRound,
   Wifi,
 } from "~/components/ui/app-icons";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
+import { formatDeviceQueryText, parseDeviceQueryText } from "@mattrax/enterprise-domain/client";
 import {
-  enterpriseKeys,
-  enterpriseQueries,
-  formatDeviceQueryText,
-  parseDeviceQueryText,
-} from "~/lib/enterprise";
-import { DEVICE_SEARCH_MAX_OFFSET, WindowsActivationStatus } from "@mattrax/enterprise-domain/client";
+  DEVICE_SEARCH_MAX_OFFSET,
+  WindowsActivationStatus,
+} from "@mattrax/enterprise-domain/client";
 import type {
   DeviceHealthFilter,
   DeviceHealthLevel,
   DeviceHealthReason,
   DeviceQuery,
   DeviceRow,
-} from "~/lib/enterprise";
+} from "@mattrax/enterprise-domain/client";
 import {
   DEVICE_IMPORT_MAX_ROWS,
   parseDeviceImportCsv,
@@ -356,9 +356,7 @@ export default function DevicesPage() {
 
     // A shared link past the offset ceiling is clamped, not sent to the API,
     // where it would be rejected and show an empty table.
-    return Number.isInteger(value) && value >= 1
-      ? clampPage(value - 1, initialPageSize())
-      : 0;
+    return Number.isInteger(value) && value >= 1 ? clampPage(value - 1, initialPageSize()) : 0;
   };
 
   const [page, setPage] = createSignal(initialPage());
@@ -1396,8 +1394,8 @@ export default function DevicesPage() {
             role="status"
             class="rounded-md border border-warning/25 bg-warning/[0.06] px-3 py-2 text-xs text-warning-foreground"
           >
-            Showing the first {groups.data?.rows.length} of {groups.data?.total} groups in the
-            group filter; the filter loads one page.
+            Showing the first {groups.data?.rows.length} of {groups.data?.total} groups in the group
+            filter; the filter loads one page.
           </p>
         </Show>
         <MdmServerTable<DeviceRow>

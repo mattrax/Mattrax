@@ -24,7 +24,9 @@ import {
   DialogTitle,
 } from "@mattrax/ui";
 import { useTenantProfileDraft } from "~/components/settings/tenant-profile-draft";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
 import { preloadSettingsPage } from "~/components/settings/preload";
 import { queryClient } from "~/lib/query-client";
 import { AccessDenied, useCan } from "~/lib/permissions";
@@ -122,12 +124,9 @@ export default function MigrationExportPage() {
       const started = await enterprise.exportTenant(params.tenantId, {
         includeAudit: includeAudit(),
       });
-      const job = await pollTenantJob(
-        params.tenantId ?? "",
-        started.jobId,
-        setExportProgress,
-        { signal: beginJobPoll() },
-      );
+      const job = await pollTenantJob(params.tenantId ?? "", started.jobId, setExportProgress, {
+        signal: beginJobPoll(),
+      });
 
       if (job.status !== "succeeded")
         throw new Error(job.lastError ?? "The export did not complete.");

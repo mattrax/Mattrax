@@ -37,7 +37,9 @@ import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
 import { Star } from "~/components/ui/app-icons";
 import { cn } from "~/lib/utils";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
 import { overviewState } from "~/components/dashboard/overview-state";
 import { useCan } from "~/lib/permissions";
 import { routes } from "~/lib/routes";
@@ -310,9 +312,7 @@ function LoadedOverview(props: {
                 <Show when={can("dashboards.write")}>
                   <Button
                     as="a"
-                    href={routes
-                      .tenant(props.tenantId)
-                      .dashboard(dashboard().id, { edit: "1" })}
+                    href={routes.tenant(props.tenantId).dashboard(dashboard().id, { edit: "1" })}
                     size="sm"
                   >
                     Edit dashboard

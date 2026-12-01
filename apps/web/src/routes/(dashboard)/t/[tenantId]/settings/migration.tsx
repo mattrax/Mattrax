@@ -10,7 +10,8 @@ import {
   MIGRATION_TABS,
   migrationTabHref,
 } from "~/components/settings/settings-tabs";
-import { MIGRATION_MOVE_PERMISSIONS, useCan } from "~/lib/permissions";
+import { MIGRATION_MOVE_PERMISSIONS } from "~/lib/settings-permissions";
+import { useCan } from "~/lib/permissions";
 
 export default function MigrationSettingsLayout(props: ParentProps) {
   const params = useParams();

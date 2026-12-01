@@ -51,8 +51,6 @@ import {
   shouldVirtualizeTableRows,
 } from "./table-render-window";
 
-export { readTableColumnVisibility } from "~/lib/table-column-visibility";
-
 export type MdmColumn<T> = {
   id: string;
   header: string;

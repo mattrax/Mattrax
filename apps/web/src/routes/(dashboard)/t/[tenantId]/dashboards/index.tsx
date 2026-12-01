@@ -37,8 +37,10 @@ import {
   Search,
   Star,
 } from "~/components/ui/app-icons";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
-import type { DashboardSummary } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
+import type { DashboardSummary } from "@mattrax/enterprise-domain/client";
 import { errorMessage } from "~/lib/errors";
 import { preloadPage } from "~/lib/page-data";
 import { useCan } from "~/lib/permissions";

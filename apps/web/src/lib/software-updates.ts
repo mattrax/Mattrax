@@ -2,8 +2,6 @@ import { Option, Schema } from "effect";
 import { SoftwareUpdateInfo } from "@mattrax/enterprise-domain/client";
 import type { SoftwareUpdateStatus } from "@mattrax/enterprise-domain/client";
 
-export { softwareUpdateReason } from "@mattrax/enterprise-domain/client";
-
 const decodeSoftwareUpdateInfo = Schema.decodeUnknownOption(SoftwareUpdateInfo);
 
 /**

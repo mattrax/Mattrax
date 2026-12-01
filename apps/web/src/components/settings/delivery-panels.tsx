@@ -5,7 +5,7 @@ import { Panel, QueryError } from "~/components/mdm/common";
 import TimeHoverCard from "~/components/time-hover-card";
 import { Badge, LoadingState } from "@mattrax/ui";
 import { CheckCircle2, CircleAlert, MonitorSmartphone } from "~/components/ui/app-icons";
-import { enterpriseQueries } from "~/lib/enterprise";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
 import { cn } from "~/lib/utils";
 
 /**

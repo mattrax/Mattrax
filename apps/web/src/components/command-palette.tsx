@@ -39,7 +39,8 @@ import {
   matchesSearchTerm,
   searchRowCommand,
 } from "~/lib/command-palette-search";
-import { enterprise, enterpriseKeys } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import { reportGlobalError } from "~/lib/global-errors";
 import {
@@ -47,8 +48,8 @@ import {
   MIGRATION_MOVE_PERMISSIONS,
   settingsTabPermissions,
   tenantSectionPermission,
-  useCan,
-} from "~/lib/permissions";
+} from "~/lib/settings-permissions";
+import { useCan } from "~/lib/permissions";
 import {
   migrationLandingHref,
   SETTINGS_TABS,
