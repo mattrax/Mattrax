@@ -76,6 +76,7 @@ import {
   isSidebarDashboardToken,
   isSidebarSectionToken,
   migrateLegacyPinnedDashboards,
+  moveSidebarTokenByStep,
   pinnedDashboardsFor as pinnedDashboardMetaFor,
   rememberSidebarPreference,
   resolveSidebarLayout,
@@ -588,6 +589,10 @@ function navFor(tenantId: string | undefined): NavItem[] {
     ),
   ];
 }
+
+/** The section ids `navFor` renders, in rail order. Exported for the drift test. */
+export const navSectionIds = (tenantId: string): ReadonlyArray<string> =>
+  navFor(tenantId).map((item) => item.id);
 
 /**
  * Settings lives below the scrollable sections and directly above the account
@@ -1397,6 +1402,7 @@ export function AppShell(props: {
   createEffect(
     () => activeId(),
     (tenantId) => {
+      setSidebarError(null);
       if (tenantId) hydrateSidebarPreference(tenantId);
     },
   );
@@ -1414,9 +1420,17 @@ export function AppShell(props: {
         return;
       }
 
-      rememberSidebarPreference(tenantId, { ...data, preference: migrated });
-      void saveSidebarPreference(tenantId, migrated).then((saved) => {
-        if (!saved)
+      rememberSidebarPreference(tenantId, { ...data, preference: migrated.preference });
+
+      if (!migrated.changed) {
+        migrated.finish();
+
+        return;
+      }
+
+      void saveSidebarPreference(tenantId, migrated.preference).then((saved) => {
+        if (saved) migrated.finish();
+        else
           setSidebarError(
             "Could not move your existing dashboard pins to this account. Try again.",
           );
@@ -1533,7 +1547,13 @@ export function AppShell(props: {
   };
 
   const toggleEditing = () => {
-    setSidebarEditing((editing) => !editing);
+    const next = !sidebarEditing();
+
+    // The pin and move controls only exist in the expanded rail, so entering
+    // edit mode always reveals them instead of leaving a dead icon column.
+    if (next && sidebarCollapsed()) toggleSidebar();
+    if (!next) setSidebarError(null);
+    setSidebarEditing(next);
     finishDrag();
   };
 
@@ -1549,18 +1569,19 @@ export function AppShell(props: {
   };
 
   const moveSidebarItemByStep = (item: NavItem, direction: -1 | 1) => {
-    const siblings = navItems().filter((entry) => entry.group === item.group);
-    const index = siblings.findIndex((entry) => entry.token === item.token);
-    const target = siblings[index + direction];
+    const tenantId = activeId();
 
-    if (index < 0 || !target) return;
+    if (!tenantId) return;
 
-    moveSidebarItem(
-      item.token,
-      item.group === "pinned" ? "pinned" : "main",
-      target.token,
-      direction === 1 ? "after" : "before",
-    );
+    const group = item.group === "pinned" ? "pinned" : "main";
+    const next = moveSidebarTokenByStep({
+      ...sidebarTokens(),
+      token: item.token,
+      group,
+      direction,
+    });
+
+    void persistSidebar(tenantId, { order: next.main, pinned: next.pinned });
   };
 
   /**

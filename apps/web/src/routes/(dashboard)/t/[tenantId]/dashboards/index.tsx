@@ -52,6 +52,7 @@ import {
 } from "~/lib/sidebar-preference";
 import { resolveTenantId } from "~/lib/tenant";
 import { isSubmitEnter } from "~/lib/ime";
+import { toast } from "~/components/toast";
 
 export const route = {
   preload: ({ params, intent }: RoutePreloadFuncArgs) => {
@@ -230,6 +231,11 @@ export default function DashboardsPage() {
       name: dashboard.name,
       icon: dashboard.icon,
       iconUrl: dashboard.iconUrl,
+    }).then((saved) => {
+      if (!saved)
+        toast.error("Could not update the sidebar", {
+          description: "Your previous dashboard pins were kept.",
+        });
     });
 
   return (

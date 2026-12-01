@@ -3,6 +3,8 @@ import {
   applySidebarDrag,
   dashboardIdFromToken,
   isSidebarDashboardToken,
+  migrateLegacyPinnedDashboards,
+  moveSidebarTokenByStep,
   resolveSidebarLayout,
   sectionIdFromToken,
   sidebarDashboardToken,
@@ -50,6 +52,98 @@ describe("resolveSidebarLayout", () => {
 
     expect(layout.main).toEqual(["devices", "overview", "dashboards", "users", "groups"]);
     expect(layout.pinned).toEqual([]);
+  });
+});
+
+describe("moveSidebarTokenByStep", () => {
+  it("moves main-rail sections up and down", () => {
+    expect(
+      moveSidebarTokenByStep({
+        main: ["overview", "devices", "users"],
+        pinned: [],
+        token: "section:overview",
+        group: "main",
+        direction: 1,
+      }),
+    ).toEqual({ main: ["devices", "overview", "users"], pinned: [] });
+    expect(
+      moveSidebarTokenByStep({
+        main: ["overview", "devices", "users"],
+        pinned: [],
+        token: "section:users",
+        group: "main",
+        direction: -1,
+      }),
+    ).toEqual({ main: ["overview", "users", "devices"], pinned: [] });
+  });
+
+  it("moves pinned sections and dashboards in their stored order", () => {
+    const pinned = ["section:policies", "dashboard:dash_1"];
+
+    expect(
+      moveSidebarTokenByStep({
+        main: ["overview"],
+        pinned,
+        token: "dashboard:dash_1",
+        group: "pinned",
+        direction: -1,
+      }),
+    ).toEqual({ main: ["overview"], pinned: ["dashboard:dash_1", "section:policies"] });
+  });
+
+  it("is a no-op at either end of a group", () => {
+    const input = {
+      main: ["overview", "devices"],
+      pinned: [],
+      token: "section:overview",
+      group: "main" as const,
+      direction: -1 as const,
+    };
+
+    expect(moveSidebarTokenByStep(input)).toEqual({ main: input.main, pinned: [] });
+  });
+});
+
+describe("legacy pin migration", () => {
+  const key = "mattrax:pinned-dashboards";
+  const storage = (initial: string) => {
+    const values = new Map([[key, initial]]);
+
+    return {
+      getItem: (name: string) => values.get(name) ?? null,
+      setItem: (name: string, value: string) => void values.set(name, value),
+      removeItem: (name: string) => void values.delete(name),
+    };
+  };
+
+  it("keeps the legacy key until the caller confirms the save", () => {
+    const store = storage(
+      JSON.stringify([
+        { tenantId: "acme", dashboardId: "dash_1", name: "Operations" },
+        { tenantId: "acme", dashboardId: "dash_2", name: "Security" },
+        { tenantId: "other", dashboardId: "dash_3", name: "Other" },
+      ]),
+    );
+    const migration = migrateLegacyPinnedDashboards(
+      "acme",
+      { order: ["devices"], pinned: ["section:policies"] },
+      store,
+    );
+
+    expect(migration).toBeDefined();
+    expect(migration?.changed).toBe(true);
+    expect(migration?.preference.pinned).toEqual([
+      "section:policies",
+      "dashboard:dash_1",
+      "dashboard:dash_2",
+    ]);
+    expect(store.getItem(key)).toContain("dash_1");
+
+    migration?.finish();
+
+    expect(JSON.parse(store.getItem(key)!)).toEqual([
+      { tenantId: "other", dashboardId: "dash_3", name: "Other" },
+    ]);
   });
 });
 

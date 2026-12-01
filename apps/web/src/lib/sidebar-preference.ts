@@ -92,19 +92,33 @@ const publish = (tenantId: string, value: SidebarPreferenceState, cache = true) 
   if (cache) writeCached(tenantId, value);
 };
 
+type LegacyPinnedStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+
+export type LegacyPinMigration = {
+  readonly preference: SidebarPreference;
+  /** False when every legacy pin was already on the account. */
+  readonly changed: boolean;
+  /** Consume this tenant's legacy entries after the server accepted the save. */
+  readonly finish: () => void;
+};
+
 /**
  * Move dashboard pins written by the old browser-local picker onto the account.
  * The legacy key is not account-scoped, so consume it once for this tenant and
- * leave other tenants' entries for their own first visit.
+ * leave other tenants' entries for their own first visit. The caller only calls
+ * `finish` after a successful server save, so a failed migration can retry.
  */
 export function migrateLegacyPinnedDashboards(
   tenantId: string,
   current: SidebarPreference,
-): SidebarPreference | undefined {
-  if (isServer) return undefined;
+  storage?: LegacyPinnedStorage,
+): LegacyPinMigration | undefined {
+  const store = storage ?? (isServer ? undefined : window.localStorage);
+
+  if (!store) return undefined;
 
   try {
-    const raw = window.localStorage.getItem(LEGACY_PINNED_KEY);
+    const raw = store.getItem(LEGACY_PINNED_KEY);
 
     if (!raw) return undefined;
 
@@ -113,10 +127,6 @@ export function migrateLegacyPinnedDashboards(
     if (!decoded) return undefined;
 
     const mine = decoded.filter((entry) => entry.tenantId === tenantId);
-    const remaining = decoded.filter((entry) => entry.tenantId !== tenantId);
-
-    if (remaining.length === 0) window.localStorage.removeItem(LEGACY_PINNED_KEY);
-    else window.localStorage.setItem(LEGACY_PINNED_KEY, JSON.stringify(remaining));
 
     if (mine.length === 0) return undefined;
 
@@ -128,7 +138,26 @@ export function migrateLegacyPinnedDashboards(
       if (!pinned.includes(token)) pinned.push(token);
     }
 
-    return pinned.length === current.pinned.length ? undefined : { ...current, pinned };
+    const finish = () => {
+      try {
+        const latest = Option.getOrUndefined(
+          decodeLegacyPins(JSON.parse(store.getItem(LEGACY_PINNED_KEY) ?? "[]") as unknown),
+        );
+        const remaining = (latest ?? decoded).filter((entry) => entry.tenantId !== tenantId);
+
+        if (remaining.length === 0) store.removeItem(LEGACY_PINNED_KEY);
+        else store.setItem(LEGACY_PINNED_KEY, JSON.stringify(remaining));
+      } catch {
+        // The save succeeded; a storage failure only leaves the legacy key for
+        // a later retry.
+      }
+    };
+
+    return {
+      preference: { ...current, pinned },
+      changed: pinned.length !== current.pinned.length,
+      finish,
+    };
   } catch {
     return undefined;
   }
@@ -184,6 +213,22 @@ export async function saveSidebarPreference(
     return true;
   } catch {
     if (previous) publish(tenantId, previous);
+    else {
+      setState((current) => {
+        const next = { ...current };
+        delete next[tenantId];
+
+        return next;
+      });
+
+      if (!isServer) {
+        try {
+          window.localStorage.removeItem(cacheKey(tenantId));
+        } catch {
+          // Storage can be disabled; there is no cached copy to clear.
+        }
+      }
+    }
 
     return false;
   }
@@ -365,4 +410,35 @@ export function applySidebarDrag(input: {
   const at = index < 0 ? pinned.length : input.position === "after" ? index + 1 : index;
 
   return { main, pinned: insert(pinned, at, input.token) };
+}
+
+/** Move one row one place with the keyboard/touch controls. */
+export function moveSidebarTokenByStep(input: {
+  readonly main: ReadonlyArray<string>;
+  readonly pinned: ReadonlyArray<string>;
+  readonly token: string;
+  readonly group: "main" | "pinned";
+  readonly direction: -1 | 1;
+}): SidebarMove {
+  const list = input.group === "main" ? input.main : input.pinned;
+  const key =
+    input.group === "main" && isSidebarSectionToken(input.token)
+      ? sectionIdFromToken(input.token)
+      : input.token;
+  const index = list.indexOf(key);
+  const targetIndex = index + input.direction;
+
+  if (index < 0 || targetIndex < 0 || targetIndex >= list.length)
+    return { main: [...input.main], pinned: [...input.pinned] };
+
+  const target = list[targetIndex]!;
+
+  return applySidebarDrag({
+    main: input.main,
+    pinned: input.pinned,
+    token: input.token,
+    targetGroup: input.group,
+    targetToken: input.group === "main" ? `${SIDEBAR_SECTION_PREFIX}${target}` : target,
+    position: input.direction === 1 ? "after" : "before",
+  });
 }

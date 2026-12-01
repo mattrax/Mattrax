@@ -97,6 +97,22 @@ describe("sidebar preference service", () => {
     expect(loaded).toEqual(saved);
   });
 
+  it("drops an unknown dashboard token instead of rejecting the save", async () => {
+    const context = makeContext();
+    const tenant = await createTenant(context);
+    const dashboard = await createDashboard(context, tenant.id);
+
+    const saved = await runEffect(
+      context.service.saveSidebarPreference(request(headers), tenant.id, {
+        order: ["overview"],
+        pinned: ["section:policies", `dashboard:${dashboard.id}`, "dashboard:deleted"],
+      }),
+    );
+
+    expect(saved.preference.pinned).toEqual(["section:policies", `dashboard:${dashboard.id}`]);
+    expect(saved.dashboards).toHaveLength(1);
+  });
+
   it("drops a deleted dashboard from the returned rail", async () => {
     const context = makeContext();
     const tenant = await createTenant(context);

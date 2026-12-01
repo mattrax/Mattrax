@@ -467,22 +467,25 @@ export default function DashboardPage() {
 
       return { restore };
     },
-    onSuccess: () => {
+    onSuccess: async () => {
       setRemoveDashboardError(null);
-      void removePinnedDashboard(
+      const saved = await removePinnedDashboard(
         resolveTenantId(params.tenantId ?? "") ?? params.tenantId ?? "",
         params.dashboardId!,
-      ).then((saved) => {
-        if (!saved)
-          toast.error("Could not remove the dashboard from the sidebar", {
-            description: "It may stay pinned until the page reloads.",
-          });
-      });
-      void queryClient.invalidateQueries({ queryKey: enterpriseKeys.dashboards(params.tenantId) });
-      void queryClient.invalidateQueries({ queryKey: enterpriseKeys.overview(params.tenantId) });
-      void queryClient.invalidateQueries({
-        queryKey: enterpriseKeys.sidebarPreference(params.tenantId),
-      });
+      );
+
+      if (!saved)
+        toast.error("Could not remove the dashboard from the sidebar", {
+          description: "It may stay pinned until the page reloads.",
+        });
+
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: enterpriseKeys.dashboards(params.tenantId) }),
+        queryClient.invalidateQueries({ queryKey: enterpriseKeys.overview(params.tenantId) }),
+        queryClient.invalidateQueries({
+          queryKey: enterpriseKeys.sidebarPreference(params.tenantId),
+        }),
+      ]);
     },
     onError: (cause, _payload, context) => {
       context?.restore();

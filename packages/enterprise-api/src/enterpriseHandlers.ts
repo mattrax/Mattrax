@@ -15472,17 +15472,18 @@ const createEnterpriseServiceImpl = ({
     saveSidebarPreference: (request, tenantId, payload) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
-        const preference: SidebarPreference = {
+        const candidate: SidebarPreference = {
           order: [...payload.order],
           pinned: [...payload.pinned],
         };
-        const problem = sidebarPreferenceProblem(preference);
+        const problem = sidebarPreferenceProblem(candidate);
 
         if (problem) return yield* Effect.fail(new EnterpriseBadRequest({ message: problem }));
 
-        const dashboardIds = preference.pinned
+        const dashboardIds = candidate.pinned
           .filter((token) => token.startsWith(SIDEBAR_DASHBOARD_PREFIX))
           .map((token) => token.slice(SIDEBAR_DASHBOARD_PREFIX.length));
+        const existing = new Set<string>();
 
         if (dashboardIds.length > 0) {
           const rows = yield* db
@@ -15495,11 +15496,20 @@ const createEnterpriseServiceImpl = ({
               ),
             );
 
-          if (rows.length !== dashboardIds.length)
-            return yield* Effect.fail(
-              new EnterpriseBadRequest({ message: "A pinned dashboard no longer exists." }),
-            );
+          for (const row of rows) existing.add(row.id);
         }
+
+        // A dashboard deleted in another tab (or while pins lived only in
+        // browser storage) must not reject the whole layout. Drop the dead
+        // token and keep every valid pin.
+        const preference: SidebarPreference = {
+          order: candidate.order,
+          pinned: candidate.pinned.filter(
+            (token) =>
+              !token.startsWith(SIDEBAR_DASHBOARD_PREFIX) ||
+              existing.has(token.slice(SIDEBAR_DASHBOARD_PREFIX.length)),
+          ),
+        };
 
         const timestamp = now();
         yield* db
