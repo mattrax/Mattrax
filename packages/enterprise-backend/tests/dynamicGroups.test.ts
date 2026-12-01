@@ -388,6 +388,35 @@ describe("dynamic group materialisation", () => {
     ]);
   });
 
+  it("writes no shared group rows when a check-in changes nothing", async () => {
+    const db = makeDb();
+    seedGroup(db);
+    seedDevice(db, "apple-1");
+    db.store.group_device.push({ groupId: "group-1", deviceId: "apple-1", source: "dynamic" });
+
+    const evaluatedAt = new Date("2026-01-01T00:00:00.000Z");
+    db.store.enterprise_group[0].lastEvaluatedAt = evaluatedAt;
+
+    const results = await runEffect(syncDynamicGroupsForDevice(db, "org-1", "apple-1", { now }));
+
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({ matched: 1, added: 0, removed: 0 });
+    // An unchanged evaluation must not rewrite the tenant-wide group row.
+    expect(db.store.enterprise_group[0].lastEvaluatedAt).toEqual(evaluatedAt);
+    expect(db.store.group_device).toEqual([
+      { groupId: "group-1", deviceId: "apple-1", source: "dynamic" },
+    ]);
+
+    // A real change still stamps the row and propagates.
+    db.store.group_device = [];
+    await runEffect(syncDynamicGroupsForDevice(db, "org-1", "apple-1", { now }));
+
+    expect(db.store.enterprise_group[0].lastEvaluatedAt).toEqual(now);
+    expect(db.store.group_device).toEqual([
+      { groupId: "group-1", deviceId: "apple-1", source: "dynamic" },
+    ]);
+  });
+
   it("previews live matches and current manual members", async () => {
     const db = makeDb();
     seedGroup(db);

@@ -878,7 +878,6 @@ export const syncDynamicGroupsForDevice = (
     const toAdd: string[] = [];
     const toPromote: string[] = [];
     const toRemove: string[] = [];
-    const evaluated: string[] = [];
 
     // Only "is this device a member" matters for this pass, so the map holds a
     // single id per group instead of the whole membership. Every tenant group
@@ -946,7 +945,6 @@ export const syncDynamicGroupsForDevice = (
       if (!rules || rules.version !== 1) continue;
 
       if (hasDynamicGroupConditions(rules) && dynamicGroupRulesProblem(rules) !== null) continue;
-      evaluated.push(group.id);
 
       const matches =
         !manualGroups.has(group.id) &&
@@ -1014,22 +1012,27 @@ export const syncDynamicGroupsForDevice = (
         .ignore()
         .values(toAdd.map((groupId) => ({ groupId, deviceId, source: "dynamic" as const })));
 
-    if (evaluated.length > 0)
+    // Only a membership change makes a device check-in a write against the
+    // tenant's shared group rows. The device row already records liveness, so
+    // marking every evaluated group's `lastEvaluatedAt` turned unrelated
+    // devices polling into contention on the same rows.
+    const changedGroups = [...new Set([...toAdd, ...toPromote, ...toRemove])];
+
+    if (changedGroups.length > 0)
       yield* db
         .update(s.enterpriseGroup)
         .set({ lastEvaluatedAt: now })
         .where(
           and(
             eq(s.enterpriseGroup.organizationId, organizationId),
-            inArray(s.enterpriseGroup.id, evaluated),
+            inArray(s.enterpriseGroup.id, changedGroups),
           ),
         );
 
     // Only the groups whose rows changed can move a parent's union. Refreshing
     // the ancestors of each keeps nested membership correct without a full
     // tenant recompute on every device check-in.
-    for (const groupId of new Set([...toAdd, ...toPromote, ...toRemove]))
-      yield* syncGroupInheritance(db, organizationId, groupId);
+    for (const groupId of changedGroups) yield* syncGroupInheritance(db, organizationId, groupId);
 
     return results;
   });
