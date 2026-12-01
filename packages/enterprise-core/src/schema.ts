@@ -5125,6 +5125,154 @@ export const applicationUninstall = mysqlTable(
   ],
 );
 
+/**
+ * One tenant patch policy for a catalogue application.
+ *
+ * Patch management reuses the application catalogue and installer pipeline
+ * rather than storing a second copy of vendor metadata. A policy names the
+ * version the fleet should run, how long a device may defer, and whether an
+ * outdated device is notified, deferred or updated immediately. Scope lives in
+ * `patch_policy_assignment`; priority resolves conflicts when two policies
+ * target the same application.
+ */
+export const patchPolicy = mysqlTable(
+  "patch_policy",
+  {
+    id: id().primaryKey(),
+    organizationId: id("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    applicationId: id("application_id")
+      .notNull()
+      .references(() => application.id, { onDelete: "cascade" }),
+    name: shortText("name").notNull(),
+    /** Mirrors the application platform so list queries avoid a join. */
+    platform: varchar("platform", { length: 16, enum: ["apple", "win", "android"] }).notNull(),
+    /** Lowest acceptable version; below this is an explicit policy breach. */
+    minimumVersion: shortText("minimum_version"),
+    /**
+     * Version the fleet should converge on. Null means the newest catalogue
+     * installer version, resolved when compliance is computed.
+     */
+    targetVersion: shortText("target_version"),
+    /** Allow installing the target over a newer installed build. */
+    allowDowngrade: boolean("allow_downgrade").notNull().default(false),
+    /** Treat a device with no reported version as needing the update. */
+    patchUnknown: boolean("patch_unknown").notNull().default(false),
+    /** automatic queues work; self-service leaves the update for the user. */
+    delivery: varchar("delivery", { length: 16, enum: ["automatic", "self-service"] })
+      .notNull()
+      .default("automatic"),
+    /** notify, defer (then update) or enforce immediately. */
+    action: varchar("action", { length: 16, enum: ["notify", "defer", "enforce"] })
+      .notNull()
+      .default("enforce"),
+    /** Days a device may defer before an update is queued. */
+    deferralDays: int("deferral_days").notNull().default(0),
+    /** Days from a queue request until the update is overdue. */
+    deadlineDays: int("deadline_days").notNull().default(7),
+    /** Retries after a failed or non-converging attempt. */
+    retryLimit: int("retry_limit").notNull().default(2),
+    enabled: boolean("enabled").notNull().default(true),
+    /** Higher wins when two policies target the same application. */
+    priority: int("priority").notNull().default(0),
+    createdByAccountId: id("created_by_account_id").references(() => account.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (table) => [
+    index("patch_policy_organization_idx").on(table.organizationId, table.name),
+    index("patch_policy_application_idx").on(table.applicationId),
+    index("patch_policy_created_by_idx").on(table.createdByAccountId),
+  ],
+);
+
+/**
+ * Device or group scope for a patch policy.
+ *
+ * Include adds a target; exclude vetoes group delivery. A direct device
+ * include wins over a group exclude, matching policy and restricted-software
+ * resolution so an administrator can carve one device back in.
+ */
+export const patchPolicyAssignment = mysqlTable(
+  "patch_policy_assignment",
+  {
+    patchPolicyId: id("patch_policy_id")
+      .notNull()
+      .references(() => patchPolicy.id, { onDelete: "cascade" }),
+    organizationId: id("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    targetType: varchar("target_type", { length: 16, enum: ["device", "group"] }).notNull(),
+    targetId: id("target_id").notNull(),
+    mode: varchar("mode", { length: 16, enum: ["include", "exclude"] })
+      .notNull()
+      .default("include"),
+    createdAt: timestamp("created_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.patchPolicyId, table.targetType, table.targetId] }),
+    index("patch_policy_assignment_target_idx").on(table.targetType, table.targetId),
+    index("patch_policy_assignment_organization_idx").on(table.organizationId),
+  ],
+);
+
+/**
+ * One queued or completed patch attempt for a device.
+ *
+ * The unique `(policy, device)` key is the idempotency boundary: a repeated
+ * queue request refreshes the attempt instead of sending a second command. The
+ * row stays until the device reports a compliant version, which is the only
+ * evidence that the patch actually landed.
+ */
+export const patchUpdate = mysqlTable(
+  "patch_update",
+  {
+    id: id().primaryKey(),
+    organizationId: id("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    patchPolicyId: id("patch_policy_id")
+      .notNull()
+      .references(() => patchPolicy.id, { onDelete: "cascade" }),
+    applicationId: id("application_id")
+      .notNull()
+      .references(() => application.id, { onDelete: "cascade" }),
+    deviceId: id("device_id")
+      .notNull()
+      .references(() => device.id, { onDelete: "cascade" }),
+    /** Bundle id, MSI ProductCode or Android package the inventory uses. */
+    bundleId: shortText("bundle_id").notNull(),
+    /** Version reported when the update was queued. */
+    fromVersion: shortText("from_version"),
+    targetVersion: shortText("target_version"),
+    status: varchar("status", {
+      length: 16,
+      enum: ["notified", "deferred", "queued", "succeeded", "failed", "skipped"],
+    })
+      .notNull()
+      .default("queued"),
+    /** Set for a deferred update; the next queue request may deliver it. */
+    deferUntil: timestamp("defer_until"),
+    /** Inventory reported after this instant must show a compliant version. */
+    deadline: timestamp("deadline").notNull(),
+    attemptCount: int("attempt_count").notNull().default(1),
+    lastAttemptAt: timestamp("last_attempt_at"),
+    completedAt: timestamp("completed_at"),
+    detail: text("detail"),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("patch_update_policy_device_unique").on(table.patchPolicyId, table.deviceId),
+    index("patch_update_organization_status_idx").on(table.organizationId, table.status),
+    index("patch_update_device_idx").on(table.deviceId),
+    index("patch_update_application_idx").on(table.applicationId),
+  ],
+);
+
 /** Direct device-to-policy assignment in addition to group membership. */
 export const devicePolicy = mysqlTable(
   "device_policy",

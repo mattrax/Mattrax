@@ -571,30 +571,30 @@ export const patchStateNeedsUpdate = (state: PatchComplianceState): boolean =>
 export const summarisePatchCompliance = (
   states: ReadonlyArray<PatchComplianceState>,
 ): PatchComplianceCounts => {
-  const counts: PatchComplianceCounts = {
-    total: states.length,
-    current: 0,
-    updateAvailable: 0,
-    belowMinimum: 0,
-    unknown: 0,
-    notInstalled: 0,
-    compliant: 0,
-    nonCompliant: 0,
-  };
+  let current = 0;
+  let updateAvailable = 0;
+  let belowMinimum = 0;
+  let unknown = 0;
+  let notInstalled = 0;
 
   for (const state of states) {
-    if (state === "current") counts.current += 1;
-    else if (state === "update-available") counts.updateAvailable += 1;
-    else if (state === "below-minimum") counts.belowMinimum += 1;
-    else if (state === "unknown") counts.unknown += 1;
-    else counts.notInstalled += 1;
+    if (state === "current") current += 1;
+    else if (state === "update-available") updateAvailable += 1;
+    else if (state === "below-minimum") belowMinimum += 1;
+    else if (state === "unknown") unknown += 1;
+    else notInstalled += 1;
   }
 
-  counts.compliant = counts.current;
-  counts.nonCompliant =
-    counts.updateAvailable + counts.belowMinimum + counts.unknown + counts.notInstalled;
-
-  return counts;
+  return {
+    total: states.length,
+    current,
+    updateAvailable,
+    belowMinimum,
+    unknown,
+    notInstalled,
+    compliant: current,
+    nonCompliant: updateAvailable + belowMinimum + unknown + notInstalled,
+  };
 };
 
 /**

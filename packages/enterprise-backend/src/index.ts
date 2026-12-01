@@ -201,6 +201,17 @@ export type {
 } from "./Policy/scripts.ts";
 
 export {
+  createPatchPolicy,
+  deletePatchPolicy,
+  devicePatchStatus,
+  getPatchPolicyDetail,
+  listPatchPolicies,
+  markPatchUpdatesSkipped,
+  queuePatchPolicyUpdates,
+  updatePatchPolicy,
+} from "./Policy/patchPolicy.ts";
+
+export {
   createRestrictedSoftware,
   deleteRestrictedSoftware,
   deviceRestrictedSoftware,
