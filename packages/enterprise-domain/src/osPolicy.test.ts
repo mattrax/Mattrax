@@ -14,7 +14,9 @@ import {
   osPolicyDeferralEndsAt,
   unsupportedAppleOsPolicyFamily,
   windowsFeatureTargetBuild,
+  windowsFeatureTargetDeviceStatus,
   windowsFeatureTargetProgress,
+  windowsFeatureTargetVersionBuckets,
   windowsOsUpdatePolicyNodes,
   windowsUpdatePolicyProblem,
   windowsUpdateSettingsDefaultsForRule,
@@ -477,6 +479,24 @@ describe("policy remediation payloads", () => {
       { kind: WINDOWS_UPDATE_CONFIGURATION_KIND, data: { qualityDeferralDays: "bad" } },
     ]);
     expect(fallback).toEqual(defaults);
+
+    // A window that has since ended is normal, not a malformed ring: the
+    // scoped ring must keep applying and simply stop expediting.
+    const expired = resolveWindowsUpdateSettings(defaults, [
+      {
+        kind: WINDOWS_UPDATE_CONFIGURATION_KIND,
+        data: {
+          ...payload,
+          expediteKbId: "KB5040442",
+          expediteStartsAt: "2026-10-01T00:00:00.000Z",
+          expediteEndsAt: "2026-10-02T00:00:00.000Z",
+          expediteDeadlineDays: 1,
+        },
+      },
+    ]);
+
+    expect(expired.featureTargetVersion).toBe("24H2");
+    expect(expired.expedite?.kbId).toBe("KB5040442");
   });
 
   it("seeds the Windows card from a legacy ring without changing delivery", () => {
@@ -539,8 +559,7 @@ describe("policy remediation payloads", () => {
       )?.value,
     ).toBe("0");
     expect(
-      byUri.get("./Device/Vendor/MSFT/Policy/Config/Update/ExcludeWUDriversInQualityUpdate")
-        ?.value,
+      byUri.get("./Device/Vendor/MSFT/Policy/Config/Update/ExcludeWUDriversInQualityUpdate")?.value,
     ).toBe("1");
     expect(nodes.filter((node) => node.omaUri.endsWith("AllowAutoUpdate"))).toHaveLength(1);
   });
@@ -559,9 +578,7 @@ describe("policy remediation payloads", () => {
       ).map((node) => [node.omaUri, node.value]),
     );
 
-    expect(
-      early.get("./Device/Vendor/MSFT/Policy/Config/Update/PauseFeatureUpdates"),
-    ).toBe("1");
+    expect(early.get("./Device/Vendor/MSFT/Policy/Config/Update/PauseFeatureUpdates")).toBe("1");
     expect(
       early.get("./Device/Vendor/MSFT/Policy/Config/Update/PauseFeatureUpdatesStartTime"),
     ).toBe("2026-11-20");
@@ -574,9 +591,7 @@ describe("policy remediation payloads", () => {
       ).map((node) => [node.omaUri, node.value]),
     );
 
-    expect(
-      after.get("./Device/Vendor/MSFT/Policy/Config/Update/PauseFeatureUpdates"),
-    ).toBe("0");
+    expect(after.get("./Device/Vendor/MSFT/Policy/Config/Update/PauseFeatureUpdates")).toBe("0");
   });
 
   it("accelerates the quality ring only while an expedite window is active", () => {
@@ -603,9 +618,7 @@ describe("policy remediation payloads", () => {
     expect(
       active.get("./Device/Vendor/MSFT/Policy/Config/Update/DeferQualityUpdatesPeriodInDays"),
     ).toBe("0");
-    expect(
-      active.get("./Device/Vendor/MSFT/Policy/Config/Update/PauseQualityUpdates"),
-    ).toBe("0");
+    expect(active.get("./Device/Vendor/MSFT/Policy/Config/Update/PauseQualityUpdates")).toBe("0");
     expect(
       active.get("./Device/Vendor/MSFT/Policy/Config/Update/ConfigureDeadlineGracePeriod"),
     ).toBe("0");
@@ -690,13 +703,36 @@ describe("policy remediation payloads", () => {
     ).toMatchObject({ reached: 0, below: 0, unknown: 2 });
   });
 
+  it("groups a ring's devices by reported version and status", () => {
+    const settings = {
+      featureTargetProduct: "Windows 11",
+      featureTargetVersion: "24H2",
+    };
+    const devices = [
+      { osVersion: "10.0.26100", osBuild: "26100.1742", count: 2 },
+      { osVersion: "10.0.22631", osBuild: "22631.4890", count: 3 },
+      { osVersion: "10.0.22631", osBuild: "22631.4890", count: 1 },
+      { osVersion: null, osBuild: null, count: 1 },
+    ];
+
+    expect(windowsFeatureTargetDeviceStatus(devices[0]!, settings)).toBe("reached");
+    expect(windowsFeatureTargetDeviceStatus(devices[1]!, settings)).toBe("below");
+    expect(windowsFeatureTargetDeviceStatus(devices[3]!, settings)).toBe("unknown");
+
+    expect(windowsFeatureTargetVersionBuckets(devices, settings)).toEqual([
+      { version: "10.0.26100", status: "reached", count: 2 },
+      { version: "10.0.22631", status: "below", count: 4 },
+      { version: null, status: "unknown", count: 1 },
+    ]);
+  });
+
   it("rejects target, pause and expedite combinations that cannot be delivered", () => {
     const base = DEFAULT_WINDOWS_UPDATE_SETTINGS;
 
     expect(windowsUpdatePolicyProblem(base, now)).toBeUndefined();
-    expect(
-      windowsUpdatePolicyProblem({ ...base, featureTargetVersion: "24H2" }, now),
-    ).toContain("version and product");
+    expect(windowsUpdatePolicyProblem({ ...base, featureTargetVersion: "24H2" }, now)).toContain(
+      "version and product",
+    );
     expect(
       windowsUpdatePolicyProblem(
         {
