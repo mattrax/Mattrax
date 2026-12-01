@@ -263,15 +263,10 @@ import {
   windowsUpdateSettingsFromPayload,
   windowsUpdateSettingsFromRow,
   windowsUpdateSettingsPayload,
-  APPLICATION_USAGE_DEFAULT_RETENTION_DAYS,
   APPLICATION_USAGE_MAX_RETENTION_DAYS,
   APPLICATION_USAGE_MIN_RETENTION_DAYS,
-  buildSoftwareComplianceReport,
   licensedSoftwareInput,
-  licensedSoftwareNodeFromRow,
   licensedSoftwareProblem,
-  appleApplicationFamily,
-  SOFTWARE_COMPLIANCE_MAX_APPLICATIONS,
   normaliseApplicationUsageReport,
   softwareComplianceCsv,
   APP_STORE_REFRESH_MAX_REGIONS,
@@ -409,7 +404,6 @@ import {
   and,
   asc,
   count,
-  countDistinct,
   desc,
   eq,
   gt,
@@ -672,6 +666,7 @@ import {
   reportCsv,
   reportPdf,
   reportScheduleProblem,
+  loadSoftwareComplianceReport,
   rowDeviceHealth,
   runDashboardQuery,
   runDashboardQueryBatch,
@@ -7570,194 +7565,7 @@ const createEnterpriseServiceImpl = ({
       readonly applicationUsageRetentionDays?: number | null;
     },
     at: Date,
-  ) =>
-    Effect.gen(function* () {
-      const usageEnabled = organization.applicationUsageEnabled !== false;
-      const retentionDays = Math.min(
-        Math.max(
-          organization.applicationUsageRetentionDays ??
-            APPLICATION_USAGE_DEFAULT_RETENTION_DAYS,
-          APPLICATION_USAGE_MIN_RETENTION_DAYS,
-        ),
-        APPLICATION_USAGE_MAX_RETENTION_DAYS,
-      );
-
-      const day = (daysAgo: number) =>
-        new Date(at.getTime() - daysAgo * 24 * 60 * 60 * 1_000).toISOString().slice(0, 10);
-
-      // "Last 30 days" includes today: now-29 through now.
-      const cutoff30 = day(29);
-      const cutoff90 = day(89);
-
-      const [installed, usage30, usage90, usageTotals, licences] = yield* Effect.all(
-        [
-          queryEffect(
-            db
-              .select({
-                applicationId: schema.deviceApplication.bundleId,
-                name: max(schema.deviceApplication.name),
-                platform: schema.device.proto,
-                osEdition: schema.device.osEdition,
-                deviceCount: countDistinct(schema.deviceApplication.deviceId),
-                lastReportedAt: max(schema.deviceApplication.lastReportedAt),
-              })
-              .from(schema.deviceApplication)
-              .innerJoin(
-                schema.device,
-                eq(schema.device.id, schema.deviceApplication.deviceId),
-              )
-              .where(
-                and(
-                  eq(schema.deviceApplication.organizationId, organization.id),
-                  eq(schema.device.status, "enrolled"),
-                ),
-              )
-              .groupBy(
-                schema.deviceApplication.bundleId,
-                schema.device.proto,
-                schema.device.osEdition,
-              )
-              .limit(SOFTWARE_COMPLIANCE_MAX_APPLICATIONS + 1),
-          ),
-          queryEffect(
-            db
-              .select({
-                applicationId: schema.applicationUsageDaily.bundleId,
-                name: max(schema.applicationUsageDaily.name),
-                platform: schema.applicationUsageDaily.platform,
-                deviceCount: countDistinct(schema.applicationUsageDaily.deviceId),
-                lastDay: max(schema.applicationUsageDaily.day),
-              })
-              .from(schema.applicationUsageDaily)
-              .innerJoin(
-                schema.device,
-                eq(schema.device.id, schema.applicationUsageDaily.deviceId),
-              )
-              .where(
-                and(
-                  eq(schema.applicationUsageDaily.organizationId, organization.id),
-                  eq(schema.device.status, "enrolled"),
-                  gte(schema.applicationUsageDaily.day, cutoff30),
-                ),
-              )
-              .groupBy(
-                schema.applicationUsageDaily.bundleId,
-                schema.applicationUsageDaily.platform,
-              ),
-          ),
-          queryEffect(
-            db
-              .select({
-                applicationId: schema.applicationUsageDaily.bundleId,
-                name: max(schema.applicationUsageDaily.name),
-                platform: schema.applicationUsageDaily.platform,
-                deviceCount: countDistinct(schema.applicationUsageDaily.deviceId),
-                lastDay: max(schema.applicationUsageDaily.day),
-              })
-              .from(schema.applicationUsageDaily)
-              .innerJoin(
-                schema.device,
-                eq(schema.device.id, schema.applicationUsageDaily.deviceId),
-              )
-              .where(
-                and(
-                  eq(schema.applicationUsageDaily.organizationId, organization.id),
-                  eq(schema.device.status, "enrolled"),
-                  gte(schema.applicationUsageDaily.day, cutoff90),
-                ),
-              )
-              .groupBy(
-                schema.applicationUsageDaily.bundleId,
-                schema.applicationUsageDaily.platform,
-              ),
-          ),
-          Effect.all(
-            [
-              // One row per reporting device keeps the query portable and
-              // avoids an ungrouped aggregate the in-memory test store cannot
-              // evaluate.
-              queryEffect(
-                db
-                  .select({ deviceId: schema.applicationUsageDaily.deviceId })
-                  .from(schema.applicationUsageDaily)
-                  .innerJoin(
-                    schema.device,
-                    eq(schema.device.id, schema.applicationUsageDaily.deviceId),
-                  )
-                  .where(
-                    and(
-                      eq(schema.applicationUsageDaily.organizationId, organization.id),
-                      eq(schema.device.status, "enrolled"),
-                      gte(schema.applicationUsageDaily.day, cutoff90),
-                    ),
-                  )
-                  .groupBy(schema.applicationUsageDaily.deviceId),
-              ),
-              queryEffect(
-                db
-                  .select({ lastDay: schema.applicationUsageDaily.day })
-                  .from(schema.applicationUsageDaily)
-                  .where(
-                    eq(schema.applicationUsageDaily.organizationId, organization.id),
-                  )
-                  .orderBy(desc(schema.applicationUsageDaily.day))
-                  .limit(1),
-              ),
-            ],
-            { concurrency: "unbounded" },
-          ),
-          queryEffect(
-            db
-              .select()
-              .from(schema.licensedSoftware)
-              .where(eq(schema.licensedSoftware.organizationId, organization.id))
-              .orderBy(asc(schema.licensedSoftware.name)),
-          ),
-        ],
-        { concurrency: "unbounded" },
-      );
-
-      return buildSoftwareComplianceReport({
-        now: at,
-        usageEnabled,
-        retentionDays,
-        devicesReportingUsage: usageTotals[0]?.length ?? 0,
-        lastReportedDay: usageTotals[1]?.[0]?.lastDay ?? null,
-        installedTruncated: installed.length > SOFTWARE_COMPLIANCE_MAX_APPLICATIONS,
-        installed: installed.slice(0, SOFTWARE_COMPLIANCE_MAX_APPLICATIONS).map((row) => ({
-          applicationId: row.applicationId,
-          name: row.name,
-          platform:
-            row.platform === "win" ? ("win" as const) : row.platform === "android" ? ("android" as const) : ("apple" as const),
-          appleFamily:
-            row.platform === "apple" ? appleApplicationFamily(row.osEdition) : null,
-          deviceCount: Number(row.deviceCount) || 0,
-          lastReportedAt: row.lastReportedAt ?? null,
-        })),
-        usage30: usage30.map((row) => ({
-          applicationId: row.applicationId,
-          name: row.name,
-          platform:
-            row.platform === "win" ? ("win" as const) : row.platform === "android" ? ("android" as const) : ("apple" as const),
-          deviceCount: Number(row.deviceCount) || 0,
-          lastDay: row.lastDay,
-        })),
-        usage90: usage90.map((row) => ({
-          applicationId: row.applicationId,
-          name: row.name,
-          platform:
-            row.platform === "win" ? ("win" as const) : row.platform === "android" ? ("android" as const) : ("apple" as const),
-          deviceCount: Number(row.deviceCount) || 0,
-          lastDay: row.lastDay,
-        })),
-        licences: licences.map((row) => ({
-          ...licensedSoftwareNodeFromRow(row),
-          createdAtDate: row.createdAt,
-          updatedAtDate: row.updatedAt,
-        })),
-      });
-    });
-
+  ) => loadSoftwareComplianceReport(db, organization, at);
   /** ADE setup state for a page of devices, keyed by device id. */
   const deviceSetupStateFor = (deviceIds: ReadonlyArray<string>) =>
     Effect.gen(function* () {
@@ -27843,163 +27651,7 @@ const createEnterpriseServiceImpl = ({
     getApplicationCompliance: (request, tenantId, applicationId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
-        const at = now();
-        const day = (daysAgo: number) =>
-          new Date(at.getTime() - daysAgo * 24 * 60 * 60 * 1_000)
-            .toISOString()
-            .slice(0, 10);
-        const cutoff30 = day(29);
-        const cutoff90 = day(89);
-
-        const [installed, usage30, usage90, licences] = yield* Effect.all(
-          [
-            queryEffect(
-              db
-                .select({
-                  applicationId: schema.deviceApplication.bundleId,
-                  name: max(schema.deviceApplication.name),
-                  platform: schema.device.proto,
-                  osEdition: schema.device.osEdition,
-                  deviceCount: countDistinct(schema.deviceApplication.deviceId),
-                  lastReportedAt: max(schema.deviceApplication.lastReportedAt),
-                })
-                .from(schema.deviceApplication)
-                .innerJoin(
-                  schema.device,
-                  eq(schema.device.id, schema.deviceApplication.deviceId),
-                )
-                .where(
-                  and(
-                    eq(schema.deviceApplication.organizationId, ctx.organization.id),
-                    eq(schema.deviceApplication.bundleId, applicationId),
-                    eq(schema.device.status, "enrolled"),
-                  ),
-                )
-                .groupBy(
-                  schema.deviceApplication.bundleId,
-                  schema.device.proto,
-                  schema.device.osEdition,
-                ),
-            ),
-            queryEffect(
-              db
-                .select({
-                  applicationId: schema.applicationUsageDaily.bundleId,
-                  name: max(schema.applicationUsageDaily.name),
-                  platform: schema.applicationUsageDaily.platform,
-                  deviceCount: countDistinct(schema.applicationUsageDaily.deviceId),
-                  lastDay: max(schema.applicationUsageDaily.day),
-                })
-                .from(schema.applicationUsageDaily)
-                .innerJoin(
-                  schema.device,
-                  eq(schema.device.id, schema.applicationUsageDaily.deviceId),
-                )
-                .where(
-                  and(
-                    eq(schema.applicationUsageDaily.organizationId, ctx.organization.id),
-                    eq(schema.applicationUsageDaily.bundleId, applicationId),
-                    eq(schema.device.status, "enrolled"),
-                    gte(schema.applicationUsageDaily.day, cutoff30),
-                  ),
-                )
-                .groupBy(
-                  schema.applicationUsageDaily.bundleId,
-                  schema.applicationUsageDaily.platform,
-                ),
-            ),
-            queryEffect(
-              db
-                .select({
-                  applicationId: schema.applicationUsageDaily.bundleId,
-                  name: max(schema.applicationUsageDaily.name),
-                  platform: schema.applicationUsageDaily.platform,
-                  deviceCount: countDistinct(schema.applicationUsageDaily.deviceId),
-                  lastDay: max(schema.applicationUsageDaily.day),
-                })
-                .from(schema.applicationUsageDaily)
-                .innerJoin(
-                  schema.device,
-                  eq(schema.device.id, schema.applicationUsageDaily.deviceId),
-                )
-                .where(
-                  and(
-                    eq(schema.applicationUsageDaily.organizationId, ctx.organization.id),
-                    eq(schema.applicationUsageDaily.bundleId, applicationId),
-                    eq(schema.device.status, "enrolled"),
-                    gte(schema.applicationUsageDaily.day, cutoff90),
-                  ),
-                )
-                .groupBy(
-                  schema.applicationUsageDaily.bundleId,
-                  schema.applicationUsageDaily.platform,
-                ),
-            ),
-            queryEffect(
-              db
-                .select()
-                .from(schema.licensedSoftware)
-                .where(eq(schema.licensedSoftware.organizationId, ctx.organization.id)),
-            ),
-          ],
-          { concurrency: "unbounded" },
-        );
-
-        const report = buildSoftwareComplianceReport({
-          now: at,
-          usageEnabled: ctx.organization.applicationUsageEnabled !== false,
-          retentionDays: 365,
-          devicesReportingUsage: usage90.reduce(
-            (total, row) => total + (Number(row.deviceCount) || 0),
-            0,
-          ),
-          lastReportedDay: usage90[0]?.lastDay ?? null,
-          installedTruncated: false,
-          installed: installed.map((row) => ({
-            applicationId: row.applicationId,
-            name: row.name,
-            platform:
-              row.platform === "win"
-                ? ("win" as const)
-                : row.platform === "android"
-                  ? ("android" as const)
-                  : ("apple" as const),
-            appleFamily:
-              row.platform === "apple" ? appleApplicationFamily(row.osEdition) : null,
-            deviceCount: Number(row.deviceCount) || 0,
-            lastReportedAt: row.lastReportedAt ?? null,
-          })),
-          usage30: usage30.map((row) => ({
-            applicationId: row.applicationId,
-            name: row.name,
-            platform:
-              row.platform === "win"
-                ? ("win" as const)
-                : row.platform === "android"
-                  ? ("android" as const)
-                  : ("apple" as const),
-            deviceCount: Number(row.deviceCount) || 0,
-            lastDay: row.lastDay,
-          })),
-          usage90: usage90.map((row) => ({
-            applicationId: row.applicationId,
-            name: row.name,
-            platform:
-              row.platform === "win"
-                ? ("win" as const)
-                : row.platform === "android"
-                  ? ("android" as const)
-                  : ("apple" as const),
-            deviceCount: Number(row.deviceCount) || 0,
-            lastDay: row.lastDay,
-          })),
-          licences: licences.map((row) => ({
-            ...licensedSoftwareNodeFromRow(row),
-            createdAtDate: row.createdAt,
-            updatedAtDate: row.updatedAt,
-          })),
-        });
-
+        const report = yield* softwareComplianceReportFor(ctx.organization, now());
         const application =
           report.applications.find(
             (row) => row.applicationId.toLowerCase() === applicationId.toLowerCase(),

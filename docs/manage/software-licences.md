@@ -93,9 +93,10 @@ and is labelled as such in the page.
 Status:
 
 - **over-allocated** — devices with the title installed exceed seats owned;
-- **unused** — the platform reports usage for this tenant (at least one device
-  has reported), and no device used the title in the
-  last 90 days;
+- **unused** — the title is installed on a platform whose agent reports
+  usage, the tenant has at least one reporting device, and no device used the
+  title in the last 90 days. A title with no installed device, or one whose
+  platform has no sampler, stays **unknown** rather than being called unused;
 - **unknown** — no seats, or the platform does not report usage;
 - **compliant** — installed devices fit the seats and the title was used (or the
   platform cannot report usage but the seats fit).
@@ -116,8 +117,9 @@ The daily maintenance run compares the report with the tenant's licences and
 records a system audit event for each new issue:
 
 - `software_licence.over_allocated` when installed devices exceed seats;
-- `software_licence.unused` when a title with seats has had no reported use
-  for the configured window (90 days by default).
+- `software_licence.unused` when a title with seats is installed on a
+  usage-reporting platform and has had no reported use for the configured
+  window (90 days by default). A never-installed entitlement stays unknown.
 
 Each new event also dispatches the matching webhook
 (`software.licence_over_allocated` or `software.licence_unused`) with the

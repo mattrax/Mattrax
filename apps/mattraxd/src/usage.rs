@@ -654,9 +654,17 @@ impl UsageTracker {
     /// tenant that re-enables collection does not need a device restart.
     pub fn disable(&mut self, now: i64, seconds: i64) {
         self.state.disabled_until = now.saturating_add(seconds);
+        self.discard_all();
+    }
+
+    /// Drop every observation and queued day without sending it. Used for a
+    /// local opt-out (profile or environment): a queued day must not be posted
+    /// after the device has been told to stop collecting.
+    pub fn discard_all(&mut self) {
         self.state.pending.clear();
         self.state.entries.clear();
         self.state.day.clear();
+        self.last_sample = None;
     }
 
     pub fn fail(&mut self, day: &str, now: i64, error: &str) -> u64 {
@@ -1168,6 +1176,13 @@ pub fn flush_once(
     let day = utc_day(now);
     let now_epoch = unix_timestamp(now);
 
+    if !tracker.config.enabled {
+        tracker.discard_all();
+        let _ = tracker.persist(path);
+
+        return;
+    }
+
     tracker.roll_to(&day);
 
     if let Err(error) = tracker.persist(path) {
@@ -1261,8 +1276,15 @@ pub fn start_system_worker(state_path: &Path) -> UsageWorker {
                         None => Whitelist::installed(),
                     };
 
+                    let locally_disabled = !config.enabled;
+
                     tracker.config = config;
                     tracker.set_whitelist(whitelist);
+
+                    if locally_disabled {
+                        tracker.discard_all();
+                    }
+
                     next_config_refresh = now
                         + if tracker.config.reporting() {
                             CONFIG_REFRESH
@@ -1321,7 +1343,12 @@ pub fn start_system_worker(state_path: &Path) -> UsageWorker {
             // never delays the next sample.
             let due = {
                 let mut tracker = lock(&tracker);
-                tracker.due_report(unix_timestamp(wall), &day)
+
+                if tracker.config.enabled {
+                    tracker.due_report(unix_timestamp(wall), &day)
+                } else {
+                    None
+                }
             };
 
             if let Some(report) = due {
@@ -1790,6 +1817,45 @@ mod tests {
         let reloaded = load_state(&path);
         assert!(reloaded.pending.is_empty());
         assert!(reloaded.disabled_until > 0);
+    }
+
+    #[test]
+    fn a_local_opt_out_drops_queued_days_without_posting() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let path = directory.path().join("usage-state.json");
+        let reporter = RecordingReporter::default();
+        let mut state = UsageState::default();
+        state.pending.push_back(PendingUsageReport {
+            day: "2026-12-01".into(),
+            entries: vec![UsageEntry {
+                application_id: "com.example.app".into(),
+                name: None,
+                active_seconds: 60.0,
+            }],
+            server_url: "https://mattrax.test/api".into(),
+            device_token: "device-token".into(),
+            attempts: 0,
+            next_attempt_at: 0,
+        });
+        let config = UsageConfig {
+            enabled: false,
+            server_url: "https://mattrax.test/api".into(),
+            device_token: "device-token".into(),
+            ..UsageConfig::default()
+        };
+        let mut tracker = UsageTracker::new(state, config, whitelist());
+
+        flush_once(
+            &mut tracker,
+            &path,
+            &reporter,
+            &Logger::stderr_only(),
+            Utc::now(),
+        );
+
+        assert_eq!(reporter.calls.load(AtomicOrdering::SeqCst), 0);
+        assert!(tracker.state.pending.is_empty());
+        assert!(load_state(&path).pending.is_empty());
     }
 
     #[test]

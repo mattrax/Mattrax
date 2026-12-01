@@ -478,8 +478,16 @@ export default function SoftwareLicencesPage() {
                               </Show>
                             </td>
                             <Show when={data().usage.enabled}>
-                              <td class="px-3 py-2 text-right tabular-nums">{row.usedLast30Days}</td>
-                              <td class="px-3 py-2 text-right tabular-nums">{row.usedLast90Days}</td>
+                              <td class="px-3 py-2 text-right tabular-nums">
+                                <Show when={row.usageReported} fallback="—">
+                                  {row.usedLast30Days}
+                                </Show>
+                              </td>
+                              <td class="px-3 py-2 text-right tabular-nums">
+                                <Show when={row.usageReported} fallback="—">
+                                  {row.usedLast90Days}
+                                </Show>
+                              </td>
                             </Show>
                             <td class="px-3 py-2">
                               <Badge variant={statusVariant(row.status)}>{statusLabel(row.status)}</Badge>

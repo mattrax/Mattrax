@@ -341,15 +341,19 @@ const rowCell = (row: DashboardQueryResponse["rows"][number], column: string): s
           ? ""
           : String(Math.round(row.usageSeconds));
     case "usedLast30Days":
-      return row.usedLast30Days === null || row.usedLast30Days === undefined
+      return row.usageReported === false ||
+        row.usedLast30Days === null ||
+        row.usedLast30Days === undefined
         ? ""
         : String(row.usedLast30Days);
     case "usedLast90Days":
-      return row.usedLast90Days === null || row.usedLast90Days === undefined
+      return row.usageReported === false ||
+        row.usedLast90Days === null ||
+        row.usedLast90Days === undefined
         ? ""
         : String(row.usedLast90Days);
     case "lastUsedAt":
-      return row.lastUsedAt ?? "";
+      return row.usageReported === false ? "" : (row.lastUsedAt ?? "");
     case "licenceStatus":
       return row.licenceStatus === "over-allocated"
         ? "Over-allocated"

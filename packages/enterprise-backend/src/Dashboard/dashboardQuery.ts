@@ -511,7 +511,6 @@ const projectUsageDashboardQuery = (
   const licenceById = new Map(report.licences.map((licence) => [licence.id, licence] as const));
   const matchedLicenceIds = new Set<string>();
   const statusFilter = payload.licenceStatus;
-  const usageReported = report.usage.enabled && report.usage.devicesReporting > 0;
 
   type UsageRow = {
     id: string;
@@ -576,7 +575,7 @@ const projectUsageDashboardQuery = (
       seatsOwned: licence.seatsOwned,
       seatsAvailable: licence.seatsAvailable,
       renewalAt: licence.renewalAt,
-      usageReported,
+      usageReported: licence.usageReported,
     });
   }
 

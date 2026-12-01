@@ -823,9 +823,15 @@ const aggregateValue = (field: any, rows: Row[]): RowValue | undefined => {
     return bestValue;
   }
 
-  const minMax = /^(max|min)\("([^"]+)"\."([^"]+)"\)$/i.exec(sql);
+  const minMax = /^(max|min|sum)\("([^"]+)"\."([^"]+)"\)$/i.exec(sql);
 
   if (!minMax) return undefined;
+
+  if (minMax[1]!.toLowerCase() === "sum")
+    return rows.reduce(
+      (total, row) => total + Number(rowValue(row, minMax[2], minMax[3]) ?? 0),
+      0,
+    );
 
   const descending = minMax[1].toLowerCase() === "max";
   let best: Comparable | undefined;
@@ -890,9 +896,15 @@ const aggregateValueFromText = (expression: string, rows: ReadonlyArray<Row>): R
 
   if (/^count\(/.test(text)) return rows.length;
 
-  const minMax = /^(max|min)\("([^"]+)"\."([^"]+)"\)$/.exec(text);
+  const minMax = /^(max|min|sum)\("([^"]+)"\."([^"]+)"\)$/.exec(text);
 
   if (!minMax) return undefined;
+
+  if (minMax[1].toLowerCase() === "sum")
+    return rows.reduce(
+      (total, row) => total + Number(rowValue(row, minMax[2], minMax[3]) ?? 0),
+      0,
+    );
 
   const descending = minMax[1].toLowerCase() === "max";
   let best: Comparable | undefined;

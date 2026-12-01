@@ -175,7 +175,7 @@ describe("software compliance API", () => {
         {
           day: "2026-12-01",
           apps: [
-            { applicationId: "com.example.app", name: "Example App", activeSeconds: 1_200 },
+            { applicationId: "com.example.APP", name: "Example App", activeSeconds: 1_200 },
             { applicationId: "com.example.app", activeSeconds: 600 },
           ],
         },
@@ -207,6 +207,10 @@ describe("software compliance API", () => {
       usedLast90Days: 1,
       status: "compliant",
       currency: "USD",
+    });
+    expect(report.applications.find((row) => row.applicationId === "com.example.app")).toMatchObject({
+      activeSeconds: 1_800,
+      usageReported: true,
     });
     expect(report.applications.find((row) => row.applicationId === "com.example.unlicensed")).toMatchObject({
       licence: null,
@@ -268,6 +272,8 @@ describe("software compliance API", () => {
       applicationId: "com.example.app",
       installedDevices: 1,
       usedLast30Days: 1,
+      activeSeconds: 60,
+      usageReported: true,
       licence: { name: "Example App" },
     });
     expect(result.licence).toMatchObject({ name: "Example App", seatsOwned: 2 });
