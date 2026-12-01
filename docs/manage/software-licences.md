@@ -54,6 +54,12 @@ and elapsed time comes from a monotonic clock with a per-sample cap, so a clock
 change or a suspended machine cannot fabricate usage. A backwards clock at
 midnight merges into the existing pending day instead of double-counting.
 
+`mattraxd` is a launchd system daemon, which does not share the logged-in
+user's WindowServer session. When its own frontmost-application lookup returns
+nothing it asks a one-shot copy of itself for one sample through
+`launchctl asuser <console-uid> ... agent usage-sample`, so a device with a
+logged-in user still reports. A Mac with no console user samples nothing.
+
 The agent reads its server URL and device token from the optional usage payload
 or, when that is absent, from an installed script or restricted-software profile
 for the same device. A tenant with no agent credentials reports nothing and the

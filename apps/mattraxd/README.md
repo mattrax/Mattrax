@@ -359,7 +359,12 @@ midnight merges into the pending day instead of double-counting.
 
 The sampler is a small hand-written `NSWorkspace` binding (`objc_msgSend`
 plus CoreGraphics for screen-sleep and idle detection) so the daemon adds no
-new crate. Off macOS it reports nothing and the daemon still builds and runs.
+new crate. A launchd system daemon does not share the logged-in user's
+WindowServer session, so when the daemon's own lookup returns nothing it asks a
+one-shot copy of itself for a sample through
+`launchctl asuser <console-uid> ... agent usage-sample`. That helper re-checks
+idle and screen state in the user's domain and prints one JSON object. Off
+macOS it reports nothing and the daemon still builds and runs.
 
 ## State and privacy
 

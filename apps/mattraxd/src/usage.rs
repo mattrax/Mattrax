@@ -687,6 +687,124 @@ fn merge_entries(target: &mut Vec<UsageEntry>, incoming: Vec<UsageEntry>) {
     });
 }
 
+/// One sample emitted by the console-session helper.
+///
+/// The daemon runs as a launchd system daemon, which on macOS does not share
+/// the logged-in user's WindowServer session; NSWorkspace can legitimately
+/// return no frontmost application there. When that happens the daemon asks a
+/// one-shot copy of itself, started with launchctl asuser <uid>, for a sample.
+/// The helper also re-checks idle/screen state because the system context's
+/// CoreGraphics view is not the user's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConsoleSample {
+    pub active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+impl ConsoleSample {
+    pub fn foreground(&self) -> Option<ForegroundApp> {
+        if !self.active {
+            return None;
+        }
+
+        Some(ForegroundApp {
+            bundle_id: self.bundle_id.clone()?,
+            name: self.name.clone(),
+        })
+    }
+}
+
+/// Sample the current session. Runs inside the helper, so NSWorkspace is in the
+/// user's launchd domain.
+pub fn current_sample(idle_after_seconds: f64) -> ConsoleSample {
+    let sampler = LiveForegroundSampler;
+
+    if !sampler.session_active(idle_after_seconds) {
+        return ConsoleSample {
+            active: false,
+            bundle_id: None,
+            name: None,
+        };
+    }
+
+    match sampler.foreground() {
+        Some(app) => ConsoleSample {
+            active: true,
+            bundle_id: Some(app.bundle_id),
+            name: app.name,
+        },
+        None => ConsoleSample {
+            active: true,
+            bundle_id: None,
+            name: None,
+        },
+    }
+}
+
+/// The hidden command's output. One compact JSON object per invocation; the
+/// daemon treats anything else as no sample.
+pub fn print_current_sample() {
+    let sample = current_sample(DEFAULT_IDLE_AFTER_SECONDS);
+
+    if let Ok(json) = serde_json::to_string(&sample) {
+        println!("{json}");
+    }
+}
+
+pub fn parse_console_sample(output: &[u8]) -> Option<ConsoleSample> {
+    serde_json::from_slice(output.trim_ascii()).ok()
+}
+
+/// Arguments for the console-session helper. Shared with tests so the launchd
+/// contract is asserted without spawning a process.
+pub fn console_sample_arguments(uid: u32, executable: &Path) -> Vec<String> {
+    vec![
+        "asuser".into(),
+        uid.to_string(),
+        executable.to_string_lossy().into_owned(),
+        "agent".into(),
+        "usage-sample".into(),
+    ]
+}
+
+/// Ask the console user's launchd domain for one sample. This is a fallback:
+/// it is only called when the daemon's own NSWorkspace lookup returns nothing.
+/// A one-second deadline keeps a wedged helper from stalling sampling.
+pub fn sample_in_console_session(uid: u32) -> Option<ConsoleSample> {
+    let executable = std::env::current_exe().ok()?;
+    let arguments = console_sample_arguments(uid, &executable);
+    let mut command = Command::new("/bin/launchctl");
+    command
+        .args(&arguments)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+
+    let mut child = command.spawn().ok()?;
+    let deadline = Instant::now() + Duration::from_secs(1);
+
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                let output = child.wait_with_output().ok()?;
+
+                return parse_console_sample(&output.stdout);
+            }
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+
+                return None;
+            }
+            Ok(None) => thread::sleep(Duration::from_millis(25)),
+            Err(_) => return None,
+        }
+    }
+}
+
 pub fn retry_delay_seconds(attempts: u32) -> u64 {
     let exponent = attempts.saturating_sub(1).min(16);
 
@@ -1115,10 +1233,24 @@ pub fn start_system_worker(state_path: &Path) -> UsageWorker {
                         && sampler.session_active(tracker.config.idle_after_seconds);
 
                     if active {
-                        if let Some(app) = sampler.foreground() {
-                            tracker.observe(&app, now, &day);
-                        } else {
-                            tracker.pause();
+                        match sampler.foreground() {
+                            Some(app) => {
+                                tracker.observe(&app, now, &day);
+                            }
+                            None => {
+                                // A launchd system daemon may not see the
+                                // logged-in WindowServer session. Ask the
+                                // console user's domain before giving up.
+                                let sample = console_uid()
+                                    .and_then(sample_in_console_session)
+                                    .and_then(|sample| sample.foreground());
+
+                                if let Some(app) = sample {
+                                    tracker.observe(&app, now, &day);
+                                } else {
+                                    tracker.pause();
+                                }
+                            }
                         }
                     } else {
                         tracker.pause();
@@ -1182,6 +1314,18 @@ pub fn start_system_worker(state_path: &Path) -> UsageWorker {
     UsageWorker {
         stop,
         thread: Some(thread),
+    }
+}
+
+fn console_uid() -> Option<u32> {
+    #[cfg(target_os = "macos")]
+    {
+        crate::host::console_uid(&crate::host::console_user())
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
     }
 }
 
@@ -1574,6 +1718,51 @@ mod tests {
                 "2026-12-01"
             ),
             0.0
+        );
+    }
+
+    #[test]
+    fn a_console_sample_only_yields_an_app_with_a_bundle_id() {
+        let parsed = parse_console_sample(
+            br#"{"active":true,"bundleId":"com.example.app","name":"Example"}"#,
+        )
+        .expect("sample parses");
+
+        assert_eq!(
+            parsed.foreground(),
+            Some(ForegroundApp {
+                bundle_id: "com.example.app".into(),
+                name: Some("Example".into()),
+            })
+        );
+        assert_eq!(
+            parse_console_sample(br#"{"active":false}"#)
+                .expect("paused sample parses")
+                .foreground(),
+            None
+        );
+        assert_eq!(
+            parse_console_sample(br#"{"active":true,"name":"No id"}"#)
+                .expect("nameless sample parses")
+                .foreground(),
+            None
+        );
+        assert!(parse_console_sample(b"not json").is_none());
+    }
+
+    #[test]
+    fn the_console_helper_arguments_target_the_user_domain() {
+        let arguments = console_sample_arguments(501, Path::new("/usr/local/libexec/mattraxd"));
+
+        assert_eq!(
+            arguments,
+            vec![
+                "asuser",
+                "501",
+                "/usr/local/libexec/mattraxd",
+                "agent",
+                "usage-sample"
+            ]
         );
     }
 
