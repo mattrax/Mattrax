@@ -388,7 +388,7 @@ export default function GroupDetailPage() {
           directoryGroupId: directoryGroupId(),
           expectedUpdatedAt: guard.expectedUpdatedAt(),
         });
-      await enterprise.patchGroupMembers(params.tenantId, params.groupId, {
+      const membershipPatch = {
         assign: {
           devices: nextDevices.filter((id) => !oldDevices.includes(id)),
           policies: [...nextPolicies].flatMap(([id, mode]) =>
@@ -409,7 +409,28 @@ export default function GroupDetailPage() {
           devices: oldExcludedDevices.filter((id) => !nextExcludedDevices.includes(id)),
           users: oldExcludedUsers.filter((id) => !nextExcludedUsers.includes(id)),
         },
-      });
+      };
+
+      // A metadata-only save must not send an empty membership patch: the
+      // request recomputes every affected device's policy.
+      const membershipChanged =
+        membershipPatch.assign.devices.length > 0 ||
+        membershipPatch.assign.policies.length > 0 ||
+        membershipPatch.assign.childGroups.length > 0 ||
+        membershipPatch.unassign.devices.length > 0 ||
+        membershipPatch.unassign.policies.length > 0 ||
+        membershipPatch.unassign.childGroups.length > 0 ||
+        membershipPatch.exclude.devices.length > 0 ||
+        membershipPatch.exclude.users.length > 0 ||
+        membershipPatch.unexclude.devices.length > 0 ||
+        membershipPatch.unexclude.users.length > 0;
+
+      if (membershipChanged)
+        await enterprise.patchGroupMembers(
+          params.tenantId,
+          params.groupId,
+          membershipPatch,
+        );
     },
     onMutate: async () => {
       const nextDevices = membershipMode() === "manual" ? deviceIds() : undefined;

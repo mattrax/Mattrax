@@ -28949,9 +28949,10 @@ const createEnterpriseServiceImpl = ({
 
         const body = payload;
 
-        const groupIds = [...(body.assign?.groups ?? []), ...(body.unassign?.groups ?? [])];
-
-        for (const groupId of groupIds) yield* assertTenantGroup(ctx.organization.id, groupId);
+        yield* assertTenantGroups(ctx.organization.id, [
+          ...(body.assign?.groups ?? []),
+          ...(body.unassign?.groups ?? []),
+        ]);
 
         yield* assertTenantUserGroups(ctx.organization.id, [
           ...(body.assign?.userGroups ?? []),

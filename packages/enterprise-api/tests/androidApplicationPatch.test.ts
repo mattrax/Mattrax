@@ -1,5 +1,6 @@
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
+import { GroupId } from "@mattrax/crypto";
 import { AndroidManagement } from "@mattrax/dm-android";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
 import {
@@ -186,6 +187,48 @@ describe("Android application patch", () => {
     expect(db.store.application_installer[0].updatedAt).toBe(before);
     expect(patched).toEqual([]);
     expect(db.store.android_device).toEqual([]);
+  });
+
+it("validates every assigned group in one query", async () => {
+    const { db, android, service, headers } = makeContext();
+    const groupIds = ["group-1", "group-2", "group-3"];
+
+    for (const id of groupIds)
+      db.store.enterprise_group.push({
+        id,
+        organizationId,
+        name: id,
+        kind: "static",
+        createdAt: now,
+        updatedAt: now,
+      });
+
+    let groupSelects = 0;
+    const select = db.select.bind(db);
+
+    (db as any).select = (fields: any) => {
+      const builder = select(fields);
+      const from = builder.from.bind(builder);
+
+      builder.from = (table: any) => {
+        if (table === schema.enterpriseGroup) groupSelects++;
+
+        return from(table);
+      };
+
+      return builder;
+    };
+
+    await runEffect(
+      service
+        .patchApplicationAssignments(request(headers), organizationId, "app-android", {
+          assign: { groups: groupIds.map((id) => GroupId.fromParam(id)) },
+        })
+        .pipe(Effect.provideService(AndroidManagement, android)),
+    );
+
+    expect(groupSelects).toBe(1);
+    expect(db.store.application_group.map((row) => row.groupId).sort()).toEqual(groupIds);
   });
 
   it("resyncs only the assigned Android devices when an installer changes", async () => {
