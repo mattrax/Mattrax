@@ -102,6 +102,7 @@ export default function ManagementSettingsPage() {
   const abm = useQuery(() => enterpriseQueries.abm(params.tenantId));
 
   const vpp = useQuery(() => enterpriseQueries.vpp(params.tenantId));
+  const vppAssets = useQuery(() => enterpriseQueries.vppAssets(params.tenantId));
 
   const autopilot = useQuery(() => enterpriseQueries.autopilot(params.tenantId));
 
@@ -1184,6 +1185,31 @@ export default function ManagementSettingsPage() {
                       <p class="rounded-lg border border-warning/25 bg-warning/[0.06] p-3 text-xs leading-relaxed text-warning-foreground">
                         {data().lastError}
                       </p>
+                    </Show>
+                    <Show when={(vppAssets.data?.assets.length ?? 0) > 0}>
+                      <div class="rounded-lg border border-border">
+                        <p class="border-b border-border px-3 py-2 text-xs font-medium text-foreground">
+                          Licence pools
+                        </p>
+                        <ul class="divide-y divide-border">
+                          <For each={vppAssets.data?.assets ?? []}>
+                            {(asset) => (
+                              <li class="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2">
+                                <span class="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
+                                  {asset.name}
+                                </span>
+                                <span class="text-xs tabular-nums text-muted-foreground">
+                                  {asset.availableLicenses} available · {asset.assignedLicenses} assigned
+                                  · {asset.totalLicenses} total
+                                </span>
+                                <Show when={asset.availableLicenses === 0}>
+                                  <Chip tone="warning">No seats</Chip>
+                                </Show>
+                              </li>
+                            )}
+                          </For>
+                        </ul>
+                      </div>
                     </Show>
                   </Show>
                   <form

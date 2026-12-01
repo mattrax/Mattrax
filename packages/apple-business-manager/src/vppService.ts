@@ -19,6 +19,9 @@ import type {
   VppStore,
   VppTenantPatch,
   VppTenantRecord,
+  VppUserAssignmentInsert,
+  VppUserAssignmentPatch,
+  VppUserRecord,
 } from "./vppStore.js";
 
 /**
@@ -834,6 +837,405 @@ export const releaseVppLicence = (input: {
     return { released: true, eventId: result.eventId };
   }).pipe(mapVppError);
 
+export type VppUserAssignResult = {
+  readonly userId: string;
+  readonly clientUserId: string;
+  readonly adamId: string;
+  readonly eventId?: string;
+};
+
+export type VppUserAssignBatchResult = {
+  readonly assigned: ReadonlyArray<VppUserAssignResult>;
+  readonly failed: ReadonlyArray<{
+    readonly userId: string;
+    readonly clientUserId: string | null;
+    readonly message: string;
+  }>;
+};
+
+type MutableVppUserAssignBatchResult = {
+  assigned: Array<VppUserAssignResult>;
+  failed: Array<{ userId: string; clientUserId: string | null; message: string }>;
+};
+
+/** Apple Account identifiers per user associate request. */
+const VPP_USER_ASSOCIATE_BATCH_SIZE = 100;
+
+const userConflictMessage = (clientUserId: string) =>
+  `The Apple Account ${clientUserId} already holds a licence for this app. Release it before assigning the seat to another directory person.`;
+
+/**
+ * Consume one licence per directory person and associate it with that
+ * person's Apple Account.
+ *
+ * Apple's user assignment is keyed by `clientUserId`, normally the Managed
+ * Apple Account address. Mattrax uses the directory email, stores it with the
+ * assignment so a later rename cannot orphan the seat, and refuses to assign
+ * one Apple Account twice for the same asset.
+ */
+export const assignVppUserLicences = (input: {
+  readonly store: VppStore;
+  readonly organizationId: string;
+  readonly userIds: ReadonlyArray<string>;
+  readonly adamId: string;
+  readonly authSecret?: string;
+  readonly config?: VppApiConfig;
+}): Effect.Effect<VppUserAssignBatchResult, VppError> =>
+  Effect.gen(function* () {
+    const requested = [...new Set(input.userIds)];
+    const result: MutableVppUserAssignBatchResult = { assigned: [], failed: [] };
+
+    if (requested.length === 0) return result;
+
+    const row = yield* input.store.loadTenant(input.organizationId);
+
+    if (!row) return yield* Effect.fail(notConfigured());
+
+    if (!input.authSecret)
+      return yield* Effect.fail(
+        fail("not_configured", "AUTH_SECRET is required to decrypt the Apps and Books token."),
+      );
+
+    const assetId = input.adamId;
+
+    if (!assetId) return yield* Effect.fail(fail("invalid_token", "No VPP asset was selected."));
+
+    const asset = yield* findVppAsset(input.store, input.organizationId, assetId);
+
+    if (!asset)
+      return yield* Effect.fail(fail("not_found", "No VPP licence pool exists for this app."));
+
+    const users = yield* input.store.findUsers(input.organizationId, requested);
+    const userById = new Map(users.map((user) => [user.id, user]));
+    const assignments = yield* input.store.listUserAssignments(input.organizationId, assetId);
+    const assignmentByUser = new Map(assignments.map((assignment) => [assignment.userId, assignment]));
+    const assignmentByAccount = new Map(
+      assignments.map((assignment) => [assignment.clientUserId, assignment]),
+    );
+
+    const timestamp = now();
+    const failedMessages = new Map<string, string>();
+    const assignedUsers: Array<{
+      user: VppUserRecord;
+      clientUserId: string;
+      eventId?: string;
+    }> = [];
+    const pending: Array<{ user: VppUserRecord; clientUserId: string }> = [];
+    const seenAccounts = new Set<string>();
+    let available = asset.availableLicenses;
+
+    for (const userId of requested) {
+      const user = userById.get(userId);
+
+      if (!user) {
+        result.failed.push({
+          userId,
+          clientUserId: null,
+          message: "Directory person not found in this tenant.",
+        });
+        continue;
+      }
+
+      const clientUserId = user.email.trim();
+
+      if (!clientUserId) {
+        const message =
+          "The directory person has no Apple Account email, so Apple cannot associate a user licence.";
+        failedMessages.set(user.id, message);
+        result.failed.push({ userId: user.id, clientUserId: null, message });
+        continue;
+      }
+
+      if (user.disabled) {
+        const message =
+          "The directory person is disabled. Enable the account before assigning a user licence.";
+        failedMessages.set(user.id, message);
+        result.failed.push({ userId: user.id, clientUserId, message });
+        continue;
+      }
+
+      const existing = assignmentByUser.get(user.id);
+
+      if (existing?.state === "assigned") {
+        assignedUsers.push({ user, clientUserId, eventId: existing.eventId ?? undefined });
+        result.assigned.push({
+          userId: user.id,
+          clientUserId,
+          adamId: assetId,
+          eventId: existing.eventId ?? undefined,
+        });
+        continue;
+      }
+
+      // The unique index protects the write, but Apple would also accept the
+      // duplicate request and consume a second seat. Fail before calling out.
+      if (seenAccounts.has(clientUserId)) {
+        // A failed row here would collide with the winning person's unique
+        // Apple Account, so this conflict is reported without history.
+        result.failed.push({
+          userId: user.id,
+          clientUserId,
+          message: userConflictMessage(clientUserId),
+        });
+        continue;
+      }
+
+      const owner = assignmentByAccount.get(clientUserId);
+
+      if (owner && owner.userId !== user.id) {
+        result.failed.push({
+          userId: user.id,
+          clientUserId,
+          message: userConflictMessage(clientUserId),
+        });
+        continue;
+      }
+
+      if (available <= 0) {
+        const message = "No VPP licences are available for this app.";
+        failedMessages.set(user.id, message);
+        result.failed.push({ userId: user.id, clientUserId, message });
+        continue;
+      }
+
+      available -= 1;
+      seenAccounts.add(clientUserId);
+      pending.push({ user, clientUserId });
+    }
+
+    if (pending.length > 0) {
+      const token = yield* openVppToken(input.authSecret, row.encryptedToken);
+
+      if (token.expiresAt.getTime() <= Date.now())
+        return yield* Effect.fail(fail("expired", "The Apps and Books token has expired."));
+
+      const client = makeVppClient(input.config);
+
+      for (const batch of chunk(pending, VPP_USER_ASSOCIATE_BATCH_SIZE)) {
+        const associated = yield* client
+          .associateAssets(token.contentToken, {
+            adamId: assetId,
+            pricingParam: asset.pricingParam ?? undefined,
+            clientUserIds: batch.map((entry) => entry.clientUserId),
+          })
+          .pipe(Effect.result);
+
+        if (Predicate.isTagged(associated, "Failure")) {
+          const message = describeAppleError(associated.failure.message);
+
+          for (const entry of batch) {
+            failedMessages.set(entry.user.id, message);
+            result.failed.push({
+              userId: entry.user.id,
+              clientUserId: entry.clientUserId,
+              message,
+            });
+          }
+
+          continue;
+        }
+
+        for (const entry of batch) {
+          assignedUsers.push({
+            user: entry.user,
+            clientUserId: entry.clientUserId,
+            eventId: associated.success.eventId,
+          });
+          result.assigned.push({
+            userId: entry.user.id,
+            clientUserId: entry.clientUserId,
+            adamId: assetId,
+            eventId: associated.success.eventId,
+          });
+        }
+      }
+    }
+
+    const inserts: Array<VppUserAssignmentInsert> = [];
+    const updates: Array<{ userId: string; patch: VppUserAssignmentPatch }> = [];
+
+    for (const entry of assignedUsers) {
+      const patch: VppUserAssignmentPatch = {
+        clientUserId: entry.clientUserId,
+        pricingParam: asset.pricingParam,
+        state: "assigned",
+        eventId: entry.eventId ?? null,
+        lastError: null,
+        updatedAt: timestamp,
+      };
+
+      if (assignmentByUser.has(entry.user.id)) updates.push({ userId: entry.user.id, patch });
+      else
+        inserts.push({
+          ...patch,
+          userId: entry.user.id,
+          adamId: assetId,
+          clientUserId: entry.clientUserId,
+          createdAt: timestamp,
+        });
+    }
+
+    for (const [userId, message] of failedMessages) {
+      const user = userById.get(userId);
+
+      // A user id that did not resolve has no row to attach history to, and
+      // the foreign key would reject it.
+      if (!user) continue;
+
+      const patch: VppUserAssignmentPatch = {
+        clientUserId: user.email.trim() || "",
+        state: "failed",
+        lastError: message,
+        updatedAt: timestamp,
+      };
+
+      if (assignmentByUser.has(userId)) updates.push({ userId, patch });
+      else
+        inserts.push({
+          ...patch,
+          userId,
+          adamId: assetId,
+          clientUserId: user.email.trim() || "",
+          createdAt: timestamp,
+        });
+    }
+
+    yield* input.store.insertUserAssignments(input.organizationId, inserts);
+
+    for (const update of updates)
+      yield* input.store.updateUserAssignment(
+        input.organizationId,
+        update.userId,
+        assetId,
+        update.patch,
+      );
+
+    const consumed = result.assigned.filter(
+      (entry) => assignmentByUser.get(entry.userId)?.state !== "assigned",
+    ).length;
+
+    if (consumed > 0)
+      yield* input.store.updateAsset(input.organizationId, assetId, {
+        availableLicenses: Math.max(0, asset.availableLicenses - consumed),
+        assignedLicenses: asset.assignedLicenses + consumed,
+        updatedAt: timestamp,
+      });
+
+    return result;
+  }).pipe(mapVppError);
+
+/**
+ * Return one user-assigned licence to the pool. Apple's disassociate removes
+ * the association from the Apple Account; the local row stays as history.
+ */
+export const releaseVppUserLicence = (input: {
+  readonly store: VppStore;
+  readonly organizationId: string;
+  readonly userId: string;
+  readonly adamId: string;
+  readonly authSecret?: string;
+  readonly config?: VppApiConfig;
+}): Effect.Effect<{ readonly released: boolean; readonly eventId?: string }, VppError> =>
+  Effect.gen(function* () {
+    const row = yield* input.store.loadTenant(input.organizationId);
+
+    if (!row) return yield* Effect.fail(notConfigured());
+
+    if (!input.authSecret)
+      return yield* Effect.fail(
+        fail("not_configured", "AUTH_SECRET is required to decrypt the Apps and Books token."),
+      );
+
+    const user = yield* input.store.findUser(input.organizationId, input.userId);
+
+    if (!user)
+      return yield* Effect.fail(
+        fail("not_found", "Directory person not found in this tenant."),
+      );
+
+    const asset = yield* findVppAsset(input.store, input.organizationId, input.adamId);
+
+    if (!asset)
+      return yield* Effect.fail(fail("not_found", "No VPP licence pool exists for this app."));
+
+    if (!asset.revocable)
+      return yield* Effect.fail(
+        fail("conflict", "This VPP licence is irrevocable and cannot be returned to the pool."),
+      );
+
+    const assignment = yield* input.store.findUserAssignment(
+      input.organizationId,
+      user.id,
+      input.adamId,
+    );
+
+    if (assignment?.state !== "assigned")
+      return yield* Effect.fail(
+        fail("conflict", "This directory person has no active VPP licence assignment for the app."),
+      );
+
+    const token = yield* openVppToken(input.authSecret, row.encryptedToken);
+
+    if (token.expiresAt.getTime() <= Date.now())
+      return yield* Effect.fail(fail("expired", "The Apps and Books token has expired."));
+
+    const client = makeVppClient(input.config);
+
+    const result = yield* client.disassociateAssets(token.contentToken, {
+      adamId: input.adamId,
+      pricingParam: asset.pricingParam ?? undefined,
+      clientUserIds: [assignment.clientUserId],
+    });
+
+    yield* input.store.updateUserAssignment(input.organizationId, user.id, input.adamId, {
+      state: "revoked",
+      lastError: null,
+      eventId: result.eventId ?? null,
+      updatedAt: now(),
+    });
+    yield* updateAssetCounts(input.store, input.organizationId, input.adamId, "release");
+
+    return { released: true, eventId: result.eventId };
+  }).pipe(mapVppError);
+
+/**
+ * Return seats held by directory people who have since been disabled.
+ *
+ * Directory sync disables a leaver rather than deleting the row, so this is
+ * where a user licence is reclaimed without an operator opening each app. The
+ * explicit release endpoint remains the immediate path.
+ */
+export const releaseInactiveVppUserLicences = (input: {
+  readonly store: VppStore;
+  readonly organizationId: string;
+  readonly authSecret?: string;
+  readonly config?: VppApiConfig;
+}): Effect.Effect<{ readonly released: number; readonly failed: number }, VppError> =>
+  Effect.gen(function* () {
+    const assignments = yield* input.store.listInactiveUserAssignments(input.organizationId);
+
+    if (assignments.length === 0) return { released: 0, failed: 0 };
+
+    const outcomes = yield* Effect.forEach(
+      assignments,
+      (assignment) =>
+        releaseVppUserLicence({
+          store: input.store,
+          organizationId: input.organizationId,
+          userId: assignment.userId,
+          adamId: assignment.adamId,
+          authSecret: input.authSecret,
+          config: input.config,
+        }).pipe(Effect.result),
+      { concurrency: 1 },
+    );
+
+    return {
+      released: outcomes.filter((outcome) => Predicate.isTagged(outcome, "Success")).length,
+      failed: outcomes.filter((outcome) => Predicate.isTagged(outcome, "Failure")).length,
+    };
+  }).pipe(mapVppError);
+
 /** How often a configured Apps and Books token is refreshed automatically. */
 export const VPP_SCHEDULED_SYNC_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
@@ -890,6 +1292,17 @@ export const syncScheduledVppAssets = (input: {
         }).pipe(Effect.result),
       { concurrency: 4 },
     );
+
+    // A disabled leaver must not keep a seat forever. This runs after the
+    // asset refresh so revocability and the token row are current; failures are
+    // left to the next scheduled run and do not change the sync counts.
+    for (const token of due)
+      yield* releaseInactiveVppUserLicences({
+        store: input.store,
+        organizationId: token.organizationId,
+        authSecret: input.authSecret,
+        config: input.config,
+      }).pipe(Effect.catch(() => Effect.void));
 
     return {
       tenants: due.length,

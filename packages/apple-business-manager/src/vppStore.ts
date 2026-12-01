@@ -150,6 +150,44 @@ export type VppAssignmentInsert = VppAssignmentPatch & {
   readonly createdAt: Date;
 };
 
+/** The directory columns user licence assignment needs. */
+export type VppUserRecord = {
+  readonly id: string;
+  readonly email: string;
+  readonly name: string;
+  readonly disabled: boolean;
+};
+
+/** A user-to-asset assignment row. */
+export type VppUserAssignmentRecord = {
+  readonly organizationId: string;
+  readonly userId: string;
+  readonly adamId: string;
+  readonly clientUserId: string;
+  readonly pricingParam: string | null;
+  readonly state: VppAssignmentState;
+  readonly eventId: string | null;
+  readonly lastError: string | null;
+  readonly createdAt: Date;
+  readonly updatedAt: Date;
+};
+
+export type VppUserAssignmentPatch = Partial<{
+  clientUserId: string;
+  pricingParam: string | null;
+  state: VppAssignmentState;
+  eventId: string | null;
+  lastError: string | null;
+  updatedAt: Date;
+}>;
+
+export type VppUserAssignmentInsert = VppUserAssignmentPatch & {
+  readonly userId: string;
+  readonly adamId: string;
+  readonly clientUserId: string;
+  readonly createdAt: Date;
+};
+
 /**
  * Tenant-scoped persistence used by the Apps and Books service. `listTenants`
  * is the only cross-tenant read, and it exists solely for the scheduled sync.
@@ -183,7 +221,7 @@ export interface VppStore {
     patch: VppTenantPatch,
   ) => Effect.Effect<void, unknown>;
 
-  /** Delete the token, its licence pools and device assignments. */
+  /** Delete the token, its licence pools and device/user assignments. */
   readonly deleteTenant: (organizationId: string) => Effect.Effect<void, unknown>;
 
   readonly listCatalogue: (
@@ -259,5 +297,53 @@ export interface VppStore {
     deviceId: string,
     adamId: string,
     patch: VppAssignmentPatch,
+  ) => Effect.Effect<void, unknown>;
+
+  readonly findUser: (
+    organizationId: string,
+    userId: string,
+  ) => Effect.Effect<VppUserRecord | undefined, unknown>;
+
+  /** Load a fan-out target set of directory people in one query. */
+  readonly findUsers: (
+    organizationId: string,
+    userIds: ReadonlyArray<string>,
+  ) => Effect.Effect<ReadonlyArray<VppUserRecord>, unknown>;
+
+  readonly findUserAssignment: (
+    organizationId: string,
+    userId: string,
+    adamId: string,
+  ) => Effect.Effect<VppUserAssignmentRecord | undefined, unknown>;
+
+  /** Every user assignment for one asset, so a fan-out can detect conflicts. */
+  readonly listUserAssignments: (
+    organizationId: string,
+    adamId: string,
+  ) => Effect.Effect<ReadonlyArray<VppUserAssignmentRecord>, unknown>;
+
+  /**
+   * Assigned user licences whose directory person is disabled. The scheduled
+   * sync returns these seats to Apple rather than leaving them stranded.
+   */
+  readonly listInactiveUserAssignments: (
+    organizationId: string,
+  ) => Effect.Effect<ReadonlyArray<VppUserAssignmentRecord>, unknown>;
+
+  readonly insertUserAssignment: (
+    organizationId: string,
+    assignment: VppUserAssignmentInsert,
+  ) => Effect.Effect<void, unknown>;
+
+  readonly insertUserAssignments: (
+    organizationId: string,
+    assignments: ReadonlyArray<VppUserAssignmentInsert>,
+  ) => Effect.Effect<void, unknown>;
+
+  readonly updateUserAssignment: (
+    organizationId: string,
+    userId: string,
+    adamId: string,
+    patch: VppUserAssignmentPatch,
   ) => Effect.Effect<void, unknown>;
 }

@@ -862,7 +862,9 @@ const {
   findVppAsset,
   findVppAssetByStoreId,
   assignVppLicences,
+  assignVppUserLicences,
   releaseVppLicence,
+  releaseVppUserLicence,
   withAppleBusinessManager,
 } = appleBusinessManager;
 
@@ -8660,6 +8662,17 @@ const createEnterpriseServiceImpl = ({
     });
 
   /**
+   * Whether a tenant may advertise Apple Watch pairing tokens. Gated on an
+   * Apple Business Manager connection: the capability also makes Managed Apple
+   * Account sign-in ask for a MAID token this deployment does not issue.
+   */
+  const appleWatchEnrollmentAvailable = (organizationId: string) =>
+    loadAppleBusinessManager(abmStore, organizationId).pipe(
+      Effect.map(Boolean),
+      Effect.catch(() => Effect.succeed(false)),
+    );
+
+  /**
    * Drop challenges that were minted but never redeemed. Changing the
    * enrollment settings or rotating its id must invalidate profile links that
    * were already handed out; consumed rows are kept as the replay record.
@@ -9719,6 +9732,7 @@ const createEnterpriseServiceImpl = ({
           organizationName: branding.displayName,
           supportEmail: branding.supportEmail,
           challenge,
+          watchEnrollment: yield* appleWatchEnrollmentAvailable(organizationId),
         }),
       );
 
@@ -19110,6 +19124,7 @@ const createEnterpriseServiceImpl = ({
                 organizationName: branding.displayName,
                 supportEmail: branding.supportEmail,
                 challenge,
+                watchEnrollment: yield* appleWatchEnrollmentAvailable(organization.id),
               }),
             ),
           };
@@ -21228,16 +21243,60 @@ const createEnterpriseServiceImpl = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
 
-        const rows = yield* db
-          .select()
-          .from(schema.deviceVppAssignment)
-          .where(eq(schema.deviceVppAssignment.organizationId, ctx.organization.id));
+        const [rows, userRows] = yield* Effect.all(
+          [
+            queryEffect(
+              db
+                .select()
+                .from(schema.deviceVppAssignment)
+                .where(eq(schema.deviceVppAssignment.organizationId, ctx.organization.id)),
+            ),
+            queryEffect(
+              db
+                .select({
+                userId: schema.userVppAssignment.userId,
+                adamId: schema.userVppAssignment.adamId,
+                clientUserId: schema.userVppAssignment.clientUserId,
+                state: schema.userVppAssignment.state,
+                eventId: schema.userVppAssignment.eventId,
+                lastError: schema.userVppAssignment.lastError,
+                updatedAt: schema.userVppAssignment.updatedAt,
+                userName: schema.user.name,
+                userEmail: schema.user.email,
+                applicationName: schema.application.name,
+              })
+              .from(schema.userVppAssignment)
+              .leftJoin(schema.user, eq(schema.user.id, schema.userVppAssignment.userId))
+              .leftJoin(
+                schema.application,
+                and(
+                  eq(schema.application.organizationId, schema.userVppAssignment.organizationId),
+                  eq(schema.application.storeId, schema.userVppAssignment.adamId),
+                ),
+              )
+              .where(eq(schema.userVppAssignment.organizationId, ctx.organization.id)),
+            ),
+          ],
+          { concurrency: "unbounded" },
+        );
 
         return {
           assignments: rows.map((assignment: typeof schema.deviceVppAssignment.$inferSelect) => ({
             deviceId: assignment.deviceId,
             serial: assignment.serial,
             adamId: assignment.adamId,
+            state: assignment.state,
+            eventId: assignment.eventId,
+            lastError: assignment.lastError,
+            updatedAt: iso(assignment.updatedAt),
+          })),
+          userAssignments: userRows.map((assignment) => ({
+            userId: assignment.userId,
+            userName: assignment.userName,
+            userEmail: assignment.userEmail ?? assignment.clientUserId,
+            clientUserId: assignment.clientUserId,
+            adamId: assignment.adamId,
+            applicationName: assignment.applicationName,
             state: assignment.state,
             eventId: assignment.eventId,
             lastError: assignment.lastError,
@@ -21428,6 +21487,212 @@ const createEnterpriseServiceImpl = ({
           released,
           failed,
           message: failed > 0 ? `${failed} licence(s) could not be returned.` : undefined,
+        };
+      }),
+    assignVppUsers: (request, tenantId, adamId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+
+        if (!/^\d+$/.test(adamId))
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({ message: "A VPP adamId must be numeric." }),
+          );
+
+        const body = payload;
+        yield* assertTenantUsers(ctx.organization.id, body.users ?? []);
+        yield* assertTenantUserGroups(ctx.organization.id, body.userGroups ?? []);
+
+        const groupMembers = body.userGroups?.length
+          ? yield* db
+              .select({ userId: schema.userGroupMember.userId })
+              .from(schema.userGroupMember)
+              .where(inArray(schema.userGroupMember.groupId, body.userGroups))
+          : [];
+
+        const userIds = [
+          ...new Set([...(body.users ?? []), ...groupMembers.map((row) => row.userId)]),
+        ];
+
+        if (userIds.length === 0)
+          return {
+            status: "ok" as const,
+            assigned: 0,
+            queued: 0,
+            skipped: 0,
+            failed: 0,
+            message: "Select at least one directory person or directory group.",
+          };
+
+        const users = yield* db
+          .select({
+            id: schema.user.id,
+            name: schema.user.name,
+            email: schema.user.email,
+            disabled: schema.user.disabled,
+          })
+          .from(schema.user)
+          .where(
+            and(
+              eq(schema.user.organizationId, ctx.organization.id),
+              inArray(schema.user.id, userIds),
+            ),
+          );
+
+        const activeUsers = users.filter((user) => !user.disabled);
+
+        const licenceOutcome = yield* mapVppFailure(
+          assignVppUserLicences({
+            store: vppStore,
+            organizationId: ctx.organization.id,
+            userIds: activeUsers.map((user) => user.id),
+            adamId,
+            authSecret,
+            config: appleApi ? appleApi : undefined,
+          }),
+        ).pipe(Effect.result);
+
+        const assignedUserIds = Predicate.isTagged(licenceOutcome, "Success")
+          ? licenceOutcome.success.assigned.map((entry) => entry.userId)
+          : [];
+        const failureReason = Predicate.isTagged(licenceOutcome, "Failure")
+          ? licenceOutcome.failure.message
+          : null;
+        const failed = Predicate.isTagged(licenceOutcome, "Success")
+          ? licenceOutcome.success.failed.length
+          : activeUsers.length;
+        const skipped = Math.max(0, userIds.length - assignedUserIds.length - failed);
+
+        const linkedDevices = assignedUserIds.length
+          ? yield* db
+              .select({ deviceId: schema.deviceUser.deviceId })
+              .from(schema.deviceUser)
+              .where(
+                and(
+                  eq(schema.deviceUser.organizationId, ctx.organization.id),
+                  inArray(schema.deviceUser.userId, assignedUserIds),
+                ),
+              )
+          : [];
+
+        const linkedDeviceIds = [...new Set(linkedDevices.map((row) => row.deviceId))];
+
+        const devices = linkedDeviceIds.length
+          ? yield* db
+              .select()
+              .from(schema.device)
+              .where(
+                and(
+                  eq(schema.device.organizationId, ctx.organization.id),
+                  inArray(schema.device.id, linkedDeviceIds),
+                  eq(schema.device.proto, "apple"),
+                  eq(schema.device.status, "enrolled"),
+                ),
+              )
+          : [];
+
+        if (devices.length > 0) {
+          const at = now();
+
+          const [vppApplication] = yield* db
+            .select()
+            .from(schema.application)
+            .where(
+              and(
+                eq(schema.application.organizationId, ctx.organization.id),
+                eq(schema.application.storeId, adamId),
+              ),
+            )
+            .limit(1);
+
+          const asset = yield* findVppAsset(vppStore, ctx.organization.id, adamId);
+
+          yield* queueDeviceCommands(
+            devices.map((device) => ({
+              organizationId: ctx.organization.id,
+              deviceId: device.id,
+              requestType: "InstallApplication",
+              payload: vppInstallPayload(adamId),
+              at,
+            })),
+          );
+
+          const bundleId = vppApplication?.bundleId ?? asset?.bundleId ?? null;
+
+          if (vppApplication && bundleId)
+            yield* recordApplicationInstalls(
+              db,
+              devices.map((device) => ({
+                organizationId: ctx.organization.id,
+                deviceId: device.id,
+                applicationId: vppApplication.id,
+                installerId: null,
+                platform: "apple" as const,
+                bundleId,
+                at,
+              })),
+            );
+
+          yield* applePush.pushAppleDevices(
+            devices.map((device) => device.id),
+            { organizationId: ctx.organization.id },
+          );
+        }
+
+        yield* audit(ctx, "vpp.user_licences_assigned", "vpp_asset", adamId, {
+          assigned: assignedUserIds.length,
+          queued: devices.length,
+          skipped,
+          failed,
+          ...(failureReason ? { failureReason } : {}),
+        });
+
+        return {
+          status: "ok" as const,
+          assigned: assignedUserIds.length,
+          queued: devices.length,
+          skipped,
+          failed,
+          message: failureReason
+            ? `No user VPP licence could be assigned: ${failureReason}`
+            : failed > 0
+              ? `${failed} directory person(s) could not be assigned a user VPP licence.`
+              : undefined,
+        };
+      }),
+    releaseVppUsers: (request, tenantId, adamId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+        const body = payload;
+        yield* assertTenantUsers(ctx.organization.id, body.users);
+        let released = 0;
+        let failed = 0;
+
+        for (const userId of body.users) {
+          const outcome = yield* mapVppFailure(
+            releaseVppUserLicence({
+              store: vppStore,
+              organizationId: ctx.organization.id,
+              userId,
+              adamId,
+              authSecret,
+              config: appleApi ? appleApi : undefined,
+            }),
+          ).pipe(Effect.result);
+
+          if (Predicate.isTagged(outcome, "Failure")) failed++;
+          else released++;
+        }
+
+        yield* audit(ctx, "vpp.user_licences_released", "vpp_asset", adamId, {
+          released,
+          failed,
+        });
+
+        return {
+          status: "ok" as const,
+          released,
+          failed,
+          message: failed > 0 ? `${failed} user licence(s) could not be returned.` : undefined,
         };
       }),
     getTenantAndroid: (request, tenantId) =>
@@ -33767,6 +34032,57 @@ const createEnterpriseServiceImpl = ({
           lockScreen ? { policy: lockScreen } : undefined,
         );
 
+        const watchRelation = (device: typeof row, battery: { osVersion: string | null }) => ({
+          id: device.id,
+          name: device.name,
+          serial: device.serial,
+          model: device.model,
+          osVersion: battery.osVersion ?? device.osVersion,
+          status: device.status,
+          lastSeenAt: iso(device.lastSeenAt),
+        });
+
+        const pairedWatchRows =
+          row.proto === "apple" && row.dmIdentifier
+            ? yield* db
+                .select({
+                  device: schema.device,
+                  appleOsVersion: schema.device.osVersion,
+                })
+                .from(schema.device)
+                .innerJoin(schema.deviceApple, eq(schema.deviceApple.deviceId, schema.device.id))
+                .where(
+                  and(
+                    eq(schema.device.organizationId, ctx.organization.id),
+                    eq(schema.deviceApple.pairedPhoneUdid, row.dmIdentifier),
+                  ),
+                )
+            : [];
+
+        const pairedWatches = pairedWatchRows.map((entry) =>
+          watchRelation(entry.device, { osVersion: entry.appleOsVersion }),
+        );
+
+        const pairedPhoneRows =
+          row.proto === "apple" && apple?.pairedPhoneUdid
+            ? yield* db
+                .select({ device: schema.device })
+                .from(schema.device)
+                .where(
+                  and(
+                    eq(schema.device.organizationId, ctx.organization.id),
+                    eq(schema.device.dmIdentifier, apple.pairedPhoneUdid),
+                  ),
+                )
+                .limit(1)
+            : [];
+
+        const pairedPhone = pairedPhoneRows[0]
+          ? watchRelation(pairedPhoneRows[0].device, {
+              osVersion: pairedPhoneRows[0].device.osVersion,
+            })
+          : null;
+
         // Presence metadata only — the sealed value never leaves the backend.
         return {
           ...baseDevice,
@@ -33800,6 +34116,8 @@ const createEnterpriseServiceImpl = ({
           securityInfoStale: securityInfoIsStale(apple?.securityInfoUpdatedAt ?? null, now()),
           android: android ? rowAndroidDevice(android) : null,
           autopilot: autopilot ? autopilotDeviceInfo(autopilot) : null,
+          pairedWatches,
+          pairedPhone,
         };
       }),
     listDeviceApplications: (request, tenantId, deviceId) =>
@@ -38040,6 +38358,16 @@ export const enterpriseHandlers = (
     .handle("releaseVppAsset", ({ request, params, payload }) =>
       Effect.flatMap(EnterpriseService, (service) =>
         service.releaseVppAsset(request, params.tenantId, params.adamId, payload),
+      ),
+    )
+    .handle("assignVppUsers", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.assignVppUsers(request, params.tenantId, params.adamId, payload),
+      ),
+    )
+    .handle("releaseVppUsers", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.releaseVppUsers(request, params.tenantId, params.adamId, payload),
       ),
     )
     .handle("search", ({ request, params, query }) =>

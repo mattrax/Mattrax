@@ -54,6 +54,9 @@ export const makeVppStore = (db: EnterpriseDb): VppStore => ({
       yield* db
         .delete(schema.deviceVppAssignment)
         .where(eq(schema.deviceVppAssignment.organizationId, organizationId));
+      yield* db
+        .delete(schema.userVppAssignment)
+        .where(eq(schema.userVppAssignment.organizationId, organizationId));
       yield* db.delete(schema.vppAsset).where(eq(schema.vppAsset.organizationId, organizationId));
     }),
 
@@ -245,6 +248,140 @@ export const makeVppStore = (db: EnterpriseDb): VppStore => ({
             eq(schema.deviceVppAssignment.organizationId, organizationId),
             eq(schema.deviceVppAssignment.deviceId, deviceId),
             eq(schema.deviceVppAssignment.adamId, adamId),
+          ),
+        );
+    }),
+
+  findUser: (organizationId, userId) =>
+    Effect.gen(function* () {
+      const [user] = yield* db
+        .select({
+          id: schema.user.id,
+          email: schema.user.email,
+          name: schema.user.name,
+          disabled: schema.user.disabled,
+        })
+        .from(schema.user)
+        .where(and(eq(schema.user.organizationId, organizationId), eq(schema.user.id, userId)))
+        .limit(1);
+
+      return user;
+    }),
+
+  findUsers: (organizationId, userIds) =>
+    Effect.gen(function* () {
+      if (userIds.length === 0) return [];
+
+      return yield* db
+        .select({
+          id: schema.user.id,
+          email: schema.user.email,
+          name: schema.user.name,
+          disabled: schema.user.disabled,
+        })
+        .from(schema.user)
+        .where(
+          and(
+            eq(schema.user.organizationId, organizationId),
+            inArray(schema.user.id, [...userIds]),
+          ),
+        );
+    }),
+
+  findUserAssignment: (organizationId, userId, adamId) =>
+    Effect.gen(function* () {
+      return yield* db.query.userVppAssignment.findFirst({
+        where: { organizationId, userId, adamId },
+      });
+    }),
+
+  listUserAssignments: (organizationId, adamId) =>
+    Effect.gen(function* () {
+      return yield* db
+        .select()
+        .from(schema.userVppAssignment)
+        .where(
+          and(
+            eq(schema.userVppAssignment.organizationId, organizationId),
+            eq(schema.userVppAssignment.adamId, adamId),
+          ),
+        );
+    }),
+
+  listInactiveUserAssignments: (organizationId) =>
+    Effect.gen(function* () {
+      return yield* db
+        .select({
+          organizationId: schema.userVppAssignment.organizationId,
+          userId: schema.userVppAssignment.userId,
+          adamId: schema.userVppAssignment.adamId,
+          clientUserId: schema.userVppAssignment.clientUserId,
+          pricingParam: schema.userVppAssignment.pricingParam,
+          state: schema.userVppAssignment.state,
+          eventId: schema.userVppAssignment.eventId,
+          lastError: schema.userVppAssignment.lastError,
+          createdAt: schema.userVppAssignment.createdAt,
+          updatedAt: schema.userVppAssignment.updatedAt,
+        })
+        .from(schema.userVppAssignment)
+        .innerJoin(schema.user, eq(schema.user.id, schema.userVppAssignment.userId))
+        .where(
+          and(
+            eq(schema.userVppAssignment.organizationId, organizationId),
+            eq(schema.userVppAssignment.state, "assigned"),
+            eq(schema.user.disabled, true),
+          ),
+        );
+    }),
+
+  insertUserAssignment: (organizationId, assignment) =>
+    Effect.gen(function* () {
+      const values: typeof schema.userVppAssignment.$inferInsert = {
+        organizationId,
+        userId: assignment.userId,
+        adamId: assignment.adamId,
+        clientUserId: assignment.clientUserId,
+        pricingParam: assignment.pricingParam ?? null,
+        state: assignment.state ?? "assigned",
+        eventId: assignment.eventId ?? null,
+        lastError: assignment.lastError ?? null,
+        createdAt: assignment.createdAt,
+        updatedAt: assignment.updatedAt ?? assignment.createdAt,
+      };
+
+      yield* db.insert(schema.userVppAssignment).values(values);
+    }),
+
+  insertUserAssignments: (organizationId, assignments) =>
+    Effect.gen(function* () {
+      if (assignments.length === 0) return;
+
+      yield* db.insert(schema.userVppAssignment).values(
+        assignments.map((assignment) => ({
+          organizationId,
+          userId: assignment.userId,
+          adamId: assignment.adamId,
+          clientUserId: assignment.clientUserId,
+          pricingParam: assignment.pricingParam ?? null,
+          state: assignment.state ?? "assigned",
+          eventId: assignment.eventId ?? null,
+          lastError: assignment.lastError ?? null,
+          createdAt: assignment.createdAt,
+          updatedAt: assignment.updatedAt ?? assignment.createdAt,
+        })),
+      );
+    }),
+
+  updateUserAssignment: (organizationId, userId, adamId, patch) =>
+    Effect.gen(function* () {
+      yield* db
+        .update(schema.userVppAssignment)
+        .set(patch)
+        .where(
+          and(
+            eq(schema.userVppAssignment.organizationId, organizationId),
+            eq(schema.userVppAssignment.userId, userId),
+            eq(schema.userVppAssignment.adamId, adamId),
           ),
         );
     }),

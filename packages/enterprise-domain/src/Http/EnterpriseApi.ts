@@ -226,6 +226,10 @@ import { VppInstallRequest } from "../Apple.js";
 import { VppInstallResponse } from "../Apple.js";
 import { VppReleaseRequest } from "../Apple.js";
 import { VppReleaseResponse } from "../Apple.js";
+import { VppAssignUsersRequest } from "../Apple.js";
+import { VppAssignUsersResponse } from "../Apple.js";
+import { VppReleaseUsersRequest } from "../Apple.js";
+import { VppReleaseUsersResponse } from "../Apple.js";
 import { VppSyncResponse } from "../Apple.js";
 import { WebhookDeliveryQuery } from "../Common.js";
 import { CreateScimTokenRequest } from "../Scim.js";
@@ -1159,6 +1163,22 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
       params: TenantAdamIdParam,
       payload: VppInstallRequest,
       success: VppInstallResponse,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("assignVppUsers", "/v1/tenants/:tenantId/vpp/assets/:adamId/assign-users", {
+      error: EnterpriseAppleWriteErrors,
+      params: TenantAdamIdParam,
+      payload: VppAssignUsersRequest,
+      success: VppAssignUsersResponse,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("releaseVppUsers", "/v1/tenants/:tenantId/vpp/assets/:adamId/release-users", {
+      error: EnterpriseAppleWriteErrors,
+      params: TenantAdamIdParam,
+      payload: VppReleaseUsersRequest,
+      success: VppReleaseUsersResponse,
     }),
   )
   .add(

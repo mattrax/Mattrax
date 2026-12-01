@@ -196,6 +196,7 @@ export default function ApplicationDetailPage() {
 
   const vpp = useQuery(() => enterpriseQueries.vpp(params.tenantId));
   const vppAssets = useQuery(() => enterpriseQueries.vppAssets(params.tenantId));
+  const vppAssignments = useQuery(() => enterpriseQueries.vppAssignments(params.tenantId));
 
   // The query's data proxy keeps its identity across responses, so decode by
   // the query's update counter rather than identity. Kept per component so
@@ -224,6 +225,7 @@ export default function ApplicationDetailPage() {
   const [groupIds, setGroupIds] = createSignal<Set<string>>(new Set());
   const [userGroupIds, setUserGroupIds] = createSignal<Set<string>>(new Set());
   const [deviceIds, setDeviceIds] = createSignal<Set<string>>(new Set());
+  const [vppUserIds, setVppUserIds] = createSignal<Set<string>>(new Set());
   const [message, setMessage] = createSignal<string | null>(null);
 
   createEffect(
@@ -681,6 +683,50 @@ export default function ApplicationDetailPage() {
     (settledQueryData(vppAssets)?.assets ?? []).find((asset) => asset.adamId === storeId()),
   );
 
+  const userAssignments = createMemo(() =>
+    (settledQueryData(vppAssignments)?.userAssignments ?? []).filter(
+      (assignment) => assignment.adamId === storeId(),
+    ),
+  );
+
+  const assignableUsers = createMemo(() =>
+    (settledQueryData(directory)?.users ?? []).filter((user) => !user.disabled),
+  );
+
+  const refreshVpp = async () => {
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: enterpriseKeys.vpp(params.tenantId) }),
+      qc.invalidateQueries({ queryKey: enterpriseKeys.vppAssets(params.tenantId) }),
+      qc.invalidateQueries({ queryKey: enterpriseKeys.vppAssignments(params.tenantId) }),
+    ]);
+  };
+
+  const assignVppUsers = useMutation(() => ({
+    meta: { inlineError: true },
+    mutationFn: () =>
+      enterprise.assignVppUsers(params.tenantId, storeId(), {
+        users: [...vppUserIds()],
+      }),
+    onSuccess: async (result) => {
+      setVppUserIds(new Set<string>());
+      setMessage(
+        result.message ??
+          `Assigned ${result.assigned} user licence(s); queued ${result.queued} install(s).`,
+      );
+      await refreshVpp();
+    },
+  }));
+
+  const releaseVppUser = useMutation(() => ({
+    meta: { inlineError: true },
+    mutationFn: (userId: string) =>
+      enterprise.releaseVppUsers(params.tenantId, storeId(), { users: [userId] }),
+    onSuccess: async (result) => {
+      setMessage(result.message ?? `Released ${result.released} user licence(s).`);
+      await refreshVpp();
+    },
+  }));
+
   const reloadLatest = async () => {
     await app.refetch();
     guard.acceptLatest();
@@ -873,6 +919,91 @@ export default function ApplicationDetailPage() {
                             returned or purchased.
                           </p>
                         </Show>
+                        <div class="mt-3 border-t border-border pt-3">
+                          <div class="flex flex-wrap items-center justify-between gap-2">
+                            <p class="text-xs font-medium text-foreground">User licences</p>
+                            <span class="text-xs text-muted-foreground">
+                              {userAssignments().filter((assignment) => assignment.state === "assigned").length} assigned
+                            </span>
+                          </div>
+                          <p class="mt-1 text-xs leading-relaxed text-muted-foreground">
+                            A user licence follows the person's Apple Account. It is required for
+                            personally owned (User Enrollment) devices and for books.
+                          </p>
+                          <Show when={userAssignments().length > 0}>
+                            <ul class="mt-2 space-y-1">
+                              <For each={userAssignments()}>
+                                {(assignment) => (
+                                  <li class="flex items-center justify-between gap-2 rounded-md border border-border/70 px-2 py-1.5">
+                                    <div class="min-w-0">
+                                      <p class="truncate text-xs font-medium text-foreground">
+                                        {assignment.userName ?? assignment.userEmail}
+                                      </p>
+                                      <p class="truncate text-xs text-muted-foreground">
+                                        {assignment.clientUserId} · {assignment.state}
+                                      </p>
+                                    </div>
+                                    <Show
+                                      when={
+                                        writable() &&
+                                        assignment.state === "assigned" &&
+                                        asset().revocable
+                                      }
+                                    >
+                                      <Button
+                                        variant="ghost"
+                                        size="sm"
+                                        disabled={releaseVppUser.isPending}
+                                        onClick={() => releaseVppUser.mutate(assignment.userId)}
+                                      >
+                                        Release
+                                      </Button>
+                                    </Show>
+                                  </li>
+                                )}
+                              </For>
+                            </ul>
+                          </Show>
+                          <Show when={writable()}>
+                            <details class="mt-2">
+                              <summary class="cursor-pointer text-xs font-medium text-foreground">
+                                Assign to directory people
+                              </summary>
+                              <div class="mt-2 max-h-48 space-y-1 overflow-y-auto rounded-md border border-border p-2">
+                                <For each={assignableUsers()}>
+                                  {(user) => (
+                                    <label class="flex items-center gap-2 text-xs text-foreground">
+                                      <Checkbox
+                                        checked={vppUserIds().has(user.id)}
+                                        onCheckedChange={() =>
+                                          toggle(vppUserIds, setVppUserIds, user.id)
+                                        }
+                                      />
+                                      <span class="min-w-0 truncate">{user.name}</span>
+                                      <span class="min-w-0 truncate text-muted-foreground">
+                                        {user.email}
+                                      </span>
+                                    </label>
+                                  )}
+                                </For>
+                              </div>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                class="mt-2"
+                                disabled={
+                                  assignVppUsers.isPending ||
+                                  vppUserIds().size === 0 ||
+                                  asset().availableLicenses === 0
+                                }
+                                onClick={() => assignVppUsers.mutate()}
+                              >
+                                {assignVppUsers.isPending ? "Assigning…" : "Assign user licences"}
+                              </Button>
+                              <ErrorText error={assignVppUsers.error ?? releaseVppUser.error} />
+                            </details>
+                          </Show>
+                        </div>
                       </div>
                     )}
                   </Show>

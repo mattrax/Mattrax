@@ -3119,6 +3119,14 @@ export const deviceApple = mysqlTable("device_apple", {
    * and the enrollment belongs to exactly one user.
    */
   enrollmentMode: varchar("enrollment_mode", { length: 16, enum: ["device", "user"] }),
+  /**
+   * For an Apple Watch, the UDID of the paired iPhone that requested its
+   * pairing token (`com.apple.watch.pairing`). Null for every other device and
+   * for a watch that has not completed the pairing flow.
+   */
+  pairedPhoneUdid: shortText("paired_phone_udid"),
+  /** When the pairing token was verified and the watch enrolled. */
+  pairedAt: timestamp("paired_at"),
   token: text("token"),
   pushMagic: shortText("push_magic"),
   topic: shortText("topic"),
@@ -4098,6 +4106,53 @@ export const deviceVppAssignment = mysqlTable(
     // organisation scope; no asset-leading index is needed because no query
     // filters by asset alone.
     primaryKey({ columns: [table.organizationId, table.deviceId, table.adamId] }),
+  ],
+);
+
+/**
+ * A VPP licence associated with a directory person's Apple Account.
+ *
+ * Apple identifies a user assignment by `clientUserId` (the Managed Apple
+ * Account, or the personal Apple Account registered for volume purchasing).
+ * `clientUserId` is stored with the assignment so a later directory rename
+ * cannot orphan the seat, and a unique index keeps two directory people from
+ * claiming the same Apple Account for one asset.
+ */
+export const userVppAssignment = mysqlTable(
+  "user_vpp_assignment",
+  {
+    organizationId: id("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    userId: id("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    adamId: varchar("adam_id", { length: 32 }).notNull(),
+    /** Apple Account the licence is associated with (normally the user email). */
+    clientUserId: varchar("client_user_id", { length: 320 }).notNull(),
+    pricingParam: shortText("pricing_param"),
+    state: varchar("state", {
+      length: 16,
+      enum: ["assigned", "revoked", "failed"],
+    })
+      .notNull()
+      .default("assigned"),
+    eventId: shortText("event_id"),
+    lastError: text("last_error"),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.organizationId, table.userId, table.adamId] }),
+    // One Apple Account can only receive one seat of an asset. Two directory
+    // rows with the same email (for example after a provider recreated the
+    // person) must not each consume a licence.
+    uniqueIndex("user_vpp_assignment_apple_account_unique").on(
+      table.organizationId,
+      table.adamId,
+      table.clientUserId,
+    ),
+    index("user_vpp_assignment_asset_idx").on(table.organizationId, table.adamId),
   ],
 );
 
@@ -5628,6 +5683,7 @@ export const relations = defineRelations(
     vppToken,
     vppAsset,
     deviceVppAssignment,
+    userVppAssignment,
     enterpriseGroup,
     dashboard,
     dashboardWidget,
@@ -5672,6 +5728,10 @@ export const relations = defineRelations(
       }),
       devices: r.many.deviceUser({ from: r.user.id, to: r.deviceUser.userId }),
       policies: r.many.userPolicy({ from: r.user.id, to: r.userPolicy.userId }),
+      vppAssignments: r.many.userVppAssignment({
+        from: r.user.id,
+        to: r.userVppAssignment.userId,
+      }),
     },
     organization: {
       members: r.many.member({ from: r.organization.id, to: r.member.organizationId }),

@@ -278,12 +278,18 @@ export type VppAssignment = {
 export type VppClient = {
   readonly listAssets: (contentToken: string) => Effect.Effect<VppAsset[], VppError>;
   readonly listAssignments: (contentToken: string) => Effect.Effect<VppAssignment[], VppError>;
+  /**
+   * Associate a licence with device serials or user Apple Accounts. Apple
+   * accepts exactly one of `serialNumbers` and `clientUserIds` in a request;
+   * the service always passes one non-empty list.
+   */
   readonly associateAssets: (
     contentToken: string,
     input: {
       readonly adamId: string;
       readonly pricingParam?: string;
-      readonly serialNumbers: ReadonlyArray<string>;
+      readonly serialNumbers?: ReadonlyArray<string>;
+      readonly clientUserIds?: ReadonlyArray<string>;
     },
   ) => Effect.Effect<{ readonly eventId?: string }, VppError>;
   readonly disassociateAssets: (
@@ -291,7 +297,8 @@ export type VppClient = {
     input: {
       readonly adamId: string;
       readonly pricingParam?: string;
-      readonly serialNumbers: ReadonlyArray<string>;
+      readonly serialNumbers?: ReadonlyArray<string>;
+      readonly clientUserIds?: ReadonlyArray<string>;
     },
   ) => Effect.Effect<{ readonly eventId?: string }, VppError>;
   readonly revokeAssets: (
@@ -572,12 +579,26 @@ export const makeVppClient = (config: VppApiConfig = {}): VppClient => {
       });
     }).pipe(Effect.provide(clientLayer));
 
+  /**
+   * Apple's associate/disassociate body names the target list explicitly.
+   * Sending both lists is rejected by Apple, so only the populated one is
+   * included; the service validates that one exists before calling.
+   */
+  const licenceTarget = (input: {
+    readonly serialNumbers?: ReadonlyArray<string>;
+    readonly clientUserIds?: ReadonlyArray<string>;
+  }) =>
+    input.clientUserIds?.length
+      ? { clientUserIds: [...input.clientUserIds] }
+      : { serialNumbers: [...(input.serialNumbers ?? [])] };
+
   const associateAssets = (
     contentToken: string,
     input: {
       readonly adamId: string;
       readonly pricingParam?: string;
-      readonly serialNumbers: ReadonlyArray<string>;
+      readonly serialNumbers?: ReadonlyArray<string>;
+      readonly clientUserIds?: ReadonlyArray<string>;
     },
   ): Effect.Effect<{ readonly eventId?: string }, VppError> =>
     Effect.gen(function* () {
@@ -589,7 +610,7 @@ export const makeVppClient = (config: VppApiConfig = {}): VppClient => {
           method: "POST",
           body: JSON.stringify({
             assets: [{ adamId: input.adamId, pricingParam: input.pricingParam }],
-            serialNumbers: [...input.serialNumbers],
+            ...licenceTarget(input),
           }),
         },
       );
@@ -602,7 +623,8 @@ export const makeVppClient = (config: VppApiConfig = {}): VppClient => {
     input: {
       readonly adamId: string;
       readonly pricingParam?: string;
-      readonly serialNumbers: ReadonlyArray<string>;
+      readonly serialNumbers?: ReadonlyArray<string>;
+      readonly clientUserIds?: ReadonlyArray<string>;
     },
   ): Effect.Effect<{ readonly eventId?: string }, VppError> =>
     Effect.gen(function* () {
@@ -614,7 +636,7 @@ export const makeVppClient = (config: VppApiConfig = {}): VppClient => {
           method: "POST",
           body: JSON.stringify({
             assets: [{ adamId: input.adamId, pricingParam: input.pricingParam }],
-            serialNumbers: [...input.serialNumbers],
+            ...licenceTarget(input),
           }),
         },
       );

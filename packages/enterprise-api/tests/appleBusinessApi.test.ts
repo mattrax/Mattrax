@@ -501,6 +501,77 @@ describe("Apple Business Manager API flow", () => {
     expect(db.store.vpp_asset[0]).toMatchObject({ availableLicenses: 5, assignedLicenses: 0 });
   });
 
+  it("assigns a user licence to the person's Apple Account and installs on their linked device", async () => {
+    const { db, service, headers } = await makeContext();
+    const at = new Date();
+
+    db.store.user.push({
+      id: "user-directory-1",
+      organizationId,
+      name: "Alice",
+      email: "alice@example.com",
+      source: "manual",
+      disabled: false,
+      externalId: null,
+      createdAt: at,
+      updatedAt: at,
+    });
+    db.store.device_user.push({
+      organizationId,
+      deviceId: "device-1",
+      userId: "user-directory-1",
+      source: "manual",
+      createdAt: at,
+    });
+
+    await runEffect(
+      service.uploadVppToken(request(headers), organizationId, { content: vppToken() }),
+    );
+    await runEffect(service.syncVpp(request(headers), organizationId));
+
+    const assigned = await runEffect(
+      service.assignVppUsers(request(headers), organizationId, "361309726", {
+        users: ["user-directory-1"],
+      }),
+    );
+
+    expect(assigned).toMatchObject({ status: "ok", assigned: 1, queued: 1, failed: 0 });
+    expect(db.store.user_vpp_assignment[0]).toMatchObject({
+      organizationId,
+      userId: "user-directory-1",
+      adamId: "361309726",
+      clientUserId: "alice@example.com",
+      state: "assigned",
+    });
+    expect(db.store.vpp_asset[0]).toMatchObject({ availableLicenses: 4, assignedLicenses: 1 });
+    expect(db.store.device_command[0]).toMatchObject({
+      requestType: "InstallApplication",
+      deviceId: "device-1",
+    });
+
+    const listed = await runEffect(
+      service.listVppAssignments(request(headers), organizationId),
+    );
+    expect(listed.userAssignments).toEqual([
+      expect.objectContaining({
+        userId: "user-directory-1",
+        userEmail: "alice@example.com",
+        applicationName: "Pages",
+        state: "assigned",
+      }),
+    ]);
+
+    const released = await runEffect(
+      service.releaseVppUsers(request(headers), organizationId, "361309726", {
+        users: ["user-directory-1"],
+      }),
+    );
+
+    expect(released).toMatchObject({ status: "ok", released: 1, failed: 0 });
+    expect(db.store.user_vpp_assignment[0]).toMatchObject({ state: "revoked" });
+    expect(db.store.vpp_asset[0]).toMatchObject({ availableLicenses: 5, assignedLicenses: 0 });
+  });
+
   it("reports a tenant-wide VPP failure per device instead of aborting the install", async () => {
     const { db, service, headers } = await makeContext();
     const at = new Date();
