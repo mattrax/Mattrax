@@ -9477,16 +9477,28 @@ const createEnterpriseServiceImpl = ({
    * renders. Every read is bounded by the supplied rows, so the paginated
    * search and the unpaginated picker share one implementation without an N+1.
    */
-  const policyRowsFor = (organizationId: string, rows: EnterprisePolicy[]) =>
+  const policyRowsFor = (
+    organizationId: string,
+    rows: EnterprisePolicy[],
+    /**
+     * Only the paginated search opts into the summary cache. The unpaginated
+     * picker stays live because it is also used to verify an edit that just
+     * landed, and external declaration reports do not pass through a write
+     * request that could invalidate it.
+     */
+    cache = false,
+  ) =>
     Effect.gen(function* () {
       if (rows.length === 0) return [];
 
       const policyIds = rows.map((row: EnterprisePolicy) => row.id);
 
-      // The exact page is often requested again (refresh, the picker, paging
-      // back). A write request invalidates the tenant before it runs, so this
-      // never serves counts from before a dashboard mutation.
-      const cachedRows = policySummaryCache.get(organizationId, policyIds, now());
+      // The exact page is often requested again (refresh, paging back). A
+      // dashboard write invalidates the tenant before it runs, so this never
+      // serves counts from before a mutation made through this API.
+      const cachedRows = cache
+        ? policySummaryCache.get(organizationId, policyIds, now())
+        : undefined;
 
       if (cachedRows) return cachedRows;
 
@@ -9896,7 +9908,7 @@ const createEnterpriseServiceImpl = ({
         delivery: deliveryByPolicy.get(policyId),
       }));
 
-      policySummaryCache.set(organizationId, policyIds, summaries, now());
+      if (cache) policySummaryCache.set(organizationId, policyIds, summaries, now());
 
       return summaries;
     });
@@ -34023,7 +34035,7 @@ const createEnterpriseServiceImpl = ({
         );
 
         return {
-          policies: yield* policyRowsFor(ctx.organization.id, rows),
+          policies: yield* policyRowsFor(ctx.organization.id, rows, true),
           total: Number(total?.value ?? 0),
         };
       }),
