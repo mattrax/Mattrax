@@ -33,6 +33,12 @@ export type ApplicationUninstallCandidate = {
   readonly platform: ApplicationPlatform;
   readonly bundleId: string;
   readonly status: ApplicationUninstallStatus;
+  /**
+   * `inventory` (the default) waits for the app to leave the device's
+   * application report. `command` resolves from the MDM command result for
+   * packages Windows does not report in that inventory (MSIX/Store).
+   */
+  readonly verification?: "inventory" | "command" | null;
   readonly deadline: Date;
   readonly commandId?: string | null;
   readonly adamId?: string | null;
@@ -93,6 +99,10 @@ export const planApplicationUninstallReconciliation = (
 
   for (const row of rows) {
     if (row.status !== "queued") continue;
+
+    // Packaged Windows apps are not part of Win32AppInventory, so absence
+    // proves nothing. Their row is resolved from the CSP command result.
+    if (row.verification === "command") continue;
 
     const present = installed.find((application) =>
       sameApplicationBundle(row.platform, application.bundleId, row.bundleId),

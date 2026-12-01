@@ -185,6 +185,22 @@ export type ParsedBundle = {
       r2Key: string | null;
       minOsVersion: string | null;
       requiredCapability: string | null;
+      windowsKind?: "msi" | "msix" | "appx" | "store" | "win32" | null;
+      installCommand?: string | null;
+      uninstallCommand?: string | null;
+      installContext?: "system" | "user" | null;
+      detectionRules?: ReadonlyArray<{
+        type: "file" | "registry" | "msi";
+        path?: string | null;
+        key?: string | null;
+        valueName?: string | null;
+        productCode?: string | null;
+        exists?: boolean | null;
+        equals?: string | null;
+        version?: string | null;
+      }> | null;
+      dependencies?: ReadonlyArray<string> | null;
+      successReturnCodes?: ReadonlyArray<number> | null;
       priority: number;
       provisioningExpiresAt?: string | null;
     }>;
@@ -678,6 +694,13 @@ export const parseTenantRestoreBundle = (
           r2Key: installer.r2Key ?? null,
           minOsVersion: text(installer.minOsVersion, 255),
           requiredCapability: text(installer.requiredCapability, 255),
+          windowsKind: installer.windowsKind ?? null,
+          installCommand: text(installer.installCommand, 20_000),
+          uninstallCommand: text(installer.uninstallCommand, 20_000),
+          installContext: installer.installContext ?? null,
+          detectionRules: installer.detectionRules ?? null,
+          dependencies: installer.dependencies ?? null,
+          successReturnCodes: installer.successReturnCodes ?? null,
           priority: installer.priority ?? 0,
           provisioningExpiresAt: installer.provisioningExpiresAt ?? null,
         })),
@@ -822,7 +845,6 @@ const applyBundle = (
 
     return toApplied(restoreApplied(bundle, cursor, seed));
   });
-
 
 type RestoreSource =
   | { readonly kind: "backup"; readonly backupId: string }
@@ -1075,9 +1097,7 @@ export const enqueueTenantRestore = (
       kind: "restore",
       input: {
         source: options.input.source,
-        ...(options.input.backupId === undefined
-          ? {}
-          : { backupId: options.input.backupId }),
+        ...(options.input.backupId === undefined ? {} : { backupId: options.input.backupId }),
         ...(options.input.inputKey === undefined ? {} : { inputKey: options.input.inputKey }),
         confirm: options.input.confirm,
       },
@@ -1115,10 +1135,11 @@ export const runTenantRestoreJob = (
       where: { id: job.organizationId },
     });
 
-    if (!organization) throw new TenantRestoreError({
-      reason: "write_failed",
-      message: "Tenant not found",
-    });
+    if (!organization)
+      throw new TenantRestoreError({
+        reason: "write_failed",
+        message: "Tenant not found",
+      });
 
     const input = (job.input ?? {}) as Partial<TenantRestoreJobInput>;
 
@@ -1147,21 +1168,22 @@ export const runTenantRestoreJob = (
 
     // Validate the source before the pinned snapshot: a missing backup id or a
     // malformed uploaded bundle must not burn a retention-exempt snapshot.
-    const text = input.source === "backup"
-      ? (yield* readTenantBackup(db, organization.id, input.backupId ?? "")).text
-      : yield* Effect.gen(function* () {
-          if (!input.inputKey)
-            return yield* Effect.fail(
-              new TenantRestoreError({
-                reason: "invalid_bundle",
-                message: "The uploaded restore input is missing",
-              }),
-            );
+    const text =
+      input.source === "backup"
+        ? (yield* readTenantBackup(db, organization.id, input.backupId ?? "")).text
+        : yield* Effect.gen(function* () {
+            if (!input.inputKey)
+              return yield* Effect.fail(
+                new TenantRestoreError({
+                  reason: "invalid_bundle",
+                  message: "The uploaded restore input is missing",
+                }),
+              );
 
-          const r2 = yield* R2;
-          const object = yield* r2.get(input.inputKey);
-          return yield* Effect.tryPromise(() => object.text());
-        });
+            const r2 = yield* R2;
+            const object = yield* r2.get(input.inputKey);
+            return yield* Effect.tryPromise(() => object.text());
+          });
 
     const bundle = yield* parseBundleForTenant(db, organization, text);
 

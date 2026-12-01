@@ -53,6 +53,8 @@ const BUDGETS = new Map<string, number>([
   // Installs: an app download is allowed a day to complete.
   ["InstallApplication", 24 * HOUR],
   ["InstallEnterpriseApplication", 24 * HOUR],
+  // The MSIX package-family Add that must precede HostedInstall.
+  ["WindowsAddApplication", 24 * HOUR],
   // Uninstalls wait for a matching inventory, so they share the install budget.
   ["RemoveApplication", 24 * HOUR],
   ["WindowsRemoveApplication", 24 * HOUR],
