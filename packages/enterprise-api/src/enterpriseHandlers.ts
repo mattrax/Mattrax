@@ -32917,10 +32917,10 @@ const createEnterpriseServiceImpl = ({
               body.description !== undefined
                 ? body.description?.trim().slice(0, 2000) || null
                 : undefined,
-            // A custom image replaces the preset; clearing it leaves the
-            // dashboard on its default artwork rather than a stale icon.
+            // An explicit preset wins: the settings form sends `icon` and
+            // `iconUrl` together, and an upload sends `icon: null` first.
             icon:
-              body.iconUrl !== undefined ? null : body.icon !== undefined ? body.icon : undefined,
+              body.icon !== undefined ? body.icon : body.iconUrl !== undefined ? null : undefined,
             iconUrl: body.iconUrl !== undefined ? body.iconUrl?.trim() || null : undefined,
             isDefault: body.isDefault === true ? true : undefined,
             updatedAt: now(),
