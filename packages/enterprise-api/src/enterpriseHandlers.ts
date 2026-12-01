@@ -309,7 +309,7 @@ import {
   planCatalogueAddition,
   searchCatalogue,
 } from "@mattrax/software";
-import { derivePolicyDelivery, resolvePolicyScopes } from "./policyList.js";
+import { derivePolicyDelivery, PolicySummaryCache, resolvePolicyScopes } from "./policyList.js";
 import { PolicyDeploymentResolutionCache, resolvePolicyDeployment } from "./policyDeployment.js";
 import {
   assertTenantOwnsIds,
@@ -2541,6 +2541,13 @@ const createEnterpriseServiceImpl = ({
    */
   const policyDeploymentResolutionCache = new PolicyDeploymentResolutionCache();
 
+  /**
+   * Enriched list rows for recent policy pages. A write request clears this
+   * tenant's entries, so the mutation that follows a save cannot be served a
+   * stale badge; declaration reports from MDM routes age out on the TTL.
+   */
+  const policySummaryCache = new PolicySummaryCache();
+
   const entraConsentRevocationTimeoutMs = configuredEntraConsentRevocationTimeoutMs ?? 20_000;
 
   const enrollmentProfileTtlSeconds = normalizeEnrollmentProfileTtlSeconds(
@@ -2812,6 +2819,11 @@ const createEnterpriseServiceImpl = ({
         if (apiToken.tenantId && apiToken.tenantId !== tenantId)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Tenant not found" }));
       }
+
+      // A dashboard mutation can change a policy's scope, configuration or
+      // deployment. Drop its cached list summaries before the request proceeds
+      // so a list refreshed after the save cannot show the old badges.
+      if (access !== "read") policySummaryCache.invalidate(tenantId);
 
       // The credential's own ceiling. A browser session has none; an API token
       // or MCP connection may be narrowed to specific permissions, and the
@@ -9459,6 +9471,13 @@ const createEnterpriseServiceImpl = ({
 
       const policyIds = rows.map((row: EnterprisePolicy) => row.id);
 
+      // The exact page is often requested again (refresh, the picker, paging
+      // back). A write request invalidates the tenant before it runs, so this
+      // never serves counts from before a dashboard mutation.
+      const cachedRows = policySummaryCache.get(organizationId, policyIds, now());
+
+      if (cachedRows) return cachedRows;
+
       // The list needs counts for every row, so load the tenant's assignment
       // edges once instead of running the per-device resolver per policy (or
       // per row). Scope arithmetic and delivery derivation are pure and live
@@ -9856,7 +9875,7 @@ const createEnterpriseServiceImpl = ({
       const baseRows = yield* Effect.all(rows.map((row: EnterprisePolicy) => rowPolicy(row)));
       const baseById = new Map(baseRows.map((row) => [row.id, row]));
 
-      return policyIds.map((policyId) => ({
+      const summaries = policyIds.map((policyId) => ({
         ...baseById.get(policyId)!,
         configurationCount: configurationCountsByPolicy.get(policyId) ?? 0,
         userConfigurationCount: userConfigurationCountsByPolicy.get(policyId) ?? 0,
@@ -9864,6 +9883,10 @@ const createEnterpriseServiceImpl = ({
         scopedUserCount: scopes.get(policyId)?.userIds.size ?? 0,
         delivery: deliveryByPolicy.get(policyId),
       }));
+
+      policySummaryCache.set(organizationId, policyIds, summaries, now());
+
+      return summaries;
     });
 
   const groupRowsFor = (organizationId: string, rows: EnterpriseGroup[]) =>

@@ -1,4 +1,8 @@
-import type { PolicyDeliveryInfo, PolicyDeliveryState } from "@mattrax/enterprise-domain";
+import type {
+  PolicyDeliveryInfo,
+  PolicyDeliveryState,
+  PolicyRow,
+} from "@mattrax/enterprise-domain";
 import {
   configurationDeclarationIdentifier,
   isDeclarationFailure,
@@ -6,6 +10,116 @@ import {
   parseConfigurationKind,
   splitConfigurationDeclarationIdentifier,
 } from "@mattrax/mdm-core";
+
+/**
+ * How long an enriched policy page is reused. A list page expands assignment
+ * edges, group membership, linked devices and declaration evidence, so a
+ * dashboard refresh or the picker otherwise repeats that work for unchanged
+ * policies.
+ */
+export const POLICY_SUMMARY_CACHE_TTL_MS = 15_000;
+
+const DEFAULT_SUMMARY_CACHE_ENTRIES = 500;
+
+export type PolicySummaryCacheOptions = {
+  /** Age at which an enriched page is recomputed. Defaults to the exported TTL. */
+  readonly ttlMs?: number;
+  /** Least-recently-used eviction threshold. Defaults to 500 pages. */
+  readonly maxEntries?: number;
+};
+
+/**
+ * Short-lived cache for the enriched rows of one exact policy page.
+ *
+ * The cache key includes every policy id in order, so a different search or
+ * page never receives another page's badges. Dashboard writes clear the
+ * tenant's entries before they run; declaration reports still arrive from the
+ * MDM routes, so the TTL bounds how long their delivery badges can lag.
+ *
+ * This is not a substitute for maintained per-policy counters: a cold page
+ * still expands its assignment graph. It removes repeated expansions of the
+ * same page (refresh, picker, pagination back) without inventing a schema.
+ */
+export class PolicySummaryCache {
+  private readonly entries = new Map<
+    string,
+    { rows: ReadonlyArray<PolicyRow>; storedAt: number }
+  >();
+  private readonly ttlMs: number;
+  private readonly maxEntries: number;
+
+  constructor(options: PolicySummaryCacheOptions = {}) {
+    this.ttlMs =
+      options.ttlMs !== undefined && Number.isFinite(options.ttlMs) && options.ttlMs >= 0
+        ? options.ttlMs
+        : POLICY_SUMMARY_CACHE_TTL_MS;
+    this.maxEntries =
+      options.maxEntries !== undefined && options.maxEntries > 0
+        ? Math.floor(options.maxEntries)
+        : DEFAULT_SUMMARY_CACHE_ENTRIES;
+  }
+
+  private static key(organizationId: string, policyIds: ReadonlyArray<string>) {
+    // Order is part of the key: the same ids sorted by name and by priority
+    // are different pages, and their badges must keep that order.
+    return organizationId + ":" + policyIds.join(",");
+  }
+
+  get(
+    organizationId: string,
+    policyIds: ReadonlyArray<string>,
+    now: Date = new Date(),
+  ): ReadonlyArray<PolicyRow> | undefined {
+    const key = PolicySummaryCache.key(organizationId, policyIds);
+    const entry = this.entries.get(key);
+
+    if (!entry) return undefined;
+
+    if (now.getTime() - entry.storedAt >= this.ttlMs) {
+      this.entries.delete(key);
+
+      return undefined;
+    }
+
+    this.entries.delete(key);
+    this.entries.set(key, entry);
+
+    return entry.rows;
+  }
+
+  set(
+    organizationId: string,
+    policyIds: ReadonlyArray<string>,
+    rows: ReadonlyArray<PolicyRow>,
+    now: Date = new Date(),
+  ): void {
+    if (policyIds.length === 0) return;
+
+    const key = PolicySummaryCache.key(organizationId, policyIds);
+
+    this.entries.delete(key);
+    this.entries.set(key, { rows, storedAt: now.getTime() });
+
+    while (this.entries.size > this.maxEntries) {
+      const oldest = this.entries.keys().next().value;
+
+      if (oldest === undefined) break;
+
+      this.entries.delete(oldest);
+    }
+  }
+
+  /** Drop every cached page for one tenant, before a dashboard write. */
+  invalidate(organizationId: string): void {
+    const prefix = organizationId + ":";
+
+    for (const key of this.entries.keys()) if (key.startsWith(prefix)) this.entries.delete(key);
+  }
+
+  clear(): void {
+    this.entries.clear();
+  }
+}
 
 /**
  * Bulk policy scope and delivery derivation for the policy list.
