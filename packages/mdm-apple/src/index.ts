@@ -131,7 +131,11 @@ import { certificateDeviceIdsFor, createWindowsBackend } from "@mattrax/mdm-wind
 import { assignedApplicationIdsForDevice } from "@mattrax/mdm-core";
 import { normalizeIssuedCertificateSerial } from "@mattrax/mdm-core";
 import { isPlistObject } from "@mattrax/mdm-core";
-import type { PlistInput, PlistObject } from "@mattrax/mdm-core";
+import type {
+  PlistInput,
+  PlistObject,
+  WebhookDestinationPolicyService,
+} from "@mattrax/mdm-core";
 import { parseDeviceInventory } from "@mattrax/mdm-core";
 import {
   APPLE_MANAGED_LOCAL_ADMIN_USERNAME,
@@ -3111,6 +3115,12 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
      * milliseconds. Defaults to 15 minutes; `0` records every check-in.
      */
     readonly auditCheckinCoalesceWindowMs?: number;
+    /**
+     * Resolved-address policy for outbound webhooks. A host supplies one so
+     * queued delivery uses the same resolver (for example the Node `dns`
+     * lookup) as the API graph instead of the DoH fallback.
+     */
+    readonly webhookDestination?: WebhookDestinationPolicyService;
   }): ManagementBackend.Service => {
     const { db, origin, apns, authSecret, readApplicationObject } = options;
 
@@ -3120,7 +3130,10 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
       webhookDispatch: options.backgroundDelivery
         ? (event) =>
             Effect.gen(function* () {
-              const deliveryOptions = { authSecret };
+              const deliveryOptions = {
+                authSecret,
+                destination: options.webhookDestination,
+              };
               // Persist every delivery before acknowledging the audit event.
               // If the process dies or the queue is full, attempt-0 rows are
               // recovered by the existing webhook maintenance retry pass.
@@ -8043,6 +8056,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
       readonly appleProfileSigning?: Parameters<typeof createAppleProfileSigner>[0];
       readonly enrollmentProfileTtlSeconds?: number;
       readonly auditCheckinCoalesceWindowMs?: number;
+      readonly webhookDestination?: WebhookDestinationPolicyService;
     },
   ) => {
     if (options?.backgroundDelivery && options.deliveryQueue)

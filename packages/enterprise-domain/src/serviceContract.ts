@@ -709,6 +709,7 @@ export type EnterpriseServiceContract<R> = {
       readonly platform?: string | null;
       readonly ip?: string | null;
       readonly userAgent?: string | null;
+      readonly headers?: Readonly<Record<string, string | undefined>>;
     },
   ) => Effect.Effect<
     { readonly profile: Uint8Array; readonly filename: string },
@@ -819,6 +820,7 @@ export type EnterpriseServiceContract<R> = {
       readonly platform?: string | null;
       readonly ip?: string | null;
       readonly userAgent?: string | null;
+      readonly headers?: Readonly<Record<string, string | undefined>>;
     },
   ) => Effect.Effect<SuccessOf<"getEnrollment">, ErrorOf<"getEnrollment">, R>;
   getEntraDirectorySync: (
@@ -1720,6 +1722,7 @@ export type EnterpriseServiceContract<R> = {
   submitEnrollmentAnswers: (
     id: ParamOf<"submitEnrollmentAnswers", "id">,
     payload: PayloadOf<"submitEnrollmentAnswers">,
+    options?: { readonly headers?: Readonly<Record<string, string | undefined>> },
   ) => ServiceEffect<"submitEnrollmentAnswers", R>;
   syncAppleBusinessManager: (
     request: HttpServerRequest,

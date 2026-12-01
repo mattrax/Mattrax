@@ -2390,7 +2390,17 @@ export const enrollmentAttempt = mysqlTable(
       .default("unknown"),
     outcome: varchar("outcome", {
       length: 16,
-      enum: ["ok", "bad_code", "disabled", "limit", "no_apns", "scep_error", "other"],
+      enum: [
+        "ok",
+        "unauthorized",
+        "reauth_required",
+        "bad_code",
+        "disabled",
+        "limit",
+        "no_apns",
+        "scep_error",
+        "other",
+      ],
     }).notNull(),
     /** Short, secret-free explanation suitable for the activity list. */
     detail: shortText("detail"),
@@ -2412,6 +2422,21 @@ export const enterpriseEnrollment = mysqlTable("enterprise_enrollment", {
     .notNull()
     .references(() => organization.id, { onDelete: "cascade" }),
   code: shortText("code"),
+  /**
+   * Who may start an enrollment: open self-service, a signed-in tenant member,
+   * or a member linked to the tenant's directory provider. New tenants require
+   * an authenticated member by default; `open` is an explicit opt-in. The
+   * migration keeps existing rows on `open` so an upgrade does not break a
+   * running deployment's enrollment link.
+   */
+  enrollmentAccess: varchar("enrollment_access", {
+    length: 16,
+    enum: ["open", "account", "directory"],
+  })
+    .notNull()
+    .default("account"),
+  /** Admins can withdraw directory sign-in even while directory sync is on. */
+  directoryEnrollmentEnabled: boolean("directory_enrollment_enabled").notNull().default(true),
   enabledApple: boolean("enabled_apple").notNull().default(true),
   enabledWindows: boolean("enabled_windows").notNull().default(true),
   enabledAndroid: boolean("enabled_android").notNull().default(false),
