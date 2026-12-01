@@ -1,4 +1,7 @@
+import { Effect } from "effect";
+import { R2 } from "@mattrax/enterprise-core";
 import type { TenantJobHandlers } from "./jobs.ts";
+import type { TenantJobRow } from "./jobs.ts";
 import { runTenantBackupJob } from "./backup.ts";
 import { runTenantExportJob } from "./tenantExportJob.ts";
 import { runTenantRestoreJob } from "./tenantRestore.ts";
@@ -32,3 +35,38 @@ export const makeTenantJobHandlers = (
       : runTenantCutoverImportJob(db, job, now, options.authSecret);
   },
 });
+
+/**
+ * Remove the staged input of a finished job. Uploaded restore bundles and
+ * cutover archives are durable inputs, not artifacts; keeping them after the
+ * terminal result leaks tenant data into R2 indefinitely.
+ */
+export const cleanupTenantJobInputs = (
+  job: TenantJobRow,
+): Effect.Effect<void, never, R2> =>
+  Effect.gen(function* () {
+    const input = (job.input ?? {}) as {
+      readonly source?: unknown;
+      readonly inputKey?: unknown;
+      readonly action?: unknown;
+      readonly archiveKey?: unknown;
+    };
+
+    const key =
+      job.kind === "restore" && input.source === "upload" && typeof input.inputKey === "string"
+        ? input.inputKey
+        : job.kind === "cutover" &&
+            input.action === "import" &&
+            typeof input.archiveKey === "string"
+          ? input.archiveKey
+          : undefined;
+
+    if (!key) return;
+
+    const r2 = yield* R2;
+    yield* r2.delete(key).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("Could not remove a staged tenant job input", { jobId: job.id, error }),
+      ),
+    );
+  });

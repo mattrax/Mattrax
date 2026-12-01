@@ -72,6 +72,16 @@ export default function MigrationExportPage() {
   const [exporting, setExporting] = createSignal(false);
   const [exportProgress, setExportProgress] = createSignal<TenantJobInfo | null>(null);
   const [exportError, setExportError] = createSignal<unknown>();
+
+  let jobAbort: AbortController | undefined;
+  const beginJobPoll = () => {
+    jobAbort?.abort();
+    jobAbort = new AbortController();
+
+    return jobAbort.signal;
+  };
+
+  onCleanup(() => jobAbort?.abort());
   const [importOpen, setImportOpen] = createSignal(false);
   const [importFileName, setImportFileName] = createSignal("");
   const [importBundle, setImportBundle] = createSignal<TenantImportRequest | null>(null);
@@ -112,7 +122,12 @@ export default function MigrationExportPage() {
       const started = await enterprise.exportTenant(params.tenantId, {
         includeAudit: includeAudit(),
       });
-      const job = await pollTenantJob(params.tenantId ?? "", started.jobId, setExportProgress);
+      const job = await pollTenantJob(
+        params.tenantId ?? "",
+        started.jobId,
+        setExportProgress,
+        { signal: beginJobPoll() },
+      );
 
       if (job.status !== "succeeded")
         throw new Error(job.lastError ?? "The export did not complete.");

@@ -752,6 +752,7 @@ import { makeAbmStore, makeVppStore } from "@mattrax/enterprise-backend";
 import type { ScepCaState } from "@mattrax/enterprise-backend";
 import {
   backupRunFromRow,
+  cleanupTenantJobInputs,
   enqueueTenantBackup,
   findTenantJob,
   listTenantJobs as listTenantJobRuns,
@@ -762,6 +763,7 @@ import {
   setBackupRetention,
   deleteBackupRun,
   tenantJobInfo,
+  TenantJobConflict,
   BackupActionError,
 } from "@mattrax/enterprise-backend";
 
@@ -3697,6 +3699,7 @@ const createEnterpriseServiceImpl = ({
 
         yield* runTenantJob(db, jobId, {
           now: startedAt,
+          onTerminal: cleanupTenantJobInputs,
           handlers: makeTenantJobHandlers(db, startedAt, {
             authSecret,
             origin,
@@ -13185,7 +13188,14 @@ const createEnterpriseServiceImpl = ({
         const input = (row.input ?? {}) as { readonly action?: unknown };
         const cutover = row.kind === "cutover";
 
-        if ((row.kind === "export" || cutover) && !ctx.permissions.has("tenant.export"))
+        if (row.kind === "backup" && !ctx.permissions.has("backups.read"))
+          return yield* Effect.fail(
+            new EnterpriseForbidden({
+              message: "Your role cannot download tenant backups.",
+            }),
+          );
+
+        if (row.kind !== "backup" && !ctx.permissions.has("tenant.export"))
           return yield* Effect.fail(
             new EnterpriseForbidden({
               message: "Your role cannot download a tenant export.",
@@ -13197,8 +13207,14 @@ const createEnterpriseServiceImpl = ({
 
         const r2 = yield* R2Storage;
         const artifact = yield* readArtifact(r2, row.artifactKey).pipe(
-          Effect.mapError(
-            () => new EnterpriseR2InternalError({ message: "Could not read the job artifact" }),
+          Effect.mapError((cause) =>
+            cause._tag === "R2FileNotFound"
+              ? new EnterpriseNotFound({
+                  message: "The job artifact is no longer available",
+                })
+              : new EnterpriseR2InternalError({
+                  message: "Could not read the job artifact",
+                }),
           ),
         );
 
@@ -13232,8 +13248,12 @@ const createEnterpriseServiceImpl = ({
 
         const r2 = yield* R2Storage;
         const artifact = yield* readArtifact(r2, run.r2Key).pipe(
-          Effect.mapError(() =>
-            new EnterpriseR2InternalError({ message: "Could not read the backup" }),
+          Effect.mapError((cause) =>
+            cause._tag === "R2FileNotFound"
+              ? new EnterpriseR2FileNotFound({
+                  message: "The backup object is no longer available",
+                })
+              : new EnterpriseR2InternalError({ message: "Could not read the backup" }),
           ),
         );
 
@@ -13315,8 +13335,10 @@ const createEnterpriseServiceImpl = ({
             confirm: body.confirm ?? "",
           },
         }).pipe(
-          Effect.mapError(
-            () => new EnterpriseDbError({ message: "Could not queue the tenant restore" }),
+          Effect.mapError((cause) =>
+            cause instanceof TenantJobConflict
+              ? new EnterpriseConflict({ message: cause.message })
+              : new EnterpriseDbError({ message: "Could not queue the tenant restore" }),
           ),
         );
 
@@ -13515,8 +13537,15 @@ const createEnterpriseServiceImpl = ({
             confirm: payload.confirm ?? "",
           },
         }).pipe(
-          Effect.mapError(
-            () => new EnterpriseDbError({ message: "Could not queue the tenant restore" }),
+          // Rejecting a concurrent restore must not leave its staged bundle
+          // behind in object storage.
+          Effect.tapError(() =>
+            r2.delete(inputKey).pipe(Effect.catch(() => Effect.void)),
+          ),
+          Effect.mapError((cause) =>
+            cause instanceof TenantJobConflict
+              ? new EnterpriseConflict({ message: cause.message })
+              : new EnterpriseDbError({ message: "Could not queue the tenant restore" }),
           ),
         );
 
@@ -14327,7 +14356,9 @@ const createEnterpriseServiceImpl = ({
           Effect.mapError((cause) =>
             cause instanceof TenantCutoverError
               ? cutoverFailure(cause)
-              : new EnterpriseDbError({ message: "Could not queue the cutover import" }),
+              : cause instanceof TenantJobConflict
+                ? new EnterpriseConflict({ message: cause.message })
+                : new EnterpriseDbError({ message: "Could not queue the cutover import" }),
           ),
         );
 

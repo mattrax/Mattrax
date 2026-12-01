@@ -467,7 +467,9 @@ export const DISPATCH_DESCRIPTORS = {
   // tenant.export -------------------------------------------------
   exportTenant: tenant("tenant.export"),
   exportTenantCutover: tenant("tenant.export"),
-  downloadTenantJobArtifact: tenant("tenant.export"),
+  // The handler narrows this to backups.read for a backup job and
+  // tenant.export for an exported bundle/cutover archive.
+  downloadTenantJobArtifact: tenant("tenant.read"),
   getTenantCutoverPreflight: tenant("tenant.export"),
 
   // tenant.import -------------------------------------------------

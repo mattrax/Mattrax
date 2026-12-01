@@ -26,8 +26,13 @@ import {
   runRestoreStep,
 } from "./tenantRestoreApply.ts";
 import type { RestoreCursor } from "./tenantRestoreApply.ts";
-import { enqueueTenantJob } from "./jobs.ts";
-import type { TenantJobRow } from "./jobs.ts";
+import {
+  assertNoActiveTenantJob,
+  enqueueTenantJob,
+  updateTenantJobStep,
+  withTenantJobHeartbeat,
+} from "./jobs.ts";
+import type { TenantJobConflict, TenantJobRow } from "./jobs.ts";
 import type { EnterpriseDb, EnterpriseOrganization } from "../schema.ts";
 
 /** Restore obeys the same bundle size limit as a fresh import. */
@@ -860,7 +865,8 @@ export const validateTenantRestoreBundle = (
 /**
  * Restore one decoded bundle into its own tenant. A pinned snapshot is taken
  * first so the operator can restore the pre-restore state if the bundle turns
- * out to be the wrong one. The restore itself is a single transaction.
+ * out to be the wrong one. The restore then runs in chunked transactions; the
+ * HTTP path uses `runTenantRestoreJob` so a crash resumes from the cursor.
  */
 const restoreTenantFromText = (
   db: EnterpriseDb,
@@ -1059,8 +1065,10 @@ export type EnqueueTenantRestoreOptions = {
 export const enqueueTenantRestore = (
   db: EnterpriseDb,
   options: EnqueueTenantRestoreOptions,
-): Effect.Effect<{ jobId: string }, unknown> =>
+): Effect.Effect<{ jobId: string }, TenantJobConflict | unknown> =>
   Effect.gen(function* () {
+    yield* assertNoActiveTenantJob(db, options.organizationId, "restore");
+
     const job = yield* enqueueTenantJob(db, {
       ...(options.id === undefined ? {} : { id: options.id }),
       organizationId: options.organizationId,
@@ -1137,28 +1145,8 @@ export const runTenantRestoreJob = (
       storedCursor?.preRestoreBackupId ??
       null;
 
-    // The snapshot is the only irreversible side effect before the first data
-    // chunk; remember it across attempts so a crash does not create a second.
-    let preRestoreBackupId = storedPreRestoreBackupId;
-
-    if (!preRestoreBackupId) {
-      const snapshot = yield* runTenantBackup(db, organization.id, "manual", {
-        retention: "pinned",
-        actor,
-        now,
-      });
-
-      if (snapshot.status !== "succeeded")
-        throw new TenantRestoreError({
-          reason: "snapshot_failed",
-          message: `Could not take a pre-restore snapshot: ${
-            snapshot.error ?? "the backup run failed"
-          }`,
-        });
-
-      preRestoreBackupId = snapshot.id;
-    }
-
+    // Validate the source before the pinned snapshot: a missing backup id or a
+    // malformed uploaded bundle must not burn a retention-exempt snapshot.
     const text = input.source === "backup"
       ? (yield* readTenantBackup(db, organization.id, input.backupId ?? "")).text
       : yield* Effect.gen(function* () {
@@ -1185,56 +1173,76 @@ export const runTenantRestoreJob = (
         }),
       );
 
+    // The snapshot is the only irreversible side effect before the first data
+    // chunk; remember it across attempts so a crash does not create a second.
+    let preRestoreBackupId = storedPreRestoreBackupId;
+
+    if (!preRestoreBackupId) {
+      const snapshot = yield* withTenantJobHeartbeat(
+        db,
+        job,
+        runTenantBackup(db, organization.id, "manual", {
+          retention: "pinned",
+          actor,
+          now,
+        }),
+      );
+
+      if (snapshot.status !== "succeeded")
+        throw new TenantRestoreError({
+          reason: "snapshot_failed",
+          message: `Could not take a pre-restore snapshot: ${
+            snapshot.error ?? "the backup run failed"
+          }`,
+        });
+
+      preRestoreBackupId = snapshot.id;
+    }
+
     const seed = job.id;
     const context = { organization, bundle, actor, timestamp: now, seed };
     let cursor = storedCursor ?? initialRestoreCursor(preRestoreBackupId);
 
     // Persist the prepared state before the first write chunk: the snapshot id
     // must survive a crash even if the process dies during `reset`.
-    yield* db
-      .update(schema.tenantJob)
-      .set({
-        cursor: {
-          phase: "restore",
-          offset: 0,
-          parts: 0,
-          bytes: 0,
-          state: { restore: cursor, preRestoreBackupId },
-        },
-        progress: {
-          phase: cursor.phase,
-          processed: 0,
-          total: restoreKeyTotal(bundle),
-          updatedAt: now.toISOString(),
-        },
-        updatedAt: now,
-      })
-      .where(eq(schema.tenantJob.id, job.id));
+    yield* updateTenantJobStep(
+      db,
+      job,
+      {
+        phase: "restore",
+        offset: 0,
+        parts: 0,
+        bytes: 0,
+        state: { restore: cursor },
+      },
+      { phase: cursor.phase, processed: 0, total: restoreKeyTotal(bundle) },
+      now,
+    );
 
     for (;;) {
       const step = yield* db.transaction((tx) =>
         Effect.gen(function* () {
           const value = yield* runRestoreStep(tx, context, cursor);
 
-          yield* tx
-            .update(schema.tenantJob)
-            .set({
-              cursor: {
-                phase: "restore",
-                offset: value.cursor.offset,
-                parts: 0,
-                bytes: 0,
-                state: { restore: value.cursor, preRestoreBackupId },
-              },
-              progress: {
-                phase: value.cursor.phase,
-                processed: value.cursor.offset,
-                total: restoreKeyTotal(bundle),
-                updatedAt: now.toISOString(),
-              },
-              updatedAt: now,
-            })
-            .where(eq(schema.tenantJob.id, job.id));
+          // The row write is fenced on this worker's claim and shares the
+          // chunk's transaction, so a superseded worker rolls its data back.
+          yield* updateTenantJobStep(
+            tx,
+            job,
+            {
+              phase: "restore",
+              offset: value.cursor.offset,
+              parts: 0,
+              bytes: 0,
+              state: { restore: value.cursor },
+            },
+            {
+              phase: value.cursor.phase,
+              processed: value.cursor.offset,
+              total: restoreKeyTotal(bundle),
+            },
+            now,
+          );
 
           return value;
         }),

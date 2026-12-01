@@ -20,6 +20,8 @@ export type ExportWriteState = {
   readonly bytes: number;
   /** True before the first property (the header) has been written. */
   readonly first: boolean;
+  /** True once the current array has at least one element. */
+  readonly itemsWritten: boolean;
   readonly processed: number;
   readonly filename: string;
 };
@@ -41,6 +43,7 @@ export const initialExportWriteState = (
   parts: 0,
   bytes: 0,
   first: true,
+  itemsWritten: false,
   processed: 0,
   filename,
 });
@@ -54,6 +57,10 @@ const nextSection = (section: ExportSection): ExportSection | null =>
  * Serialise one bounded page and append it as an R2 part. The caller commits
  * the returned state to the job row before the next step, so a crash resumes
  * at the last fully written part rather than re-reading the tenant.
+ *
+ * Pages of one array must be separated by a comma. `itemsWritten` tracks
+ * whether the current array already has an element, including after a page
+ * that legitimately produced no rows but had a next offset.
  */
 export const writeExportStep = (
   db: EnterpriseDb,
@@ -63,15 +70,33 @@ export const writeExportStep = (
   prefix: string,
   state: ExportWriteState,
   now: Date,
+  maxBytes?: number,
 ): Effect.Effect<ExportWriteStep, unknown> =>
   Effect.gen(function* () {
-    const append = (text: string, next: ExportSection, offset: number) =>
+    const assertSize = (bytes: number) =>
+      maxBytes !== undefined && bytes > maxBytes
+        ? Effect.fail(
+            new Error(
+              `The export exceeded the ${Math.floor(maxBytes / 1024 / 1024)} MB restore limit. Reduce the tenant or split the export.`,
+            ),
+          )
+        : Effect.void;
+
+    /** Write a part and move to a new section or offset. */
+    const commitText = (
+      text: string,
+      next: ExportSection,
+      offset: number,
+      itemsWritten: boolean,
+      processed: number,
+    ) =>
       Effect.gen(function* () {
         const key = artifactPartKey(prefix, state.parts);
-
-        yield* putArtifactPart(r2, key, text);
-
         const written = new TextEncoder().encode(text).byteLength;
+        const bytes = state.bytes + written;
+
+        yield* assertSize(bytes);
+        yield* putArtifactPart(r2, key, text);
 
         return {
           done: false as const,
@@ -79,21 +104,43 @@ export const writeExportStep = (
             ...state,
             section: next,
             offset,
+            itemsWritten,
             parts: state.parts + 1,
-            bytes: state.bytes + written,
+            bytes,
+            processed: state.processed + processed,
           },
           written,
         } satisfies ExportWriteStep;
       });
 
+    /** Advance without writing a part (a page that produced no rows). */
+    const skipPage = (
+      next: ExportSection,
+      offset: number,
+      itemsWritten: boolean,
+      processed: number,
+    ) =>
+      Effect.succeed({
+        done: false,
+        state: {
+          ...state,
+          section: next,
+          offset,
+          itemsWritten,
+          processed: state.processed + processed,
+        },
+        written: 0,
+      } satisfies ExportWriteStep);
+
     const finish = (text: string, processed: number) =>
       Effect.gen(function* () {
         const key = artifactPartKey(prefix, state.parts);
-
-        yield* putArtifactPart(r2, key, text);
-
         const written = new TextEncoder().encode(text).byteLength;
         const bytes = state.bytes + written;
+
+        yield* assertSize(bytes);
+        yield* putArtifactPart(r2, key, text);
+
         const parts = Array.from({ length: state.parts + 1 }, (_, index) =>
           artifactPartKey(prefix, index),
         );
@@ -125,24 +172,22 @@ export const writeExportStep = (
         now.toISOString(),
       )},"tenant":${JSON.stringify(exportProfile(organization))}`;
 
-      return yield* append(text, "members", 0).pipe(
+      return yield* commitText(text, "members", 0, false, 0).pipe(
         Effect.map((step) => ({ ...step, state: { ...step.state, first: false } })),
       );
     }
 
     if (state.section === "auditTruncated") {
       if (!options.includeAudit)
-        return {
-          done: false,
-          state: { ...state, section: "auditLog", offset: 0 },
-          written: 0,
-        } satisfies ExportWriteStep;
+        return yield* skipPage("auditLog", 0, false, 0);
 
       const page = yield* readExportSectionPage(db, organization, "auditTruncated", 0, options);
 
-      return yield* append(
+      return yield* commitText(
         `,"auditTruncated":${JSON.stringify(Boolean(page.items[0]))}`,
         "auditLog",
+        0,
+        false,
         0,
       );
     }
@@ -165,78 +210,58 @@ export const writeExportStep = (
 
       if (item === undefined) {
         if (!after) return yield* finish("}", 0);
-
-        return {
-          done: false,
-          state: { ...state, section: after, offset: 0 },
-          written: 0,
-        } satisfies ExportWriteStep;
+        return yield* skipPage(after, 0, false, 0);
       }
 
-      if (!after) return yield* finish(`${state.first ? "" : ","}"enrollment":${JSON.stringify(item)}}`, 1);
+      const text = `${state.first ? "" : ","}"enrollment":${JSON.stringify(item)}`;
 
-      return yield* append(
-        `${state.first ? "" : ","}"enrollment":${JSON.stringify(item)}`,
-        after,
-        0,
-      ).pipe(Effect.map((step) => ({ ...step, state: { ...step.state, first: false } })));
+      if (!after) return yield* finish(`${text}}`, 1);
+
+      return yield* commitText(text, after, 0, false, 1).pipe(
+        Effect.map((step) => ({ ...step, state: { ...step.state, first: false } })),
+      );
     }
 
     const prefixText = state.offset === 0 ? `${state.first ? "" : ","}"${key}":[` : "";
-
-    if (page.items.length === 0 && state.offset === 0) {
-      const text = `${prefixText}]`;
-      const after = nextSection(state.section);
-
-      // An empty last section still has to close the object; otherwise the
-      // cursor would advance to a section that does not exist and loop.
-      if (!after) return yield* finish(`${text}}`, 0);
-
-      return yield* append(text, after, 0).pipe(
-        Effect.map((step) => ({
-          ...step,
-          state: { ...step.state, first: false },
-        })),
-      );
-    }
-
+    const separator = state.itemsWritten ? "," : "";
     const items = page.items.map((item) => JSON.stringify(item)).join(",");
 
-    // The last page arrives at the end of the section. When that section is the
-    // last one, close the object and write the manifest in the same step.
-    const after = page.next === null ? nextSection(state.section) : null;
+    if (page.items.length === 0) {
+      const after = nextSection(state.section);
 
-    if (after !== null) {
-      const text = `${prefixText}${items}]`;
+      if (page.next !== null) {
+        // An empty page is not the end of the section. Write the opener once,
+        // then advance without closing the array.
+        if (state.offset === 0)
+          return yield* commitText(prefixText, state.section, page.next, false, 0).pipe(
+            Effect.map((step) => ({ ...step, state: { ...step.state, first: false } })),
+          );
 
-      return yield* append(text, after, 0).pipe(
-        Effect.map((step) => ({
-          ...step,
-          state: {
-            ...step.state,
-            first: false,
-            processed: state.processed + page.items.length,
-          },
-        })),
+        return yield* skipPage(state.section, page.next, state.itemsWritten, 0);
+      }
+
+      const closing = `${prefixText}]`;
+
+      if (!after) return yield* finish(`${closing}}`, 0);
+
+      return yield* commitText(closing, after, 0, false, 0).pipe(
+        Effect.map((step) => ({ ...step, state: { ...step.state, first: false } })),
       );
     }
 
-    // A page that is not the last one.
-    if (page.next !== null) {
-      const text = `${prefixText}${items}`;
+    const body = `${prefixText}${separator}${items}`;
 
-      return yield* append(text, state.section, page.next).pipe(
-        Effect.map((step) => ({
-          ...step,
-          state: {
-            ...step.state,
-            first: false,
-            processed: state.processed + page.items.length,
-          },
-        })),
+    if (page.next === null) {
+      const after = nextSection(state.section);
+
+      if (!after) return yield* finish(`${body}]}`, page.items.length);
+
+      return yield* commitText(`${body}]`, after, 0, false, page.items.length).pipe(
+        Effect.map((step) => ({ ...step, state: { ...step.state, first: false } })),
       );
     }
 
-    // End of the final section: close the JSON object and write the manifest.
-    return yield* finish(`${prefixText}${items}]}`, page.items.length);
+    return yield* commitText(body, state.section, page.next, true, page.items.length).pipe(
+      Effect.map((step) => ({ ...step, state: { ...step.state, first: false } })),
+    );
   });

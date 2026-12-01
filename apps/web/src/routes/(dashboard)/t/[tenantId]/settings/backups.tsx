@@ -8,7 +8,7 @@ import type {
   TenantImportRequest,
   TenantJobInfo,
 } from "@mattrax/enterprise-domain/client";
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { ErrorText, Panel, QueryError } from "~/components/mdm/common";
 import TimeHoverCard from "~/components/time-hover-card";
 import { Button } from "@mattrax/ui";
@@ -272,6 +272,16 @@ export default function BackupsSettingsPage() {
   const [backupActionError, setBackupActionError] = createSignal<unknown>(null);
   const [backupProgress, setBackupProgress] = createSignal<TenantJobInfo | null>(null);
 
+  let jobAbort: AbortController | undefined;
+  const beginJobPoll = () => {
+    jobAbort?.abort();
+    jobAbort = new AbortController();
+
+    return jobAbort.signal;
+  };
+
+  onCleanup(() => jobAbort?.abort());
+
   const backupNow = useMutation(() => ({
     meta: { inlineError: true },
     mutationFn: async () => {
@@ -279,7 +289,12 @@ export default function BackupsSettingsPage() {
       const run = await enterprise.runTenantBackup(params.tenantId);
 
       if (run.jobId) {
-        const job = await pollTenantJob(params.tenantId ?? "", run.jobId, setBackupProgress);
+        const job = await pollTenantJob(
+          params.tenantId ?? "",
+          run.jobId,
+          setBackupProgress,
+          { signal: beginJobPoll() },
+        );
 
         if (job.status !== "succeeded")
           throw new Error(job.lastError ?? "The backup did not complete.");
@@ -388,7 +403,12 @@ export default function BackupsSettingsPage() {
         input.bundle,
         input.confirm,
       );
-      const job = await pollTenantJob(params.tenantId ?? "", started.jobId, setRestoreProgress);
+      const job = await pollTenantJob(
+        params.tenantId ?? "",
+        started.jobId,
+        setRestoreProgress,
+        { signal: beginJobPoll() },
+      );
 
       if (job.status !== "succeeded")
         throw new Error(job.lastError ?? "The restore did not complete.");

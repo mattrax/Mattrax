@@ -901,9 +901,14 @@ export {
 } from "./Tenant/tenantRestore.ts";
 
 export {
+  assertNoActiveTenantJob,
   claimTenantJob,
   completeTenantJob,
   describeJobError,
+  heartbeatTenantJob,
+  TenantJobClaimLost,
+  TenantJobConflict,
+  withTenantJobHeartbeat,
   enqueueTenantJob,
   failTenantJobAttempt,
   findTenantJob,
@@ -919,6 +924,8 @@ export {
 
 export type {
   EnqueueTenantJobInput,
+  TenantJobClaim,
+  TenantJobDb,
   TenantJobHandler,
   TenantJobHandlers,
   TenantJobRow,
@@ -926,7 +933,7 @@ export type {
   TenantJobSweepResult as TenantJobSweepCoreResult,
 } from "./Tenant/jobs.ts";
 
-export { makeTenantJobHandlers } from "./Tenant/jobHandlers.ts";
+export { cleanupTenantJobInputs, makeTenantJobHandlers } from "./Tenant/jobHandlers.ts";
 
 export { enqueueTenantBackup, runTenantBackupJob } from "./Tenant/backup.ts";
 

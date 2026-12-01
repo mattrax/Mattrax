@@ -1,6 +1,6 @@
 import { Effect } from "effect";
 import { Db, R2 } from "@mattrax/enterprise-core";
-import { makeTenantJobHandlers } from "../jobHandlers.ts";
+import { cleanupTenantJobInputs, makeTenantJobHandlers } from "../jobHandlers.ts";
 import { runTenantJobSweep as runTenantJobSweepCore } from "../jobs.ts";
 
 export type TenantJobSweepOptions = {
@@ -36,6 +36,7 @@ export const runTenantJobSweep = (
 
     const result = yield* runTenantJobSweepCore(db, {
       now,
+      onTerminal: cleanupTenantJobInputs,
       handlers: makeTenantJobHandlers(db, now, { authSecret: options.authSecret }),
       maxJobs: options.tenantJobBatch,
       concurrency: options.tenantJobConcurrency,

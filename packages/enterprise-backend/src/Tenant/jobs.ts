@@ -1,6 +1,6 @@
 import { AuditId, JobId } from "@mattrax/crypto";
-import { Cause, Effect, Schema } from "effect";
-import { and, asc, eq, lt, lte } from "drizzle-orm";
+import { Cause, Data, Effect, Fiber, Schema } from "effect";
+import { and, asc, desc, eq, inArray, lt, lte } from "drizzle-orm";
 import type { R2 } from "@mattrax/enterprise-core";
 import { schema } from "@mattrax/enterprise-core";
 import type {
@@ -15,6 +15,55 @@ import type { EnterpriseDb } from "../schema.ts";
 
 /** A row claimed by a background worker. */
 export type TenantJobRow = typeof schema.tenantJob.$inferSelect;
+
+/** A database handle that can write job state (a pool or one transaction). */
+export type TenantJobDb = Pick<EnterpriseDb, "select" | "insert" | "update" | "delete">;
+
+/** The worker that owns a claim. */
+export type TenantJobClaim = Pick<TenantJobRow, "id" | "claims">;
+
+/**
+ * The worker no longer owns the row: the sweep requeued it or another worker
+ * claimed it. The runner stops without failing or completing the job.
+ */
+export class TenantJobClaimLost extends Data.TaggedError("TenantJobClaimLost")<
+  Record<never, never>
+> {}
+
+/** Another non-terminal job of the same kind already owns this tenant. */
+export class TenantJobConflict extends Data.TaggedError("TenantJobConflict")<{
+  readonly message: string;
+}> {}
+
+/**
+ * Refuse a mutating transfer while a previous one is queued or running. Two
+ * restore/cutover jobs would interleave `reset` with inserts from the other.
+ */
+export const assertNoActiveTenantJob = (
+  db: TenantJobDb,
+  organizationId: string,
+  kind: TenantJobKind,
+): Effect.Effect<void, TenantJobConflict | unknown> =>
+  Effect.gen(function* () {
+    const rows = yield* db
+      .select({ id: schema.tenantJob.id })
+      .from(schema.tenantJob)
+      .where(
+        and(
+          eq(schema.tenantJob.organizationId, organizationId),
+          eq(schema.tenantJob.kind, kind),
+          inArray(schema.tenantJob.status, ["queued", "running"]),
+        ),
+      )
+      .limit(1);
+
+    if (rows.length > 0)
+      return yield* Effect.fail(
+        new TenantJobConflict({
+          message: `A ${kind} job is already running for this tenant. Wait for it to finish or fail before starting another.`,
+        }),
+      );
+  });
 
 /** Total attempts (including the first) before a job is terminally failed. */
 export const TENANT_JOB_MAX_ATTEMPTS = 5;
@@ -82,7 +131,7 @@ export type EnqueueTenantJobInput = {
 
 /** Insert a queued job and return its row. The row is the durable queue entry. */
 export const enqueueTenantJob = (
-  db: EnterpriseDb,
+  db: TenantJobDb,
   input: EnqueueTenantJobInput,
 ): Effect.Effect<TenantJobRow, unknown> =>
   Effect.gen(function* () {
@@ -153,7 +202,7 @@ export const listTenantJobs = (
           )
         : eq(schema.tenantJob.organizationId, organizationId),
     )
-    .orderBy(asc(schema.tenantJob.createdAt))
+    .orderBy(desc(schema.tenantJob.createdAt))
     .limit(Math.max(1, Math.min(options.limit ?? 20, 100)));
 
 export type JobAuditActor = {
@@ -162,7 +211,7 @@ export type JobAuditActor = {
 };
 
 const recordAudit = (
-  db: EnterpriseDb,
+  db: TenantJobDb,
   job: TenantJobRow,
   action: string,
   metadata: Record<string, Schema.Json>,
@@ -247,11 +296,12 @@ export const claimTenantJob = (
       .update(schema.tenantJob)
       .set({
         status: "running",
-        // The conditional status check makes this read-modify-write safe: a
-        // competing claim updates the status first, so our update affects no
-        // rows. Using the value we read also keeps the row JSON-safe.
-        attempts: (Number(current.attempts) || 0) + 1,
+        // `claims` is the fencing token. It is deliberately separate from the
+        // failure budget: an interrupted run increments claims without
+        // consuming an attempt.
+        claims: (Number(current.claims) || 0) + 1,
         startedAt: current.startedAt ?? now,
+        completedAt: null,
         updatedAt: now,
         nextAttemptAt: now,
       })
@@ -274,29 +324,73 @@ export const claimTenantJob = (
     return row ?? null;
   });
 
+const fencedWhere = (claim: TenantJobClaim) =>
+  and(
+    eq(schema.tenantJob.id, claim.id),
+    eq(schema.tenantJob.status, "running"),
+    eq(schema.tenantJob.claims, claim.claims),
+  );
+
+/** Update the resume checkpoint, but only while this worker owns the claim. */
 export const updateTenantJobStep = (
-  db: EnterpriseDb,
-  id: string,
+  db: TenantJobDb,
+  claim: TenantJobClaim,
   cursor: TenantJobCursor,
   progress: TenantJobProgress,
   now: Date,
+): Effect.Effect<void, TenantJobClaimLost | unknown> =>
+  Effect.gen(function* () {
+    const updated = yield* db
+      .update(schema.tenantJob)
+      .set({ cursor, progress: { ...progress, updatedAt: now.toISOString() }, updatedAt: now })
+      .where(fencedWhere(claim));
+
+    if (updated.affectedRows === 0) return yield* Effect.fail(new TenantJobClaimLost());
+  });
+
+/** Extend the lease during a long single call (snapshot, archive build). */
+export const heartbeatTenantJob = (
+  db: TenantJobDb,
+  claim: TenantJobClaim,
+  now: Date = new Date(),
 ): Effect.Effect<void, unknown> =>
   Effect.gen(function* () {
     yield* db
       .update(schema.tenantJob)
-      .set({ cursor, progress: { ...progress, updatedAt: now.toISOString() }, updatedAt: now })
-      .where(eq(schema.tenantJob.id, id));
+      .set({ updatedAt: now })
+      .where(fencedWhere(claim));
+  });
+
+/**
+ * Run a long effect while extending the job lease. The run loop itself writes
+ * a heartbeat after every chunk; this covers a single call that can take
+ * minutes (pre-restore snapshot, cutover archive encryption).
+ */
+export const withTenantJobHeartbeat = <A, E, R>(
+  db: TenantJobDb,
+  claim: TenantJobClaim,
+  effect: Effect.Effect<A, E, R>,
+  intervalMs = 30_000,
+): Effect.Effect<A, E, R> =>
+  Effect.gen(function* () {
+    const fiber = yield* Effect.forkChild(
+      Effect.forever(
+        Effect.sleep(intervalMs).pipe(Effect.andThen(heartbeatTenantJob(db, claim))),
+      ),
+    );
+
+    return yield* Effect.ensuring(effect, Fiber.interrupt(fiber));
   });
 
 export const completeTenantJob = (
-  db: EnterpriseDb,
-  id: string,
+  db: TenantJobDb,
+  claim: TenantJobClaim,
   result: unknown,
   artifactKey: string | null,
   now: Date,
-): Effect.Effect<void, unknown> =>
+): Effect.Effect<void, TenantJobClaimLost | unknown> =>
   Effect.gen(function* () {
-    yield* db
+    const updated = yield* db
       .update(schema.tenantJob)
       .set({
         status: "succeeded",
@@ -306,7 +400,9 @@ export const completeTenantJob = (
         completedAt: now,
         updatedAt: now,
       })
-      .where(eq(schema.tenantJob.id, id));
+      .where(fencedWhere(claim));
+
+    if (updated.affectedRows === 0) return yield* Effect.fail(new TenantJobClaimLost());
   });
 
 /**
@@ -316,30 +412,33 @@ export const completeTenantJob = (
  * `failed`.
  */
 export const failTenantJobAttempt = (
-  db: EnterpriseDb,
+  db: TenantJobDb,
   job: TenantJobRow,
   error: unknown,
   now: Date,
-): Effect.Effect<TenantJobRow, unknown> =>
+): Effect.Effect<TenantJobRow | null, unknown> =>
   Effect.gen(function* () {
     const lastError = describeJobError(error);
     // A row written by an older runner may not have an attempt count; treat it
-    // as the first attempt rather than producing an invalid backoff date.
-    const attempts = Number.isFinite(job.attempts) ? job.attempts : 1;
+    // as the first failed attempt rather than producing an invalid backoff.
+    const attempts = (Number.isFinite(job.attempts) ? job.attempts : 0) + 1;
     const terminal = attempts >= TENANT_JOB_MAX_ATTEMPTS;
     const status: TenantJobStatus = terminal ? "failed" : "queued";
     const nextAttemptAt = terminal ? now : new Date(now.getTime() + retryDelayMs(attempts));
 
-    yield* db
+    const updated = yield* db
       .update(schema.tenantJob)
       .set({
         status,
+        attempts,
         lastError,
         completedAt: terminal ? now : null,
         nextAttemptAt,
         updatedAt: now,
       })
-      .where(eq(schema.tenantJob.id, job.id));
+      .where(fencedWhere(job));
+
+    if (updated.affectedRows === 0) return null;
 
     yield* recordAudit(db, job, auditAction(job, "failed"), {
       lastError,
@@ -347,7 +446,7 @@ export const failTenantJobAttempt = (
       nextAttemptAt: nextAttemptAt.toISOString(),
     });
 
-    return { ...job, status, lastError, completedAt: terminal ? now : null, nextAttemptAt };
+    return { ...job, status, attempts, lastError, completedAt: terminal ? now : null, nextAttemptAt };
   });
 
 export type TenantJobHandler = (job: TenantJobRow) => Effect.Effect<unknown, unknown, R2>;
@@ -357,6 +456,8 @@ export type TenantJobHandlers = Partial<Record<TenantJobKind, TenantJobHandler>>
 export type TenantJobRunOptions = {
   readonly handlers: TenantJobHandlers;
   readonly now?: Date;
+  /** Best-effort cleanup after a success or terminal failure. */
+  readonly onTerminal?: (job: TenantJobRow) => Effect.Effect<void, unknown, R2>;
 };
 
 /**
@@ -397,17 +498,51 @@ export const runTenantJob = (
       ),
     );
 
-    if (!outcome.ok) return yield* failTenantJobAttempt(db, job, outcome.error, now);
+    if (!outcome.ok) {
+      if (
+        outcome.error instanceof TenantJobClaimLost ||
+        (typeof outcome.error === "object" &&
+          outcome.error !== null &&
+          "_tag" in outcome.error &&
+          outcome.error._tag === "TenantJobClaimLost")
+      )
+        return null;
+
+      const failed = yield* failTenantJobAttempt(db, job, outcome.error, now);
+
+      if (failed?.status === "failed" && options.onTerminal)
+        yield* options.onTerminal(failed).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("Tenant job terminal cleanup failed", { jobId: job.id, error }),
+          ),
+        );
+
+      return failed;
+    }
 
     const artifactKey = (outcome.result as { readonly artifactKey?: unknown })?.artifactKey;
 
-    yield* completeTenantJob(
+    const completed = yield* completeTenantJob(
       db,
-      job.id,
+      job,
       outcome.result,
       typeof artifactKey === "string" ? artifactKey : null,
       now,
+    ).pipe(
+      Effect.match({
+        onFailure: () => false,
+        onSuccess: () => true,
+      }),
     );
+
+    if (!completed) return null;
+
+    if (options.onTerminal)
+      yield* options.onTerminal(job).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("Tenant job terminal cleanup failed", { jobId: job.id, error }),
+        ),
+      );
 
     yield* recordAudit(db, job, auditAction(job, "succeeded"), {
       // The result is a JSON-shaped summary; normalise it so a Date or other
@@ -460,8 +595,16 @@ export const runTenantJobSweep = (
       .limit(TENANT_JOB_SWEEP_BATCH);
 
     for (const job of stale) {
+      // The predicate is the lease: a worker that completed or heartbeated
+      // between the select and this update must not be resurrected.
+      const lease = and(
+        eq(schema.tenantJob.id, job.id),
+        eq(schema.tenantJob.status, "running"),
+        lt(schema.tenantJob.updatedAt, cutoff),
+      );
+
       if (job.attempts >= TENANT_JOB_MAX_ATTEMPTS) {
-        yield* db
+        const updated = yield* db
           .update(schema.tenantJob)
           .set({
             status: "failed",
@@ -469,7 +612,9 @@ export const runTenantJobSweep = (
             completedAt: now,
             updatedAt: now,
           })
-          .where(eq(schema.tenantJob.id, job.id));
+          .where(lease);
+
+        if (updated.affectedRows === 0) continue;
 
         yield* recordAudit(db, job, auditAction(job, "failed"), {
           lastError: "The job stopped responding before it completed.",
@@ -477,7 +622,7 @@ export const runTenantJobSweep = (
         });
         recovered++;
       } else {
-        yield* db
+        const updated = yield* db
           .update(schema.tenantJob)
           .set({
             status: "queued",
@@ -485,7 +630,10 @@ export const runTenantJobSweep = (
             nextAttemptAt: now,
             updatedAt: now,
           })
-          .where(eq(schema.tenantJob.id, job.id));
+          .where(lease);
+
+        if (updated.affectedRows === 0) continue;
+
         recovered++;
         retried++;
       }

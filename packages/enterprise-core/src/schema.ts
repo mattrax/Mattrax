@@ -2276,8 +2276,14 @@ export const tenantJob = mysqlTable(
     })
       .notNull()
       .default("queued"),
-    /** Claim count; bounded by `TENANT_JOB_MAX_ATTEMPTS`. */
+    /** Failure count; bounded by `TENANT_JOB_MAX_ATTEMPTS`. */
     attempts: int("attempts").notNull().default(0),
+    /**
+     * Claim/resume counter. Every claim increments it and it is the fencing
+     * token for writes, so an interrupted run does not consume the failure
+     * budget and a superseded worker cannot commit.
+     */
+    claims: int("claims").notNull().default(0),
     /** Kind-specific parameters captured when the job was queued. */
     input: json("input"),
     /** Resume checkpoint. Never contains secrets: only phases, offsets and ids. */

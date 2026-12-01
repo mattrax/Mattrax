@@ -7,7 +7,7 @@ import { artifactManifestKey, deleteArtifact, readArtifact } from "./artifact.ts
 import { initialExportWriteState, writeExportStep } from "./tenantExportWriter.ts";
 import type { ExportWriteState } from "./tenantExportWriter.ts";
 import { exportTotals } from "./tenantExportStream.ts";
-import { enqueueTenantJob, runTenantJob } from "./jobs.ts";
+import { enqueueTenantJob, runTenantJob, updateTenantJobStep } from "./jobs.ts";
 import type { TenantJobRow } from "./jobs.ts";
 import type { EnterpriseDb, EnterpriseOrganization } from "../schema.ts";
 
@@ -482,21 +482,18 @@ export const runTenantBackupJob = (
       now,
       ...(cursorState ? { state: cursorState } : {}),
       onStep: (state) =>
-        Effect.gen(function* () {
-          yield* db
-            .update(schema.tenantJob)
-            .set({
-              cursor: { phase: "export", parts: state.parts, bytes: state.bytes, state: { export: state } },
-              progress: {
-                phase: state.section,
-                processed: state.processed,
-                total: totals.total,
-                updatedAt: now.toISOString(),
-              },
-              updatedAt: now,
-            })
-            .where(eq(schema.tenantJob.id, job.id));
-        }),
+        updateTenantJobStep(
+          db,
+          job,
+          {
+            phase: "export",
+            parts: state.parts,
+            bytes: state.bytes,
+            state: { export: state },
+          },
+          { phase: state.section, processed: state.processed, total: totals.total },
+          now,
+        ),
     }).pipe(
       Effect.tapError((error) => markRunFailed(db, run.id, describeBackupError(error), now)),
     );
@@ -636,18 +633,41 @@ export const runScheduledBackups = (
   Effect.gen(function* () {
     const now = options.now ?? new Date();
     // A killed isolate can leave a run stuck in `running` forever, which makes
-    // the dashboard claim a backup is still in progress. Reconcile old rows.
+    // the dashboard claim a backup is still in progress. Reconcile old rows
+    // only when no durable job still owns the run: a genuinely streaming
+    // backup must not be failed under it.
     const runningCutoff = new Date(now.getTime() - 2 * 60 * 60 * 1000);
-    yield* db
-      .update(schema.backupRun)
-      .set({
-        status: "failed",
-        completedAt: now,
-        error: "Backup was interrupted before it completed.",
-      })
+    const activeJobs = yield* db
+      .select({ subjectId: schema.tenantJob.subjectId })
+      .from(schema.tenantJob)
+      .where(
+        and(
+          eq(schema.tenantJob.kind, "backup"),
+          inArray(schema.tenantJob.status, ["queued", "running"]),
+        ),
+      );
+    const activeRunIds = new Set(
+      activeJobs.flatMap((job) => (job.subjectId ? [job.subjectId] : [])),
+    );
+    const staleRuns = yield* db
+      .select({ id: schema.backupRun.id })
+      .from(schema.backupRun)
       .where(
         and(eq(schema.backupRun.status, "running"), lt(schema.backupRun.startedAt, runningCutoff)),
       );
+
+    for (const run of staleRuns) {
+      if (activeRunIds.has(run.id)) continue;
+
+      yield* db
+        .update(schema.backupRun)
+        .set({
+          status: "failed",
+          completedAt: now,
+          error: "Backup was interrupted before it completed.",
+        })
+        .where(eq(schema.backupRun.id, run.id));
+    }
 
     const organizations = yield* db
       .select({ id: schema.organization.id })

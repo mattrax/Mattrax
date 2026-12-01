@@ -203,9 +203,17 @@ export const exportTotals = (
     };
   });
 
-const pageOf = <T>(rows: ReadonlyArray<T>, offset: number, limit: number): ExportPage => ({
-  items: rows,
-  next: rows.length < limit ? null : offset + rows.length,
+const pageOf = <T>(
+  items: ReadonlyArray<T>,
+  offset: number,
+  rawRows: number,
+  limit: number,
+): ExportPage => ({
+  items,
+  // The next offset is driven by the raw rows read, never by the filtered
+  // items. A page can legitimately yield fewer elements (or none) while more
+  // source rows remain.
+  next: rawRows < limit ? null : offset + rawRows,
 });
 
 const allIds = <T extends { id: string }>(rows: ReadonlyArray<T>): Set<string> =>
@@ -327,7 +335,7 @@ export const readExportSectionPage = (
         ];
       });
 
-      return pageOf(items, offset, pageSize);
+      return pageOf(items, offset, rows.length, pageSize);
     }
 
     if (section === "groups") {
@@ -427,7 +435,7 @@ export const readExportSectionPage = (
           .map((link) => link.policyId),
       }));
 
-      return pageOf(items, offset, pageSize);
+      return pageOf(items, offset, rows.length, pageSize);
     }
 
     if (section === "policies") {
@@ -477,7 +485,7 @@ export const readExportSectionPage = (
         };
       });
 
-      return pageOf(items, offset, pageSize);
+      return pageOf(items, offset, rows.length, pageSize);
     }
 
     if (section === "applications") {
@@ -562,7 +570,7 @@ export const readExportSectionPage = (
           .map((link) => link.groupId),
       }));
 
-      return pageOf(items, offset, pageSize);
+      return pageOf(items, offset, rows.length, pageSize);
     }
 
     if (section === "deviceAssignments") {
@@ -614,7 +622,7 @@ export const readExportSectionPage = (
         ];
       });
 
-      return pageOf(items, offset, pageSize);
+      return pageOf(items, offset, devices.length, pageSize);
     }
 
     if (section === "directoryUsers") {
@@ -643,7 +651,7 @@ export const readExportSectionPage = (
         }),
       );
 
-      return pageOf(items, offset, pageSize);
+      return pageOf(items, offset, rows.length, pageSize);
     }
 
     if (section === "userAssignments") {
@@ -679,7 +687,7 @@ export const readExportSectionPage = (
         ];
       });
 
-      return pageOf(items, offset, pageSize);
+      return pageOf(items, offset, users.length, pageSize);
     }
 
     if (section === "userGroupAssignments") {
@@ -715,7 +723,7 @@ export const readExportSectionPage = (
         ];
       });
 
-      return pageOf(items, offset, pageSize);
+      return pageOf(items, offset, groups.length, pageSize);
     }
 
     if (section === "enrollment") {
@@ -763,7 +771,7 @@ export const readExportSectionPage = (
           row.consumedDeviceId && deviceIds.has(row.consumedDeviceId) ? row.consumedDeviceId : null,
       }));
 
-      return pageOf(items, offset, pageSize);
+      return pageOf(items, offset, rows.length, pageSize);
     }
 
     if (section === "scepCertificates") {
@@ -788,19 +796,20 @@ export const readExportSectionPage = (
         createdAt: iso(row.createdAt),
       }));
 
-      return pageOf(items, offset, pageSize);
+      return pageOf(items, offset, rows.length, pageSize);
     }
 
     if (section === "auditLog") {
       if (!options.includeAudit || offset >= TENANT_EXPORT_MAX_ROWS)
         return { items: [], next: null };
 
+      const queryLimit = Math.min(pageSize, TENANT_EXPORT_MAX_ROWS - offset);
       const rows = yield* db
         .select()
         .from(schema.auditLog)
         .where(eq(schema.auditLog.organizationId, organizationId))
         .orderBy(desc(schema.auditLog.createdAt))
-        .limit(Math.min(pageSize, TENANT_EXPORT_MAX_ROWS - offset))
+        .limit(queryLimit)
         .offset(offset);
 
       const items: TenantExportAuditEntry[] = rows.map((entry) => ({
@@ -812,7 +821,7 @@ export const readExportSectionPage = (
         createdAt: iso(entry.createdAt),
       }));
 
-      return pageOf(items, offset, pageSize);
+      return pageOf(items, offset, rows.length, queryLimit);
     }
 
     return { items: [], next: null };

@@ -535,6 +535,8 @@ export const roleForMember = (
 /**
  * Import a cutover archive.
  *
+ * Synchronous/direct-caller path: the whole write is one transaction. The
+ * HTTP path queues `runTenantCutoverImportJob`, which chunks the same work.
  * The whole write is one transaction: organization (for a new target),
  * configuration, devices, credentials, members and audit history commit
  * together or not at all. Identities that cannot move are returned in

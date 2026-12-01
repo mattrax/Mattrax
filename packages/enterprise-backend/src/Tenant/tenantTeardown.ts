@@ -11,6 +11,7 @@ export const tenantObjectPrefixes = (organizationId: string): ReadonlyArray<stri
   `p/${organizationId}/`,
   `a/${organizationId}/`,
   `backups/${organizationId}/`,
+  `jobs/${organizationId}/`,
   `handovers/${organizationId}/`,
 ];
 

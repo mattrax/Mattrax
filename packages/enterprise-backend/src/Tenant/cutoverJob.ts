@@ -13,7 +13,13 @@ import { describeScepCa, importScepCa, sealCaPrivateKey } from "@mattrax/scep";
 import { buildTenantCutover, TenantCutoverError } from "./cutover.ts";
 import { analyze, decodeCutover, loadExistingState, roleForMember } from "./cutoverImport.ts";
 import type { CutoverTarget } from "./cutoverImport.ts";
-import { enqueueTenantJob } from "./jobs.ts";
+import {
+  assertNoActiveTenantJob,
+  enqueueTenantJob,
+  updateTenantJobStep,
+  withTenantJobHeartbeat,
+} from "./jobs.ts";
+import type { TenantJobConflict } from "./jobs.ts";
 import type { TenantJobRow } from "./jobs.ts";
 import {
   initialRestoreCursor,
@@ -187,7 +193,7 @@ export const enqueueTenantCutoverImport = (
     readonly deviceConflicts?: "fail" | "skip";
     readonly now?: Date;
   },
-): Effect.Effect<{ jobId: string; organizationId: string }, unknown, R2> =>
+): Effect.Effect<{ jobId: string; organizationId: string }, TenantJobConflict | unknown, R2> =>
   Effect.gen(function* () {
     const decoded = yield* decodeCutover(options.archive, options.passphrase);
     const { payload } = decoded;
@@ -234,96 +240,100 @@ export const enqueueTenantCutoverImport = (
       catch: () => new Error("Could not seal the archive passphrase"),
     });
 
-    let organization = options.target.kind === "existing"
-      ? options.target.organization
-      : null;
+    const existing = options.target.kind === "existing" ? options.target.organization : null;
 
-    if (!organization) {
-      const escrow = payload.escrowKey;
-      const parsed = yield* parseTenantRestoreBundle(JSON.stringify(payload.configuration), {
-        escrowCertificateFingerprintSha256: escrow?.certificateFingerprintSha256 ?? null,
-      });
+    if (existing) yield* assertNoActiveTenantJob(db, existing.id, "cutover");
 
-      organization = yield* db.transaction((tx) =>
-        Effect.gen(function* () {
-          const id = TenantId.make();
-          const [claimed] = yield* tx
-            .select({ id: schema.organization.id })
-            .from(schema.organization)
-            .where(eq(schema.organization.slug, analysis.resolvedSlug))
-            .limit(1);
-
-          if (claimed)
-            throw new TenantCutoverError({
-              reason: "conflict",
-              message: `The tenant URL "${analysis.resolvedSlug}" was claimed.`,
-            });
-
-          yield* tx.insert(schema.organization).values({
-            id,
-            name: parsed.name,
-            slug: analysis.resolvedSlug,
-            logo: null,
-            displayName: parsed.branding.displayName,
-            supportEmail: options.actor.email.trim() || null,
-            brandColor: parsed.branding.brandColor,
-            metadata: parsed.metadata,
-            createdAt: now,
-            updatedAt: now,
-          });
-
-          yield* tx.insert(schema.member).values({
-            id: MemberId.make(),
-            organizationId: id,
-            accountId: options.actor.accountId,
-            role: "owner",
-            createdAt: now,
-            updatedAt: now,
-          });
-
-          const [created] = yield* tx
-            .select()
-            .from(schema.organization)
-            .where(eq(schema.organization.id, id))
-            .limit(1);
-
-          if (!created) throw new Error("The new tenant row could not be read back.");
-          return created;
-        }),
-      );
-    }
+    const escrow = payload.escrowKey;
+    const parsed = existing
+      ? null
+      : yield* parseTenantRestoreBundle(JSON.stringify(payload.configuration), {
+          escrowCertificateFingerprintSha256: escrow?.certificateFingerprintSha256 ?? null,
+        });
 
     const id = JobId.make();
-    const archiveKey = cutoverJobArchiveKey(organization.id, id);
+    const organizationId = existing?.id ?? TenantId.make();
+    const archiveKey = cutoverJobArchiveKey(organizationId, id);
     const r2 = yield* R2;
+
+    // Stage the archive before touching the database. A failed job insert then
+    // only needs a best-effort object delete, never a tenant rollback.
     yield* r2.put(archiveKey, options.archive, {
       httpMetadata: { contentType: "application/json; charset=utf-8" },
     });
 
-    const job = yield* enqueueTenantJob(db, {
-      id,
-      organizationId: organization.id,
-      kind: "cutover",
-      input: {
-        action: "import",
-        archiveKey,
-        passphraseSealed,
-        confirm: options.confirm,
-        mode: options.target.kind,
-        targetDeploymentId: options.targetDeploymentId,
-        targetOrigin: options.targetOrigin,
-        allowCrossDeployment: analysis.crossDeployment,
-        replaceConfiguration: analysis.requirements.replaceConfiguration,
-        replaceScepCa: Boolean(options.replaceScepCa),
-        replaceEscrowKey: Boolean(options.replaceEscrowKey),
-        deviceConflicts: options.deviceConflicts ?? "fail",
-        needsReissue: analysis.needsReissue,
-      },
-      requestedByAccountId: options.actor.accountId,
-      now,
-    });
+    const job = yield* db
+      .transaction((tx) =>
+        Effect.gen(function* () {
+          if (parsed) {
+            const [claimed] = yield* tx
+              .select({ id: schema.organization.id })
+              .from(schema.organization)
+              .where(eq(schema.organization.slug, analysis.resolvedSlug))
+              .limit(1);
 
-    return { jobId: job.id, organizationId: organization.id };
+            if (claimed)
+              throw new TenantCutoverError({
+                reason: "conflict",
+                message: `The tenant URL "${analysis.resolvedSlug}" was claimed.`,
+              });
+
+            yield* tx.insert(schema.organization).values({
+              id: organizationId,
+              name: parsed.name,
+              slug: analysis.resolvedSlug,
+              logo: null,
+              displayName: parsed.branding.displayName,
+              supportEmail: options.actor.email.trim() || null,
+              brandColor: parsed.branding.brandColor,
+              metadata: parsed.metadata,
+              createdAt: now,
+              updatedAt: now,
+            });
+
+            yield* tx.insert(schema.member).values({
+              id: MemberId.make(),
+              organizationId,
+              accountId: options.actor.accountId,
+              role: "owner",
+              createdAt: now,
+              updatedAt: now,
+            });
+          }
+
+          return yield* enqueueTenantJob(tx, {
+            id,
+            organizationId,
+            kind: "cutover",
+            input: {
+              action: "import",
+              archiveKey,
+              passphraseSealed,
+              confirm: options.confirm,
+              mode: options.target.kind,
+              targetDeploymentId: options.targetDeploymentId,
+              targetOrigin: options.targetOrigin,
+              allowCrossDeployment: analysis.crossDeployment,
+              replaceConfiguration: analysis.requirements.replaceConfiguration,
+              replaceScepCa: Boolean(options.replaceScepCa),
+              replaceEscrowKey: Boolean(options.replaceEscrowKey),
+              deviceConflicts: options.deviceConflicts ?? "fail",
+              needsReissue: analysis.needsReissue,
+            },
+            requestedByAccountId: options.actor.accountId,
+            now,
+          });
+        }),
+      )
+      .pipe(
+        // The tenant, job and archive must appear together; if the database
+        // transaction fails, remove the staged archive.
+        Effect.tapError(() =>
+          r2.delete(archiveKey).pipe(Effect.catch(() => Effect.void)),
+        ),
+      );
+
+    return { jobId: job.id, organizationId };
   }).pipe(
     // Validation code throws tagged errors for readability; turn only those
     // into typed failures so the HTTP layer can map them to 400/409.
@@ -372,14 +382,18 @@ export const runTenantCutoverExportJob = (
       })
       .where(eq(schema.tenantJob.id, job.id));
 
-    const built = yield* buildTenantCutover(db, organization, {
-      passphrase,
-      ...(input.sections === undefined ? {} : { sections: input.sections }),
-      origin: input.origin ?? "",
-      deploymentId: input.deploymentId ?? "",
-      authSecret,
-      now,
-    });
+    const built = yield* withTenantJobHeartbeat(
+      db,
+      job,
+      buildTenantCutover(db, organization, {
+        passphrase,
+        ...(input.sections === undefined ? {} : { sections: input.sections }),
+        origin: input.origin ?? "",
+        deploymentId: input.deploymentId ?? "",
+        authSecret,
+        now,
+      }),
+    );
 
     const r2 = yield* R2;
     const artifactKey = `jobs/${organization.id}/${job.id}/archive.json`;
@@ -485,19 +499,19 @@ export const runTenantCutoverImportJob = (
           (payload.audit?.length ?? 0) +
           5;
 
-        yield* database
-          .update(schema.tenantJob)
-          .set({
-            cursor: { phase: next.phase, offset: next.offset, parts: 0, bytes: 0, state: { cutover: next } },
-            progress: {
-              phase: next.phase,
-              processed: next.offset,
-              total,
-              updatedAt: now.toISOString(),
-            },
-            updatedAt: now,
-          })
-          .where(eq(schema.tenantJob.id, job.id));
+        yield* updateTenantJobStep(
+          database,
+          job,
+          {
+            phase: next.phase,
+            offset: next.offset,
+            parts: 0,
+            bytes: 0,
+            state: { cutover: next },
+          },
+          { phase: next.phase, processed: next.offset, total },
+          now,
+        );
       });
 
     while (current.phase !== "done") {

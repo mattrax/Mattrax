@@ -1,8 +1,8 @@
 import { Effect } from "effect";
-import { eq } from "drizzle-orm";
-import { R2, schema } from "@mattrax/enterprise-core";
+import { R2 } from "@mattrax/enterprise-core";
 import { artifactManifestKey, artifactPrefix } from "./artifact.ts";
-import { enqueueTenantJob } from "./jobs.ts";
+import { TENANT_IMPORT_MAX_BYTES } from "@mattrax/enterprise-domain";
+import { enqueueTenantJob, updateTenantJobStep } from "./jobs.ts";
 import type { TenantJobRow } from "./jobs.ts";
 import { initialExportWriteState, writeExportStep } from "./tenantExportWriter.ts";
 import type { ExportWriteState } from "./tenantExportWriter.ts";
@@ -66,22 +66,30 @@ export const runTenantExportJob = (
     let current = state;
 
     for (;;) {
-      const step = yield* writeExportStep(db, organization, options, r2, prefix, current, now);
+      const step = yield* writeExportStep(
+        db,
+        organization,
+        options,
+        r2,
+        prefix,
+        current,
+        now,
+        TENANT_IMPORT_MAX_BYTES,
+      );
       current = step.state;
 
-      yield* db
-        .update(schema.tenantJob)
-        .set({
-          cursor: { phase: "export", parts: current.parts, bytes: current.bytes, state: { export: current } },
-          progress: {
-            phase: current.section,
-            processed: current.processed,
-            total: totals.total,
-            updatedAt: now.toISOString(),
-          },
-          updatedAt: now,
-        })
-        .where(eq(schema.tenantJob.id, job.id));
+      yield* updateTenantJobStep(
+        db,
+        job,
+        {
+          phase: "export",
+          parts: current.parts,
+          bytes: current.bytes,
+          state: { export: current },
+        },
+        { phase: current.section, processed: current.processed, total: totals.total },
+        now,
+      );
 
       if (step.done) break;
     }

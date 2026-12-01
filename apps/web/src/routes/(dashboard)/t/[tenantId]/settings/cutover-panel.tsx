@@ -1,5 +1,5 @@
 import { TenantId } from "@mattrax/crypto";
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { useParams } from "@solidjs/router";
 import { useQuery, useQueryClient } from "@tanstack/solid-query";
 import type {
@@ -94,6 +94,16 @@ export default function CutoverPanel(props: { tenant: TenantDetail | undefined }
   const [exportProgress, setExportProgress] = createSignal<TenantJobInfo | null>(null);
   const [exportError, setExportError] = createSignal<unknown>();
 
+  let jobAbort: AbortController | undefined;
+  const beginJobPoll = () => {
+    jobAbort?.abort();
+    jobAbort = new AbortController();
+
+    return jobAbort.signal;
+  };
+
+  onCleanup(() => jobAbort?.abort());
+
   const [exported, setExported] = createSignal<{ bytes: number } | null>(null);
 
   const [preflightOrigin, setPreflightOrigin] = createSignal(origin());
@@ -135,7 +145,12 @@ export default function CutoverPanel(props: { tenant: TenantDetail | undefined }
           audit: includeAudit(),
         },
       });
-      const job = await pollTenantJob(tenantId(), started.jobId, setExportProgress);
+      const job = await pollTenantJob(
+        tenantId(),
+        started.jobId,
+        setExportProgress,
+        { signal: beginJobPoll() },
+      );
 
       if (job.status !== "succeeded")
         throw new Error(job.lastError ?? "The cutover export did not complete.");
@@ -180,6 +195,7 @@ export default function CutoverPanel(props: { tenant: TenantDetail | undefined }
   const [importing, setImporting] = createSignal(false);
   const [importProgress, setImportProgress] = createSignal<TenantJobInfo | null>(null);
   const [importError, setImportError] = createSignal<unknown>();
+  const [importCreatedTenantId, setImportCreatedTenantId] = createSignal<string | null>(null);
   const [result, setResult] = createSignal<CutoverImportResponse | null>(null);
 
   let fileInput: HTMLInputElement | undefined;
@@ -192,6 +208,7 @@ export default function CutoverPanel(props: { tenant: TenantDetail | undefined }
     setPreviewError(undefined);
     setImportError(undefined);
     setImportProgress(null);
+    setImportCreatedTenantId(null);
     setResult(null);
     setConfirm("");
     setAllowCrossDeployment(false);
@@ -248,6 +265,9 @@ export default function CutoverPanel(props: { tenant: TenantDetail | undefined }
     setImporting(true);
     setImportProgress(null);
     setImportError(undefined);
+    setImportCreatedTenantId(null);
+
+    let startedTenantId: string | undefined;
 
     try {
       const started = await enterprise.importTenantCutover({
@@ -261,10 +281,12 @@ export default function CutoverPanel(props: { tenant: TenantDetail | undefined }
         replaceEscrowKey: replaceEscrowKey(),
         deviceConflicts: deviceConflicts(),
       });
+      startedTenantId = started.tenantId;
       const job = await pollTenantJob(
         started.tenantId ?? tenantId(),
         started.jobId,
         setImportProgress,
+        { signal: beginJobPoll() },
       );
 
       if (job.status !== "succeeded")
@@ -278,6 +300,8 @@ export default function CutoverPanel(props: { tenant: TenantDetail | undefined }
         qc.invalidateQueries({ queryKey: enterpriseKeys.me() }),
       ]);
     } catch (error) {
+      if (startedTenantId && startedTenantId !== tenantId())
+        setImportCreatedTenantId(startedTenantId);
       setImportError(error);
     } finally {
       setImporting(false);
@@ -726,6 +750,15 @@ export default function CutoverPanel(props: { tenant: TenantDetail | undefined }
                       </label>
                     </div>
                     <ErrorText error={importError()} />
+                    <Show when={importCreatedTenantId() && !importing()}>
+                      {(created) => (
+                        <p class="rounded-lg border border-warning/25 bg-warning/[0.07] px-3 py-2 text-xs text-warning-foreground">
+                          A new tenant ({created()}) was created, but the import did not
+                          finish. Review it before retrying; the job can be resumed from the
+                          same tenant if it is still queued.
+                        </p>
+                      )}
+                    </Show>
                     <Show when={importing() && importProgress()}>
                       {(job) => (
                         <p role="status" class="text-xs text-muted-foreground">
