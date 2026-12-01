@@ -6922,6 +6922,50 @@ const createEnterpriseServiceImpl = ({
     input.source ??
     (input.storeId?.trim() ? "store" : input.platform === "android" ? "store" : "manifest");
 
+  /**
+   * Whether a patch's installer list is identical to the stored rows after the
+   * same canonicalisation a replacement would apply. The dashboard always
+   * submits the full list, so this keeps a metadata-only save from rewriting
+   * installers (and, on Android, recompiling every device policy).
+   */
+  const installersUnchanged = (
+    existing: ReadonlyArray<EnterpriseApplicationInstaller>,
+    inputs: ReadonlyArray<InstallerInput>,
+  ) =>
+    Effect.gen(function* () {
+      if (existing.length !== inputs.length) return false;
+
+      const byId = new Map(existing.map((row) => [row.id, row]));
+      const seen = new Set<string>();
+
+      for (const input of inputs) {
+        if (!input.id) return false;
+
+        const current = byId.get(input.id);
+
+        if (!current || seen.has(current.id)) return false;
+
+        seen.add(current.id);
+
+        const values = yield* normaliseInstaller(input);
+
+        if (
+          current.platform !== values.platform ||
+          current.source !== values.source ||
+          current.bundleId !== values.bundleId ||
+          current.version !== values.version ||
+          current.manifestUrl !== values.manifestUrl ||
+          current.storeId !== values.storeId ||
+          current.minOsVersion !== values.minOsVersion ||
+          current.requiredCapability !== values.requiredCapability ||
+          current.priority !== values.priority
+        )
+          return false;
+      }
+
+      return true;
+    });
+
   const normaliseInstaller = (input: InstallerInput) =>
     Effect.gen(function* () {
       const source = installerSource(input);
@@ -28628,15 +28672,16 @@ const createEnterpriseServiceImpl = ({
             }),
           );
 
+        const currentInstallers = yield* applicationInstallers(
+          ctx.organization.id,
+          applicationId,
+        );
+        let nextInstallers: ReadonlyArray<InstallerInput> | undefined;
+
         if (body.installers !== undefined) {
-          yield* replaceApplicationInstallers({
-            organizationId: ctx.organization.id,
-            applicationId,
-            installers: body.installers,
-          });
+          nextInstallers = body.installers;
         } else {
-          const installers = yield* applicationInstallers(ctx.organization.id, applicationId);
-          const primary = installers[0];
+          const primary = currentInstallers[0];
 
           if (primary) {
             const merged: InstallerInput = {
@@ -28652,33 +28697,64 @@ const createEnterpriseServiceImpl = ({
               priority: primary.priority,
             };
 
-            yield* replaceApplicationInstallers({
-              organizationId: ctx.organization.id,
-              applicationId,
-              installers: [
-                merged,
-                ...installers.slice(1).map((installer) => ({
-                  id: installer.id,
-                  platform: installer.platform,
-                  source: installer.source,
-                  bundleId: installer.bundleId,
-                  version: installer.version,
-                  manifestUrl: installer.manifestUrl,
-                  storeId: installer.storeId,
-                  minOsVersion: installer.minOsVersion,
-                  requiredCapability: installer.requiredCapability,
-                  priority: installer.priority,
-                })),
-              ],
-            });
+            nextInstallers = [
+              merged,
+              ...currentInstallers.slice(1).map((installer) => ({
+                id: installer.id,
+                platform: installer.platform,
+                source: installer.source,
+                bundleId: installer.bundleId,
+                version: installer.version,
+                manifestUrl: installer.manifestUrl,
+                storeId: installer.storeId,
+                minOsVersion: installer.minOsVersion,
+                requiredCapability: installer.requiredCapability,
+                priority: installer.priority,
+              })),
+            ];
           }
         }
+
+        // The dashboard submits the complete installer list even when only the
+        // name or notes changed, so rewrite installers only when the canonical
+        // values actually differ.
+        const installersChanged =
+          nextInstallers !== undefined &&
+          !(yield* installersUnchanged(currentInstallers, nextInstallers));
+
+        if (installersChanged && nextInstallers)
+          yield* replaceApplicationInstallers({
+            organizationId: ctx.organization.id,
+            applicationId,
+            installers: nextInstallers,
+          });
 
         yield* audit(ctx, "application.updated", "application", applicationId, {
           fields: Object.keys(body).filter((field) => field !== "expectedUpdatedAt"),
         });
 
-        if (existing.platform === "android") yield* syncAndroidDevices(ctx.organization.id);
+        // Policy compilation only changes when the installer set can reach an
+        // Android device. Metadata edits and cross-platform installer edits must
+        // not recompile the whole tenant, and a real change is scoped to devices
+        // the application is assigned to.
+        const affectsAndroid =
+          installersChanged &&
+          (existing.platform === "android" ||
+            currentInstallers.some((installer) => installer.platform === "android") ||
+            (nextInstallers ?? []).some((installer) => installer.platform === "android"));
+
+        if (affectsAndroid) {
+          const assigned = yield* applicationAssignedDeviceIds(
+            ctx.organization.id,
+            applicationId,
+          );
+          const androidDeviceIds = assigned.flatMap((device) =>
+            device.proto === "android" ? [device.id] : [],
+          );
+
+          if (androidDeviceIds.length > 0)
+            yield* syncAndroidDevices(ctx.organization.id, androidDeviceIds);
+        }
 
         return ok;
       }),
