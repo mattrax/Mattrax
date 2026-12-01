@@ -50,7 +50,11 @@ columns; use `substring` for that.
 Substring mode is the unindexed fallback. It is bounded by the page size
 (`limit`, at most 200) and the `offset` ceiling, but the database still evaluates
 the predicate against the tenant's device rows. Avoid it for high-frequency
-type-ahead requests on fleets with tens of thousands of devices.
+type-ahead requests on fleets with tens of thousands of devices. A MySQL
+FULLTEXT/ngram index is not used for this mode: the parser and token size are
+deployment settings, its word/ngram relevance is not the same as a literal
+substring match, and half the searchable surface (groups, attributes, local
+accounts, formatted timestamps) lives in other tables and would still scan.
 
 Enrollment and last-seen timestamps are stored, searched and shown in **UTC**. A query is
 treated as a timestamp only when it is a real four-digit year (`2026`), an ISO-like date
