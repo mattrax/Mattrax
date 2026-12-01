@@ -34,7 +34,12 @@ import { applyRangeSelection, shouldOfferAllMatching } from "~/lib/table-selecti
 import { cn } from "~/lib/utils";
 import { QueryError } from "./common";
 import { toggleVisibleColumnIds } from "./table-columns";
-import { readTableColumnVisibility } from "~/lib/table-column-visibility";
+import { createPersistedSignal } from "~/lib/persisted-signal";
+import {
+  decodeTableColumnVisibility,
+  readTableColumnVisibility,
+  tableColumnVisibilityKey,
+} from "~/lib/table-column-visibility";
 import { planRowMoveAnimation } from "./row-move-animation";
 import {
   TABLE_COLUMN_OVERSCAN,
@@ -257,9 +262,11 @@ export function MdmTable<T extends { id: string; name?: string }>(props: MdmTabl
   const [modKey, setModKey] = createSignal("Ctrl");
   const [rowNumbersVisible, setRowNumbersVisible] = createSignal(true);
 
-  const [hidden, setHidden] = createSignal<Record<string, boolean>>(
-    readTableColumnVisibility(props.storageKey),
-  );
+  const [hidden, setHidden] = createPersistedSignal<Record<string, boolean>>({
+    key: props.storageKey ? tableColumnVisibilityKey(props.storageKey) : undefined,
+    initial: readTableColumnVisibility(props.storageKey),
+    decode: decodeTableColumnVisibility,
+  });
 
   const navigate = useNavigate();
   let searchRef: HTMLDivElement | undefined;
@@ -1293,9 +1300,6 @@ export function MdmTable<T extends { id: string; name?: string }>(props: MdmTabl
     }
 
     setHidden(next);
-
-    if (props.storageKey && typeof localStorage !== "undefined")
-      localStorage.setItem(`mattrax:table:${props.storageKey}:columns`, JSON.stringify(next));
 
     const current = sort();
 

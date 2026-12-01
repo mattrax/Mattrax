@@ -4,6 +4,7 @@ import { useNavigate } from "~/lib/navigation";
 import { Option, Schema } from "effect";
 import { useQuery } from "@tanstack/solid-query";
 import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
+import { debounce } from "@solid-primitives/scheduled";
 import { Button } from "@mattrax/ui";
 import { useTenantRouteParams } from "~/lib/route-params";
 import { routes } from "~/lib/routes";
@@ -55,6 +56,7 @@ import {
   settingsTabHref,
 } from "~/components/settings/settings-tabs";
 import type { SettingsTabId } from "~/components/settings/settings-tabs";
+import { createPersistedSignal } from "~/lib/persisted-signal";
 import { cn } from "~/lib/utils";
 import { Input } from "@mattrax/ui";
 
@@ -81,13 +83,14 @@ const StoredRecent = Schema.Struct({
 
 const decodeRecents = Schema.decodeUnknownOption(Schema.Array(StoredRecent));
 
-function readRecents(): Recent[] {
-  try {
-    const parsed = Option.getOrUndefined(
-      decodeRecents(JSON.parse(localStorage.getItem(RECENTS_KEY) ?? "[]")),
-    );
+/** Decode stored recents, including the older `label` field. */
+function decodeStoredRecents(raw: string | null): Recent[] | undefined {
+  if (raw === null) return undefined;
 
-    if (parsed === undefined) return [];
+  try {
+    const parsed = Option.getOrUndefined(decodeRecents(JSON.parse(raw)));
+
+    if (parsed === undefined) return undefined;
 
     return parsed.map((item) => ({
       id: item.id,
@@ -97,7 +100,7 @@ function readRecents(): Recent[] {
       href: item.href,
     }));
   } catch {
-    return [];
+    return undefined;
   }
 }
 
@@ -135,7 +138,11 @@ export default function CommandPalette(props: { initialOpen?: boolean } = {}) {
   const [debouncedQuery, setDebouncedQuery] = createSignal("");
   const [active, setActive] = createSignal(0);
   let opener: HTMLElement | null = null;
-  const [recents, setRecents] = createSignal(readRecents());
+  const [recents, setRecents] = createPersistedSignal<Recent[]>({
+    key: RECENTS_KEY,
+    initial: [],
+    decode: decodeStoredRecents,
+  });
   const tenantId = () => tenantParams.tenantId;
 
   const tenant = () => {
@@ -147,17 +154,15 @@ export default function CommandPalette(props: { initialOpen?: boolean } = {}) {
   const base = () => tenant()?.overview() ?? "";
 
   // Debounce search in the input handler so shortcut registration is not
-  // delayed by derived work.
-  let searchTimer: ReturnType<typeof setTimeout> | undefined;
+  // delayed by derived work. The primitive clears its timer on component
+  // cleanup.
+  const setDebouncedQuerySoon = debounce((value: string) => setDebouncedQuery(value.trim()), 180);
 
   const updateQuery = (value: string) => {
     setQuery(value);
     setActive(0);
-    clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => setDebouncedQuery(value.trim()), 180);
+    setDebouncedQuerySoon(value);
   };
-
-  onCleanup(() => clearTimeout(searchTimer));
 
   const results = useQuery(() => ({
     queryKey: enterpriseKeys.search(tenantId(), debouncedQuery(), SEARCH_LIMIT),
@@ -716,7 +721,6 @@ export default function CommandPalette(props: { initialOpen?: boolean } = {}) {
     ].slice(0, 8);
 
     setRecents(next);
-    localStorage.setItem(RECENTS_KEY, JSON.stringify(next));
   };
 
   const rememberOpener = () => {
@@ -753,6 +757,7 @@ export default function CommandPalette(props: { initialOpen?: boolean } = {}) {
   let pendingRecent: Command | undefined;
 
   const resetSearch = () => {
+    setDebouncedQuerySoon.clear();
     setQuery("");
     setDebouncedQuery("");
   };
