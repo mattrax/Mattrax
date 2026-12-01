@@ -148,6 +148,7 @@ const inventory = {
 const setup = (
   options: {
     readonly role?: string;
+    readonly customRole?: Array<string>;
     readonly policyOverrides?: Partial<typeof schema.patchPolicy.$inferInsert>;
     readonly withDeviceAssignment?: boolean;
   } = {},
@@ -161,11 +162,25 @@ const setup = (
         organizationId: orgId,
         accountId: user.id,
         role: options.role ?? "owner",
-        customRoleId: null,
+        customRoleId: options.customRole ? "role-1" : null,
         createdAt: now,
         updatedAt: now,
       },
     ],
+    ...(options.customRole
+      ? {
+          tenant_role: [
+            {
+              id: "role-1",
+              organizationId: orgId,
+              name: "Dashboard only",
+              permissions: options.customRole,
+              createdAt: now,
+              updatedAt: now,
+            },
+          ],
+        }
+      : {}),
     application: [application],
     application_installer: [installer],
     application_device:
@@ -309,6 +324,18 @@ describe("patch policy HTTP handlers", () => {
         }),
       ),
     ).rejects.toThrow();
+  });
+
+  it("gates the dashboard patch dataset on applications.read", async () => {
+    const { service, headers } = setup({ customRole: ["dashboards.read"] });
+
+    await expect(
+      runEffect(
+        service.queryDashboardBatch(request(headers), orgId, {
+          queries: [{ dataset: "patch", query: { all: [] } }],
+        }),
+      ),
+    ).rejects.toThrow(/applications.read/);
   });
 
   it("reports per-device patch status", async () => {

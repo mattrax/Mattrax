@@ -11,7 +11,7 @@ import {
   QueryError,
 } from "~/components/mdm/common";
 import { Badge } from "@mattrax/ui";
-import { enterpriseQueries } from "~/lib/enterprise";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
 import {
   PATCH_POLICY_ACTION_LABELS,
   PATCH_POLICY_DELIVERY_LABELS,

@@ -211,6 +211,21 @@ const softwareColumns = [
   ["bundleId", "Bundle ID"],
 ] as const;
 
+const patchDimensions = [
+  ["state", "Patch state"],
+  ["application", "Application"],
+  ["policy", "Patch policy"],
+  ["platform", "Platform"],
+] as const;
+
+const patchColumns = [
+  ["name", "Application"],
+  ["status", "Patch state"],
+  ["version", "Target version"],
+  ["deviceCount", "Devices"],
+  ["bundleId", "Bundle ID"],
+] as const;
+
 const userDimensions = [
   ["status", "Status"],
   ["source", "Identity provider"],
@@ -227,6 +242,7 @@ const tableColumnsFor = (dataset: DashboardDataset) =>
   Match.value(dataset).pipe(
     Match.when("software", () => ["name", "version", "managed", "deviceCount"]),
     Match.when("users", () => ["name", "email", "status", "source"]),
+    Match.when("patch", () => ["name", "status", "version", "deviceCount"]),
     Match.orElse(() => ["name", "platform", "osVersion", "status", "health", "lastSeenAt"]),
   );
 
@@ -234,6 +250,7 @@ const pieDimensionFor = (dataset: DashboardDataset) =>
   Match.value(dataset).pipe(
     Match.when("software", () => "managed"),
     Match.when("users", () => "status"),
+    Match.when("patch", () => "state"),
     Match.orElse(() => "platform"),
   );
 
@@ -792,6 +809,7 @@ export default function DashboardPage() {
     Match.value(dataset()).pipe(
       Match.when("software", () => softwareDimensions),
       Match.when("users", () => userDimensions),
+      Match.when("patch", () => patchDimensions),
       Match.orElse(() => deviceDimensions),
     );
 
@@ -799,6 +817,7 @@ export default function DashboardPage() {
     Match.value(dataset()).pipe(
       Match.when("software", () => softwareColumns),
       Match.when("users", () => userColumns),
+      Match.when("patch", () => patchColumns),
       Match.orElse(() => deviceColumns),
     );
 
@@ -1189,6 +1208,7 @@ export default function DashboardPage() {
                   >
                     <option value="devices">Devices</option>
                     <option value="software">Software inventory</option>
+                    <option value="patch">Patch compliance</option>
                     <option value="users">Users (directory)</option>
                   </select>
                 </label>

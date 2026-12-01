@@ -15,7 +15,7 @@ export type DashboardWidgetType = typeof DashboardWidgetType.Type;
  * dashboard can report on user inventory and active/inactive users without a
  * separate report type.
  */
-export const DashboardDataset = Schema.Literals(["devices", "software", "users"]);
+export const DashboardDataset = Schema.Literals(["devices", "software", "users", "patch"]);
 
 export type DashboardDataset = typeof DashboardDataset.Type;
 

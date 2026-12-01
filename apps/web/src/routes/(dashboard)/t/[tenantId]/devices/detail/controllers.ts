@@ -312,6 +312,7 @@ export function useDeviceApplications(
   scope: DeviceControllerScope,
   options: {
     readonly canReadRestricted: () => boolean;
+    readonly canReadPatch: () => boolean;
     readonly overview: () => boolean;
   },
 ) {
@@ -337,10 +338,25 @@ export function useDeviceApplications(
     };
   });
 
+  const patchStatus = useQuery(() => {
+    const optionsForQuery = scope.enterpriseQueries.devicePatchStatus(
+      scope.tenantId,
+      scope.deviceId,
+    );
+
+    return {
+      ...optionsForQuery,
+      enabled:
+        optionsForQuery.enabled &&
+        options.canReadPatch() &&
+        Boolean(scope.tenantId && scope.deviceId),
+    };
+  });
+
   const appNames = () => settledQueryData(applications)?.applications ?? [];
   const catalogue = () => settledQueryData(applications)?.catalogue ?? [];
 
-  return { applications, restrictedSoftware, appNames, catalogue };
+  return { applications, restrictedSoftware, patchStatus, appNames, catalogue };
 }
 
 /** The generic device command mutation plus the transient lock PIN result. */

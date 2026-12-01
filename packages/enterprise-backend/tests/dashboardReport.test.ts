@@ -308,3 +308,47 @@ describe("report PDF and HTML", () => {
     expect(pdf.contentType).toBe("application/pdf");
   });
 });
+
+describe("patch report section", () => {
+  it("renders patch states, target versions and device counts in CSV", () => {
+    const report = buildReportDocument({
+      title: "Patch digest",
+      tenantName: "Acme",
+      generatedAt: new Date("2026-12-01T08:00:00.000Z"),
+      widgets: [
+        {
+          type: "table",
+          title: "Outdated titles",
+          config: { dataset: "patch", columns: ["name", "status", "version", "deviceCount"] },
+        },
+      ],
+      results: [
+        {
+          total: 2,
+          buckets: [{ label: "Below minimum", value: 1 }],
+          rows: [
+            {
+              id: "app-chrome:below-minimum",
+              name: "Google Chrome",
+              status: "Below minimum",
+              version: "121.0",
+              deviceCount: 1,
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(report.sections[0]).toMatchObject({
+      kind: "table",
+      columns: [
+        { id: "name", label: "Application" },
+        { id: "status", label: "Patch state" },
+        { id: "version", label: "Target version" },
+        { id: "deviceCount", label: "Devices" },
+      ],
+      rows: [["Google Chrome", "Below minimum", "121.0", "1"]],
+    });
+    expect(reportCsv(report)).toContain("Google Chrome,Below minimum,121.0,1");
+  });
+});

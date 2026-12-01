@@ -1,6 +1,8 @@
 import { Effect } from "effect";
 import { and, asc, count, eq, inArray } from "drizzle-orm";
 import { deriveDeviceHealth, evaluateDeviceQuery } from "@mattrax/enterprise-domain";
+import { loadPatchDeviceStates } from "@mattrax/enterprise-core";
+import type { PatchDeviceState } from "@mattrax/enterprise-core";
 import type {
   DashboardQueryRequest,
   DashboardQueryResponse,
@@ -292,7 +294,11 @@ const dashboardCountOnly = (payload: DashboardQueryRequest): boolean =>
 const needsDeviceSnapshot = (payload: DashboardQueryRequest): boolean =>
   payload.dataset !== "users" &&
   (payload.dataset === "software" ||
+    payload.dataset === "patch" ||
     !(dashboardCountOnly(payload) && isUnfilteredDeviceQuery(payload.query)));
+
+const needsPatchStates = (payloads: ReadonlyArray<DashboardQueryRequest>): boolean =>
+  payloads.some((payload) => payload.dataset === "patch");
 
 const needsApplicationInventory = (payload: DashboardQueryRequest): boolean =>
   payload.dataset === "devices" && deviceQueryNeedsApplications(payload.query);
@@ -473,6 +479,125 @@ const projectSoftwareDashboardQuery = (
     };
   });
 
+const patchPlatformLabel = (value: string): string => {
+  if (value === "apple") return "Apple";
+  if (value === "win") return "Windows";
+  if (value === "android") return "Android";
+
+  return value;
+};
+
+const PATCH_STATE_LABELS = {
+  current: "Up to date",
+  "update-available": "Update available",
+  "below-minimum": "Below minimum",
+  unknown: "Unknown",
+  "not-installed": "Not installed",
+} as const;
+
+const PATCH_STATE_ORDER = [
+  "Below minimum",
+  "Update available",
+  "Unknown",
+  "Not installed",
+  "Up to date",
+];
+
+const patchStateLabel = (state: PatchDeviceState["state"]): string => PATCH_STATE_LABELS[state];
+
+/**
+ * Patch compliance projection.
+ *
+ * Counts come from the shared patch read model, so the dashboard, scheduled
+ * reports and dynamic groups agree with the patch policy page. Rows are one
+ * title/state bucket ordered by severity, which answers both "how many devices
+ * are in each state" (buckets and the stat total) and "which titles are most
+ * behind" (the table).
+ */
+const projectPatchDashboardQuery = (
+  payload: DashboardQueryRequest,
+  matches: ReadonlyArray<DeviceDashboardSnapshot>,
+  states: ReadonlyArray<PatchDeviceState>,
+): DashboardQueryResponse => {
+  const matchingIds = new Set(matches.map((snapshot) => snapshot.row.id));
+  const scoped = states.filter((state) => matchingIds.has(state.deviceId));
+  const limit = Math.min(Math.max(Math.trunc(Number(payload.limit ?? 100)) || 100, 1), 500);
+  const buckets = payload.groupBy
+    ? toBuckets(
+        payload.groupBy === "application" || payload.groupBy === "name"
+          ? scoped.map((state) => state.applicationName)
+          : payload.groupBy === "policy"
+            ? scoped.map((state) => state.policyName)
+            : payload.groupBy === "platform"
+              ? scoped.map((state) => patchPlatformLabel(state.platform))
+              : payload.groupBy === "device"
+                ? scoped.map(
+                    (state) =>
+                      matches.find((snapshot) => snapshot.row.id === state.deviceId)?.row.name ??
+                      state.deviceId,
+                  )
+                : scoped.map((state) => patchStateLabel(state.state)),
+        payload.groupBy === "state" || payload.groupBy === "patchState"
+          ? PATCH_STATE_ORDER
+          : undefined,
+      )
+    : toBuckets(
+        scoped.map((state) => patchStateLabel(state.state)),
+        PATCH_STATE_ORDER,
+      );
+
+  if (dashboardCountOnly(payload)) return { total: scoped.length, buckets: [], rows: [] };
+
+  const groups = new Map<
+    string,
+    {
+      id: string;
+      name: string;
+      bundleId: string;
+      version: string | null;
+      status: string;
+      state: PatchDeviceState["state"];
+      devices: Set<string>;
+    }
+  >();
+
+  for (const state of scoped) {
+    const key = state.applicationId + ":" + state.state;
+    const group = groups.get(key) ?? {
+      id: key,
+      name: state.applicationName,
+      bundleId: state.bundleId,
+      version: state.targetVersion,
+      status: patchStateLabel(state.state),
+      state: state.state,
+      devices: new Set<string>(),
+    };
+
+    group.devices.add(state.deviceId);
+    groups.set(key, group);
+  }
+
+  const severity = new Map(PATCH_STATE_ORDER.map((label, index) => [label, index]));
+  const rows = [...groups.values()]
+    .sort(
+      (left, right) =>
+        (severity.get(left.status) ?? 99) - (severity.get(right.status) ?? 99) ||
+        right.devices.size - left.devices.size ||
+        left.name.localeCompare(right.name),
+    )
+    .slice(0, limit)
+    .map((group) => ({
+      id: group.id,
+      name: group.name,
+      bundleId: group.bundleId ?? undefined,
+      version: group.version,
+      status: group.status,
+      deviceCount: group.devices.size,
+    }));
+
+  return { total: scoped.length, buckets, rows };
+};
+
 type DashboardUserRow = typeof s.user.$inferSelect;
 
 /**
@@ -588,6 +713,7 @@ const evaluateDashboardQuery = (
   shared?: {
     readonly applications?: ReadonlyMap<string, ReadonlyArray<DeviceApplicationRow>>;
     readonly users?: ReadonlyArray<DashboardUserRow>;
+    readonly patchStates?: ReadonlyArray<PatchDeviceState>;
   },
 ): Effect.Effect<DashboardQueryResponse, unknown> =>
   Effect.gen(function* () {
@@ -596,6 +722,16 @@ const evaluateDashboardQuery = (
         payload,
         shared?.users ?? (yield* loadUserDirectory(db, organizationId)),
       );
+
+    if (payload.dataset === "patch") {
+      const matches = matchingSnapshots(snapshots ?? [], payload, timestamp);
+
+      return projectPatchDashboardQuery(
+        payload,
+        matches,
+        shared?.patchStates ?? (yield* loadPatchDeviceStates(db, organizationId)),
+      );
+    }
 
     if (
       payload.dataset === "devices" &&
@@ -637,8 +773,12 @@ export const runDashboardQuery = (
           includeApplications: needsApplicationInventory(payload),
         })
       : null;
+    const patchStates =
+      payload.dataset === "patch" ? yield* loadPatchDeviceStates(db, organizationId) : undefined;
 
-    return yield* evaluateDashboardQuery(db, organizationId, payload, snapshots, timestamp);
+    return yield* evaluateDashboardQuery(db, organizationId, payload, snapshots, timestamp, {
+      patchStates,
+    });
   });
 
 /**
@@ -699,6 +839,12 @@ export const runDashboardQueryBatch = (
           )
         : undefined;
 
+    // Patch widgets share one compliance read, just like software widgets
+    // share one inventory read.
+    const sharedPatchStates = needsPatchStates(payloads)
+      ? yield* loadPatchDeviceStates(db, organizationId)
+      : undefined;
+
     // Duplicate payloads (the same chart repeated) are evaluated once and the
     // result is shared, so the batch costs unique queries rather than widgets.
     const keys = payloads.map(dashboardPayloadKey);
@@ -710,6 +856,7 @@ export const runDashboardQueryBatch = (
         evaluateDashboardQuery(db, organizationId, payload, snapshots, timestamp, {
           applications: sharedApplications,
           users: sharedUsers,
+          patchStates: sharedPatchStates,
         }),
       ),
       { concurrency: "unbounded" },

@@ -1,3 +1,4 @@
+import { DeviceId } from "@mattrax/crypto";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import {
@@ -737,6 +738,11 @@ export const route = {
           ),
       },
       {
+        permission: "applications.read",
+        load: () =>
+          queryClient.ensureQueryData(enterpriseQueries.devicePatchStatus(tenantId, deviceId)),
+      },
+      {
         // Windows-only panels need the device row to know whether to open.
         permission: "devices.read",
         load: async () => {
@@ -1080,10 +1086,34 @@ function DeviceDetailContent() {
   const windowsFailures = useDeviceWindowsFailures(detailScope, platform);
   const { effectivePolicy, resolved } = useDeviceEffectivePolicy(detailScope);
 
-  const { applications, restrictedSoftware, appNames, catalogue } = useDeviceApplications(detailScope, {
-    canReadRestricted: () => can("restricted_software.read"),
-    overview: () => tab() === "overview",
-  });
+  const { applications, restrictedSoftware, patchStatus, appNames, catalogue } =
+    useDeviceApplications(detailScope, {
+      canReadRestricted: () => can("restricted_software.read"),
+      canReadPatch: () => can("applications.read"),
+      overview: () => tab() === "overview",
+    });
+
+  const queuePatch = useMutation(() => ({
+    meta: { inlineError: true },
+    mutationFn: (policyId: string) =>
+      enterprise.queuePatchPolicyUpdates(params.tenantId, policyId, {
+        deviceIds: [DeviceId.fromParam(params.deviceId!)],
+      }),
+    onSuccess: async (result) => {
+      toast.success("Patch update requested", {
+        description:
+          result.message ?? "The device receives the update on its next management check-in.",
+      });
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: enterpriseKeys.devicePatchStatus(params.tenantId, params.deviceId),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: enterpriseKeys.patchPolicies(params.tenantId),
+        }),
+      ]);
+    },
+  }));
 
   const vppAssignments = useQuery(() => ({
     ...enterpriseQueries.vppAssignments(params.tenantId),
@@ -2377,6 +2407,71 @@ function DeviceDetailContent() {
                       </Show>
                     </Show>
                   </DetailCard>
+                  <Show
+                    when={
+                      (settledQueryData(patchStatus)?.policies.length ?? 0) > 0 &&
+                      can("applications.read")
+                    }
+                  >
+                    <DetailCard
+                      flush
+                      title="Patch management"
+                      description="Third-party patch policies that apply to this device, with the installed and target versions."
+                    >
+                      <ul class="divide-y divide-border">
+                        <For each={settledQueryData(patchStatus)!.policies}>
+                          {(patch) => (
+                            <li class="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs sm:px-5">
+                              <span class="min-w-0 flex-1">
+                                <a
+                                  href={routes.tenant(params.tenantId).patchPolicy(patch.policyId)}
+                                  class="block truncate font-medium text-foreground hover:underline"
+                                >
+                                  {patch.applicationName}
+                                </a>
+                                <span class="mt-0.5 block text-xs text-muted-foreground">
+                                  {patch.policyName} · installed{" "}
+                                  {patch.reportedVersion ?? "unknown"} · target{" "}
+                                  {patch.targetVersion ?? "newest installer"}
+                                </span>
+                                <Show when={patch.updateStatus}>
+                                  <span class="mt-0.5 block text-xs text-muted-foreground">
+                                    Last attempt: {patch.updateStatus}
+                                    {patch.deadline
+                                      ? " · due " + new Date(patch.deadline).toLocaleDateString()
+                                      : ""}
+                                  </span>
+                                </Show>
+                              </span>
+                              <span class="flex shrink-0 items-center gap-2">
+                                <Chip
+                                  tone={
+                                    patch.state === "current"
+                                      ? "success"
+                                      : patch.state === "below-minimum"
+                                        ? "warning"
+                                        : "muted"
+                                  }
+                                >
+                                  {patch.stateLabel}
+                                </Chip>
+                                <Show when={can("applications.write") && patch.state !== "current"}>
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    disabled={queuePatch.isPending}
+                                    onClick={() => queuePatch.mutate(patch.policyId)}
+                                  >
+                                    Queue update
+                                  </Button>
+                                </Show>
+                              </span>
+                            </li>
+                          )}
+                        </For>
+                      </ul>
+                    </DetailCard>
+                  </Show>
                   <Show
                     when={
                       settledQueryData(restrictedSoftware) &&
