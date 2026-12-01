@@ -1,5 +1,5 @@
 import { Effect, Schema } from "effect";
-import { and, eq, gte, inArray } from "drizzle-orm";
+import { and, desc, eq, gte, inArray } from "drizzle-orm";
 import type { HttpClient } from "effect/http";
 import { Db, schema as s } from "@mattrax/enterprise-core";
 import { writeSystemAudit } from "@mattrax/mdm-core";
@@ -84,29 +84,41 @@ export const runEntraConsentCleanupSweep = (
     const limit = Math.min(Math.max(options.limit ?? 100, 1), 500);
     const cutoff = new Date(now.getTime() - windowDays * DAY_MS);
 
+    // Newest first: the budget must cover recent actionable entries even when
+    // many older rows already have a terminal audit row. The action-leading
+    // index keeps this from scanning the whole seven-day window.
     const queued = yield* db
       .select({
         organizationId: s.auditLog.organizationId,
         metadata: s.auditLog.metadata,
+        createdAt: s.auditLog.createdAt,
       })
       .from(s.auditLog)
       .where(and(eq(s.auditLog.action, QUEUED_ACTION), gte(s.auditLog.createdAt, cutoff)))
-      .orderBy(s.auditLog.createdAt)
+      .orderBy(desc(s.auditLog.createdAt))
       .limit(limit);
 
     if (queued.length === 0) return result;
 
-    const pending = new Map<string, { organizationId: string; azureTenantId: string }>();
+    // A key can have several queued rows (unlink, re-link, unlink again).
+    // Retain the newest queued time; a terminal row only completes the queue
+    // entries that preceded it.
+    const pending = new Map<
+      string,
+      { organizationId: string; azureTenantId: string; queuedAt: number }
+    >();
 
     for (const row of queued) {
       const azureTenantId = tenantIdOf(row.metadata);
 
       if (!azureTenantId) continue;
 
-      pending.set(`${row.organizationId}:${azureTenantId}`, {
-        organizationId: row.organizationId,
-        azureTenantId,
-      });
+      const key = `${row.organizationId}:${azureTenantId}`;
+      const queuedAt = row.createdAt.getTime();
+      const previous = pending.get(key);
+
+      if (!previous || queuedAt > previous.queuedAt)
+        pending.set(key, { organizationId: row.organizationId, azureTenantId, queuedAt });
     }
 
     if (pending.size === 0) return result;
@@ -117,6 +129,7 @@ export const runEntraConsentCleanupSweep = (
       .select({
         organizationId: s.auditLog.organizationId,
         metadata: s.auditLog.metadata,
+        createdAt: s.auditLog.createdAt,
       })
       .from(s.auditLog)
       .where(
@@ -126,17 +139,31 @@ export const runEntraConsentCleanupSweep = (
           gte(s.auditLog.createdAt, cutoff),
         ),
       )
+      .orderBy(desc(s.auditLog.createdAt))
       .limit(limit * 5);
 
-    const completed = new Set(
-      terminal.flatMap((row) => {
-        const azureTenantId = tenantIdOf(row.metadata);
+    // Latest terminal time per key. A terminal row from an earlier unlink must
+    // not mark a newer queued entry complete: the re-link may have queued a new
+    // revocation after that terminal row was written.
+    const completed = new Map<string, number>();
 
-        return azureTenantId ? [`${row.organizationId}:${azureTenantId}`] : [];
-      }),
-    );
+    for (const row of terminal) {
+      const azureTenantId = tenantIdOf(row.metadata);
 
-    result.entraConsentPending = [...pending.keys()].filter((key) => !completed.has(key)).length;
+      if (!azureTenantId) continue;
+
+      const key = `${row.organizationId}:${azureTenantId}`;
+      const terminalAt = row.createdAt.getTime();
+      const previous = completed.get(key);
+
+      if (previous === undefined || terminalAt > previous) completed.set(key, terminalAt);
+    }
+
+    result.entraConsentPending = [...pending.entries()].filter(([key, entry]) => {
+      const terminalAt = completed.get(key);
+
+      return terminalAt === undefined || terminalAt < entry.queuedAt;
+    }).length;
 
     const record = (organizationId: string, action: string, metadata: Schema.Json) =>
       writeSystemAudit(db, {
@@ -153,8 +180,14 @@ export const runEntraConsentCleanupSweep = (
         ),
       );
 
+    // Two hosts may run this sweep at once. Both can retry the same queued row
+    // and write duplicate terminal audit rows; that is harmless (the journal
+    // only needs one terminal row newer than the queue entry) and avoids a
+    // cross-instance lock for a rarely exercised recovery path.
     for (const [key, entry] of pending) {
-      if (completed.has(key)) continue;
+      const terminalAt = completed.get(key);
+
+      if (terminalAt !== undefined && terminalAt >= entry.queuedAt) continue;
 
       const linkVerified = yield* entraLinkWasVerified(db, entry.organizationId);
 
@@ -201,6 +234,8 @@ export const runEntraConsentCleanupSweep = (
         continue;
       }
 
+      // A failed outcome is terminal by design: one transient Graph error ends
+      // this cleanup attempt, and the operator retries by unlinking again.
       yield* record(entry.organizationId, "sso.consent_revocation_failed", {
         azureTenantId: entry.azureTenantId,
         result: "failed",

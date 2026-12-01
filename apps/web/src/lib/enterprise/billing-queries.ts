@@ -12,6 +12,10 @@ export const createBillingQueries = (api: Enterprise) => {
         queryKey: enterpriseKeys.storageUsage(tenantId),
         queryFn: () => api.storageUsage(tenantId, refresh),
         enabled: Boolean(tenantId),
+        // A manual refresh must bypass the query cache's 30-second stale
+        // window, otherwise fetchQuery serves the warm page-load result
+        // without calling queryFn and the button appears to do nothing.
+        ...(refresh ? { staleTime: 0 } : {}),
       }),
     billing: (tenantId: RouteParam) =>
       enterpriseQueryOptions({

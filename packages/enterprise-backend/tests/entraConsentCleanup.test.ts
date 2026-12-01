@@ -91,6 +91,72 @@ describe("runEntraConsentCleanupSweep", () => {
     ).toMatchObject({ azureTenantId: tenantA, result: "revoked", grantsRemoved: 2 });
   });
 
+  it("retries a newer queued entry when the terminal row predates it", async () => {
+    const db = makeDb();
+    const tenant = "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee";
+    const terminalAt = new Date(now.getTime() - 2 * DAY);
+    const queuedAt = new Date(now.getTime() - DAY);
+
+    db.store.audit_log.push(
+      audit("audit-1", "org-1", "sso.consent_revoked", tenant, terminalAt),
+      audit("audit-2", "org-1", "sso.consent_revocation_queued", tenant, queuedAt),
+    );
+
+    const calls: Array<{ organizationId: string; azureTenantId: string }> = [];
+
+    const result = await run(
+      db,
+      runEntraConsentCleanupSweep(
+        {
+          revokeEntraConsent: (input) =>
+            Effect.sync(() => {
+              calls.push(input);
+
+              return { status: "revoked" as const, grantsRemoved: 1 };
+            }),
+        },
+        now,
+      ),
+    );
+
+    expect(calls).toEqual([
+      { organizationId: "org-1", azureTenantId: tenant, linkVerified: false },
+    ]);
+    expect(result.entraConsentPending).toBe(1);
+    expect(result.entraConsentCompleted).toBe(1);
+  });
+
+  it("does not retry when the terminal row is newer than the queue entry", async () => {
+    const db = makeDb();
+    const tenant = "ffffffff-ffff-ffff-ffff-ffffffffffff";
+    const queuedAt = new Date(now.getTime() - 2 * DAY);
+    const terminalAt = new Date(now.getTime() - DAY);
+
+    db.store.audit_log.push(
+      audit("audit-1", "org-1", "sso.consent_revocation_queued", tenant, queuedAt),
+      audit("audit-2", "org-1", "sso.consent_revoked", tenant, terminalAt),
+    );
+
+    const calls: unknown[] = [];
+    const result = await run(
+      db,
+      runEntraConsentCleanupSweep(
+        {
+          revokeEntraConsent: (input) =>
+            Effect.sync(() => {
+              calls.push(input);
+
+              return { status: "revoked" as const };
+            }),
+        },
+        now,
+      ),
+    );
+
+    expect(calls).toEqual([]);
+    expect(result.entraConsentPending).toBe(0);
+  });
+
   it("records a terminal skip when Graph is not configured", async () => {
     const db = makeDb();
     const tenant = "cccccccc-cccc-cccc-cccc-cccccccccccc";

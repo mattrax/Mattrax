@@ -32,6 +32,8 @@ const devices: ReadonlyArray<DeviceSeed> = [
   { id: "d11", organizationId: "org-1", proto: "apple", declarationMode: "ddm" },
   { id: "d12", organizationId: "org-1", proto: "apple", declarationMode: "ddm" },
   { id: "d13", organizationId: "org-1", proto: "apple", declarationMode: "ddm" },
+  { id: "d14", organizationId: "org-1", proto: "apple", declarationMode: "ddm" },
+  { id: "d15", organizationId: "org-1", proto: "apple", declarationMode: "ddm" },
 ];
 
 const configurations: ReadonlyArray<PolicySummaryConfiguration> = [
@@ -111,6 +113,14 @@ const declarations = [
   declaration("d13", p1, k2),
   declaration("d13", p1, k3, { token: "h3" }),
   declaration("d13", p1, k4, { token: "resolved" }),
+  // MySQL collations are often case-insensitive; the BINARY comparison must
+  // treat this uppercase kind as a different declaration, leaving d14 pending.
+  declaration("d14", p1, "MTTX.APPLE.DECLARATION.K1", { token: "h1" }),
+  // A stale failure is ignored rather than counted as failed.
+  declaration("d15", p1, k1, { valid: "invalid", token: "stale" }),
+  declaration("d15", p1, k2),
+  declaration("d15", p1, k3, { token: "h3" }),
+  declaration("d15", p1, k4, { token: "resolved" }),
 ];
 
 const createTables = async (fixture: MysqlFixture) => {
@@ -207,6 +217,8 @@ const seed = async (fixture: MysqlFixture) => {
     ["d11", p1, "include"],
     ["d12", p1, "include"],
     ["d13", p1, "include"],
+    ["d14", p1, "include"],
+    ["d15", p1, "include"],
   ] as const)
     await fixture.query("INSERT INTO device_policy (device_id, policy_id, mode) VALUES (?, ?, ?)", [
       deviceId,
@@ -273,6 +285,14 @@ describe.skipIf(!enabled)("policy summary aggregate on MySQL", () => {
 
     const compiled = compile();
     const rows = await fixture.query(compiled.sql, compiled.params);
+    // The production driver executes through prepared statements. Run the same
+    // compiled query again over the binary protocol so placeholders, types and
+    // aliases are exercised the way the service will see them.
+    const prepared = await fixture.execute(compiled.sql, compiled.params);
+
+    expect(prepared.map((row) => String(row.policyId))).toEqual(
+      rows.map((row) => String(row.policyId)),
+    );
 
     const byPolicy = new Map(rows.map((row) => [String(row.policyId), row]));
 
@@ -298,7 +318,7 @@ describe.skipIf(!enabled)("policy summary aggregate on MySQL", () => {
       deviceAssignments: [
         { policyId: p1, deviceId: "d1", mode: "include" },
         { policyId: p1, deviceId: "d6", mode: "exclude" },
-        ...["d8", "d9", "d10", "d11", "d12", "d13"].map((deviceId) => ({
+        ...["d8", "d9", "d10", "d11", "d12", "d13", "d14", "d15"].map((deviceId) => ({
           policyId: p1,
           deviceId,
           mode: "include",

@@ -4407,7 +4407,9 @@ const createEnterpriseServiceImpl = ({
       const keepAlive = yield* Effect.serviceOption(BackgroundDeliveryKeepAlive);
 
       if (Option.isSome(keepAlive)) {
-        keepAlive.value.track(Effect.runPromise(detached));
+        // A shutdown or layer interrupt rejects the run promise. Observe it so
+        // waitUntil never receives an unhandled rejection.
+        keepAlive.value.track(Effect.runPromise(detached).catch(() => undefined));
 
         return;
       }
