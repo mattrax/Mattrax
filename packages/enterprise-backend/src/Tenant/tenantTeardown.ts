@@ -23,6 +23,13 @@ export const TENANT_TEARDOWN_MAX_OBJECTS = 100_000;
 
 const DELETE_BATCH_SIZE = 500;
 
+/**
+ * Journal entries kept across attempts. Each attempt appends one entry per
+ * step, so this retains several attempts of attribution while bounding the
+ * JSON row a stuck tenant can accumulate.
+ */
+export const TENANT_TEARDOWN_MAX_JOURNAL_STEPS = 40;
+
 export type TenantObjectDeletion = {
   readonly deleted: number;
   /** False when the object cap was hit; a retry continues from what remains. */
@@ -137,6 +144,10 @@ export type TenantTeardownResult = {
 
 export type TenantTeardownOptions = {
   readonly organizationId: string;
+  /**
+   * The account driving this attempt. Recorded on every journal step; it never
+   * replaces the immutable origin stored in `requestedByAccountId`/`Email`.
+   */
   readonly actor?: { readonly id: string; readonly email: string };
   readonly deps: TenantTeardownDependencies;
   readonly now?: () => Date;
@@ -154,9 +165,11 @@ const isDuplicateJobError = (cause: unknown): boolean =>
 type MutableStep = { -readonly [Key in keyof TenantDeletionStep]: TenantDeletionStep[Key] };
 
 const summaryFromSteps = (steps: ReadonlyArray<TenantDeletionStep>): TenantTeardownResult => {
-  const devices = steps.find((step) => step.step === "devices");
-  const storage = steps.find((step) => step.step === "storage");
-  const subscription = steps.find((step) => step.step === "subscription");
+  // The journal keeps earlier attempts for attribution, so the outcome of a
+  // step is the one its latest entry recorded.
+  const devices = steps.findLast((step) => step.step === "devices");
+  const storage = steps.findLast((step) => step.step === "storage");
+  const subscription = steps.findLast((step) => step.step === "subscription");
   const total = devices?.count ?? 0;
 
   const recovered = Match.value(subscription?.result).pipe(
@@ -211,7 +224,13 @@ export const teardownTenant = (
         retryAfterSeconds: Math.max(1, Math.ceil(retryAfterSeconds)),
       });
 
-    const steps: TenantDeletionStep[] = [];
+    // A retry continues the journal instead of replacing it: earlier attempts
+    // keep their steps and actor, which is the only record of who performed a
+    // failed attempt. The history is bounded so a stuck tenant cannot grow the
+    // JSON row without limit.
+    const steps: TenantDeletionStep[] = existing
+      ? existing.steps.slice(-TENANT_TEARDOWN_MAX_JOURNAL_STEPS)
+      : [];
     const timestamp = () => now().toISOString();
 
     let jobId: string;
@@ -227,6 +246,9 @@ export const teardownTenant = (
           ),
         );
 
+      // The origin attribution is immutable. A retry may be driven by another
+      // authorised operator, so the row keeps the account that first requested
+      // the deletion and each attempt records its own actor in the journal.
       const claim = yield* db
         .update(schema.tenantDeletion)
         .set({
@@ -235,8 +257,6 @@ export const teardownTenant = (
           updatedAt: startedAt,
           lastError: null,
           completedAt: null,
-          requestedByAccountId: actor?.id ?? existing.requestedByAccountId ?? null,
-          requestedByEmail: actor?.email ?? existing.requestedByEmail ?? null,
         })
         .where(
           and(
@@ -318,13 +338,26 @@ export const teardownTenant = (
       options: { readonly count?: number; readonly result?: string } = {},
     ) =>
       Effect.sync(() => {
-        const entry: MutableStep = { step, status, detail, at: timestamp() };
+        // Every entry names the actor of the attempt that wrote it. The
+        // immutable `requestedBy*` fields keep the original requester, so a
+        // retry by a different owner never overwrites who started the teardown.
+        const entry: MutableStep = {
+          step,
+          status,
+          detail,
+          at: timestamp(),
+          actorAccountId: actor?.id ?? null,
+          actorEmail: actor?.email ?? null,
+        };
 
         if (options.count !== undefined) entry.count = options.count;
 
         if (options.result !== undefined) entry.result = options.result;
 
         steps.push(entry);
+
+        if (steps.length > TENANT_TEARDOWN_MAX_JOURNAL_STEPS)
+          steps.splice(0, steps.length - TENANT_TEARDOWN_MAX_JOURNAL_STEPS);
       });
 
     const organization = yield* db.query.organization.findFirst({

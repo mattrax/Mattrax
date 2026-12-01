@@ -2256,6 +2256,16 @@ export type TenantDeletionStep = {
   readonly result?: string;
   readonly count?: number;
   readonly at: string;
+  /**
+   * The account that drove the attempt which wrote this step. Support needs to
+   * know who performed a retry, while the journal's `requestedBy*` fields stay
+   * fixed on the original requester. Both fields are personal data bounded by
+   * the tenant-deletion journal retention window
+   * (`tenantDeletionLogRetentionDays` in the archive-retention sweep), which
+   * prunes completed and failed rows by age.
+   */
+  readonly actorAccountId?: string | null;
+  readonly actorEmail?: string | null;
 };
 
 /**

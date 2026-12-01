@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Cause, Effect } from "effect";
 import type { HttpClient } from "effect/http";
 import type { Db, R2 } from "@mattrax/enterprise-core";
 import { ALL_MAINTENANCE_SWEEPS } from "./sweeps/index.ts";
@@ -30,9 +30,13 @@ export type MaintenanceRunConfig = {
  *
  * The orchestrator deliberately owns no sweep logic: it fixes one clock and one
  * shared context for the run, executes the supplied sweeps in order and folds
- * each result over the zero-filled `MaintenanceResult`. Errors propagate
- * exactly as they did from the original monolithic run; sweeps that need to
- * isolate a failure still do so inside their own implementation.
+ * each result over the zero-filled `MaintenanceResult`.
+ *
+ * A sweep that fails is logged and contributes no counters, so the remaining
+ * sweeps still run: this is the only place several of them run (retention,
+ * outbox delivery, billing usage and so on), every sweep is idempotent, and the
+ * next run retries the failed one. A cancelled run still propagates
+ * interruption.
  */
 export const runMaintenanceSweeps = (
   sweeps: ReadonlyArray<MaintenanceSweepDefinition>,
@@ -52,11 +56,27 @@ export const runMaintenanceSweeps = (
     const result: MutableMaintenanceResult = { ...EMPTY_MAINTENANCE_RESULT };
 
     for (const sweep of sweeps) {
-      // A stable span name per sweep keeps the aggregate daily span readable
-      // without leaking tenant data into a metric label.
       const part = yield* sweep
         .run({ ...options, now }, context)
-        .pipe(Effect.withSpan(`maintenance.${sweep.name}`));
+        .pipe(
+          // A stable span name per sweep keeps the aggregate daily span
+          // readable without leaking tenant data into a metric label.
+          Effect.withSpan(`maintenance.${sweep.name}`),
+          // One failing sweep must not skip every later one. Each counter is
+          // reported as zero for this run and the sweep is retried next time;
+          // interruption (a cancelled run) still propagates.
+          Effect.catchCauseIf(
+            (cause) => !Cause.hasInterrupts(cause),
+            (cause) =>
+              Effect.gen(function* () {
+                yield* Effect.logWarning(
+                  `Maintenance sweep ${sweep.name} failed: ${String(cause)}`,
+                );
+
+                return {} satisfies Partial<MaintenanceResult>;
+              }),
+          ),
+        );
 
       Object.assign(result, part);
     }

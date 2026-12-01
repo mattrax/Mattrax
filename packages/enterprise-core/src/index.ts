@@ -51,6 +51,7 @@ export {
   WINDOWS_FAILURE_DETAIL_LIMIT,
   WINDOWS_FAILURE_MESSAGE_LIMIT,
   WINDOWS_FAILURE_RETENTION_DAYS,
+  boundWindowsDeviceIdentifier,
   countWindowsFailures,
   describeWindowsFailure,
   listWindowsFailuresForDevice,

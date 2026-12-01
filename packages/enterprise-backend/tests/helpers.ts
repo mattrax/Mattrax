@@ -70,6 +70,8 @@ const defaultTables = Object.fromEntries(
 export type TestDb = EnterpriseDb & {
   readonly store: Record<string, any[]>;
   readonly query: any;
+  /** Fail the next matching write so transaction rollback is observable. */
+  failNextWrite: (operation: WriteOperation, table: string, error?: Error) => TestDb;
 };
 
 const tableSymbol = (description: string) => (value: DrizzleTable) =>
@@ -598,6 +600,11 @@ type ConflictConfig = {
   readonly set?: Row;
 };
 
+type WriteOperation = "insert" | "update" | "delete";
+
+/** Returns an error to raise instead of performing the write. */
+type BeforeWrite = (operation: WriteOperation, table: string) => Error | undefined;
+
 /**
  * Unique columns for the tables whose `INSERT … ON DUPLICATE KEY UPDATE` the
  * fake must model. A MySQL upsert has no conflict target, so the columns come
@@ -619,14 +626,20 @@ const conflictColumns = (target: ConflictConfig["target"]): string[] => {
 class InsertBuilder {
   private readonly store: Store;
   private readonly table: string;
+  private readonly beforeWrite: BeforeWrite;
   private rows: Row[] = [];
 
-  constructor(store: Store, table: string) {
+  constructor(store: Store, table: string, beforeWrite: BeforeWrite) {
     this.store = store;
     this.table = table;
+    this.beforeWrite = beforeWrite;
   }
 
   values(value: Row | Row[]) {
+    const failure = this.beforeWrite("insert", this.table);
+
+    if (failure) throw failure;
+
     this.rows = Array.isArray(value) ? value : [value];
     this.rows = this.rows.map((row) => ({ ...row }));
     this.store[this.table].push(...this.rows);
@@ -771,13 +784,15 @@ const resolveSqlValue = (
 class UpdateBuilder {
   private readonly store: Store;
   private readonly table: string;
+  private readonly beforeWrite: BeforeWrite;
   private patch: Row = {};
   private condition: unknown;
   private returnRows = false;
 
-  constructor(store: Store, table: string) {
+  constructor(store: Store, table: string, beforeWrite: BeforeWrite) {
     this.store = store;
     this.table = table;
+    this.beforeWrite = beforeWrite;
   }
 
   set(value: Row) {
@@ -799,6 +814,10 @@ class UpdateBuilder {
   }
 
   private execute() {
+    const failure = this.beforeWrite("update", this.table);
+
+    if (failure) throw failure;
+
     const updated: Row[] = [];
 
     for (const row of this.store[this.table]) {
@@ -832,13 +851,15 @@ class UpdateBuilder {
 class DeleteBuilder {
   private readonly store: Store;
   private readonly table: string;
+  private readonly beforeWrite: BeforeWrite;
   private condition: any;
   private limitCount?: number;
   private returnRows = false;
 
-  constructor(store: Store, table: string) {
+  constructor(store: Store, table: string, beforeWrite: BeforeWrite) {
     this.store = store;
     this.table = table;
+    this.beforeWrite = beforeWrite;
   }
 
   where(condition: any) {
@@ -864,6 +885,10 @@ class DeleteBuilder {
     // RETURNING clause was requested. Keeping that shape lets chunk-bound
     // maintenance tests observe the same termination condition as MySQL.
     return Effect.sync(() => {
+      const failure = this.beforeWrite("delete", this.table);
+
+      if (failure) throw failure;
+
       const matching = (this.store[this.table] ?? []).filter((row) => matches(this.condition, row));
       const removed = this.limitCount === undefined ? matching : matching.slice(0, this.limitCount);
       const removedSet = new Set(removed);
@@ -898,13 +923,34 @@ export const makeDb = (
     ]),
   );
 
+  const failures: Array<{ operation: WriteOperation; table: string; error: Error }> = [];
+  const beforeWrite: BeforeWrite = (operation, table) => {
+    const index = failures.findIndex(
+      (rule) => rule.operation === operation && rule.table === table,
+    );
+
+    if (index === -1) return undefined;
+
+    return failures.splice(index, 1)[0]!.error;
+  };
+
   const db: any = {
     store,
     query,
-    insert: (table: any) => new InsertBuilder(store, tableName(table)),
-    update: (table: any) => new UpdateBuilder(store, tableName(table)),
-    delete: (table: any) => new DeleteBuilder(store, tableName(table)),
+    insert: (table: any) => new InsertBuilder(store, tableName(table), beforeWrite),
+    update: (table: any) => new UpdateBuilder(store, tableName(table), beforeWrite),
+    delete: (table: any) => new DeleteBuilder(store, tableName(table), beforeWrite),
     select: (fields?: any) => new SelectBuilder(store, fields),
+    /** Fail the next matching write so transaction rollback is observable. */
+    failNextWrite: (operation: WriteOperation, table: string, error?: Error) => {
+      failures.push({
+        operation,
+        table,
+        error: error ?? new Error(`Injected ${operation} failure for ${table}`),
+      });
+
+      return db;
+    },
     // The production Db wraps this work in one transaction. The fake runs it
     // eagerly but restores the previous rows if it fails, so rollback paths are
     // observable without a database.

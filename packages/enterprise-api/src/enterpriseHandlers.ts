@@ -3086,6 +3086,61 @@ const createEnterpriseServiceImpl = ({
       }
     });
 
+  /**
+   * Whether an invitation's delegated authority is still within the inviter's
+   * current role.
+   *
+   * Invitations store the granted role and `inviterId`, but the creator's
+   * authority can change afterwards. Acceptance calls this under the same
+   * organisation lock the role-change paths take, so a committed demotion or
+   * removal is always observed and the stale invitation is closed instead of
+   * granting authority the inviter no longer holds.
+   */
+  const invitationAuthorityWithheld = (
+    organizationId: string,
+    inviter: {
+      readonly role: string;
+      readonly customRoleId: string | null;
+      readonly customRoleName: string | null;
+      readonly customRolePermissions: unknown;
+    },
+    role: string,
+    customRole:
+      | { readonly id: string; readonly name: string; readonly permissions: unknown }
+      | undefined,
+  ) =>
+    Effect.gen(function* () {
+      const member = {
+        role: inviter.role,
+        customRoleId: inviter.customRoleId,
+        organizationId,
+      };
+      const inviterRole = resolveTenantRoleFrom(
+        member,
+        inviter.customRoleId && inviter.customRoleName != null
+          ? {
+              id: inviter.customRoleId,
+              name: inviter.customRoleName,
+              permissions: inviter.customRolePermissions,
+            }
+          : undefined,
+      );
+
+      const delegated = customRole
+        ? assertPermissionsWithinActor(
+            { member, role: inviterRole },
+            normalizePermissions(
+              Array.isArray(customRole.permissions) ? customRole.permissions : [],
+            ),
+          )
+        : assertBuiltInRoleAssignable({ member, role: inviterRole }, role);
+
+      return yield* Effect.match(delegated, {
+        onFailure: () => "The person who invited you can no longer grant this access",
+        onSuccess: () => undefined,
+      });
+    });
+
   const snapshotPolicy = (
     ctx: {
       readonly account: { readonly id: string };
@@ -4664,14 +4719,26 @@ const createEnterpriseServiceImpl = ({
       return members?.value ?? 0;
     });
 
-  const ownerCount = (tenantId: string) =>
+  /**
+   * Lock a tenant's organisation row inside a transaction.
+   *
+   * Every path that can change the member or owner set takes this lock before
+   * reading or writing memberships, so two requests decide the last-owner rule
+   * one after the other instead of against the same pre-transaction snapshot.
+   * Returns false when the tenant row is gone.
+   */
+  const lockOrganization = (
+    tx: Parameters<Parameters<EnterpriseDb["transaction"]>[0]>[0],
+    tenantId: string,
+  ) =>
     Effect.gen(function* () {
-      const members = yield* db
-        .select({ role: schema.member.role, customRoleId: schema.member.customRoleId })
-        .from(schema.member)
-        .where(eq(schema.member.organizationId, tenantId));
+      const [organization] = yield* tx
+        .select({ id: schema.organization.id })
+        .from(schema.organization)
+        .where(eq(schema.organization.id, tenantId))
+        .for("update");
 
-      return members.filter((member) => isBuiltInOwnerMember(member)).length;
+      return Boolean(organization);
     });
 
   const assertTenantDevices = (tenantId: string, ids: ReadonlyArray<string>) =>
@@ -15195,15 +15262,44 @@ const createEnterpriseServiceImpl = ({
     revokeScimToken: (request, tenantId, tokenId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
-        yield* db
+        const timestamp = now();
+
+        // Revocation is a one-way, tenant-scoped transition. Conditioning the
+        // update on the token still being active means only a real
+        // active-to-revoked transition writes the audit row.
+        const revoked = yield* db
           .update(schema.scimToken)
-          .set({ revokedAt: now(), updatedAt: now() })
+          .set({ revokedAt: timestamp, updatedAt: timestamp })
           .where(
             and(
               eq(schema.scimToken.id, tokenId),
               eq(schema.scimToken.organizationId, ctx.organization.id),
+              isNull(schema.scimToken.revokedAt),
             ),
           );
+
+        if (revoked.affectedRows !== 1) {
+          // DELETE is idempotent: a token this tenant has already revoked
+          // returns ok without a second audit row. Only a genuinely absent or
+          // foreign-tenant id is a 404, and those two cases remain
+          // indistinguishable from each other.
+          const [existing] = yield* db
+            .select({ id: schema.scimToken.id })
+            .from(schema.scimToken)
+            .where(
+              and(
+                eq(schema.scimToken.id, tokenId),
+                eq(schema.scimToken.organizationId, ctx.organization.id),
+              ),
+            )
+            .limit(1);
+
+          if (!existing)
+            return yield* Effect.fail(new EnterpriseNotFound({ message: "SCIM token not found" }));
+
+          return ok;
+        }
+
         yield* audit(ctx, "scim.token_revoked", "scim_token", tokenId);
 
         return ok;
@@ -16702,27 +16798,6 @@ const createEnterpriseServiceImpl = ({
             }),
           );
 
-        // Re-validate the delegated role at accept time. A deleted custom role
-        // falls back to the least-privileged built-in role instead of failing
-        // the invitation or granting stale permissions.
-        const customRole = invitation.customRoleId
-          ? yield* db.query.tenantRole.findFirst({
-              where: { id: invitation.customRoleId, organizationId: invitation.organizationId },
-            })
-          : undefined;
-
-        const roleFallback = Boolean(invitation.customRoleId) && !customRole;
-
-        // A custom role's built-in fallback is never authoritative. Store
-        // `member` so deleting the role later cannot promote the member.
-        const role = invitation.customRoleId
-          ? "member"
-          : invitation.role && validRoles(invitation.role)
-            ? invitation.role
-            : "member";
-
-        const assignedCustomRoleId = roleFallback ? null : (customRole?.id ?? null);
-
         const existing = yield* db.query.member.findFirst({
           where: { accountId: user.id, organizationId: invitation.organizationId },
         });
@@ -16744,8 +16819,98 @@ const createEnterpriseServiceImpl = ({
 
         const acceptedAt = now();
 
-        yield* db.transaction((tx) =>
+        const accepted = yield* db.transaction((tx) =>
           Effect.gen(function* () {
+            // Accepting changes the member set, and the granted role is the
+            // inviter's delegated authority. Take the organisation lock the
+            // role-change paths use, then re-read the delegated role and the
+            // inviter inside it: both may have changed since the token was
+            // issued, and the membership below references these exact rows.
+            if (!(yield* lockOrganization(tx, invitation.organizationId)))
+              return yield* Effect.fail(new EnterpriseNotFound({ message: "Tenant not found" }));
+
+            const delegatedRoleId = invitation.customRoleId;
+
+            const [customRole] = delegatedRoleId
+              ? yield* tx
+                  .select({
+                    id: schema.tenantRole.id,
+                    name: schema.tenantRole.name,
+                    permissions: schema.tenantRole.permissions,
+                  })
+                  .from(schema.tenantRole)
+                  .where(
+                    and(
+                      eq(schema.tenantRole.id, delegatedRoleId),
+                      eq(schema.tenantRole.organizationId, invitation.organizationId),
+                    ),
+                  )
+                  .for("update")
+              : [];
+
+            // A deleted custom role falls back to the least-privileged built-in
+            // role instead of failing the invitation or granting stale
+            // permissions.
+            const roleFallback = Boolean(delegatedRoleId) && !customRole;
+
+            // A custom role's built-in fallback is never authoritative. Store
+            // `member` so deleting the role later cannot promote the member.
+            const role = delegatedRoleId
+              ? "member"
+              : invitation.role && validRoles(invitation.role)
+                ? invitation.role
+                : "member";
+
+            const assignedCustomRoleId = roleFallback ? null : (customRole?.id ?? null);
+
+            const [inviter] = yield* tx
+              .select({
+                role: schema.member.role,
+                customRoleId: schema.member.customRoleId,
+                customRoleName: schema.tenantRole.name,
+                customRolePermissions: schema.tenantRole.permissions,
+              })
+              .from(schema.member)
+              .leftJoin(
+                schema.tenantRole,
+                and(
+                  eq(schema.tenantRole.id, schema.member.customRoleId),
+                  eq(schema.tenantRole.organizationId, schema.member.organizationId),
+                ),
+              )
+              .where(
+                and(
+                  eq(schema.member.organizationId, invitation.organizationId),
+                  eq(schema.member.accountId, invitation.inviterId),
+                ),
+              )
+              .for("update");
+
+            const withheld = inviter
+              ? yield* invitationAuthorityWithheld(
+                  invitation.organizationId,
+                  inviter,
+                  role,
+                  customRole,
+                )
+              : "The person who invited you is no longer allowed to grant this access";
+
+            if (withheld) {
+              // Close the stale row so the same link cannot be retried after
+              // the inviter's authority is restored or re-granted.
+              yield* tx
+                .update(schema.invitation)
+                .set({ status: "canceled", tokenHash: null, updatedAt: acceptedAt })
+                .where(
+                  and(
+                    eq(schema.invitation.id, invitation.id),
+                    eq(schema.invitation.status, "pending"),
+                  ),
+                );
+
+              return { withheld, role, assignedCustomRoleId, roleFallback };
+            }
+
             // Conditional update keeps a concurrent accept from reviving a row
             // that another request already moved out of `pending`.
             yield* tx
@@ -16776,16 +16941,21 @@ const createEnterpriseServiceImpl = ({
                 .update(schema.invitation)
                 .set({ status: "superseded", tokenHash: null, updatedAt: acceptedAt })
                 .where(eq(schema.invitation.id, siblingId));
+
+            return { withheld: null, role, assignedCustomRoleId, roleFallback };
           }),
         );
 
+        if (accepted.withheld)
+          return yield* Effect.fail(new EnterpriseForbidden({ message: accepted.withheld }));
+
         const joinedAudit: MemberJoinedAuditMetadata = {
           invitationId: invitation.id,
-          role,
-          roleId: assignedCustomRoleId,
+          role: accepted.role,
+          roleId: accepted.assignedCustomRoleId,
         };
 
-        if (roleFallback) Object.assign(joinedAudit, { roleFallback: "member" });
+        if (accepted.roleFallback) Object.assign(joinedAudit, { roleFallback: "member" });
 
         yield* audit(
           { account: user, organization: { id: invitation.organizationId } },
@@ -17143,13 +17313,7 @@ const createEnterpriseServiceImpl = ({
           Effect.gen(function* () {
             // Serialise requests for this tenant. Without the row lock two
             // concurrent owners can both observe no pending row and insert.
-            const [organization] = yield* tx
-              .select({ id: schema.organization.id })
-              .from(schema.organization)
-              .where(eq(schema.organization.id, tenantId))
-              .for("update");
-
-            if (!organization)
+            if (!(yield* lockOrganization(tx, tenantId)))
               return yield* Effect.fail(new EnterpriseNotFound({ message: "Tenant not found" }));
 
             const pendingRows = yield* tx
@@ -17252,13 +17416,7 @@ const createEnterpriseServiceImpl = ({
           Effect.gen(function* () {
             // Lock the tenant so a request and a cancellation for the same
             // tenant cannot interleave, then lock every pending row.
-            const [organization] = yield* tx
-              .select({ id: schema.organization.id })
-              .from(schema.organization)
-              .where(eq(schema.organization.id, tenantId))
-              .for("update");
-
-            if (!organization)
+            if (!(yield* lockOrganization(tx, tenantId)))
               return yield* Effect.fail(new EnterpriseNotFound({ message: "Tenant not found" }));
 
             const pendingRows = yield* tx
@@ -17495,13 +17653,7 @@ const createEnterpriseServiceImpl = ({
           Effect.gen(function* () {
             // One lock per tenant serialises request, accept and cancel, and
             // keeps the owner-count post-condition stable.
-            const [lockedOrganization] = yield* tx
-              .select({ id: schema.organization.id })
-              .from(schema.organization)
-              .where(eq(schema.organization.id, transfer.organizationId))
-              .for("update");
-
-            if (!lockedOrganization)
+            if (!(yield* lockOrganization(tx, transfer.organizationId)))
               return yield* Effect.fail(new EnterpriseNotFound({ message: "Tenant not found" }));
 
             const [current] = yield* tx
@@ -17846,29 +17998,51 @@ const createEnterpriseServiceImpl = ({
 
         const accountIds = [...new Set(body.accountIds)];
 
-        const members = accountIds.length
-          ? yield* db
-              .select()
-              .from(schema.member)
-              .where(
-                and(
-                  eq(schema.member.organizationId, tenantId),
-                  inArray(schema.member.accountId, accountIds),
-                ),
-              )
-          : [];
-
-        const membersByAccount = new Map(members.map((member) => [member.accountId, member]));
-
         const actorIsOwner = isBuiltInOwnerMember(ctx.member);
         const assignsOwner = !customRole && hasOwnerRole(role);
-        const owners = assignsOwner ? 0 : yield* ownerCount(tenantId);
 
         // One failed write must not leave a bulk selection half-applied. Row
         // refusals are recorded as per-item results; a database failure rolls
         // the whole batch back.
         const outcome = yield* db.transaction((tx) =>
           Effect.gen(function* () {
+            // Serialise the whole batch with single-account changes and
+            // removals: without this lock two requests can each observe enough
+            // owners for their own demotion and together leave none.
+            if (!(yield* lockOrganization(tx, tenantId)))
+              return yield* Effect.fail(new EnterpriseNotFound({ message: "Tenant not found" }));
+
+            // Read the targets and the owner set inside the lock. The rows
+            // loaded before the transaction are only a hint.
+            const members = accountIds.length
+              ? yield* tx
+                  .select()
+                  .from(schema.member)
+                  .where(
+                    and(
+                      eq(schema.member.organizationId, tenantId),
+                      inArray(schema.member.accountId, accountIds),
+                    ),
+                  )
+                  .for("update")
+              : [];
+
+            const membersByAccount = new Map(members.map((member) => [member.accountId, member]));
+
+            // Only a batch that demotes a current owner needs the tenant's
+            // owner set, and reading it under the organisation lock makes it
+            // stable for the whole batch. A batch with no owner target must not
+            // pay for a full membership scan.
+            const demotesOwner =
+              !assignsOwner && members.some((member) => isBuiltInOwnerMember(member));
+            const owners = demotesOwner
+              ? yield* tx
+                  .select({ role: schema.member.role, customRoleId: schema.member.customRoleId })
+                  .from(schema.member)
+                  .where(eq(schema.member.organizationId, tenantId))
+              : [];
+            const ownerCountBefore = owners.filter(isBuiltInOwnerMember).length;
+
             let removedOwners = 0;
             const updated: string[] = [];
             const failed: Array<{ id: string; reason: string }> = [];
@@ -17895,7 +18069,7 @@ const createEnterpriseServiceImpl = ({
 
               const removingOwner = targetIsOwner && !assignsOwner;
 
-              if (removingOwner && owners - removedOwners <= 1) {
+              if (removingOwner && ownerCountBefore - removedOwners <= 1) {
                 failed.push({ id: accountId, reason: "lastOwner" });
                 continue;
               }
@@ -17913,6 +18087,19 @@ const createEnterpriseServiceImpl = ({
 
               updated.push(accountId);
             }
+
+            // Final postcondition for a batch that demoted an owner: the
+            // committed tenant keeps at least one built-in owner. The count
+            // read under the lock minus the demotions this batch committed is
+            // the final owner count; every other path that changes an owner
+            // takes the same lock. A tenant that arrived without an owner is
+            // not made uneditable by this request.
+            if (removedOwners > 0 && ownerCountBefore - removedOwners <= 0)
+              return yield* Effect.fail(
+                new EnterpriseConflict({
+                  message: "The change would leave the tenant without an owner",
+                }),
+              );
 
             return { updated, failed };
           }),
@@ -18007,26 +18194,83 @@ const createEnterpriseServiceImpl = ({
 
         const targetIsOwner = isBuiltInOwnerMember(member);
         const assignsOwner = !customRole && hasOwnerRole(role);
+        const actorIsOwner = isBuiltInOwnerMember(ctx.member);
 
-        if ((targetIsOwner || assignsOwner) && !isBuiltInOwnerMember(ctx.member))
+        if ((targetIsOwner || assignsOwner) && !actorIsOwner)
           return yield* Effect.fail(
             new EnterpriseForbidden({ message: "Only an owner can change owner roles" }),
           );
 
-        const removingOwner = targetIsOwner && !assignsOwner;
+        const timestamp = now();
 
-        if (removingOwner && (yield* ownerCount(tenantId)) <= 1)
-          return yield* Effect.fail(
-            new EnterpriseForbidden({ message: "Cannot remove the last tenant owner" }),
-          );
-        yield* db
-          .update(schema.member)
-          .set({
-            role,
-            customRoleId: customRole?.id ?? null,
-            updatedAt: now(),
-          })
-          .where(eq(schema.member.id, member.id));
+        yield* db.transaction((tx) =>
+          Effect.gen(function* () {
+            // Every path that can change the owner set takes this organisation
+            // row lock first, so two requests cannot each pass the
+            // "another owner remains" check against the same snapshot.
+            if (!(yield* lockOrganization(tx, tenantId)))
+              return yield* Effect.fail(new EnterpriseNotFound({ message: "Tenant not found" }));
+
+            // Re-read the target under the lock: the membership loaded before
+            // the transaction may already have changed or gone.
+            const [current] = yield* tx
+              .select({
+                role: schema.member.role,
+                customRoleId: schema.member.customRoleId,
+              })
+              .from(schema.member)
+              .where(eq(schema.member.id, member.id))
+              .for("update");
+
+            if (!current)
+              return yield* Effect.fail(
+                new EnterpriseNotFound({ message: "Tenant account not found" }),
+              );
+
+            const currentIsOwner = isBuiltInOwnerMember(current);
+
+            if ((currentIsOwner || assignsOwner) && !actorIsOwner)
+              return yield* Effect.fail(
+                new EnterpriseForbidden({ message: "Only an owner can change owner roles" }),
+              );
+
+            if (currentIsOwner && !assignsOwner) {
+              const owners = yield* tx
+                .select({ role: schema.member.role, customRoleId: schema.member.customRoleId })
+                .from(schema.member)
+                .where(eq(schema.member.organizationId, tenantId));
+
+              if (owners.filter(isBuiltInOwnerMember).length <= 1)
+                return yield* Effect.fail(
+                  new EnterpriseForbidden({ message: "Cannot remove the last tenant owner" }),
+                );
+            }
+
+            yield* tx
+              .update(schema.member)
+              .set({
+                role,
+                customRoleId: customRole?.id ?? null,
+                updatedAt: timestamp,
+              })
+              .where(eq(schema.member.id, member.id));
+
+            // Final postcondition in the same transaction: a demotion can
+            // never commit a tenant without a built-in owner.
+            if (currentIsOwner && !assignsOwner) {
+              const remaining = yield* tx
+                .select({ role: schema.member.role, customRoleId: schema.member.customRoleId })
+                .from(schema.member)
+                .where(eq(schema.member.organizationId, tenantId));
+
+              if (!remaining.some(isBuiltInOwnerMember))
+                return yield* Effect.fail(
+                  new EnterpriseForbidden({ message: "Cannot remove the last tenant owner" }),
+                );
+            }
+          }),
+        );
+
         const roleAudit = { memberId: member.id, role };
 
         if (customRole)
@@ -18066,15 +18310,12 @@ const createEnterpriseServiceImpl = ({
 
         if (isBuiltInOwnerMember(member)) {
           // Removing an owner is an owner-level action even when other owners
-          // remain; an administrator can never remove their superior.
+          // remain; an administrator can never remove their superior. The
+          // last-owner rule is decided in the transaction under the lock: this
+          // snapshot may already be stale.
           if (!isBuiltInOwnerMember(ctx.member))
             return yield* Effect.fail(
               new EnterpriseForbidden({ message: "Only an owner can remove an owner" }),
-            );
-
-          if ((yield* ownerCount(tenantId)) <= 1)
-            return yield* Effect.fail(
-              new EnterpriseForbidden({ message: "Cannot remove the last tenant owner" }),
             );
         }
 
@@ -18084,31 +18325,84 @@ const createEnterpriseServiceImpl = ({
 
         const targetEmail = targetAccount?.email.trim().toLowerCase();
 
-        const pendingInvitations = targetEmail
-          ? yield* db
-              .select({ id: schema.invitation.id, email: schema.invitation.email })
-              .from(schema.invitation)
-              .where(
-                and(
-                  eq(schema.invitation.organizationId, tenantId),
-                  eq(schema.invitation.status, "pending"),
-                ),
-              )
-          : [];
-
-        for (const invitation of pendingInvitations)
-          if (invitation.email.trim().toLowerCase() === targetEmail)
-            yield* db
-              .update(schema.invitation)
-              .set({ status: "canceled", tokenHash: null, updatedAt: now() })
-              .where(eq(schema.invitation.id, invitation.id));
-
         // The membership and its SSO link go together. Directory users are a
         // separate identity: their device links and user policies belong to the
         // person, not to dashboard access, so removing an administrator leaves
         // them untouched.
         yield* db.transaction((tx) =>
           Effect.gen(function* () {
+            // Owner-set changes are serialised on the organisation row. Re-read
+            // the target under the lock so a concurrent demotion or removal
+            // cannot leave the tenant without a built-in owner.
+            if (!(yield* lockOrganization(tx, tenantId)))
+              return yield* Effect.fail(new EnterpriseNotFound({ message: "Tenant not found" }));
+
+            const [current] = yield* tx
+              .select({
+                role: schema.member.role,
+                customRoleId: schema.member.customRoleId,
+              })
+              .from(schema.member)
+              .where(eq(schema.member.id, member.id))
+              .for("update");
+
+            if (!current)
+              return yield* Effect.fail(
+                new EnterpriseNotFound({ message: "Tenant account not found" }),
+              );
+
+            if (isBuiltInOwnerMember(current)) {
+              if (!isBuiltInOwnerMember(ctx.member))
+                return yield* Effect.fail(
+                  new EnterpriseForbidden({ message: "Only an owner can remove an owner" }),
+                );
+
+              const owners = yield* tx
+                .select({ role: schema.member.role, customRoleId: schema.member.customRoleId })
+                .from(schema.member)
+                .where(eq(schema.member.organizationId, tenantId));
+
+              if (owners.filter(isBuiltInOwnerMember).length <= 1)
+                return yield* Effect.fail(
+                  new EnterpriseForbidden({ message: "Cannot remove the last tenant owner" }),
+                );
+            }
+
+            // A pending invitation is delegated authority from its inviter. It
+            // cannot outlive the inviter's membership, and an invitation
+            // addressed to the removed account must not be redeemed to re-add
+            // them. Cancelling inside the transaction means a refused removal
+            // leaves every invitation untouched, and the conditional update
+            // cannot overwrite an invitation a concurrent accept completed.
+            const pendingInvitations = yield* tx
+              .select({
+                id: schema.invitation.id,
+                email: schema.invitation.email,
+                inviterId: schema.invitation.inviterId,
+              })
+              .from(schema.invitation)
+              .where(
+                and(
+                  eq(schema.invitation.organizationId, tenantId),
+                  eq(schema.invitation.status, "pending"),
+                ),
+              );
+
+            for (const invitation of pendingInvitations)
+              if (
+                invitation.inviterId === member.accountId ||
+                (targetEmail && invitation.email.trim().toLowerCase() === targetEmail)
+              )
+                yield* tx
+                  .update(schema.invitation)
+                  .set({ status: "canceled", tokenHash: null, updatedAt: now() })
+                  .where(
+                    and(
+                      eq(schema.invitation.id, invitation.id),
+                      eq(schema.invitation.status, "pending"),
+                    ),
+                  );
+
             yield* tx.delete(schema.member).where(eq(schema.member.id, member.id));
             // A removed member cannot reach their private views any more; a
             // tenant view stays for the team to manage.
@@ -18130,6 +18424,20 @@ const createEnterpriseServiceImpl = ({
                 ),
               );
             yield* clearTenantAccountDirectoryState(tx, tenantId, member.accountId);
+
+            // Final postcondition for a removal that took an owner: the
+            // committed tenant still has a built-in owner.
+            if (isBuiltInOwnerMember(current)) {
+              const remaining = yield* tx
+                .select({ role: schema.member.role, customRoleId: schema.member.customRoleId })
+                .from(schema.member)
+                .where(eq(schema.member.organizationId, tenantId));
+
+              if (!remaining.some(isBuiltInOwnerMember))
+                return yield* Effect.fail(
+                  new EnterpriseForbidden({ message: "Cannot remove the last tenant owner" }),
+                );
+            }
           }),
         );
 

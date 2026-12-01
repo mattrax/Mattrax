@@ -240,6 +240,15 @@ const AUDIT_TEXT_LIMITS = {
   userAgent: 512,
   certificateFingerprint: 64,
   certificateSerial: 128,
+  /**
+   * `audit_log.target_id` is a varchar(255). A caller can supply a protocol
+   * identifier (a Windows DeviceID is attacker-controlled and unbounded), and
+   * a strict-mode MySQL rejects an oversized value, which the swallowed write
+   * error would turn into a silently missing audit row. Bound the id to the
+   * column so the row is always written and both the coalescing lookup and the
+   * webhook payload use the same value the row stores.
+   */
+  targetId: 255,
 } as const;
 
 const bound = (value: string | null | undefined, limit: number): string | null => {
@@ -249,6 +258,9 @@ const bound = (value: string | null | undefined, limit: number): string | null =
 };
 
 const id = () => `sys_${crypto.randomUUID().replaceAll("-", "").slice(0, 21)}`;
+
+/** Primary key for a system audit row, shared with transactional writers. */
+export const systemAuditId = id;
 
 const jsonObject = (value: Schema.Json | null | undefined): Schema.JsonObject =>
   Schema.is(Schema.JsonObject)(value) ? value : {};
@@ -324,6 +336,47 @@ const sameOrAbsent = (column: AnyColumn, value: string | null | undefined): SQL 
   value === null || value === undefined ? sql`${column} is null` : eq(column, value);
 
 /**
+ * The row values for one system audit event.
+ *
+ * Shared by the best-effort {@link writeSystemAudit} and callers that must
+ * insert the row inside the same transaction as the state change it records
+ * (a maintenance sweep that must not commit an unenrolment without its audit
+ * row). Such a caller inserts these values directly so a write failure fails
+ * the transaction instead of being swallowed.
+ */
+export const systemAuditValues = (
+  event: SystemAuditEvent,
+  options: { readonly createdAt?: Date } = {},
+): Omit<typeof s.auditLog.$inferInsert, "id"> => ({
+  // Folded check-in rows get a unique key derived after the values are known;
+  // a state change (the direct-insert callers) is never folded.
+  coalesceKey: null,
+  organizationId: event.organizationId,
+  actorAccountId: null,
+  actorEmail: SYSTEM_AUDIT_ACTOR,
+  actorType: "system",
+  category: event.category ?? defaultAuditCategory(event.action),
+  action: event.action,
+  targetType: event.targetType,
+  targetId: bound(event.targetId, AUDIT_TEXT_LIMITS.targetId),
+  metadata: event.metadata === undefined ? null : event.metadata,
+  ip: bound(event.ip, AUDIT_TEXT_LIMITS.ip),
+  userAgent: bound(event.userAgent, AUDIT_TEXT_LIMITS.userAgent),
+  deviceId: event.deviceId ?? null,
+  deviceCertificateFingerprint: bound(
+    event.certificateFingerprint?.toLowerCase(),
+    AUDIT_TEXT_LIMITS.certificateFingerprint,
+  ),
+  deviceCertificateSerial: bound(
+    event.certificateSerial?.toLowerCase(),
+    AUDIT_TEXT_LIMITS.certificateSerial,
+  ),
+  protocol: event.protocol ?? null,
+  principalId: bound(event.principalId, 255),
+  createdAt: options.createdAt ?? new Date(),
+});
+
+/**
  * Write a tenant-scoped audit row without a request context.
  *
  * Device protocol paths must never fail because audit storage is unavailable,
@@ -346,24 +399,16 @@ export const writeSystemAudit = (
     const now = options.now ?? new Date();
     const window = options.coalesceWindowMs ?? DEFAULT_AUDIT_CHECKIN_COALESCE_WINDOW_MS;
 
-    const coalesceTargetId =
-      event.coalesce === true && window > 0 && event.targetId ? event.targetId : null;
+    const targetId = bound(event.targetId, AUDIT_TEXT_LIMITS.targetId);
+
+    const coalesceTargetId = event.coalesce === true && window > 0 && targetId ? targetId : null;
 
     const bucketStart = coalesceTargetId === null ? now : auditCoalesceBucketStart(now, window);
 
-    const ip = bound(event.ip, AUDIT_TEXT_LIMITS.ip);
-
-    const certificateFingerprint = bound(
-      event.certificateFingerprint?.toLowerCase(),
-      AUDIT_TEXT_LIMITS.certificateFingerprint,
-    );
-
-    const certificateSerial = bound(
-      event.certificateSerial?.toLowerCase(),
-      AUDIT_TEXT_LIMITS.certificateSerial,
-    );
-
-    const principalId = bound(event.principalId, 255);
+    // The row values (including the bounded target id) are shared with
+    // transactional callers. The fold key is derived from those same values so
+    // the lookup, the stored row and the unique index always agree.
+    const auditValues = systemAuditValues(event, { createdAt: bucketStart });
 
     const coalesceKey =
       coalesceTargetId === null
@@ -375,32 +420,13 @@ export const writeSystemAudit = (
             targetId: coalesceTargetId,
             deviceId: event.deviceId ?? null,
             bucketStart,
-            principalId,
-            certificateFingerprint,
-            certificateSerial,
-            ip,
+            principalId: auditValues.principalId ?? null,
+            certificateFingerprint: auditValues.deviceCertificateFingerprint ?? null,
+            certificateSerial: auditValues.deviceCertificateSerial ?? null,
+            ip: auditValues.ip ?? null,
           });
 
-    const values = {
-      coalesceKey,
-      organizationId: event.organizationId,
-      actorAccountId: null,
-      actorEmail: SYSTEM_AUDIT_ACTOR,
-      actorType: "system" as const,
-      category: event.category ?? defaultAuditCategory(event.action),
-      action: event.action,
-      targetType: event.targetType,
-      targetId: event.targetId ?? null,
-      metadata: event.metadata === undefined ? null : event.metadata,
-      ip,
-      userAgent: bound(event.userAgent, AUDIT_TEXT_LIMITS.userAgent),
-      deviceId: event.deviceId ?? null,
-      deviceCertificateFingerprint: certificateFingerprint,
-      deviceCertificateSerial: certificateSerial,
-      protocol: event.protocol ?? null,
-      principalId,
-      createdAt: bucketStart,
-    };
+    const values = { ...auditValues, coalesceKey };
 
     const previous =
       coalesceTargetId !== null
@@ -418,10 +444,13 @@ export const writeSystemAudit = (
                 // The exact bucket, not a moving window: a device that keeps
                 // checking in rolls over to a new row when the bucket ends.
                 eq(s.auditLog.createdAt, bucketStart),
-                sameOrAbsent(s.auditLog.principalId, principalId),
-                sameOrAbsent(s.auditLog.deviceCertificateFingerprint, certificateFingerprint),
-                sameOrAbsent(s.auditLog.deviceCertificateSerial, certificateSerial),
-                sameOrAbsent(s.auditLog.ip, ip),
+                sameOrAbsent(s.auditLog.principalId, values.principalId),
+                sameOrAbsent(
+                  s.auditLog.deviceCertificateFingerprint,
+                  values.deviceCertificateFingerprint,
+                ),
+                sameOrAbsent(s.auditLog.deviceCertificateSerial, values.deviceCertificateSerial),
+                sameOrAbsent(s.auditLog.ip, values.ip),
               ),
             )
             .orderBy(desc(s.auditLog.id))
@@ -515,7 +544,7 @@ export const writeSystemAudit = (
       organizationId: event.organizationId,
       type: webhookEvent,
       data: Object.assign(
-        { targetType: event.targetType, targetId: event.targetId ?? null },
+        { targetType: event.targetType, targetId },
         metadata,
       ),
     };

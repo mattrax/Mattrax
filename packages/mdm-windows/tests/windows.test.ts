@@ -3324,6 +3324,41 @@ describe("Windows MDM activity in the organisation event log", () => {
     );
   });
 
+  it("bounds an over-long asserted DeviceID in diagnostics and the audit row", async () => {
+    const { backend, db } = await setup();
+
+    const identifier = "A".repeat(256);
+
+    await run(
+      backend.windowsRecordFailure!({
+        phase: "wstep",
+        code: "invalid_token",
+        message: "The WSTEP token was rejected",
+        tenantToken: undefined,
+        identityCertificate: "CN=device-1,OU=org-early",
+        deviceId: identifier,
+        clientIp: "198.51.100.7",
+        userAgent: "Windows MDM/1.0",
+      }),
+    );
+
+    const bounded = "A".repeat(255);
+    const diagnostic = dbRows(db, tableName(schema.windowsFailure)).filter(
+      (row) => row.deviceIdentifier === bounded,
+    );
+
+    expect(diagnostic).toHaveLength(1);
+
+    const audits = rowsFor(db, "mdm.failure");
+    expect(audits).toHaveLength(1);
+    expect(audits[0]).toMatchObject({
+      organizationId: "org-early",
+      targetType: "device",
+      targetId: bounded,
+      metadata: { deviceIdentifier: bounded, phase: "wstep", code: "invalid_token" },
+    });
+  });
+
   it("records a repeated policy rejection once and never calls it a delivery", async () => {
     const { backend, db } = await setup();
     const policy = await run(backend.getWindowsEnrollmentPolicy(""));
