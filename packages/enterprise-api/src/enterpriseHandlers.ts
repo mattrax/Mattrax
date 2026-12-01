@@ -327,7 +327,6 @@ import {
   R2,
   R2_IMMUTABLE_CACHE_CONTROL,
   R2_PRIVATE_CACHE_CONTROL,
-  recordApplicationInstall,
   recordApplicationInstalls,
   reconcileRestrictedSoftwareForOrganization,
   recordRestrictedSoftwareEnforcement,
@@ -835,7 +834,6 @@ const {
   syncVppAssets,
   findVppAsset,
   findVppAssetByStoreId,
-  assignVppLicence,
   assignVppLicences,
   releaseVppLicence,
   withAppleBusinessManager,
@@ -4724,10 +4722,6 @@ const createEnterpriseServiceImpl = ({
 
       return devices;
     });
-
-  /** Persist install provenance through the closure's connection. */
-  const recordInstallProvenance = (input: Parameters<typeof recordApplicationInstall>[1]) =>
-    recordApplicationInstall(db, input);
 
   /** Apple enrollment mode per device, for supervised-only command gating. */
   const appleEnrollmentModes = (deviceIds: ReadonlyArray<string>) =>

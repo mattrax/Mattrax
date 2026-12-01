@@ -221,23 +221,16 @@ const applicationMetadataPatch = (
 ): PatchApplicationRequest | undefined => {
   if (!current) return undefined;
 
-  // The schema's Type is readonly, so build the sparse patch mutably.
-  const patch: {
-    name?: string;
-    notes?: string | null;
-    removeOnUnassign?: boolean;
-    installers?: PatchApplicationRequest["installers"];
-  } = {};
-
-  if (draft.name !== current.name) patch.name = draft.name;
-
-  if ((draft.notes ?? "") !== (current.notes ?? "")) patch.notes = draft.notes;
-
-  if (draft.removeOnUnassign !== (current.removeOnUnassign ?? false))
-    patch.removeOnUnassign = draft.removeOnUnassign;
-
-  if (installerDraftsChanged(current.installers, draft.installers))
-    patch.installers = draft.installers.map(installerDraftPayload);
+  const patch = {
+    ...(draft.name !== current.name ? { name: draft.name } : {}),
+    ...((draft.notes ?? "") !== (current.notes ?? "") ? { notes: draft.notes } : {}),
+    ...(draft.removeOnUnassign !== (current.removeOnUnassign ?? false)
+      ? { removeOnUnassign: draft.removeOnUnassign }
+      : {}),
+    ...(installerDraftsChanged(current.installers, draft.installers)
+      ? { installers: draft.installers.map(installerDraftPayload) }
+      : {}),
+  } satisfies PatchApplicationRequest;
 
   return Object.keys(patch).length > 0 ? patch : undefined;
 };

@@ -1274,7 +1274,7 @@ describe("Windows rotation history", () => {
     const select = db.select.bind(db);
 
     (db as any).select = (fields: any) => {
-      const builder = select(fields);
+      const builder: any = select(fields);
       const from = builder.from.bind(builder);
 
       builder.from = (table: any) => {

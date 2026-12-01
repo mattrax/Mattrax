@@ -548,6 +548,11 @@ export type VppAssignBatchResult = {
   }>;
 };
 
+type MutableVppAssignBatchResult = {
+  assigned: Array<VppAssignResult>;
+  failed: Array<{ deviceId: string; serial: string | null; message: string }>;
+};
+
 /** Serial numbers per Apple associate request. */
 const VPP_ASSOCIATE_BATCH_SIZE = 100;
 
@@ -576,7 +581,7 @@ export const assignVppLicences = (input: {
 }): Effect.Effect<VppAssignBatchResult, VppError> =>
   Effect.gen(function* () {
     const requested = [...new Set(input.deviceIds)];
-    const result: VppAssignBatchResult = { assigned: [], failed: [] };
+    const result: MutableVppAssignBatchResult = { assigned: [], failed: [] };
 
     if (requested.length === 0) return result;
 

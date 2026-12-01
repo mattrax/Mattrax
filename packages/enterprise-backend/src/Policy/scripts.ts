@@ -977,7 +977,7 @@ export const runScript = (
         // below returns the winner instead of failing the whole fan-out.
         const inserted = yield* Effect.result(
           Effect.gen(function* () {
-            yield* db.insert(s.scriptExecution).values(rows).ignore();
+            yield* db.insert(s.scriptExecution).ignore().values(rows);
           }),
         );
 

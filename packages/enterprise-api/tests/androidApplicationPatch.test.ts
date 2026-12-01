@@ -23,7 +23,7 @@ const androidConfig = {
   },
 };
 
-const installer = (overrides: Record<string, unknown> = {}) => ({
+const installer = () => ({
   id: "installer-1",
   organizationId,
   applicationId: "app-android",
@@ -39,7 +39,6 @@ const installer = (overrides: Record<string, unknown> = {}) => ({
   provisioningExpiresAt: null,
   createdAt: now,
   updatedAt: now,
-  ...overrides,
 });
 
 const makeContext = () => {
@@ -207,7 +206,7 @@ it("validates every assigned group in one query", async () => {
     const select = db.select.bind(db);
 
     (db as any).select = (fields: any) => {
-      const builder = select(fields);
+      const builder: any = select(fields);
       const from = builder.from.bind(builder);
 
       builder.from = (table: any) => {
