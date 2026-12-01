@@ -1,6 +1,12 @@
 import { ApplicationId } from "@mattrax/crypto";
 import { Schema } from "effect";
-import { CatalogueCategory, CataloguePlatform, CatalogueTitle } from "@mattrax/software";
+import {
+  CatalogueCategory,
+  CataloguePlatform,
+  CatalogueReleaseArtifact,
+  CatalogueReleaseSource,
+  CatalogueTitle,
+} from "@mattrax/software";
 import { ApplicationPlatform, ApplicationSource } from "./Application.js";
 import { NullableString } from "./Errors.js";
 
@@ -55,11 +61,76 @@ export const CatalogueAddition = Schema.Struct({
   name: Schema.String,
   platform: ApplicationPlatform,
   source: ApplicationSource,
+  /** Installer version the tenant added, when the catalogue recorded one. */
+  version: Schema.optional(NullableString),
   createdAt: Schema.String,
   pending: Schema.optional(Schema.Boolean),
 });
 
 export type CatalogueAddition = typeof CatalogueAddition.Type;
+
+/**
+ * One release row from the versioned catalogue feed.
+ *
+ * The feed is global; these fields are the same facts every tenant sees. A
+ * release is offered for a new install only when it is hash-pinned, a PKG and
+ * tied to an expected signing team (see `installable` and `unavailableReason`).
+ */
+export const CatalogueReleaseView = Schema.Struct({
+  id: Schema.String,
+  titleId: Schema.String,
+  methodId: Schema.String,
+  source: CatalogueReleaseSource,
+  caskToken: Schema.String,
+  version: Schema.String,
+  downloadUrl: Schema.String,
+  sha256: Schema.NullOr(Schema.String),
+  bundleId: Schema.String,
+  minOsVersion: Schema.NullOr(Schema.String),
+  signingTeamId: Schema.NullOr(Schema.String),
+  signingTeamIdSource: Schema.NullOr(Schema.String),
+  artifact: CatalogueReleaseArtifact,
+  autoUpdates: Schema.Boolean,
+  deprecated: Schema.Boolean,
+  disabled: Schema.Boolean,
+  deprecationReason: Schema.NullOr(Schema.String),
+  uninstall: Schema.NullOr(
+    Schema.Struct({
+      bundleIds: Schema.Array(Schema.String),
+      pkgutilIds: Schema.Array(Schema.String),
+      paths: Schema.Array(Schema.String),
+    }),
+  ),
+  releaseNotesUrl: Schema.NullOr(Schema.String),
+  homepage: Schema.NullOr(Schema.String),
+  sourceRevision: Schema.NullOr(Schema.String),
+  fetchedAt: Schema.String,
+  firstSeenAt: Schema.String,
+  lastSeenAt: Schema.String,
+  missingAt: Schema.NullOr(Schema.String),
+  stale: Schema.Boolean,
+  expired: Schema.Boolean,
+  installable: Schema.Boolean,
+  unavailableReason: Schema.NullOr(Schema.String),
+});
+
+export type CatalogueReleaseView = typeof CatalogueReleaseView.Type;
+
+export const CatalogueReleaseFeedState = Schema.Struct({
+  source: Schema.Struct({
+    name: Schema.String,
+    url: Schema.String,
+    license: Schema.String,
+  }),
+  checkedAt: Schema.NullOr(Schema.String),
+  status: Schema.Literals(["ok", "partial", "failed", "never"]),
+  stale: Schema.Boolean,
+  staleAfterDays: Schema.Number,
+  expiredAfterDays: Schema.Number,
+  origin: Schema.Literals(["live", "bundled"]),
+});
+
+export type CatalogueReleaseFeedState = typeof CatalogueReleaseFeedState.Type;
 
 export const CatalogueSearchResponse = Schema.Struct({
   items: Schema.Array(CatalogueTitle),
@@ -73,6 +144,7 @@ export const CatalogueSearchResponse = Schema.Struct({
   additions: Schema.Array(CatalogueAddition),
   /** When the bundled catalogue data was last checked against vendors. */
   verifiedAt: Schema.String,
+  releaseFeed: CatalogueReleaseFeedState,
 });
 
 export type CatalogueSearchResponse = typeof CatalogueSearchResponse.Type;
@@ -81,6 +153,9 @@ export const CatalogueTitleResponse = Schema.Struct({
   title: CatalogueTitle,
   additions: Schema.Array(CatalogueAddition),
   verifiedAt: Schema.String,
+  /** Versioned releases mapped to this title's methods, newest first. */
+  releases: Schema.Array(CatalogueReleaseView),
+  releaseFeed: CatalogueReleaseFeedState,
 });
 
 export type CatalogueTitleResponse = typeof CatalogueTitleResponse.Type;
@@ -93,6 +168,12 @@ export const AddCatalogueTitleRequest = Schema.Struct({
       productCode: Schema.optional(NullableString),
       /** Optional installer version; Windows MSI defaults to 1.0.0. */
       version: Schema.optional(NullableString),
+      /**
+       * Pin a specific feed release. Omit and set `channel: "latest"` to take
+       * the newest installable release for this method at add time.
+       */
+      releaseId: Schema.optional(NullableString),
+      channel: Schema.optional(Schema.Literals(["latest", "pinned"])),
     }),
   ),
 });
@@ -108,6 +189,10 @@ export const AddedCatalogueApplication = Schema.Struct({
   target: Schema.String,
   /** False when the tenant already had this title/method. */
   created: Schema.Boolean,
+  /** Feed release used for this application, when one was selected. */
+  releaseId: Schema.optional(NullableString),
+  /** Installer version recorded from the release, when one was selected. */
+  version: Schema.optional(NullableString),
 });
 
 export type AddedCatalogueApplication = typeof AddedCatalogueApplication.Type;

@@ -601,6 +601,177 @@ it("queues a large install in batched statements and dedupes a repeat", async ()
     expect(other.additions).toEqual([]);
   });
 
+
+  it("returns the versioned release feed on a title", async () => {
+    const { service, headers } = makeContext();
+
+    const detail = await runEffect(
+      service.getSoftwareCatalogueTitle(request(headers), organizationId, "zoom-workplace"),
+    );
+
+    expect(detail.releaseFeed).toMatchObject({
+      origin: "bundled",
+      status: "never",
+      stale: false,
+    });
+    expect(detail.releases.length).toBeGreaterThan(0);
+    expect(detail.releases[0]).toMatchObject({
+      titleId: "zoom-workplace",
+      methodId: "macos-pkg",
+      artifact: "pkg",
+      installable: true,
+    });
+  });
+
+  it("converts the latest feed release into a hash-pinned installer", async () => {
+    const { db, service, headers } = makeContext();
+
+    const detail = await runEffect(
+      service.getSoftwareCatalogueTitle(request(headers), organizationId, "zoom-workplace"),
+    );
+    const release = detail.releases.find((row: any) => row.installable)!;
+
+    const added = await runEffect(
+      service.addSoftwareCatalogueTitle(request(headers), organizationId, "zoom-workplace", {
+        methods: [{ methodId: "macos-pkg", channel: "latest" }],
+      }),
+    );
+
+    const applicationId = added.applications[0]!.id;
+
+    expect(added.applications[0]).toMatchObject({
+      created: true,
+      releaseId: release.id,
+      version: release.version,
+    });
+    expect(db.store.application[0]).toMatchObject({
+      catalogueTitleId: "zoom-workplace",
+      catalogueMethodId: "macos-pkg",
+      catalogueKind: "apple-pkg",
+      manifestUrl: release.downloadUrl,
+      version: release.version,
+    });
+    expect(db.store.application_installer[0]).toMatchObject({
+      manifestUrl: release.downloadUrl,
+      version: release.version,
+      sha256: release.sha256,
+      minOsVersion: release.minOsVersion,
+    });
+
+    db.store.application_device.push({ deviceId: "device-1", applicationId });
+
+    const installed = await runEffect(
+      service.installApplication(request(headers), organizationId, applicationId),
+    );
+
+    expect(installed).toMatchObject({ status: "ok", queued: 1, skipped: 0 });
+    // SAFETY: the feed path builds an inline InstallEnterpriseApplication manifest.
+    const payload = db.store.device_command.at(-1)!.payload as any;
+    expect(payload.Manifest.items[0].assets[0]).toMatchObject({
+      url: release.downloadUrl,
+      sha256: release.sha256,
+    });
+    expect(payload.Manifest.items[0].metadata["bundle-identifier"]).toBe("us.zoom.xos");
+  });
+
+  it("pins an older feed version when asked", async () => {
+    const { db, service, headers } = makeContext();
+    const detail = await runEffect(
+      service.getSoftwareCatalogueTitle(request(headers), organizationId, "microsoft-teams"),
+    );
+    const release = detail.releases.find((row: any) => row.installable)!;
+
+    await runEffect(
+      service.addSoftwareCatalogueTitle(request(headers), organizationId, "microsoft-teams", {
+        methods: [{ methodId: "macos-pkg", channel: "pinned", releaseId: release.id }],
+      }),
+    );
+
+    expect(db.store.application_installer[0]).toMatchObject({
+      version: release.version,
+      sha256: release.sha256,
+    });
+  });
+
+  it("defaults a feed-only method to the latest installable release", async () => {
+    const { db, service, headers } = makeContext();
+
+    const added = await runEffect(
+      service.addSoftwareCatalogueTitle(request(headers), organizationId, "nordvpn", {
+        methods: [{ methodId: "macos-pkg" }],
+      }),
+    );
+
+    expect(added.applications[0]).toMatchObject({ created: true });
+    expect(db.store.application_installer[0]).toMatchObject({
+      source: "manifest",
+      sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+    });
+  });
+
+  it("refuses a pinned release that is no longer current", async () => {
+    const { db, service, headers } = makeContext();
+    const detail = await runEffect(
+      service.getSoftwareCatalogueTitle(request(headers), organizationId, "zoom-workplace"),
+    );
+    const release = detail.releases.find((row: any) => row.installable)!;
+    const at = new Date("2026-12-01T00:00:00Z");
+
+    db.store.catalogue_release.push({
+      id: release.id,
+      titleId: release.titleId,
+      methodId: release.methodId,
+      source: release.source,
+      caskToken: release.caskToken,
+      version: release.version,
+      downloadUrl: release.downloadUrl,
+      sha256: release.sha256,
+      bundleId: release.bundleId,
+      minOsVersion: release.minOsVersion,
+      signingTeamId: release.signingTeamId,
+      signingTeamIdSource: release.signingTeamIdSource,
+      artifact: release.artifact,
+      autoUpdates: release.autoUpdates,
+      deprecated: release.deprecated,
+      disabled: release.disabled,
+      deprecationReason: release.deprecationReason,
+      uninstall: release.uninstall,
+      releaseNotesUrl: release.releaseNotesUrl,
+      homepage: release.homepage,
+      sourceRevision: release.sourceRevision,
+      firstSeenAt: at,
+      lastSeenAt: at,
+      missingAt: at,
+      createdAt: at,
+      updatedAt: at,
+    });
+
+    await expect(
+      runEffect(
+        service.addSoftwareCatalogueTitle(request(headers), organizationId, "zoom-workplace", {
+          methods: [{ methodId: "macos-pkg", channel: "pinned", releaseId: release.id }],
+        }),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseBadRequest);
+  });
+
+  it("lets a reader see releases but not add one", async () => {
+    const { service, headers } = makeContext("member");
+
+    const detail = await runEffect(
+      service.getSoftwareCatalogueTitle(request(headers), organizationId, "zoom-workplace"),
+    );
+    expect(detail.releases.length).toBeGreaterThan(0);
+
+    await expect(
+      runEffect(
+        service.addSoftwareCatalogueTitle(request(headers), organizationId, "zoom-workplace", {
+          methods: [{ methodId: "macos-pkg", channel: "latest" }],
+        }),
+      ),
+    ).rejects.toBeInstanceOf(EnterprisePermissionDenied);
+  });
+
   it("reports an unknown title as missing", async () => {
     const { service, headers } = makeContext();
 

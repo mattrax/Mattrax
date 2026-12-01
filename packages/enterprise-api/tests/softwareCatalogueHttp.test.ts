@@ -18,6 +18,19 @@ const makeHandler = () => {
         facets: { categories: [], platforms: [] },
         additions: [],
         verifiedAt: "2026-11-24",
+        releaseFeed: {
+          source: {
+            name: "Homebrew Cask API",
+            url: "https://formulae.brew.sh/api/cask/",
+            license: "BSD-2-Clause",
+          },
+          checkedAt: null,
+          status: "never",
+          stale: false,
+          staleAfterDays: 14,
+          expiredAfterDays: 90,
+          origin: "bundled",
+        },
       }),
   };
 
