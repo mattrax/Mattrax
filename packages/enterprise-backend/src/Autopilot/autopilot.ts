@@ -578,12 +578,15 @@ export const syncAutopilotDevices = (options: {
     let pages = checkpoint?.pages ?? 0;
     let linked = checkpoint?.linked ?? 0;
     let synced = checkpoint?.synced ?? 0;
+    // The page budget applies to this run, not the accumulated total: a run
+    // that stops at the budget must be able to make progress on the next one.
+    let pagesAtStart = pages;
     let resumed = Boolean(link);
 
     const fetchPage = (next: string | undefined) =>
       graph.listAutopilotDevices(azureTenantId, next).pipe(Effect.mapError(graphFailure));
 
-    while (pages < maxPages) {
+    while (pages - pagesAtStart < maxPages) {
       let outcome: Result.Result<
         GraphPage<GraphAutopilotDevice>,
         AutopilotError
@@ -601,6 +604,7 @@ export const syncAutopilotDevices = (options: {
         pages = 0;
         linked = 0;
         synced = 0;
+        pagesAtStart = 0;
         outcome = yield* fetchPage(undefined).pipe(Effect.result);
       }
 

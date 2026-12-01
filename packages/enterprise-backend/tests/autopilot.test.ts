@@ -317,6 +317,49 @@ describe("Autopilot Graph mirroring", () => {
     expect(db.store["autopilot_sync"] ?? []).toHaveLength(0);
   });
 
+  it("keeps making progress when a resumed run starts at the page budget", async () => {
+    const db = makeDb({
+      ["autopilot_sync"]: [
+        {
+          organizationId,
+          nextLink: "https://graph.test/next?page=1",
+          startedAt: new Date("2026-01-01T00:00:00Z"),
+          updatedAt: new Date("2026-01-01T00:00:00Z"),
+          synced: 1,
+          linked: 0,
+          pages: 1,
+        },
+      ],
+    });
+
+    const pages = Array.from({ length: 5 }, (_, index) => [
+      device({ id: `graph-${index}`, serialNumber: `DEVICE-${index}` }),
+    ]);
+
+    const { graph, calls } = graphMock({ pages });
+
+    const first = await run(
+      syncAutopilotDevices({ db, graph, organizationId, azureTenantId, maxPages: 2 }),
+    );
+
+    // The finished run had already used one page; this run still gets its own
+    // two-page budget instead of stopping before the first fetch.
+    expect(first).toEqual({ synced: 3, linked: 0, pages: 3 });
+    expect(calls.lists).toHaveLength(2);
+    expect(db.store["autopilot_sync"][0]).toMatchObject({
+      nextLink: "https://graph.test/next?page=3",
+      synced: 3,
+      pages: 3,
+    });
+
+    const second = await run(
+      syncAutopilotDevices({ db, graph, organizationId, azureTenantId, maxPages: 2 }),
+    );
+
+    expect(second).toEqual({ synced: 5, linked: 0, pages: 5 });
+    expect(db.store["autopilot_sync"]).toHaveLength(0);
+  });
+
   it("restarts from the first page when Graph rejects the checkpoint", async () => {
     const db = makeDb({
       ["autopilot_sync"]: [
