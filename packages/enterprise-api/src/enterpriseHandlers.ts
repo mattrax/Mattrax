@@ -21572,10 +21572,16 @@ const createEnterpriseServiceImpl = ({
         const failureReason = Predicate.isTagged(licenceOutcome, "Failure")
           ? licenceOutcome.failure.message
           : null;
+        const pending = Predicate.isTagged(licenceOutcome, "Success")
+          ? licenceOutcome.success.pending.length
+          : 0;
         const failed = Predicate.isTagged(licenceOutcome, "Success")
           ? licenceOutcome.success.failed.length
           : activeUsers.length;
-        const skipped = Math.max(0, userIds.length - assignedUserIds.length - failed);
+        const skipped = Math.max(
+          0,
+          userIds.length - assignedUserIds.length - pending - failed,
+        );
 
         const linkedDevices = assignedUserIds.length
           ? yield* db
@@ -21662,6 +21668,7 @@ const createEnterpriseServiceImpl = ({
 
         yield* audit(ctx, "vpp.user_licences_assigned", "vpp_asset", adamId, {
           assigned: assignedUserIds.length,
+          pending,
           queued,
           skipped,
           failed,
@@ -21671,6 +21678,7 @@ const createEnterpriseServiceImpl = ({
         return {
           status: "ok" as const,
           assigned: assignedUserIds.length,
+          pending,
           queued,
           skipped,
           failed,
@@ -21678,9 +21686,11 @@ const createEnterpriseServiceImpl = ({
             ? `No user VPP licence could be assigned: ${failureReason}`
             : failed > 0
               ? `${failed} directory person(s) could not be assigned a user VPP licence.`
-              : isBook
-                ? "Book licences were assigned. Books are available in the Books app and are not installed by MDM."
-                : undefined,
+              : pending > 0
+                ? `${pending} user licence(s) are pending Apple's asynchronous confirmation. The next Apps & Books sync settles them.`
+                : isBook
+                  ? "Book licences were assigned. Books are available in the Books app and are not installed by MDM."
+                  : undefined,
         };
       }),
     releaseVppUsers: (request, tenantId, adamId, payload) =>

@@ -116,7 +116,7 @@ const makeFetch = () => {
       return jsonResponse({ data: { id: "activity-1", attributes: { status: "IN_PROGRESS" } } });
 
     if (url.includes("/v2/status"))
-      return jsonResponse({ eventStatus: "COMPLETED", numCompleted: 1, failures: [] });
+      return jsonResponse({ eventStatus: "COMPLETE", numCompleted: 1, failures: [] });
 
     if (url.includes("/v2/assets/associate")) return jsonResponse({ eventId: "associate-event-1" });
 

@@ -334,6 +334,19 @@ export const makeVppStore = (db: EnterpriseDb): VppStore => ({
         );
     }),
 
+  listPendingUserAssignments: (organizationId) =>
+    Effect.gen(function* () {
+      return yield* db
+        .select()
+        .from(schema.userVppAssignment)
+        .where(
+          and(
+            eq(schema.userVppAssignment.organizationId, organizationId),
+            eq(schema.userVppAssignment.state, "pending"),
+          ),
+        );
+    }),
+
   reserveUserAsset: (organizationId, adamId, count) =>
     Effect.map(
       db
@@ -366,6 +379,37 @@ export const makeVppStore = (db: EnterpriseDb): VppStore => ({
         ),
       () => undefined,
     ),
+
+  incrementUserAssetAssigned: (organizationId, adamId, count) =>
+    Effect.gen(function* () {
+      yield* db
+        .update(schema.vppAsset)
+        .set({
+          assignedLicenses: sql`${schema.vppAsset.assignedLicenses} + ${count}`,
+        })
+        .where(
+          and(
+            eq(schema.vppAsset.organizationId, organizationId),
+            eq(schema.vppAsset.adamId, adamId),
+          ),
+        );
+    }),
+
+  releaseAssignedUserAsset: (organizationId, adamId, count) =>
+    Effect.gen(function* () {
+      yield* db
+        .update(schema.vppAsset)
+        .set({
+          availableLicenses: sql`${schema.vppAsset.availableLicenses} + ${count}`,
+          assignedLicenses: sql`${schema.vppAsset.assignedLicenses} - ${count}`,
+        })
+        .where(
+          and(
+            eq(schema.vppAsset.organizationId, organizationId),
+            eq(schema.vppAsset.adamId, adamId),
+          ),
+        );
+    }),
 
   insertUserAssignment: (organizationId, assignment) =>
     Effect.gen(function* () {

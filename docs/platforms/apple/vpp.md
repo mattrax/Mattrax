@@ -81,8 +81,11 @@ The install is not marked successful until the device reports the app in its inv
 ### Assign to directory people
 
 User-assigned managed distribution associates the seat with an Apple Account instead of a
-serial. This is required for personally owned devices enrolled with User Enrollment and is
-the only way Apple allows books to be distributed.
+serial. This is the supported path for personally owned devices enrolled with User
+Enrollment, which do not report a serial, and it is the only way Apple allows books to be
+distributed. Link the person to their device in Mattrax if you also want Mattrax to queue
+the app install; otherwise Apple still makes the licensed item available to that Apple
+Account.
 
 ```bash
 curl -X POST "$MATTRAX_URL/api/v1/tenants/$TENANT_ID/vpp/assets/$ADAM_ID/assign-users" \
@@ -96,13 +99,17 @@ assignment, so a later directory rename cannot orphan the seat. Mattrax:
 
 1. Refuses a disabled person, a person with no email, or an Apple Account that already
    holds a seat of the same asset.
-2. Consumes one available licence per person and associates it with `clientUserIds`.
-3. Records `user_vpp_assignment` with state `assigned`.
+2. Reserves one available licence per person and associates it with `clientUserIds`.
+3. Records `user_vpp_assignment` with state `assigned` once Apple reports `COMPLETE`,
+   or `pending` while its event is still processing.
 4. Queues `InstallApplication` on the enrolled Apple devices linked to those people and
    pushes them.
 
-The response reports `assigned`, `queued`, `skipped` and `failed`. A group expands to
-its active members; duplicates and disabled people are not charged a seat.
+The response reports `assigned`, `pending`, `queued`, `skipped` and `failed`. A group
+expands to its active members; duplicates and disabled people are not charged a seat.
+Apple's documented event statuses are `PENDING`, `COMPLETE` and `FAILED`. A `PENDING`
+seat keeps its reservation and is settled by the scheduled Apps & Books sync; only a
+terminal `FAILED` event returns it to the pool.
 
 ## Release a licence
 

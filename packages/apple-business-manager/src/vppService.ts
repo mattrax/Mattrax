@@ -19,8 +19,8 @@ import type {
   VppStore,
   VppTenantPatch,
   VppTenantRecord,
-  VppUserAssignmentInsert,
   VppUserAssignmentPatch,
+  VppUserAssignmentRecord,
   VppUserRecord,
 } from "./vppStore.js";
 
@@ -689,12 +689,6 @@ export const assignVppLicences = (input: {
         if (Predicate.isTagged(associated, "Failure")) {
           const message = describeAppleError(associated.failure.message);
 
-          yield* input.store.releaseUserAsset(
-            input.organizationId,
-            assetId,
-            batch.length,
-          );
-
           for (const entry of batch) {
             failedMessages.set(entry.device.id, message);
             result.failed.push({ deviceId: entry.device.id, serial: entry.serial, message });
@@ -852,6 +846,8 @@ export type VppUserAssignResult = {
 
 export type VppUserAssignBatchResult = {
   readonly assigned: ReadonlyArray<VppUserAssignResult>;
+  /** Seats reserved and accepted by Apple, waiting for its asynchronous event. */
+  readonly pending: ReadonlyArray<VppUserAssignResult>;
   readonly failed: ReadonlyArray<{
     readonly userId: string;
     readonly clientUserId: string | null;
@@ -861,6 +857,7 @@ export type VppUserAssignBatchResult = {
 
 type MutableVppUserAssignBatchResult = {
   assigned: Array<VppUserAssignResult>;
+  pending: Array<VppUserAssignResult>;
   failed: Array<{ userId: string; clientUserId: string | null; message: string }>;
 };
 
@@ -886,10 +883,14 @@ export const assignVppUserLicences = (input: {
   readonly adamId: string;
   readonly authSecret?: string;
   readonly config?: VppApiConfig;
-}): Effect.Effect<VppUserAssignBatchResult, VppError> =>
-  Effect.gen(function* () {
+}): Effect.Effect<VppUserAssignBatchResult, VppError> => {
+  /** Reservations still owned by this call; an unexpected defect releases them. */
+  const reservedUserIds = new Set<string>();
+  const persistedUserIds = new Set<string>();
+
+  return Effect.gen(function* () {
     const requested = [...new Set(input.userIds)];
-    const result: MutableVppUserAssignBatchResult = { assigned: [], failed: [] };
+    const result: MutableVppUserAssignBatchResult = { assigned: [], pending: [], failed: [] };
 
     if (requested.length === 0) return result;
 
@@ -919,7 +920,8 @@ export const assignVppUserLicences = (input: {
       assignments
         .filter(
           (assignment) =>
-            assignment.state === "assigned" && assignment.clientUserId !== null,
+            (assignment.state === "assigned" || assignment.state === "pending") &&
+            assignment.clientUserId !== null,
         )
         .map((assignment) => [assignment.clientUserId, assignment]),
     );
@@ -930,6 +932,14 @@ export const assignVppUserLicences = (input: {
       user: VppUserRecord;
       clientUserId: string;
       eventId?: string;
+      /** False for an idempotent retry that never reserved a new seat. */
+      reserved: boolean;
+    }> = [];
+    const pendingUsers: Array<{
+      user: VppUserRecord;
+      clientUserId: string;
+      eventId: string;
+      message: string;
     }> = [];
     const pending: Array<{ user: VppUserRecord; clientUserId: string }> = [];
     const seenAccounts = new Set<string>();
@@ -976,10 +986,17 @@ export const assignVppUserLicences = (input: {
           user,
           clientUserId: storedClientUserId,
           eventId: existing.eventId ?? undefined,
+          reserved: false,
         });
-        result.assigned.push({
+        continue;
+      }
+
+      if (existing?.state === "pending") {
+        // A pending event already owns the seat. Starting another association
+        // would double-consume it; the scheduled sync settles this row.
+        result.pending.push({
           userId: user.id,
-          clientUserId: storedClientUserId,
+          clientUserId: existing.clientUserId ?? clientUserId,
           adamId: assetId,
           eventId: existing.eventId ?? undefined,
         });
@@ -1014,6 +1031,41 @@ export const assignVppUserLicences = (input: {
       pending.push({ user, clientUserId });
     }
 
+    /** Persist one row without letting a collision abort the rest of the batch. */
+    const persistUser = (entry: {
+      readonly userId: string;
+      readonly clientUserId: string | null;
+      readonly state: "assigned" | "pending" | "failed";
+      readonly eventId?: string | null;
+      readonly lastError?: string | null;
+    }): Effect.Effect<boolean, never, never> =>
+      Effect.gen(function* () {
+        const patch: VppUserAssignmentPatch = {
+          clientUserId: entry.clientUserId,
+          pricingParam: asset.pricingParam,
+          state: entry.state,
+          eventId: entry.eventId ?? null,
+          lastError: entry.lastError ?? null,
+          updatedAt: timestamp,
+        };
+
+        const outcome = assignmentByUser.has(entry.userId)
+          ? yield* input.store
+              .updateUserAssignment(input.organizationId, entry.userId, assetId, patch)
+              .pipe(Effect.result)
+          : yield* input.store
+              .insertUserAssignment(input.organizationId, {
+                ...patch,
+                userId: entry.userId,
+                adamId: assetId,
+                clientUserId: entry.clientUserId,
+                createdAt: timestamp,
+              })
+              .pipe(Effect.result);
+
+        return Predicate.isTagged(outcome, "Success");
+      });
+
     if (pending.length > 0) {
       const token = yield* openVppToken(input.authSecret, row.encryptedToken);
 
@@ -1042,7 +1094,17 @@ export const assignVppUserLicences = (input: {
         }
 
         reservedPending.push(entry);
+        reservedUserIds.add(entry.user.id);
       }
+
+      const releaseReserved = (entry: { readonly user: VppUserRecord }) =>
+        input.store.releaseUserAsset(input.organizationId, assetId, 1).pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              reservedUserIds.delete(entry.user.id);
+            }),
+          ),
+        );
 
       for (const batch of chunk(reservedPending, VPP_USER_ASSOCIATE_BATCH_SIZE)) {
         const associated = yield* client
@@ -1057,6 +1119,7 @@ export const assignVppUserLicences = (input: {
           const message = describeAppleError(associated.failure.message);
 
           for (const entry of batch) {
+            yield* releaseReserved(entry);
             failedMessages.set(entry.user.id, message);
             result.failed.push({
               userId: entry.user.id,
@@ -1068,118 +1131,202 @@ export const assignVppUserLicences = (input: {
           continue;
         }
 
-        // Apple processes associations asynchronously. Poll a small, bounded
-        // number of times; never record an assigned seat on PENDING, an unknown
-        // status or a failed status request.
-        let eventFailure: string | null = null;
+        const eventId = associated.success.eventId;
 
-        if (associated.success.eventId) {
-          const eventId = associated.success.eventId;
-          let settled = false;
-
-          for (let attempt = 0; attempt < 5 && !settled; attempt++) {
-            const outcome = yield* client
-              .getEventStatus(token.contentToken, eventId)
-              .pipe(Effect.result);
-
-            if (Predicate.isTagged(outcome, "Failure")) {
-              eventFailure = `Apple did not confirm the user association: ${describeAppleError(outcome.failure.message)}`;
-              break;
-            }
-
-            const status = outcome.success;
-            const eventStatus = status.eventStatus?.trim() ?? "";
-            const normalised = eventStatus.toLowerCase();
-            const reportedFailure = status.failures?.find(
-              (failure) => failure.errorMessage,
-            )?.errorMessage;
-
-            if (reportedFailure) {
-              eventFailure = `Apple rejected the user association: ${describeAppleError(reportedFailure)}`;
-              break;
-            }
-
-            if (/fail|error|invalid|cancel|reject/.test(normalised)) {
-              eventFailure = `Apple rejected the user association (${eventStatus}).`;
-              break;
-            }
-
-            if (/completed|succeeded|success/.test(normalised)) {
-              settled = true;
-              break;
-            }
-
-            if (!/pending|in.progress|processing|queued/.test(normalised)) {
-              eventFailure = normalised
-                ? `Apple returned an unrecognised status for the user association (${eventStatus}).`
-                : "Apple returned no status for the user association.";
-              break;
-            }
-
-            if (attempt < 4) yield* Effect.sleep("200 millis");
-          }
-
-          if (!settled && !eventFailure)
-            eventFailure = "Apple is still processing the user association. Retry after the next Apps & Books sync.";
-        }
-
-        if (eventFailure) {
-          yield* input.store.releaseUserAsset(
-            input.organizationId,
-            assetId,
-            batch.length,
-          );
-
-          for (const entry of batch) {
-            failedMessages.set(entry.user.id, eventFailure);
-            result.failed.push({
-              userId: entry.user.id,
+        // Apple accepts the association immediately and reports the outcome
+        // asynchronously. PENDING is not failure: the reservation stays held
+        // and the scheduled sync settles it from the event status or the
+        // assignment list. Only a terminal failure releases the seat.
+        if (!eventId) {
+          for (const entry of batch)
+            assignedUsers.push({
+              user: entry.user,
               clientUserId: entry.clientUserId,
-              message: eventFailure,
+              eventId: undefined,
+              reserved: true,
             });
-          }
-
           continue;
         }
 
-        for (const entry of batch) {
-          assignedUsers.push({
-            user: entry.user,
-            clientUserId: entry.clientUserId,
-            eventId: associated.success.eventId,
-          });
-          result.assigned.push({
-            userId: entry.user.id,
-            clientUserId: entry.clientUserId,
-            adamId: assetId,
-            eventId: associated.success.eventId,
-          });
+        let settled = false;
+        let pendingMessage = "Apple is still processing the user association.";
+
+        for (let attempt = 0; attempt < 5 && !settled; attempt++) {
+          const outcome = yield* client
+            .getEventStatus(token.contentToken, eventId)
+            .pipe(Effect.result);
+
+          if (Predicate.isTagged(outcome, "Failure")) {
+            pendingMessage = `Apple did not confirm the user association yet: ${describeAppleError(outcome.failure.message)}`;
+            break;
+          }
+
+          const status = outcome.success;
+          const eventStatus = status.eventStatus?.trim() ?? "";
+          const normalised = eventStatus.toLowerCase();
+          const failureByAccount = new Map(
+            (status.failures ?? [])
+              .filter(
+                (failure) =>
+                  failure.clientUserId !== undefined && failure.errorMessage !== undefined,
+              )
+              .map((failure) => [
+                failure.clientUserId!,
+                describeAppleError(failure.errorMessage!),
+              ]),
+          );
+
+          if (/fail|error|invalid|cancel|reject/.test(normalised)) {
+            for (const entry of batch) {
+              const message =
+                failureByAccount.get(entry.clientUserId) ??
+                `Apple rejected the user association (${eventStatus || "no status"}).`;
+
+              yield* releaseReserved(entry);
+              failedMessages.set(entry.user.id, message);
+              result.failed.push({
+                userId: entry.user.id,
+                clientUserId: entry.clientUserId,
+                message,
+              });
+            }
+
+            settled = true;
+            break;
+          }
+
+          if (/^(complete|completed)$/.test(normalised)) {
+            const failedEntries = batch.filter((entry) =>
+              failureByAccount.has(entry.clientUserId),
+            );
+            const succeededEntries = batch.filter(
+              (entry) => !failureByAccount.has(entry.clientUserId),
+            );
+
+            for (const entry of failedEntries) {
+              const message =
+                failureByAccount.get(entry.clientUserId) ??
+                "Apple rejected the user association.";
+              yield* releaseReserved(entry);
+              failedMessages.set(entry.user.id, message);
+              result.failed.push({
+                userId: entry.user.id,
+                clientUserId: entry.clientUserId,
+                message,
+              });
+            }
+
+            // numCompleted identifies a partial event. Without a per-account
+            // success list, the remaining accounts stay pending rather than
+            // being marked assigned on incomplete evidence.
+            if (
+              status.numCompleted !== undefined &&
+              status.numCompleted < succeededEntries.length
+            ) {
+              for (const entry of succeededEntries)
+                pendingUsers.push({
+                  user: entry.user,
+                  clientUserId: entry.clientUserId,
+                  eventId,
+                  message: `Apple completed ${status.numCompleted} of ${succeededEntries.length} user associations; the rest are still pending.`,
+                });
+            } else {
+              for (const entry of succeededEntries)
+                assignedUsers.push({
+                  user: entry.user,
+                  clientUserId: entry.clientUserId,
+                  eventId,
+                  reserved: true,
+                });
+            }
+
+            settled = true;
+            break;
+          }
+
+          if (!/pending|in.progress|processing|queued/.test(normalised)) {
+            pendingMessage = normalised
+              ? `Apple returned an unrecognised status for the user association (${eventStatus}).`
+              : "Apple returned no status for the user association.";
+            break;
+          }
+
+          if (attempt < 4) yield* Effect.sleep("200 millis");
+        }
+
+        if (!settled) {
+          for (const entry of batch)
+            pendingUsers.push({
+              user: entry.user,
+              clientUserId: entry.clientUserId,
+              eventId,
+              message: pendingMessage,
+            });
         }
       }
     }
 
-    const inserts: Array<VppUserAssignmentInsert> = [];
-    const updates: Array<{ userId: string; patch: VppUserAssignmentPatch }> = [];
+    let consumed = 0;
 
     for (const entry of assignedUsers) {
-      const patch: VppUserAssignmentPatch = {
+      const persisted = yield* persistUser({
+        userId: entry.user.id,
         clientUserId: entry.clientUserId,
-        pricingParam: asset.pricingParam,
         state: "assigned",
-        eventId: entry.eventId ?? null,
-        lastError: null,
-        updatedAt: timestamp,
-      };
+        eventId: entry.eventId,
+      });
 
-      if (assignmentByUser.has(entry.user.id)) updates.push({ userId: entry.user.id, patch });
-      else
-        inserts.push({
-          ...patch,
+      if (persisted) {
+        persistedUserIds.add(entry.user.id);
+        if (entry.reserved) consumed += 1;
+        result.assigned.push({
           userId: entry.user.id,
-          adamId: assetId,
           clientUserId: entry.clientUserId,
-          createdAt: timestamp,
+          adamId: assetId,
+          eventId: entry.eventId,
         });
+        continue;
+      }
+
+      if (entry.reserved) {
+        yield* input.store.releaseUserAsset(input.organizationId, assetId, 1);
+        reservedUserIds.delete(entry.user.id);
+      }
+
+      result.failed.push({
+        userId: entry.user.id,
+        clientUserId: entry.clientUserId,
+        message: "The Apple assignment succeeded, but Mattrax could not record it.",
+      });
+    }
+
+    for (const entry of pendingUsers) {
+      const persisted = yield* persistUser({
+        userId: entry.user.id,
+        clientUserId: entry.clientUserId,
+        state: "pending",
+        eventId: entry.eventId,
+        lastError: entry.message,
+      });
+
+      if (persisted) {
+        persistedUserIds.add(entry.user.id);
+        result.pending.push({
+          userId: entry.user.id,
+          clientUserId: entry.clientUserId,
+          adamId: assetId,
+          eventId: entry.eventId,
+        });
+        continue;
+      }
+
+      yield* input.store.releaseUserAsset(input.organizationId, assetId, 1);
+      reservedUserIds.delete(entry.user.id);
+      result.failed.push({
+        userId: entry.user.id,
+        clientUserId: entry.clientUserId,
+        message: "Mattrax could not record the pending Apple assignment.",
+      });
     }
 
     for (const [userId, message] of failedMessages) {
@@ -1189,50 +1336,35 @@ export const assignVppUserLicences = (input: {
       // the foreign key would reject it.
       if (!user) continue;
 
-      const patch: VppUserAssignmentPatch = {
-        // A failed row must not take an Apple Account value: two people with
-        // no email (or two failures for one email) would otherwise collide on
-        // the active-account unique index after Apple already consumed seats.
+      yield* persistUser({
+        userId,
         clientUserId: null,
         state: "failed",
         lastError: message,
-        updatedAt: timestamp,
-      };
-
-      if (assignmentByUser.has(userId)) updates.push({ userId, patch });
-      else
-        inserts.push({
-          ...patch,
-          userId,
-          adamId: assetId,
-          clientUserId: null,
-          createdAt: timestamp,
-        });
+      });
     }
 
-    yield* input.store.insertUserAssignments(input.organizationId, inserts);
-
-    for (const update of updates)
-      yield* input.store.updateUserAssignment(
-        input.organizationId,
-        update.userId,
-        assetId,
-        update.patch,
-      );
-
-    const consumed = result.assigned.filter(
-      (entry) => assignmentByUser.get(entry.userId)?.state !== "assigned",
-    ).length;
-
     if (consumed > 0)
-      // Reservation already reduced availableLicenses atomically.
-      yield* input.store.updateAsset(input.organizationId, assetId, {
-        assignedLicenses: asset.assignedLicenses + consumed,
-        updatedAt: timestamp,
-      });
+      // Reservations already reduced availableLicenses atomically. Only the
+      // completed rows move from reserved to assigned.
+      yield* input.store.incrementUserAssetAssigned(input.organizationId, assetId, consumed);
 
     return result;
-  }).pipe(mapVppError);
+  }).pipe(
+    mapVppError,
+    // A defect after Apple accepted an association must not strand the local
+    // reservation. Rows already persisted keep their seat; only the rest go
+    // back to the pool.
+    Effect.onError(() =>
+      Effect.gen(function* () {
+        const unconsumed = [...reservedUserIds].filter((id) => !persistedUserIds.has(id)).length;
+
+        if (unconsumed > 0)
+          yield* input.store.releaseUserAsset(input.organizationId, input.adamId, unconsumed);
+      }).pipe(Effect.catch(() => Effect.void)),
+    ),
+  );
+};
 
 /**
  * Return one user-assigned licence to the pool. Apple's disassociate removes
@@ -1311,7 +1443,7 @@ export const releaseVppUserLicence = (input: {
       eventId: result.eventId ?? null,
       updatedAt: now(),
     });
-    yield* updateAssetCounts(input.store, input.organizationId, input.adamId, "release");
+    yield* input.store.releaseAssignedUserAsset(input.organizationId, input.adamId, 1);
 
     return { released: true, eventId: result.eventId };
   }).pipe(mapVppError);
@@ -1352,6 +1484,215 @@ export const releaseInactiveVppUserLicences = (input: {
       released: outcomes.filter((outcome) => Predicate.isTagged(outcome, "Success")).length,
       failed: outcomes.filter((outcome) => Predicate.isTagged(outcome, "Failure")).length,
     };
+  }).pipe(mapVppError);
+
+export type VppUserReconcileResult = {
+  readonly assigned: number;
+  readonly failed: number;
+  readonly pending: number;
+};
+
+/**
+ * Settle user assignments whose Apple event was still PENDING when the
+ * interactive assign returned. The reservation stays held until Apple reports
+ * a terminal outcome, so a later completion can never be double-spent.
+ *
+ * The event status is authoritative. If Apple's status endpoint cannot be
+ * read, the assignment list is the fallback evidence: an account that appears
+ * there is assigned; one that does not is left pending for the next run.
+ */
+export const reconcilePendingVppUserLicences = (input: {
+  readonly store: VppStore;
+  readonly organizationId: string;
+  readonly authSecret?: string;
+  readonly config?: VppApiConfig;
+}): Effect.Effect<VppUserReconcileResult, VppError> =>
+  Effect.gen(function* () {
+    const pending = yield* input.store.listPendingUserAssignments(input.organizationId);
+
+    if (pending.length === 0) return { assigned: 0, failed: 0, pending: 0 };
+
+    const row = yield* input.store.loadTenant(input.organizationId);
+
+    if (!row) return yield* Effect.fail(notConfigured());
+
+    if (!input.authSecret)
+      return yield* Effect.fail(
+        fail("not_configured", "AUTH_SECRET is required to decrypt the Apps and Books token."),
+      );
+
+    const token = yield* openVppToken(input.authSecret, row.encryptedToken);
+
+    if (token.expiresAt.getTime() <= Date.now())
+      return yield* Effect.fail(fail("expired", "The Apps and Books token has expired."));
+
+    const client = makeVppClient(input.config);
+    let assigned = 0;
+    let failed = 0;
+    let stillPending = 0;
+
+    const groups = new Map<string, Array<VppUserAssignmentRecord>>();
+    for (const assignment of pending) {
+      if (!assignment.eventId) {
+        stillPending += 1;
+        continue;
+      }
+
+      const key = `${assignment.adamId}\u0000${assignment.eventId}`;
+      const group = groups.get(key) ?? [];
+      group.push(assignment);
+      groups.set(key, group);
+    }
+
+    const markAssigned = (assignment: VppUserAssignmentRecord) =>
+      Effect.gen(function* () {
+        yield* input.store.updateUserAssignment(
+          input.organizationId,
+          assignment.userId,
+          assignment.adamId,
+          {
+            state: "assigned",
+            lastError: null,
+            eventId: assignment.eventId,
+            updatedAt: now(),
+          },
+        );
+        yield* input.store.incrementUserAssetAssigned(input.organizationId, assignment.adamId, 1);
+        assigned += 1;
+      });
+
+    const markFailed = (assignment: VppUserAssignmentRecord, message: string) =>
+      Effect.gen(function* () {
+        yield* input.store.releaseUserAsset(input.organizationId, assignment.adamId, 1);
+        yield* input.store.updateUserAssignment(
+          input.organizationId,
+          assignment.userId,
+          assignment.adamId,
+          {
+            state: "failed",
+            lastError: message,
+            eventId: assignment.eventId,
+            updatedAt: now(),
+          },
+        );
+        failed += 1;
+      });
+
+    const leavePending = (assignment: VppUserAssignmentRecord, message: string) =>
+      Effect.gen(function* () {
+        yield* input.store.updateUserAssignment(
+          input.organizationId,
+          assignment.userId,
+          assignment.adamId,
+          { state: "pending", lastError: message, eventId: assignment.eventId, updatedAt: now() },
+        );
+        stillPending += 1;
+      });
+
+    for (const group of groups.values()) {
+      const first = group[0]!;
+      const outcome = yield* client
+        .getEventStatus(token.contentToken, first.eventId!)
+        .pipe(Effect.result);
+
+      if (Predicate.isTagged(outcome, "Failure")) {
+        const fallback = yield* client.listAssignments(token.contentToken).pipe(Effect.result);
+
+        if (Predicate.isTagged(fallback, "Failure")) {
+          for (const assignment of group)
+            yield* leavePending(
+              assignment,
+              "Apple did not confirm the pending user association yet.",
+            );
+          continue;
+        }
+
+        const remote = new Set(
+          fallback.success
+            .filter((entry) => entry.adamId === first.adamId)
+            .flatMap((entry) => (entry.clientUserId ? [entry.clientUserId] : [])),
+        );
+
+        for (const assignment of group) {
+          if (assignment.clientUserId && remote.has(assignment.clientUserId))
+            yield* markAssigned(assignment);
+          else
+            yield* leavePending(
+              assignment,
+              "The pending Apple user association is not visible yet.",
+            );
+        }
+
+        continue;
+      }
+
+      const status = outcome.success;
+      const eventStatus = status.eventStatus?.trim() ?? "";
+      const normalised = eventStatus.toLowerCase();
+      const failureByAccount = new Map(
+        (status.failures ?? [])
+          .filter(
+            (failure) => failure.clientUserId !== undefined && failure.errorMessage !== undefined,
+          )
+          .map((failure) => [
+            failure.clientUserId!,
+            describeAppleError(failure.errorMessage!),
+          ]),
+      );
+
+      if (/fail|error|invalid|cancel|reject/.test(normalised)) {
+        for (const assignment of group)
+          yield* markFailed(
+            assignment,
+            failureByAccount.get(assignment.clientUserId ?? "") ??
+              `Apple rejected the user association (${eventStatus || "no status"}).`,
+          );
+        continue;
+      }
+
+      if (/^(complete|completed)$/.test(normalised)) {
+        const failedRows = group.filter(
+          (assignment) =>
+            assignment.clientUserId !== null && failureByAccount.has(assignment.clientUserId),
+        );
+        const successRows = group.filter((assignment) => !failedRows.includes(assignment));
+
+        for (const assignment of failedRows)
+          yield* markFailed(
+            assignment,
+            failureByAccount.get(assignment.clientUserId ?? "") ??
+              "Apple rejected the user association.",
+          );
+
+        // A partial event leaves the unaccounted rows pending. Apple does not
+        // name the completed accounts, so guessing would either release a held
+        // seat or mark an unlicensed person assigned.
+        if (
+          status.numCompleted !== undefined &&
+          status.numCompleted < successRows.length
+        ) {
+          for (const assignment of successRows)
+            yield* leavePending(
+              assignment,
+              `Apple completed ${status.numCompleted} of ${successRows.length} user associations; the rest are still pending.`,
+            );
+        } else {
+          for (const assignment of successRows) yield* markAssigned(assignment);
+        }
+
+        continue;
+      }
+
+      for (const assignment of group)
+        yield* leavePending(
+          assignment,
+          normalised
+            ? `Apple returned a non-terminal status for the user association (${eventStatus}).`
+            : "Apple returned no status for the user association.",
+        );
+    }
+
+    return { assigned, failed, pending: stillPending };
   }).pipe(mapVppError);
 
 /** How often a configured Apps and Books token is refreshed automatically. */
@@ -1398,6 +1739,18 @@ export const syncScheduledVppAssets = (input: {
 
       return Number.isNaN(lastSyncedAt.getTime()) || lastSyncedAt.getTime() <= cutoff;
     });
+
+    // Settle events that were still PENDING at assign time before the asset
+    // refresh overwrites the counters. This runs first so a completed event
+    // moves its reservation to assigned; the sync then replaces both counters
+    // with Apple's authoritative totals.
+    for (const token of due)
+      yield* reconcilePendingVppUserLicences({
+        store: input.store,
+        organizationId: token.organizationId,
+        authSecret: input.authSecret,
+        config: input.config,
+      }).pipe(Effect.catch(() => Effect.void));
 
     const outcomes = yield* Effect.forEach(
       due,

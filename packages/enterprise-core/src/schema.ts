@@ -4149,13 +4149,13 @@ export const userVppAssignment = mysqlTable(
      * later assignment of the same Apple Account.
      */
     activeClientUserId: varchar("active_client_user_id", { length: 320 }).generatedAlwaysAs(
-      sql`case when \`state\` = 'assigned' then \`client_user_id\` else null end`,
+      sql`case when \`state\` in ('assigned', 'pending') then \`client_user_id\` else null end`,
       { mode: "stored" },
     ),
     pricingParam: shortText("pricing_param"),
     state: varchar("state", {
       length: 16,
-      enum: ["assigned", "revoked", "failed"],
+      enum: ["assigned", "pending", "revoked", "failed"],
     })
       .notNull()
       .default("assigned"),
@@ -4168,7 +4168,8 @@ export const userVppAssignment = mysqlTable(
     primaryKey({ columns: [table.organizationId, table.userId, table.adamId] }),
     // One Apple Account can only receive one seat of an asset. Two directory
     // rows with the same email (for example after a provider recreated the
-    // person) must not each consume a licence.
+    // person) must not each consume a licence. Pending rows reserve the
+    // account too, so a retry cannot start a second association.
     uniqueIndex("user_vpp_assignment_apple_account_unique").on(
       table.organizationId,
       table.adamId,

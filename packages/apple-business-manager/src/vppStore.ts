@@ -13,6 +13,9 @@ export type VppStatus = "unconfigured" | "active" | "error";
 
 export type VppAssignmentState = "assigned" | "revoked" | "failed";
 
+/** User assignments also wait for Apple's asynchronous event. */
+export type VppUserAssignmentState = "assigned" | "pending" | "revoked" | "failed";
+
 /** The tenant's stored content token and sync state. */
 export type VppTenantRecord = {
   readonly organizationId: string;
@@ -165,7 +168,7 @@ export type VppUserAssignmentRecord = {
   readonly adamId: string;
   readonly clientUserId: string | null;
   readonly pricingParam: string | null;
-  readonly state: VppAssignmentState;
+  readonly state: VppUserAssignmentState;
   readonly eventId: string | null;
   readonly lastError: string | null;
   readonly createdAt: Date;
@@ -175,7 +178,7 @@ export type VppUserAssignmentRecord = {
 export type VppUserAssignmentPatch = Partial<{
   clientUserId: string | null;
   pricingParam: string | null;
-  state: VppAssignmentState;
+  state: VppUserAssignmentState;
   eventId: string | null;
   lastError: string | null;
   updatedAt: Date;
@@ -331,6 +334,11 @@ export interface VppStore {
     organizationId: string,
   ) => Effect.Effect<ReadonlyArray<VppUserAssignmentRecord>, unknown>;
 
+  /** Every user assignment whose Apple event has not settled yet. */
+  readonly listPendingUserAssignments: (
+    organizationId: string,
+  ) => Effect.Effect<ReadonlyArray<VppUserAssignmentRecord>, unknown>;
+
   /**
    * Atomically reduce a user-assignable pool. The service reserves before it
    * calls Apple so two concurrent assigns cannot both spend the last seat.
@@ -343,6 +351,20 @@ export interface VppStore {
 
   /** Return reservations that Apple did not convert into an assignment. */
   readonly releaseUserAsset: (
+    organizationId: string,
+    adamId: string,
+    count: number,
+  ) => Effect.Effect<void, unknown>;
+
+  /** Add completed user assignments to the assigned counter atomically. */
+  readonly incrementUserAssetAssigned: (
+    organizationId: string,
+    adamId: string,
+    count: number,
+  ) => Effect.Effect<void, unknown>;
+
+  /** Return an assigned user seat to the pool and decrement assigned atomically. */
+  readonly releaseAssignedUserAsset: (
     organizationId: string,
     adamId: string,
     count: number,

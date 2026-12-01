@@ -244,6 +244,8 @@ export type VppAssignUsersRequest = typeof VppAssignUsersRequest.Type;
 export const VppAssignUsersResponse = Schema.Struct({
   status: Schema.Literal("ok"),
   assigned: Schema.Number,
+  /** Seats reserved and accepted by Apple, waiting for its asynchronous event. */
+  pending: Schema.optional(Schema.Number),
   queued: Schema.Number,
   skipped: Schema.Number,
   failed: Schema.Number,

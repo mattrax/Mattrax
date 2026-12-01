@@ -711,7 +711,7 @@ export default function ApplicationDetailPage() {
       setVppUserIds(new Set<string>());
       setMessage(
         result.message ??
-          `Assigned ${result.assigned} user licence(s); queued ${result.queued} install(s).`,
+          `Assigned ${result.assigned} user licence(s)${result.pending ? `, ${result.pending} pending Apple confirmation` : ""}; queued ${result.queued} install(s).`,
       );
       await refreshVpp();
     },
