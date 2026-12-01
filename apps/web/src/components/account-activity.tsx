@@ -2,7 +2,8 @@ import { isServer } from "@solidjs/web";
 import { useInfiniteQuery, useQuery } from "@tanstack/solid-query";
 import type { LoginAttemptInfo } from "@mattrax/enterprise-domain/client";
 import { Option, Schema } from "effect";
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
+import { createDebounced } from "@solid-primitives/scheduled";
 import { Badge, Button, Input } from "@mattrax/ui";
 import { ErrorText, Panel } from "~/components/mdm/common";
 import TimeHoverCard from "~/components/time-hover-card";
@@ -93,20 +94,11 @@ const decodeJson = Schema.decodeUnknownOption(Schema.Json);
 export default function AccountActivity(props: { userId: string | undefined }) {
   const [type, setType] = createSignal("");
   const [query, setQuery] = createSignal("");
-  const [debouncedQuery, setDebouncedQuery] = createSignal("");
   const [exporting, setExporting] = createSignal<"csv" | "json" | null>(null);
   const [exportError, setExportError] = createSignal<unknown>();
   const [exportTruncated, setExportTruncated] = createSignal(false);
 
-  let settleTimer: ReturnType<typeof setTimeout> | undefined;
-  onCleanup(() => clearTimeout(settleTimer));
-  createEffect(
-    () => query(),
-    (next) => {
-      clearTimeout(settleTimer);
-      settleTimer = setTimeout(() => setDebouncedQuery(next.trim()), 250);
-    },
-  );
+  const debouncedQuery = createDebounced(() => query().trim(), 250);
 
   const selectedType = () => type().trim();
   const showAttempts = () => selectedType() === "" || selectedType() === FAILED_SIGN_IN_ACTION;
