@@ -1062,11 +1062,16 @@ pub fn start_system_worker(state_path: &Path) -> UsageWorker {
 
     let thread = thread::spawn(move || {
         let logger = Logger::system();
-        let tracker = tracker_from_system(&state_path);
-        let tracker = Arc::new(Mutex::new(tracker));
+        let initial = tracker_from_system(&state_path);
+        let mut next_config_refresh = Instant::now()
+            + if initial.config.reporting() {
+                CONFIG_REFRESH
+            } else {
+                CONFIG_RETRY
+            };
+        let tracker = Arc::new(Mutex::new(initial));
         let sampler = LiveForegroundSampler;
         let reporter = CurlUsageReporter;
-        let mut next_config_refresh = Instant::now();
         let mut last_persist = Instant::now();
 
         while !worker_stop.load(Ordering::Acquire) {
@@ -1102,6 +1107,7 @@ pub fn start_system_worker(state_path: &Path) -> UsageWorker {
                     }
                 }
 
+                let day_changed = tracker.state.day != day;
                 tracker.roll_to(&day);
 
                 if tracker.sample_due(now) {
@@ -1110,14 +1116,7 @@ pub fn start_system_worker(state_path: &Path) -> UsageWorker {
 
                     if active {
                         if let Some(app) = sampler.foreground() {
-                            let seconds = tracker.observe(&app, now, &day);
-
-                            if seconds > 0.0 {
-                                logger.log(format!(
-                                    "usage sampled {} for {:.0}s",
-                                    app.bundle_id, seconds
-                                ));
-                            }
+                            tracker.observe(&app, now, &day);
                         } else {
                             tracker.pause();
                         }
@@ -1126,7 +1125,7 @@ pub fn start_system_worker(state_path: &Path) -> UsageWorker {
                     }
                 }
 
-                if now.duration_since(last_persist).as_secs() >= 60 {
+                if day_changed || now.duration_since(last_persist).as_secs() >= 60 {
                     last_persist = now;
 
                     if let Err(error) = tracker.persist(&path) {
