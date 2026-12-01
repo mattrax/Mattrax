@@ -1311,6 +1311,9 @@ const makeAppLayer = (
   const servicesLayer = Layer.mergeAll(
     OnboardingEmailWarnings.layer,
     enterpriseServiceLayer,
+    // The check-in route verifies Apple Watch pairing tokens itself, so the
+    // request context needs the same config the MDM service layer consumes.
+    appleMdmConfigLayer,
     appleMdmServicesLayer,
     windowsMdmServicesLayer,
     ScepService,

@@ -62,6 +62,8 @@ import {
   buildRemoveApplicationPayload,
   isAppleIpaUpload,
   verifyAppleAssetTokenEffect,
+  signAppleWatchPairingTokenEffect,
+  appleWatchPairingTokenExpiresAt,
 } from "@mattrax/dm-apple";
 import { serializePlist } from "@mattrax/plist";
 import { buildAdeEnrollmentProfile } from "./adeProfile.js";
@@ -5290,6 +5292,54 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
         provideDb(
           Effect.gen(function* () {
             return yield* Effect.gen(function* () {
+              if (Predicate.isTagged("WatchPairing")(event)) {
+                const organizationId = certificateOu(scope.identityCertificate);
+
+                if (!organizationId) return yield* Effect.fail(new UnknownDevice());
+
+                // Only the phone whose identity certificate is on this request
+                // may ask for a token, and the phone must still be enrolled.
+                if (event.phoneUdid !== scope.udid)
+                  return yield* Effect.fail(new UnknownDevice());
+
+                const [phone] = yield* db
+                  .select({ id: s.device.id, status: s.device.status })
+                  .from(s.device)
+                  .where(
+                    and(
+                      eq(s.device.organizationId, organizationId),
+                      eq(s.device.proto, "apple"),
+                      eq(s.device.dmIdentifier, event.phoneUdid),
+                    ),
+                  )
+                  .limit(1);
+
+                if (!phone || phone.status !== "enrolled")
+                  return yield* Effect.fail(new UnknownDevice());
+
+                // A User Enrollment (BYOD) phone is not supervised, so Apple's
+                // watch pairing prerequisites cannot be met.
+                const [phoneApple] = yield* db
+                  .select({ enrollmentMode: s.deviceApple.enrollmentMode })
+                  .from(s.deviceApple)
+                  .where(eq(s.deviceApple.deviceId, phone.id))
+                  .limit(1);
+
+                if (phoneApple?.enrollmentMode === "user")
+                  return yield* Effect.fail(new UnknownDevice());
+
+                if (!authSecret) return yield* Effect.fail(new InternalServerError());
+
+                const pairingToken = yield* signAppleWatchPairingTokenEffect(authSecret, {
+                  phoneUdid: event.phoneUdid,
+                  watchUdid: event.watchUdid,
+                  securityToken: event.securityToken,
+                  expiresAt: appleWatchPairingTokenExpiresAt(),
+                }).pipe(Effect.mapError(() => new InternalServerError()));
+
+                return { pairingToken };
+              }
+
               if (Predicate.isTagged("Authenticate")(event)) {
                 const organizationId = certificateOu(scope.identityCertificate);
 
@@ -5558,6 +5608,13 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
                     );
                 }
 
+                const watchPairingFields = event.watchPairing
+                  ? {
+                      pairedPhoneUdid: event.watchPairing.phoneUdid,
+                      pairedAt: now(),
+                    }
+                  : {};
+
                 yield* db
                   .insert(s.deviceApple)
                   .values({
@@ -5570,6 +5627,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
                     unlockToken: null,
                     deviceToken: TokenId.make() + TokenId.make(),
                     tokenUpdatedAt: null,
+                    ...watchPairingFields,
                   })
                   .onDuplicateKeyUpdate({
                     set: {
@@ -5581,6 +5639,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
                       unlockToken: null,
                       deviceToken: TokenId.make() + TokenId.make(),
                       tokenUpdatedAt: null,
+                      ...watchPairingFields,
                     },
                   });
                 yield* bindAppleIdentityCertificate(
