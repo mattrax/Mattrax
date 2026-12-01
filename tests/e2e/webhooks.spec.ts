@@ -12,7 +12,9 @@ test.describe("tenant outbound webhooks", () => {
     await page.getByRole("button", { name: "Add endpoint" }).click();
     const dialog = page.getByRole("dialog");
     await expect(dialog.getByText("Add webhook endpoint")).toBeVisible();
-    await page.getByLabel("Endpoint URL").fill("https://hooks.example.com/e2e");
+    // The API resolves the hostname and rejects addresses it cannot prove are
+    // public, so use a real public host rather than a fictional subdomain.
+    await page.getByLabel("Endpoint URL").fill("https://example.com/e2e");
     await page.getByLabel("Description").fill("E2E receiver");
     await dialog.getByRole("button", { name: "Add endpoint" }).click();
 
@@ -25,14 +27,14 @@ test.describe("tenant outbound webhooks", () => {
     await secretDialog.getByRole("button", { name: "I have copied it" }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
     // The following visibility assertions retry until the list re-renders.
-    await expect(page.getByText("https://hooks.example.com/e2e")).toBeVisible();
+    await expect(page.getByText("https://example.com/e2e")).toBeVisible();
     await expect(page.getByText("E2E receiver")).toBeVisible();
 
     // Edit the URL.
     await page.getByRole("button", { name: "Edit", exact: true }).click();
-    await page.getByLabel("Endpoint URL").fill("https://hooks.example.com/e2e-updated");
+    await page.getByLabel("Endpoint URL").fill("https://example.com/e2e-updated");
     await page.getByRole("dialog").getByRole("button", { name: "Save changes" }).click();
-    await expect(page.getByText("https://hooks.example.com/e2e-updated")).toBeVisible();
+    await expect(page.getByText("https://example.com/e2e-updated")).toBeVisible();
 
     // Rotate the secret; the new secret is shown once and differs from the old.
     await page.getByRole("button", { name: "Rotate secret" }).click();
