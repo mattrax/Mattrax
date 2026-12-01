@@ -1522,7 +1522,8 @@ export const scriptAgentSync = (
         id: ScriptId.fromParam(script.id),
         name: script.name,
         language: script.language,
-        // The agent executes JavaScript; the source stays server-side.
+        // A compiled TypeScript script is delivered as JavaScript; its source
+        // stays server-side. Shell scripts deliver their body as written.
         body: script.compiledBody ?? script.body,
         runAs: script.runAs,
         timeoutSeconds: script.timeoutSeconds,
