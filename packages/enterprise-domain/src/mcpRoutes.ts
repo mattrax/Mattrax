@@ -60,10 +60,8 @@ const apiGroups = (Object.values(HttpGroups) as ReadonlyArray<unknown>).filter(i
 
 /** The tool surface after the exposure policy removes administrator routes. */
 export const MCP_EXPOSED_TOOL_ENDPOINTS: McpToolEndpoints = Object.fromEntries(
-    Object.entries(toolEndpoints).filter(([, endpoint]) =>
-      shouldExposeMcpPath(endpoint.path),
-    ),
-  );
+  Object.entries(toolEndpoints).filter(([, endpoint]) => shouldExposeMcpPath(endpoint.path)),
+);
 
 /**
  * Routes the gateway itself calls with the delegated bearer and that are not
