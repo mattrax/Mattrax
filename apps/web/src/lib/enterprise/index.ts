@@ -26,3 +26,4 @@ export { createEnrollmentClient } from "./enrollment";
 export { createAccessClient } from "./access";
 export { createWebhooksClient } from "./webhooks";
 export { createBillingClient } from "./billing";
+export { createSelfServiceClient } from "./self-service";

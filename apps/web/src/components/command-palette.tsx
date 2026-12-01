@@ -389,6 +389,7 @@ export default function CommandPalette(props: { initialOpen?: boolean } = {}) {
       ],
       migration: ["migrate", "jamf", "intune", "kandji", "cutover", "export", "import"],
       "os-updates": ["minimum version", "enforcement", "deferral", "software updates"],
+      "self-service": ["portal", "self service", "catalogue", "apps", "member", "publish"],
       integrations: ["webhooks", "events", "api"],
       audit: ["events", "history", "export"],
       billing: ["plan", "invoice", "stripe", "usage"],

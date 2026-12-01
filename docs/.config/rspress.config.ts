@@ -152,6 +152,7 @@ export default defineConfig({
             { text: "Applications", link: "/manage/applications" },
             { text: "Software catalogue", link: "/manage/software-catalogue" },
             { text: "Scripts", link: "/manage/scripts" },
+            { text: "Self Service", link: "/manage/self-service" },
             { text: "Restricted software", link: "/manage/restricted-software" },
             { text: "AI agents and MCP", link: "/manage/mcp" },
             { text: "Security", link: "/manage/security" },

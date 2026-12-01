@@ -138,6 +138,10 @@ export const enterpriseKeys = {
   /** The single overview response: dashboard, widgets and health rollups. */
   overview: (tenantId: RouteParam) => ["enterprise", "overview", keyTenant(tenantId)] as const,
   onboarding: (tenantId: RouteParam) => ["enterprise", "onboarding", keyTenant(tenantId)] as const,
+  selfServicePortal: (tenantId: RouteParam) =>
+    ["enterprise", "self-service", keyTenant(tenantId)] as const,
+  selfServiceAdmin: (tenantId: RouteParam) =>
+    ["enterprise", "self-service-admin", keyTenant(tenantId)] as const,
   dashboard: (tenantId: RouteParam, id: RouteParam) =>
     ["enterprise", "dashboard", keyTenant(tenantId), id ?? ""] as const,
   dashboardQuery: (tenantId: RouteParam, request: DashboardQueryRequest) =>
