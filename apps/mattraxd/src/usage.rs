@@ -65,6 +65,10 @@ const TOTAL_TIMEOUT_SECONDS: u64 = 20;
 const RETRY_BASE_SECONDS: u64 = 5;
 const RETRY_MAX_SECONDS: u64 = 900;
 const WORKER_POLL_INTERVAL: Duration = Duration::from_secs(1);
+/// How long the device stops observing after a disabled response before it
+/// probes again, so a tenant that re-enables collection recovers without a
+/// device restart.
+const DISABLED_RETRY_SECONDS: i64 = 24 * 60 * 60;
 /// Re-read profiles and rescan the installed applications at most this often.
 const CONFIG_REFRESH: Duration = Duration::from_secs(6 * 60 * 60);
 /// When credentials are missing, check again sooner so a freshly assigned
@@ -125,6 +129,9 @@ pub struct UsageState {
     /// Current day's aggregates keyed by lower-cased bundle id.
     pub entries: BTreeMap<String, UsageEntry>,
     pub pending: VecDeque<PendingUsageReport>,
+    /// Unix seconds before which the server has told us the tenant opted out.
+    #[serde(default)]
+    pub disabled_until: i64,
 }
 
 impl Default for UsageState {
@@ -134,6 +141,7 @@ impl Default for UsageState {
             day: String::new(),
             entries: BTreeMap::new(),
             pending: VecDeque::new(),
+            disabled_until: 0,
         }
     }
 }
@@ -635,6 +643,22 @@ impl UsageTracker {
         self.state.pending.retain(|report| report.day != day);
     }
 
+    /// True while the server has told us this tenant opted out. The agent then
+    /// stops observing and drops queued days instead of continuing to send
+    /// telemetry a tenant has disabled.
+    pub fn disabled(&self, now: i64) -> bool {
+        self.state.disabled_until > now
+    }
+
+    /// Pause after a disabled response. Sampling resumes after the window so a
+    /// tenant that re-enables collection does not need a device restart.
+    pub fn disable(&mut self, now: i64, seconds: i64) {
+        self.state.disabled_until = now.saturating_add(seconds);
+        self.state.pending.clear();
+        self.state.entries.clear();
+        self.state.day.clear();
+    }
+
     pub fn fail(&mut self, day: &str, now: i64, error: &str) -> u64 {
         let Some(report) = self
             .state
@@ -837,14 +861,28 @@ struct UsageReportApp {
 }
 
 /// Send one completed day. Injectable so retry tests never touch the network.
+/// What the server did with a report. A disabled tenant is not an error: the
+/// device must stop observing instead of retrying the same data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UsageDelivery {
+    Stored,
+    Disabled,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct UsageReportResponse {
+    #[serde(default)]
+    disabled: bool,
+}
+
 pub trait UsageReporter: Send + Sync {
-    fn send(&self, report: &PendingUsageReport) -> Result<(), String>;
+    fn send(&self, report: &PendingUsageReport) -> Result<UsageDelivery, String>;
 }
 
 pub struct CurlUsageReporter;
 
 impl UsageReporter for CurlUsageReporter {
-    fn send(&self, report: &PendingUsageReport) -> Result<(), String> {
+    fn send(&self, report: &PendingUsageReport) -> Result<UsageDelivery, String> {
         let body = UsageReportBody {
             day: &report.day,
             apps: report
@@ -863,7 +901,7 @@ impl UsageReporter for CurlUsageReporter {
         };
 
         if body.apps.is_empty() {
-            return Ok(());
+            return Ok(UsageDelivery::Stored);
         }
 
         let data = serde_json::to_vec(&body)
@@ -872,7 +910,7 @@ impl UsageReporter for CurlUsageReporter {
         let mut child = Command::new(curl())
             .args(&arguments)
             .stdin(Stdio::piped())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|error| format!("could not start curl: {error}"))?;
@@ -896,9 +934,16 @@ impl UsageReporter for CurlUsageReporter {
             ));
         }
 
-        write_result
-            .map(|_| ())
-            .map_err(|error| format!("could not send report: {error}"))
+        write_result.map_err(|error| format!("could not send report: {error}"))?;
+
+        let response: UsageReportResponse =
+            serde_json::from_slice(&output.stdout).unwrap_or_default();
+
+        Ok(if response.disabled {
+            UsageDelivery::Disabled
+        } else {
+            UsageDelivery::Stored
+        })
     }
 }
 
@@ -1131,13 +1176,18 @@ pub fn flush_once(
 
     while let Some(report) = tracker.due_report(now_epoch, &day) {
         match reporter.send(&report) {
-            Ok(()) => {
+            Ok(UsageDelivery::Stored) => {
                 tracker.complete(&report.day);
                 logger.log(format!(
                     "usage report for {} delivered ({} applications)",
                     report.day,
                     report.entries.len()
                 ));
+            }
+            Ok(UsageDelivery::Disabled) => {
+                tracker.disable(now_epoch, DISABLED_RETRY_SECONDS);
+                logger.log("application usage disabled by the tenant; sampling paused");
+                break;
             }
             Err(error) => {
                 tracker.fail(&report.day, now_epoch, &error);
@@ -1230,6 +1280,7 @@ pub fn start_system_worker(state_path: &Path) -> UsageWorker {
 
                 if tracker.sample_due(now) {
                     let active = tracker.config.reporting()
+                        && !tracker.disabled(unix_timestamp(wall))
                         && sampler.session_active(tracker.config.idle_after_seconds);
 
                     if active {
@@ -1278,13 +1329,17 @@ pub fn start_system_worker(state_path: &Path) -> UsageWorker {
                 let mut tracker = lock(&tracker);
 
                 match outcome {
-                    Ok(()) => {
+                    Ok(UsageDelivery::Stored) => {
                         tracker.complete(&report.day);
                         logger.log(format!(
                             "usage report for {} delivered ({} applications)",
                             report.day,
                             report.entries.len()
                         ));
+                    }
+                    Ok(UsageDelivery::Disabled) => {
+                        tracker.disable(unix_timestamp(wall), DISABLED_RETRY_SECONDS);
+                        logger.log("application usage disabled by the tenant; sampling paused");
                     }
                     Err(error) => {
                         let delay = tracker.fail(&report.day, unix_timestamp(wall), &error);
@@ -1657,14 +1712,18 @@ mod tests {
     #[derive(Default)]
     struct RecordingReporter {
         calls: AtomicUsize,
-        outcome: Mutex<VecDeque<Result<(), String>>>,
+        outcome: Mutex<VecDeque<Result<UsageDelivery, String>>>,
     }
 
     impl UsageReporter for RecordingReporter {
-        fn send(&self, _report: &PendingUsageReport) -> Result<(), String> {
+        fn send(&self, _report: &PendingUsageReport) -> Result<UsageDelivery, String> {
             self.calls.fetch_add(1, AtomicOrdering::SeqCst);
 
-            self.outcome.lock().unwrap().pop_front().unwrap_or(Ok(()))
+            self.outcome
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or(Ok(UsageDelivery::Stored))
         }
     }
 
@@ -1677,7 +1736,7 @@ mod tests {
             .outcome
             .lock()
             .unwrap()
-            .extend([Err("offline".into()), Ok(())]);
+            .extend([Err("offline".into()), Ok(UsageDelivery::Stored)]);
         let mut tracker = tracker();
         tracker.record("com.example.app", None, 60.0, "2026-12-01");
         tracker.roll_to("2026-12-02");
@@ -1695,10 +1754,42 @@ mod tests {
             .due_report(now + delay as i64, "2026-12-02")
             .is_some());
 
-        assert_eq!(reporter.send(&report), Ok(()));
+        assert_eq!(reporter.send(&report), Ok(UsageDelivery::Stored));
         tracker.complete(&report.day);
         assert!(tracker.state.pending.is_empty());
         tracker.persist(&path).expect("persists");
+    }
+
+    #[test]
+    fn a_disabled_response_drops_queued_days_and_pauses_sampling() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let path = directory.path().join("usage-state.json");
+        let reporter = RecordingReporter::default();
+        reporter
+            .outcome
+            .lock()
+            .unwrap()
+            .push_back(Ok(UsageDelivery::Disabled));
+        let mut tracker = tracker();
+        tracker.record("com.example.app", None, 60.0, "2026-12-01");
+        tracker.roll_to("2026-12-02");
+
+        flush_once(
+            &mut tracker,
+            &path,
+            &reporter,
+            &Logger::stderr_only(),
+            Utc::now(),
+        );
+
+        assert!(tracker.state.pending.is_empty());
+        assert!(tracker.state.entries.is_empty());
+        assert!(tracker.disabled(unix_timestamp(Utc::now())));
+        assert!(!tracker.disabled(unix_timestamp(Utc::now()) + DISABLED_RETRY_SECONDS));
+
+        let reloaded = load_state(&path);
+        assert!(reloaded.pending.is_empty());
+        assert!(reloaded.disabled_until > 0);
     }
 
     #[test]

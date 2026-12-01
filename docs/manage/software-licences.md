@@ -139,9 +139,11 @@ the issue without waiting for a webhook.
 - Usage retention is a tenant setting, 30–730 days, default 365. The daily
   maintenance sweep deletes rows older than the tenant's window.
 - A tenant can opt out of usage collection. New reports are accepted and
-  discarded, and the page says usage is disabled. Installed inventory and
-  licence comparisons keep working because they are MDM data, not agent
-  telemetry.
+  discarded, and the page says usage is disabled. The agent reads the
+  `disabled` response, drops any queued days and pauses sampling for 24 hours
+  before probing again, so an opted-out device stops sending telemetry without
+  needing a restart. Installed inventory and licence comparisons keep working
+  because they are MDM data, not agent telemetry.
 
 Application content is never collected. The raw points are per-app seconds; the
 report contains only aggregates.

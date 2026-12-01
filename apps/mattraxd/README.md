@@ -350,9 +350,11 @@ and derives the whitelist from the app bundles installed under the standard
 application roots.
 
 Sampling pauses while the screen is asleep or the session has been idle for five
-minutes. The tenant-level opt-out is enforced by the server (a report is
-accepted and discarded); the device additionally honours `Enabled=false` in
-the usage payload and `MATTRAX_APPLICATION_USAGE=off` for local testing.
+minutes. The tenant-level opt-out is enforced by the server: a disabled response
+discards any queued days and pauses sampling for 24 hours, then the device
+probes again so re-enabling collection needs no restart. The device also honours
+`Enabled=false` in the usage payload and `MATTRAX_APPLICATION_USAGE=off` for
+local testing.
 Elapsed time comes from a monotonic clock and is capped per sample, so a clock
 change or a suspended machine cannot fabricate usage. A backwards clock at
 midnight merges into the pending day instead of double-counting.
