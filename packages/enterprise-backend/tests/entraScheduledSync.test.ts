@@ -294,6 +294,77 @@ describe("runScheduledEntraSync", () => {
     });
   });
 
+  it("records a system audit event for a scheduled success", async () => {
+    const db = makeDb({
+      sso_config: [ssoRow("org-1", "entra-1")],
+      entra_directory_sync: [tenantRow()],
+    });
+
+    await Effect.runPromise(runScheduledEntraSync({ db, graph: makeGraph({ calls: [] }), now }));
+
+    expect(db.store.audit_log).toHaveLength(1);
+    expect(db.store.audit_log[0]).toMatchObject({
+      organizationId: "org-1",
+      actorAccountId: null,
+      actorEmail: "system",
+      actorType: "system",
+      category: "system",
+      action: "entra.sync_completed",
+      targetType: "entra",
+      targetId: "org-1",
+      metadata: { users: 0, groups: 0, domains: 0 },
+      createdAt: now,
+    });
+  });
+
+  it("records a system audit event for a scheduled failure", async () => {
+    const db = makeDb({
+      sso_config: [ssoRow("org-1", "entra-1")],
+      entra_directory_sync: [tenantRow()],
+    });
+
+    await Effect.runPromise(
+      runScheduledEntraSync({
+        db,
+        graph: makeGraph({ calls: [], failFor: "entra-1" }),
+        now,
+        concurrency: 1,
+      }),
+    );
+
+    expect(db.store.audit_log).toHaveLength(1);
+    expect(db.store.audit_log[0]).toMatchObject({
+      organizationId: "org-1",
+      actorType: "system",
+      category: "system",
+      action: "entra.sync_failed",
+      targetType: "entra",
+      targetId: "org-1",
+      createdAt: now,
+    });
+    expect(db.store.audit_log[0].metadata.message).toContain("graph down");
+    expect(db.store.entra_directory_sync[0]).toMatchObject({ status: "error" });
+  });
+
+  it("does not duplicate a manual run's account-attributed audit event", async () => {
+    const db = makeDb({
+      sso_config: [ssoRow("org-1", "entra-1")],
+      entra_directory_sync: [tenantRow()],
+    });
+
+    await Effect.runPromise(
+      runEntraDirectorySyncForTenant({
+        db,
+        graph: makeGraph({ calls: [] }),
+        organizationId: "org-1",
+        trigger: "manual",
+        now,
+      }),
+    );
+
+    expect(db.store.audit_log).toEqual([]);
+  });
+
   it("keeps a manual run's trigger separate from scheduled runs", async () => {
     const db = makeDb({
       sso_config: [ssoRow("org-1", "entra-1")],

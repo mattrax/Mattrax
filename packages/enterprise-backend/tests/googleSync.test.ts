@@ -631,6 +631,96 @@ describe("Google Workspace directory sync", () => {
     expect(outcome.status).toBe("not_configured");
   });
 
+  it("records a system audit event for a scheduled success", async () => {
+    const db = seedDirectory();
+
+    db.store.google_directory_sync.push({
+      organizationId: "org-1",
+      enabled: true,
+      status: "idle",
+      syncIntervalMinutes: 60,
+      nextSyncAt: new Date("2026-11-01T00:00:00.000Z"),
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    });
+
+    const result = await Effect.runPromise(
+      runScheduledGoogleSync({
+        db,
+        now: new Date("2026-11-20T12:00:00.000Z"),
+        resolveCredentials: () => Effect.succeed(credentials),
+        service: service({ users: [user("google-2", "two@example.com")] }),
+      }),
+    );
+
+    expect(result).toMatchObject({ due: 1, succeeded: 1 });
+    expect(db.store.audit_log).toHaveLength(1);
+    expect(db.store.audit_log[0]).toMatchObject({
+      organizationId: "org-1",
+      actorAccountId: null,
+      actorEmail: "system",
+      actorType: "system",
+      category: "system",
+      action: "google.sync_completed",
+      targetType: "google",
+      targetId: "org-1",
+      metadata: { users: 1, groups: 0 },
+      createdAt: new Date("2026-11-20T12:00:00.000Z"),
+    });
+  });
+
+  it("records a system audit event for a scheduled failure", async () => {
+    const db = seedDirectory();
+    const failure = new GoogleWorkspaceError({ message: "provider unavailable", status: 503 });
+
+    db.store.google_directory_sync.push({
+      organizationId: "org-1",
+      enabled: true,
+      status: "idle",
+      syncIntervalMinutes: 60,
+      nextSyncAt: new Date("2026-11-01T00:00:00.000Z"),
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    });
+
+    const result = await Effect.runPromise(
+      runScheduledGoogleSync({
+        db,
+        now: new Date("2026-11-20T12:00:00.000Z"),
+        resolveCredentials: () => Effect.succeed(credentials),
+        service: service({}, { listUsers: () => Effect.fail(failure) }),
+      }),
+    );
+
+    expect(result).toMatchObject({ due: 1, failed: 1 });
+    expect(db.store.audit_log).toHaveLength(1);
+    expect(db.store.audit_log[0]).toMatchObject({
+      organizationId: "org-1",
+      actorType: "system",
+      category: "system",
+      action: "google.sync_failed",
+      targetType: "google",
+      targetId: "org-1",
+    });
+    expect(db.store.audit_log[0].metadata.message).toContain("provider unavailable");
+    expect(db.store.google_directory_sync[0]).toMatchObject({ status: "error" });
+  });
+
+  it("does not duplicate a manual run's account-attributed audit event", async () => {
+    const db = seedDirectory();
+
+    await Effect.runPromise(
+      runGoogleDirectorySyncForTenant({
+        db,
+        organizationId: "org-1",
+        credentials,
+        service: service({ users: [user("google-2", "two@example.com")] }),
+      }),
+    );
+
+    expect(db.store.audit_log).toEqual([]);
+  });
+
   it("runs only tenants that are due in a scheduled sweep", async () => {
     const db = seedDirectory();
     const past = new Date("2026-11-01T00:00:00.000Z");
