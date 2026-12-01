@@ -383,7 +383,7 @@ describe("mobileconfig preview scope", () => {
 });
 
 describe("script policy configurations", () => {
-  it("accepts an existing tenant script and rejects an unknown one", async () => {
+  it("rejects script kinds from the policy editor even when the script exists", async () => {
     const context = makeContext();
     const tenant = await makeTenant(context, "acme");
 
@@ -405,14 +405,21 @@ describe("script policy configurations", () => {
       updatedAt: new Date(),
     });
 
-    const created = await runEffect(
-      context.service.createPolicy(request(headers), tenant.id, {
-        name: "Scripts",
-        configurations: { "mttx.apple.script.sc_one": {} },
-      }),
-    );
+    await expect(
+      runEffect(
+        context.service.createPolicy(request(headers), tenant.id, {
+          name: "Scripts",
+          configurations: { "mttx.apple.script.sc_one": {} },
+        }),
+      ),
+    ).rejects.toMatchObject({
+      _tag: "EnterpriseBadRequest",
+      message: expect.stringContaining("assigned from the Scripts page"),
+    });
 
-    expect(created.id).toBeTruthy();
+    expect(context.db.store.policy.filter((row: any) => row.organizationId === tenant.id)).toEqual(
+      [],
+    );
 
     await expect(
       runEffect(

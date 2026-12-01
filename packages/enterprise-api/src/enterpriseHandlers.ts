@@ -3450,44 +3450,12 @@ const createEnterpriseServiceImpl = ({
           configurationScopes: input.configurationScopes,
         }).pipe(Effect.mapError((message) => new EnterpriseBadRequest({ message })));
 
-        const scriptId = parseScriptConfigurationKind(kind);
-
-        if (scriptId) {
-          // Assigning a script is granting code execution, so it needs the
-          // same permission as editing the script itself. The body and run
-          // history stay behind scripts.read; a policy only names the id.
-          if (input.permissions && !hasPermission(input.permissions, "scripts.write"))
-            return yield* Effect.fail(
-              new EnterprisePermissionDenied({
-                message: `Your role (${input.role?.roleName ?? "current role"}) does not include the scripts.write permission required to assign a script.`,
-                permission: "scripts.write",
-                roleName: input.role?.roleName ?? "current role",
-                roleKind: input.role?.roleKind ?? "built-in",
-              }),
-            );
-
-          const [script] = yield* queryEffect(
-            db
-              .select({ id: schema.script.id })
-              .from(schema.script)
-              .where(
-                and(
-                  eq(schema.script.id, scriptId),
-                  eq(schema.script.organizationId, input.organizationId),
-                ),
-              )
-              .limit(1),
+        if (parseScriptConfigurationKind(kind))
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message: `"${kind}" is assigned from the Scripts page, not the policy editor. A script's own policy is the only delivery edge.`,
+            }),
           );
-
-          if (!script)
-            return yield* Effect.fail(
-              new EnterpriseBadRequest({
-                message: `"${kind}" references a script that does not exist in this tenant.`,
-              }),
-            );
-
-          continue;
-        }
 
         const variableProblem = policyConfigurationVariableProblem(configuration, attributeKeys);
 
@@ -11198,7 +11166,10 @@ const createEnterpriseServiceImpl = ({
                 kind: schema.configuration.kind,
                 scope: schema.configuration.scope,
                 hash: schema.configuration.hash,
-                data: schema.configuration.data,
+                // Only OS rules need their payload for declarability. Keeping
+                // other configuration bodies out of the page projection avoids
+                // transferring every policy's full JSON just for counts.
+                data: sql<unknown | null>`CASE WHEN ${schema.configuration.kind} LIKE 'mttx.apple.osUpdate.%' THEN ${schema.configuration.data} ELSE NULL END`,
                 // JSON_SEARCH only walks string values, which is exactly what
                 // `containsPolicyVariables` does; the payload never leaves SQL.
                 hasVariables: sql<number>`JSON_SEARCH(${schema.configuration.data}, 'one', '%\${%') IS NOT NULL`,
@@ -14229,7 +14200,14 @@ const createEnterpriseServiceImpl = ({
                 createdAt: timestamp,
                 updatedAt: timestamp,
               });
-              const configurations = policyConfigurations.get(policy.key) ?? [];
+              const configurations = (policyConfigurations.get(policy.key) ?? [])
+                // Script kinds are delivery edges owned by the Scripts page;
+                // an imported ordinary policy must not carry one.
+                .filter(([kind]) => !parseScriptConfigurationKind(kind))
+                .map(([kind, data]) => [
+                  kind,
+                  stampOsUpdateAnchor(kind, data, timestamp),
+                ] as const);
               const scopes = policyConfigurationScopes.get(policy.key) ?? {};
 
               if (configurations.length > 0) {
@@ -26583,11 +26561,39 @@ const createEnterpriseServiceImpl = ({
                     left.name.localeCompare(right.name),
                 );
 
+              const contributingRules = new Map<string, (typeof deviceEvaluations)[number]["rules"][number]>();
+
+              for (const evaluation of deviceEvaluations) {
+                if (evaluation.platform !== platform) continue;
+
+                const deviceRule = evaluation.rules.find(
+                  (entry) => entry.platform === platform,
+                );
+
+                if (!deviceRule) continue;
+
+                contributingRules.set(
+                  [
+                    deviceRule.minimumVersion ?? "",
+                    deviceRule.enforcement,
+                    osPolicyDeferralEndsAt(deviceRule)?.toISOString() ?? "",
+                  ].join("|"),
+                  deviceRule,
+                );
+              }
+
+              const mixed = contributingRules.size > 1;
+              const headerRule =
+                contributingRules.size === 1 ? [...contributingRules.values()][0]! : rule;
+
               return {
                 platform,
-                minimumVersion: effectiveOsMinimumVersion(rule),
-                enforcement: rule.enforcement,
-                deferralEndsAt: osPolicyDeferralEndsAt(rule)?.toISOString() ?? null,
+                mixed,
+                minimumVersion: mixed ? null : effectiveOsMinimumVersion(headerRule),
+                enforcement: mixed ? ("off" as const) : headerRule.enforcement,
+                deferralEndsAt: mixed
+                  ? null
+                  : (osPolicyDeferralEndsAt(headerRule)?.toISOString() ?? null),
                 capability: OS_POLICY_CAPABILITIES[platform],
                 counts,
                 versions,
@@ -29008,13 +29014,10 @@ const createEnterpriseServiceImpl = ({
         if (!targetPolicy)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Policy not found" }));
 
-        // System policies are owned by their feature. A script policy is
-        // assigned through the script endpoint, which also enforces
-        // scripts.write; the generic policy editor must not become a bypass.
-        if (targetPolicy.systemKey)
+        if (targetPolicy.systemKey && targetPolicy.systemKey !== OS_UPDATE_SYSTEM_POLICY_KEY)
           return yield* Effect.fail(
             new EnterpriseBadRequest({
-              message: "A system policy cannot be assigned from the policy editor.",
+              message: "A system policy is assigned through the feature that owns it.",
             }),
           );
 
@@ -29026,6 +29029,21 @@ const createEnterpriseServiceImpl = ({
         const unassignUsers = assignmentRefs(body.unassignUsers);
         const assignUserGroups = assignmentRefs(body.assignUserGroups);
         const unassignUserGroups = assignmentRefs(body.unassignUserGroups);
+
+        // The OS default policy is implicit; an operator may only add exclude
+        // edges to carve devices out. Overrides stay in ordinary policies.
+        if (
+          targetPolicy.systemKey === OS_UPDATE_SYSTEM_POLICY_KEY &&
+          [...assign, ...assignUsers, ...assignUserGroups].some(
+            (assignment) => assignment.mode !== "exclude",
+          )
+        )
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message:
+                "The OS update policy can only be excluded here. Use an ordinary policy with an OS update kind to override it.",
+            }),
+          );
 
         // Only additions are validated. A user or group that already left the
         // tenant must still be removable from an assignment.
@@ -29042,30 +29060,33 @@ const createEnterpriseServiceImpl = ({
           assignUserGroups.map((assignment) => assignment.id),
         );
 
-        if (assign.length > 0 || assignUsers.length > 0 || assignUserGroups.length > 0) {
-          const configurations = yield* db
-            .select({ kind: schema.configuration.kind })
-            .from(schema.configuration)
-            .where(eq(schema.configuration.policyId, policyId));
-
-          if (
-            configurations.some((configuration) =>
-              parseScriptConfigurationKind(configuration.kind),
-            ) &&
-            !hasPermission(ctx.permissions, "scripts.write")
-          )
-            return yield* Effect.fail(
-              new EnterprisePermissionDenied({
-                message: `Your role (${ctx.role.roleName}) does not include the scripts.write permission required to assign a script policy.`,
-                permission: "scripts.write",
-                roleName: ctx.role.roleName,
-                roleKind: ctx.role.roleKind,
-              }),
-            );
-        }
-
         yield* db.transaction((tx) =>
           Effect.gen(function* () {
+            // Re-read the kinds inside the write transaction so a concurrent
+            // policy edit cannot turn a plain policy into a script policy
+            // between the permission check and the edge insert.
+            if (assign.length > 0 || assignUsers.length > 0 || assignUserGroups.length > 0) {
+              const configurations = yield* tx
+                .select({ kind: schema.configuration.kind })
+                .from(schema.configuration)
+                .where(eq(schema.configuration.policyId, policyId));
+
+              if (
+                configurations.some((configuration) =>
+                  parseScriptConfigurationKind(configuration.kind),
+                ) &&
+                !hasPermission(ctx.permissions, "scripts.write")
+              )
+                return yield* Effect.fail(
+                  new EnterprisePermissionDenied({
+                    message: `Your role (${ctx.role.roleName}) does not include the scripts.write permission required to assign a script policy.`,
+                    permission: "scripts.write",
+                    roleName: ctx.role.roleName,
+                    roleKind: ctx.role.roleKind,
+                  }),
+                );
+            }
+
             if (assign.length) {
               const unique = [
                 ...new Map(assign.map((assignment) => [assignment.id, assignment])).values(),

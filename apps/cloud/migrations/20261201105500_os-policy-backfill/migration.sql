@@ -53,4 +53,7 @@ FROM (
 JOIN `policy` ON `policy`.`organization_id` = `rules`.`organization_id` AND `policy`.`system_key` = 'os-updates'
 ON DUPLICATE KEY UPDATE `data` = VALUES(`data`), `hash` = VALUES(`hash`), `scope` = VALUES(`scope`);
 --> statement-breakpoint
-DELETE FROM `tenant_os_policy`;
+DELETE FROM `tenant_os_policy`
+WHERE `organization_id` IN (
+  SELECT `organization_id` FROM `policy` WHERE `system_key` = 'os-updates'
+);

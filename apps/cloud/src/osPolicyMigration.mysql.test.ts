@@ -88,7 +88,10 @@ describe.skipIf(!enabled)("OS policy migration anchors on MySQL", () => {
   it("stores the same UTC anchor under UTC and a +03:00 session", async () => {
     await fixture.query("SET time_zone = '+03:00'");
 
-    for (const statement of ddlStatements) await fixture.query(statement);
+    // DDL replay must be safe after a crash between the ALTER and the index.
+    for (let pass = 0; pass < 2; pass++)
+      for (const statement of ddlStatements) await fixture.query(statement);
+
     for (const statement of dataStatements) await fixture.query(statement);
 
     const plusThree = await savedAt();

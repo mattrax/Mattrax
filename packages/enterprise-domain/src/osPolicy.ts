@@ -1410,6 +1410,8 @@ export type OsBehindDevice = typeof OsBehindDevice.Type;
 
 export const OsFleetPlatform = Schema.Struct({
   platform: OsPolicyPlatform,
+  /** True when devices on this platform follow more than one rule. */
+  mixed: Schema.Boolean,
   minimumVersion: Schema.NullOr(Schema.String),
   enforcement: OsEnforcementMode,
   deferralEndsAt: Schema.NullOr(Schema.String),

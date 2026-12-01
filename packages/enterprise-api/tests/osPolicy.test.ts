@@ -1135,3 +1135,80 @@ describe("OS policy anchors are server-owned", () => {
     expect(configuration?.data.savedAtMs).toBeLessThanOrEqual(after);
   });
 });
+
+describe("fleet header with mixed rules", () => {
+  it("marks a platform mixed instead of presenting one rule's header", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    for (const [id, version] of [
+      ["mac-default", "14.5"],
+      ["mac-override", "15.5"],
+    ] as const)
+      seedDevice(db, tenant.id, {
+        id,
+        proto: "apple",
+        osEdition: "macOS",
+        osVersion: version,
+      });
+
+    db.store.policy.push(
+      {
+        id: "policy-os-default",
+        organizationId: tenant.id,
+        name: "OS updates",
+        notes: null,
+        priority: -1000,
+        systemKey: "os-updates",
+        enabled: true,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: "policy-os-override",
+        organizationId: tenant.id,
+        name: "macOS 16",
+        notes: null,
+        priority: 0,
+        systemKey: null,
+        enabled: true,
+        createdAt: now,
+        updatedAt: now,
+      },
+    );
+    db.store.configuration.push(
+      {
+        policyId: "policy-os-default",
+        kind: "mttx.apple.osUpdate.macos",
+        scope: "device",
+        data: { minimumVersion: "15.0", enforcement: "warn", deferralDays: 0 },
+        hash: "hash-default",
+      },
+      {
+        policyId: "policy-os-override",
+        kind: "mttx.apple.osUpdate.macos",
+        scope: "device",
+        data: { minimumVersion: "16.0", enforcement: "warn", deferralDays: 0 },
+        hash: "hash-override",
+      },
+    );
+    db.store.device_policy.push({
+      deviceId: "mac-override",
+      policyId: "policy-os-override",
+      mode: "include",
+    });
+
+    const fleet = await runEffect(service.getOsFleet(request(headers), tenant.id));
+    const macos = findPlatform(fleet, "macos");
+
+    expect(macos).toMatchObject({
+      mixed: true,
+      minimumVersion: null,
+      enforcement: "off",
+      deferralEndsAt: null,
+    });
+  });
+});

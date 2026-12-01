@@ -3079,6 +3079,30 @@ describe("enterprise service policy flow", () => {
       ),
     ).rejects.toBeInstanceOf(EnterpriseBadRequest);
 
+    db.store.device.push({
+      id: "device-os-exclude",
+      organizationId: tenant.id,
+      proto: "apple",
+      status: "enrolled",
+      name: "Excluded Mac",
+      enrolledAt: now,
+      lastSeenAt: now,
+    });
+
+    await runEffect(
+      service.patchPolicyAssignments(request(headers), tenant.id, "policy-system", {
+        assign: [{ id: "device-os-exclude", mode: "exclude" }],
+      }),
+    );
+
+    await expect(
+      runEffect(
+        service.patchPolicyAssignments(request(headers), tenant.id, "policy-system", {
+          assign: [{ id: "device-os-exclude", mode: "include" }],
+        }),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseBadRequest);
+
     const deleted = await runEffect(
       service.deletePolicies(request(headers), tenant.id, ["policy-system"]),
     );
@@ -3115,12 +3139,26 @@ describe("enterprise service policy flow", () => {
       updatedAt: now,
     });
 
-    const policy = await runEffect(
-      service.createPolicy(request(headers), tenant.id, {
-        name: "Script policy",
-        configurations: { "mttx.apple.script.sc_review": {} },
-      }),
-    );
+    const policy = { id: "policy-script-review" };
+
+    db.store.policy.push({
+      id: policy.id,
+      organizationId: tenant.id,
+      name: "Script policy",
+      notes: null,
+      priority: 0,
+      systemKey: null,
+      enabled: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.configuration.push({
+      policyId: policy.id,
+      kind: "mttx.apple.script.sc_review",
+      scope: "device",
+      data: {},
+      hash: "script-hash",
+    });
 
     db.store.policy_deployment.push({
       id: "dep_script",
@@ -9726,6 +9764,50 @@ describe("tenant ownership error mapping", () => {
     expect(db.store.device_user).toEqual([
       expect.objectContaining({ userId: "user-enabled" }),
     ]);
+  });
+
+  it("prunes disabled ids from a mixed link write and clears on an empty one", async () => {
+    const { db, service, headers, first } = await setup();
+    const now = new Date();
+
+    db.store.user.push(
+      {
+        id: "mixed-enabled",
+        organizationId: first.id,
+        name: "Current",
+        email: "current-mixed@example.com",
+        externalId: null,
+        source: "manual",
+        disabled: false,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: "mixed-disabled",
+        organizationId: first.id,
+        name: "Former",
+        email: "former-mixed@example.com",
+        externalId: null,
+        source: "manual",
+        disabled: true,
+        createdAt: now,
+        updatedAt: now,
+      },
+    );
+
+    await runEffect(
+      service.setDeviceUsers(request(headers), first.id, "own-device", {
+        userIds: ["mixed-enabled", "mixed-disabled"],
+      }),
+    );
+
+    expect(db.store.device_user.map((row: any) => row.userId)).toEqual(["mixed-enabled"]);
+
+    await runEffect(
+      service.setDeviceUsers(request(headers), first.id, "own-device", { userIds: [] }),
+    );
+
+    expect(db.store.device_user).toEqual([]);
   });
 
   it("answers a foreign directory group id with 400 BadRequest", async () => {
