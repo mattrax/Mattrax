@@ -121,17 +121,27 @@ finds the app in none of its storefronts.
 
 ## Assign
 
+Assignments are saved with the application record in one request, so metadata,
+installers and assignment changes commit or roll back together:
+
 ```bash
-curl -X PATCH "$MATTRAX_URL/api/v1/tenants/$TENANT_ID/applications/$APP_ID/assignments" \
+curl -X PATCH "$MATTRAX_URL/api/v1/tenants/$TENANT_ID/applications/$APP_ID" \
   -H "Authorization: Bearer $MATTRAX_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{ "assign": { "groups": ["group_id"], "devices": [] }, "unassign": {} }'
+  -d '{ "assignments": {
+        "assign": { "groups": ["group_id"], "devices": [] },
+        "unassign": {}
+      } }'
 ```
+
+Send just the fields that changed. The optional `expectedUpdatedAt` field carries the
+`updatedAt` the caller loaded; a mismatch returns `412` with the current record instead
+of overwriting a newer edit.
 
 Assignments are evaluated for the platform the device reports: an Apple entry only reaches
 Apple devices, and so on. Saving an Android assignment immediately repushes the Managed
 Google Play policy; saving a Windows or Apple assignment makes the app eligible for the
-next install.
+next install. A metadata-only save delivers nothing.
 
 ## Install
 
@@ -423,20 +433,19 @@ arrived and whether it is stale. `publisher` is reported by Windows inventory.
 
 ## API endpoints
 
-| Method             | Path                                                             | Purpose                  |
-| ------------------ | ---------------------------------------------------------------- | ------------------------ |
-| `GET/POST`         | `/api/v1/tenants/:tenantId/applications`                         | List / create            |
-| `GET/PATCH/DELETE` | `/api/v1/tenants/:tenantId/applications/:id`                     | Detail / update / delete |
-| `PATCH`            | `/api/v1/tenants/:tenantId/applications/:id/assignments`         | Assign                   |
-| `PATCH`            | `/api/v1/tenants/:tenantId/applications/:id/storefronts`         | Storefront mapping       |
-| `POST`             | `/api/v1/tenants/:tenantId/applications/:id/storefronts/refresh` | Check availability       |
-| `POST`             | `/api/v1/tenants/:tenantId/applications/:id/unlink`              | Unlink assignments       |
-| `POST`             | `/api/v1/tenants/:tenantId/applications/:id/install`             | Queue install            |
-| `POST`             | `/api/v1/tenants/:tenantId/applications/:id/uninstall`           | Queue uninstall          |
-| `POST`             | `/api/v1/tenants/:tenantId/applications/:id/upload`              | Upload package           |
-| `GET`              | `/api/v1/tenants/:tenantId/applications/:id/download/:sha256`    | Download package         |
-| `GET`              | `/api/v1/tenants/:tenantId/applications/inventory`               | Fleet inventory          |
-| `POST`             | `/api/v1/tenants/:tenantId/policies/:id/applications`            | Upload a policy package  |
+| Method             | Path                                                             | Purpose                 |
+| ------------------ | ---------------------------------------------------------------- | ----------------------- |
+| `GET/POST`         | `/api/v1/tenants/:tenantId/applications`                         | List / create           |
+| `GET/PATCH/DELETE` | `/api/v1/tenants/:tenantId/applications/:id`                     | Detail / save / delete  |
+| `PATCH`            | `/api/v1/tenants/:tenantId/applications/:id/storefronts`         | Storefront mapping      |
+| `POST`             | `/api/v1/tenants/:tenantId/applications/:id/storefronts/refresh` | Check availability      |
+| `POST`             | `/api/v1/tenants/:tenantId/applications/:id/unlink`              | Unlink assignments      |
+| `POST`             | `/api/v1/tenants/:tenantId/applications/:id/install`             | Queue install           |
+| `POST`             | `/api/v1/tenants/:tenantId/applications/:id/uninstall`           | Queue uninstall         |
+| `POST`             | `/api/v1/tenants/:tenantId/applications/:id/upload`              | Upload package          |
+| `GET`              | `/api/v1/tenants/:tenantId/applications/:id/download/:sha256`    | Download package        |
+| `GET`              | `/api/v1/tenants/:tenantId/applications/inventory`               | Fleet inventory         |
+| `POST`             | `/api/v1/tenants/:tenantId/policies/:id/applications`            | Upload a policy package |
 
 ## Next
 

@@ -111,7 +111,7 @@ const makeApi = () => ({
     unknown[],
     Promise<{ violations: unknown[]; rules: unknown[] }>
   >(async () => ({ violations: [], rules: [] })),
-  patchGroupMembers: recorder<unknown[], Promise<unknown>>(async () => undefined),
+  saveGroup: recorder<unknown[], Promise<unknown>>(async () => undefined),
 });
 
 let api = makeApi();
@@ -256,7 +256,7 @@ const makeDeps = (): DevicePageDeps =>
       getDeviceEffectivePolicy: api.getDeviceEffectivePolicy,
       listDeviceApplications: api.listDeviceApplications,
       getDeviceRestrictedSoftware: api.getDeviceRestrictedSoftware,
-      patchGroupMembers: api.patchGroupMembers,
+      saveGroup: api.saveGroup,
     },
     decodeDeviceRow: (data: unknown) =>
       Option.getOrUndefined(Schema.decodeUnknownOption(DeviceRow)(data)),
@@ -624,7 +624,7 @@ describe("device detail async boundary", () => {
     });
 
     const add = deferred<unknown>();
-    api.patchGroupMembers.mockReturnValueOnce(add.promise);
+    api.saveGroup.mockReturnValueOnce(add.promise);
     const select = host.querySelector<HTMLSelectElement>("#device-group-select")!;
     select.value = "group-new";
     select.dispatchEvent(new Event("change", { bubbles: true }));
@@ -632,7 +632,7 @@ describe("device detail async boundary", () => {
     const addButton = textButton(host, "Add")!;
     addButton.click();
 
-    await vi.waitFor(() => expect(api.patchGroupMembers).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(api.saveGroup).toHaveBeenCalledTimes(1));
     await vi.waitFor(() => {
       expect(host.querySelector('a[href$="/groups/group-new"]')).not.toBeNull();
     });
@@ -642,7 +642,7 @@ describe("device detail async boundary", () => {
       expect(textButton(host, "Remove")?.disabled).toBe(true);
     });
     textButton(host, "Remove")!.click();
-    expect(api.patchGroupMembers).toHaveBeenCalledTimes(1);
+    expect(api.saveGroup).toHaveBeenCalledTimes(1);
 
     add.reject(new Error("add rejected"));
     flush();
@@ -653,7 +653,7 @@ describe("device detail async boundary", () => {
     });
 
     const remove = deferred<unknown>();
-    api.patchGroupMembers.mockReturnValueOnce(remove.promise);
+    api.saveGroup.mockReturnValueOnce(remove.promise);
     textButton(host, "Remove")!.click();
 
     await vi.waitFor(() => {
@@ -661,7 +661,7 @@ describe("device detail async boundary", () => {
     });
     await vi.waitFor(() => expect(textButton(host, "Add")!.disabled).toBe(true));
     textButton(host, "Add")!.click();
-    expect(api.patchGroupMembers).toHaveBeenCalledTimes(2);
+    expect(api.saveGroup).toHaveBeenCalledTimes(2);
 
     remove.reject(new Error("remove rejected"));
     flush();
@@ -677,7 +677,7 @@ describe("device detail async boundary", () => {
     ] as const;
     // The two deferred calls above used one-shot return values; the recorder's
     // persistent implementation now handles this final, fast rejection.
-    api.patchGroupMembers.mockImplementation(() => {
+    api.saveGroup.mockImplementation(() => {
       const current = client.getQueryData<{
         groups: ReadonlyArray<{ id: string }>;
       }>(membershipKey);

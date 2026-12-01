@@ -10,7 +10,6 @@ import {
   CommandId,
   DashboardId,
   DeploymentId,
-  DeviceId,
   EnrollmentId,
   GroupId,
   InstallerId,
@@ -3740,14 +3739,15 @@ const createEnterpriseServiceImpl = ({
     targetType: string,
     targetId: string | null = null,
     metadata?: Schema.Json,
+    exec: DbExecutor = db,
   ) =>
     Effect.gen(function* () {
-      yield* db.insert(schema.auditLog).values(
-        auditEntryValues(ctx, action, targetType, targetId, metadata),
-      );
+      yield* exec
+        .insert(schema.auditLog)
+        .values(auditEntryValues(ctx, action, targetType, targetId, metadata));
 
       if (ctx.credential?.type === "oauth")
-        yield* db
+        yield* exec
           .update(schema.mcpOAuthConnection)
           .set({
             lastUsedAt: now(),
@@ -3800,13 +3800,7 @@ const createEnterpriseServiceImpl = ({
           .insert(schema.auditLog)
           .values(
             batch.map((entry) =>
-              auditEntryValues(
-                ctx,
-                entry.action,
-                entry.targetType,
-                entry.targetId,
-                entry.metadata,
-              ),
+              auditEntryValues(ctx, entry.action, entry.targetType, entry.targetId, entry.metadata),
             ),
           );
 
@@ -4892,27 +4886,46 @@ const createEnterpriseServiceImpl = ({
       return Boolean(organization);
     });
 
-  const assertTenantDevices = (tenantId: string, ids: ReadonlyArray<string>) =>
+  /**
+   * A connection or an open transaction. Writes that belong to one composite
+   * save take this as an explicit executor, so a caller inside `db.transaction`
+   * writes through the transaction instead of the pool.
+   */
+  type DbExecutor = Pick<EnterpriseDb, "select" | "insert" | "update" | "delete" | "query">;
+
+  const assertTenantDevices = (
+    tenantId: string,
+    ids: ReadonlyArray<string>,
+    exec: Pick<EnterpriseDb, "select"> = db,
+  ) =>
     assertTenantOwnsIds(
-      db,
+      exec,
       schema.device,
       tenantId,
       ids,
       () => new EnterpriseNotFound({ message: "Device not found" }),
     );
 
-  const assertTenantPolicies = (tenantId: string, ids: ReadonlyArray<string>) =>
+  const assertTenantPolicies = (
+    tenantId: string,
+    ids: ReadonlyArray<string>,
+    exec: Pick<EnterpriseDb, "select"> = db,
+  ) =>
     assertTenantOwnsIds(
-      db,
+      exec,
       schema.policy,
       tenantId,
       ids,
       () => new EnterpriseNotFound({ message: "Policy not found" }),
     );
 
-  const assertTenantUsers = (tenantId: string, ids: ReadonlyArray<string>) =>
+  const assertTenantUsers = (
+    tenantId: string,
+    ids: ReadonlyArray<string>,
+    exec: Pick<EnterpriseDb, "select"> = db,
+  ) =>
     assertTenantOwnsIds(
-      db,
+      exec,
       schema.user,
       tenantId,
       ids,
@@ -4922,9 +4935,13 @@ const createEnterpriseServiceImpl = ({
         }),
     );
 
-  const assertTenantUserGroups = (tenantId: string, ids: ReadonlyArray<string>) =>
+  const assertTenantUserGroups = (
+    tenantId: string,
+    ids: ReadonlyArray<string>,
+    exec: Pick<EnterpriseDb, "select"> = db,
+  ) =>
     assertTenantOwnsIds(
-      db,
+      exec,
       schema.userGroup,
       tenantId,
       ids,
@@ -4934,22 +4951,30 @@ const createEnterpriseServiceImpl = ({
         }),
     );
 
-  const assertTenantApplications = (tenantId: string, ids: ReadonlyArray<string>) =>
+  const assertTenantApplications = (
+    tenantId: string,
+    ids: ReadonlyArray<string>,
+    exec: Pick<EnterpriseDb, "select"> = db,
+  ) =>
     assertTenantOwnsIds(
-      db,
+      exec,
       schema.application,
       tenantId,
       ids,
       () => new EnterpriseNotFound({ message: "Application not found" }),
     );
 
-  const applicationAssignedDeviceIds = (organizationId: string, applicationId: string) =>
+  const applicationAssignedDeviceIds = (
+    organizationId: string,
+    applicationId: string,
+    exec: DbExecutor = db,
+  ) =>
     Effect.gen(function* () {
-      const ids = yield* assignedDeviceIdsForApplication(db, { organizationId, applicationId });
+      const ids = yield* assignedDeviceIdsForApplication(exec, { organizationId, applicationId });
 
       if (ids.length === 0) return [];
 
-      const devices = yield* db
+      const devices = yield* exec
         .select()
         .from(schema.device)
         .where(
@@ -4963,11 +4988,11 @@ const createEnterpriseServiceImpl = ({
     });
 
   /** Apple enrollment mode per device, for supervised-only command gating. */
-  const appleEnrollmentModes = (deviceIds: ReadonlyArray<string>) =>
+  const appleEnrollmentModes = (deviceIds: ReadonlyArray<string>, exec: DbExecutor = db) =>
     Effect.gen(function* () {
       if (deviceIds.length === 0) return new Map<string, "device" | "user">();
 
-      const rows = yield* db
+      const rows = yield* exec
         .select({
           deviceId: schema.deviceApple.deviceId,
           enrollmentMode: schema.deviceApple.enrollmentMode,
@@ -4994,8 +5019,8 @@ const createEnterpriseServiceImpl = ({
    * Active commands for one device, newest first; the input to queue planning.
    * `userId` narrows the result to one Apple user channel.
    */
-  const activeDeviceCommands = (deviceId: string, userId?: string) =>
-    db
+  const activeDeviceCommands = (deviceId: string, userId?: string, exec: DbExecutor = db) =>
+    exec
       .select()
       .from(schema.deviceCommand)
       .where(
@@ -5020,23 +5045,26 @@ const createEnterpriseServiceImpl = ({
    * device channel's queue: the de-duplication key is namespaced and the
    * channel is persisted on the row.
    */
-  const queueDeviceCommand = (input: {
-    readonly organizationId: string;
-    readonly deviceId: string;
-    readonly requestType: string;
-    readonly payload: CommandPayload;
-    readonly at: Date;
-    /** Apple per-user channel (`UserID`/`EnrollmentUserID`); omit for the device. */
-    readonly userId?: string;
-    /** Commands from the same operation that must survive supersede planning. */
-    readonly protectIds?: ReadonlyArray<string>;
-  }): Effect.Effect<
+  const queueDeviceCommand = (
+    input: {
+      readonly organizationId: string;
+      readonly deviceId: string;
+      readonly requestType: string;
+      readonly payload: CommandPayload;
+      readonly at: Date;
+      /** Apple per-user channel (`UserID`/`EnrollmentUserID`); omit for the device. */
+      readonly userId?: string;
+      /** Commands from the same operation that must survive supersede planning. */
+      readonly protectIds?: ReadonlyArray<string>;
+    },
+    exec: DbExecutor = db,
+  ): Effect.Effect<
     { readonly id: string; readonly payload: CommandPayload; readonly deduplicated: boolean },
     unknown,
     never
   > =>
     Effect.gen(function* () {
-      const active = yield* activeDeviceCommands(input.deviceId, input.userId);
+      const active = yield* activeDeviceCommands(input.deviceId, input.userId, exec);
 
       // A command past its deadline can never run, so it must not block an
       // identical new request either.
@@ -5045,7 +5073,7 @@ const createEnterpriseServiceImpl = ({
       );
 
       if (expired.length > 0)
-        yield* db
+        yield* exec
           .update(schema.deviceCommand)
           .set({
             status: "expired",
@@ -5089,7 +5117,7 @@ const createEnterpriseServiceImpl = ({
         const extended = extendedCommandDeadline(plan.duplicate, input.requestType, input.at);
 
         if (extended !== null)
-          yield* db
+          yield* exec
             .update(schema.deviceCommand)
             .set({ expiresAt: extended })
             .where(
@@ -5107,7 +5135,7 @@ const createEnterpriseServiceImpl = ({
       }
 
       if (plan.supersedeIds.length > 0)
-        yield* db
+        yield* exec
           .update(schema.deviceCommand)
           .set({
             status: "superseded",
@@ -5152,13 +5180,13 @@ const createEnterpriseServiceImpl = ({
       // A concurrent click may have inserted the same work first. The no-op
       // update leaves that row untouched (bumping `updatedAt` would postpone
       // its retry timer).
-      yield* db
+      yield* exec
         .insert(schema.deviceCommand)
         .values(insertValues)
         .onDuplicateKeyUpdate({ set: { requestType: input.requestType } });
 
       const winnerFor = () =>
-        db
+        exec
           .select({
             id: schema.deviceCommand.id,
             status: schema.deviceCommand.status,
@@ -5186,7 +5214,7 @@ const createEnterpriseServiceImpl = ({
 
       // A terminal row can only still hold the key if it was closed by a path
       // that predates the lifecycle. Release it and queue the work again.
-      yield* db
+      yield* exec
         .update(schema.deviceCommand)
         .set({ dedupeKey: null })
         .where(
@@ -5196,11 +5224,10 @@ const createEnterpriseServiceImpl = ({
           ),
         );
 
-      yield* db.insert(schema.deviceCommand).values(insertValues);
+      yield* exec.insert(schema.deviceCommand).values(insertValues);
 
       return { id, payload: input.payload, deduplicated: false };
     });
-
 
   /**
    * Queue the same lifecycle rules for many devices with one read, bounded
@@ -5218,7 +5245,11 @@ const createEnterpriseServiceImpl = ({
       readonly protectIds?: ReadonlyArray<string>;
     }>,
   ): Effect.Effect<
-    ReadonlyArray<{ readonly id: string; readonly payload: CommandPayload; readonly deduplicated: boolean }>,
+    ReadonlyArray<{
+      readonly id: string;
+      readonly payload: CommandPayload;
+      readonly deduplicated: boolean;
+    }>,
     unknown,
     never
   > =>
@@ -5300,7 +5331,10 @@ const createEnterpriseServiceImpl = ({
           new Set(input.protectIds ?? []),
         ),
       }));
-      const results = new Map<number, { id: string; payload: CommandPayload; deduplicated: boolean }>();
+      const results = new Map<
+        number,
+        { id: string; payload: CommandPayload; deduplicated: boolean }
+      >();
 
       // Duplicates extend their delivery window; identical request types share
       // one update because the deadline derives from the same clock.
@@ -5414,8 +5448,7 @@ const createEnterpriseServiceImpl = ({
 
       if (rows.length === 0)
         return inputs.map(
-          (_, index) =>
-            results.get(index) ?? { id: "", payload: null, deduplicated: false },
+          (_, index) => results.get(index) ?? { id: "", payload: null, deduplicated: false },
         );
 
       const winners = yield* db
@@ -5495,8 +5528,7 @@ const createEnterpriseServiceImpl = ({
       }
 
       return inputs.map(
-        (_, index) =>
-          results.get(index) ?? { id: "", payload: null, deduplicated: false },
+        (_, index) => results.get(index) ?? { id: "", payload: null, deduplicated: false },
       );
     });
 
@@ -5506,15 +5538,18 @@ const createEnterpriseServiceImpl = ({
    * user-installed App Store app is not managed by Mattrax and Apple will
    * refuse (or worse, silently ignore) the removal.
    */
-  const recordedApplicationInstall = (input: {
-    readonly deviceId: string;
-    readonly application: EnterpriseApplication;
-    readonly installers: ReadonlyArray<EnterpriseApplicationInstaller>;
-    readonly installer?: EnterpriseApplicationInstaller;
-    readonly storeId?: string | null;
-  }): Effect.Effect<boolean, unknown> =>
+  const recordedApplicationInstall = (
+    input: {
+      readonly deviceId: string;
+      readonly application: EnterpriseApplication;
+      readonly installers: ReadonlyArray<EnterpriseApplicationInstaller>;
+      readonly installer?: EnterpriseApplicationInstaller;
+      readonly storeId?: string | null;
+    },
+    exec: DbExecutor = db,
+  ): Effect.Effect<boolean, unknown> =>
     Effect.gen(function* () {
-      const [provenance] = yield* db
+      const [provenance] = yield* exec
         .select({ id: schema.applicationInstall.id })
         .from(schema.applicationInstall)
         .where(
@@ -5535,7 +5570,7 @@ const createEnterpriseServiceImpl = ({
         ),
       ];
 
-      const history = yield* db
+      const history = yield* exec
         .select({
           requestType: schema.deviceCommand.requestType,
           payload: schema.deviceCommand.payload,
@@ -5584,7 +5619,7 @@ const createEnterpriseServiceImpl = ({
 
       // Corroborate with a managed inventory row. Some Apple reports omit
       // IsManaged, so this is evidence, never the only proof for Apple.
-      const inventory = yield* db
+      const inventory = yield* exec
         .select({ bundleId: schema.deviceApplication.bundleId })
         .from(schema.deviceApplication)
         .where(
@@ -5598,8 +5633,8 @@ const createEnterpriseServiceImpl = ({
     });
 
   /** Whether the device's inventory still lists this package. */
-  const deviceApplicationPresent = (deviceId: string, bundleId: string) =>
-    db
+  const deviceApplicationPresent = (deviceId: string, bundleId: string, exec: DbExecutor = db) =>
+    exec
       .select({ bundleId: schema.deviceApplication.bundleId })
       .from(schema.deviceApplication)
       .where(
@@ -5623,18 +5658,21 @@ const createEnterpriseServiceImpl = ({
    * happening, so only the tracking row is written; an explicit uninstall while
    * the app is still assigned is refused because the policy would keep it.
    */
-  const queueApplicationUninstallForDevice = (input: {
-    readonly organizationId: string;
-    readonly application: EnterpriseApplication;
-    readonly installer?: EnterpriseApplicationInstaller;
-    readonly device: EnterpriseDevice;
-    readonly bundleId: string;
-    readonly storeId?: string | null;
-    /** Whether the device still receives the app through an assignment. */
-    readonly assigned: boolean;
-    readonly at: Date;
-    readonly removal: "manual" | "unassigned";
-  }): Effect.Effect<ApplicationUninstallOutcome, unknown, never> =>
+  const queueApplicationUninstallForDevice = (
+    input: {
+      readonly organizationId: string;
+      readonly application: EnterpriseApplication;
+      readonly installer?: EnterpriseApplicationInstaller;
+      readonly device: EnterpriseDevice;
+      readonly bundleId: string;
+      readonly storeId?: string | null;
+      /** Whether the device still receives the app through an assignment. */
+      readonly assigned: boolean;
+      readonly at: Date;
+      readonly removal: "manual" | "unassigned";
+    },
+    exec: DbExecutor = db,
+  ): Effect.Effect<ApplicationUninstallOutcome, unknown, never> =>
     Effect.gen(function* () {
       const platform = input.installer?.platform ?? input.application.platform;
 
@@ -5649,13 +5687,16 @@ const createEnterpriseServiceImpl = ({
         };
 
       if (platform === "apple") {
-        const command = yield* queueDeviceCommand({
-          organizationId: input.organizationId,
-          deviceId: input.device.id,
-          requestType: "RemoveApplication",
-          payload: buildRemoveApplicationPayload(input.bundleId),
-          at: input.at,
-        });
+        const command = yield* queueDeviceCommand(
+          {
+            organizationId: input.organizationId,
+            deviceId: input.device.id,
+            requestType: "RemoveApplication",
+            payload: buildRemoveApplicationPayload(input.bundleId),
+            at: input.at,
+          },
+          exec,
+        );
 
         commandId = command.id;
       } else if (platform === "win") {
@@ -5667,13 +5708,16 @@ const createEnterpriseServiceImpl = ({
               "Windows can only uninstall an MSI product Mattrax installed. This installer has no MSI ProductCode, so there is no silent uninstall command to queue.",
           };
 
-        const command = yield* queueDeviceCommand({
-          organizationId: input.organizationId,
-          deviceId: input.device.id,
-          requestType: "WindowsRemoveApplication",
-          payload: windowsMsiUninstallPayload({ productId: input.bundleId }),
-          at: input.at,
-        });
+        const command = yield* queueDeviceCommand(
+          {
+            organizationId: input.organizationId,
+            deviceId: input.device.id,
+            requestType: "WindowsRemoveApplication",
+            payload: windowsMsiUninstallPayload({ productId: input.bundleId }),
+            at: input.at,
+          },
+          exec,
+        );
 
         commandId = command.id;
       }
@@ -5683,7 +5727,7 @@ const createEnterpriseServiceImpl = ({
       let adamId: string | null = null;
 
       if (platform === "apple" && input.storeId) {
-        const [assignment] = yield* db
+        const [assignment] = yield* exec
           .select({ adamId: schema.deviceVppAssignment.adamId })
           .from(schema.deviceVppAssignment)
           .where(
@@ -5716,7 +5760,7 @@ const createEnterpriseServiceImpl = ({
         updatedAt: input.at,
       };
 
-      const [existing] = yield* db
+      const [existing] = yield* exec
         .select({ id: schema.applicationUninstall.id })
         .from(schema.applicationUninstall)
         .where(
@@ -5728,12 +5772,12 @@ const createEnterpriseServiceImpl = ({
         .limit(1);
 
       if (existing)
-        yield* db
+        yield* exec
           .update(schema.applicationUninstall)
           .set(values)
           .where(eq(schema.applicationUninstall.id, existing.id));
       else
-        yield* db.insert(schema.applicationUninstall).values({
+        yield* exec.insert(schema.applicationUninstall).values({
           id: ApplicationUninstallId.make(),
           createdAt: input.at,
           ...values,
@@ -5749,24 +5793,27 @@ const createEnterpriseServiceImpl = ({
    * catalogue targets each device with its own platform artefact. Devices that
    * never received an install from Mattrax are refused rather than removed.
    */
-  const queueApplicationUninstalls = (input: {
-    readonly organizationId: string;
-    readonly application: EnterpriseApplication;
-    readonly installers: ReadonlyArray<EnterpriseApplicationInstaller>;
-    readonly storefronts: ReadonlyArray<{
-      region: string;
-      storeId: string | null;
-      available: boolean;
-    }>;
-    readonly preferredRegion?: string | null;
-    readonly devices: ReadonlyArray<EnterpriseDevice>;
-    /** Devices that still receive the app through an assignment. */
-    readonly assignedDeviceIds?: ReadonlySet<string>;
-    /** Apple User Enrollment (BYOD) devices, where RemoveApplication is invalid. */
-    readonly appleUserEnrollmentDeviceIds?: ReadonlySet<string>;
-    readonly at: Date;
-    readonly removal: "manual" | "unassigned";
-  }): Effect.Effect<
+  const queueApplicationUninstalls = (
+    input: {
+      readonly organizationId: string;
+      readonly application: EnterpriseApplication;
+      readonly installers: ReadonlyArray<EnterpriseApplicationInstaller>;
+      readonly storefronts: ReadonlyArray<{
+        region: string;
+        storeId: string | null;
+        available: boolean;
+      }>;
+      readonly preferredRegion?: string | null;
+      readonly devices: ReadonlyArray<EnterpriseDevice>;
+      /** Devices that still receive the app through an assignment. */
+      readonly assignedDeviceIds?: ReadonlySet<string>;
+      /** Apple User Enrollment (BYOD) devices, where RemoveApplication is invalid. */
+      readonly appleUserEnrollmentDeviceIds?: ReadonlySet<string>;
+      readonly at: Date;
+      readonly removal: "manual" | "unassigned";
+    },
+    exec: DbExecutor = db,
+  ): Effect.Effect<
     {
       readonly queued: number;
       readonly skipped: number;
@@ -5848,14 +5895,17 @@ const createEnterpriseServiceImpl = ({
         // user installed, which this action must not touch.
         const installed =
           platform === "android"
-            ? yield* deviceApplicationPresent(device.id, bundleId)
-            : yield* recordedApplicationInstall({
-                deviceId: device.id,
-                application: input.application,
-                installers: input.installers,
-                installer,
-                storeId,
-              });
+            ? yield* deviceApplicationPresent(device.id, bundleId, exec)
+            : yield* recordedApplicationInstall(
+                {
+                  deviceId: device.id,
+                  application: input.application,
+                  installers: input.installers,
+                  installer,
+                  storeId,
+                },
+                exec,
+              );
 
         if (!installed) {
           failed++;
@@ -5865,17 +5915,20 @@ const createEnterpriseServiceImpl = ({
           continue;
         }
 
-        const outcome = yield* queueApplicationUninstallForDevice({
-          organizationId: input.organizationId,
-          application: input.application,
-          installer,
-          device,
-          bundleId,
-          storeId,
-          assigned: input.assignedDeviceIds?.has(device.id) ?? false,
-          at: input.at,
-          removal: input.removal,
-        });
+        const outcome = yield* queueApplicationUninstallForDevice(
+          {
+            organizationId: input.organizationId,
+            application: input.application,
+            installer,
+            device,
+            bundleId,
+            storeId,
+            assigned: input.assignedDeviceIds?.has(device.id) ?? false,
+            at: input.at,
+            removal: input.removal,
+          },
+          exec,
+        );
 
         if (outcome.queued) {
           queued++;
@@ -5901,9 +5954,13 @@ const createEnterpriseServiceImpl = ({
       return group;
     });
 
-  const assertTenantGroups = (tenantId: string, ids: ReadonlyArray<string>) =>
+  const assertTenantGroups = (
+    tenantId: string,
+    ids: ReadonlyArray<string>,
+    exec: Pick<EnterpriseDb, "select"> = db,
+  ) =>
     assertTenantOwnsIds(
-      db,
+      exec,
       schema.enterpriseGroup,
       tenantId,
       ids,
@@ -5923,15 +5980,16 @@ const createEnterpriseServiceImpl = ({
     tenantId: string,
     parentId: string,
     childIds: ReadonlyArray<string>,
+    exec: DbExecutor = db,
   ) =>
     Effect.gen(function* () {
       const uniqueChildIds = [...new Set(childIds)];
 
       if (uniqueChildIds.length === 0) return;
 
-      yield* assertTenantGroups(tenantId, uniqueChildIds);
+      yield* assertTenantGroups(tenantId, uniqueChildIds, exec);
 
-      const existing = yield* loadGroupHierarchyEdges(db, tenantId);
+      const existing = yield* loadGroupHierarchyEdges(exec, tenantId);
       const edges = [...existing];
 
       for (const childId of uniqueChildIds) {
@@ -5956,13 +6014,14 @@ const createEnterpriseServiceImpl = ({
     tenantId: string,
     groupId: string | null,
     rules: DynamicGroupRules | null | undefined,
+    exec: DbExecutor = db,
   ) =>
     Effect.gen(function* () {
       const referenced = dynamicGroupRuleGroupIds(rules);
 
       if (referenced.length === 0) return;
 
-      const groups = yield* db
+      const groups = yield* exec
         .select({
           id: schema.enterpriseGroup.id,
           kind: schema.enterpriseGroup.kind,
@@ -5981,7 +6040,7 @@ const createEnterpriseServiceImpl = ({
           }),
         );
 
-      const edges = yield* loadGroupHierarchyEdges(db, tenantId);
+      const edges = yield* loadGroupHierarchyEdges(exec, tenantId);
 
       const problem = dynamicGroupReferenceProblem(
         groupId,
@@ -6001,8 +6060,11 @@ const createEnterpriseServiceImpl = ({
    * group itself and each group that contains it. Membership writes refresh all
    * of them, and pushes must wake their devices too.
    */
-  const affectedGroupIds = (tenantId: string, groupId: string) =>
-    groupIdsWithAncestors(db, tenantId, groupId);
+  const affectedGroupIds = (
+    tenantId: string,
+    groupId: string,
+    exec: Pick<EnterpriseDb, "select" | "insert" | "delete"> = db,
+  ) => groupIdsWithAncestors(exec, tenantId, groupId);
 
   /**
    * One directory group drives at most one device group. The database enforces
@@ -6013,9 +6075,10 @@ const createEnterpriseServiceImpl = ({
     tenantId: string,
     directoryGroupId: string,
     groupId?: string,
+    exec: Pick<EnterpriseDb, "query"> = db,
   ) =>
     Effect.gen(function* () {
-      const existing = yield* db.query.enterpriseGroup.findFirst({
+      const existing = yield* exec.query.enterpriseGroup.findFirst({
         where: { organizationId: tenantId, directoryGroupId },
       });
 
@@ -6863,8 +6926,7 @@ const createEnterpriseServiceImpl = ({
     const attention = evaluated
       .filter(
         (row) =>
-          row.info.status === "security_update_required" ||
-          row.info.status === "update_available",
+          row.info.status === "security_update_required" || row.info.status === "update_available",
       )
       .sort(
         (left, right) =>
@@ -7875,8 +7937,12 @@ const createEnterpriseServiceImpl = ({
     updatedAt: iso(row.updatedAt),
   });
 
-  const applicationInstallers = (organizationId: string, applicationId: string) =>
-    db
+  const applicationInstallers = (
+    organizationId: string,
+    applicationId: string,
+    exec: DbExecutor = db,
+  ) =>
+    exec
       .select()
       .from(schema.applicationInstaller)
       .where(
@@ -7901,8 +7967,12 @@ const createEnterpriseServiceImpl = ({
   });
 
   /** Storefront rows for one application, ordered by region for a stable UI. */
-  const applicationStorefronts = (organizationId: string, applicationId: string) =>
-    db
+  const applicationStorefronts = (
+    organizationId: string,
+    applicationId: string,
+    exec: DbExecutor = db,
+  ) =>
+    exec
       .select()
       .from(schema.applicationStorefront)
       .where(
@@ -8304,14 +8374,18 @@ const createEnterpriseServiceImpl = ({
     });
 
   /** Keep the legacy flat columns on `application` aligned with its best installer. */
-  const syncLegacyApplicationInstaller = (organizationId: string, applicationId: string) =>
+  const syncLegacyApplicationInstaller = (
+    organizationId: string,
+    applicationId: string,
+    exec: DbExecutor = db,
+  ) =>
     Effect.gen(function* () {
-      const installers = yield* applicationInstallers(organizationId, applicationId);
+      const installers = yield* applicationInstallers(organizationId, applicationId, exec);
       const primary = installers[0];
 
       if (!primary) return;
 
-      yield* db
+      yield* exec
         .update(schema.application)
         .set({
           platform: primary.platform,
@@ -8335,13 +8409,25 @@ const createEnterpriseServiceImpl = ({
         );
     });
 
-  const replaceApplicationInstallers = (input: {
-    organizationId: string;
-    applicationId: string;
-    installers: ReadonlyArray<InstallerInput>;
-  }) =>
+  const replaceApplicationInstallers = (
+    input: {
+      organizationId: string;
+      applicationId: string;
+      installers: ReadonlyArray<InstallerInput>;
+    },
+    exec: DbExecutor = db,
+    /**
+     * Called inside a transaction: collect keys instead of deleting objects,
+     * so a later rollback cannot restore a row whose file is already gone.
+     */
+    afterCommit?: { readonly keys: string[] },
+  ) =>
     Effect.gen(function* () {
-      const existing = yield* applicationInstallers(input.organizationId, input.applicationId);
+      const existing = yield* applicationInstallers(
+        input.organizationId,
+        input.applicationId,
+        exec,
+      );
       const byId = new Map(existing.map((row) => [row.id, row]));
       const keep = new Set<string>();
       const at = now();
@@ -8352,7 +8438,7 @@ const createEnterpriseServiceImpl = ({
 
         if (current) {
           keep.add(current.id);
-          yield* db
+          yield* exec
             .update(schema.applicationInstaller)
             .set({
               ...values,
@@ -8372,7 +8458,7 @@ const createEnterpriseServiceImpl = ({
           const installerId = InstallerId.make();
 
           keep.add(installerId);
-          yield* db.insert(schema.applicationInstaller).values({
+          yield* exec.insert(schema.applicationInstaller).values({
             id: installerId,
             organizationId: input.organizationId,
             applicationId: input.applicationId,
@@ -8386,27 +8472,36 @@ const createEnterpriseServiceImpl = ({
       const removed = existing.filter((row) => !keep.has(row.id));
 
       for (const row of removed)
-        yield* db
+        yield* exec
           .delete(schema.applicationInstaller)
           .where(eq(schema.applicationInstaller.id, row.id));
 
       // Remove the objects only after their rows are gone, so a failed delete
-      // leaves an orphan rather than a row pointing at a missing file.
-      const r2 = yield* R2Storage;
+      // leaves an orphan rather than a row pointing at a missing file. A
+      // transactional caller defers them until after commit: deleting early
+      // would let a rollback restore a row whose object is already gone.
+      const objectKeys = removed
+        .map((row) => row.r2Key)
+        .filter((key): key is string => isTenantApplicationObjectKey(input.organizationId, key));
 
-      for (const row of removed)
-        if (isTenantApplicationObjectKey(input.organizationId, row.r2Key))
+      if (afterCommit) {
+        afterCommit.keys.push(...objectKeys);
+      } else {
+        const r2 = yield* R2Storage;
+
+        for (const key of objectKeys)
           yield* r2
-            .delete(row.r2Key)
+            .delete(key)
             .pipe(
               catchCausePreservingInterrupts((cause) =>
                 Effect.logWarning(
-                  `Failed to delete application installer object ${row.r2Key}: ${String(cause)}`,
+                  `Failed to delete application installer object ${key}: ${String(cause)}`,
                 ),
               ),
             );
+      }
 
-      yield* syncLegacyApplicationInstaller(input.organizationId, input.applicationId);
+      yield* syncLegacyApplicationInstaller(input.organizationId, input.applicationId, exec);
     });
 
   const rowApplication = (
@@ -21149,10 +21244,9 @@ const createEnterpriseServiceImpl = ({
         // A tenant-wide failure (no token, missing pool) fails every target,
         // matching the per-device loop it replaces; queueable rows still return
         // their own status.
-        const assignedIds =
-          Predicate.isTagged(licenceOutcome, "Success")
-            ? new Set(licenceOutcome.success.assigned.map((entry) => entry.deviceId))
-            : new Set<string>();
+        const assignedIds = Predicate.isTagged(licenceOutcome, "Success")
+          ? new Set(licenceOutcome.success.assigned.map((entry) => entry.deviceId))
+          : new Set<string>();
         const queuedDevices = appleDevices.filter((device) => assignedIds.has(device.id));
         const assigned = queuedDevices.length;
         const failureReason = Predicate.isTagged(licenceOutcome, "Failure")
@@ -26587,104 +26681,96 @@ const createEnterpriseServiceImpl = ({
 
         return { deleted, failed };
       }),
-    patchGroup: (request, tenantId, groupId, payload) =>
+    saveGroup: (request, tenantId, groupId, payload) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
-        const existing = yield* assertTenantGroup(ctx.organization.id, groupId);
 
-        const body: {
-          expectedUpdatedAt?: string;
-          name?: string;
-          notes?: string | null;
-          kind?: "manual" | "dynamic";
-          rules?: DynamicGroupRules | null;
-          directoryGroupId?: string | null;
-        } = payload;
-
+        const body = payload;
+        const membership = body.membership;
         const precondition = yield* preconditionFromRequest(request, body.expectedUpdatedAt);
 
-        const kind = body.kind ?? existing.kind ?? "manual";
+        const assignPolicies = assignmentRefs(membership?.assign?.policies);
+        const unassignPolicies = assignmentRefs(membership?.unassign?.policies);
+        const assignChildGroups = [...new Set(membership?.assign?.childGroups ?? [])];
+        const unassignChildGroups = [...new Set(membership?.unassign?.childGroups ?? [])];
+        const excludeDevices = [...new Set(membership?.exclude?.devices ?? [])];
+        const excludeUsers = [...new Set(membership?.exclude?.users ?? [])];
+        const unexcludeDevices = [...new Set(membership?.unexclude?.devices ?? [])];
+        const unexcludeUsers = [...new Set(membership?.unexclude?.users ?? [])];
 
-        const rules =
-          kind === "dynamic"
-            ? body.rules !== undefined
-              ? body.rules
-              : (Option.getOrUndefined(
-                  Schema.decodeUnknownOption(Schema.NullOr(DynamicGroupRules))(existing.rules),
-                ) ?? null)
-            : null;
+        const membershipTargetsChanged =
+          (membership?.assign?.devices?.length ?? 0) +
+            assignPolicies.length +
+            assignChildGroups.length +
+            (membership?.unassign?.devices?.length ?? 0) +
+            unassignPolicies.length +
+            unassignChildGroups.length +
+            excludeDevices.length +
+            excludeUsers.length +
+            unexcludeDevices.length +
+            unexcludeUsers.length >
+          0;
 
-        if (kind === "dynamic") {
-          const problem = dynamicGroupRulesProblem(rules);
+        const headerFields = Object.keys(body).filter(
+          (field) => field !== "expectedUpdatedAt" && field !== "membership",
+        );
 
-          if (problem) return yield* Effect.fail(new EnterpriseBadRequest({ message: problem }));
+        // A save with no header fields and an empty membership patch is a
+        // no-op. Settle it here so it cannot bump the row version or wake the
+        // propagation tail, but still report a missing group rather than
+        // pretending a write to it succeeded.
+        if (headerFields.length === 0 && !membershipTargetsChanged) {
+          const exists = yield* db.query.enterpriseGroup.findFirst({
+            where: { id: groupId, organizationId: ctx.organization.id },
+          });
 
-          yield* assertDynamicGroupReferences(ctx.organization.id, groupId, rules);
-        } else if (body.rules != null) {
-          return yield* Effect.fail(
-            new EnterpriseBadRequest({ message: "Manual groups do not accept membership rules" }),
-          );
+          if (!exists)
+            return yield* Effect.fail(new EnterpriseNotFound({ message: "Group not found" }));
+
+          return ok;
         }
 
-        const directoryGroupId =
-          body.directoryGroupId === undefined
-            ? (existing.directoryGroupId ?? null)
-            : body.directoryGroupId?.trim() || null;
+        const directDeviceIds = [
+          ...(membership?.assign?.devices ?? []),
+          ...(membership?.unassign?.devices ?? []),
+          ...excludeDevices,
+          ...unexcludeDevices,
+        ];
 
-        if (body.directoryGroupId !== undefined && directoryGroupId) {
-          if (kind === "dynamic")
-            return yield* Effect.fail(
-              new EnterpriseBadRequest({
-                message: "A linked directory group cannot also use dynamic rules",
-              }),
-            );
+        // The device set is only needed when a policy, child group or user
+        // exclusion moves, or when the header itself derives membership. A
+        // device-only delta wakes just the devices named in the request.
+        const inheritedDelivery =
+          assignPolicies.length > 0 ||
+          unassignPolicies.length > 0 ||
+          assignChildGroups.length > 0 ||
+          unassignChildGroups.length > 0 ||
+          excludeUsers.length > 0 ||
+          unexcludeUsers.length > 0;
 
-          yield* assertTenantUserGroups(ctx.organization.id, [directoryGroupId]);
-          yield* assertDirectoryLinkAvailable(ctx.organization.id, directoryGroupId, groupId);
-        }
-
-        // Switching a linked group to dynamic rules must unlink it first; a
-        // dynamic group cannot also derive membership from a directory group.
-        const nextDirectoryGroupId = kind === "dynamic" ? null : directoryGroupId;
-
-        const wasDynamic = existing.kind === "dynamic";
-        const wasLinked = Boolean(existing.directoryGroupId);
-
-        const existingRules =
-          Option.getOrUndefined(
-            Schema.decodeUnknownOption(Schema.NullOr(DynamicGroupRules))(existing.rules),
-          ) ?? null;
-
-        // Only kind, rules and the directory link derive membership. Name and
-        // notes are labels, so a metadata save must not recompute the graph or
-        // wake devices. That also means a metadata-only save deliberately does
-        // not repair stale derived rows: membership is expected to be correct
-        // already, and a repair belongs to a mode/rule/link change or a sync.
-        // Rule objects are compared structurally; a false positive only repeats
-        // the work, while a false negative would leave membership stale.
-        const membershipChanged =
-          kind !== (existing.kind ?? "manual") ||
-          nextDirectoryGroupId !== (existing.directoryGroupId ?? null) ||
-          (kind === "dynamic" && JSON.stringify(rules) !== JSON.stringify(existingRules));
-
-        // Enclosing groups inherit this group's devices, so a mode change can
-        // move a parent's membership without touching the parent itself.
-        const affectedIds = membershipChanged
+        // The before/after device set is read outside the transaction: holding
+        // the transaction connection while a second pooled read waits is how a
+        // bulk scope action deadlocks the pool. It is only needed when a
+        // policy/child/user-exclusion delta or a header-derived membership edit
+        // can move the whole ancestor chain.
+        const headerAffectsMembership =
+          body.kind !== undefined ||
+          body.directoryGroupId !== undefined ||
+          body.rules !== undefined;
+        const mayRecomputeChain = inheritedDelivery || headerAffectsMembership;
+        const deliveryAffectedIds = mayRecomputeChain
           ? yield* affectedGroupIds(ctx.organization.id, groupId)
           : [];
+        const deliveryBeforeDevices =
+          mayRecomputeChain && deliveryAffectedIds.length > 0
+            ? yield* applePush.deviceIdsInGroups([...deliveryAffectedIds])
+            : [];
 
-        // Capture the old membership so devices that lose the group are woken
-        // too. A linked group can gain or lose every member here without any
-        // device check-in.
-        const beforeDevices = membershipChanged
-          ? yield* applePush.deviceIdsInGroups([...affectedIds])
-          : [];
-
-        // Lock the row, compare the loaded version, then write. The lock makes
-        // the check and the UPDATE one atomic step, and the comparison handles
-        // the second-precision If-Unmodified-Since fallback.
         const outcome = yield* db.transaction((tx) =>
           Effect.gen(function* () {
+            // Every written header column is derived from the locked row.
+            // Reading them before the lock could let a membership-only save
+            // revert a concurrent kind/rule/link edit.
             const [current] = yield* tx
               .select()
               .from(schema.enterpriseGroup)
@@ -26702,24 +26788,388 @@ const createEnterpriseServiceImpl = ({
             if (!updatedAtSatisfiesPrecondition(current.updatedAt, precondition))
               return { stale: true as const, current };
 
-            yield* tx
-              .update(schema.enterpriseGroup)
-              .set({
-                name: body.name,
-                notes: body.notes,
-                kind,
-                rules,
-                directoryGroupId: nextDirectoryGroupId,
-                updatedAt: now(),
-              })
-              .where(
+            const currentKind = current.kind ?? "manual";
+            const kind = body.kind ?? currentKind;
+
+            const currentRules =
+              Option.getOrUndefined(
+                Schema.decodeUnknownOption(Schema.NullOr(DynamicGroupRules))(current.rules),
+              ) ?? null;
+
+            const rules =
+              kind === "dynamic" ? (body.rules !== undefined ? body.rules : currentRules) : null;
+
+            // Validate rules only when the request changes them. A membership
+            // edit on an older dynamic group whose rules reference a deleted
+            // group must keep working, as patchGroupMembers did.
+            const rulesSupplied = body.kind !== undefined || body.rules !== undefined;
+
+            if (kind === "dynamic") {
+              if (rulesSupplied) {
+                const problem = dynamicGroupRulesProblem(rules);
+
+                if (problem)
+                  return yield* Effect.fail(new EnterpriseBadRequest({ message: problem }));
+
+                yield* assertDynamicGroupReferences(ctx.organization.id, groupId, rules, tx);
+              }
+            } else if (body.rules != null) {
+              return yield* Effect.fail(
+                new EnterpriseBadRequest({
+                  message: "Manual groups do not accept membership rules",
+                }),
+              );
+            }
+
+            const currentDirectoryGroupId = current.directoryGroupId ?? null;
+
+            const directoryGroupId =
+              body.directoryGroupId === undefined
+                ? currentDirectoryGroupId
+                : body.directoryGroupId?.trim() || null;
+
+            if (body.directoryGroupId !== undefined && directoryGroupId) {
+              if (kind === "dynamic")
+                return yield* Effect.fail(
+                  new EnterpriseBadRequest({
+                    message: "A linked directory group cannot also use dynamic rules",
+                  }),
+                );
+
+              yield* assertTenantUserGroups(ctx.organization.id, [directoryGroupId], tx);
+              yield* assertDirectoryLinkAvailable(
+                ctx.organization.id,
+                directoryGroupId,
+                groupId,
+                tx,
+              );
+            }
+
+            // Switching a linked group to dynamic rules must unlink it first; a
+            // dynamic group cannot also derive membership from a directory group.
+            const nextDirectoryGroupId = kind === "dynamic" ? null : directoryGroupId;
+
+            if (membershipTargetsChanged) {
+              // A dynamic or linked group derives device membership; an explicit
+              // device delta would contradict the next recompute.
+              if (
+                (kind === "dynamic" || nextDirectoryGroupId) &&
+                ((membership?.assign?.devices?.length ?? 0) > 0 ||
+                  (membership?.unassign?.devices?.length ?? 0) > 0)
+              )
+                return yield* Effect.fail(
+                  new EnterpriseBadRequest({
+                    message: nextDirectoryGroupId
+                      ? "Linked directory group device membership is derived from directory membership"
+                      : "Dynamic group device membership is controlled by its rules",
+                  }),
+                );
+
+              yield* assertTenantDevices(
+                ctx.organization.id,
+                [
+                  ...(membership?.assign?.devices ?? []),
+                  ...(membership?.unassign?.devices ?? []),
+                  ...excludeDevices,
+                  ...unexcludeDevices,
+                ],
+                tx,
+              );
+              yield* assertTenantPolicies(
+                ctx.organization.id,
+                [
+                  ...assignPolicies.map((assignment) => assignment.id),
+                  ...unassignPolicies.map((assignment) => assignment.id),
+                ],
+                tx,
+              );
+              yield* assertTenantUsers(
+                ctx.organization.id,
+                [...excludeUsers, ...unexcludeUsers],
+                tx,
+              );
+              yield* assertTenantGroups(ctx.organization.id, unassignChildGroups, tx);
+              yield* assertNestableGroups(ctx.organization.id, groupId, assignChildGroups, tx);
+            }
+
+            // An excluded device cannot be re-added by a stale checkbox: the
+            // operator has to remove the exclusion first.
+            if ((membership?.assign?.devices?.length ?? 0) > 0) {
+              const currentExclusions = yield* tx
+                .select({
+                  target: schema.groupExclusion.target,
+                  targetId: schema.groupExclusion.targetId,
+                })
+                .from(schema.groupExclusion)
+                .where(eq(schema.groupExclusion.groupId, groupId));
+
+              const excludedDeviceIds = new Set(
+                currentExclusions
+                  .filter((exclusion) => exclusion.target === "device")
+                  .map((exclusion) => exclusion.targetId),
+              );
+
+              const blocked = (membership?.assign?.devices ?? []).filter((deviceId) =>
+                excludedDeviceIds.has(deviceId),
+              );
+
+              if (blocked.length > 0)
+                return yield* Effect.fail(
+                  new EnterpriseBadRequest({
+                    message:
+                      "One or more devices are excluded from this group. Remove the exclusion before assigning them.",
+                  }),
+                );
+            }
+
+            const wasDynamic = currentKind === "dynamic";
+            const wasLinked = Boolean(current.directoryGroupId);
+
+            // Only kind, rules and the directory link derive membership. Name and
+            // notes are labels, so a metadata save must not recompute the graph or
+            // wake devices. A metadata-only save deliberately does not repair stale
+            // derived rows: a mode/rule/link change or a sync owns that.
+            const membershipChanged =
+              kind !== currentKind ||
+              nextDirectoryGroupId !== currentDirectoryGroupId ||
+              (kind === "dynamic" && JSON.stringify(rules) !== JSON.stringify(currentRules));
+
+            const recompute = membershipChanged || membershipTargetsChanged;
+
+            // A header-derived membership change moves the whole chain; a
+            // policy/child/user-exclusion delta does too. A device-only delta
+            // only wakes the named devices.
+            const needsInheritedSet = inheritedDelivery || membershipChanged;
+
+            // A membership-only save must not bump the row version: an open
+            // editor in another tab would otherwise see a manufactured 412.
+            if (headerFields.length > 0)
+              yield* tx
+                .update(schema.enterpriseGroup)
+                .set({
+                  name: body.name?.trim() ?? current.name,
+                  notes: body.notes === undefined ? current.notes : body.notes,
+                  kind,
+                  rules,
+                  directoryGroupId: nextDirectoryGroupId,
+                  updatedAt: now(),
+                })
+                .where(
+                  and(
+                    eq(schema.enterpriseGroup.id, groupId),
+                    eq(schema.enterpriseGroup.organizationId, ctx.organization.id),
+                  ),
+                );
+
+            if (membership?.assign?.devices?.length)
+              yield* tx
+                .insert(schema.groupDevice)
+                .ignore()
+                .values(
+                  membership.assign.devices.map((deviceId) => ({
+                    groupId,
+                    deviceId,
+                    source: "manual" as const,
+                  })),
+                );
+
+            if (assignPolicies.length) {
+              // Replace the affected link rows so a mode change is applied
+              // atomically even on MySQL versions without RETURNING.
+              const unique = [
+                ...new Map(
+                  assignPolicies.map((assignment) => [assignment.id, assignment]),
+                ).values(),
+              ];
+
+              yield* tx.delete(schema.groupPolicy).where(
                 and(
-                  eq(schema.enterpriseGroup.id, groupId),
-                  eq(schema.enterpriseGroup.organizationId, ctx.organization.id),
+                  eq(schema.groupPolicy.groupId, groupId),
+                  inArray(
+                    schema.groupPolicy.policyId,
+                    unique.map((assignment) => assignment.id),
+                  ),
+                ),
+              );
+              yield* tx.insert(schema.groupPolicy).values(
+                unique.map((assignment) => ({
+                  groupId,
+                  policyId: assignment.id,
+                  mode: assignment.mode,
+                })),
+              );
+            }
+
+            if (membership?.unassign?.devices?.length)
+              yield* tx
+                .delete(schema.groupDevice)
+                .where(
+                  and(
+                    eq(schema.groupDevice.groupId, groupId),
+                    inArray(schema.groupDevice.deviceId, membership.unassign.devices),
+                  ),
+                );
+
+            if (unassignPolicies.length)
+              yield* tx.delete(schema.groupPolicy).where(
+                and(
+                  eq(schema.groupPolicy.groupId, groupId),
+                  inArray(
+                    schema.groupPolicy.policyId,
+                    unassignPolicies.map((assignment) => assignment.id),
+                  ),
                 ),
               );
 
-            return { ok: true as const };
+            // Nested groups: an edge is written only after the cycle/depth check.
+            if (unassignChildGroups.length)
+              yield* tx
+                .delete(schema.groupGroup)
+                .where(
+                  and(
+                    eq(schema.groupGroup.parentGroupId, groupId),
+                    inArray(schema.groupGroup.childGroupId, unassignChildGroups),
+                  ),
+                );
+
+            if (assignChildGroups.length)
+              yield* tx
+                .insert(schema.groupGroup)
+                .ignore()
+                .values(
+                  assignChildGroups.map((childGroupId) => ({
+                    parentGroupId: groupId,
+                    childGroupId,
+                    createdAt: now(),
+                  })),
+                );
+
+            // Device exclusions remove every membership row for the device:
+            // manual, dynamic, directory and inherited. This is the write that
+            // makes the exclusion win immediately rather than on the next
+            // recompute.
+            if (excludeDevices.length)
+              yield* tx
+                .delete(schema.groupDevice)
+                .where(
+                  and(
+                    eq(schema.groupDevice.groupId, groupId),
+                    inArray(schema.groupDevice.deviceId, excludeDevices),
+                  ),
+                );
+
+            if (excludeDevices.length || excludeUsers.length)
+              yield* tx
+                .insert(schema.groupExclusion)
+                .ignore()
+                .values([
+                  ...excludeDevices.map((targetId) => ({
+                    groupId,
+                    target: "device" as const,
+                    targetId,
+                    createdAt: now(),
+                  })),
+                  ...excludeUsers.map((targetId) => ({
+                    groupId,
+                    target: "user" as const,
+                    targetId,
+                    createdAt: now(),
+                  })),
+                ]);
+
+            if (unexcludeDevices.length || unexcludeUsers.length)
+              yield* tx
+                .delete(schema.groupExclusion)
+                .where(
+                  and(
+                    eq(schema.groupExclusion.groupId, groupId),
+                    or(
+                      and(
+                        eq(schema.groupExclusion.target, "device"),
+                        inArray(schema.groupExclusion.targetId, unexcludeDevices),
+                      ),
+                      and(
+                        eq(schema.groupExclusion.target, "user"),
+                        inArray(schema.groupExclusion.targetId, unexcludeUsers),
+                      ),
+                    ),
+                  ),
+                );
+
+            if (membershipChanged) {
+              // Mode transitions must drop rows the previous derivation owned
+              // before the new derivation runs.
+              if (kind === "dynamic" && wasLinked)
+                yield* tx
+                  .delete(schema.groupDevice)
+                  .where(
+                    and(
+                      eq(schema.groupDevice.groupId, groupId),
+                      eq(schema.groupDevice.source, "directory"),
+                    ),
+                  );
+
+              if (kind !== "dynamic" && !nextDirectoryGroupId && (wasDynamic || wasLinked)) {
+                yield* tx
+                  .delete(schema.groupDevice)
+                  .where(
+                    and(
+                      eq(schema.groupDevice.groupId, groupId),
+                      inArray(schema.groupDevice.source, ["dynamic", "directory"]),
+                    ),
+                  );
+                yield* tx
+                  .update(schema.enterpriseGroup)
+                  .set({ lastEvaluatedAt: null })
+                  .where(eq(schema.enterpriseGroup.id, groupId));
+              }
+            }
+
+            // Recompute derived membership from the final state, then refresh
+            // nesting and rule dependents so enclosing groups see the result.
+            if (recompute) {
+              if (kind === "dynamic")
+                yield* syncDynamicGroup(tx, ctx.organization.id, groupId, { now: now() });
+              else if (nextDirectoryGroupId)
+                yield* syncDirectoryGroup(tx, ctx.organization.id, groupId, { now: now() });
+
+              yield* syncGroupInheritance(tx, ctx.organization.id, groupId);
+
+              if (kind !== "dynamic" && !nextDirectoryGroupId)
+                yield* syncDynamicGroupDependents(tx, ctx.organization.id, groupId, { now: now() });
+            }
+
+            if (headerFields.length > 0)
+              yield* audit(ctx, "group.updated", "group", groupId, { fields: headerFields }, tx);
+
+            if (membershipTargetsChanged)
+              yield* audit(
+                ctx,
+                "group.members_changed",
+                "group",
+                groupId,
+                {
+                  assignDevices: membership?.assign?.devices?.length ?? 0,
+                  unassignDevices: membership?.unassign?.devices?.length ?? 0,
+                  assignPolicies: assignPolicies.length,
+                  unassignPolicies: unassignPolicies.length,
+                  assignChildGroups: assignChildGroups.length,
+                  unassignChildGroups: unassignChildGroups.length,
+                  excludeDevices: excludeDevices.length,
+                  excludeUsers: excludeUsers.length,
+                  unexcludeDevices: unexcludeDevices.length,
+                  unexcludeUsers: unexcludeUsers.length,
+                },
+                tx,
+              );
+
+            return {
+              ok: true as const,
+              recomputed: recompute,
+              inheritedDelivery: needsInheritedSet,
+              affectedIds: deliveryAffectedIds,
+              beforeDevices: deliveryBeforeDevices,
+            };
           }),
         );
 
@@ -26749,356 +27199,22 @@ const createEnterpriseServiceImpl = ({
             }),
           );
 
-        if (membershipChanged) {
-          if (kind === "dynamic") {
-            // A group that was linked kept derived rows; dynamic recomputes must
-            // start from an explicit/manual baseline only.
-            if (wasLinked)
-              yield* db
-                .delete(schema.groupDevice)
-                .where(
-                  and(
-                    eq(schema.groupDevice.groupId, groupId),
-                    eq(schema.groupDevice.source, "directory"),
-                  ),
-                );
+        if (outcome.recomputed) {
+          const afterDevices = outcome.inheritedDelivery
+            ? yield* applePush.deviceIdsInGroups([...outcome.affectedIds])
+            : [];
 
-            yield* syncDynamicGroup(db, ctx.organization.id, groupId, { now: now() });
-          } else if (nextDirectoryGroupId) {
-            yield* syncDirectoryGroup(db, ctx.organization.id, groupId, { now: now() });
-          } else if (wasDynamic || wasLinked) {
-            // Switching to manual keeps administrator rows but drops derived ones.
-            yield* db
-              .delete(schema.groupDevice)
-              .where(
-                and(
-                  eq(schema.groupDevice.groupId, groupId),
-                  inArray(schema.groupDevice.source, ["dynamic", "directory"]),
-                ),
-              );
-            yield* db
-              .update(schema.enterpriseGroup)
-              .set({ lastEvaluatedAt: null })
-              .where(eq(schema.enterpriseGroup.id, groupId));
-          }
-
-          // Refresh nested rows: the group's own membership may have just
-          // changed, and that is what its parents read.
-          yield* syncGroupInheritance(db, ctx.organization.id, groupId);
-
-          // A manual mode change moves membership without a rule recompute, so
-          // repeat the propagation the dynamic/directory branches already did.
-          if (kind !== "dynamic" && !nextDirectoryGroupId)
-            yield* syncDynamicGroupDependents(db, ctx.organization.id, groupId, { now: now() });
-        }
-
-        yield* audit(ctx, "group.updated", "group", groupId, {
-          fields: Object.keys(body).filter((field) => field !== "expectedUpdatedAt"),
-        });
-
-        // Membership-affecting edits (link, unlink, mode or rule change) can
-        // change which devices the group reaches. Wake the union of the old and
-        // new members so policies are delivered and withdrawn immediately.
-        if (
-          membershipChanged &&
-          (body.kind !== undefined ||
-            body.directoryGroupId !== undefined ||
-            body.rules !== undefined)
-        ) {
-          const afterDevices = yield* applePush.deviceIdsInGroups([...affectedIds]);
-          const affected = [...new Set([...beforeDevices, ...afterDevices])];
-
-          yield* applePush.pushAppleDevices(affected, {
-            organizationId: ctx.organization.id,
-          });
-          yield* syncAndroidDevices(ctx.organization.id, affected);
-        }
-
-        return ok;
-      }),
-    patchGroupMembers: (request, tenantId, groupId, payload) =>
-      Effect.gen(function* () {
-        const ctx = yield* requireTenant(request, tenantId, "write");
-        const group = yield* assertTenantGroup(ctx.organization.id, groupId);
-
-        const body = payload;
-
-        // A metadata-only save can still send an empty membership patch. It
-        // has nothing to write, but the propagation tail below would recompute
-        // every enclosing group and wake their devices, so settle it here.
-        const membershipLists = [
-          body.assign?.devices,
-          body.assign?.policies,
-          body.assign?.childGroups,
-          body.unassign?.devices,
-          body.unassign?.policies,
-          body.unassign?.childGroups,
-          body.exclude?.devices,
-          body.exclude?.users,
-          body.unexclude?.devices,
-          body.unexclude?.users,
-        ];
-
-        if (membershipLists.every((list) => (list?.length ?? 0) === 0)) return ok;
-
-        if (
-          (group.kind === "dynamic" || group.directoryGroupId) &&
-          ((body.assign?.devices?.length ?? 0) > 0 || (body.unassign?.devices?.length ?? 0) > 0)
-        )
-          return yield* Effect.fail(
-            new EnterpriseBadRequest({
-              message: group.directoryGroupId
-                ? "Linked directory group device membership is derived from directory membership"
-                : "Dynamic group device membership is controlled by its rules",
-            }),
-          );
-        const assignPolicies = assignmentRefs(body.assign?.policies);
-        const unassignPolicies = assignmentRefs(body.unassign?.policies);
-        const assignChildGroups = [...new Set(body.assign?.childGroups ?? [])];
-        const unassignChildGroups = [...new Set(body.unassign?.childGroups ?? [])];
-        const excludeDevices = [...new Set(body.exclude?.devices ?? [])];
-        const excludeUsers = [...new Set(body.exclude?.users ?? [])];
-        const unexcludeDevices = [...new Set(body.unexclude?.devices ?? [])];
-        const unexcludeUsers = [...new Set(body.unexclude?.users ?? [])];
-
-        yield* assertTenantDevices(ctx.organization.id, [
-          ...(body.assign?.devices ?? []),
-          ...(body.unassign?.devices ?? []),
-          ...excludeDevices,
-          ...unexcludeDevices,
-        ]);
-        yield* assertTenantPolicies(ctx.organization.id, [
-          ...assignPolicies.map((assignment) => assignment.id),
-          ...unassignPolicies.map((assignment) => assignment.id),
-        ]);
-        yield* assertTenantUsers(ctx.organization.id, [...excludeUsers, ...unexcludeUsers]);
-        yield* assertTenantGroups(ctx.organization.id, unassignChildGroups);
-        yield* assertNestableGroups(ctx.organization.id, groupId, assignChildGroups);
-
-        // Membership edits ripple through enclosing groups, so capture the
-        // whole chain before anything changes.
-        const affectedIds = yield* affectedGroupIds(ctx.organization.id, groupId);
-        const beforeDevices = yield* applePush.deviceIdsInGroups([...affectedIds]);
-
-        const currentExclusions = yield* db
-          .select({
-            target: schema.groupExclusion.target,
-            targetId: schema.groupExclusion.targetId,
-          })
-          .from(schema.groupExclusion)
-          .where(eq(schema.groupExclusion.groupId, groupId));
-
-        const excludedDeviceIds = new Set(
-          currentExclusions
-            .filter((exclusion) => exclusion.target === "device")
-            .map((exclusion) => exclusion.targetId),
-        );
-
-        // An excluded device cannot be re-added by a stale checkbox: the
-        // operator has to remove the exclusion first, which keeps exclusion
-        // precedence explicit rather than silently dropping the write.
-        const blocked = (body.assign?.devices ?? []).filter((deviceId) =>
-          excludedDeviceIds.has(deviceId),
-        );
-
-        if (blocked.length > 0)
-          return yield* Effect.fail(
-            new EnterpriseBadRequest({
-              message:
-                "One or more devices are excluded from this group. Remove the exclusion before assigning them.",
-            }),
-          );
-
-        if (body.assign?.devices?.length)
-          yield* db
-            .insert(schema.groupDevice)
-            .ignore()
-            .values(
-              body.assign.devices.map((deviceId) => ({
-                groupId,
-                deviceId,
-                source: "manual" as const,
-              })),
-            );
-
-        if (assignPolicies.length) {
-          // Upsert by replacing the affected link rows so a mode change is
-          // applied atomically even on MySQL versions without RETURNING.
-          const unique = [
-            ...new Map(assignPolicies.map((assignment) => [assignment.id, assignment])).values(),
+          const affected = [
+            ...new Set([...directDeviceIds, ...outcome.beforeDevices, ...afterDevices]),
           ];
 
-          yield* db.delete(schema.groupPolicy).where(
-            and(
-              eq(schema.groupPolicy.groupId, groupId),
-              inArray(
-                schema.groupPolicy.policyId,
-                unique.map((assignment) => assignment.id),
-              ),
-            ),
-          );
-          yield* db.insert(schema.groupPolicy).values(
-            unique.map((assignment) => ({
-              groupId,
-              policyId: assignment.id,
-              mode: assignment.mode,
-            })),
-          );
+          if (affected.length > 0) {
+            yield* applePush.pushAppleDevices(affected, {
+              organizationId: ctx.organization.id,
+            });
+            yield* syncAndroidDevices(ctx.organization.id, affected);
+          }
         }
-
-        if (body.unassign?.devices?.length)
-          yield* db
-            .delete(schema.groupDevice)
-            .where(
-              and(
-                eq(schema.groupDevice.groupId, groupId),
-                inArray(schema.groupDevice.deviceId, body.unassign.devices),
-              ),
-            );
-
-        if (unassignPolicies.length)
-          yield* db.delete(schema.groupPolicy).where(
-            and(
-              eq(schema.groupPolicy.groupId, groupId),
-              inArray(
-                schema.groupPolicy.policyId,
-                unassignPolicies.map((assignment) => assignment.id),
-              ),
-            ),
-          );
-
-        // Nested groups: an edge is written only after the cycle/depth check.
-        if (unassignChildGroups.length)
-          yield* db
-            .delete(schema.groupGroup)
-            .where(
-              and(
-                eq(schema.groupGroup.parentGroupId, groupId),
-                inArray(schema.groupGroup.childGroupId, unassignChildGroups),
-              ),
-            );
-
-        if (assignChildGroups.length)
-          yield* db
-            .insert(schema.groupGroup)
-            .ignore()
-            .values(
-              assignChildGroups.map((childGroupId) => ({
-                parentGroupId: groupId,
-                childGroupId,
-                createdAt: now(),
-              })),
-            );
-
-        // Device exclusions remove every membership row for the device: manual,
-        // dynamic, directory and inherited. This is the write that makes the
-        // exclusion win immediately rather than on the next recompute.
-        if (excludeDevices.length)
-          yield* db
-            .delete(schema.groupDevice)
-            .where(
-              and(
-                eq(schema.groupDevice.groupId, groupId),
-                inArray(schema.groupDevice.deviceId, excludeDevices),
-              ),
-            );
-
-        if (excludeDevices.length || excludeUsers.length)
-          yield* db
-            .insert(schema.groupExclusion)
-            .ignore()
-            .values([
-              ...excludeDevices.map((targetId) => ({
-                groupId,
-                target: "device" as const,
-                targetId,
-                createdAt: now(),
-              })),
-              ...excludeUsers.map((targetId) => ({
-                groupId,
-                target: "user" as const,
-                targetId,
-                createdAt: now(),
-              })),
-            ]);
-
-        if (unexcludeDevices.length || unexcludeUsers.length)
-          yield* db
-            .delete(schema.groupExclusion)
-            .where(
-              and(
-                eq(schema.groupExclusion.groupId, groupId),
-                or(
-                  and(
-                    eq(schema.groupExclusion.target, "device"),
-                    inArray(schema.groupExclusion.targetId, unexcludeDevices),
-                  ),
-                  and(
-                    eq(schema.groupExclusion.target, "user"),
-                    inArray(schema.groupExclusion.targetId, unexcludeUsers),
-                  ),
-                ),
-              ),
-            );
-
-        // A dynamic/directory group must re-derive after an exclusion change:
-        // removing an exclusion can bring a matching device back. Both syncs
-        // refresh nested membership and their own dependents internally.
-        if (group.kind === "dynamic")
-          yield* syncDynamicGroup(db, ctx.organization.id, groupId, { now: now() });
-        else if (group.directoryGroupId)
-          yield* syncDirectoryGroup(db, ctx.organization.id, groupId, { now: now() });
-
-        yield* syncGroupInheritance(db, ctx.organization.id, groupId);
-
-        // A manual add/remove (or an exclusion change) only moves the ancestors'
-        // unions during the refresh above, so dependents are recomputed after
-        // it — otherwise they would read the parent's old membership.
-        if (group.kind !== "dynamic" && !group.directoryGroupId)
-          yield* syncDynamicGroupDependents(db, ctx.organization.id, groupId, { now: now() });
-
-        // Device membership changes affect those devices; policy membership
-        // changes affect every device in the group (and its enclosing groups).
-        // Deduplicate in the helper.
-        const affectedDevices = [
-          ...(body.assign?.devices ?? []),
-          ...(body.unassign?.devices ?? []),
-          ...excludeDevices,
-          ...unexcludeDevices,
-        ];
-
-        if (
-          assignPolicies.length ||
-          unassignPolicies.length ||
-          assignChildGroups.length ||
-          unassignChildGroups.length ||
-          excludeUsers.length ||
-          unexcludeUsers.length
-        ) {
-          const afterDevices = yield* applePush.deviceIdsInGroups([...affectedIds]);
-
-          affectedDevices.push(
-            ...beforeDevices.map(DeviceId.fromParam),
-            ...afterDevices.map(DeviceId.fromParam),
-          );
-        }
-
-        yield* applePush.pushAppleDevices(affectedDevices, {
-          organizationId: ctx.organization.id,
-        });
-        yield* syncAndroidDevices(ctx.organization.id, affectedDevices);
-        yield* audit(ctx, "group.members_changed", "group", groupId, {
-          assignDevices: body.assign?.devices?.length ?? 0,
-          unassignDevices: body.unassign?.devices?.length ?? 0,
-          assignPolicies: assignPolicies.length,
-          unassignPolicies: unassignPolicies.length,
-          assignChildGroups: assignChildGroups.length,
-          unassignChildGroups: unassignChildGroups.length,
-          excludeDevices: excludeDevices.length,
-          excludeUsers: excludeUsers.length,
-          unexcludeDevices: unexcludeDevices.length,
-          unexcludeUsers: unexcludeUsers.length,
-        });
 
         return ok;
       }),
@@ -29764,31 +29880,30 @@ const createEnterpriseServiceImpl = ({
 
         return { id: applicationId };
       }),
-    patchApplication: (request, tenantId, applicationId, payload) =>
+    saveApplication: (request, tenantId, applicationId, payload) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
+        yield* assertTenantApplications(ctx.organization.id, [applicationId]);
 
-        const existing = yield* db.query.application.findFirst({
-          where: { id: applicationId, organizationId: ctx.organization.id },
-        });
-
-        if (!existing)
-          return yield* Effect.fail(new EnterpriseNotFound({ message: "Application not found" }));
-
-        const body: {
-          expectedUpdatedAt?: string;
-          name?: string;
-          bundleId?: string | null;
-          version?: string | null;
-          source?: "manifest" | "store" | "upload";
-          manifestUrl?: string | null;
-          storeId?: string | null;
-          notes?: string | null;
-          removeOnUnassign?: boolean;
-          installers?: ReadonlyArray<InstallerInput>;
-        } = payload;
-
+        const body = payload;
+        const assignments = body.assignments;
         const precondition = yield* preconditionFromRequest(request, body.expectedUpdatedAt);
+
+        const metadataFields = Object.keys(body).filter(
+          (field) => field !== "expectedUpdatedAt" && field !== "assignments",
+        );
+
+        const assignmentDeltas =
+          (assignments?.assign?.groups?.length ?? 0) +
+            (assignments?.assign?.userGroups?.length ?? 0) +
+            (assignments?.assign?.devices?.length ?? 0) +
+            (assignments?.unassign?.groups?.length ?? 0) +
+            (assignments?.unassign?.userGroups?.length ?? 0) +
+            (assignments?.unassign?.devices?.length ?? 0) >
+          0;
+
+        // An unchanged draft is a no-op; do not manufacture a version bump.
+        if (metadataFields.length === 0 && !assignmentDeltas) return ok;
 
         if (body.name !== undefined && !body.name.trim())
           return yield* Effect.fail(new EnterpriseBadRequest({ message: "Name is required" }));
@@ -29798,11 +29913,29 @@ const createEnterpriseServiceImpl = ({
             new EnterpriseBadRequest({ message: "An application needs at least one installer" }),
           );
 
-        // Lock the row, compare the loaded version, then write. Installer
-        // replacement below reads and writes through the same connection, so
-        // the guarded row update commits before it runs.
+        // Assignment targets are checked before the transaction opens so a
+        // cross-tenant id fails without touching the application row.
+        yield* assertTenantGroups(ctx.organization.id, [
+          ...(assignments?.assign?.groups ?? []),
+          ...(assignments?.unassign?.groups ?? []),
+        ]);
+        yield* assertTenantUserGroups(ctx.organization.id, [
+          ...(assignments?.assign?.userGroups ?? []),
+          ...(assignments?.unassign?.userGroups ?? []),
+        ]);
+        yield* assertTenantDevices(ctx.organization.id, [
+          ...(assignments?.assign?.devices ?? []),
+          ...(assignments?.unassign?.devices ?? []),
+        ]);
+
+        // Installer objects are only removed once the transaction commits.
+        const removedInstallerObjectKeys: string[] = [];
+
         const outcome = yield* db.transaction((tx) =>
           Effect.gen(function* () {
+            // Lock the row, compare the loaded version, then apply every part
+            // of the save through this transaction. A failure in any later
+            // step rolls the metadata and installer writes back with it.
             const [current] = yield* tx
               .select()
               .from(schema.application)
@@ -29820,25 +29953,312 @@ const createEnterpriseServiceImpl = ({
             if (!updatedAtSatisfiesPrecondition(current.updatedAt, precondition))
               return { stale: true as const, current };
 
-            yield* tx
-              .update(schema.application)
-              .set({
-                name: body.name?.trim() ?? current.name,
-                notes: body.notes === undefined ? current.notes : body.notes,
-                removeOnUnassign:
-                  body.removeOnUnassign === undefined
-                    ? current.removeOnUnassign
-                    : body.removeOnUnassign,
-                updatedAt: now(),
-              })
-              .where(
-                and(
-                  eq(schema.application.id, applicationId),
-                  eq(schema.application.organizationId, ctx.organization.id),
-                ),
+            const currentInstallers = yield* applicationInstallers(
+              ctx.organization.id,
+              applicationId,
+              tx,
+            );
+
+            // Devices that currently receive the app must be woken after an
+            // unassign too, or the app is only withdrawn on their next unrelated
+            // check-in. Read inside the transaction before the links move.
+            const beforeAssigned = assignmentDeltas
+              ? yield* applicationAssignedDeviceIds(ctx.organization.id, applicationId, tx)
+              : [];
+
+            // A membership-only save must not bump the row version: the app
+            // editor always sends a precondition and would see a false 412.
+            if (metadataFields.length > 0)
+              yield* tx
+                .update(schema.application)
+                .set({
+                  name: body.name?.trim() ?? current.name,
+                  notes: body.notes === undefined ? current.notes : body.notes,
+                  removeOnUnassign:
+                    body.removeOnUnassign === undefined
+                      ? current.removeOnUnassign
+                      : body.removeOnUnassign,
+                  updatedAt: now(),
+                })
+                .where(
+                  and(
+                    eq(schema.application.id, applicationId),
+                    eq(schema.application.organizationId, ctx.organization.id),
+                  ),
+                );
+
+            let nextInstallers: ReadonlyArray<InstallerInput> | undefined;
+
+            if (body.installers !== undefined) {
+              nextInstallers = body.installers;
+            } else {
+              const primary = currentInstallers[0];
+
+              if (primary) {
+                const merged: InstallerInput = {
+                  id: primary.id,
+                  platform: primary.platform,
+                  source: body.source ?? primary.source,
+                  bundleId: body.bundleId === undefined ? primary.bundleId : body.bundleId,
+                  version: body.version === undefined ? primary.version : body.version,
+                  manifestUrl:
+                    body.manifestUrl === undefined ? primary.manifestUrl : body.manifestUrl,
+                  storeId: body.storeId === undefined ? primary.storeId : body.storeId,
+                  minOsVersion: primary.minOsVersion,
+                  requiredCapability: primary.requiredCapability,
+                  priority: primary.priority,
+                };
+
+                nextInstallers = [
+                  merged,
+                  ...currentInstallers.slice(1).map((installer) => ({
+                    id: installer.id,
+                    platform: installer.platform,
+                    source: installer.source,
+                    bundleId: installer.bundleId,
+                    version: installer.version,
+                    manifestUrl: installer.manifestUrl,
+                    storeId: installer.storeId,
+                    minOsVersion: installer.minOsVersion,
+                    requiredCapability: installer.requiredCapability,
+                    priority: installer.priority,
+                  })),
+                ];
+              }
+            }
+
+            // The dashboard submits the complete installer list even when only
+            // the name or notes changed, so rewrite installers only when the
+            // canonical values actually differ.
+            const installersChanged =
+              nextInstallers !== undefined &&
+              !(yield* installersUnchanged(currentInstallers, nextInstallers));
+
+            if (installersChanged && nextInstallers)
+              yield* replaceApplicationInstallers(
+                {
+                  organizationId: ctx.organization.id,
+                  applicationId,
+                  installers: nextInstallers,
+                },
+                tx,
+                { keys: removedInstallerObjectKeys },
               );
 
-            return { ok: true as const };
+            let assignmentsChanged = false;
+
+            if (assignments) {
+              if (assignments.assign?.groups?.length)
+                yield* tx
+                  .insert(schema.applicationGroup)
+                  .ignore()
+                  .values(assignments.assign.groups.map((groupId) => ({ groupId, applicationId })));
+
+              if (assignments.assign?.userGroups?.length)
+                yield* tx
+                  .insert(schema.userGroupApplication)
+                  .ignore()
+                  .values(
+                    assignments.assign.userGroups.map((groupId) => ({
+                      organizationId: ctx.organization.id,
+                      groupId,
+                      applicationId,
+                      createdAt: now(),
+                    })),
+                  );
+
+              if (assignments.assign?.devices?.length)
+                yield* tx
+                  .insert(schema.applicationDevice)
+                  .ignore()
+                  .values(
+                    assignments.assign.devices.map((deviceId) => ({ deviceId, applicationId })),
+                  );
+
+              if (assignments.unassign?.groups?.length)
+                yield* tx
+                  .delete(schema.applicationGroup)
+                  .where(
+                    and(
+                      eq(schema.applicationGroup.applicationId, applicationId),
+                      inArray(schema.applicationGroup.groupId, assignments.unassign.groups),
+                    ),
+                  );
+
+              if (assignments.unassign?.userGroups?.length)
+                yield* tx
+                  .delete(schema.userGroupApplication)
+                  .where(
+                    and(
+                      eq(schema.userGroupApplication.organizationId, ctx.organization.id),
+                      eq(schema.userGroupApplication.applicationId, applicationId),
+                      inArray(schema.userGroupApplication.groupId, assignments.unassign.userGroups),
+                    ),
+                  );
+
+              if (assignments.unassign?.devices?.length)
+                yield* tx
+                  .delete(schema.applicationDevice)
+                  .where(
+                    and(
+                      eq(schema.applicationDevice.applicationId, applicationId),
+                      inArray(schema.applicationDevice.deviceId, assignments.unassign.devices),
+                    ),
+                  );
+
+              assignmentsChanged =
+                (assignments.assign?.groups?.length ?? 0) +
+                  (assignments.assign?.userGroups?.length ?? 0) +
+                  (assignments.assign?.devices?.length ?? 0) +
+                  (assignments.unassign?.groups?.length ?? 0) +
+                  (assignments.unassign?.userGroups?.length ?? 0) +
+                  (assignments.unassign?.devices?.length ?? 0) >
+                0;
+            }
+
+            const afterAssigned = yield* applicationAssignedDeviceIds(
+              ctx.organization.id,
+              applicationId,
+              tx,
+            );
+
+            // "Remove when unassigned" is evaluated on the same pass that
+            // writes the assignment, so the removal is visible and audited
+            // rather than happening silently on a later check-in. The device is
+            // only reported removed after its next inventory confirms it.
+            const removeOnUnassign =
+              body.removeOnUnassign === undefined
+                ? current.removeOnUnassign
+                : body.removeOnUnassign;
+
+            if (removeOnUnassign) {
+              const stillAssigned = new Set(afterAssigned.map((device) => device.id));
+              const removedDevices = beforeAssigned.filter(
+                (device) => !stillAssigned.has(device.id),
+              );
+
+              if (removedDevices.length > 0) {
+                // Uninstall addressing follows the just-written legacy
+                // columns, not the pre-update snapshot.
+                const [applicationForUninstall] = yield* tx
+                  .select()
+                  .from(schema.application)
+                  .where(
+                    and(
+                      eq(schema.application.id, applicationId),
+                      eq(schema.application.organizationId, ctx.organization.id),
+                    ),
+                  )
+                  .limit(1);
+
+                const appInstallers = yield* applicationInstallers(
+                  ctx.organization.id,
+                  applicationId,
+                  tx,
+                );
+                const appStorefronts = yield* applicationStorefronts(
+                  ctx.organization.id,
+                  applicationId,
+                  tx,
+                );
+                const appleEnrollment = yield* appleEnrollmentModes(
+                  removedDevices.flatMap((device) => (device.proto === "apple" ? [device.id] : [])),
+                  tx,
+                );
+
+                const queued = yield* queueApplicationUninstalls(
+                  {
+                    organizationId: ctx.organization.id,
+                    application: applicationForUninstall ?? current,
+                    installers: appInstallers,
+                    storefronts: appStorefronts,
+                    preferredRegion: ctx.organization.appStoreRegion,
+                    devices: removedDevices,
+                    assignedDeviceIds: stillAssigned,
+                    appleUserEnrollmentDeviceIds: new Set(
+                      [...appleEnrollment.entries()].flatMap(([deviceId, mode]) =>
+                        mode === "user" ? [deviceId] : [],
+                      ),
+                    ),
+                    at: now(),
+                    removal: "unassigned",
+                  },
+                  tx,
+                );
+
+                yield* audit(
+                  ctx,
+                  "application.uninstall_queued",
+                  "application",
+                  applicationId,
+                  {
+                    trigger: "remove_on_unassign",
+                    devices: removedDevices.length,
+                    queued: queued.queued,
+                    failed: queued.failed,
+                    skipped: queued.skipped,
+                  },
+                  tx,
+                );
+
+                for (const deviceId of queued.queuedDeviceIds)
+                  yield* audit(
+                    ctx,
+                    "application.uninstall_queued",
+                    "device",
+                    deviceId,
+                    { applicationId, trigger: "remove_on_unassign" },
+                    tx,
+                  );
+              }
+            }
+
+            if (metadataFields.length > 0)
+              yield* audit(
+                ctx,
+                "application.updated",
+                "application",
+                applicationId,
+                { fields: metadataFields },
+                tx,
+              );
+
+            if (assignmentsChanged)
+              yield* audit(
+                ctx,
+                "application.assignments_changed",
+                "application",
+                applicationId,
+                {
+                  assignGroups: assignments?.assign?.groups?.length ?? 0,
+                  assignUserGroups: assignments?.assign?.userGroups?.length ?? 0,
+                  assignDevices: assignments?.assign?.devices?.length ?? 0,
+                  unassignGroups: assignments?.unassign?.groups?.length ?? 0,
+                  unassignUserGroups: assignments?.unassign?.userGroups?.length ?? 0,
+                  unassignDevices: assignments?.unassign?.devices?.length ?? 0,
+                },
+                tx,
+              );
+
+            // Policy compilation only changes when the installer set can reach
+            // an Android device. Metadata edits and cross-platform installer
+            // edits must not recompile the whole tenant, and a real change is
+            // scoped to devices the application is assigned to.
+            const affectsAndroid =
+              installersChanged &&
+              (current.platform === "android" ||
+                currentInstallers.some((installer) => installer.platform === "android") ||
+                (nextInstallers ?? []).some((installer) => installer.platform === "android"));
+
+            return {
+              ok: true as const,
+              current,
+              installersChanged,
+              affectsAndroid,
+              assignmentsChanged,
+              beforeAssigned,
+              afterAssigned,
+            };
           }),
         );
 
@@ -29888,83 +30308,44 @@ const createEnterpriseServiceImpl = ({
             }),
           );
 
-        const currentInstallers = yield* applicationInstallers(
-          ctx.organization.id,
-          applicationId,
-        );
-        let nextInstallers: ReadonlyArray<InstallerInput> | undefined;
+        if (removedInstallerObjectKeys.length > 0) {
+          const r2 = yield* R2Storage;
 
-        if (body.installers !== undefined) {
-          nextInstallers = body.installers;
-        } else {
-          const primary = currentInstallers[0];
-
-          if (primary) {
-            const merged: InstallerInput = {
-              id: primary.id,
-              platform: primary.platform,
-              source: body.source ?? primary.source,
-              bundleId: body.bundleId === undefined ? primary.bundleId : body.bundleId,
-              version: body.version === undefined ? primary.version : body.version,
-              manifestUrl: body.manifestUrl === undefined ? primary.manifestUrl : body.manifestUrl,
-              storeId: body.storeId === undefined ? primary.storeId : body.storeId,
-              minOsVersion: primary.minOsVersion,
-              requiredCapability: primary.requiredCapability,
-              priority: primary.priority,
-            };
-
-            nextInstallers = [
-              merged,
-              ...currentInstallers.slice(1).map((installer) => ({
-                id: installer.id,
-                platform: installer.platform,
-                source: installer.source,
-                bundleId: installer.bundleId,
-                version: installer.version,
-                manifestUrl: installer.manifestUrl,
-                storeId: installer.storeId,
-                minOsVersion: installer.minOsVersion,
-                requiredCapability: installer.requiredCapability,
-                priority: installer.priority,
-              })),
-            ];
-          }
+          for (const key of removedInstallerObjectKeys)
+            yield* r2
+              .delete(key)
+              .pipe(
+                catchCausePreservingInterrupts((cause) =>
+                  Effect.logWarning(
+                    `Failed to delete application installer object ${key}: ${String(cause)}`,
+                  ),
+                ),
+              );
         }
 
-        // The dashboard submits the complete installer list even when only the
-        // name or notes changed, so rewrite installers only when the canonical
-        // values actually differ.
-        const installersChanged =
-          nextInstallers !== undefined &&
-          !(yield* installersUnchanged(currentInstallers, nextInstallers));
+        // Delivery runs after the save commits. A failed push cannot undo the
+        // row writes, but it also cannot expose a half-saved application: the
+        // next check-in retries delivery from the committed state.
+        if (outcome.assignmentsChanged) {
+          const affected = [
+            ...new Map(
+              [...outcome.beforeAssigned, ...outcome.afterAssigned].map((device) => [
+                device.id,
+                device,
+              ]),
+            ).values(),
+          ];
 
-        if (installersChanged && nextInstallers)
-          yield* replaceApplicationInstallers({
-            organizationId: ctx.organization.id,
-            applicationId,
-            installers: nextInstallers,
-          });
-
-        yield* audit(ctx, "application.updated", "application", applicationId, {
-          fields: Object.keys(body).filter((field) => field !== "expectedUpdatedAt"),
-        });
-
-        // Policy compilation only changes when the installer set can reach an
-        // Android device. Metadata edits and cross-platform installer edits must
-        // not recompile the whole tenant, and a real change is scoped to devices
-        // the application is assigned to.
-        const affectsAndroid =
-          installersChanged &&
-          (existing.platform === "android" ||
-            currentInstallers.some((installer) => installer.platform === "android") ||
-            (nextInstallers ?? []).some((installer) => installer.platform === "android"));
-
-        if (affectsAndroid) {
-          const assigned = yield* applicationAssignedDeviceIds(
-            ctx.organization.id,
-            applicationId,
+          yield* applePush.pushAppleDevices(
+            affected.map((device) => device.id),
+            { organizationId: ctx.organization.id },
           );
-          const androidDeviceIds = assigned.flatMap((device) =>
+          yield* syncAndroidDevices(
+            ctx.organization.id,
+            affected.flatMap((device) => (device.proto === "android" ? [device.id] : [])),
+          );
+        } else if (outcome.affectsAndroid) {
+          const androidDeviceIds = outcome.afterAssigned.flatMap((device) =>
             device.proto === "android" ? [device.id] : [],
           );
 
@@ -30150,177 +30531,6 @@ const createEnterpriseServiceImpl = ({
         yield* audit(ctx, "application.deleted", "application", null, { ids: deleted });
 
         return { deleted, failed };
-      }),
-    patchApplicationAssignments: (request, tenantId, applicationId, payload) =>
-      Effect.gen(function* () {
-        const ctx = yield* requireTenant(request, tenantId, "write");
-        yield* assertTenantApplications(ctx.organization.id, [applicationId]);
-
-        const application = yield* db.query.application.findFirst({
-          where: { id: applicationId, organizationId: ctx.organization.id },
-        });
-
-        if (!application)
-          return yield* Effect.fail(new EnterpriseNotFound({ message: "Application not found" }));
-
-        const body = payload;
-
-        yield* assertTenantGroups(ctx.organization.id, [
-          ...(body.assign?.groups ?? []),
-          ...(body.unassign?.groups ?? []),
-        ]);
-
-        yield* assertTenantUserGroups(ctx.organization.id, [
-          ...(body.assign?.userGroups ?? []),
-          ...(body.unassign?.userGroups ?? []),
-        ]);
-        yield* assertTenantDevices(ctx.organization.id, [
-          ...(body.assign?.devices ?? []),
-          ...(body.unassign?.devices ?? []),
-        ]);
-
-        // Devices that currently receive the app must be woken after an
-        // unassign too, or the app is only withdrawn on their next unrelated
-        // check-in. Read before the assignment rows are rewritten.
-        const beforeAssigned = yield* applicationAssignedDeviceIds(
-          ctx.organization.id,
-          applicationId,
-        );
-
-        if (body.assign?.groups?.length)
-          yield* db
-            .insert(schema.applicationGroup)
-            .ignore()
-            .values(body.assign.groups.map((groupId) => ({ groupId, applicationId })));
-
-        if (body.assign?.userGroups?.length)
-          yield* db
-            .insert(schema.userGroupApplication)
-            .ignore()
-            .values(
-              body.assign.userGroups.map((groupId) => ({
-                organizationId: ctx.organization.id,
-                groupId,
-                applicationId,
-                createdAt: now(),
-              })),
-            );
-
-        if (body.assign?.devices?.length)
-          yield* db
-            .insert(schema.applicationDevice)
-            .ignore()
-            .values(body.assign.devices.map((deviceId) => ({ deviceId, applicationId })));
-
-        if (body.unassign?.groups?.length)
-          yield* db
-            .delete(schema.applicationGroup)
-            .where(
-              and(
-                eq(schema.applicationGroup.applicationId, applicationId),
-                inArray(schema.applicationGroup.groupId, body.unassign.groups),
-              ),
-            );
-
-        if (body.unassign?.userGroups?.length)
-          yield* db
-            .delete(schema.userGroupApplication)
-            .where(
-              and(
-                eq(schema.userGroupApplication.organizationId, ctx.organization.id),
-                eq(schema.userGroupApplication.applicationId, applicationId),
-                inArray(schema.userGroupApplication.groupId, body.unassign.userGroups),
-              ),
-            );
-
-        if (body.unassign?.devices?.length)
-          yield* db
-            .delete(schema.applicationDevice)
-            .where(
-              and(
-                eq(schema.applicationDevice.applicationId, applicationId),
-                inArray(schema.applicationDevice.deviceId, body.unassign.devices),
-              ),
-            );
-
-        const affected = yield* applicationAssignedDeviceIds(ctx.organization.id, applicationId);
-
-        const allAffected = new Map(
-          [...beforeAssigned, ...affected].map((device) => [device.id, device]),
-        );
-
-        // "Remove when unassigned" is evaluated here, on the same pass that
-        // writes the assignment, so the removal is visible and audited rather
-        // than happening silently on a later check-in. The device is only
-        // reported removed after its next inventory confirms it.
-        if (application.removeOnUnassign) {
-          const stillAssigned = new Set(affected.map((device) => device.id));
-          const removedDevices = beforeAssigned.filter((device) => !stillAssigned.has(device.id));
-
-          if (removedDevices.length > 0) {
-            const appInstallers = yield* applicationInstallers(ctx.organization.id, applicationId);
-            const appStorefronts = yield* applicationStorefronts(
-              ctx.organization.id,
-              applicationId,
-            );
-            const appleEnrollment = yield* appleEnrollmentModes(
-              removedDevices.flatMap((device) => (device.proto === "apple" ? [device.id] : [])),
-            );
-
-            const outcome = yield* queueApplicationUninstalls({
-              organizationId: ctx.organization.id,
-              application,
-              installers: appInstallers,
-              storefronts: appStorefronts,
-              preferredRegion: ctx.organization.appStoreRegion,
-              devices: removedDevices,
-              assignedDeviceIds: stillAssigned,
-              appleUserEnrollmentDeviceIds: new Set(
-                [...appleEnrollment.entries()].flatMap(([deviceId, mode]) =>
-                  mode === "user" ? [deviceId] : [],
-                ),
-              ),
-              at: now(),
-              removal: "unassigned",
-            });
-
-            yield* audit(ctx, "application.uninstall_queued", "application", applicationId, {
-              trigger: "remove_on_unassign",
-              devices: removedDevices.length,
-              queued: outcome.queued,
-              failed: outcome.failed,
-              skipped: outcome.skipped,
-            });
-
-            for (const deviceId of outcome.queuedDeviceIds)
-              yield* audit(ctx, "application.uninstall_queued", "device", deviceId, {
-                applicationId,
-                trigger: "remove_on_unassign",
-              });
-          }
-        }
-
-        const affectedDevices = [...allAffected.values()];
-        yield* applePush.pushAppleDevices(
-          affectedDevices.map((device) => device.id),
-          {
-            organizationId: ctx.organization.id,
-          },
-        );
-        yield* syncAndroidDevices(
-          ctx.organization.id,
-          affectedDevices.flatMap((device) => (device.proto === "android" ? [device.id] : [])),
-        );
-        yield* audit(ctx, "application.assignments_changed", "application", applicationId, {
-          assignGroups: body.assign?.groups?.length ?? 0,
-          assignUserGroups: body.assign?.userGroups?.length ?? 0,
-          assignDevices: body.assign?.devices?.length ?? 0,
-          unassignGroups: body.unassign?.groups?.length ?? 0,
-          unassignUserGroups: body.unassign?.userGroups?.length ?? 0,
-          unassignDevices: body.unassign?.devices?.length ?? 0,
-        });
-
-        return ok;
       }),
     installApplication: (request, tenantId, applicationId) =>
       Effect.gen(function* () {
@@ -31835,9 +32045,9 @@ const createEnterpriseServiceImpl = ({
           // A health filter or health sort bounds the candidate set before
           // health is derived; the same snapshot then filters and sorts it,
           // so a 50-row attention page never evaluates the whole fleet.
-          const rawCandidates = yield* (boundedHealth
+          const rawCandidates = yield* boundedHealth
             ? healthCandidateRows(where)
-            : db.select().from(schema.device).where(where));
+            : db.select().from(schema.device).where(where);
           const healthScanCapped = boundedHealth && rawCandidates.length > DEVICE_HEALTH_SCAN_MAX;
           const candidates = healthScanCapped
             ? rawCandidates.slice(0, DEVICE_HEALTH_SCAN_MAX)
@@ -31912,12 +32122,9 @@ const createEnterpriseServiceImpl = ({
             ? rawCandidates.slice(0, DEVICE_HEALTH_SCAN_MAX)
             : rawCandidates;
 
-          const snapshots = yield* loadDeviceSnapshots(
-            db,
-            ctx.organization.id,
-            candidates,
-            { includeApplications: false },
-          );
+          const snapshots = yield* loadDeviceSnapshots(db, ctx.organization.id, candidates, {
+            includeApplications: false,
+          });
 
           const matches = sortDeviceSnapshots(
             healthFilter
@@ -33019,9 +33226,9 @@ const createEnterpriseServiceImpl = ({
 
         if (filters.query) {
           const bounded = healthFilter !== undefined || filters.sort === "health";
-          const rawCandidates = yield* (bounded
+          const rawCandidates = yield* bounded
             ? healthCandidateRows(where, exportCandidates)
-            : db.select().from(schema.device).where(where));
+            : db.select().from(schema.device).where(where);
           candidateTruncated = bounded && rawCandidates.length > DEVICE_EXPORT_MAX_ROWS;
           const candidates = candidateTruncated
             ? rawCandidates.slice(0, DEVICE_EXPORT_MAX_ROWS)
@@ -34840,7 +35047,9 @@ const createEnterpriseServiceImpl = ({
         // per device-application pair was the expensive part of this endpoint;
         // a page now reads one row per matching application regardless of how
         // many devices report it.
-        const conditions: SQL[] = [eq(schema.deviceApplication.organizationId, ctx.organization.id)];
+        const conditions: SQL[] = [
+          eq(schema.deviceApplication.organizationId, ctx.organization.id),
+        ];
 
         if (term) {
           const pattern = `%${escapeLike(term)}%`;
@@ -34869,7 +35078,9 @@ const createEnterpriseServiceImpl = ({
         const havingParts: SQL[] = [];
 
         if (managed !== undefined)
-          havingParts.push(eq(highest<number>(schema.deviceApplication.isManaged), managed ? 1 : 0));
+          havingParts.push(
+            eq(highest<number>(schema.deviceApplication.isManaged), managed ? 1 : 0),
+          );
 
         if (updatesOnly)
           havingParts.push(eq(highest<number>(schema.deviceApplication.hasUpdateAvailable), 1));
@@ -34878,7 +35089,9 @@ const createEnterpriseServiceImpl = ({
 
         // Sort key, not display value: a null app name falls back to the
         // bundle id so unnamed bundles do not sort ahead of named ones.
-        const sortName = sql<string | null>`max(coalesce(${schema.deviceApplication.name}, ${bundleId}))`;
+        const sortName = sql<
+          string | null
+        >`max(coalesce(${schema.deviceApplication.name}, ${bundleId}))`;
 
         const grouped = db
           .select({
@@ -34960,9 +35173,7 @@ const createEnterpriseServiceImpl = ({
           .where(where)
           .groupBy(bundleId);
 
-        const filteredGroups = havingCondition
-          ? totalGroups.having(havingCondition)
-          : totalGroups;
+        const filteredGroups = havingCondition ? totalGroups.having(havingCondition) : totalGroups;
 
         const [totalRow] = yield* db
           .select({ value: count() })
@@ -37025,14 +37236,9 @@ export const enterpriseGroupHandlers = (
         service.deleteGroups(request, params.tenantId, payload),
       ),
     )
-    .handle("patchGroup", ({ request, params, payload }) =>
+    .handle("saveGroup", ({ request, params, payload }) =>
       Effect.flatMap(EnterpriseService, (service) =>
-        service.patchGroup(request, params.tenantId, params.id, payload),
-      ),
-    )
-    .handle("patchGroupMembers", ({ request, params, payload }) =>
-      Effect.flatMap(EnterpriseService, (service) =>
-        service.patchGroupMembers(request, params.tenantId, params.id, payload),
+        service.saveGroup(request, params.tenantId, params.id, payload),
       ),
     )
     .handle("syncGroups", ({ request, params, payload }) =>
@@ -37870,19 +38076,14 @@ export const enterpriseHandlers = (
         service.createApplication(request, params.tenantId, payload),
       ),
     )
-    .handle("patchApplication", ({ request, params, payload }) =>
+    .handle("saveApplication", ({ request, params, payload }) =>
       Effect.flatMap(EnterpriseService, (service) =>
-        service.patchApplication(request, params.tenantId, params.id, payload),
+        service.saveApplication(request, params.tenantId, params.id, payload),
       ),
     )
     .handle("deleteApplications", ({ request, params, payload }) =>
       Effect.flatMap(EnterpriseService, (service) =>
         service.deleteApplications(request, params.tenantId, payload),
-      ),
-    )
-    .handle("patchApplicationAssignments", ({ request, params, payload }) =>
-      Effect.flatMap(EnterpriseService, (service) =>
-        service.patchApplicationAssignments(request, params.tenantId, params.id, payload),
       ),
     )
     .handle("patchApplicationStorefronts", ({ request, params, payload }) =>

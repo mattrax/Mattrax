@@ -113,11 +113,10 @@ export const DISPATCH_DESCRIPTORS = {
   createApplication: tenant("applications.write"),
   deleteApplications: tenant("applications.write"),
   installApplication: tenant("applications.write"),
-  patchApplication: tenant("applications.write"),
-  patchApplicationAssignments: tenant("applications.write"),
   patchApplicationStorefronts: tenant("applications.write"),
   refreshApplicationStorefronts: tenant("applications.write"),
   uninstallApplication: tenant("applications.write"),
+  saveApplication: tenant("applications.write"),
   unlinkApplicationAssignments: tenant("applications.write"),
   uploadApplication: tenant("applications.write"),
   uploadApplicationInstaller: tenant("applications.write"),
@@ -310,8 +309,7 @@ export const DISPATCH_DESCRIPTORS = {
   createGroup: tenant("groups.write"),
   deleteGroups: tenant("groups.write"),
   duplicateGroup: tenant("groups.write"),
-  patchGroup: tenant("groups.write"),
-  patchGroupMembers: tenant("groups.write"),
+  saveGroup: tenant("groups.write"),
   syncGroups: tenant("groups.write"),
 
   // identity.read -------------------------------------------------

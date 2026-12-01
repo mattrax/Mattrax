@@ -32,15 +32,6 @@ const headers = { cookie: "mattrax_session=test" };
 
 const DAY = 24 * 60 * 60 * 1000;
 
-/** The physical table a fake insert targets, for statement-count assertions. */
-const drizzleTableName = (table: any): string | undefined => {
-  const symbol = Object.getOwnPropertySymbols(table).find(
-    (candidate) => candidate.description === "drizzle:Name",
-  );
-
-  return symbol ? table[symbol] : undefined;
-};
-
 const now = new Date("2026-11-11T03:17:00.000Z");
 
 type R2PutValue = Parameters<R2Bucket["put"]>[1];
@@ -478,13 +469,7 @@ describe("backup API", () => {
     );
     const bundle = JSON.parse(download.content);
 
-    const insert = db.insert.bind(db);
-    const statements: Array<string | undefined> = [];
-    db.insert = ((table: any) => {
-      statements.push(drizzleTableName(table));
-
-      return insert(table);
-    }) as typeof db.insert;
+    const writesBefore = db.writes.length;
 
     const result = await runEffect(
       service.restoreTenantBackupFromUpload(request(headers), "org-1", {
@@ -492,6 +477,11 @@ describe("backup API", () => {
         bundle,
       }),
     );
+
+    const statements = db.writes
+      .slice(writesBefore)
+      .filter((write) => write.operation === "insert")
+      .map((write) => write.table);
 
     expect(result.counts).toMatchObject({ policies: 3, groups: 3 });
     // The restore writes the whole bundle in chunks, not one row at a time.

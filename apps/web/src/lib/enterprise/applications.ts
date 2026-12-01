@@ -2,9 +2,9 @@ import type {
   ApplicationInstallerInput,
   CreateApplicationRequest,
   PatchApplicationAssignmentsRequest,
-  PatchApplicationRequest,
   PatchApplicationStorefrontsRequest,
   RefreshApplicationStorefrontsRequest,
+  SaveApplicationRequest,
   UnlinkApplicationRequest,
 } from "@mattrax/enterprise-domain/client";
 import { InstallerId } from "@mattrax/crypto";
@@ -27,6 +27,20 @@ const installerPayloads = (
   installers?.map(({ id, ...installer }) =>
     id === undefined ? installer : { ...installer, id: InstallerId.fromParam(id) },
   );
+
+/** Brand assignment ids before the contract encoder sees them. */
+const assignmentPayloads = (assignments: PatchApplicationAssignmentsRequest) => ({
+  assign: assignments.assign && {
+    groups: assignments.assign.groups?.map((value) => GroupId.fromParam(value)),
+    userGroups: assignments.assign.userGroups?.map((value) => GroupId.fromParam(value)),
+    devices: assignments.assign.devices?.map((value) => DeviceId.fromParam(value)),
+  },
+  unassign: assignments.unassign && {
+    groups: assignments.unassign.groups?.map((value) => GroupId.fromParam(value)),
+    userGroups: assignments.unassign.userGroups?.map((value) => GroupId.fromParam(value)),
+    devices: assignments.unassign.devices?.map((value) => DeviceId.fromParam(value)),
+  },
+});
 
 export const createApplicationsClient = () => ({
   listApplications: (tenantId: RouteParam) =>
@@ -54,9 +68,10 @@ export const createApplicationsClient = () => ({
         },
       }),
     ),
-  patchApplication: (tenantId: RouteParam, id: RouteParam, payload: PatchApplicationRequest) =>
+  /** Metadata, installers and assignments are saved in one request. */
+  saveApplication: (tenantId: RouteParam, id: RouteParam, payload: SaveApplicationRequest) =>
     endpoint((api) =>
-      api.patchApplication({
+      api.saveApplication({
         params: {
           tenantId: required(tenantId, "tenantId"),
           id: ApplicationId.fromParam(required(id, "id")),
@@ -66,6 +81,9 @@ export const createApplicationsClient = () => ({
           ...(payload.installers === undefined
             ? {}
             : { installers: installerPayloads(payload.installers) }),
+          ...(payload.assignments === undefined
+            ? {}
+            : { assignments: assignmentPayloads(payload.assignments) }),
         },
       }),
     ),
@@ -74,31 +92,6 @@ export const createApplicationsClient = () => ({
       api.deleteApplications({
         params: { tenantId: required(tenantId, "tenantId") },
         payload: ids,
-      }),
-    ),
-  patchApplicationAssignments: (
-    tenantId: RouteParam,
-    id: RouteParam,
-    payload: PatchApplicationAssignmentsRequest,
-  ) =>
-    endpoint((api) =>
-      api.patchApplicationAssignments({
-        params: {
-          tenantId: required(tenantId, "tenantId"),
-          id: ApplicationId.fromParam(required(id, "id")),
-        },
-        payload: {
-          assign: payload.assign && {
-            groups: payload.assign.groups?.map((value) => GroupId.fromParam(value)),
-            userGroups: payload.assign.userGroups?.map((value) => GroupId.fromParam(value)),
-            devices: payload.assign.devices?.map((value) => DeviceId.fromParam(value)),
-          },
-          unassign: payload.unassign && {
-            groups: payload.unassign.groups?.map((value) => GroupId.fromParam(value)),
-            userGroups: payload.unassign.userGroups?.map((value) => GroupId.fromParam(value)),
-            devices: payload.unassign.devices?.map((value) => DeviceId.fromParam(value)),
-          },
-        },
       }),
     ),
   /** Replace the per-storefront App Store mapping for an application. */

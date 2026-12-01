@@ -103,7 +103,7 @@ export const assignedApplicationIdsForDevice = (
  * so a withdrawal reaches the devices that were previously covered.
  */
 export const assignedDeviceIdsForApplication = (
-  db: EnterpriseDb,
+  db: Pick<EnterpriseDb, "select">,
   application: { readonly organizationId: string; readonly applicationId: string },
 ): Effect.Effect<ReadonlyArray<string>, unknown> =>
   Effect.gen(function* () {

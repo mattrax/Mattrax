@@ -1750,15 +1750,17 @@ describe("enterprise service group flow", () => {
     );
 
     await runEffect(
-      service.patchGroup(request(headers), tenant.id, group.id, {
+      service.saveGroup(request(headers), tenant.id, group.id, {
         name: "Platform",
         notes: "Core devices",
       }),
     );
     await runEffect(
-      service.patchGroupMembers(request(headers), tenant.id, group.id, {
-        assign: { devices: ["device-2"] },
-        unassign: { devices: ["device-1"] },
+      service.saveGroup(request(headers), tenant.id, group.id, {
+        membership: {
+          assign: { devices: ["device-2"] },
+          unassign: { devices: ["device-1"] },
+        },
       }),
     );
 
@@ -1916,7 +1918,7 @@ describe("enterprise service group flow", () => {
     db.store.group_device.push({ groupId: group.id, deviceId: "win-1", source: "manual" });
 
     await runEffect(
-      service.patchGroup(request(headers), tenant.id, group.id, {
+      service.saveGroup(request(headers), tenant.id, group.id, {
         rules: { version: 1, all: [{ field: "platform", op: "eq", value: "win" }] },
       }),
     );
@@ -1928,7 +1930,7 @@ describe("enterprise service group flow", () => {
     // Switching back to manual drops rule-derived rows but keeps explicit ones.
     db.store.group_device.push({ groupId: group.id, deviceId: "apple-2", source: "dynamic" });
     await runEffect(
-      service.patchGroup(request(headers), tenant.id, group.id, { kind: "manual", rules: null }),
+      service.saveGroup(request(headers), tenant.id, group.id, { kind: "manual", rules: null }),
     );
     expect(db.store.group_device.filter((row: any) => row.source === "dynamic")).toEqual([]);
   });
@@ -1961,8 +1963,10 @@ describe("enterprise service group flow", () => {
 
     await expect(
       runEffect(
-        service.patchGroupMembers(request(headers), tenant.id, group.id, {
-          assign: { devices: ["device-1"] },
+        service.saveGroup(request(headers), tenant.id, group.id, {
+          membership: {
+            assign: { devices: ["device-1"] },
+          },
         }),
       ),
     ).rejects.toBeInstanceOf(EnterpriseBadRequest);
@@ -2018,7 +2022,7 @@ describe("enterprise service group flow", () => {
     // A direct self-reference is rejected before it is stored.
     await expect(
       runEffect(
-        service.patchGroup(request(headers), tenant.id, ring.id, {
+        service.saveGroup(request(headers), tenant.id, ring.id, {
           rules: { version: 1, all: [{ field: "group", op: "in", value: [ring.id] }] },
         }),
       ),
@@ -2027,7 +2031,7 @@ describe("enterprise service group flow", () => {
     // Making the pilot group reference the ring would close a loop.
     await expect(
       runEffect(
-        service.patchGroup(request(headers), tenant.id, pilot.id, {
+        service.saveGroup(request(headers), tenant.id, pilot.id, {
           kind: "dynamic",
           rules: { version: 1, all: [{ field: "group", op: "in", value: [ring.id] }] },
         }),
@@ -2037,7 +2041,7 @@ describe("enterprise service group flow", () => {
     // An id outside the tenant (here: nonexistent) is not accepted.
     await expect(
       runEffect(
-        service.patchGroup(request(headers), tenant.id, ring.id, {
+        service.saveGroup(request(headers), tenant.id, ring.id, {
           rules: { version: 1, all: [{ field: "group", op: "in", value: ["other-tenant"] }] },
         }),
       ),
@@ -2059,14 +2063,16 @@ describe("enterprise service group flow", () => {
     );
 
     await runEffect(
-      service.patchGroupMembers(request(headers), tenant.id, parent.id, {
-        assign: { childGroups: [child.id] },
+      service.saveGroup(request(headers), tenant.id, parent.id, {
+        membership: {
+          assign: { childGroups: [child.id] },
+        },
       }),
     );
 
     await expect(
       runEffect(
-        service.patchGroup(request(headers), tenant.id, child.id, {
+        service.saveGroup(request(headers), tenant.id, child.id, {
           kind: "dynamic",
           rules: { version: 1, all: [{ field: "group", op: "in", value: [parent.id] }] },
         }),
@@ -2099,8 +2105,10 @@ describe("enterprise service group flow", () => {
       service.createGroup(request(headers), tenant.id, { name: "Child", kind: "manual" }),
     );
     await runEffect(
-      service.patchGroupMembers(request(headers), tenant.id, parent.id, {
-        assign: { childGroups: [child.id] },
+      service.saveGroup(request(headers), tenant.id, parent.id, {
+        membership: {
+          assign: { childGroups: [child.id] },
+        },
       }),
     );
 
@@ -2113,8 +2121,10 @@ describe("enterprise service group flow", () => {
     );
 
     await runEffect(
-      service.patchGroupMembers(request(headers), tenant.id, child.id, {
-        assign: { devices: ["device-1"] },
+      service.saveGroup(request(headers), tenant.id, child.id, {
+        membership: {
+          assign: { devices: ["device-1"] },
+        },
       }),
     );
 
@@ -2153,8 +2163,10 @@ describe("enterprise service group flow", () => {
       service.createGroup(request(headers), tenant.id, { name: "Child", kind: "manual" }),
     );
     await runEffect(
-      service.patchGroupMembers(request(headers), tenant.id, parent.id, {
-        assign: { childGroups: [child.id] },
+      service.saveGroup(request(headers), tenant.id, parent.id, {
+        membership: {
+          assign: { childGroups: [child.id] },
+        },
       }),
     );
     const watcher = await runEffect(
@@ -2166,8 +2178,10 @@ describe("enterprise service group flow", () => {
     );
 
     await runEffect(
-      service.patchGroupMembers(request(headers), tenant.id, child.id, {
-        assign: { devices: ["device-1"] },
+      service.saveGroup(request(headers), tenant.id, child.id, {
+        membership: {
+          assign: { devices: ["device-1"] },
+        },
       }),
     );
 
@@ -2260,8 +2274,10 @@ describe("enterprise service policy flow", () => {
     );
 
     await runEffect(
-      service.patchGroupMembers(request(headers), tenant.id, group.id, {
-        assign: { policies: [PolicyId.fromParam(policy.id)] },
+      service.saveGroup(request(headers), tenant.id, group.id, {
+        membership: {
+          assign: { policies: [PolicyId.fromParam(policy.id)] },
+        },
       }),
     );
 
@@ -3295,14 +3311,16 @@ describe("enterprise service effective policy", () => {
     seedDevice(db, tenant.id, "device-1");
 
     await runEffect(
-      service.patchGroupMembers(request(headers), tenant.id, group.id, {
-        assign: {
-          devices: ["device-1"],
-          policies: [
-            { id: low.id, mode: "include" },
-            { id: high.id, mode: "include" },
-            { id: excluded.id, mode: "include" },
-          ],
+      service.saveGroup(request(headers), tenant.id, group.id, {
+        membership: {
+          assign: {
+            devices: ["device-1"],
+            policies: [
+              { id: low.id, mode: "include" },
+              { id: high.id, mode: "include" },
+              { id: excluded.id, mode: "include" },
+            ],
+          },
         },
       }),
     );
@@ -3372,13 +3390,15 @@ describe("enterprise service effective policy", () => {
     seedDevice(db, tenant.id, "device-1");
 
     await runEffect(
-      service.patchGroupMembers(request(headers), tenant.id, group.id, {
-        assign: {
-          devices: ["device-1"],
-          policies: [
-            { id: low.id, mode: "include" },
-            { id: high.id, mode: "include" },
-          ],
+      service.saveGroup(request(headers), tenant.id, group.id, {
+        membership: {
+          assign: {
+            devices: ["device-1"],
+            policies: [
+              { id: low.id, mode: "include" },
+              { id: high.id, mode: "include" },
+            ],
+          },
         },
       }),
     );
@@ -3634,8 +3654,10 @@ describe("enterprise service effective policy", () => {
     );
 
     await runEffect(
-      service.patchGroupMembers(request(headers), tenant.id, group.id, {
-        assign: { policies: [{ id: policy.id, mode: "include" }] },
+      service.saveGroup(request(headers), tenant.id, group.id, {
+        membership: {
+          assign: { policies: [{ id: policy.id, mode: "include" }] },
+        },
       }),
     );
 
@@ -5192,9 +5214,7 @@ describe("enterprise service APNs", () => {
     // One shared snapshot feeds both rollups for the overview.
     expect(deviceReads).toBe(1);
 
-    const software = await runEffect(
-      service.getSoftwareUpdateSummary(request(headers), tenant.id),
-    );
+    const software = await runEffect(service.getSoftwareUpdateSummary(request(headers), tenant.id));
 
     expect(summary.software).toEqual(software);
     expect(summary.software.counts.total).toBe(summary.counts.total);
@@ -5326,8 +5346,10 @@ describe("enterprise service APNs", () => {
     );
 
     await runEffect(
-      service.patchGroupMembers(request(headers), tenant.id, group.id, {
-        assign: { devices: ["device-2"], policies: [policy.id] },
+      service.saveGroup(request(headers), tenant.id, group.id, {
+        membership: {
+          assign: { devices: ["device-2"], policies: [policy.id] },
+        },
       }),
     );
     expect(pushes.map((push) => push.pushToken).sort()).toEqual([
@@ -5342,18 +5364,21 @@ describe("enterprise service APNs", () => {
 
   /** Count write builders so a test can prove a path skipped recomputation. */
   const countWrites = (db: any) => {
-    const counts = { insert: 0, update: 0, delete: 0 };
+    const start = db.writes.length;
+    const count = (operation: "insert" | "update" | "delete") =>
+      db.writes.slice(start).filter((write: any) => write.operation === operation).length;
 
-    for (const operation of ["insert", "update", "delete"] as const) {
-      const original = db[operation].bind(db);
-      db[operation] = (...args: any[]) => {
-        counts[operation] += 1;
-
-        return original(...args);
-      };
-    }
-
-    return counts;
+    return {
+      get insert() {
+        return count("insert");
+      },
+      get update() {
+        return count("update");
+      },
+      get delete() {
+        return count("delete");
+      },
+    };
   };
 
   it("does not snapshot or wake devices for a policy metadata edit", async () => {
@@ -5457,7 +5482,7 @@ describe("enterprise service APNs", () => {
     const writes = countWrites(db);
 
     await runEffect(
-      service.patchGroup(request(headers), tenant.id, group.id, {
+      service.saveGroup(request(headers), tenant.id, group.id, {
         name: "Platform",
         notes: "Owned by IT",
         expectedUpdatedAt: loaded.updatedAt,
@@ -5473,11 +5498,13 @@ describe("enterprise service APNs", () => {
     const afterMetadata = { ...writes };
 
     await runEffect(
-      service.patchGroupMembers(request(headers), tenant.id, group.id, {
-        assign: { devices: [], policies: [], childGroups: [] },
-        unassign: { devices: [], policies: [], childGroups: [] },
-        exclude: { devices: [], users: [] },
-        unexclude: { devices: [], users: [] },
+      service.saveGroup(request(headers), tenant.id, group.id, {
+        membership: {
+          assign: { devices: [], policies: [], childGroups: [] },
+          unassign: { devices: [], policies: [], childGroups: [] },
+          exclude: { devices: [], users: [] },
+          unexclude: { devices: [], users: [] },
+        },
       }),
     );
 

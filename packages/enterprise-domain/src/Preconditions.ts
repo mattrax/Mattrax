@@ -16,16 +16,17 @@ import { Match } from "effect";
  *
  * ## Guarded mutations
  *
- * `patchPolicy`, `patchGroup`, `patchApplication` and `patchScript` replace
+ * `patchPolicy`, `saveGroup`, `saveApplication` and `patchScript` replace
  * administrator-authored fields (and, for policies, the configuration set), so
  * a write based on a stale read would silently lose the other edit. Each locks
  * the row, compares its `updatedAt`, then writes in the same transaction.
+ * The group and application saves also apply their membership/assignment
+ * deltas inside that transaction, so a stale save cannot half-apply.
  *
  * ## Deliberately unguarded
  *
- * The assignment, membership and settings endpoints
- * (`patchPolicyAssignments`, `patchGroupMembers`,
- * `patchApplicationAssignments`, `patchScriptAssignments`,
+ * The remaining assignment and settings endpoints
+ * (`patchPolicyAssignments`, `patchScriptAssignments`,
  * `patchScriptSettings`) send explicit per-target deltas rather than a whole
  * replacement set: inserts are idempotent (`ignore`/upsert), deletes name only
  * the targets the client is changing, and two different targets merge. They

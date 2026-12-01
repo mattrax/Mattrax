@@ -1159,8 +1159,8 @@ export function useDeviceScope(
   const addToGroup = useMutation(() => ({
     meta: { inlineError: true },
     mutationFn: (groupId: string) =>
-      scope.enterprise.patchGroupMembers(scope.tenantId, groupId, {
-        assign: { devices: [scope.deviceId!] },
+      scope.enterprise.saveGroup(scope.tenantId, groupId, {
+        membership: { assign: { devices: [scope.deviceId!] } },
       }),
     onMutate: (groupId) => {
       setMembershipBusyOverlay(true);
@@ -1208,8 +1208,8 @@ export function useDeviceScope(
   const removeFromGroup = useMutation(() => ({
     meta: { inlineError: true },
     mutationFn: (groupId: string) =>
-      scope.enterprise.patchGroupMembers(scope.tenantId, groupId, {
-        unassign: { devices: [scope.deviceId!] },
+      scope.enterprise.saveGroup(scope.tenantId, groupId, {
+        membership: { unassign: { devices: [scope.deviceId!] } },
       }),
     onMutate: (groupId) => {
       setMembershipBusyOverlay(true);
