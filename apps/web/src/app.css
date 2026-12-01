@@ -76,6 +76,28 @@ body {
     color-mix(in oklab, var(--enrollment-brand, var(--brand-solid)) 12%, transparent),
     transparent
   );
+  padding-top: calc(1.5rem + env(safe-area-inset-top));
+  padding-right: calc(1rem + env(safe-area-inset-right));
+  padding-bottom: calc(1.5rem + env(safe-area-inset-bottom));
+  padding-left: calc(1rem + env(safe-area-inset-left));
+}
+
+@media (min-width: 640px) {
+  .enrollment-page {
+    padding-top: calc(2.5rem + env(safe-area-inset-top));
+    padding-right: calc(1.5rem + env(safe-area-inset-right));
+    padding-bottom: calc(2.5rem + env(safe-area-inset-bottom));
+    padding-left: calc(1.5rem + env(safe-area-inset-left));
+  }
+}
+
+/* Public pages share `viewport-fit=cover` with the dashboard, so their shell
+   must keep the same notch and home-indicator clearance. */
+.public-safe-area {
+  padding-top: env(safe-area-inset-top);
+  padding-right: env(safe-area-inset-right);
+  padding-bottom: env(safe-area-inset-bottom);
+  padding-left: env(safe-area-inset-left);
 }
 
 .enrollment-page :where(input, select) {

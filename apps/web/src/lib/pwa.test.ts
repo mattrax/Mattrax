@@ -63,6 +63,13 @@ describe("PWA metadata", () => {
     }
   });
 
+  it("never deletes another app's service-worker caches", () => {
+    const worker = readFileSync(join(publicDirectory, "sw.js"), "utf8");
+
+    expect(worker).toContain('key.startsWith("mattrax-")');
+    expect(worker).not.toMatch(/keys\.filter\(\(key\) => key !== CACHE\)/);
+  });
+
   it("matches the startup media query to the image orientation", () => {
     const portrait = APPLE_STARTUP_IMAGES.find((image) => image.href.endsWith("-portrait.png"))!;
     const landscape = APPLE_STARTUP_IMAGES.find((image) => image.href.endsWith("-landscape.png"))!;

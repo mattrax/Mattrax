@@ -125,7 +125,7 @@ export default function App() {
 
       // The offline shell only needs to exist in production; a worker in dev
       // would cache the offline document across fast refreshes.
-      if (import.meta.env.PROD) registerServiceWorker();
+      if (import.meta.env.PROD) void registerServiceWorker();
     }
   });
 

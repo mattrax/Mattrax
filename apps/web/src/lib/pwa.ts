@@ -74,13 +74,18 @@ export const appleStartupMedia = (image: AppleStartupImage): string => {
  * Register the offline shell in production browsers. Unsupported browsers and
  * failures are ignored: installability does not depend on the worker.
  */
-export function registerServiceWorker(): boolean {
+export async function registerServiceWorker(): Promise<boolean> {
   if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return false;
 
   try {
-    void navigator.serviceWorker.register("/sw.js", { scope: "/" });
+    await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+
     return true;
-  } catch {
+  } catch (error) {
+    // Installability and the app shell do not depend on the worker; report the
+    // failure without turning a successful page load into an error.
+    console.warn("[pwa] service worker registration failed", error);
+
     return false;
   }
 }
