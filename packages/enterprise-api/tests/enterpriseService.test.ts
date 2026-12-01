@@ -5110,6 +5110,138 @@ describe("enterprise service APNs", () => {
     expect(pushes.length).toBe(beforeDelete + 2);
   });
 
+  /** Count write builders so a test can prove a path skipped recomputation. */
+  const countWrites = (db: any) => {
+    const counts = { insert: 0, update: 0, delete: 0 };
+
+    for (const operation of ["insert", "update", "delete"] as const) {
+      const original = db[operation].bind(db);
+      db[operation] = (...args: any[]) => {
+        counts[operation] += 1;
+
+        return original(...args);
+      };
+    }
+
+    return counts;
+  };
+
+  it("does not snapshot or wake devices for a policy metadata edit", async () => {
+    const { apns, pushes } = makeFakeApns();
+    const { db, service, headers } = await makeContext({ apns });
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    await seedCertificate(db, tenant.id);
+    await seedDevice(db, tenant.id, "device-1");
+
+    const policy = await runEffect(
+      service.createPolicy(request(headers), tenant.id, { name: "Baseline" }),
+    );
+
+    await runEffect(
+      service.createGroup(request(headers), tenant.id, {
+        name: "Engineering",
+        devices: ["device-1"],
+        policies: [policy.id],
+      }),
+    );
+
+    const deployments = db.store.policy_deployment.length;
+    const pushed = pushes.length;
+
+    const loaded = await runEffect(service.getPolicy(request(headers), tenant.id, policy.id));
+
+    await runEffect(
+      service.patchPolicy(request(headers), tenant.id, policy.id, {
+        name: "Baseline (renamed)",
+        notes: "Renewal notes",
+        expectedUpdatedAt: loaded.updatedAt,
+      }),
+    );
+
+    // Labels are not executable configuration: no deployment version and no
+    // device wake-up.
+    expect(pushes).toHaveLength(pushed);
+    expect(db.store.policy_deployment).toHaveLength(deployments);
+
+    const reloaded = await runEffect(service.getPolicy(request(headers), tenant.id, policy.id));
+
+    await runEffect(
+      service.patchPolicy(request(headers), tenant.id, policy.id, {
+        configurations: { "mttx.apple.device": { camera: true } },
+        expectedUpdatedAt: reloaded.updatedAt,
+      }),
+    );
+
+    // A real configuration change still snapshots and delivers.
+    expect(db.store.policy_deployment).toHaveLength(deployments + 1);
+    expect(pushes).toHaveLength(pushed + 1);
+  });
+
+  it("does not recompute membership for group metadata or empty member patches", async () => {
+    const { apns, pushes } = makeFakeApns();
+    const { db, service, headers } = await makeContext({ apns });
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    await seedCertificate(db, tenant.id);
+    await seedDevice(db, tenant.id, "device-1");
+
+    const policy = await runEffect(
+      service.createPolicy(request(headers), tenant.id, { name: "Baseline" }),
+    );
+
+    const group = await runEffect(
+      service.createGroup(request(headers), tenant.id, {
+        name: "Engineering",
+        devices: ["device-1"],
+        policies: [policy.id],
+      }),
+    );
+
+    const pushed = pushes.length;
+    const memberships = db.store.group_device.length;
+
+    const loaded = await runEffect(service.getGroup(request(headers), tenant.id, group.id));
+    const writes = countWrites(db);
+
+    await runEffect(
+      service.patchGroup(request(headers), tenant.id, group.id, {
+        name: "Platform",
+        notes: "Owned by IT",
+        expectedUpdatedAt: loaded.updatedAt,
+      }),
+    );
+
+    // The group row and its audit entry are the only writes; the inheritance
+    // refresh would otherwise delete (or re-add) every inherited row.
+    expect(writes.delete).toBe(0);
+    expect(pushes).toHaveLength(pushed);
+    expect(db.store.group_device).toHaveLength(memberships);
+
+    const afterMetadata = { ...writes };
+
+    await runEffect(
+      service.patchGroupMembers(request(headers), tenant.id, group.id, {
+        assign: { devices: [], policies: [], childGroups: [] },
+        unassign: { devices: [], policies: [], childGroups: [] },
+        exclude: { devices: [], users: [] },
+        unexclude: { devices: [], users: [] },
+      }),
+    );
+
+    // An empty membership patch settles before the propagation tail.
+    expect(writes.insert).toBe(afterMetadata.insert);
+    expect(writes.update).toBe(afterMetadata.update);
+    expect(writes.delete).toBe(afterMetadata.delete);
+    expect(pushes).toHaveLength(pushed);
+  });
+
   it("records APNs outcomes, classifies invalid tokens and resets failures", async () => {
     let mode: "ok" | "fail" | "invalid" = "ok";
 

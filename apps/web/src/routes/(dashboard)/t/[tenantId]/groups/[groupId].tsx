@@ -373,22 +373,33 @@ export default function GroupDetailPage() {
       const nextExcludedDevices = [...excludedDeviceIds()];
       const nextExcludedUsers = [...excludedUserIds()];
 
-      if (
-        name() !== row()?.name ||
-        notes() !== (row()?.notes ?? "") ||
-        kindChanged() ||
-        directoryChanged() ||
-        rulesChanged()
-      )
+      // Send only the header fields that changed. A notes-only save is
+      // metadata, so it must not carry kind/rules/directory and make the
+      // server re-derive this group's membership.
+      const header: {
+        name?: string;
+        notes?: string | null;
+        kind?: DynamicGroupKind;
+        rules?: DynamicGroupRules | null;
+        directoryGroupId?: string | null;
+      } = {};
+
+      if (name() !== row()?.name) header.name = name();
+      if (notes() !== (row()?.notes ?? "")) header.notes = notes() || null;
+      if (kindChanged()) {
+        header.kind = kind();
+        header.rules = kind() === "dynamic" ? rules() : null;
+      } else if (rulesChanged()) {
+        header.rules = kind() === "dynamic" ? rules() : null;
+      }
+      if (directoryChanged()) header.directoryGroupId = directoryGroupId();
+
+      if (Object.keys(header).length > 0)
         await enterprise.patchGroup(params.tenantId, params.groupId, {
-          name: name(),
-          notes: notes() || null,
-          kind: kind(),
-          rules: kind() === "dynamic" ? rules() : null,
-          directoryGroupId: directoryGroupId(),
+          ...header,
           expectedUpdatedAt: guard.expectedUpdatedAt(),
         });
-      await enterprise.patchGroupMembers(params.tenantId, params.groupId, {
+      const membership = {
         assign: {
           devices: nextDevices.filter((id) => !oldDevices.includes(id)),
           policies: [...nextPolicies].flatMap(([id, mode]) =>
@@ -409,7 +420,19 @@ export default function GroupDetailPage() {
           devices: oldExcludedDevices.filter((id) => !nextExcludedDevices.includes(id)),
           users: oldExcludedUsers.filter((id) => !nextExcludedUsers.includes(id)),
         },
-      });
+      };
+
+      // The membership endpoint recomputes the graph and wakes devices, so an
+      // empty patch must never be sent.
+      if (
+        [
+          ...Object.values(membership.assign),
+          ...Object.values(membership.unassign),
+          ...Object.values(membership.exclude),
+          ...Object.values(membership.unexclude),
+        ].some((list) => list.length > 0)
+      )
+        await enterprise.patchGroupMembers(params.tenantId, params.groupId, membership);
     },
     onMutate: async () => {
       const nextDevices = membershipMode() === "manual" ? deviceIds() : undefined;
