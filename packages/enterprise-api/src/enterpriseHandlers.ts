@@ -1,6 +1,38 @@
 import {
+  AccountId,
+  ApnsPrivateKeyJwk,
+  ApplicationId,
+  ApplicationUninstallId,
+  ApprovalId,
+  ArchiveId,
+  AttributeId,
+  AuditId,
+  CommandId,
+  DashboardId,
+  DeploymentId,
+  DeviceId,
+  EnrollmentId,
+  GroupId,
+  InstallerId,
+  InvitationId,
+  MemberId,
+  PolicyId,
+  PreRegistrationId,
+  ReportId,
+  RequestId,
+  RevisionId,
+  RoleId,
+  TenantId,
+  TokenId,
+  TransferId,
+  ViewId,
+  WebhookId,
+  WidgetId,
+} from "@mattrax/crypto";
+import {
   Cause,
   Context,
+  Data,
   Effect,
   Exit,
   Match,
@@ -15,25 +47,10 @@ import { HttpServerResponse } from "effect/http";
 import { HttpApiSchema } from "effect/http-api";
 import { catchCausePreservingInterrupts } from "./errorBoundary.js";
 import { preconditionFailure, preconditionFromRequest } from "./preconditions.js";
-import {
-  assertResourceScope,
-  assertResourcesScope,
-  assertTagsAssignable,
-  assertTenantWideRead,
-  auditScopeCondition,
-  copyResourceTags,
-  deleteResourceTags,
-  resourceInScope,
-  scopeAllowlist,
-  scopeCondition,
-  scopedResourceIds,
-  scopeResourceWritePermission,
-  tagNewResource,
-} from "./scope.js";
-import type { ScopeContext } from "./scope.js";
 import type {
+  EnterpriseServiceFactoryContract,
+  EnterpriseServiceResults,
   enterpriseAccountApi,
-  enterpriseAdminApi,
   enterpriseCutoverApi,
   enterpriseAdeApi,
   enterpriseDashboardApi,
@@ -45,7 +62,6 @@ import type {
   enterpriseSoftwareCatalogueApi,
   enterpriseWindowsApi,
   enterpriseApprovalApi,
-  enterpriseScopeTagApi,
   fleetMigrationApi,
   restrictedSoftwareAgentApi,
   restrictedSoftwareApi,
@@ -72,6 +88,7 @@ import {
   BUILT_IN_ROLE_PERMISSIONS,
   BUILT_IN_ROLE_LABELS,
   BUILT_IN_TENANT_ROLES,
+  OWNER_ONLY_PERMISSIONS,
   hasPermission,
   isBuiltInTenantRole,
   EnterpriseLastTenantAccount,
@@ -82,6 +99,7 @@ import {
   EnterpriseTenantHasMembers,
   EnterpriseTenantTeardownFailed,
   EnterpriseUpstreamError,
+  enterpriseErrorStatus,
   APPROVAL_ACTION_LABELS,
   APPROVAL_ACTIONS,
   APPROVAL_BREAK_GLASS_HEADER,
@@ -106,11 +124,6 @@ import {
   hasAnyWritePermission,
   hasUnrestrictedCredential,
   PERMISSIONS,
-  SCOPE_TAG_DESCRIPTION_MAX,
-  SCOPE_TAG_LIMIT,
-  SCOPE_TAG_NAME_MAX,
-  normalizeScopeTagIds,
-  parseScopeTagResourceIds,
   EnterpriseUnauthorized,
   EnterpriseService,
   enterpriseApi,
@@ -126,7 +139,6 @@ import {
   policyApplicationKey,
   normalizeBrandColor,
   resolveTenantBranding,
-  isWebhookUrlAllowed,
   validateTenantBranding,
   dynamicGroupRulesProblem,
   dynamicGroupRuleGroupIds,
@@ -135,6 +147,7 @@ import {
   isConfirmedMacOsDevice,
   DEVICE_SECURITY_INFO_STALE_AFTER_DAYS,
   defaultOverviewWidgets,
+  DirectorySyncCounts,
   DASHBOARD_REPORTS_PER_DASHBOARD,
   defaultErrorCode,
   applicationsInventoryStale,
@@ -221,10 +234,6 @@ import {
   osPolicyPlatformForDevice,
   osPolicyRuleFromRow,
   unsupportedAppleOsPolicyFamily,
-  isEnvManagedSuperadmin,
-  isSuperadmin,
-  normalizeAdminAccountsQuery,
-  superadminSource,
   DEFAULT_STOREFRONT_REGION,
   normaliseStorefrontRegion,
   resolveApplicationStoreId,
@@ -232,6 +241,9 @@ import {
   APPLICATION_UNINSTALL_DEADLINE_MS,
   sameApplicationBundle,
 } from "@mattrax/enterprise-domain";
+import { DEVICE_HANDOVER_SECRET_KINDS } from "@mattrax/enterprise-domain";
+import type { DeviceHandoverSecretKind } from "@mattrax/enterprise-domain";
+import type { HeaderRecord } from "@mattrax/enterprise-domain";
 import type {
   AttributeSource,
   DevicePreRegistrationImportResponse,
@@ -240,7 +252,6 @@ import type {
   DevicePreRegistrationImportRow,
   TenantImportRequest,
   TenantImportResponse,
-  ScopeTagResourceType,
   DashboardQueryBatchRequest,
   StepUpAction,
   ApprovalAction,
@@ -265,11 +276,12 @@ import type {
   OsPolicyPlatform,
   OsPolicyRule,
   UpdateTenantOsPolicyEntry,
-  AdminAccountInfo,
-  AdminAccountMembership,
   CatalogueSearchQuery,
-  AddCatalogueTitleRequest,
   CatalogueAddition,
+  EnterpriseApiMethod,
+  EnterpriseAuthUser,
+  MeResponse,
+  TenantInfo,
 } from "@mattrax/enterprise-domain";
 import { restrictedSoftwareAgentResultRejection } from "@mattrax/enterprise-domain";
 import {
@@ -292,6 +304,7 @@ import {
 import { derivePolicyDelivery, resolvePolicyScopes } from "./policyList.js";
 import { resolvePolicyDeployment } from "./policyDeployment.js";
 import {
+  assertTenantOwnsIds,
   authCredentials,
   authIdentifiers,
   authPending,
@@ -315,7 +328,7 @@ import {
   WINDOWS_FAILURE_RETENTION_DAYS,
 } from "@mattrax/enterprise-core";
 import type { PlanLimitsConfig, WindowsFailureRow } from "@mattrax/enterprise-core";
-import type { HttpClient } from "effect/http";
+import { HttpClient } from "effect/http";
 import type { SoftwareUpdateCache } from "@mattrax/enterprise-backend";
 import {
   and,
@@ -353,6 +366,7 @@ import {
   COMMAND_EXPIRED_DETAIL,
   RECONCILED_RESULT_STATUS,
   CATALOGUE_APPLICATION_ASSET_KIND,
+  WebhookDeliveryConfig,
   WebhookPayload,
   applePasswordHash,
   assignedDeviceIdsForApplication,
@@ -389,11 +403,12 @@ import {
   syncDynamicGroupsForDevice,
   syncGroupInheritance,
   toWebhookEndpointInfo,
+  webhookDeliveryConfig,
   webhookEventForAuditAction,
   webhookSecretPrefix,
   writeSystemAudit,
 } from "@mattrax/mdm-core";
-import type { CommandPayload } from "@mattrax/mdm-core";
+import type { BackgroundDeliveryService, CommandPayload } from "@mattrax/mdm-core";
 import {
   certificateDeviceIdsFor,
   createWindowsTenantToken,
@@ -441,6 +456,7 @@ import {
   validateConfiguration,
 } from "@mattrax/mdm-apple";
 import { parseCertificateConfigurationKind } from "@mattrax/enterprise-domain";
+import type { ApnsIdentityStatus } from "@mattrax/enterprise-domain";
 import { serializePlist } from "@mattrax/plist";
 import {
   appleByodBlockers,
@@ -448,6 +464,7 @@ import {
   appleByodDocumentJson,
   normalizeAppleByodDomain,
 } from "./appleByodDocument.js";
+import { probeAppleByodDiscovery } from "./appleByod.js";
 import { certificateDer } from "@mattrax/scep";
 import { extractMobileconfigPlist, parseMobileconfigPreview } from "@mattrax/enterprise-backend";
 import { parseStoredCredentialScopes } from "@mattrax/enterprise-backend";
@@ -458,13 +475,16 @@ import type { ApnsService } from "@mattrax/apns";
 import {
   NoopPushTransport,
   buildApnsCsr,
+  createApnsCsrDer,
   generateApnsKeyPair,
   importApnsKeyJwk,
   makeApnsService,
   validateApnsCertificate,
+  verifyApnsCsrSignature,
 } from "@mattrax/apns";
 import {
   Crypto,
+  arrayBufferToBase64,
   exportPrivateKeyJwk,
   openSecret,
   sealSecret,
@@ -495,14 +515,16 @@ import {
 import type { DeviceActivitySourceKeyset } from "@mattrax/enterprise-backend";
 import {
   clearTenantAccountDirectoryState,
+  descriptorForMethod,
   hasOwnerRole,
   isBuiltInOwnerMember,
-  isUnscopedMember,
   normalizePermissions,
   loadTenantAccess,
   permissionForMethod,
   RequiredPermission,
   resolveTenantRoleFrom,
+  tenantIdForDispatch,
+  UNMAPPED_METHOD_PERMISSION,
 } from "@mattrax/enterprise-identity";
 import {
   directoryProviderRegistry,
@@ -619,12 +641,14 @@ import {
   normalizeAuditSearchQuery,
 } from "@mattrax/enterprise-backend";
 import type { AuditExportEntry, AuditSearchFilters } from "@mattrax/enterprise-backend";
+import type { AuditActorType, AuditCategory, AuditProtocol } from "@mattrax/enterprise-domain";
 import {
   compareInstallerPreference,
   installerSkipReason,
   selectInstaller,
 } from "@mattrax/enterprise-domain";
 import type { BillingOperations } from "@mattrax/enterprise-billing";
+import type { ApnsIdentityClient } from "@mattrax/enterprise-billing";
 import {
   listWebhookDeliveries as listStoredWebhookDeliveries,
   loadWebhookDelivery as loadStoredWebhookDelivery,
@@ -642,6 +666,7 @@ import {
 import {
   approveAccountRecovery as approveRecoveryRequest,
   createRecoveryLimiter,
+  RECOVERY_EMAIL_UNAVAILABLE_MESSAGE,
   RECOVERY_REQUEST_LIMIT,
   RECOVERY_WINDOW_MILLIS,
   requestAccountRecovery as startRecoveryRequest,
@@ -701,6 +726,7 @@ import {
   loadCredentialHealth,
 } from "@mattrax/enterprise-backend";
 import { loadScepCaState } from "@mattrax/enterprise-backend";
+import { makeAbmStore, makeVppStore } from "@mattrax/enterprise-backend";
 import type { ScepCaState } from "@mattrax/enterprise-backend";
 import {
   listTenantBackups as listTenantBackupRuns,
@@ -711,7 +737,11 @@ import {
 } from "@mattrax/enterprise-backend";
 import { teardownTenant, TenantTeardownStepFailed } from "@mattrax/enterprise-backend";
 import type { DeviceUnenrollSummary, UnreachableDevice } from "@mattrax/enterprise-backend";
-import { restoreTenantFromBackup } from "@mattrax/enterprise-backend";
+import {
+  restoreTenantFromBackup,
+  restoreTenantFromUploadedBundle,
+  validateTenantRestoreBundle,
+} from "@mattrax/enterprise-backend";
 import {
   isMsiInstaller,
   isMsiProductCode,
@@ -728,6 +758,7 @@ import {
   TenantCutoverError,
 } from "@mattrax/enterprise-backend";
 import type { CutoverTarget } from "@mattrax/enterprise-backend";
+import { AzureGraph } from "@mattrax/azure-graph";
 import type { AzureGraphService } from "@mattrax/azure-graph";
 import {
   appleInstallAssetExpiresAt,
@@ -756,12 +787,11 @@ import {
 } from "@mattrax/enterprise-backend";
 import {
   R2Storage,
-  R2StorageLive,
   base64ToBytes,
   bytesToBase64,
   storageSha256Hex as sha256Hex,
 } from "@mattrax/enterprise-backend";
-import type { R2Bucket, TenantRestoreError } from "@mattrax/enterprise-backend";
+import type { TenantRestoreError } from "@mattrax/enterprise-backend";
 import type {
   EnterpriseConfiguration,
   EnterpriseDb,
@@ -804,10 +834,7 @@ const {
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
 /** Read one header from either a `Headers` instance or a plain record. */
-const headerValue = (
-  headers: Headers | Readonly<Record<string, string | string[] | undefined>>,
-  name: string,
-): string | undefined => {
+const headerValue = (headers: Headers | HeaderRecord, name: string): string | undefined => {
   if (headers instanceof Headers) return headers.get(name)?.trim() || undefined;
 
   const value = headers[name] ?? headers[name.toLowerCase()];
@@ -843,119 +870,186 @@ export class EnterpriseAnalyticsService extends Context.Service<
   EnterpriseAnalytics
 >()("@mattrax/enterprise-backend/EnterpriseAnalytics") {}
 
-export type EnterpriseHandlersConfig = {
+/** Which deployment assembled this service. Test mode keeps optional secrets. */
+export type EnterpriseDeploymentMode = "hosted" | "self-hosted" | "test";
+
+export type EnterpriseDeploymentConfig = {
+  readonly mode: EnterpriseDeploymentMode;
   readonly origin: string;
-  /** True on Mattrax Cloud, where per-tenant custom hostnames do not exist yet. */
-  readonly hosted?: boolean;
-  /** Deployment branding for account email sent before a tenant exists. */
-  readonly branding?: OnboardingEmailBranding | null;
+};
+
+export type EnterpriseDatabaseConfig = {
+  readonly db: EnterpriseDb;
+  readonly schema: EnterpriseSchema;
+};
+
+export type EnterpriseAuthConfig =
+  | {
+      readonly mode: "test";
+      readonly service: EnterpriseAuth["Service"];
+      readonly secret?: string;
+    }
+  | {
+      readonly mode: "hosted" | "self-hosted";
+      readonly service: EnterpriseAuth["Service"];
+      readonly secret: string;
+    };
+
+export type EnterpriseStorageConfig = {
+  readonly r2: R2["Service"];
+};
+
+export type EnterpriseBillingConfig = {
   /**
    * Customer-facing billing implementation. Hosted Cloud and self-hosted
    * deployments both forward to the services deployment; a deployment with no
-   * billing configured gets a handler that fails loudly instead of at boot.
+   * billing configured falls back to local operators that fail loudly.
    */
-  readonly billing?: BillingOperations;
-  readonly storage: R2Bucket;
-  /** Effect-native storage port. The Promise bucket remains for legacy helpers. */
-  readonly r2?: R2["Service"];
-  /** Layer-owned operational error detail. */
-  readonly errorDiagnostics?: EnterpriseErrorDiagnostics["Service"];
-  /** Application secret used to seal/unseal APNs private keys. */
-  readonly authSecret?: string;
-  /** Microsoft Graph client used by directory sync and Autopilot (optional). */
-  readonly azureGraph?: AzureGraphService;
-  /**
-   * Deployment-wide Google Workspace service account. Tenants may instead
-   * store their own sealed key; this is the fallback and is never returned.
-   */
-  readonly googleWorkspace?: GoogleWorkspaceCredentials;
-  /** Public Entra app client id, exposed only to build the admin consent URL. */
-  readonly azureClientId?: string;
-  /**
-   * Overall deadline for revoking Entra consent during an unlink. Defaults to
-   * 20s so a throttled Graph cannot hold the committed unlink response open.
-   */
-  readonly entraConsentRevocationTimeoutMs?: number;
-  /** Federated WSTEP state shown in Settings → Management. */
-  readonly windowsFederated?: {
-    readonly audience?: string;
-    readonly authServiceUrl?: (tenantId: string) => string;
-  };
-  /** Apple MDM vendor certificate/key used to sign APNs CSRs (optional). */
-  readonly cloudAppleVendorCert?: string;
-  readonly cloudAppleVendorKey?: string;
-  /** Push transport. Defaults to a no-op transport when omitted (tests). */
-  readonly apns?: ApnsService.Service;
-  /** Google Android Enterprise delivery config; omitted when unconfigured. */
-  readonly android?: AndroidDeliveryConfig;
-  /** ABM/VPP outbound client overrides (tests use an injected fetch). */
-  readonly appleApi?: AppleApiConfig;
-  /** Typed catalogue lookup port; defaults to the bounded iTunes client. */
-  readonly applicationStore?: ApplicationStoreService["Service"];
-  /**
-   * Deployment-owned platform operators, parsed from `MATTRAX_SUPERADMINS`.
-   * Normalised, case-insensitive addresses; empty when unconfigured.
-   */
-  readonly superadmins?: ReadonlyArray<string>;
-  /** Injected fetch for outbound webhook deliveries (tests). */
-  readonly webhookFetch?: typeof globalThis.fetch;
-  /** Per-attempt webhook delivery deadline. Defaults to 5s. */
-  readonly webhookTimeoutMs?: number;
+  readonly operations?: BillingOperations;
   /**
    * Deployment plan catalogue parsed from `MATTRAX_PLAN_LIMITS`. Omit it (or
    * leave it unconfigured) to keep every plan unlimited.
    */
   readonly planLimits?: PlanLimitsConfig;
+};
+
+export type EnterpriseAppleConfig = {
+  /** Apple MDM vendor certificate/key used to sign APNs CSRs (optional). */
+  readonly cloudAppleVendorCert?: string;
+  readonly cloudAppleVendorKey?: string;
   /**
-   * Windows failure-history retention window used by the delivery panel.
-   * Defaults to `WINDOWS_FAILURE_RETENTION_DAYS`; `0` keeps history forever.
-   * Maintenance must be configured with the same value.
+   * Vendor signing for self-hosted deployments. When present, a CSR is signed
+   * by the services deployment instead of a local vendor key.
    */
-  readonly windowsFailureRetentionDays?: number;
-  /** Test/deployment override for the diagnostic archive byte cap. */
-  readonly windowsDiagnosticsMaxBytes?: number;
+  readonly apnsIdentity?: ApnsIdentityClient;
+  /** Push transport. Defaults to a no-op transport when omitted (tests). */
+  readonly apns?: ApnsService.Service;
+  /**
+   * Host-owned delivery queue for APNs fan-outs. Omit it on Workers and in
+   * tests to deliver inline; the Node process supplies its process-lifetime
+   * queue so bulk actions return before every device is contacted.
+   */
+  readonly backgroundDelivery?: BackgroundDeliveryService;
+  /** Google Android Enterprise delivery config; omitted when unconfigured. */
+  readonly android?: AndroidDeliveryConfig;
+  /** ABM/VPP outbound client overrides (tests use an injected fetch). */
+  readonly appleApi?: AppleApiConfig;
   /**
    * Deployment identity used to CMS-sign Apple enrollment profile downloads.
    * This is an explicit self-hosted override. When it is omitted, each tenant's
    * own SCEP CA signs the download (bootstrapped on first use).
    */
-  readonly appleProfileSigning?: AppleProfileSigningConfig;
-  /** Optional static analytics sink; the API supplies a request-scoped one. */
-  readonly analytics?: EnterpriseAnalytics;
+  readonly profileSigning?: AppleProfileSigningConfig;
+  /**
+   * Lifetime of the bearer SCEP challenge embedded in an Apple enrollment
+   * profile, in seconds. Defaults to one hour and is bounded to a day.
+   */
+  readonly enrollmentProfileTtlSeconds?: number;
+};
+
+export type EnterpriseWindowsConfig = {
+  /** Federated WSTEP state shown in Settings → Management. */
+  readonly federated?: {
+    readonly audience?: string;
+    readonly authServiceUrl?: (tenantId: string) => string;
+  };
+  /**
+   * Windows failure-history retention window used by the delivery panel.
+   * Defaults to `WINDOWS_FAILURE_RETENTION_DAYS`; `0` keeps history forever.
+   */
+  readonly failureRetentionDays?: number;
+  /** Test/deployment override for the diagnostic archive byte cap. */
+  readonly diagnosticsMaxBytes?: number;
+};
+
+export type EnterpriseSoftwareUpdatesConfig = {
+  /**
+   * macOS update feed. SOFA publishes the latest releases and security
+   * releases per major version. A deployment without outbound access can
+   * disable the check; every macOS device then reads `unknown`.
+   */
+  readonly feedUrl?: string;
+  /** How long a cached feed is reused. Defaults to six hours. */
+  readonly cacheTtlMs?: number;
+  /** How long a failed refresh is remembered before retrying. Defaults to 15 minutes. */
+  readonly retryMs?: number;
+  /** Deadline for one feed request. Defaults to five seconds. */
+  readonly timeoutMs?: number;
+  /** Current plus previous macOS majors to consider supported. Defaults to 3. */
+  readonly supportedMajors?: number;
+  /** Disable the feed entirely (air-gapped deployments). */
+  readonly disabled?: boolean;
+  /** Injectable Effect client for the SOFA feed. */
+  readonly httpClient?: HttpClient.HttpClient;
+  /** Layer-owned refresh coalescing and failure memory. */
+  readonly cache?: SoftwareUpdateCache["Service"];
+};
+
+export type EnterpriseEmailConfig = {
   /** Transactional email transport. Invitations are returned without email when omitted. */
-  readonly email?: EmailTransport;
+  readonly transport?: EmailTransport;
   /**
    * Verified sender address for invitation email. Must remain an allowed
    * Cloudflare Email sender; defaults to `hello@mattrax.cloud`.
    */
   readonly invitationFromEmail?: string;
+  /** Deployment branding for account email sent before a tenant exists. */
+  readonly branding?: OnboardingEmailBranding | null;
+};
+
+export type EnterpriseAnalyticsConfig = {
+  /** Optional static analytics sink; the API supplies a request-scoped one. */
+  readonly sink?: EnterpriseAnalytics;
+};
+
+export type EnterpriseDirectoryConfig = {
+  /** Microsoft Graph client used by directory sync and Autopilot (optional). */
+  readonly azureGraph?: AzureGraphService;
+  /** Public Entra app client id, exposed only to build the admin consent URL. */
+  readonly azureClientId?: string;
   /**
-   * Lifetime of the bearer SCEP challenge embedded in an Apple enrollment
-   * profile, in seconds. Defaults to one hour and is bounded to a day so a
-   * shared profile link cannot stay live indefinitely.
+   * Deployment-wide Google Workspace service account. Tenants may instead
+   * store their own sealed key; this is the fallback and is never returned.
    */
-  readonly enrollmentProfileTtlSeconds?: number;
+  readonly googleWorkspace?: GoogleWorkspaceCredentials;
   /**
-   * macOS update feed. SOFA publishes the latest releases and security
-   * releases per major version. A deployment without outbound access can
-   * disable the check; every macOS device then reads `unknown` rather than
-   * "up to date".
+   * Overall deadline for revoking Entra consent during an unlink. Defaults to
+   * 20s so a throttled Graph cannot hold the committed unlink response open.
    */
-  readonly softwareUpdateFeedUrl?: string;
-  /** How long a cached feed is reused. Defaults to six hours. */
-  readonly softwareUpdateCacheTtlMs?: number;
-  /** How long a failed refresh is remembered before retrying. Defaults to 15 minutes. */
-  readonly softwareUpdateRetryMs?: number;
-  /** Deadline for one feed request. Defaults to five seconds. */
-  readonly softwareUpdateTimeoutMs?: number;
-  /** Current plus previous macOS majors to consider supported. Defaults to 3. */
-  readonly softwareUpdateSupportedMajors?: number;
-  /** Disable the feed entirely (air-gapped deployments). */
-  readonly softwareUpdateDisabled?: boolean;
-  /** Injectable Effect client for the SOFA feed. */
-  readonly softwareUpdateHttpClient?: HttpClient.HttpClient;
-  /** Layer-owned refresh coalescing and failure memory. */
-  readonly softwareUpdateCache?: SoftwareUpdateCache["Service"];
+  readonly entraConsentRevocationTimeoutMs?: number;
+};
+
+export type EnterpriseApplicationsConfig = {
+  /** Typed catalogue lookup port; defaults to the bounded iTunes client. */
+  readonly applicationStore?: ApplicationStoreService["Service"];
+};
+
+export type EnterpriseOperationsConfig = {
+  /** Layer-owned operational error detail. */
+  readonly errorDiagnostics?: EnterpriseErrorDiagnostics["Service"];
+  /** Per-attempt webhook delivery deadline. Defaults to 5s. */
+  readonly webhookTimeoutMs?: number;
+};
+
+/**
+ * One deployment's service graph, grouped by concern. Required groups are the
+ * ones no request can run without (database, deployment, auth and storage);
+ * optional capabilities default to an empty group and pass through unchanged.
+ */
+export type EnterpriseRuntimeConfig = {
+  readonly deployment: EnterpriseDeploymentConfig;
+  readonly database: EnterpriseDatabaseConfig;
+  readonly auth: EnterpriseAuthConfig;
+  readonly storage: EnterpriseStorageConfig;
+  readonly billing?: EnterpriseBillingConfig;
+  readonly apple?: EnterpriseAppleConfig;
+  readonly windows?: EnterpriseWindowsConfig;
+  readonly softwareUpdates?: EnterpriseSoftwareUpdatesConfig;
+  readonly email?: EnterpriseEmailConfig;
+  readonly analytics?: EnterpriseAnalyticsConfig;
+  readonly directory?: EnterpriseDirectoryConfig;
+  readonly applications?: EnterpriseApplicationsConfig;
+  readonly operations?: EnterpriseOperationsConfig;
 };
 
 type ServiceFailure = Error | Schema.Json | null | undefined;
@@ -997,6 +1091,13 @@ const expectedClientTags = new Set([
 ]);
 
 const ErrorMessage = Schema.Struct({ message: Schema.String });
+
+/**
+ * Correlate an unexpected failure with its server log without putting the
+ * cause (SQL, provider payloads, PII) in the response. The same value is
+ * attached to the client error and the log line.
+ */
+const failureReference = () => "mtrx-" + crypto.randomUUID().replaceAll("-", "").slice(0, 12);
 
 const logServiceFailure = (
   error: ServiceFailure,
@@ -1050,13 +1151,18 @@ const mapServiceErrors = <A, E, R>(
       return Effect.flatMap(log, () => Effect.fail(error as E));
     }
 
+    const reference = failureReference();
     const internal = diagnostics.diagnose(
       new EnterpriseInternal({
-        message: "Something went wrong on our side. Try again shortly.",
+        // The schema deliberately carries only a message, so the correlation
+        // value travels with it. It names the log entry, never the cause.
+        message:
+          "Something went wrong on our side. Try again shortly. (Reference: " + reference + ")",
       }),
       {
         code: "internal_error",
         retryable: true,
+        reference,
         details: {
           cause: error instanceof Error ? error.message : String(error),
         },
@@ -1107,7 +1213,7 @@ const PRODUCT_EVENTS = {
   billingPortal: "billing_portal_opened",
   patchTenant: "tenant_updated",
   updateMe: "account_updated",
-} satisfies Record<string, string>;
+} satisfies Partial<Record<EnterpriseApiMethod, string>>;
 
 const PRODUCT_EVENT_BY_METHOD = new Map(Object.entries(PRODUCT_EVENTS));
 
@@ -1156,7 +1262,9 @@ type McpActivityDispatch = {
   readonly status: number;
 };
 
-type McpActivityObserver = (dispatch: McpActivityDispatch) => Effect.Effect<void>;
+type McpActivityObserver = (
+  dispatch: McpActivityDispatch,
+) => Effect.Effect<void, never, HttpClient.HttpClient>;
 
 const MCP_ACTIVITY_TOOL_MAX = 128;
 const MCP_ACTIVITY_METHOD_MAX = 16;
@@ -1191,43 +1299,64 @@ export const mcpActivityResponseStatus = (value: unknown): number => {
     : 200;
 };
 
-const mcpActivityErrorStatus = (error: unknown): number => {
+/** Report the HTTP status the endpoint declares for this typed failure. */
+export const mcpActivityErrorStatus = (error: unknown): number => {
   const tag = Schema.is(Schema.Struct({ _tag: Schema.String }))(error) ? error._tag : "";
 
-  switch (tag) {
-    case "EnterpriseBadRequest":
-      return 400;
-    case "EnterpriseUnauthorized":
-      return 401;
-    case "EnterpriseForbidden":
-    case "EnterprisePermissionDenied":
-    case "StepUpRequired":
-      return 403;
-    case "EnterpriseNotFound":
-      return 404;
-    case "EnterpriseConflict":
-    case "EnterpriseLastTenantAccount":
-    case "EnterpriseTenantHasMembers":
-    case "ApprovalRequired":
-      return 409;
-    case "EnterpriseNotConfigured":
-      return 503;
-    case "EnterpriseUpstreamError":
-    case "EnterpriseStripeError":
-      return 502;
-    default:
-      return 500;
-  }
+  return enterpriseErrorStatus(tag);
 };
 
-const wrapServiceErrors = <S extends object>(
+/**
+ * The proxy provides the deployment's R2 service to every method, so the
+ * returned service no longer asks its caller for one. Stripping that
+ * requirement here keeps `EnterpriseService` methods callable from a route
+ * without inventing a second request-scoped R2 dependency.
+ */
+/**
+ * Services the assembled app layer supplies around every handler. R2 is also
+ * provided by the proxy; HttpClient and Android delivery arrive through the
+ * request context. Stripping exactly these keeps a future method that reaches
+ * for `Db` or another service from compiling silently.
+ */
+type DeploymentServices = R2 | HttpClient.HttpClient | AndroidManagement;
+
+type WithoutDeploymentServices<S> = {
+  [K in keyof S]: S[K] extends (...args: infer P) => infer Result
+    ? Result extends Effect.Effect<infer A, infer E, infer R>
+      ? (...args: P) => Effect.Effect<A, E, Exclude<R, DeploymentServices>>
+      : S[K]
+    : S[K];
+};
+
+/**
+ * Wraps a service so each method dispatches with its descriptor's permission
+ * and tenant placement. Exported so tests can exercise methods outside the
+ * contract, including the fail-closed path for a name with no descriptor.
+ */
+export function wrapServiceErrors<S extends object>(
+  service: S,
+  permissions: boolean | undefined,
+  fallbackAnalytics: EnterpriseAnalytics | undefined,
+  diagnostics: EnterpriseErrorDiagnostics["Service"] | undefined,
+  observeMcpActivity: McpActivityObserver | undefined,
+  r2: R2["Service"],
+): WithoutDeploymentServices<S>;
+export function wrapServiceErrors<S extends object>(
+  service: S,
+  permissions?: boolean,
+  fallbackAnalytics?: EnterpriseAnalytics,
+  diagnostics?: EnterpriseErrorDiagnostics["Service"],
+  observeMcpActivity?: McpActivityObserver,
+): S;
+export function wrapServiceErrors<S extends object>(
   service: S,
   permissions = false,
   fallbackAnalytics?: EnterpriseAnalytics,
   diagnostics = makeEnterpriseErrorDiagnostics(),
   observeMcpActivity?: McpActivityObserver,
-): S =>
-  new Proxy(service, {
+  r2?: R2["Service"],
+): S | WithoutDeploymentServices<S> {
+  return new Proxy(service, {
     get(_target, property) {
       const value = Object.getOwnPropertyDescriptor(service, property)?.value;
 
@@ -1239,12 +1368,26 @@ const wrapServiceErrors = <S extends object>(
 
         if (!Effect.isEffect(result)) return result;
         const method = String(property);
-        const permission = permissions ? permissionForMethod(method) : undefined;
-        const tenantId = Schema.is(Schema.String)(args[1]) ? args[1] : undefined;
+        // The descriptor, not the argument's runtime type, says where this
+        // method's tenant id lives. Methods with no tenant (`"none"`) or one
+        // the handler resolves itself (`"manual"`) get no RequiredPermission.
+        const descriptor = permissions ? descriptorForMethod(method) : undefined;
+        // A name with no descriptor is unknown, not account-scoped: attach the
+        // unmapped permission so `requireTenant` denies it instead of falling
+        // back to coarse read/write access. Known methods attach their
+        // permission only when the descriptor yields a tenant for this
+        // invocation; account/public and "none"/"manual" placements have none.
+        const permission =
+          descriptor !== undefined
+            ? (descriptor.permission ?? undefined)
+            : permissions
+              ? UNMAPPED_METHOD_PERMISSION
+              : undefined;
+        const tenantId = descriptor ? tenantIdForDispatch(descriptor, args) : undefined;
         const startedAt = Date.now();
 
         const mapped =
-          permission && tenantId
+          permission !== undefined && (descriptor === undefined || tenantId !== undefined)
             ? Effect.provideService(result, RequiredPermission, {
                 permission,
                 method,
@@ -1329,23 +1472,75 @@ const wrapServiceErrors = <S extends object>(
           ),
         );
 
-        return mapServiceErrors(withAnalytics, diagnostics);
+        const withStorage =
+          r2 === undefined ? withAnalytics : withAnalytics.pipe(Effect.provideService(R2, r2));
+
+        return mapServiceErrors(withStorage, diagnostics);
       };
     },
   });
-
-type EnterpriseServiceConfig = EnterpriseHandlersConfig & {
-  readonly db: EnterpriseDb;
-  readonly schema: EnterpriseSchema;
-  readonly auth?: EnterpriseAuth["Service"];
-};
-
-type Dynamic = ReturnType<typeof JSON.parse>;
+}
 
 const notConfiguredBilling = () =>
-  new EnterpriseStripeError({
-    message: "Billing is not configured for this deployment.",
+  new EnterpriseNotConfigured({
+    message: "Billing is not configured for this deployment. Add Stripe credentials to enable it.",
   });
+
+/**
+ * Billing for a self-hosted deployment without Stripe. Every operation is a
+ * named span so local traces line up with the hosted implementations.
+ */
+export const makeLocalBillingOperations = ({
+  db,
+  planLimits,
+}: {
+  readonly db: EnterpriseDb;
+  readonly planLimits?: PlanLimitsConfig;
+}): BillingOperations => ({
+  summary: Effect.fn("BillingOperations.summary")(({ organizationId, accountId }) =>
+    Effect.gen(function* () {
+      const usage = yield* billingUsageForOrganization(db, organizationId, accountId);
+      const devices = yield* deviceLimitForOrganization({
+        db,
+        organizationId,
+        config: planLimits,
+      });
+      const tenants = yield* tenantLimitForAccount({ db, accountId, config: planLimits });
+
+      return {
+        plan: devices.plan,
+        billableDevices: usage.deviceCount,
+        deviceLimit: devices.limit,
+        tenantLimit: tenants.limit,
+        devicesUsed: usage.devicesUsed,
+        tenantsUsed: tenants.used,
+        overDeviceLimit: devices.overLimit,
+        overTenantLimit: tenants.overLimit,
+        limitsConfigured: Boolean(planLimits?.configured),
+        subscriptionId: null,
+        periodEnd: null,
+        cancelAtPeriodEnd: false,
+        configured: false,
+      };
+    }).pipe(
+      Effect.mapError(
+        () => new EnterpriseStripeError({ message: "Could not load billing details." }),
+      ),
+    ),
+  ),
+  portal: Effect.fn("BillingOperations.portal")(() => Effect.fail(notConfiguredBilling())),
+  checkout: Effect.fn("BillingOperations.checkout")(() => Effect.fail(notConfiguredBilling())),
+  // The billing page renders "invoices appear once connected" for this
+  // deployment, so an empty page is the correct answer; failing here makes the
+  // page's data read throw into the error boundary.
+  invoices: Effect.fn("BillingOperations.invoices")(() => Effect.succeed({ invoices: [] })),
+  reportUsage: Effect.fn("BillingOperations.reportUsage")(() => Effect.void),
+  renameTenant: Effect.fn("BillingOperations.renameTenant")(() => Effect.void),
+  preflightTenantDeletion: Effect.fn("BillingOperations.preflightTenantDeletion")(
+    () => Effect.void,
+  ),
+  cancelTenant: Effect.fn("BillingOperations.cancelTenant")(() => Effect.succeed("none" as const)),
+});
 
 const now = () => new Date();
 
@@ -1496,8 +1691,6 @@ const brandingOrFail = (body: BrandingPayload) =>
         : new EnterpriseBadRequest({ message: "Invalid tenant branding" }),
   });
 
-const id = () => crypto.randomUUID().replaceAll("-", "").slice(0, 24);
-
 const ok = { status: "ok" as const };
 
 /**
@@ -1609,18 +1802,6 @@ const safeFilename = (value: string) =>
  * rather than "every device_secret row" so a future kind cannot leave the
  * deployment until it is deliberately added here and covered by the docs.
  */
-const DEVICE_HANDOVER_SECRET_KINDS = [
-  "filevault_recovery_key",
-  "activation_lock_bypass_code",
-  "recovery_lock_password",
-  "local_admin_password",
-  "bootstrap_token",
-  /** A JSON array of escrowed BitLocker keys; the archive is passphrase-sealed. */
-  "bitlocker_recovery_key",
-] as const;
-
-type DeviceHandoverSecretKind = (typeof DEVICE_HANDOVER_SECRET_KINDS)[number];
-
 const DEVICE_HANDOVER_SECRET_LABELS: Record<DeviceHandoverSecretKind, string> = {
   filevault_recovery_key: "FileVault recovery key",
   activation_lock_bypass_code: "Activation Lock bypass code",
@@ -1652,16 +1833,29 @@ const WINDOWS_BITLOCKER_FORCE_SYNC_COOLDOWN_MS = 30_000;
 /** Keep the per-isolate force-refresh map bounded on long-lived Workers. */
 const WINDOWS_BITLOCKER_FORCE_SYNC_MAX_DEVICES = 1_000;
 
-type BoundedBody = {
-  readonly ok: boolean;
-  readonly bytes?: Uint8Array;
-  readonly reason?: "too_large" | "read_error";
-};
+/** A body larger than the handler's cap; the request is abandoned. */
+class RequestBodyTooLarge extends Data.TaggedError("RequestBodyTooLarge")<{
+  readonly limit: number;
+}> {}
+
+/** A body read that failed or exceeded its deadline, with the underlying cause. */
+class RequestBodyReadFailed extends Data.TaggedError("RequestBodyReadFailed")<{
+  readonly message: string;
+  readonly cause: unknown;
+}> {}
+
+/**
+ * A client may be slow, so the deadline is idle time between chunks rather
+ * than a total budget for a multi-megabyte upload.
+ */
+const REQUEST_BODY_IDLE_TIMEOUT_MS = 30_000;
 
 /**
  * Read a request body with a hard byte cap before allocating the full buffer.
  * The Effect request exposes a stream; a Web Request is read through its
- * ReadableStream. Both cancel on the first chunk that crosses the cap.
+ * ReadableStream. Both stop on the first chunk that crosses the cap, and a
+ * failed read or an idle client keeps its cause instead of becoming a
+ * sentinel.
  *
  * Peak retention is the capped chunks plus the final contiguous copy (about
  * 2x the cap). The cap stays well below the Worker request-body limit so this
@@ -1670,81 +1864,48 @@ type BoundedBody = {
 const readBoundedRequestBody = (
   request: HttpServerRequest | Request,
   limit: number,
-): Effect.Effect<BoundedBody, never> =>
+): Effect.Effect<Uint8Array, RequestBodyTooLarge | RequestBodyReadFailed> =>
   Effect.gen(function* () {
-    if (request instanceof Request) {
-      return yield* Effect.tryPromise(async (): Promise<BoundedBody> => {
-        const reader = request.body?.getReader();
+    const readFailure = (cause: unknown) =>
+      new RequestBodyReadFailed({ message: "Could not read the request body.", cause });
 
-        if (!reader) return { ok: false, reason: "read_error" };
-
-        const chunks: Array<Uint8Array> = [];
-        let total = 0;
-
-        try {
-          while (true) {
-            const { done, value } = await reader.read();
-
-            if (done) break;
-            if (!value) continue;
-            total += value.byteLength;
-
-            if (total > limit) {
-              await reader.cancel().catch(() => undefined);
-
-              return { ok: false, reason: "too_large" };
-            }
-
-            chunks.push(value);
-          }
-        } catch {
-          return { ok: false, reason: "read_error" };
-        } finally {
-          reader.releaseLock();
-        }
-
-        const bytes = new Uint8Array(total);
-        let offset = 0;
-
-        for (const chunk of chunks) {
-          bytes.set(chunk, offset);
-          offset += chunk.byteLength;
-        }
-
-        return { ok: true, bytes };
-      }).pipe(Effect.catch(() => Effect.succeed<BoundedBody>({ ok: false, reason: "read_error" })));
-    }
+    const stream: Stream.Stream<Uint8Array, RequestBodyReadFailed> =
+      request instanceof Request
+        ? request.body === null
+          ? Stream.fail(readFailure(new Error("The request has no body stream.")))
+          : Stream.fromReadableStream({
+              evaluate: () => request.body!,
+              onError: readFailure,
+            })
+        : request.stream.pipe(Stream.mapError(readFailure));
 
     const chunks: Array<Uint8Array> = [];
     let total = 0;
 
-    const tooLarge = { _tag: "WindowsUploadTooLarge" } as const;
-    const outcome = yield* request.stream.pipe(
-      Stream.runForEach((chunk) =>
+    const idleFailure = readFailure(
+      new Error(`No request body chunk arrived within ${REQUEST_BODY_IDLE_TIMEOUT_MS}ms.`),
+    );
+
+    yield* Stream.runForEach(
+      stream.pipe(
+        // Resets after every chunk, so a slow but progressing upload still
+        // succeeds while a stalled one fails with its cause.
+        Stream.timeoutOrElse({
+          duration: REQUEST_BODY_IDLE_TIMEOUT_MS,
+          orElse: () => Stream.fail(idleFailure),
+        }),
+      ),
+      (chunk) =>
         Effect.suspend(() => {
           total += chunk.byteLength;
 
-          if (total > limit) return Effect.fail(tooLarge);
+          if (total > limit) return Effect.fail(new RequestBodyTooLarge({ limit }));
 
           chunks.push(chunk);
 
           return Effect.void;
         }),
-      ),
-      Effect.as("ok" as const),
-      Effect.catch((error) =>
-        Effect.succeed(
-          typeof error === "object" &&
-            error !== null &&
-            "_tag" in error &&
-            error._tag === tooLarge._tag
-            ? ("too_large" as const)
-            : ("read_error" as const),
-        ),
-      ),
     );
-
-    if (outcome !== "ok") return { ok: false, reason: outcome };
 
     const bytes = new Uint8Array(total);
     let offset = 0;
@@ -1754,7 +1915,7 @@ const readBoundedRequestBody = (
       offset += chunk.byteLength;
     }
 
-    return { ok: true, bytes };
+    return bytes;
   });
 
 /**
@@ -1773,20 +1934,27 @@ const readMobileconfigPayload = (
 
     if (Number.isFinite(declared) && declared > MOBILECONFIG_REQUEST_MAX_BYTES) return null;
 
-    const body = yield* readBoundedRequestBody(request, MOBILECONFIG_REQUEST_MAX_BYTES);
+    const body = yield* readBoundedRequestBody(request, MOBILECONFIG_REQUEST_MAX_BYTES).pipe(
+      Effect.catchTag("RequestBodyTooLarge", () => Effect.succeed(null)),
+      Effect.catchTag("RequestBodyReadFailed", (error) =>
+        Effect.logWarning("Mobileconfig request body read failed", error).pipe(
+          Effect.andThen(
+            Effect.fail(
+              new EnterpriseBadRequest({
+                message: "Could not read the mobileconfig request body.",
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
 
-    if (!body.ok || !body.bytes) {
-      if (body.reason === "too_large") return null;
-
-      return yield* Effect.fail(
-        new EnterpriseBadRequest({ message: "Could not read the mobileconfig request body." }),
-      );
-    }
+    if (body === null) return null;
 
     let json: unknown;
 
     try {
-      json = JSON.parse(new TextDecoder().decode(body.bytes));
+      json = JSON.parse(new TextDecoder().decode(body));
     } catch {
       return yield* Effect.fail(
         new EnterpriseBadRequest({ message: "The mobileconfig request body must be valid JSON." }),
@@ -1909,6 +2077,33 @@ const capabilityText = (value: Schema.Json | undefined): string => {
 };
 
 /** Public audit row shape shared by list, search and export endpoints. */
+/**
+ * The audit row with the literal unions the wire schema declares. The stored
+ * columns are plain strings; unknown historical values fall back to the same
+ * defaults the reader already applied.
+ */
+type AuditEntryResult = Omit<AuditExportEntry, "category" | "actorType" | "protocol"> & {
+  readonly category: AuditCategory;
+  readonly actorType: AuditActorType;
+  readonly protocol: AuditProtocol | null;
+};
+
+const auditCategory = (value: string | undefined): AuditCategory =>
+  value === "mdm" || value === "system" ? value : "account";
+
+const auditProtocol = (value: string | null | undefined): AuditProtocol | null =>
+  value === "apple" || value === "win" || value === "android" ? value : null;
+
+const auditActorType = (
+  value: string | undefined,
+  actorAccountId: string | null | undefined,
+): AuditActorType =>
+  value === "account" || value === "system" || value === "api-token"
+    ? value
+    : actorAccountId
+      ? "account"
+      : "system";
+
 const auditEntry = (entry: {
   id: string;
   action: string;
@@ -1927,22 +2122,22 @@ const auditEntry = (entry: {
   protocol?: string | null;
   metadata?: unknown;
   createdAt: Date;
-}): AuditExportEntry => ({
+}): AuditEntryResult => ({
   id: entry.id,
   action: entry.action,
-  category: entry.category ?? "account",
+  category: auditCategory(entry.category),
   targetType: entry.targetType,
   targetId: entry.targetId,
   actorAccountId: entry.actorAccountId ?? null,
   actorEmail: entry.actorEmail ?? null,
-  actorType: entry.actorType ?? (entry.actorAccountId ? "account" : "system"),
+  actorType: auditActorType(entry.actorType, entry.actorAccountId),
   ip: entry.ip ?? null,
   userAgent: entry.userAgent ?? null,
   deviceId: entry.deviceId ?? null,
   deviceCertificateFingerprint: entry.deviceCertificateFingerprint ?? null,
   deviceCertificateSerial: entry.deviceCertificateSerial ?? null,
   principalId: entry.principalId ?? null,
-  protocol: entry.protocol ?? null,
+  protocol: auditProtocol(entry.protocol),
   // Object keys are not part of an audit read. Redacting here covers rows
   // written before the import/backup writers sanitised their metadata.
   metadata: Option.getOrNull(
@@ -2062,23 +2257,37 @@ const hashJson = (value: Schema.Json) =>
     ),
   );
 
+/** JSON object shape of a script write, minus the optimistic-concurrency field. */
+const ScriptWritePayload = Schema.Record(Schema.String, Schema.Json);
+
 /**
  * Canonical hash for a script write. Object key order must not change the
  * approval binding, and the optimistic-concurrency timestamp is not part of
  * the operation: the same logical edit sent twice must reuse one request.
+ *
+ * The payload is decoded rather than cast, so a shape change that the HTTP
+ * schema did not catch fails the approval request instead of silently changing
+ * the binding hash.
  */
-const scriptWritePayloadHash = (value: unknown) =>
-  Effect.promise(() => {
-    if (value !== null && typeof value === "object" && !Array.isArray(value)) {
-      const { expectedUpdatedAt: _expectedUpdatedAt, ...rest } = value as Record<
-        string,
-        Schema.Json
-      >;
+export const scriptWritePayloadHash = (
+  value: unknown,
+): Effect.Effect<string, EnterpriseBadRequest> =>
+  Effect.gen(function* () {
+    const payload = yield* Effect.try({
+      try: (): Schema.Json => {
+        if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+          const { expectedUpdatedAt: _expectedUpdatedAt, ...rest } =
+            Schema.decodeUnknownSync(ScriptWritePayload)(value);
 
-      return hashCanonicalJson(rest);
-    }
+          return rest;
+        }
 
-    return hashCanonicalJson(value as Schema.Json);
+        return Schema.decodeUnknownSync(Schema.Json)(value);
+      },
+      catch: () => new EnterpriseBadRequest({ message: "The script payload could not be hashed." }),
+    });
+
+    return yield* Effect.promise(() => hashCanonicalJson(payload));
   });
 
 const TENANT_ROLES = new Set(["owner", "admin", "member", "auditor"]);
@@ -2213,19 +2422,6 @@ type MemberJoinedAuditMetadata = {
 };
 
 /**
- * Permissions that stay with owners even when delegated. Custom roles may hold
- * them, but only an owner can create, edit or assign such a role. Every other
- * permission is itself a ceiling: an actor can only grant what their own
- * resolved role already holds.
- */
-const OWNER_ONLY_PERMISSIONS: ReadonlySet<string> = new Set([
-  "tenant.delete",
-  "tenant.export",
-  "backups.read",
-  "backups.write",
-]);
-
-/**
  * Role matrix:
  * - owner: read, write, delete
  * - admin: read, write
@@ -2277,61 +2473,55 @@ const securityInfoIsStale = (updatedAt: Date | null, at: Date): boolean =>
   updatedAt === null ||
   at.getTime() - updatedAt.getTime() > DEVICE_SECURITY_INFO_STALE_AFTER_DAYS * 24 * 60 * 60 * 1000;
 
-export const createEnterpriseService = ({
-  db,
-  schema,
-  origin,
-  hosted: configuredHosted,
-  branding,
-  billing: providedBilling,
-  storage,
-  r2,
-  errorDiagnostics,
-  auth: authService,
-  authSecret,
-  cloudAppleVendorCert,
-  cloudAppleVendorKey,
-  apns: apnsService,
-  android: androidConfig,
-  appleApi,
-  applicationStore,
-  superadmins: configuredSuperadmins,
-  email,
-  invitationFromEmail,
-  azureGraph,
-  googleWorkspace,
-  azureClientId,
-  entraConsentRevocationTimeoutMs: configuredEntraConsentRevocationTimeoutMs,
-  windowsFederated,
-  webhookFetch,
-  webhookTimeoutMs,
-  planLimits,
-  windowsFailureRetentionDays: configuredWindowsFailureRetentionDays,
-  windowsDiagnosticsMaxBytes: configuredWindowsDiagnosticsMaxBytes,
-  appleProfileSigning,
-  analytics,
-  enrollmentProfileTtlSeconds: configuredEnrollmentProfileTtlSeconds,
-  softwareUpdateFeedUrl,
-  softwareUpdateCacheTtlMs,
-  softwareUpdateRetryMs,
-  softwareUpdateTimeoutMs,
-  softwareUpdateSupportedMajors,
-  softwareUpdateDisabled,
-  softwareUpdateHttpClient,
-  softwareUpdateCache,
-}: EnterpriseServiceConfig) => {
-  if (!authService) throw new Error("EnterpriseAuth service is required");
+const createEnterpriseServiceImpl = ({
+  database: { db, schema },
+  deployment: { mode, origin },
+  auth: authGroup,
+  storage: { r2 },
+  billing: { operations: providedBilling, planLimits } = {},
+  apple: {
+    cloudAppleVendorCert,
+    cloudAppleVendorKey,
+    apnsIdentity,
+    apns: apnsService,
+    android: androidConfig,
+    appleApi,
+    profileSigning: appleProfileSigning,
+    enrollmentProfileTtlSeconds: configuredEnrollmentProfileTtlSeconds,
+    backgroundDelivery,
+  } = {},
+  windows: {
+    federated: windowsFederated,
+    failureRetentionDays: configuredWindowsFailureRetentionDays,
+    diagnosticsMaxBytes: configuredWindowsDiagnosticsMaxBytes,
+  } = {},
+  softwareUpdates: {
+    feedUrl: softwareUpdateFeedUrl,
+    cacheTtlMs: softwareUpdateCacheTtlMs,
+    retryMs: softwareUpdateRetryMs,
+    timeoutMs: softwareUpdateTimeoutMs,
+    supportedMajors: softwareUpdateSupportedMajors,
+    disabled: softwareUpdateDisabled,
+    httpClient: softwareUpdateHttpClient,
+    cache: softwareUpdateCache,
+  } = {},
+  email: { transport: email, invitationFromEmail, branding } = {},
+  analytics: { sink: analytics } = {},
+  directory: {
+    azureGraph,
+    azureClientId,
+    googleWorkspace,
+    entraConsentRevocationTimeoutMs: configuredEntraConsentRevocationTimeoutMs,
+  } = {},
+  applications: { applicationStore } = {},
+  operations: { errorDiagnostics, webhookTimeoutMs } = {},
+}: EnterpriseRuntimeConfig) => {
+  const authService = authGroup.service;
+  const authSecret = authGroup.secret;
+  const configuredHosted = mode === "hosted";
 
   const diagnostics = errorDiagnostics ?? makeEnterpriseErrorDiagnostics();
   const diagnoseError = diagnostics.diagnose;
-
-  /**
-   * Normalised once per service instance. The environment allowlist is not
-   * request input; it is deployment configuration fixed at boot.
-   */
-  const superadminAllowlist: ReadonlySet<string> = new Set(
-    (configuredSuperadmins ?? []).map((email) => email.trim().toLowerCase()).filter(Boolean),
-  );
 
   const windowsFailureRetentionDays =
     configuredWindowsFailureRetentionDays ?? WINDOWS_FAILURE_RETENTION_DAYS;
@@ -2430,64 +2620,35 @@ export const createEnterpriseService = ({
     schema,
     apns,
     authSecret,
-    webhookFetch: webhookFetch ? webhookFetch : undefined,
+    backgroundDelivery,
   });
 
+  // ABM/VPP persistence is supplied by the host. The vendor client and its
+  // service only see these narrow ports, never the Drizzle handle or schema.
+  const abmStore = makeAbmStore(db);
+  const vppStore = makeVppStore(db);
+
+  // Webhook delivery resolves the shared HttpClient from the Effect context;
+  // there is no per-service fetch seam to configure. Deadlines are deployment
+  // policy, so the configured deadline is provided once for this service.
   const webhookOptions = {
     authSecret: authSecret ? authSecret : undefined,
-    fetch: webhookFetch ? webhookFetch : undefined,
-    timeoutMs: webhookTimeoutMs !== undefined ? webhookTimeoutMs : undefined,
   };
+  const webhookConfig = webhookDeliveryConfig({ timeoutMs: webhookTimeoutMs });
+  const withWebhookConfig = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    Effect.provideService(effect, WebhookDeliveryConfig, webhookConfig);
 
   /**
    * Read-only summary for deployments without a billing service. It uses the
    * cached entitlement and local usage, so plan limits stay visible even when
    * Stripe is not configured; customer operations still fail explicitly.
    */
-  const localBilling = (): BillingOperations => ({
-    summary: ({ organizationId, accountId }) =>
-      Effect.gen(function* () {
-        const usage = yield* billingUsageForOrganization(db, organizationId, accountId);
-        const devices = yield* deviceLimitForOrganization({
-          db,
-          organizationId,
-          config: planLimits,
-        });
-        const tenants = yield* tenantLimitForAccount({ db, accountId, config: planLimits });
-
-        return {
-          plan: devices.plan,
-          billableDevices: usage.deviceCount,
-          deviceLimit: devices.limit,
-          tenantLimit: tenants.limit,
-          devicesUsed: usage.devicesUsed,
-          tenantsUsed: tenants.used,
-          overDeviceLimit: devices.overLimit,
-          overTenantLimit: tenants.overLimit,
-          limitsConfigured: Boolean(planLimits?.configured),
-          subscriptionId: null,
-          periodEnd: null,
-          cancelAtPeriodEnd: false,
-          configured: false,
-        };
-      }).pipe(
-        Effect.mapError(
-          () => new EnterpriseStripeError({ message: "Could not load billing details." }),
-        ),
-      ),
-    portal: () => Effect.fail(notConfiguredBilling()),
-    checkout: () => Effect.fail(notConfiguredBilling()),
-    // The billing page renders "invoices appear once connected" for this
-    // deployment, so an empty page is the correct answer; failing here makes
-    // the page's data read throw into the error boundary.
-    invoices: () => Effect.succeed({ invoices: [] }),
-    reportUsage: () => Effect.void,
-    renameTenant: () => Effect.void,
-    preflightTenantDeletion: () => Effect.void,
-    cancelTenant: () => Effect.succeed("none" as const),
-  });
-
-  const billing: BillingOperations = providedBilling ?? localBilling();
+  const billing: BillingOperations =
+    providedBilling ??
+    makeLocalBillingOperations({
+      db,
+      planLimits,
+    });
 
   /**
    * Translate an Android delivery failure into the API's stable error tags.
@@ -2585,12 +2746,9 @@ export const createEnterpriseService = ({
 
       if (ids.length === 0) return;
 
-      yield* applePush.pushAppleDevices(ids);
+      yield* applePush.pushAppleDevices(ids, { organizationId });
       yield* syncAndroidDevices(organizationId, ids);
     });
-
-  const r2Layer = R2StorageLive(storage);
-  const effectiveR2 = r2 ?? R2.make(storage);
 
   /**
    * A tenant-wide MFA requirement applies to every role, including token-bound
@@ -2807,13 +2965,6 @@ export const createEnterpriseService = ({
         member,
         role,
         permissions,
-        /**
-         * Scope tags narrow a membership to the resources carrying them. The
-         * set is empty for an unscoped membership; owners always keep full
-         * reach so a tagged tenant cannot lock itself out.
-         */
-        scopeTagIds: new Set(tenantAccess.scopeTagIds),
-        scopeUnrestricted: isUnscopedMember(member, tenantAccess.scopeTagIds),
         credential,
         // The address is set by the deployment boundary after applying the
         // rate limiter's trusted-proxy policy; a caller cannot supply it.
@@ -2832,77 +2983,6 @@ export const createEnterpriseService = ({
               roleId: role.roleId,
             },
       };
-    });
-
-  /** Allowed device ids for filtering derived payloads, or undefined when unscoped. */
-  const scopedDeviceIdSet = (ctx: ScopeContext) =>
-    Effect.gen(function* () {
-      if (ctx.scopeUnrestricted) return undefined;
-
-      const rows = yield* db
-        .select({ id: schema.scopeTagAssignment.resourceId })
-        .from(schema.scopeTagAssignment)
-        .where(
-          and(
-            eq(schema.scopeTagAssignment.organizationId, ctx.organization.id),
-            eq(schema.scopeTagAssignment.resourceType, "device"),
-            inArray(schema.scopeTagAssignment.tagId, [...ctx.scopeTagIds]),
-          ),
-        );
-
-      return new Set(rows.map((row: { id: string }) => row.id));
-    });
-
-  /**
-   * A scoped administrator may only manage members whose whole scope is inside
-   * their own. An unscoped (or tenant-wide) member is a superior, so changing
-   * their role or removing them would be a proxy for reading or widening the
-   * whole tenant.
-   */
-  const assertMemberManageable = (
-    ctx: ScopeContext,
-    member: { readonly id: string; readonly role: string; readonly customRoleId?: string | null },
-  ) =>
-    Effect.gen(function* () {
-      if (ctx.scopeUnrestricted) return;
-
-      if (isBuiltInOwnerMember(member))
-        return yield* Effect.fail(
-          new EnterpriseForbidden({ message: "Only an owner can change an owner" }),
-        );
-
-      const tags = yield* db
-        .select({ tagId: schema.memberScopeTag.tagId })
-        .from(schema.memberScopeTag)
-        .where(eq(schema.memberScopeTag.memberId, member.id));
-
-      if (
-        tags.length === 0 ||
-        tags.some((row: { tagId: string }) => !ctx.scopeTagIds.has(row.tagId))
-      )
-        return yield* Effect.fail(
-          new EnterpriseForbidden({
-            message: "That member's scope is outside your own scope.",
-          }),
-        );
-    });
-
-  /** The same predicate for a pending invitation's starting tags. */
-  const assertInvitationManageable = (
-    ctx: ScopeContext,
-    invitation: { readonly scopeTagIds?: Array<string> | null },
-  ) =>
-    Effect.gen(function* () {
-      if (ctx.scopeUnrestricted) return;
-
-      const tags = Array.isArray(invitation.scopeTagIds) ? invitation.scopeTagIds : [];
-
-      if (tags.length === 0 || tags.some((tagId) => !ctx.scopeTagIds.has(tagId)))
-        return yield* Effect.fail(
-          new EnterpriseForbidden({
-            message: "That invitation's scope is outside your own scope.",
-          }),
-        );
     });
 
   /**
@@ -2930,8 +3010,8 @@ export const createEnterpriseService = ({
         );
 
       if (!isBuiltInOwnerMember(ctx.member)) {
-        const ownerOnly = permissions.filter((permission) =>
-          OWNER_ONLY_PERMISSIONS.has(permission),
+        const ownerOnly = permissions.filter(
+          (permission) => isPermission(permission) && OWNER_ONLY_PERMISSIONS.has(permission),
         );
 
         if (ownerOnly.length)
@@ -3029,7 +3109,7 @@ export const createEnterpriseService = ({
         .limit(1);
 
       const base = current?.version ?? 0;
-      const deploymentId = id();
+      const deploymentId = DeploymentId.make();
       const createdAt = now();
       let version = base + 1;
 
@@ -3419,7 +3499,10 @@ export const createEnterpriseService = ({
    * the archive publishes it, and a hash of AUTH_SECRET would be an offline
    * verifier for the deployment's master secret.
    */
-  const deploymentId = () => Effect.promise(() => deriveDeploymentId({ origin }));
+  const deploymentId = () =>
+    Effect.promise(() => deriveDeploymentId({ origin })).pipe(
+      Effect.map((value) => DeploymentId.fromParam(`dep_${value}`)),
+    );
 
   const audit = (
     ctx: {
@@ -3461,7 +3544,7 @@ export const createEnterpriseService = ({
       if (ctx.rbac) Object.assign(enrichedMetadata, { rbac: ctx.rbac });
 
       yield* db.insert(schema.auditLog).values({
-        id: id(),
+        id: AuditId.make(),
         organizationId: ctx.organization.id,
         actorAccountId: ctx.account.id,
         actorEmail: ctx.account.email,
@@ -3508,7 +3591,7 @@ export const createEnterpriseService = ({
           data: { ...context, targetType, targetId },
         },
         webhookOptions,
-      );
+      ).pipe(withWebhookConfig);
     });
 
   /**
@@ -3535,6 +3618,14 @@ export const createEnterpriseService = ({
     });
 
   /**
+   * Stored sync counts are JSON written by the providers. Decode against the
+   * shared contract and fall back to null: a renamed field shows nothing
+   * instead of failing the whole status response.
+   */
+  const directorySyncCounts = (value: unknown) =>
+    Option.getOrUndefined(Schema.decodeUnknownOption(DirectorySyncCounts)(value)) ?? null;
+
+  /**
    * The Google status response is built from {`googleDirectorySyncStatus`},
    * which only selects safe fields. Dates are serialised here; the sealed
    * service-account JSON is not part of the view at all.
@@ -3544,6 +3635,7 @@ export const createEnterpriseService = ({
 
     return {
       ...status,
+      lastCounts: directorySyncCounts(status.lastCounts),
       lastSyncedAt: status.lastSyncedAt ? iso(status.lastSyncedAt) : null,
       lastAttemptedAt: status.lastAttemptedAt ? iso(status.lastAttemptedAt) : null,
       lastHeartbeatAt: status.lastHeartbeatAt ? iso(status.lastHeartbeatAt) : null,
@@ -3570,7 +3662,12 @@ export const createEnterpriseService = ({
           ),
         );
 
-      if (!azureGraph) {
+      // The Graph port is resolved from the Effect context so callers can
+      // provide a fake without threading it through the service constructor.
+      const providedGraph = Option.getOrUndefined(yield* Effect.serviceOption(AzureGraph));
+      const graph = providedGraph ?? azureGraph;
+
+      if (!graph) {
         const reason = "Microsoft Graph credentials are not configured.";
 
         yield* record("sso.consent_revocation_skipped", {
@@ -3600,7 +3697,8 @@ export const createEnterpriseService = ({
       // which must never turn a successful unlink into an error.
       // `suspend` also captures a synchronous throw (for example from a mock or
       // a future client refactor) as a defect for `catchCause` below.
-      const revoke = Effect.suspend(() => azureGraph.revokeDelegatedConsent(azureTenantId));
+      const client = graph;
+      const revoke = Effect.suspend(() => client.revokeDelegatedConsent(azureTenantId));
 
       const outcome = yield* revoke.pipe(
         Effect.map((revocation) => ({
@@ -4054,7 +4152,7 @@ export const createEnterpriseService = ({
           new EnterpriseBadRequest({ message: "Could not encrypt the webhook signing secret" }),
       });
 
-      const webhookId = id();
+      const webhookId = WebhookId.make();
       const timestamp = now();
       yield* db.insert(schema.webhookEndpoint).values({
         id: webhookId,
@@ -4095,11 +4193,13 @@ export const createEnterpriseService = ({
     result: {
       readonly requested: number;
       readonly failed: ReadonlyArray<{ readonly deviceId: string }>;
+      readonly dropped?: number;
     },
   ) =>
     // A deployment with no push transport is not a policy deployment failure;
-    // devices still converge on their next poll.
-    apns.available && result.failed.length > 0
+    // devices still converge on their next poll. A queued batch the queue
+    // refused is a deployment failure even though no per-device push failed.
+    apns.available && (result.failed.length > 0 || (result.dropped ?? 0) > 0)
       ? dispatchWebhookEvent(
           db,
           {
@@ -4109,11 +4209,12 @@ export const createEnterpriseService = ({
               ...context,
               requested: result.requested,
               failed: result.failed.length,
+              dropped: result.dropped ?? 0,
               devices: result.failed.slice(0, 25).map((failure) => failure.deviceId),
             },
           },
           webhookOptions,
-        )
+        ).pipe(withWebhookConfig)
       : Effect.void;
 
   /**
@@ -4159,9 +4260,12 @@ export const createEnterpriseService = ({
     deviceIds: ReadonlyArray<string>,
   ) =>
     Effect.gen(function* () {
-      const result = yield* applePush.pushAppleDevices(deviceIds);
+      const result = yield* applePush.pushAppleDevices(deviceIds, {
+        organizationId,
+        // A queued batch still reports a partial/total failure once it settles.
+        onComplete: (pushed) => reportPolicyDeliveryFailure(organizationId, context, pushed),
+      });
       yield* pushPolicyUserChannels(deviceIds);
-      yield* reportPolicyDeliveryFailure(organizationId, context, result);
 
       return result;
     });
@@ -4274,7 +4378,7 @@ export const createEnterpriseService = ({
         )
         .where(eq(schema.member.accountId, userId));
 
-      const tenants = rows.map((row) => {
+      const tenants: ReadonlyArray<TenantInfo> = rows.map((row) => {
         const role = resolveTenantRoleFrom(
           { role: row.role, organizationId: row.organizationId, customRoleId: row.customRoleId },
           row.customRoleId && row.customRoleName
@@ -4287,7 +4391,7 @@ export const createEnterpriseService = ({
         );
 
         return {
-          id: row.id,
+          id: TenantId.fromParam(row.id),
           name: row.name,
           slug: row.slug,
           logo: row.logo ?? null,
@@ -4295,7 +4399,7 @@ export const createEnterpriseService = ({
           supportEmail: row.supportEmail ?? null,
           brandColor: row.brandColor ?? null,
           role: row.role,
-          roleId: role.roleId,
+          roleId: role.roleId ? RoleId.fromParam(role.roleId) : null,
           roleName: role.roleName,
           roleKind: role.roleKind,
           permissions: [...role.permissions],
@@ -4330,91 +4434,55 @@ export const createEnterpriseService = ({
     });
 
   const assertTenantDevices = (tenantId: string, ids: ReadonlyArray<string>) =>
-    Effect.gen(function* () {
-      if (ids.length === 0) return;
-
-      const rows = yield* db
-        .select({ id: schema.device.id })
-        .from(schema.device)
-        .where(
-          and(eq(schema.device.organizationId, tenantId), inArray(schema.device.id, [...ids])),
-        );
-
-      if (rows.length !== new Set(ids).size)
-        return yield* Effect.fail(new EnterpriseNotFound({ message: "Device not found" }));
-    });
+    assertTenantOwnsIds(
+      db,
+      schema.device,
+      tenantId,
+      ids,
+      () => new EnterpriseNotFound({ message: "Device not found" }),
+    );
 
   const assertTenantPolicies = (tenantId: string, ids: ReadonlyArray<string>) =>
-    Effect.gen(function* () {
-      if (ids.length === 0) return;
-
-      const rows = yield* db
-        .select({ id: schema.policy.id })
-        .from(schema.policy)
-        .where(
-          and(eq(schema.policy.organizationId, tenantId), inArray(schema.policy.id, [...ids])),
-        );
-
-      if (rows.length !== new Set(ids).size)
-        return yield* Effect.fail(new EnterpriseNotFound({ message: "Policy not found" }));
-    });
+    assertTenantOwnsIds(
+      db,
+      schema.policy,
+      tenantId,
+      ids,
+      () => new EnterpriseNotFound({ message: "Policy not found" }),
+    );
 
   const assertTenantUsers = (tenantId: string, ids: ReadonlyArray<string>) =>
-    Effect.gen(function* () {
-      if (ids.length === 0) return;
-
-      const rows = yield* db
-        .select({ id: schema.user.id })
-        .from(schema.user)
-        .where(and(eq(schema.user.organizationId, tenantId), inArray(schema.user.id, [...ids])));
-
-      if (rows.length !== new Set(ids).size)
-        return yield* Effect.fail(
-          new EnterpriseBadRequest({
-            message: "One or more users are not in this tenant's directory.",
-          }),
-        );
-    });
+    assertTenantOwnsIds(
+      db,
+      schema.user,
+      tenantId,
+      ids,
+      () =>
+        new EnterpriseBadRequest({
+          message: "One or more users are not in this tenant's directory.",
+        }),
+    );
 
   const assertTenantUserGroups = (tenantId: string, ids: ReadonlyArray<string>) =>
-    Effect.gen(function* () {
-      if (ids.length === 0) return;
-
-      const rows = yield* db
-        .select({ id: schema.userGroup.id })
-        .from(schema.userGroup)
-        .where(
-          and(
-            eq(schema.userGroup.organizationId, tenantId),
-            inArray(schema.userGroup.id, [...ids]),
-          ),
-        );
-
-      if (rows.length !== new Set(ids).size)
-        return yield* Effect.fail(
-          new EnterpriseBadRequest({
-            message: "One or more directory groups are not part of this tenant.",
-          }),
-        );
-    });
+    assertTenantOwnsIds(
+      db,
+      schema.userGroup,
+      tenantId,
+      ids,
+      () =>
+        new EnterpriseBadRequest({
+          message: "One or more directory groups are not part of this tenant.",
+        }),
+    );
 
   const assertTenantApplications = (tenantId: string, ids: ReadonlyArray<string>) =>
-    Effect.gen(function* () {
-      if (ids.length === 0) return;
-
-      const rows = yield* db
-        .select({ id: schema.application.id })
-        .from(schema.application)
-        .where(
-          and(
-            eq(schema.application.organizationId, tenantId),
-            inArray(schema.application.id, [...ids]),
-          ),
-        );
-
-      if (rows.length !== new Set(ids).size)
-        return yield* Effect.fail(new EnterpriseNotFound({ message: "Application not found" }));
-    });
+    assertTenantOwnsIds(
+      db,
+      schema.application,
+      tenantId,
+      ids,
+      () => new EnterpriseNotFound({ message: "Application not found" }),
+    );
 
   const applicationAssignedDeviceIds = (organizationId: string, applicationId: string) =>
     Effect.gen(function* () {
@@ -4912,7 +4980,7 @@ export const createEnterpriseService = ({
           .where(eq(schema.applicationUninstall.id, existing.id));
       else
         yield* db.insert(schema.applicationUninstall).values({
-          id: id(),
+          id: ApplicationUninstallId.make(),
           createdAt: input.at,
           ...values,
         });
@@ -5080,28 +5148,16 @@ export const createEnterpriseService = ({
     });
 
   const assertTenantGroups = (tenantId: string, ids: ReadonlyArray<string>) =>
-    Effect.gen(function* () {
-      const uniqueIds = [...new Set(ids)];
-
-      if (uniqueIds.length === 0) return;
-
-      const rows = yield* db
-        .select({ id: schema.enterpriseGroup.id })
-        .from(schema.enterpriseGroup)
-        .where(
-          and(
-            eq(schema.enterpriseGroup.organizationId, tenantId),
-            inArray(schema.enterpriseGroup.id, uniqueIds),
-          ),
-        );
-
-      if (rows.length !== uniqueIds.length)
-        return yield* Effect.fail(
-          new EnterpriseBadRequest({
-            message: "One or more child groups are not part of this tenant.",
-          }),
-        );
-    });
+    assertTenantOwnsIds(
+      db,
+      schema.enterpriseGroup,
+      tenantId,
+      ids,
+      () =>
+        new EnterpriseBadRequest({
+          message: "One or more child groups are not part of this tenant.",
+        }),
+    );
 
   /**
    * Verify every new child edge before writing any of them: the target groups
@@ -6979,7 +7035,7 @@ export const createEnterpriseService = ({
   const rowCatalogueAddition = (row: EnterpriseApplication): CatalogueAddition => ({
     titleId: row.catalogueTitleId ?? "",
     methodId: row.catalogueMethodId ?? "",
-    applicationId: row.id,
+    applicationId: ApplicationId.fromParam(row.id),
     name: row.name,
     platform: row.platform,
     source: row.source,
@@ -7258,7 +7314,12 @@ export const createEnterpriseService = ({
         );
 
       if (before.length > 0) {
-        yield* applePush.pushAppleDevices(before.map((device) => device.id));
+        yield* applePush.pushAppleDevices(
+          before.map((device) => device.id),
+          {
+            organizationId,
+          },
+        );
         const androidDeviceIds = before.flatMap((device) =>
           device.proto === "android" ? [device.id] : [],
         );
@@ -7355,7 +7416,7 @@ export const createEnterpriseService = ({
               ),
             );
         } else {
-          const installerId = id();
+          const installerId = InstallerId.make();
 
           keep.add(installerId);
           yield* db.insert(schema.applicationInstaller).values({
@@ -7378,9 +7439,11 @@ export const createEnterpriseService = ({
 
       // Remove the objects only after their rows are gone, so a failed delete
       // leaves an orphan rather than a row pointing at a missing file.
+      const r2 = yield* R2Storage;
+
       for (const row of removed)
         if (isTenantApplicationObjectKey(input.organizationId, row.r2Key))
-          yield* effectiveR2
+          yield* r2
             .delete(row.r2Key)
             .pipe(
               catchCausePreservingInterrupts((cause) =>
@@ -7426,7 +7489,7 @@ export const createEnterpriseService = ({
   });
 
   const rowEnrollment = (row: EnterpriseEnrollment) => ({
-    id: row.id,
+    id: EnrollmentId.fromParam(row.id),
     code: row.code,
     enabledApple: row.enabledApple,
     enabledWindows: row.enabledWindows,
@@ -7461,7 +7524,12 @@ export const createEnterpriseService = ({
 
       if (existing) return existing;
       const timestamp = now();
-      const enrollment = { id: id(), organizationId, createdAt: timestamp, updatedAt: timestamp };
+      const enrollment = {
+        id: EnrollmentId.make(),
+        organizationId,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      };
       yield* db.insert(schema.enterpriseEnrollment).ignore().values(enrollment);
 
       return (
@@ -7611,158 +7679,6 @@ export const createEnterpriseService = ({
     });
 
   /**
-   * Fetch the discovery document over the public origin, following only
-   * same-domain redirects. Workers cannot inspect DNS, so the selected domain
-   * is the SSRF bound; the same limitation is documented for webhooks.
-   */
-  const fetchAppleByodDiscovery = (input: {
-    readonly organizationId: string;
-    readonly domain: string;
-  }) =>
-    Effect.gen(function* () {
-      const allowedHosts = new Set([input.domain]);
-      const failures: string[] = [];
-      let current = new URL(
-        "https://" +
-          input.domain +
-          "/.well-known/com.apple.remotemanagement?user-identifier=" +
-          encodeURIComponent("byod-check@" + input.domain) +
-          "&model-family=iPhone",
-      );
-
-      if (!isWebhookUrlAllowed(current.toString())) {
-        return {
-          ok: false as const,
-          status: undefined,
-          contentType: undefined,
-          body: undefined,
-          errors: ["The selected domain is not a public HTTPS hostname."],
-        };
-      }
-
-      let response: Response | undefined;
-
-      for (let hop = 0; hop < 3; hop++) {
-        response = yield* Effect.tryPromise({
-          try: () =>
-            fetch(current, {
-              method: "GET",
-              redirect: "manual",
-              headers: { accept: "application/json" },
-              signal: AbortSignal.timeout(5_000),
-            }),
-          catch: () => new Error("request failed"),
-        }).pipe(Effect.catch(() => Effect.succeed(undefined)));
-
-        if (!response) {
-          failures.push("Could not reach https://" + current.host + "/.");
-
-          break;
-        }
-
-        if (response.status < 300 || response.status >= 400) break;
-
-        const location = response.headers.get("location");
-
-        if (!location) {
-          failures.push("The discovery endpoint redirected without a Location header.");
-
-          break;
-        }
-
-        const next = new URL(location, current);
-
-        if (
-          !allowedHosts.has(next.hostname.toLowerCase()) ||
-          !isWebhookUrlAllowed(next.toString())
-        ) {
-          failures.push("The discovery endpoint redirected outside the selected domain.");
-
-          break;
-        }
-
-        current = next;
-      }
-
-      if (!response) {
-        return {
-          ok: false as const,
-          status: undefined,
-          contentType: undefined,
-          body: undefined,
-          errors: failures.length > 0 ? failures : ["The discovery endpoint did not respond."],
-        };
-      }
-
-      const contentType = response.headers.get("content-type") ?? undefined;
-      const text = yield* Effect.tryPromise(() => response!.text()).pipe(
-        Effect.catch(() => Effect.succeed("")),
-      );
-      const body = text.length > 2_000 ? text.slice(0, 2_000) + "..." : text;
-
-      if (response.status !== 200) {
-        failures.push("The discovery endpoint answered HTTP " + response.status + ".");
-      }
-
-      if (!contentType?.toLowerCase().includes("application/json")) {
-        failures.push("The discovery endpoint did not answer with application/json.");
-      }
-
-      let decoded: unknown;
-
-      try {
-        decoded = JSON.parse(text);
-      } catch {
-        decoded = undefined;
-        failures.push("The discovery response is not valid JSON.");
-      }
-
-      const servers =
-        decoded && typeof decoded === "object" && "Servers" in decoded
-          ? (decoded as { Servers?: unknown }).Servers
-          : undefined;
-      const first = Array.isArray(servers) && servers.length === 1 ? servers[0] : undefined;
-      const version =
-        first && typeof first === "object" && "Version" in first
-          ? (first as { Version?: unknown }).Version
-          : undefined;
-      const baseUrl =
-        first && typeof first === "object" && "BaseURL" in first
-          ? (first as { BaseURL?: unknown }).BaseURL
-          : undefined;
-
-      if (version !== "mdm-byod") {
-        failures.push('The document must contain exactly one server with Version "mdm-byod".');
-      }
-
-      if (typeof baseUrl !== "string") {
-        failures.push("The document is missing a string BaseURL.");
-      } else {
-        try {
-          const parsed = new URL(baseUrl);
-
-          if (parsed.protocol !== "https:") failures.push("BaseURL must use https.");
-
-          if (!allowedHosts.has(parsed.hostname.toLowerCase()))
-            failures.push("BaseURL points at a host outside this tenant.");
-
-          if (parsed.pathname !== "/mdm/apple/byod/" + input.organizationId + "/enroll")
-            failures.push("BaseURL does not point at this tenant's BYOD enrollment endpoint.");
-        } catch {
-          failures.push("BaseURL is not a valid absolute URL.");
-        }
-      }
-
-      return {
-        ok: failures.length === 0,
-        status: String(response.status),
-        contentType,
-        body,
-        errors: failures,
-      };
-    });
-
-  /**
    * Append an enrollment diagnostic. Diagnostics must never break enrollment,
    * so every failure (including a malformed table in a half-migrated
    * deployment) is swallowed.
@@ -7816,7 +7732,7 @@ export const createEnterpriseService = ({
 
       if (duplicate || sameClient >= ENROLLMENT_ATTEMPT_PER_CLIENT_LIMIT) return;
       yield* db.insert(schema.enrollmentAttempt).values({
-        id: id(),
+        id: EnrollmentId.make(),
         organizationId: input.organizationId,
         enrollmentId: input.enrollmentId,
         platform: input.platform,
@@ -7844,7 +7760,7 @@ export const createEnterpriseService = ({
             },
           },
           webhookOptions,
-        );
+        ).pipe(withWebhookConfig);
     }).pipe(catchCausePreservingInterrupts(() => Effect.void));
 
   const requireApnsSecret = () =>
@@ -7857,6 +7773,16 @@ export const createEnterpriseService = ({
         );
 
       return authSecret;
+    });
+
+  /**
+   * A decrypted APNs key is untrusted text from storage. Decode the RSA private
+   * JWK here so a truncated or non-RSA key never reaches WebCrypto.
+   */
+  const decodeApnsKeyJwk = (plaintext: string, message: string) =>
+    Effect.try({
+      try: () => Schema.decodeUnknownSync(ApnsPrivateKeyJwk)(JSON.parse(plaintext)),
+      catch: () => new EnterpriseBadRequest({ message }),
     });
 
   const escapeLike = (value: string) =>
@@ -8474,12 +8400,16 @@ export const createEnterpriseService = ({
       return groups;
     });
 
-  const loadAuditEntries = (ctx: ScopeContext, filters: AuditSearchFilters, take: number) =>
+  const loadAuditEntries = (
+    ctx: { readonly organization: { readonly id: string } },
+    filters: AuditSearchFilters,
+    take: number,
+  ) =>
     Effect.gen(function* () {
       const rows = yield* db
         .select()
         .from(schema.auditLog)
-        .where(and(auditWhere(schema, ctx.organization.id, filters), auditScopeCondition(db, ctx)))
+        .where(auditWhere(schema, ctx.organization.id, filters))
         .orderBy(...auditOrder(schema))
         .limit(take)
         .offset(filters.offset);
@@ -8532,13 +8462,11 @@ export const createEnterpriseService = ({
       });
 
       if (pending) {
-        const jwk: JsonWebKey = JSON.parse(
-          yield* Effect.tryPromise({
-            try: () => openSecret(secret, pending.encryptedPrivateKeyJwk),
-            catch: () =>
-              new EnterpriseBadRequest({ message: "Could not read the pending APNs key" }),
-          }),
-        );
+        const plaintext = yield* Effect.tryPromise({
+          try: () => openSecret(secret, pending.encryptedPrivateKeyJwk),
+          catch: () => new EnterpriseBadRequest({ message: "Could not read the pending APNs key" }),
+        });
+        const jwk = yield* decodeApnsKeyJwk(plaintext, "Could not read the pending APNs key");
 
         return { jwk, pending: true };
       }
@@ -8548,13 +8476,12 @@ export const createEnterpriseService = ({
       });
 
       if (certificate?.encryptedKey) {
-        const jwk: JsonWebKey = JSON.parse(
-          yield* Effect.tryPromise({
-            try: () => openSecret(secret, certificate.encryptedKey!),
-            catch: () =>
-              new EnterpriseBadRequest({ message: "Could not read the existing APNs key" }),
-          }),
-        );
+        const plaintext = yield* Effect.tryPromise({
+          try: () => openSecret(secret, certificate.encryptedKey!),
+          catch: () =>
+            new EnterpriseBadRequest({ message: "Could not read the existing APNs key" }),
+        });
+        const jwk = yield* decodeApnsKeyJwk(plaintext, "Could not read the existing APNs key");
 
         return { jwk, pending: false };
       }
@@ -8793,23 +8720,47 @@ export const createEnterpriseService = ({
         : { id: value.id, mode: value.mode ?? "include" },
     );
 
-  const dashboardWidgetRow = (row: typeof schema.dashboardWidget.$inferSelect) => ({
-    id: row.id,
-    type: Schema.decodeUnknownSync(DashboardWidgetType)(row.type),
-    title: row.title,
-    config: row.config,
-    x: row.x,
-    y: row.y,
-    w: row.w,
-    h: row.h,
-    createdAt: iso(row.createdAt),
-    updatedAt: iso(row.updatedAt),
-  });
+  /**
+   * Decode a widget type without throwing into the generator. Client input is
+   * a 400; a stored row with an unknown type is a typed internal failure that
+   * the service boundary logs, never an unhandled defect.
+   */
+  const decodeWidgetType = (value: unknown, source: "input" | "stored") =>
+    Effect.gen(function* () {
+      const type = Option.getOrUndefined(Schema.decodeUnknownOption(DashboardWidgetType)(value));
+
+      if (type === undefined)
+        return yield* Effect.fail(
+          source === "input"
+            ? new EnterpriseBadRequest({ message: "Choose a supported dashboard widget type." })
+            : new EnterpriseInternal({ message: "A dashboard widget has an unsupported type." }),
+        );
+
+      return type;
+    });
+
+  const dashboardWidgetRow = (row: typeof schema.dashboardWidget.$inferSelect) =>
+    Effect.gen(function* () {
+      const type = yield* decodeWidgetType(row.type, "stored");
+
+      return {
+        id: row.id,
+        type,
+        title: row.title,
+        config: row.config,
+        x: row.x,
+        y: row.y,
+        w: row.w,
+        h: row.h,
+        createdAt: iso(row.createdAt),
+        updatedAt: iso(row.updatedAt),
+      };
+    });
 
   const dashboardSummaryRow = (
     row: typeof schema.dashboard.$inferSelect,
     widgetCount: number,
-    previewWidgets: ReadonlyArray<ReturnType<typeof dashboardWidgetRow>> = [],
+    previewWidgets: ReadonlyArray<Effect.Success<ReturnType<typeof dashboardWidgetRow>>> = [],
   ) => ({
     id: row.id,
     name: row.name,
@@ -8821,7 +8772,10 @@ export const createEnterpriseService = ({
     updatedAt: iso(row.updatedAt),
   });
 
-  const requireDashboard = (ctx: ScopeContext, dashboardId: string) =>
+  const requireDashboard = (
+    ctx: { readonly organization: { readonly id: string } },
+    dashboardId: string,
+  ) =>
     Effect.gen(function* () {
       const row = yield* db.query.dashboard.findFirst({
         where: { id: dashboardId, organizationId: ctx.organization.id },
@@ -8829,8 +8783,6 @@ export const createEnterpriseService = ({
 
       if (!row)
         return yield* Effect.fail(new EnterpriseNotFound({ message: "Dashboard not found" }));
-
-      yield* assertResourceScope(ctx, db, "dashboard", dashboardId, "This dashboard");
 
       return row;
     });
@@ -8879,17 +8831,12 @@ export const createEnterpriseService = ({
     }
   };
 
-  const mePayload = (user: {
-    readonly id: string;
-    readonly name: string;
-    readonly email: string;
-    readonly emailVerified: boolean;
-    readonly image?: string | null;
-    readonly totpEnabled?: boolean | null;
-    readonly passkeyEnabled?: boolean | null;
-    readonly defaultTenantId?: string | null;
-    readonly superadmin?: boolean | null;
-  }) =>
+  /**
+   * The caller's account and tenant shell. The response type is the domain
+   * `MeResponse`, so a field added to the contract fails this build instead of
+   * silently missing from `/me`.
+   */
+  const mePayload = (user: EnterpriseAuthUser) =>
     Effect.gen(function* () {
       // Do not disclose tenant membership to an unverified account. The
       // verification screen only needs the user record.
@@ -8904,14 +8851,14 @@ export const createEnterpriseService = ({
       // checks.
       const defaultTenantId =
         user.defaultTenantId && tenants.some((tenant) => tenant.id === user.defaultTenantId)
-          ? user.defaultTenantId
+          ? TenantId.fromParam(user.defaultTenantId)
           : null;
 
       const mfaRequired = info.mfaRequired;
 
-      return {
+      const response: MeResponse = {
         account: {
-          id: user.id,
+          id: AccountId.fromParam(user.id),
           name: user.name,
           email: user.email,
           emailVerified: user.emailVerified,
@@ -8921,10 +8868,11 @@ export const createEnterpriseService = ({
           passkeyEnabled: user.passkeyEnabled === true,
           mfaRequired,
           defaultTenantId,
-          superadmin: isSuperadmin(user, superadminAllowlist),
         },
         tenants,
       };
+
+      return response;
     });
 
   /**
@@ -8990,7 +8938,12 @@ export const createEnterpriseService = ({
       contacted += alreadyUnenrolling.length;
 
       if (toPush.length > 0) {
-        const pushed = yield* applePush.pushAppleDevices(toPush, { concurrency: 4 });
+        // This path needs the per-device result before marking rows unenrolling,
+        // so it must not hand the fan-out to the background queue.
+        const pushed = yield* applePush.pushAppleDevices(toPush, {
+          concurrency: 4,
+          inline: true,
+        });
 
         contacted += pushed.succeeded.length;
 
@@ -9040,7 +8993,7 @@ export const createEnterpriseService = ({
           const timestamp = now();
 
           yield* db.insert(schema.deviceCommand).values({
-            id: id(),
+            id: CommandId.make(),
             organizationId,
             deviceId: device.id,
             requestType: "WindowsUnenroll",
@@ -9995,156 +9948,6 @@ export const createEnterpriseService = ({
     });
 
   /**
-   * Platform authority is never inferred from a tenant membership. The check
-   * reads the caller's own account row (resolved by `requireUser`) and the
-   * deployment allowlist, in that order of trust.
-   */
-  const requirePlatformSuperadmin = (user: {
-    readonly email: string;
-    readonly emailVerified?: boolean | null;
-    readonly superadmin?: boolean | null;
-  }) =>
-    isSuperadmin(user, superadminAllowlist)
-      ? Effect.void
-      : Effect.fail(
-          new EnterpriseForbidden({
-            message: "Platform administrator access is required.",
-          }),
-        );
-
-  type AdminAccountRow = {
-    readonly id: string;
-    readonly name: string;
-    readonly email: string;
-    readonly emailVerified: boolean;
-    readonly disabled: boolean;
-    readonly superadmin: boolean;
-    readonly createdAt: Date;
-  };
-
-  /** Memberships for a page of accounts, resolved in one join per page. */
-  const adminMembershipsFor = (accountIds: ReadonlyArray<string>) =>
-    Effect.gen(function* () {
-      if (accountIds.length === 0) return new Map<string, Array<AdminAccountMembership>>();
-
-      const rows = yield* db
-        .select({
-          accountId: schema.member.accountId,
-          tenantId: schema.organization.id,
-          tenantName: schema.organization.name,
-          tenantSlug: schema.organization.slug,
-          role: schema.member.role,
-          customRoleId: schema.member.customRoleId,
-          customRoleName: schema.tenantRole.name,
-          customRolePermissions: schema.tenantRole.permissions,
-          createdAt: schema.member.createdAt,
-        })
-        .from(schema.member)
-        .innerJoin(schema.organization, eq(schema.organization.id, schema.member.organizationId))
-        .leftJoin(
-          schema.tenantRole,
-          and(
-            eq(schema.tenantRole.id, schema.member.customRoleId),
-            eq(schema.tenantRole.organizationId, schema.member.organizationId),
-          ),
-        )
-        .where(inArray(schema.member.accountId, [...accountIds]));
-
-      const byAccount = new Map<string, Array<AdminAccountMembership>>();
-
-      for (const row of rows) {
-        const role = resolveTenantRoleFrom(
-          { role: row.role, organizationId: row.tenantId, customRoleId: row.customRoleId },
-          row.customRoleId && row.customRoleName
-            ? {
-                id: row.customRoleId,
-                name: row.customRoleName,
-                permissions: row.customRolePermissions,
-              }
-            : undefined,
-        );
-
-        const list = byAccount.get(row.accountId) ?? [];
-
-        list.push({
-          tenantId: row.tenantId,
-          tenantName: row.tenantName,
-          tenantSlug: row.tenantSlug,
-          role: row.role,
-          roleName: role.roleName,
-          roleKind: role.roleKind,
-          createdAt: row.createdAt.toISOString(),
-        });
-        byAccount.set(row.accountId, list);
-      }
-
-      return byAccount;
-    });
-
-  const adminAccountInfos = (rows: ReadonlyArray<AdminAccountRow>) =>
-    Effect.gen(function* () {
-      const memberships = yield* adminMembershipsFor(rows.map((row) => row.id));
-
-      return rows.map((row): AdminAccountInfo => ({
-        id: row.id,
-        name: row.name,
-        email: row.email,
-        emailVerified: row.emailVerified,
-        disabled: row.disabled,
-        createdAt: row.createdAt.toISOString(),
-        superadmin: isSuperadmin(row, superadminAllowlist),
-        superadminSource: superadminSource(row, superadminAllowlist),
-        memberships: memberships.get(row.id) ?? [],
-      }));
-    });
-
-  /**
-   * Serialise superadmin mutations on the stored rows. The count that protects
-   * the last operator must be read under the same lock as the write, or two
-   * concurrent demotions could each observe the other and leave none.
-   */
-  const lockStoredSuperadmins = (tx: Pick<EnterpriseDb, "select">) =>
-    tx
-      .select({ id: schema.account.id, disabled: schema.account.disabled })
-      .from(schema.account)
-      .where(eq(schema.account.superadmin, true))
-      .orderBy(asc(schema.account.id))
-      .for("update");
-
-  /**
-   * Effective, enabled superadmins other than `targetId`. Environment entries
-   * are included because they remain operators even when the stored column is
-   * false; disabled accounts are excluded because they cannot sign in.
-   */
-  const otherEffectiveSuperadmins = (
-    tx: Pick<EnterpriseDb, "select">,
-    locked: ReadonlyArray<{ readonly id: string; readonly disabled: boolean }>,
-    targetId: string,
-  ) =>
-    Effect.gen(function* () {
-      const ids = new Set(locked.flatMap((row) => (row.disabled ? [] : [row.id])));
-
-      if (superadminAllowlist.size > 0) {
-        const envRows = yield* tx
-          .select({
-            id: schema.account.id,
-            email: schema.account.email,
-            emailVerified: schema.account.emailVerified,
-            disabled: schema.account.disabled,
-          })
-          .from(schema.account)
-          .where(inArray(schema.account.email, [...superadminAllowlist]));
-
-        for (const row of envRows)
-          if (!row.disabled && isEnvManagedSuperadmin(row, superadminAllowlist)) ids.add(row.id);
-      }
-
-      ids.delete(targetId);
-
-      return ids.size;
-    });
-
-  /**
    * Validate the saved query with the same rules the search endpoint applies,
    * so a view cannot be stored in a shape that later fails to open. Throws a
    * tagged bad request rather than a schema error.
@@ -10266,7 +10069,7 @@ export const createEnterpriseService = ({
     ctx.credential ? (ctx.credential.type === "api_token" ? "api-token" : "oauth") : "session";
 
   const approvalPolicyInfo = (row: ApprovalPolicyRow): ApprovalPolicy => ({
-    id: row.id,
+    id: PolicyId.fromParam(row.id),
     action: row.action as ApprovalAction,
     scopeType: row.scopeType as ApprovalScopeType,
     scopeId: row.scopeId,
@@ -10467,7 +10270,7 @@ export const createEnterpriseService = ({
     return new ApprovalRequired({
       message,
       code: "approval_required",
-      requestId: row.id,
+      requestId: RequestId.fromParam(row.id),
       status,
     });
   };
@@ -10845,7 +10648,7 @@ export const createEnterpriseService = ({
             }),
           );
 
-        const requestId = id();
+        const requestId = RequestId.make();
         const expiresAt = new Date(at.getTime() + APPROVAL_REQUEST_TTL_MS);
 
         yield* db.insert(schema.approvalRequest).values({
@@ -10938,7 +10741,7 @@ export const createEnterpriseService = ({
         return yield* Effect.fail(approvalRequiredError(pending, received));
       }
 
-      const requestId = id();
+      const requestId = RequestId.make();
       const expiresAt = new Date(at.getTime() + APPROVAL_REQUEST_TTL_MS);
 
       yield* db.insert(schema.approvalRequest).values({
@@ -11405,7 +11208,7 @@ export const createEnterpriseService = ({
 
         return yield* mePayload(user);
       }),
-    mcpContext: (request) =>
+    getMcpContext: (request) =>
       Effect.gen(function* () {
         const { user, apiToken, oauth } = yield* requireUser(auth, request, origin);
         yield* identifyUser(user);
@@ -11452,179 +11255,6 @@ export const createEnterpriseService = ({
           permissions: PERMISSIONS.filter((permission) => effective.has(permission)),
           methods,
         };
-      }),
-    /**
-     * Cross-tenant account catalogue for platform operators. Search matches
-     * name or email; the page size and offset are bounded by the contract and
-     * again here so an internal caller cannot ask for the whole table.
-     */
-    listAdminAccounts: (request, query) =>
-      Effect.gen(function* () {
-        const { user } = yield* requireUser(auth, request, origin);
-
-        yield* requirePlatformSuperadmin(user);
-        yield* identifyUser(user);
-
-        const { q, limit, offset } = normalizeAdminAccountsQuery(query);
-        const pattern = q ? `%${escapeLike(q)}%` : undefined;
-
-        const where = pattern
-          ? or(like(schema.account.name, pattern), like(schema.account.email, pattern))
-          : undefined;
-
-        const rows = yield* db
-          .select({
-            id: schema.account.id,
-            name: schema.account.name,
-            email: schema.account.email,
-            emailVerified: schema.account.emailVerified,
-            disabled: schema.account.disabled,
-            superadmin: schema.account.superadmin,
-            createdAt: schema.account.createdAt,
-          })
-          .from(schema.account)
-          .where(where)
-          .orderBy(desc(schema.account.createdAt), desc(schema.account.id))
-          .limit(limit)
-          .offset(offset);
-
-        const [totalRow] = yield* db.select({ value: count() }).from(schema.account).where(where);
-
-        return {
-          accounts: yield* adminAccountInfos(rows),
-          total: Number(totalRow?.value ?? 0),
-          limit,
-          offset,
-        };
-      }),
-    /**
-     * Grant or revoke the stored superadmin flag.
-     *
-     * The environment allowlist is authoritative: an account it names cannot
-     * be demoted. Self-demotion and removing the last effective operator are
-     * refused, and promoting a disabled account would hand authority to an
-     * identity that cannot sign in.
-     */
-    patchAdminAccountSuperadmin: (request, accountId, payload) =>
-      Effect.gen(function* () {
-        const { user } = yield* requireUser(auth, request, origin);
-
-        yield* requirePlatformSuperadmin(user);
-        yield* identifyUser(user);
-
-        const next = payload.superadmin;
-
-        yield* db.transaction((tx) =>
-          Effect.gen(function* () {
-            // Take the same lock for promotions and demotions so the last
-            // operator count cannot race with a concurrent grant.
-            const locked = yield* lockStoredSuperadmins(tx);
-
-            const [target] = yield* tx
-              .select({
-                id: schema.account.id,
-                email: schema.account.email,
-                emailVerified: schema.account.emailVerified,
-                disabled: schema.account.disabled,
-                superadmin: schema.account.superadmin,
-              })
-              .from(schema.account)
-              .where(eq(schema.account.id, accountId))
-              .limit(1)
-              .for("update");
-
-            if (!target)
-              return yield* Effect.fail(new EnterpriseNotFound({ message: "Account not found" }));
-
-            const before = isSuperadmin(target, superadminAllowlist);
-
-            if (next) {
-              if (before) return;
-
-              if (target.disabled)
-                return yield* Effect.fail(
-                  new EnterpriseBadRequest({
-                    message: "A disabled account cannot become a platform administrator.",
-                  }),
-                );
-
-              yield* tx
-                .update(schema.account)
-                .set({ superadmin: true, updatedAt: now() })
-                .where(eq(schema.account.id, target.id));
-
-              yield* recordAccountAudit(tx, {
-                subjectAccountId: target.id,
-                subjectEmail: target.email,
-                actorAccountId: user.id,
-                actorEmail: user.email,
-                action: ACCOUNT_AUDIT.superadminGranted,
-                targetType: "account",
-                targetId: target.id,
-                metadata: {
-                  target: { id: target.id, email: target.email },
-                  before: { superadmin: before },
-                  after: { superadmin: true },
-                },
-              });
-
-              return;
-            }
-
-            if (isEnvManagedSuperadmin(target, superadminAllowlist))
-              return yield* Effect.fail(
-                new EnterpriseForbidden({
-                  message:
-                    "This account is listed in MATTRAX_SUPERADMINS and cannot be demoted here.",
-                }),
-              );
-
-            if (!before) return;
-
-            // Checked before self-demotion: when the caller is the only
-            // operator, "you cannot demote yourself" and "the last operator
-            // cannot be removed" are the same refusal, and the state conflict
-            // is the more precise answer. Serialised with the lock above, this
-            // also stops two operators demoting each other concurrently.
-            const remaining = yield* otherEffectiveSuperadmins(tx, locked, target.id);
-
-            if (remaining === 0)
-              return yield* Effect.fail(
-                new EnterpriseConflict({
-                  message: "The last platform administrator cannot be demoted.",
-                }),
-              );
-
-            if (target.id === user.id)
-              return yield* Effect.fail(
-                new EnterpriseForbidden({
-                  message: "You cannot remove your own platform administrator access.",
-                }),
-              );
-
-            yield* tx
-              .update(schema.account)
-              .set({ superadmin: false, updatedAt: now() })
-              .where(eq(schema.account.id, target.id));
-
-            yield* recordAccountAudit(tx, {
-              subjectAccountId: target.id,
-              subjectEmail: target.email,
-              actorAccountId: user.id,
-              actorEmail: user.email,
-              action: ACCOUNT_AUDIT.superadminRevoked,
-              targetType: "account",
-              targetId: target.id,
-              metadata: {
-                target: { id: target.id, email: target.email },
-                before: { superadmin: before },
-                after: { superadmin: false },
-              },
-            });
-          }),
-        );
-
-        return { status: "ok" as const };
       }),
     bootstrap: (request) =>
       Effect.gen(function* () {
@@ -11686,9 +11316,11 @@ export const createEnterpriseService = ({
             sessionId: session.sessionId,
             subjectId: session.subjectId,
             claims: {
-              name: session.claims.name,
-              email: session.claims.email,
-              emailVerified: session.claims.emailVerified,
+              // The auth session claims are optional/nullable; the bootstrap
+              // schema requires concrete values so the edge snapshot is total.
+              name: session.claims.name ?? "",
+              email: session.claims.email ?? "",
+              emailVerified: session.claims.emailVerified ?? false,
             },
           },
           me,
@@ -11786,7 +11418,7 @@ export const createEnterpriseService = ({
               new EnterpriseDbError({ message: "The tenant could not be loaded for deletion" }),
             );
 
-          yield* teardownTenant(db, storage, {
+          yield* teardownTenant(db, {
             organizationId: organization.id,
             actor: { id: user.id, email: user.email },
             deps: {
@@ -11807,9 +11439,13 @@ export const createEnterpriseService = ({
             Effect.mapError((cause: TenantTeardownStepFailed | EnterpriseConflict) =>
               cause instanceof EnterpriseConflict
                 ? cause
-                : new EnterpriseDbError({
-                    message: `${cause.message} The account was kept so the deletion can be retried.`,
-                  }),
+                : diagnoseError(
+                    new EnterpriseTenantTeardownFailed({
+                      message: `${cause.message} The account was kept so the deletion can be retried.`,
+                      step: cause.step,
+                    }),
+                    { code: "teardown_failed", details: { step: cause.step } },
+                  ),
             ),
           );
 
@@ -11948,7 +11584,7 @@ export const createEnterpriseService = ({
 
         yield* db
           .update(schema.account)
-          .set({ authRevision: id(), updatedAt: now() })
+          .set({ authRevision: RevisionId.make(), updatedAt: now() })
           .where(eq(schema.account.id, user.id));
 
         yield* recordAccountAudit(db, {
@@ -12017,7 +11653,16 @@ export const createEnterpriseService = ({
      */
     requestAccountRecovery: (request, payload) =>
       Effect.gen(function* () {
-        const email = payload.email.trim().toLowerCase();
+        const addressEmail = payload.email.trim().toLowerCase();
+
+        // A deployment with no mail transport fails before the rate limiter and
+        // the account lookup, so every address gets the same answer and no
+        // caller's hourly window is spent on a request that cannot be sent.
+        if (!email)
+          return yield* Effect.fail(
+            new EnterpriseInternal({ message: RECOVERY_EMAIL_UNAVAILABLE_MESSAGE }),
+          );
+
         const address = clientAddress(request.headers);
 
         // Two independent windows: one per account and one per client, so
@@ -12028,7 +11673,7 @@ export const createEnterpriseService = ({
         // here. Both recovery POST routes are in SENSITIVE_AUTH_PATHS, so the
         // edge auth bucket still bounds anonymous floods.
         const allowed =
-          recoveryLimiter.allow(`account:${email}`) &&
+          recoveryLimiter.allow(`account:${addressEmail}`) &&
           (address === null || recoveryLimiter.allow(`client:${address}`));
 
         if (!allowed)
@@ -12043,7 +11688,7 @@ export const createEnterpriseService = ({
 
         return yield* startRecoveryRequest(
           { db, authSecret: authSecret ?? "", origin, email, branding },
-          { email },
+          { email: addressEmail },
         );
       }),
     verifyAccountRecovery: (request, payload) =>
@@ -12101,15 +11746,7 @@ export const createEnterpriseService = ({
             }),
           );
 
-        const body: {
-          name: string;
-          slug: string;
-          logo?: string | null;
-          displayName?: string | null;
-          supportEmail?: string | null;
-          brandColor?: string | null;
-          metadata?: Record<string, Schema.Json>;
-        } = payload;
+        const body = payload;
 
         yield* assertTenantCreationAllowed(user.id);
 
@@ -12125,23 +11762,30 @@ export const createEnterpriseService = ({
             ),
           );
         const branding = yield* brandingOrFail(body);
-        const tenantId = id();
+        const tenantId = TenantId.make();
         const timestamp = now();
+        // #1023: a new tenant's support email defaults to the creating user's
+        // own address rather than a hosted Mattrax support address; an explicit,
+        // non-blank support email in the payload still wins. Existing tenants
+        // are not rewritten; enrollment reads fall back to the earliest owner's
+        // account email instead.
+        const createdByEmail = user.email?.trim() || null;
+        const supportEmail = branding.supportEmail ?? createdByEmail;
         yield* db.insert(schema.organization).values({
           id: tenantId,
           name: body.name,
           slug: body.slug,
           logo: null,
           displayName: null,
-          supportEmail: null,
           brandColor: null,
           ...branding,
+          supportEmail,
           metadata: body.metadata ? JSON.stringify(body.metadata) : null,
           createdAt: timestamp,
           updatedAt: timestamp,
         });
         yield* db.insert(schema.member).values({
-          id: id(),
+          id: MemberId.make(),
           organizationId: tenantId,
           accountId: user.id,
           role: "owner",
@@ -12188,7 +11832,6 @@ export const createEnterpriseService = ({
     getTenantOnboarding: (request, tenantId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
-        yield* assertTenantWideRead(ctx, "tenant.read", "Tenant onboarding counts");
         const organizationId = ctx.organization.id;
 
         // The checklist is one request on the overview, so the aggregates run
@@ -12352,7 +11995,6 @@ export const createEnterpriseService = ({
         // The method-level RBAC permission (tenant.export) gates this bundle,
         // which contains member emails, application metadata and policy data.
         const ctx = yield* requireTenant(request, tenantId, "read");
-        yield* assertTenantWideRead(ctx, "tenant.export", "Tenant export");
         const includeAudit = query?.includeAudit === "true" || query?.includeAudit === "1";
 
         yield* requireApproval(ctx, request, {
@@ -12367,9 +12009,8 @@ export const createEnterpriseService = ({
     runTenantBackup: (request, tenantId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
-        yield* assertTenantWideRead(ctx, "backups.write", "Tenant backups");
 
-        const result = yield* runTenantBackupForTenant(db, storage, ctx.organization.id, "manual", {
+        const result = yield* runTenantBackupForTenant(db, ctx.organization.id, "manual", {
           actor: { accountId: ctx.account.id, email: ctx.account.email },
         }).pipe(
           Effect.mapError(
@@ -12429,7 +12070,7 @@ export const createEnterpriseService = ({
             run.startedAt,
           ).slice(0, 10)}.json`,
         };
-      }).pipe(Effect.provide(r2Layer)),
+      }),
     pinTenantBackup: (request, tenantId, backupId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
@@ -12459,7 +12100,7 @@ export const createEnterpriseService = ({
         const ctx = yield* requireTenant(request, tenantId, "write");
         yield* requireStepUp(auth, request, origin, "backup-delete");
 
-        yield* deleteBackupRun(db, storage, ctx.organization.id, backupId, {
+        yield* deleteBackupRun(db, ctx.organization.id, backupId, {
           accountId: ctx.account.id,
           email: ctx.account.email,
         }).pipe(Effect.mapError(backupActionFailure));
@@ -12483,10 +12124,184 @@ export const createEnterpriseService = ({
 
         const body: { confirm?: string } = payload ?? {};
 
-        return yield* restoreTenantFromBackup(db, storage, ctx.organization, {
+        return yield* restoreTenantFromBackup(db, ctx.organization, {
           backupId,
           actor: { accountId: ctx.account.id, email: ctx.account.email },
           confirm: body.confirm ?? "",
+        }).pipe(
+          Effect.mapError((error) =>
+            error instanceof BackupActionError ? backupActionFailure(error) : restoreFailure(error),
+          ),
+        );
+      }),
+    previewTenantBackupRestore: (request, tenantId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+        const bundle = payload.bundle;
+        const bytes = new TextEncoder().encode(JSON.stringify(bundle)).byteLength;
+
+        if (bytes > TENANT_IMPORT_MAX_BYTES)
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message: `The backup is too large. The limit is ${
+                TENANT_IMPORT_MAX_BYTES / 1024
+              } KB.`,
+            }),
+          );
+
+        yield* validateTenantRestoreBundle(db, ctx.organization, bundle).pipe(
+          Effect.mapError(restoreFailure),
+        );
+
+        const policies = yield* db
+          .select({ id: schema.policy.id, name: schema.policy.name })
+          .from(schema.policy)
+          .where(eq(schema.policy.organizationId, ctx.organization.id));
+
+        const configurations = policies.length
+          ? yield* db
+              .select({
+                policyId: schema.configuration.policyId,
+                kind: schema.configuration.kind,
+                scope: schema.configuration.scope,
+                data: schema.configuration.data,
+              })
+              .from(schema.configuration)
+              .where(
+                inArray(
+                  schema.configuration.policyId,
+                  policies.map((policy) => policy.id),
+                ),
+              )
+          : [];
+
+        const byPolicyId = new Map<
+          string,
+          Array<{ kind: string; scope: "device" | "user"; data: unknown }>
+        >();
+
+        for (const configuration of configurations) {
+          const list = byPolicyId.get(configuration.policyId) ?? [];
+
+          list.push({
+            kind: configuration.kind,
+            scope: configuration.scope === "user" ? "user" : "device",
+            data: configuration.data,
+          });
+          byPolicyId.set(configuration.policyId, list);
+        }
+
+        const signature = (
+          entries: ReadonlyArray<{ kind: string; scope: string; data: unknown }>,
+        ) =>
+          canonicalJson(
+            [...entries]
+              .sort((left, right) => left.kind.localeCompare(right.kind))
+              .map((entry) => ({
+                kind: entry.kind,
+                scope: entry.scope,
+                data: entry.data as Schema.Json,
+              })) as Schema.Json,
+          );
+
+        const currentByName = new Map(
+          policies.map((policy) => [
+            policy.name.trim().toLowerCase(),
+            signature(byPolicyId.get(policy.id) ?? []),
+          ]),
+        );
+
+        const changedPolicies: string[] = [];
+
+        for (const policy of bundle.policies ?? []) {
+          const current = currentByName.get(policy.name.trim().toLowerCase());
+
+          if (current === undefined) continue;
+
+          const next = signature(
+            Object.entries(policy.configurations ?? {}).map(([kind, data]) => ({
+              kind,
+              scope: policy.configurationScopes?.[kind] ?? "device",
+              data,
+            })),
+          );
+
+          if (current !== next) changedPolicies.push(policy.name);
+        }
+
+        return { changedPolicies };
+      }),
+    restoreTenantBackupFromUpload: (request, tenantId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+
+        // The payload is already decoded. Bound what an upload can make us
+        // hold in memory before validation or an approval request.
+        const bundle = payload.bundle;
+        const bytes = new TextEncoder().encode(JSON.stringify(bundle)).byteLength;
+
+        if (bytes > TENANT_IMPORT_MAX_BYTES)
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message: `The backup is too large (${Math.ceil(
+                bytes / 1024,
+              )} KB). The limit is ${TENANT_IMPORT_MAX_BYTES / 1024} KB.`,
+            }),
+          );
+        const declaredBytes = Number(request.headers?.["content-length"]);
+
+        if (Number.isFinite(declaredBytes) && declaredBytes > TENANT_IMPORT_MAX_BYTES)
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message: `The backup is too large. The limit is ${
+                TENANT_IMPORT_MAX_BYTES / 1024
+              } KB.`,
+            }),
+          );
+
+        // A malformed or incompatible file must not create or consume an
+        // approval, and must not reach the snapshot.
+        yield* validateTenantRestoreBundle(db, ctx.organization, bundle).pipe(
+          Effect.mapError(restoreFailure),
+        );
+
+        yield* requireStepUp(auth, request, origin, "backup-restore");
+
+        const counts = {
+          groups: bundle.groups?.length ?? 0,
+          policies: bundle.policies?.length ?? 0,
+          applications: bundle.applications?.length ?? 0,
+          preRegistrations: bundle.preRegistrations?.length ?? 0,
+        };
+        // Bind the approval to the exact bundle. An approval for one file must
+        // never authorise a different tenant replacement.
+        const bundleHash = yield* Effect.promise(() => hashCanonicalJson(bundle as Schema.Json));
+        const exportedAt = bundle.exportedAt?.slice(0, 40) ?? null;
+
+        // An uploaded restore performs the same destructive replacement as a
+        // stored restore, so it shares the policy.delete approval gate.
+        yield* requireApproval(ctx, request, {
+          action: "policy.delete",
+          resourceId: ctx.organization.id,
+          details: {
+            format: "restore-upload",
+            bundleHash,
+            exportedAt,
+            counts,
+          },
+          summary: {
+            Tenant: bundle.tenant.name,
+            Slug: bundle.tenant.slug?.slice(0, 100) ?? null,
+            Exported: exportedAt,
+            Contents: `${counts.groups} groups, ${counts.policies} policies, ${counts.applications} applications, ${counts.preRegistrations} pre-registrations`,
+            "Bundle SHA-256": bundleHash,
+          },
+        });
+
+        return yield* restoreTenantFromUploadedBundle(db, ctx.organization, {
+          bundle,
+          actor: { accountId: ctx.account.id, email: ctx.account.email },
+          confirm: payload.confirm ?? "",
         }).pipe(
           Effect.mapError((error) =>
             error instanceof BackupActionError ? backupActionFailure(error) : restoreFailure(error),
@@ -12887,7 +12702,7 @@ export const createEnterpriseService = ({
         yield* assertTenantCreationAllowed(user.id);
 
         const timestamp = now();
-        const tenantId = id();
+        const tenantId = TenantId.make();
 
         const result = yield* db.transaction((tx) =>
           Effect.gen(function* () {
@@ -12912,15 +12727,16 @@ export const createEnterpriseService = ({
               slug,
               logo: null,
               displayName: null,
-              supportEmail: null,
               brandColor: null,
               ...branding,
+              // #1023: mirror createTenant — default to the importer's address.
+              supportEmail: branding.supportEmail ?? (user.email?.trim() || null),
               metadata,
               createdAt: timestamp,
               updatedAt: timestamp,
             });
             yield* tx.insert(schema.member).values({
-              id: id(),
+              id: MemberId.make(),
               organizationId: tenantId,
               accountId: user.id,
               role: "owner",
@@ -12928,7 +12744,7 @@ export const createEnterpriseService = ({
               updatedAt: timestamp,
             });
             yield* tx.insert(schema.enterpriseEnrollment).values({
-              id: tenantId,
+              id: EnrollmentId.make(),
               organizationId: tenantId,
               code: enrollment?.code?.trim() || null,
               enabledApple: enrollment?.enabledApple,
@@ -12943,7 +12759,7 @@ export const createEnterpriseService = ({
             const policyIdByKey = new Map<string, string>();
 
             for (const policy of policies) {
-              const policyId = id();
+              const policyId = PolicyId.make();
               policyIdByKey.set(policy.key, policyId);
               yield* tx.insert(schema.policy).values({
                 id: policyId,
@@ -12974,7 +12790,7 @@ export const createEnterpriseService = ({
               }
 
               yield* tx.insert(schema.policyDeployment).values({
-                id: id(),
+                id: DeploymentId.make(),
                 organizationId: tenantId,
                 policyId,
                 version: 1,
@@ -12993,7 +12809,7 @@ export const createEnterpriseService = ({
             const groupIdByKey = new Map<string, string>();
 
             for (const group of groups) {
-              const groupId = id();
+              const groupId = GroupId.make();
               groupIdByKey.set(group.key, groupId);
               yield* tx.insert(schema.enterpriseGroup).values({
                 id: groupId,
@@ -13023,7 +12839,7 @@ export const createEnterpriseService = ({
             const applicationIdByKey = new Map<string, string>();
 
             for (const application of applications) {
-              const applicationId = id();
+              const applicationId = ApplicationId.make();
               applicationIdByKey.set(application.key, applicationId);
               yield* tx.insert(schema.application).values({
                 id: applicationId,
@@ -13073,7 +12889,7 @@ export const createEnterpriseService = ({
               if (row.consumedDeviceKey) continue;
 
               yield* tx.insert(schema.devicePreRegistration).values({
-                id: id(),
+                id: PreRegistrationId.make(),
                 organizationId: tenantId,
                 serial: importString(row.serial, 255)!,
                 name: importString(row.name, 255),
@@ -13087,7 +12903,7 @@ export const createEnterpriseService = ({
             }
 
             yield* tx.insert(schema.auditLog).values({
-              id: id(),
+              id: AuditId.make(),
               organizationId: tenantId,
               actorAccountId: user.id,
               actorEmail: user.email,
@@ -13134,7 +12950,6 @@ export const createEnterpriseService = ({
         // tenant.export gates a plain bundle; a cutover archive also carries
         // private keys, so it needs fresh proof of presence as well.
         const ctx = yield* requireTenant(request, tenantId, "read");
-        yield* assertTenantWideRead(ctx, "tenant.export", "Tenant cutover export");
         yield* requireStepUp(auth, request, origin, "cutover-export");
 
         // A cutover archive is a superset of the plain export: it carries device
@@ -13190,7 +13005,6 @@ export const createEnterpriseService = ({
           // owner operation: importing bypasses the individual group, policy,
           // application and member write permissions.
           const ctx = yield* requireTenant(request, payload.targetTenantId, "write");
-          yield* assertTenantWideRead(ctx, "tenant.import", "Tenant cutover import");
 
           if (!ctx.permissions.has("tenant.delete"))
             return yield* Effect.fail(
@@ -13239,7 +13053,6 @@ export const createEnterpriseService = ({
           // members and credentials, which would otherwise bypass each
           // resource's own write permission.
           const ctx = yield* requireTenant(request, payload.targetTenantId, "write");
-          yield* assertTenantWideRead(ctx, "tenant.import", "Tenant cutover import");
 
           if (!ctx.permissions.has("tenant.delete"))
             return yield* Effect.fail(
@@ -13296,19 +13109,7 @@ export const createEnterpriseService = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
 
-        const body: {
-          name?: string;
-          slug?: string;
-          logo?: string | null;
-          displayName?: string | null;
-          supportEmail?: string | null;
-          brandColor?: string | null;
-          metadata?: Record<string, Schema.Json> | null;
-          appStoreRegion?: string | null;
-          autoUnlinkUnavailableApplications?: boolean;
-          localAccountHealthEnabled?: boolean;
-          localAdminRotationDays?: 30 | 60 | 90 | null;
-        } = payload;
+        const body = payload;
 
         let appStoreRegion: string | null | undefined;
 
@@ -13415,7 +13216,7 @@ export const createEnterpriseService = ({
         // tenant-prefixed object before removing the row. A failed step keeps
         // the tenant intact so repeating DELETE resumes; the `tenant_deletion`
         // journal records each reclaimed resource for support.
-        const result = yield* teardownTenant(db, storage, {
+        const result = yield* teardownTenant(db, {
           organizationId: ctx.organization.id,
           actor: { id: ctx.account.id, email: ctx.account.email },
           deps: {
@@ -13481,7 +13282,7 @@ export const createEnterpriseService = ({
           lastHeartbeatAt: state?.updatedAt ? iso(state.updatedAt) : null,
           lastRunTrigger: state?.lastRunTrigger ?? null,
           lastError: state?.lastError ?? null,
-          lastCounts: state?.lastCounts ?? null,
+          lastCounts: directorySyncCounts(state?.lastCounts),
           syncIntervalMinutes: state?.syncIntervalMinutes ?? 0,
           nextSyncAt: state?.nextSyncAt ? iso(state.nextSyncAt) : null,
           consentUrl:
@@ -14618,7 +14419,7 @@ export const createEnterpriseService = ({
           .replace(/=+$/, "")}`;
 
         const tokenHash = yield* sha256Hex(bytesToArrayBuffer(new TextEncoder().encode(raw)));
-        const scimId = id();
+        const scimId = TokenId.make();
         yield* db.insert(schema.scimToken).values({
           id: scimId,
           organizationId: ctx.organization.id,
@@ -14822,7 +14623,9 @@ export const createEnterpriseService = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
         const existing = yield* loadWebhookEndpoint(ctx.organization.id, webhookId);
-        const outcome = yield* sendTestWebhook(db, existing, webhookOptions);
+        const outcome = yield* sendTestWebhook(db, existing, webhookOptions).pipe(
+          withWebhookConfig,
+        );
         yield* audit(ctx, "webhook.tested", "webhook_endpoint", existing.id, {
           status: outcome.status,
           responseStatus: outcome.responseStatus,
@@ -14899,7 +14702,9 @@ export const createEnterpriseService = ({
 
         // The stored payload keeps its event id, so the receiver sees the same
         // `X-Mattrax-Delivery` header as the original delivery.
-        const replay = yield* redeliverWebhook(db, { endpoint, payload }, webhookOptions);
+        const replay = yield* redeliverWebhook(db, { endpoint, payload }, webhookOptions).pipe(
+          withWebhookConfig,
+        );
 
         if (!replay.deliveryId)
           return yield* Effect.fail(
@@ -14935,12 +14740,7 @@ export const createEnterpriseService = ({
         const entries = yield* db
           .select()
           .from(schema.auditLog)
-          .where(
-            and(
-              eq(schema.auditLog.organizationId, ctx.organization.id),
-              auditScopeCondition(db, ctx),
-            ),
-          )
+          .where(eq(schema.auditLog.organizationId, ctx.organization.id))
           .orderBy(desc(schema.auditLog.createdAt), desc(schema.auditLog.id))
           .limit(200);
 
@@ -15029,7 +14829,7 @@ export const createEnterpriseService = ({
           );
 
         const at = now();
-        const policyId = id();
+        const policyId = PolicyId.make();
 
         yield* db.insert(schema.approvalPolicy).values({
           id: policyId,
@@ -15350,7 +15150,7 @@ export const createEnterpriseService = ({
               );
 
             yield* tx.insert(schema.approvalDecision).values({
-              id: id(),
+              id: ApprovalId.make(),
               organizationId: ctx.organization.id,
               requestId: row.id,
               approverAccountId: ctx.account.id,
@@ -15516,7 +15316,7 @@ export const createEnterpriseService = ({
               );
 
             yield* tx.insert(schema.approvalDecision).values({
-              id: id(),
+              id: ApprovalId.make(),
               organizationId: ctx.organization.id,
               requestId: row.id,
               approverAccountId: ctx.account.id,
@@ -15666,7 +15466,6 @@ export const createEnterpriseService = ({
     createTenantRole: (request, tenantId, payload) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
-        yield* assertTenantWideRead(ctx, "roles.write", "Custom roles");
 
         const body: {
           name?: string;
@@ -15701,7 +15500,7 @@ export const createEnterpriseService = ({
           return yield* Effect.fail(
             new EnterpriseConflict({ message: "A role with that name already exists" }),
           );
-        const roleId = id();
+        const roleId = RoleId.make();
         const timestamp = now();
         yield* db.insert(schema.tenantRole).values({
           id: roleId,
@@ -15724,7 +15523,6 @@ export const createEnterpriseService = ({
     patchTenantRole: (request, tenantId, roleId, payload) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
-        yield* assertTenantWideRead(ctx, "roles.write", "Custom roles");
 
         const role = yield* db.query.tenantRole.findFirst({
           where: { id: roleId, organizationId: tenantId },
@@ -15797,7 +15595,6 @@ export const createEnterpriseService = ({
     deleteTenantRole: (request, tenantId, roleId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
-        yield* assertTenantWideRead(ctx, "roles.write", "Custom roles");
 
         const role = yield* db.query.tenantRole.findFirst({
           where: { id: roleId, organizationId: tenantId },
@@ -15845,548 +15642,11 @@ export const createEnterpriseService = ({
 
         return ok;
       }),
-    listScopeTags: (request, tenantId) =>
-      Effect.gen(function* () {
-        const ctx = yield* requireTenant(request, tenantId);
-        const allowed = scopeAllowlist(ctx);
-
-        const [tags, assignmentCounts, memberCounts] = yield* Effect.all(
-          [
-            queryEffect(
-              db
-                .select()
-                .from(schema.scopeTag)
-                .where(eq(schema.scopeTag.organizationId, ctx.organization.id))
-                .orderBy(asc(schema.scopeTag.name), asc(schema.scopeTag.id)),
-            ),
-            queryEffect(
-              db
-                .select({
-                  tagId: schema.scopeTagAssignment.tagId,
-                  value: count(),
-                })
-                .from(schema.scopeTagAssignment)
-                .where(eq(schema.scopeTagAssignment.organizationId, ctx.organization.id))
-                .groupBy(schema.scopeTagAssignment.tagId),
-            ),
-            queryEffect(
-              db
-                .select({ tagId: schema.memberScopeTag.tagId, value: count() })
-                .from(schema.memberScopeTag)
-                .where(eq(schema.memberScopeTag.organizationId, ctx.organization.id))
-                .groupBy(schema.memberScopeTag.tagId),
-            ),
-          ],
-          { concurrency: "unbounded" },
-        );
-
-        const resourceCounts = new Map(
-          assignmentCounts.map((row: { tagId: string; value: number }) => [
-            row.tagId,
-            Number(row.value),
-          ]),
-        );
-        const memberTotals = new Map(
-          memberCounts.map((row: { tagId: string; value: number }) => [
-            row.tagId,
-            Number(row.value),
-          ]),
-        );
-
-        // A scoped administrator sees only the tags in their own scope. The
-        // counts are filtered the same way so a tag they cannot reach does not
-        // leak its size or its member list.
-        return {
-          tags: tags
-            .filter(
-              (tag: typeof schema.scopeTag.$inferSelect) => !allowed || allowed.includes(tag.id),
-            )
-            .map((tag: typeof schema.scopeTag.$inferSelect) => ({
-              id: tag.id,
-              name: tag.name,
-              description: tag.description,
-              resourceCount: resourceCounts.get(tag.id) ?? 0,
-              memberCount: memberTotals.get(tag.id) ?? 0,
-              createdAt: iso(tag.createdAt),
-              updatedAt: iso(tag.updatedAt),
-            })),
-        };
-      }),
-    createScopeTag: (request, tenantId, payload) =>
-      Effect.gen(function* () {
-        const ctx = yield* requireTenant(request, tenantId, "write");
-        yield* assertTenantWideRead(ctx, "scope_tags.write", "Scope tag creation");
-
-        const name = payload.name.trim();
-        const description = payload.description?.trim() || null;
-
-        if (!name)
-          return yield* Effect.fail(
-            new EnterpriseBadRequest({ message: "Give the scope tag a name" }),
-          );
-
-        if (name.length > SCOPE_TAG_NAME_MAX)
-          return yield* Effect.fail(
-            new EnterpriseBadRequest({
-              message: `Scope tag names must be ${SCOPE_TAG_NAME_MAX} characters or fewer`,
-            }),
-          );
-
-        if (description && description.length > SCOPE_TAG_DESCRIPTION_MAX)
-          return yield* Effect.fail(
-            new EnterpriseBadRequest({
-              message: `Scope tag descriptions must be ${SCOPE_TAG_DESCRIPTION_MAX} characters or fewer`,
-            }),
-          );
-
-        const existing = yield* db
-          .select({ id: schema.scopeTag.id })
-          .from(schema.scopeTag)
-          .where(eq(schema.scopeTag.organizationId, ctx.organization.id));
-
-        if (existing.length >= SCOPE_TAG_LIMIT)
-          return yield* Effect.fail(
-            new EnterpriseConflict({
-              message: `This tenant already has ${SCOPE_TAG_LIMIT} scope tags. Delete one before creating another.`,
-            }),
-          );
-
-        const [duplicate] = yield* db
-          .select({ id: schema.scopeTag.id })
-          .from(schema.scopeTag)
-          .where(
-            and(
-              eq(schema.scopeTag.organizationId, ctx.organization.id),
-              eq(schema.scopeTag.name, name),
-            ),
-          )
-          .limit(1);
-
-        if (duplicate)
-          return yield* Effect.fail(
-            new EnterpriseConflict({ message: "A scope tag with that name already exists" }),
-          );
-
-        const tagId = id();
-        const at = now();
-
-        yield* db.insert(schema.scopeTag).values({
-          id: tagId,
-          organizationId: ctx.organization.id,
-          name,
-          description,
-          createdAt: at,
-          updatedAt: at,
-        });
-
-        yield* audit(ctx, "scope_tag.created", "scope_tag", tagId, { name });
-
-        return { id: tagId };
-      }),
-    patchScopeTag: (request, tenantId, tagId, payload) =>
-      Effect.gen(function* () {
-        const ctx = yield* requireTenant(request, tenantId, "write");
-
-        const [tag] = yield* db
-          .select()
-          .from(schema.scopeTag)
-          .where(
-            and(
-              eq(schema.scopeTag.id, tagId),
-              eq(schema.scopeTag.organizationId, ctx.organization.id),
-            ),
-          )
-          .limit(1);
-
-        if (!tag)
-          return yield* Effect.fail(new EnterpriseNotFound({ message: "Scope tag not found" }));
-
-        if (!ctx.scopeUnrestricted && !ctx.scopeTagIds.has(tagId))
-          return yield* Effect.fail(new EnterpriseNotFound({ message: "Scope tag not found" }));
-
-        const name = payload.name?.trim();
-        const description =
-          payload.description === undefined ? undefined : payload.description?.trim() || null;
-
-        if (name !== undefined && !name)
-          return yield* Effect.fail(
-            new EnterpriseBadRequest({ message: "Give the scope tag a name" }),
-          );
-
-        if (name !== undefined && name.length > SCOPE_TAG_NAME_MAX)
-          return yield* Effect.fail(
-            new EnterpriseBadRequest({
-              message: `Scope tag names must be ${SCOPE_TAG_NAME_MAX} characters or fewer`,
-            }),
-          );
-
-        if (description && description.length > SCOPE_TAG_DESCRIPTION_MAX)
-          return yield* Effect.fail(
-            new EnterpriseBadRequest({
-              message: `Scope tag descriptions must be ${SCOPE_TAG_DESCRIPTION_MAX} characters or fewer`,
-            }),
-          );
-
-        if (name !== undefined && name !== tag.name) {
-          const [duplicate] = yield* db
-            .select({ id: schema.scopeTag.id })
-            .from(schema.scopeTag)
-            .where(
-              and(
-                eq(schema.scopeTag.organizationId, ctx.organization.id),
-                eq(schema.scopeTag.name, name),
-              ),
-            )
-            .limit(1);
-
-          if (duplicate)
-            return yield* Effect.fail(
-              new EnterpriseConflict({ message: "A scope tag with that name already exists" }),
-            );
-        }
-
-        yield* db
-          .update(schema.scopeTag)
-          .set({
-            name: name ?? undefined,
-            description,
-            updatedAt: now(),
-          })
-          .where(
-            and(
-              eq(schema.scopeTag.id, tag.id),
-              eq(schema.scopeTag.organizationId, ctx.organization.id),
-            ),
-          );
-
-        yield* audit(ctx, "scope_tag.updated", "scope_tag", tag.id, {
-          fields: Object.keys(payload),
-          ...(name === undefined || name === tag.name ? {} : { from: tag.name, to: name }),
-        });
-
-        return ok;
-      }),
-    deleteScopeTag: (request, tenantId, tagId) =>
-      Effect.gen(function* () {
-        const ctx = yield* requireTenant(request, tenantId, "write");
-
-        const [tag] = yield* db
-          .select()
-          .from(schema.scopeTag)
-          .where(
-            and(
-              eq(schema.scopeTag.id, tagId),
-              eq(schema.scopeTag.organizationId, ctx.organization.id),
-            ),
-          )
-          .limit(1);
-
-        if (!tag)
-          return yield* Effect.fail(new EnterpriseNotFound({ message: "Scope tag not found" }));
-
-        if (!ctx.scopeUnrestricted && !ctx.scopeTagIds.has(tagId))
-          return yield* Effect.fail(new EnterpriseNotFound({ message: "Scope tag not found" }));
-
-        // A pending invitation that names this tag would accept into a missing
-        // scope. Refuse the delete instead of leaving a broken invitation.
-        const pendingInvitations = yield* db
-          .select({ id: schema.invitation.id, scopeTagIds: schema.invitation.scopeTagIds })
-          .from(schema.invitation)
-          .where(
-            and(
-              eq(schema.invitation.organizationId, ctx.organization.id),
-              eq(schema.invitation.status, "pending"),
-            ),
-          );
-
-        if (
-          pendingInvitations.some(
-            (invitation: { scopeTagIds?: Array<string> | null }) =>
-              Array.isArray(invitation.scopeTagIds) && invitation.scopeTagIds.includes(tagId),
-          )
-        )
-          return yield* Effect.fail(
-            new EnterpriseConflict({
-              message:
-                "This scope tag is on a pending invitation. Cancel or resend that invitation without the tag first.",
-            }),
-          );
-
-        const assigned = yield* db
-          .select({ memberId: schema.memberScopeTag.memberId })
-          .from(schema.memberScopeTag)
-          .where(
-            and(
-              eq(schema.memberScopeTag.organizationId, ctx.organization.id),
-              eq(schema.memberScopeTag.tagId, tagId),
-            ),
-          )
-          .limit(1);
-
-        // Deleting the last tag on a member would cascade the row away and
-        // silently turn a scoped membership into an unscoped one. Require the
-        // tag to be removed from every member first.
-        if (assigned.length > 0)
-          return yield* Effect.fail(
-            new EnterpriseConflict({
-              message:
-                "This scope tag is assigned to one or more members. Remove it from them before deleting it.",
-            }),
-          );
-
-        const resources = yield* db
-          .select({ tagId: schema.scopeTagAssignment.tagId })
-          .from(schema.scopeTagAssignment)
-          .where(
-            and(
-              eq(schema.scopeTagAssignment.organizationId, ctx.organization.id),
-              eq(schema.scopeTagAssignment.tagId, tagId),
-            ),
-          );
-
-        yield* db
-          .delete(schema.scopeTag)
-          .where(
-            and(
-              eq(schema.scopeTag.id, tagId),
-              eq(schema.scopeTag.organizationId, ctx.organization.id),
-            ),
-          );
-
-        yield* audit(ctx, "scope_tag.deleted", "scope_tag", tagId, {
-          name: tag.name,
-          resourcesUntagged: resources.length,
-        });
-
-        return ok;
-      }),
-    listScopeTagAssignments: (request, tenantId, query) =>
-      Effect.gen(function* () {
-        const ctx = yield* requireTenant(request, tenantId);
-        const allowed = scopeAllowlist(ctx);
-        const resourceIds = parseScopeTagResourceIds(query.resourceIds);
-
-        const rows = yield* db
-          .select({
-            resourceId: schema.scopeTagAssignment.resourceId,
-            tagId: schema.scopeTagAssignment.tagId,
-          })
-          .from(schema.scopeTagAssignment)
-          .where(
-            and(
-              eq(schema.scopeTagAssignment.organizationId, ctx.organization.id),
-              eq(schema.scopeTagAssignment.resourceType, query.resourceType),
-              resourceIds
-                ? inArray(schema.scopeTagAssignment.resourceId, [...resourceIds])
-                : undefined,
-              allowed ? inArray(schema.scopeTagAssignment.tagId, [...allowed]) : undefined,
-            ),
-          );
-
-        const byResource = new Map<string, Array<string>>();
-
-        for (const row of rows) {
-          const list = byResource.get(row.resourceId) ?? [];
-
-          list.push(row.tagId);
-          byResource.set(row.resourceId, list);
-        }
-
-        return {
-          assignments: [...byResource.entries()].map(([resourceId, tagIds]) => ({
-            resourceType: query.resourceType,
-            resourceId,
-            tagIds,
-          })),
-        };
-      }),
-    setScopeTagAssignments: (request, tenantId, payload) =>
-      Effect.gen(function* () {
-        const ctx = yield* requireTenant(request, tenantId, "write");
-
-        const body = payload as {
-          resourceType: ScopeTagResourceType;
-          resourceIds: ReadonlyArray<string>;
-          tagIds: ReadonlyArray<string>;
-        };
-        const permission = scopeResourceWritePermission[body.resourceType];
-
-        if (!hasPermission(ctx.permissions, permission))
-          return yield* Effect.fail(
-            new EnterprisePermissionDenied({
-              message: `Tagging a ${body.resourceType} also requires the ${permission} permission.`,
-              permission,
-              roleName: ctx.role.roleName,
-              roleKind: ctx.role.roleKind,
-            }),
-          );
-
-        const resourceIds = [...new Set<string>(body.resourceIds)];
-        const tagIds = [...normalizeScopeTagIds(body.tagIds)];
-
-        yield* assertTagsAssignable(ctx, db, tagIds);
-
-        if (!ctx.scopeUnrestricted && tagIds.length === 0)
-          return yield* Effect.fail(
-            new EnterpriseBadRequest({
-              message:
-                "Leave at least one of your own scope tags on a resource. An untagged resource is tenant-wide.",
-            }),
-          );
-
-        yield* assertResourcesScope(ctx, db, body.resourceType, resourceIds, "This resource");
-
-        const at = now();
-
-        yield* db.transaction((tx) =>
-          Effect.gen(function* () {
-            yield* tx.delete(schema.scopeTagAssignment).where(
-              and(
-                eq(schema.scopeTagAssignment.organizationId, ctx.organization.id),
-                eq(schema.scopeTagAssignment.resourceType, body.resourceType),
-                inArray(schema.scopeTagAssignment.resourceId, [...resourceIds]),
-                // A scoped administrator only replaces the tags they can
-                // see. Tags outside their scope stay attached, so editing a
-                // shared resource cannot silently drop another region.
-                ctx.scopeUnrestricted
-                  ? undefined
-                  : inArray(schema.scopeTagAssignment.tagId, [...ctx.scopeTagIds]),
-              ),
-            );
-
-            if (tagIds.length > 0)
-              yield* tx.insert(schema.scopeTagAssignment).values(
-                resourceIds.flatMap((resourceId) =>
-                  tagIds.map((tagId) => ({
-                    organizationId: ctx.organization.id,
-                    resourceType: body.resourceType,
-                    resourceId,
-                    tagId,
-                    createdAt: at,
-                  })),
-                ),
-              );
-          }),
-        );
-
-        yield* audit(ctx, "scope_tag.assignments_changed", body.resourceType, null, {
-          resourceType: body.resourceType,
-          resourceIds,
-          tagIds,
-        });
-
-        return { status: "ok" as const, updated: resourceIds.length };
-      }),
-    setMemberScopeTags: (request, tenantId, accountId, payload) =>
-      Effect.gen(function* () {
-        const ctx = yield* requireTenant(request, tenantId);
-
-        if (!hasPermission(ctx.permissions, "members.write"))
-          return yield* Effect.fail(
-            new EnterprisePermissionDenied({
-              message: `Your role (${ctx.role.roleName}) does not include the members.write permission.`,
-              permission: "members.write",
-              roleName: ctx.role.roleName,
-              roleKind: ctx.role.roleKind,
-            }),
-          );
-
-        const member = yield* db.query.member.findFirst({
-          where: { organizationId: ctx.organization.id, accountId },
-        });
-
-        if (!member)
-          return yield* Effect.fail(
-            new EnterpriseNotFound({ message: "Tenant account not found" }),
-          );
-
-        if (isBuiltInOwnerMember(member))
-          return yield* Effect.fail(
-            new EnterpriseForbidden({
-              message: "Owners are always unscoped. Change the owner role before assigning tags.",
-            }),
-          );
-
-        const tagIds = [
-          ...normalizeScopeTagIds(
-            Array.isArray(payload.tagIds)
-              ? payload.tagIds.filter((value: unknown): value is string =>
-                  Schema.is(Schema.String)(value),
-                )
-              : [],
-          ),
-        ];
-
-        yield* assertTagsAssignable(ctx, db, tagIds);
-
-        if (!ctx.scopeUnrestricted) {
-          if (tagIds.length === 0)
-            return yield* Effect.fail(
-              new EnterpriseForbidden({
-                message:
-                  "Only an unscoped administrator can grant an unscoped membership. Keep at least one of your own scope tags.",
-              }),
-            );
-
-          // A scoped administrator cannot edit a member who currently reaches
-          // tags outside their own scope (including an unscoped member).
-          const current = yield* db
-            .select({ tagId: schema.memberScopeTag.tagId })
-            .from(schema.memberScopeTag)
-            .where(eq(schema.memberScopeTag.memberId, member.id));
-
-          if (current.length === 0 || current.some((row) => !ctx.scopeTagIds.has(row.tagId)))
-            return yield* Effect.fail(
-              new EnterpriseForbidden({
-                message: "That member's current scope is outside your own scope.",
-              }),
-            );
-
-          if (member.accountId === ctx.account.id)
-            return yield* Effect.fail(
-              new EnterpriseForbidden({
-                message: "You cannot change your own scope tags.",
-              }),
-            );
-        }
-
-        const at = now();
-
-        yield* db.transaction((tx) =>
-          Effect.gen(function* () {
-            yield* tx
-              .delete(schema.memberScopeTag)
-              .where(eq(schema.memberScopeTag.memberId, member.id));
-
-            if (tagIds.length > 0)
-              yield* tx.insert(schema.memberScopeTag).values(
-                tagIds.map((tagId) => ({
-                  organizationId: ctx.organization.id,
-                  memberId: member.id,
-                  tagId,
-                  createdAt: at,
-                })),
-              );
-
-            yield* tx
-              .update(schema.member)
-              .set({ updatedAt: at })
-              .where(eq(schema.member.id, member.id));
-          }),
-        );
-
-        yield* audit(ctx, "member.scope_tags_changed", "user", accountId, {
-          tagIds,
-          scope: tagIds.length === 0 ? "tenant" : "tags",
-        });
-
-        return ok;
-      }),
     listTenantAccounts: (request, tenantId) =>
       Effect.gen(function* () {
         yield* requireTenant(request, tenantId);
 
-        const [accounts, customRoles, memberTags] = yield* Effect.all(
+        const [accounts, customRoles] = yield* Effect.all(
           [
             queryEffect(
               db
@@ -16409,28 +15669,11 @@ export const createEnterpriseService = ({
                 .from(schema.tenantRole)
                 .where(eq(schema.tenantRole.organizationId, tenantId)),
             ),
-            queryEffect(
-              db
-                .select({
-                  memberId: schema.memberScopeTag.memberId,
-                  tagId: schema.memberScopeTag.tagId,
-                })
-                .from(schema.memberScopeTag)
-                .where(eq(schema.memberScopeTag.organizationId, tenantId)),
-            ),
           ],
           { concurrency: "unbounded" },
         );
 
         const custom = new Map(customRoles.map((role) => [role.id, role.name]));
-        const tagsByMember = new Map<string, Array<string>>();
-
-        for (const row of memberTags) {
-          const list = tagsByMember.get(row.memberId) ?? [];
-
-          list.push(row.tagId);
-          tagsByMember.set(row.memberId, list);
-        }
 
         return {
           accounts: accounts.map((account) => {
@@ -16454,7 +15697,6 @@ export const createEnterpriseService = ({
                 ? (custom.get(account.customRoleId) ?? builtInName)
                 : builtInName,
               roleKind: account.customRoleId ? ("custom" as const) : ("built-in" as const),
-              scopeTagIds: tagsByMember.get(account.memberId) ?? [],
               createdAt: iso(account.createdAt),
             };
           }),
@@ -16469,7 +15711,6 @@ export const createEnterpriseService = ({
           email: string;
           role?: string;
           roleId?: string | null;
-          scopeTagIds?: ReadonlyArray<string>;
         } = payload;
 
         const email = normalizeInvitationEmail(body.email);
@@ -16528,31 +15769,6 @@ export const createEnterpriseService = ({
           );
         else yield* assertBuiltInRoleAssignable(ctx, role);
 
-        // Scope tags on the invitation are the invitee's starting reach. A
-        // scoped inviter must pass at least one of their own tags: otherwise
-        // the new member would be tenant-wide and could see every region.
-        const scopeTagIds = [...normalizeScopeTagIds(body.scopeTagIds ?? [])];
-
-        if (scopeTagIds.length > 0 && !hasPermission(ctx.permissions, "scope_tags.write"))
-          return yield* Effect.fail(
-            new EnterprisePermissionDenied({
-              message: `Your role (${ctx.role.roleName}) does not include the scope_tags.write permission.`,
-              permission: "scope_tags.write",
-              roleName: ctx.role.roleName,
-              roleKind: ctx.role.roleKind,
-            }),
-          );
-
-        yield* assertTagsAssignable(ctx, db, scopeTagIds);
-
-        if (!ctx.scopeUnrestricted && scopeTagIds.length === 0 && !hasOwnerRole(role))
-          return yield* Effect.fail(
-            new EnterpriseForbidden({
-              message:
-                "Invite this person with at least one of your own scope tags. Only an unscoped administrator can invite an unscoped member.",
-            }),
-          );
-
         // A tenant email address can only have one membership. Compare
         // case-insensitively because older rows were not normalised at write.
         const tenantMembers = yield* db
@@ -16591,7 +15807,7 @@ export const createEnterpriseService = ({
             }),
           );
 
-        const invitationId = id();
+        const invitationId = InvitationId.make();
         const timestamp = now();
         const expiresAt = new Date(timestamp.getTime() + INVITATION_TTL_MS);
         const rawToken = newOneTimeToken();
@@ -16615,7 +15831,6 @@ export const createEnterpriseService = ({
               email,
               role,
               customRoleId: customRole?.id ?? null,
-              scopeTagIds: scopeTagIds.length > 0 ? scopeTagIds : null,
               status: "pending",
               tokenHash,
               expiresAt,
@@ -16640,7 +15855,6 @@ export const createEnterpriseService = ({
           email,
           role,
           emailSent,
-          ...(scopeTagIds.length > 0 ? { scopeTagIds } : {}),
         };
 
         if (customRole)
@@ -16794,7 +16008,7 @@ export const createEnterpriseService = ({
                 ),
               );
 
-            const memberId = existing?.id ?? id();
+            const memberId = existing?.id ?? MemberId.make();
 
             if (!existing)
               yield* tx.insert(schema.member).ignore().values({
@@ -16806,28 +16020,6 @@ export const createEnterpriseService = ({
                 createdAt: acceptedAt,
                 updatedAt: acceptedAt,
               });
-
-            // A new membership inherits the scope tags chosen when it was
-            // invited. An existing member's scope is unchanged: accepting a
-            // second invitation must not silently widen or narrow it.
-            const invitedTags = Array.isArray(invitation.scopeTagIds)
-              ? invitation.scopeTagIds.filter((value: unknown): value is string =>
-                  Schema.is(Schema.String)(value),
-                )
-              : [];
-
-            if (!existing && invitedTags.length > 0)
-              yield* tx
-                .insert(schema.memberScopeTag)
-                .ignore()
-                .values(
-                  invitedTags.map((tagId: string) => ({
-                    organizationId: invitation.organizationId,
-                    memberId,
-                    tagId,
-                    createdAt: acceptedAt,
-                  })),
-                );
 
             for (const siblingId of siblingIds)
               yield* tx
@@ -16958,11 +16150,6 @@ export const createEnterpriseService = ({
               roleId: item.customRoleId ?? null,
               customRoleId: item.customRoleId ?? null,
               roleName: invitationRoleName(item, custom),
-              scopeTagIds: Array.isArray(item.scopeTagIds)
-                ? item.scopeTagIds.filter((value: unknown): value is string =>
-                    Schema.is(Schema.String)(value),
-                  )
-                : [],
               status: item.status,
               isExpired: invitationIsExpired(item),
               invitedBy: inviter
@@ -17065,8 +16252,6 @@ export const createEnterpriseService = ({
 
         if (!invitation)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Invitation not found" }));
-
-        yield* assertInvitationManageable(ctx, invitation);
 
         if (invitation.status !== "pending" && invitation.status !== "expired")
           return yield* Effect.fail(
@@ -17211,7 +16396,7 @@ export const createEnterpriseService = ({
         const acceptUrl = ownershipTransferUrl(origin, rawToken);
         const timestamp = now();
         const expiresAt = new Date(timestamp.getTime() + OWNERSHIP_TRANSFER_TTL_MS);
-        const transferId = id();
+        const transferId = TransferId.make();
         let expiredTransferIds: string[] = [];
 
         yield* db.transaction((tx) =>
@@ -17806,8 +16991,6 @@ export const createEnterpriseService = ({
         if (!invitation)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Invitation not found" }));
 
-        yield* assertInvitationManageable(ctx, invitation);
-
         if (
           invitation.status !== "pending" &&
           invitation.status !== "expired" &&
@@ -17962,21 +17145,6 @@ export const createEnterpriseService = ({
                 continue;
               }
 
-              if (!ctx.scopeUnrestricted) {
-                const targetTags = yield* db
-                  .select({ tagId: schema.memberScopeTag.tagId })
-                  .from(schema.memberScopeTag)
-                  .where(eq(schema.memberScopeTag.memberId, member.id));
-
-                if (
-                  targetTags.length === 0 ||
-                  targetTags.some((row: { tagId: string }) => !ctx.scopeTagIds.has(row.tagId))
-                ) {
-                  failed.push({ id: accountId, reason: "forbidden" });
-                  continue;
-                }
-              }
-
               const targetIsOwner = isBuiltInOwnerMember(member);
               // A member whose built-in fallback is owner stays protected even
               // when a custom role is currently assigned.
@@ -18050,8 +17218,6 @@ export const createEnterpriseService = ({
           return yield* Effect.fail(
             new EnterpriseNotFound({ message: "Tenant account not found" }),
           );
-
-        yield* assertMemberManageable(ctx, member);
 
         const body: { role?: string; roleId?: string | null } = payload;
         const selectingCustomRole = body.roleId !== undefined && body.roleId !== null;
@@ -18162,8 +17328,6 @@ export const createEnterpriseService = ({
             new EnterpriseNotFound({ message: "Tenant account not found" }),
           );
 
-        yield* assertMemberManageable(ctx, member);
-
         if (isBuiltInOwnerMember(member)) {
           // Removing an owner is an owner-level action even when other owners
           // remain; an administrator can never remove their superior.
@@ -18262,11 +17426,47 @@ export const createEnterpriseService = ({
 
         if (!organization)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Enrollment not found" }));
-        const branding = resolveTenantBranding(organization);
+
+        // #1039: the enrollment page's help email is the tenant's own address,
+        // not the hosted Mattrax support address. When no explicit support email
+        // is configured, fall back to the earliest built-in owner's account
+        // email. This route is public, so filter in SQL and read only the
+        // owner's account email instead of loading every member row.
+        let fallbackEmail: string | null = null;
+
+        if (!organization.supportEmail?.trim()) {
+          const owners = yield* db.query.member.findMany({
+            where: {
+              organizationId: organization.id,
+              customRoleId: { isNull: true },
+              role: { like: "%owner%" },
+            },
+            columns: { accountId: true, role: true, customRoleId: true },
+            orderBy: { createdAt: "asc" },
+          });
+          const owner = owners.find(isBuiltInOwnerMember);
+
+          if (owner) {
+            const ownerAccount = yield* db.query.account.findFirst({
+              where: { id: owner.accountId },
+              columns: { email: true },
+            });
+
+            fallbackEmail = ownerAccount?.email?.trim() || null;
+          }
+        }
+
+        const branding = resolveTenantBranding({
+          ...organization,
+          email: fallbackEmail,
+        });
 
         const platform = detectEnrollmentPlatform(options?.userAgent, options?.platform);
 
-        const record = (outcome: EnrollmentAttemptOutcome, detail: string): Effect.Effect<void> =>
+        const record = (
+          outcome: EnrollmentAttemptOutcome,
+          detail: string,
+        ): Effect.Effect<void, never, HttpClient.HttpClient> =>
           recordEnrollmentAttempt({
             organizationId: organization.id,
             enrollmentId: enrollment.id,
@@ -18513,7 +17713,11 @@ export const createEnterpriseService = ({
         readonly ip?: string | null;
         readonly userAgent?: string | null;
       },
-    ): Effect.Effect<{ profile: Uint8Array; filename: string }, Dynamic, Dynamic> =>
+    ): Effect.Effect<
+      { profile: Uint8Array; filename: string },
+      unknown,
+      AndroidManagement | HttpClient.HttpClient
+    > =>
       Effect.gen(function* () {
         if (!allowAppleProfileRequest(options?.ip))
           return yield* Effect.fail(
@@ -18738,7 +17942,7 @@ export const createEnterpriseService = ({
             }),
           );
 
-        const abm = yield* loadAppleBusinessManager(db, device.organizationId);
+        const abm = yield* loadAppleBusinessManager(abmStore, device.organizationId);
 
         if (!abm)
           return yield* Effect.fail(
@@ -18781,7 +17985,7 @@ export const createEnterpriseService = ({
             }),
           );
         const signed = yield* mapAppleFailure(readAdeProfileToken({ authSecret, token }));
-        const abm = yield* loadAppleBusinessManager(db, signed.organizationId);
+        const abm = yield* loadAppleBusinessManager(abmStore, signed.organizationId);
 
         if (!abm)
           return yield* Effect.fail(
@@ -19017,7 +18221,7 @@ export const createEnterpriseService = ({
         return {
           attempts: attempts.map((attempt) => ({
             id: attempt.id,
-            enrollmentId: attempt.enrollmentId,
+            enrollmentId: EnrollmentId.fromParam(attempt.enrollmentId),
             platform: attempt.platform,
             outcome: attempt.outcome,
             detail: attempt.detail,
@@ -19069,7 +18273,7 @@ export const createEnterpriseService = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
         const existing = yield* getOrCreateEnrollment(ctx.organization.id);
-        const newId = id();
+        const newId = EnrollmentId.make();
         const timestamp = now();
 
         // Rotate by replacing the row, not by updating its primary key:
@@ -19214,7 +18418,7 @@ export const createEnterpriseService = ({
             }),
           );
 
-        const result = yield* fetchAppleByodDiscovery({ organizationId, domain });
+        const result = yield* probeAppleByodDiscovery({ organizationId, domain });
         const checkedAt = now();
 
         // Only a test of the saved domain may stamp it; testing a different
@@ -19352,7 +18556,7 @@ export const createEnterpriseService = ({
             }),
           );
 
-        const attributeId = id();
+        const attributeId = AttributeId.make();
 
         yield* db.insert(schema.attributeDefinition).values({
           id: attributeId,
@@ -19657,7 +18861,7 @@ export const createEnterpriseService = ({
             );
 
           rows.push({
-            id: id(),
+            id: AuditId.make(),
             attributeId: definition.id,
             prompt,
             required: question.required ?? null,
@@ -19738,8 +18942,6 @@ export const createEnterpriseService = ({
         if (!device)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Device not found" }));
 
-        yield* assertResourceScope(ctx, db, "device", deviceId, "This device");
-
         return {
           collection: yield* loadDeviceAttributeCollection(db, ctx.organization.id, device.id),
         };
@@ -19755,8 +18957,6 @@ export const createEnterpriseService = ({
 
         if (!device)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Device not found" }));
-
-        yield* assertResourceScope(ctx, db, "device", deviceId, "This device");
 
         const definitions = yield* listAttributeDefinitions(db, ctx.organization.id);
         const values = body.values ?? {};
@@ -19847,8 +19047,6 @@ export const createEnterpriseService = ({
             new EnterpriseNotFound({ message: "The attribute's script no longer exists." }),
           );
 
-        yield* assertResourceScope(ctx, db, "script", script.id, "This script");
-
         if (!script.enabled)
           return yield* Effect.fail(
             new EnterpriseBadRequest({
@@ -19862,8 +19060,6 @@ export const createEnterpriseService = ({
 
         if (!device)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Device not found" }));
-
-        yield* assertResourceScope(ctx, db, "device", deviceId, "This device");
 
         // Script delivery is Apple-only today. Saying so is better than
         // queueing a run nothing will ever collect.
@@ -19922,7 +19118,7 @@ export const createEnterpriseService = ({
         if (target.skippedReason)
           return yield* Effect.fail(new EnterpriseBadRequest({ message: target.skippedReason }));
 
-        yield* applePush.pushAppleDevices([device.id]);
+        yield* applePush.pushAppleDevices([device.id], { organizationId: ctx.organization.id });
 
         yield* audit(ctx, "script.run_requested", "script", script.id, {
           attributeId: definition.id,
@@ -19957,16 +19153,6 @@ export const createEnterpriseService = ({
                 ),
               )
           : [];
-
-        // Refuse the batch before writing anything if any serial belongs to a
-        // device outside the caller's scope.
-        yield* assertResourcesScope(
-          ctx,
-          db,
-          "device",
-          devices.map((device) => device.id),
-          "A device",
-        );
 
         const bySerial = new Map(
           devices.flatMap((device) => (device.serial ? [[device.serial, device.id] as const] : [])),
@@ -20128,7 +19314,7 @@ export const createEnterpriseService = ({
               yield* tx
                 .insert(schema.enrollmentAnswer)
                 .values({
-                  id: id(),
+                  id: AuditId.make(),
                   organizationId: enrollment.organizationId,
                   enrollmentId: enrollment.id,
                   serial,
@@ -20179,7 +19365,9 @@ export const createEnterpriseService = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
 
-        return yield* mapAppleFailure(appleBusinessManagerInfo(db, ctx.organization.id, origin));
+        return yield* mapAppleFailure(
+          appleBusinessManagerInfo(abmStore, ctx.organization.id, origin),
+        );
       }),
     uploadAppleBusinessManagerToken: (request, tenantId, payload) =>
       Effect.gen(function* () {
@@ -20199,7 +19387,7 @@ export const createEnterpriseService = ({
 
         const info = yield* mapAppleFailure(
           saveAppleBusinessManagerToken({
-            db,
+            store: abmStore,
             organizationId: ctx.organization.id,
             authSecret,
             upload: body,
@@ -20218,7 +19406,7 @@ export const createEnterpriseService = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
         yield* mapAppleFailure(
-          clearAppleBusinessManagerToken({ db, organizationId: ctx.organization.id }),
+          clearAppleBusinessManagerToken({ store: abmStore, organizationId: ctx.organization.id }),
         );
         yield* audit(ctx, "abm.token_deleted", "apple_business_manager", ctx.organization.id);
 
@@ -20230,7 +19418,7 @@ export const createEnterpriseService = ({
 
         const result = yield* mapAppleFailure(
           syncAppleBusinessManagerDevices({
-            db,
+            store: abmStore,
             organizationId: ctx.organization.id,
             authSecret,
             config: appleApi ? appleApi : undefined,
@@ -20301,7 +19489,7 @@ export const createEnterpriseService = ({
 
         const result = yield* mapAppleFailure(
           assignAppleBusinessManagerDevice({
-            db,
+            store: abmStore,
             organizationId: ctx.organization.id,
             serial,
             authSecret,
@@ -20328,7 +19516,7 @@ export const createEnterpriseService = ({
               message: "AUTH_SECRET is required to sign ADE profile links.",
             }),
           );
-        const abm = yield* loadAppleBusinessManager(db, ctx.organization.id);
+        const abm = yield* loadAppleBusinessManager(abmStore, ctx.organization.id);
 
         if (!abm)
           return yield* Effect.fail(
@@ -20390,7 +19578,7 @@ export const createEnterpriseService = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
 
-        return yield* mapVppFailure(vppInfo(db, ctx.organization.id));
+        return yield* mapVppFailure(vppInfo(vppStore, ctx.organization.id));
       }),
     uploadVppToken: (request, tenantId, payload) =>
       Effect.gen(function* () {
@@ -20404,7 +19592,7 @@ export const createEnterpriseService = ({
 
         const info = yield* mapVppFailure(
           saveVppToken({
-            db,
+            store: vppStore,
             organizationId: ctx.organization.id,
             authSecret,
             upload: body,
@@ -20421,7 +19609,9 @@ export const createEnterpriseService = ({
     deleteVppToken: (request, tenantId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
-        yield* mapVppFailure(clearVppToken({ db, organizationId: ctx.organization.id }));
+        yield* mapVppFailure(
+          clearVppToken({ store: vppStore, organizationId: ctx.organization.id }),
+        );
         yield* audit(ctx, "vpp.token_deleted", "vpp_token", ctx.organization.id);
 
         return ok;
@@ -20429,21 +19619,17 @@ export const createEnterpriseService = ({
     syncVpp: (request, tenantId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
-        yield* assertTenantWideRead(ctx, "management.write", "VPP synchronisation");
 
         // Enrich VPP assets with app names/bundle ids when an ABM API
         // credential is available. Failure here is not fatal: the VPP counts
         // are still valid and the catalogue fallback supplies a display name.
         const appMetadata = yield* Effect.gen(function* () {
           if (!authSecret) return undefined;
-          const abm = yield* loadAppleBusinessManager(db, ctx.organization.id);
+          const abm = yield* loadAppleBusinessManager(abmStore, ctx.organization.id);
 
           if (!abm) return undefined;
 
-          const credential = yield* Effect.tryPromise({
-            try: () => openAbmCredential(authSecret, abm.encryptedToken),
-            catch: () => new Error("ABM credential unavailable"),
-          });
+          const credential = yield* openAbmCredential(authSecret, abm.encryptedToken);
 
           if (credential.kind !== "abm_api") return undefined;
 
@@ -20466,7 +19652,7 @@ export const createEnterpriseService = ({
 
         const result = yield* mapVppFailure(
           syncVppAssets({
-            db,
+            store: vppStore,
             organizationId: ctx.organization.id,
             authSecret,
             config: appleApi ? appleApi : undefined,
@@ -20481,7 +19667,6 @@ export const createEnterpriseService = ({
     listVppAssets: (request, tenantId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
-        yield* assertTenantWideRead(ctx, "management.read", "The VPP licence pool");
 
         const rows = yield* db
           .select()
@@ -20512,16 +19697,10 @@ export const createEnterpriseService = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
 
-        const deviceScope = scopedResourceIds(db, ctx, "device");
         const rows = yield* db
           .select()
           .from(schema.deviceVppAssignment)
-          .where(
-            and(
-              eq(schema.deviceVppAssignment.organizationId, ctx.organization.id),
-              deviceScope ? inArray(schema.deviceVppAssignment.deviceId, deviceScope) : undefined,
-            ),
-          );
+          .where(eq(schema.deviceVppAssignment.organizationId, ctx.organization.id));
 
         return {
           assignments: rows.map((assignment: typeof schema.deviceVppAssignment.$inferSelect) => ({
@@ -20543,12 +19722,9 @@ export const createEnterpriseService = ({
           return yield* Effect.fail(
             new EnterpriseBadRequest({ message: "A VPP adamId must be numeric." }),
           );
-        const body: { devices?: string[]; groups?: string[] } = payload;
+        const body = payload;
 
-        yield* assertResourcesScope(ctx, db, "device", body.devices ?? [], "A device");
-        yield* assertResourcesScope(ctx, db, "group", body.groups ?? [], "A group");
-
-        const asset = yield* findVppAsset(db, ctx.organization.id, adamId);
+        const asset = yield* findVppAsset(vppStore, ctx.organization.id, adamId);
 
         if (!asset)
           return yield* Effect.fail(
@@ -20603,7 +19779,7 @@ export const createEnterpriseService = ({
         for (const device of appleDevices) {
           const outcome = yield* mapVppFailure(
             assignVppLicence({
-              db,
+              store: vppStore,
               organizationId: ctx.organization.id,
               deviceId: device.id,
               adamId,
@@ -20658,7 +19834,12 @@ export const createEnterpriseService = ({
               });
           }
 
-          yield* applePush.pushAppleDevices(queuedDevices.map((device) => device.id));
+          yield* applePush.pushAppleDevices(
+            queuedDevices.map((device) => device.id),
+            {
+              organizationId: ctx.organization.id,
+            },
+          );
         }
 
         yield* audit(ctx, "vpp.install_queued", "vpp_asset", adamId, {
@@ -20681,16 +19862,15 @@ export const createEnterpriseService = ({
     releaseVppAsset: (request, tenantId, adamId, payload) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
-        const body: { devices: string[] } = payload;
+        const body = payload;
         yield* assertTenantDevices(ctx.organization.id, body.devices);
-        yield* assertResourcesScope(ctx, db, "device", body.devices, "A device");
         let released = 0;
         let failed = 0;
 
         for (const deviceId of body.devices) {
           const outcome = yield* mapVppFailure(
             releaseVppLicence({
-              db,
+              store: vppStore,
               organizationId: ctx.organization.id,
               deviceId,
               adamId,
@@ -20859,16 +20039,12 @@ export const createEnterpriseService = ({
         // Health includes the key/certificate pairing: an APNs certificate
         // whose stored key no longer matches cannot sign a push even though its
         // expiry date is fine.
-        const health = yield* Effect.tryPromise({
-          try: () =>
-            apnsCredentialHealth({
-              certificatePem: apns?.certPem ?? null,
-              topic: apns?.topic ?? null,
-              encryptedKey: apns?.encryptedKey ?? null,
-              authSecret,
-              now: now(),
-            }),
-          catch: () => new EnterpriseInternal({ message: "Could not read APNs health." }),
+        const health = yield* apnsCredentialHealth({
+          certificatePem: apns?.certPem ?? null,
+          topic: apns?.topic ?? null,
+          encryptedKey: apns?.encryptedKey ?? null,
+          authSecret,
+          now: now(),
         });
 
         return {
@@ -20884,6 +20060,33 @@ export const createEnterpriseService = ({
           topicMatchesCertificate: health.topicMatchesCertificate,
           renewalUrl: APNS_RENEWAL_URL,
         };
+      }),
+    getApnsIdentity: (request, tenantId) =>
+      Effect.gen(function* () {
+        yield* requireTenant(request, tenantId);
+
+        const unavailable: ApnsIdentityStatus = {
+          available: false,
+          state: "not_configured",
+          message:
+            "Vendor APNs identity signing is not configured for this deployment. Download a CSR and sign it with your own Apple push certificate.",
+          approval: null,
+        };
+
+        // Hosted Cloud has its own vendor flow; only a self-hosted deployment
+        // forwards its licence to the services deployment.
+        if (mode === "hosted" || !apnsIdentity) return unavailable;
+
+        return yield* apnsIdentity.status({ origin }).pipe(
+          Effect.catch((error) =>
+            Effect.succeed<ApnsIdentityStatus>({
+              available: true,
+              state: "error",
+              message: error.message,
+              approval: null,
+            }),
+          ),
+        );
       }),
     getApnsCsr: (request, tenantId) =>
       Effect.gen(function* () {
@@ -20910,14 +20113,68 @@ export const createEnterpriseService = ({
           catch: () => new EnterpriseBadRequest({ message: "Could not load the pending APNs key" }),
         });
 
+        const subject = {
+          organization: ctx.organization.name,
+          organizationalUnit: ctx.organization.id,
+        };
+
+        // A self-hosted deployment keeps the private key here and sends only the
+        // public CSR to the vendor. Hosted Cloud keeps its existing local
+        // vendor-signing path.
+        if (apnsIdentity && mode !== "hosted") {
+          const csrDer = yield* Effect.tryPromise({
+            try: () => createApnsCsrDer(keyPair, subject),
+            catch: () => new EnterpriseBadRequest({ message: "Could not generate the APNs CSR" }),
+          });
+
+          const attempt = yield* apnsIdentity
+            .requestCsr({
+              origin,
+              csrDer: arrayBufferToBase64(csrDer),
+              organization: subject.organization,
+              organizationalUnit: subject.organizationalUnit,
+            })
+            .pipe(
+              Effect.map((issued) => ({ type: "issued" as const, issued })),
+              Effect.catch((error) => Effect.succeed({ type: "failed" as const, error })),
+            );
+
+          if (attempt.type === "issued") {
+            const expectedCsr = arrayBufferToBase64(csrDer);
+            const echoesCsr = attempt.issued.certificateSigningRequest === expectedCsr;
+            const signatureValid =
+              echoesCsr &&
+              (yield* Effect.tryPromise({
+                try: () =>
+                  verifyApnsCsrSignature({
+                    csrDer,
+                    signature: attempt.issued.signature,
+                    certificateChain: attempt.issued.certificateChain,
+                  }),
+                catch: () => false,
+              }));
+
+            if (!signatureValid)
+              return yield* Effect.fail(
+                new EnterpriseUpstreamError({
+                  message:
+                    "The APNs identity service returned a CSR signature that could not be verified. Use the manual CSR path.",
+                }),
+              );
+
+            return { plist: attempt.issued.plist, requestId: attempt.issued.requestId };
+          }
+
+          // The vendor gate never blocks the existing BYO path: an unapproved,
+          // lapsed, unreachable or misconfigured vendor falls back to the local
+          // manual CSR. The UI still shows the vendor state separately.
+        }
+
         const result = yield* Effect.tryPromise({
           try: () =>
             buildApnsCsr({
               keyPair,
-              subject: {
-                organization: ctx.organization.name,
-                organizationalUnit: ctx.organization.id,
-              },
+              subject,
               vendor: remoteApnsVendor(),
             }),
           catch: () => new EnterpriseBadRequest({ message: "Could not generate the APNs CSR" }),
@@ -20946,13 +20203,12 @@ export const createEnterpriseService = ({
           const encrypted = pending?.encryptedPrivateKeyJwk ?? existing?.encryptedKey;
 
           if (encrypted) {
-            const jwk: JsonWebKey = JSON.parse(
-              yield* Effect.tryPromise({
-                try: () => openSecret(authSecret, encrypted),
-                catch: () =>
-                  new EnterpriseBadRequest({ message: "Could not read the pending APNs key" }),
-              }),
-            );
+            const plaintext = yield* Effect.tryPromise({
+              try: () => openSecret(authSecret, encrypted),
+              catch: () =>
+                new EnterpriseBadRequest({ message: "Could not read the pending APNs key" }),
+            });
+            const jwk = yield* decodeApnsKeyJwk(plaintext, "Could not read the pending APNs key");
 
             const privateKey = yield* Effect.tryPromise({
               try: () => importApnsKeyJwk(jwk),
@@ -21017,11 +20273,6 @@ export const createEnterpriseService = ({
     deleteDevices: (request, tenantId, ids) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
-
-        // A scoped administrator may only delete devices they can see. Checked
-        // before the rows are read so a mixed batch is refused before any
-        // secret is revoked or any row is removed.
-        if (!ctx.scopeUnrestricted) yield* assertResourcesScope(ctx, db, "device", ids, "Device");
 
         // Resolve the rows first: revocation also has to match certificates
         // recorded against the legacy `dmIdentifier`, not just the row id.
@@ -21121,7 +20372,6 @@ export const createEnterpriseService = ({
                 inArray(schema.device.id, [...ids]),
               ),
             );
-        yield* deleteResourceTags(db, ctx.organization.id, "device", [...ids]);
 
         yield* audit(ctx, "device.deleted", "device", null, {
           ids: [...ids],
@@ -21138,8 +20388,6 @@ export const createEnterpriseService = ({
         const ctx = yield* requireTenant(request, tenantId);
         const body: { readonly ids: ReadonlyArray<string> } = payload;
         const ids = [...new Set(body.ids.filter((id) => id.length > 0))];
-
-        yield* assertResourcesScope(ctx, db, "device", ids, "A device");
 
         if (ids.length > 1000)
           return yield* Effect.fail(
@@ -21187,8 +20435,6 @@ export const createEnterpriseService = ({
           readonly passphrase: string;
           readonly reason: string;
         } = payload;
-
-        yield* assertResourcesScope(ctx, db, "device", body.ids, "A device");
 
         if (!authSecret)
           return yield* Effect.fail(
@@ -21262,7 +20508,7 @@ export const createEnterpriseService = ({
           authSecret,
         });
 
-        const archiveId = id();
+        const archiveId = ArchiveId.make();
         const expiresAt = new Date(at.getTime() + DEVICE_HANDOVER_TTL_MS);
         // Session ids are random, so two exports on the same day never collide
         // in a Downloads folder. The archive id is already public in the URL.
@@ -21398,7 +20644,7 @@ export const createEnterpriseService = ({
           secretKinds: built.secretKinds,
           downloadToken,
         };
-      }).pipe(Effect.provide(r2Layer)),
+      }),
     downloadDeviceHandover: (request, tenantId, archiveId, query) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
@@ -21530,11 +20776,10 @@ export const createEnterpriseService = ({
             ctx.organization.slug,
           )}-${iso(archive.createdAt).slice(0, 10)}-${archive.id.slice(0, 8)}.json`,
         };
-      }).pipe(Effect.provide(r2Layer)),
+      }),
     listDevicePreRegistrations: (request, tenantId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
-        yield* assertTenantWideRead(ctx, "devices.read", "Device pre-registrations");
 
         const rows = yield* db
           .select()
@@ -21558,7 +20803,6 @@ export const createEnterpriseService = ({
     importDevicePreRegistrations: (request, tenantId, payload) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
-        yield* assertTenantWideRead(ctx, "devices.write", "Device pre-registration import");
 
         const body: { rows?: ReadonlyArray<DevicePreRegistrationImportRow> } = payload;
         const rows = Array.isArray(body.rows) ? body.rows : [];
@@ -21713,7 +20957,11 @@ export const createEnterpriseService = ({
                   ),
                 );
 
-              return { serial, status: "updated" as const, id: existing.id };
+              return {
+                serial,
+                status: "updated" as const,
+                id: PreRegistrationId.fromParam(existing.id),
+              };
             }
 
             if (remainingCapacity <= 0)
@@ -21724,7 +20972,7 @@ export const createEnterpriseService = ({
               };
             remainingCapacity -= 1;
 
-            const registrationId = id();
+            const registrationId = PreRegistrationId.make();
             yield* db.insert(schema.devicePreRegistration).values({
               id: registrationId,
               organizationId: ctx.organization.id,
@@ -21802,7 +21050,6 @@ export const createEnterpriseService = ({
     deleteDevicePreRegistrations: (request, tenantId, ids) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
-        yield* assertTenantWideRead(ctx, "devices.write", "Device pre-registrations");
 
         if (ids.length > 0)
           yield* db
@@ -21837,8 +21084,6 @@ export const createEnterpriseService = ({
 
         if (!existing)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Device not found" }));
-
-        yield* assertResourceScope(ctx, db, "device", deviceId, "This device");
 
         if (body.name !== undefined && !body.name.trim())
           return yield* Effect.fail(
@@ -22041,7 +21286,12 @@ export const createEnterpriseService = ({
               ),
             );
 
-          yield* applePush.pushAppleDevices(rows.map((row) => row.deviceId));
+          yield* applePush.pushAppleDevices(
+            rows.map((row) => row.deviceId),
+            {
+              organizationId: ctx.organization.id,
+            },
+          );
         }
 
         return { enabled: payload.enabled };
@@ -22049,32 +21299,8 @@ export const createEnterpriseService = ({
     listScripts: (request, tenantId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
-        const result = yield* listTenantScripts(db, ctx.organization, ctx.role.permissions);
-        const allowed = scopeAllowlist(ctx);
 
-        if (!allowed || result.scripts.length === 0) return result;
-
-        const visible = yield* db
-          .select({ resourceId: schema.scopeTagAssignment.resourceId })
-          .from(schema.scopeTagAssignment)
-          .where(
-            and(
-              eq(schema.scopeTagAssignment.organizationId, ctx.organization.id),
-              eq(schema.scopeTagAssignment.resourceType, "script"),
-              inArray(
-                schema.scopeTagAssignment.resourceId,
-                result.scripts.map((script: { id: string }) => script.id),
-              ),
-              inArray(schema.scopeTagAssignment.tagId, [...allowed]),
-            ),
-          );
-
-        const visibleIds = new Set(visible.map((row: { resourceId: string }) => row.resourceId));
-
-        return {
-          ...result,
-          scripts: result.scripts.filter((script: { id: string }) => visibleIds.has(script.id)),
-        };
+        return yield* listTenantScripts(db, ctx.organization, ctx.role.permissions);
       }),
     getScript: (request, tenantId, scriptId) =>
       Effect.gen(function* () {
@@ -22083,8 +21309,6 @@ export const createEnterpriseService = ({
 
         if (!detail)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Script not found" }));
-
-        yield* assertResourceScope(ctx, db, "script", scriptId, "This script");
 
         return detail;
       }),
@@ -22123,8 +21347,6 @@ export const createEnterpriseService = ({
           return yield* Effect.fail(
             new EnterpriseBadRequest({ message: result.problem ?? "The script is invalid." }),
           );
-
-        yield* tagNewResource(ctx, db, "script", result.id);
         yield* audit(ctx, "script.created", "script", result.id, {
           name: payload.name.trim(),
           trigger: payload.trigger.type,
@@ -22137,8 +21359,6 @@ export const createEnterpriseService = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
         yield* requireStepUp(auth, request, origin, "script-change");
-
-        yield* assertResourceScope(ctx, db, "script", scriptId, "This script");
 
         const precondition = yield* preconditionFromRequest(request, payload.expectedUpdatedAt);
 
@@ -22212,7 +21432,12 @@ export const createEnterpriseService = ({
         // assigned devices so the new body is delivered.
         const devices = yield* scriptAssignedDeviceIds(db, ctx.organization.id, scriptId);
 
-        yield* applePush.pushAppleDevices(devices.map((device) => device.id));
+        yield* applePush.pushAppleDevices(
+          devices.map((device) => device.id),
+          {
+            organizationId: ctx.organization.id,
+          },
+        );
 
         return ok;
       }),
@@ -22220,8 +21445,6 @@ export const createEnterpriseService = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
         yield* requireStepUp(auth, request, origin, "script-change");
-
-        yield* assertResourceScope(ctx, db, "script", scriptId, "This script");
 
         // Capture the bindings first: deleting the script nulls their
         // `script_id` on the foreign key, so they cannot be found afterwards.
@@ -22270,8 +21493,6 @@ export const createEnterpriseService = ({
             );
         }
 
-        yield* deleteResourceTags(db, ctx.organization.id, "script", [scriptId]);
-
         yield* audit(ctx, "script.deleted", "script", scriptId, {
           unboundAttributes: boundAttributes.length,
         });
@@ -22286,33 +21507,12 @@ export const createEnterpriseService = ({
         if (!assignments)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Script not found" }));
 
-        yield* assertResourceScope(ctx, db, "script", scriptId, "This script");
-
         return assignments;
       }),
     patchScriptAssignments: (request, tenantId, scriptId, payload) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
         yield* requireStepUp(auth, request, origin, "script-change");
-
-        yield* assertResourceScope(ctx, db, "script", scriptId, "This script");
-
-        // Assignment targets are resources in their own right. A scoped
-        // administrator may only attach or detach devices/groups in scope.
-        yield* assertResourcesScope(
-          ctx,
-          db,
-          "device",
-          [...(payload.assign?.devices ?? []), ...(payload.unassign?.devices ?? [])],
-          "A device",
-        );
-        yield* assertResourcesScope(
-          ctx,
-          db,
-          "group",
-          [...(payload.assign?.groups ?? []), ...(payload.unassign?.groups ?? [])],
-          "A group",
-        );
 
         yield* requireApproval(ctx, request, {
           action: "script.write",
@@ -22337,7 +21537,12 @@ export const createEnterpriseService = ({
 
         const devices = yield* scriptAssignedDeviceIds(db, ctx.organization.id, scriptId);
 
-        yield* applePush.pushAppleDevices(devices.map((device) => device.id));
+        yield* applePush.pushAppleDevices(
+          devices.map((device) => device.id),
+          {
+            organizationId: ctx.organization.id,
+          },
+        );
 
         yield* audit(ctx, "script.assignments_changed", "script", scriptId, {
           assignGroups: payload.assign?.groups?.length ?? 0,
@@ -22366,8 +21571,6 @@ export const createEnterpriseService = ({
 
         if (!script)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Script not found" }));
-
-        yield* assertResourceScope(ctx, db, "script", scriptId, "This script");
 
         // Bind the approval to the devices this run will actually touch. An
         // omitted selector means "everything assigned now", so resolve that set
@@ -22403,9 +21606,6 @@ export const createEnterpriseService = ({
           ]),
         ].sort();
 
-        yield* assertResourcesScope(ctx, db, "device", targetDevices, "A device");
-        yield* assertResourcesScope(ctx, db, "group", requestedGroups, "A group");
-
         yield* requireApproval(ctx, request, {
           action: "script.run",
           target: { deviceIds: targetDevices, groupIds: requestedGroups },
@@ -22433,7 +21633,9 @@ export const createEnterpriseService = ({
           .filter((target) => !target.skippedReason && target.executionId)
           .map((target) => target.deviceId);
 
-        yield* applePush.pushAppleDevices(queuedDeviceIds);
+        yield* applePush.pushAppleDevices(queuedDeviceIds, {
+          organizationId: ctx.organization.id,
+        });
 
         yield* audit(ctx, "script.run_requested", "script", scriptId, {
           queued: result.queued,
@@ -22452,8 +21654,6 @@ export const createEnterpriseService = ({
 
         if (!script)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Script not found" }));
-
-        yield* assertResourceScope(ctx, db, "script", scriptId, "This script");
 
         return yield* listScriptExecutions(db, ctx.organization.id, scriptId, query ?? {});
       }),
@@ -22891,8 +22091,6 @@ export const createEnterpriseService = ({
 
         if (!device)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Device not found" }));
-
-        yield* assertResourceScope(ctx, db, "device", deviceId, "This device");
 
         const body: {
           action?: string;
@@ -24328,8 +23526,6 @@ export const createEnterpriseService = ({
         if (!device)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Device not found" }));
 
-        yield* assertResourceScope(ctx, db, "device", deviceId, "This device");
-
         const commands = yield* db
           .select()
           .from(schema.deviceCommand)
@@ -24376,8 +23572,6 @@ export const createEnterpriseService = ({
 
         if (!device)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Device not found" }));
-
-        yield* assertResourceScope(ctx, db, "device", deviceId, "This device");
 
         const [apple] = yield* db
           .select({ enrollmentMode: schema.deviceApple.enrollmentMode })
@@ -24474,8 +23668,6 @@ export const createEnterpriseService = ({
         if (!device)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Device not found" }));
 
-        yield* assertResourceScope(ctx, db, "device", deviceId, "This device");
-
         if (device.proto !== "apple")
           return yield* Effect.fail(
             new EnterpriseBadRequest({
@@ -24564,8 +23756,6 @@ export const createEnterpriseService = ({
 
         if (!device)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Device not found" }));
-
-        yield* assertResourceScope(ctx, db, "device", deviceId, "This device");
 
         if (device.proto !== "apple")
           return yield* Effect.fail(
@@ -24678,8 +23868,6 @@ export const createEnterpriseService = ({
         if (!device)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Device not found" }));
 
-        yield* assertResourceScope(ctx, db, "device", deviceId, "This device");
-
         if (device.proto !== "apple")
           return yield* Effect.fail(
             new EnterpriseBadRequest({
@@ -24747,8 +23935,6 @@ export const createEnterpriseService = ({
 
         if (!device)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Device not found" }));
-
-        yield* assertResourceScope(ctx, db, "device", deviceId, "This device");
         const declarations = yield* deviceDeclarationsFor(device.id);
 
         return { declarations: declarations.map(rowDeclaration) };
@@ -24763,8 +23949,6 @@ export const createEnterpriseService = ({
 
         if (!device)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Device not found" }));
-
-        yield* assertResourceScope(ctx, db, "device", deviceId, "This device");
 
         if (device.proto === "android" && device.status === "enrolled")
           return yield* Effect.gen(function* () {
@@ -24882,8 +24066,6 @@ export const createEnterpriseService = ({
 
         if (!device)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Device not found" }));
-
-        yield* assertResourceScope(ctx, db, "device", deviceId, "This device");
 
         const [declarations, certificates, apple, localAccounts] = yield* Effect.all(
           [
@@ -25007,8 +24189,6 @@ export const createEnterpriseService = ({
 
         if (!device)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Device not found" }));
-
-        yield* assertResourceScope(ctx, db, "device", deviceId, "This device");
         const limit = normalizeDeviceActivityLimit(query?.limit);
         const cursor = query?.cursor ? decodeDeviceActivityCursor(query.cursor) : undefined;
 
@@ -25119,7 +24299,6 @@ export const createEnterpriseService = ({
     getDeviceHealthSummary: (request, tenantId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
-        yield* assertTenantWideRead(ctx, "devices.read", "The fleet health summary");
 
         const devices = yield* db
           .select()
@@ -25218,7 +24397,6 @@ export const createEnterpriseService = ({
     getSoftwareUpdateSummary: (request, tenantId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
-        yield* assertTenantWideRead(ctx, "devices.read", "The software update summary");
 
         const [devices, softwareUpdates] = yield* Effect.all(
           [
@@ -25382,7 +24560,6 @@ export const createEnterpriseService = ({
     getOsFleet: (request, tenantId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
-        yield* assertTenantWideRead(ctx, "devices.read", "The OS fleet view");
         const at = now();
 
         const [rules, softwareUpdates, buckets] = yield* Effect.all(
@@ -25813,7 +24990,6 @@ export const createEnterpriseService = ({
     getDevicePushHealth: (request, tenantId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
-        yield* assertTenantWideRead(ctx, "devices.read", "Push health");
 
         const devices = yield* db
           .select()
@@ -25871,11 +25047,8 @@ export const createEnterpriseService = ({
 
           if (!device)
             return yield* Effect.fail(new EnterpriseNotFound({ message: "Device not found" }));
-
-          yield* assertResourceScope(ctx, db, "device", query.deviceId, "This device");
         } else {
           // The unfiltered list aggregates every device in the tenant.
-          yield* assertTenantWideRead(ctx, "devices.read", "Windows failure history");
         }
 
         const [count, failures] = yield* Effect.all(
@@ -25905,7 +25078,6 @@ export const createEnterpriseService = ({
     getCredentialHealth: (request, tenantId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
-        yield* assertTenantWideRead(ctx, "devices.read", "Credential health");
 
         return yield* loadCredentialHealth(db, ctx.organization.id, now(), { authSecret });
       }),
@@ -25919,8 +25091,6 @@ export const createEnterpriseService = ({
 
         if (!device)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Device not found" }));
-
-        yield* assertResourceScope(ctx, db, "device", deviceId, "This device");
         const certificates = yield* deviceCertificatesFor(ctx.organization.id, device);
 
         if (certificates.length === 0)
@@ -25940,16 +25110,7 @@ export const createEnterpriseService = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
 
-        const body: {
-          name: string;
-          notes?: string | null;
-          kind?: "manual" | "dynamic";
-          rules?: DynamicGroupRules | null;
-          directoryGroupId?: string | null;
-          devices?: Array<string>;
-          policies?: Array<string>;
-          childGroups?: Array<string>;
-        } = payload;
+        const body = payload;
 
         const kind = body.kind ?? "manual";
         const rules = kind === "dynamic" ? (body.rules ?? null) : null;
@@ -25987,17 +25148,6 @@ export const createEnterpriseService = ({
               }),
             );
 
-          if (!ctx.scopeUnrestricted)
-            return yield* Effect.fail(
-              new EnterprisePermissionDenied({
-                message:
-                  "A linked directory group is tenant-wide and cannot be used by a scope-tagged role yet.",
-                permission: "groups.write",
-                roleName: ctx.role.roleName,
-                roleKind: ctx.role.roleKind,
-              }),
-            );
-
           yield* assertTenantUserGroups(ctx.organization.id, [directoryGroupId]);
           yield* assertDirectoryLinkAvailable(ctx.organization.id, directoryGroupId);
         }
@@ -26005,12 +25155,9 @@ export const createEnterpriseService = ({
         yield* assertTenantDevices(ctx.organization.id, body.devices ?? []);
         yield* assertTenantPolicies(ctx.organization.id, body.policies ?? []);
         yield* assertTenantGroups(ctx.organization.id, body.childGroups ?? []);
-        yield* assertResourcesScope(ctx, db, "device", body.devices ?? [], "A device");
-        yield* assertResourcesScope(ctx, db, "policy", body.policies ?? [], "A policy");
-        yield* assertResourcesScope(ctx, db, "group", body.childGroups ?? [], "A group");
         if (kind === "dynamic")
           yield* assertDynamicGroupReferences(ctx.organization.id, null, rules);
-        const groupId = id();
+        const groupId = GroupId.make();
         yield* db.insert(schema.enterpriseGroup).values({
           id: groupId,
           organizationId: ctx.organization.id,
@@ -26072,7 +25219,6 @@ export const createEnterpriseService = ({
             ...(body.devices ?? []),
             ...(yield* applePush.deviceIdsInGroups([groupId])),
           ]);
-        yield* tagNewResource(ctx, db, "group", groupId);
         yield* audit(ctx, "group.created", "group", groupId, {
           name: body.name,
           kind,
@@ -26099,11 +25245,6 @@ export const createEnterpriseService = ({
               });
 
               if (!existing) return { id: groupId, deleted: false as const, reason: "notFound" };
-
-              // Out-of-scope ids are reported like missing ones so a scoped
-              // administrator cannot enumerate another region's groups.
-              if (!(yield* resourceInScope(db, ctx, "group", groupId)))
-                return { id: groupId, deleted: false as const, reason: "notFound" };
 
               // Ancestors keep inheriting from this group until it is gone; the
               // devices are captured now so they can be woken after the delete.
@@ -26164,9 +25305,10 @@ export const createEnterpriseService = ({
 
         const affectedDevices = results.flatMap((row) => (row.deleted ? row.devices : []));
         // Devices in a deleted group lose policies and must re-sync.
-        yield* applePush.pushAppleDevices(affectedDevices);
+        yield* applePush.pushAppleDevices(affectedDevices, {
+          organizationId: ctx.organization.id,
+        });
         yield* syncAndroidDevices(ctx.organization.id, affectedDevices);
-        yield* deleteResourceTags(db, ctx.organization.id, "group", deleted);
 
         yield* audit(ctx, "group.deleted", "group", null, { ids: [...deleted] });
 
@@ -26176,8 +25318,6 @@ export const createEnterpriseService = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
         const existing = yield* assertTenantGroup(ctx.organization.id, groupId);
-
-        yield* assertResourceScope(ctx, db, "group", groupId, "This group");
 
         const body: {
           expectedUpdatedAt?: string;
@@ -26371,7 +25511,9 @@ export const createEnterpriseService = ({
           const afterDevices = yield* applePush.deviceIdsInGroups([...affectedIds]);
           const affected = [...new Set([...beforeDevices, ...afterDevices])];
 
-          yield* applePush.pushAppleDevices(affected);
+          yield* applePush.pushAppleDevices(affected, {
+            organizationId: ctx.organization.id,
+          });
           yield* syncAndroidDevices(ctx.organization.id, affected);
         }
 
@@ -26382,22 +25524,7 @@ export const createEnterpriseService = ({
         const ctx = yield* requireTenant(request, tenantId, "write");
         const group = yield* assertTenantGroup(ctx.organization.id, groupId);
 
-        yield* assertResourceScope(ctx, db, "group", groupId, "This group");
-
-        const body: {
-          assign?: {
-            devices?: Array<string>;
-            policies?: Array<string | { id: string; mode?: "include" | "exclude" }>;
-            childGroups?: Array<string>;
-          };
-          unassign?: {
-            devices?: Array<string>;
-            policies?: Array<string | { id: string; mode?: "include" | "exclude" }>;
-            childGroups?: Array<string>;
-          };
-          exclude?: { devices?: Array<string>; users?: Array<string> };
-          unexclude?: { devices?: Array<string>; users?: Array<string> };
-        } = payload;
+        const body = payload;
 
         if (
           (group.kind === "dynamic" || group.directoryGroupId) &&
@@ -26432,36 +25559,6 @@ export const createEnterpriseService = ({
         yield* assertTenantUsers(ctx.organization.id, [...excludeUsers, ...unexcludeUsers]);
         yield* assertTenantGroups(ctx.organization.id, unassignChildGroups);
         yield* assertNestableGroups(ctx.organization.id, groupId, assignChildGroups);
-
-        yield* assertResourcesScope(
-          ctx,
-          db,
-          "device",
-          [
-            ...(body.assign?.devices ?? []),
-            ...(body.unassign?.devices ?? []),
-            ...excludeDevices,
-            ...unexcludeDevices,
-          ],
-          "A device",
-        );
-        yield* assertResourcesScope(
-          ctx,
-          db,
-          "policy",
-          [
-            ...assignPolicies.map((assignment) => assignment.id),
-            ...unassignPolicies.map((assignment) => assignment.id),
-          ],
-          "A policy",
-        );
-        yield* assertResourcesScope(
-          ctx,
-          db,
-          "group",
-          [...assignChildGroups, ...unassignChildGroups],
-          "A group",
-        );
 
         // Membership edits ripple through enclosing groups, so capture the
         // whole chain before anything changes.
@@ -26665,10 +25762,15 @@ export const createEnterpriseService = ({
         ) {
           const afterDevices = yield* applePush.deviceIdsInGroups([...affectedIds]);
 
-          affectedDevices.push(...beforeDevices, ...afterDevices);
+          affectedDevices.push(
+            ...beforeDevices.map(DeviceId.fromParam),
+            ...afterDevices.map(DeviceId.fromParam),
+          );
         }
 
-        yield* applePush.pushAppleDevices(affectedDevices);
+        yield* applePush.pushAppleDevices(affectedDevices, {
+          organizationId: ctx.organization.id,
+        });
         yield* syncAndroidDevices(ctx.organization.id, affectedDevices);
         yield* audit(ctx, "group.members_changed", "group", groupId, {
           assignDevices: body.assign?.devices?.length ?? 0,
@@ -26714,7 +25816,9 @@ export const createEnterpriseService = ({
           { concurrency: 10 },
         );
 
-        yield* applePush.pushAppleDevices(affected.flat());
+        yield* applePush.pushAppleDevices(affected.flat(), {
+          organizationId: ctx.organization.id,
+        });
         yield* syncAndroidDevices(ctx.organization.id, affected.flat());
 
         return ok;
@@ -26724,10 +25828,8 @@ export const createEnterpriseService = ({
         const ctx = yield* requireTenant(request, tenantId, "write");
         const source = yield* assertTenantGroup(ctx.organization.id, groupId);
 
-        yield* assertResourceScope(ctx, db, "group", groupId, "This group");
-
         const body: { name?: string } = payload;
-        const newId = id();
+        const newId = GroupId.make();
         const kind = source.kind ?? "manual";
         yield* db.insert(schema.enterpriseGroup).values({
           id: newId,
@@ -26814,7 +25916,6 @@ export const createEnterpriseService = ({
           yield* syncDynamicGroup(db, ctx.organization.id, newId, { now: now() });
 
         yield* syncGroupInheritance(db, ctx.organization.id, newId);
-        yield* copyResourceTags(ctx, db, "group", groupId, newId);
         yield* audit(ctx, "group.duplicated", "group", newId, { sourceId: groupId });
 
         return { id: newId };
@@ -26823,14 +25924,7 @@ export const createEnterpriseService = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
 
-        const body: {
-          name: string;
-          notes?: string | null;
-          priority?: number;
-          enabled?: boolean;
-          configurations?: Record<string, Schema.Json>;
-          configurationScopes?: Record<string, "device" | "user">;
-        } = payload;
+        const body = payload;
 
         if (body.priority !== undefined && !Number.isSafeInteger(body.priority))
           return yield* Effect.fail(
@@ -26839,7 +25933,12 @@ export const createEnterpriseService = ({
 
         // A create has no stored kinds, so an explicit null (a delete in the
         // patch shape) has nothing to remove and is dropped.
-        const configurations = Object.entries(body.configurations ?? {}).flatMap(([kind, data]) =>
+        // JsonRecord types values as unknown; policy configurations are JSON
+        // by contract and are validated by preparePolicyConfigurations.
+        const configurationEntries = Object.entries(body.configurations ?? {}) as Array<
+          [string, Schema.Json]
+        >;
+        const configurations = configurationEntries.flatMap(([kind, data]) =>
           data === null ? [] : [[kind, data] as const],
         );
 
@@ -26858,7 +25957,7 @@ export const createEnterpriseService = ({
         const escrowFingerprint =
           configurations.length > 0 ? yield* tenantEscrowFingerprint(ctx.organization.id) : null;
 
-        const policyId = id();
+        const policyId = PolicyId.make();
         const prepared = yield* preparePolicyConfigurations({
           policyId,
           entries: configurations,
@@ -26934,8 +26033,6 @@ export const createEnterpriseService = ({
           }),
         );
 
-        yield* tagNewResource(ctx, db, "policy", policyId);
-
         for (const entry of prepared) {
           if (!entry.material) continue;
 
@@ -26980,9 +26077,6 @@ export const createEnterpriseService = ({
 
               if (!existing) return { id: policyId, deleted: false as const, reason: "notFound" };
 
-              if (!(yield* resourceInScope(db, ctx, "policy", policyId)))
-                return { id: policyId, deleted: false as const, reason: "notFound" };
-
               const devices = yield* applePush.deviceIdsInPolicies([policyId]);
               yield* db
                 .delete(schema.policy)
@@ -27005,10 +26099,12 @@ export const createEnterpriseService = ({
           .map((row) => ({ id: row.id, reason: row.reason }));
 
         const affectedDevices = results.flatMap((row) => (row.deleted ? row.devices : []));
-        const pushed = yield* applePush.pushAppleDevices(affectedDevices);
-        yield* reportPolicyDeliveryFailure(ctx.organization.id, { policyIds: deleted }, pushed);
+        yield* applePush.pushAppleDevices(affectedDevices, {
+          organizationId: ctx.organization.id,
+          onComplete: (pushed) =>
+            reportPolicyDeliveryFailure(ctx.organization.id, { policyIds: deleted }, pushed),
+        });
         yield* syncAndroidDevices(ctx.organization.id, affectedDevices);
-        yield* deleteResourceTags(db, ctx.organization.id, "policy", deleted);
 
         yield* audit(ctx, "policy.deleted", "policy", null, { ids: [...deleted] });
 
@@ -27018,17 +26114,7 @@ export const createEnterpriseService = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
 
-        yield* assertResourceScope(ctx, db, "policy", policyId, "This policy");
-
-        const body: {
-          expectedUpdatedAt?: string;
-          name?: string;
-          notes?: string | null;
-          priority?: number;
-          enabled?: boolean;
-          configurations?: Record<string, Schema.Json>;
-          configurationScopes?: Record<string, "device" | "user">;
-        } = payload;
+        const body = payload;
 
         if (body.priority !== undefined && !Number.isSafeInteger(body.priority))
           return yield* Effect.fail(
@@ -27044,7 +26130,11 @@ export const createEnterpriseService = ({
 
         const precondition = yield* preconditionFromRequest(request, body.expectedUpdatedAt);
 
-        const configurations = Object.entries(body.configurations ?? {});
+        // JsonRecord types values as unknown; policy configurations are JSON
+        // by contract and are validated by preparePolicyConfigurations.
+        const configurations = Object.entries(body.configurations ?? {}) as Array<
+          [string, Schema.Json]
+        >;
         const escrowFingerprint = yield* tenantEscrowFingerprint(ctx.organization.id);
 
         // An omitted scope map means "leave scopes alone": the designer and
@@ -27309,7 +26399,6 @@ export const createEnterpriseService = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
         yield* assertTenantPolicies(ctx.organization.id, [policyId]);
-        yield* assertResourceScope(ctx, db, "policy", policyId, "This policy");
 
         const deployments = yield* db
           .select()
@@ -27331,7 +26420,6 @@ export const createEnterpriseService = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
         yield* assertTenantPolicies(ctx.organization.id, [policyId]);
-        yield* assertResourceScope(ctx, db, "policy", policyId, "This policy");
 
         const latest = version === "latest";
         const wanted = latest ? null : Number(version);
@@ -27690,7 +26778,6 @@ export const createEnterpriseService = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
         yield* assertTenantPolicies(ctx.organization.id, [policyId]);
-        yield* assertResourceScope(ctx, db, "policy", policyId, "This policy");
 
         const deployment = yield* db.query.policyDeployment.findFirst({
           where: {
@@ -27798,7 +26885,6 @@ export const createEnterpriseService = ({
         const r2 = yield* R2Storage;
         const ctx = yield* requireTenant(request, tenantId, "write");
         yield* assertTenantPolicies(ctx.organization.id, [policyId]);
-        yield* assertResourceScope(ctx, db, "policy", policyId, "This policy");
         const body: { fileName: string; contentType?: string; content: string } = payload;
         const bytes = yield* decodeApplicationUpload(body.content);
 
@@ -27823,13 +26909,12 @@ export const createEnterpriseService = ({
           contentType: body.contentType ?? null,
           size: bytes.byteLength,
         };
-      }).pipe(Effect.provide(r2Layer)),
+      }),
     downloadPolicyApplication: (request, tenantId, policyId, sha256) =>
       Effect.gen(function* () {
         const r2 = yield* R2Storage;
         const ctx = yield* requireTenant(request, tenantId);
         yield* assertTenantPolicies(ctx.organization.id, [policyId]);
-        yield* assertResourceScope(ctx, db, "policy", policyId, "This policy");
         const key = policyApplicationKey(ctx.organization.id, policyId, sha256);
         const object = yield* r2.get(key);
         const bytes = yield* r2.arrayBuffer(object);
@@ -27841,12 +26926,11 @@ export const createEnterpriseService = ({
           size: object.size ?? bytes.byteLength,
           content: bytesToBase64(new Uint8Array(bytes)),
         };
-      }).pipe(Effect.provide(r2Layer)),
+      }),
     getPolicyAssignments: (request, tenantId, policyId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
         yield* assertTenantPolicies(ctx.organization.id, [policyId]);
-        yield* assertResourceScope(ctx, db, "policy", policyId, "This policy");
 
         const [policy, groupLinks, deviceLinks, userLinks, userGroupLinks] = yield* Effect.all(
           [
@@ -27927,7 +27011,6 @@ export const createEnterpriseService = ({
                           schema.device.id,
                           deviceLinks.map((link) => link.deviceId),
                         ),
-                        scopeCondition(db, ctx, "device", schema.device.id),
                       ),
                     )
                 : emptyRows<{ id: string; name: string }>(),
@@ -28041,16 +27124,8 @@ export const createEnterpriseService = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
         yield* assertTenantPolicies(ctx.organization.id, [policyId]);
-        yield* assertResourceScope(ctx, db, "policy", policyId, "This policy");
 
-        const body: {
-          assign?: Array<string | { id: string; mode?: "include" | "exclude" }>;
-          unassign?: Array<string | { id: string; mode?: "include" | "exclude" }>;
-          assignUsers?: Array<string | { id: string; mode?: "include" | "exclude" }>;
-          unassignUsers?: Array<string | { id: string; mode?: "include" | "exclude" }>;
-          assignUserGroups?: Array<string | { id: string; mode?: "include" | "exclude" }>;
-          unassignUserGroups?: Array<string | { id: string; mode?: "include" | "exclude" }>;
-        } = payload;
+        const body = payload;
 
         const assign = assignmentRefs(body.assign);
         const unassign = assignmentRefs(body.unassign);
@@ -28064,13 +27139,6 @@ export const createEnterpriseService = ({
         yield* assertTenantDevices(
           ctx.organization.id,
           assign.map((assignment) => assignment.id),
-        );
-        yield* assertResourcesScope(
-          ctx,
-          db,
-          "device",
-          assign.map((assignment) => assignment.id),
-          "A device",
         );
         yield* assertTenantUsers(
           ctx.organization.id,
@@ -28420,7 +27488,6 @@ export const createEnterpriseService = ({
     listUsers: (request, tenantId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
-        yield* assertTenantWideRead(ctx, "members.read", "The directory user list");
 
         // Device counts are device data, not directory data. A member who can
         // see the directory but not the fleet gets the row without the count
@@ -28518,7 +27585,6 @@ export const createEnterpriseService = ({
     getUser: (request, tenantId, userId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
-        yield* assertTenantWideRead(ctx, "members.read", "Directory user details");
 
         const [user] = yield* db
           .select({
@@ -28827,7 +27893,6 @@ export const createEnterpriseService = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
         yield* assertTenantDevices(ctx.organization.id, [deviceId]);
-        yield* assertResourceScope(ctx, db, "device", deviceId, "This device");
 
         const users = yield* db
           .select({ id: schema.user.id, name: schema.user.name, email: schema.user.email })
@@ -28849,7 +27914,6 @@ export const createEnterpriseService = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
         yield* assertTenantDevices(ctx.organization.id, [deviceId]);
-        yield* assertResourceScope(ctx, db, "device", deviceId, "This device");
 
         const body: { readonly userIds: ReadonlyArray<string> } = payload;
         const userIds = [...new Set(body.userIds)];
@@ -28913,7 +27977,6 @@ export const createEnterpriseService = ({
           .where(
             and(
               eq(schema.application.organizationId, ctx.organization.id),
-              scopeCondition(db, ctx, "application", schema.application.id),
             ),
           )
           .orderBy(asc(schema.application.name), asc(schema.application.id));
@@ -28933,7 +27996,6 @@ export const createEnterpriseService = ({
         const where = and(
           eq(schema.application.organizationId, ctx.organization.id),
           applicationListWhere(filters),
-          scopeCondition(db, ctx, "application", schema.application.id),
         );
 
         const [[total], apps] = yield* Effect.all(
@@ -28992,12 +28054,7 @@ export const createEnterpriseService = ({
 
         return { title, additions, verifiedAt: CATALOGUE_VERIFIED_AT };
       }),
-    addSoftwareCatalogueTitle: (
-      request,
-      tenantId,
-      titleId: string,
-      payload: AddCatalogueTitleRequest,
-    ) =>
+    addSoftwareCatalogueTitle: (request, tenantId, titleId, payload) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
 
@@ -29062,7 +28119,7 @@ export const createEnterpriseService = ({
             continue;
           }
 
-          const applicationId = id();
+          const applicationId = ApplicationId.make();
           const at = now();
 
           // The unique index on (organization, title, method) arbitrates a
@@ -29195,8 +28252,6 @@ export const createEnterpriseService = ({
         if (!app)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Application not found" }));
 
-        yield* assertResourceScope(ctx, db, "application", applicationId, "This application");
-
         const [groupLinks, deviceLinks, installers, userGroupLinks, storefronts] =
           yield* Effect.all(
             [
@@ -29244,7 +28299,6 @@ export const createEnterpriseService = ({
                       and(
                         eq(schema.enterpriseGroup.organizationId, ctx.organization.id),
                         inArray(schema.enterpriseGroup.id, groupIds),
-                        scopeCondition(db, ctx, "group", schema.enterpriseGroup.id),
                       ),
                     )
                 : emptyRows<{ id: string; name: string }>(),
@@ -29258,7 +28312,6 @@ export const createEnterpriseService = ({
                       and(
                         eq(schema.device.organizationId, ctx.organization.id),
                         inArray(schema.device.id, deviceIds),
-                        scopeCondition(db, ctx, "device", schema.device.id),
                       ),
                     )
                 : emptyRows<{ id: string; name: string }>(),
@@ -29281,21 +28334,12 @@ export const createEnterpriseService = ({
           { concurrency: "unbounded" },
         );
 
-        const allowedDevices = yield* scopedDeviceIdSet(ctx);
-        const visibleResolved = allowedDevices
-          ? resolvedDevices.filter((device) => allowedDevices.has(device.id))
-          : resolvedDevices;
-
-        // Directory user groups are tenant-wide and cannot be tagged, so a
-        // scoped reader is not shown their names or membership counts.
-        const visibleUserGroups = ctx.scopeUnrestricted ? userGroups : [];
-
         return {
           ...rowApplication(app, groups.length, devices.length, installers.map(rowInstaller)),
           groups,
           devices,
-          userGroups: visibleUserGroups,
-          resolvedDevicesCount: visibleResolved.length,
+          userGroups,
+          resolvedDevicesCount: resolvedDevices.length,
           storefronts: storefronts.map(rowStorefront),
         };
       }),
@@ -29340,7 +28384,7 @@ export const createEnterpriseService = ({
           );
 
         const primary = yield* normaliseInstaller(inputs[0]);
-        const applicationId = id();
+        const applicationId = ApplicationId.make();
         const at = now();
 
         yield* db.insert(schema.application).values({
@@ -29364,8 +28408,6 @@ export const createEnterpriseService = ({
           applicationId,
           installers: inputs,
         });
-
-        yield* tagNewResource(ctx, db, "application", applicationId);
         yield* audit(ctx, "application.created", "application", applicationId, {
           name: body.name.trim(),
           platform: primary.platform,
@@ -29384,8 +28426,6 @@ export const createEnterpriseService = ({
 
         if (!existing)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Application not found" }));
-
-        yield* assertResourceScope(ctx, db, "application", applicationId, "This application");
 
         const body: {
           expectedUpdatedAt?: string;
@@ -29558,7 +28598,6 @@ export const createEnterpriseService = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
         yield* assertTenantApplications(ctx.organization.id, [applicationId]);
-        yield* assertResourceScope(ctx, db, "application", applicationId, "This application");
 
         const body: {
           storefronts: ReadonlyArray<{
@@ -29595,7 +28634,6 @@ export const createEnterpriseService = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
         yield* assertTenantApplications(ctx.organization.id, [applicationId]);
-        yield* assertResourceScope(ctx, db, "application", applicationId, "This application");
 
         const application = yield* db.query.application.findFirst({
           where: { id: applicationId, organizationId: ctx.organization.id },
@@ -29647,6 +28685,7 @@ export const createEnterpriseService = ({
 
           yield* applePush.pushAppleDevices(
             beforeAssigned.flatMap((device) => (device.proto === "apple" ? [device.id] : [])),
+            { organizationId: ctx.organization.id },
           );
 
           yield* audit(ctx, "application.uninstall_queued", "application", applicationId, {
@@ -29680,9 +28719,6 @@ export const createEnterpriseService = ({
               });
 
               if (!existing)
-                return { id: applicationId, deleted: false as const, reason: "notFound" };
-
-              if (!(yield* resourceInScope(db, ctx, "application", applicationId)))
                 return { id: applicationId, deleted: false as const, reason: "notFound" };
 
               const installerRows = yield* db
@@ -29731,12 +28767,10 @@ export const createEnterpriseService = ({
         // policy, which is how Google is told to uninstall it.
         if (deleted.length > 0) yield* syncAndroidDevices(ctx.organization.id);
 
-        yield* deleteResourceTags(db, ctx.organization.id, "application", deleted);
-
         yield* audit(ctx, "application.deleted", "application", null, { ids: deleted });
 
         return { deleted, failed };
-      }).pipe(Effect.provide(r2Layer)),
+      }),
     patchApplicationAssignments: (request, tenantId, applicationId, payload) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
@@ -29749,42 +28783,11 @@ export const createEnterpriseService = ({
         if (!application)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Application not found" }));
 
-        yield* assertResourceScope(ctx, db, "application", applicationId, "This application");
-
-        const body: {
-          assign?: { groups?: Array<string>; userGroups?: Array<string>; devices?: Array<string> };
-          unassign?: {
-            groups?: Array<string>;
-            userGroups?: Array<string>;
-            devices?: Array<string>;
-          };
-        } = payload;
+        const body = payload;
 
         const groupIds = [...(body.assign?.groups ?? []), ...(body.unassign?.groups ?? [])];
-        const deviceIds = [...(body.assign?.devices ?? []), ...(body.unassign?.devices ?? [])];
 
         for (const groupId of groupIds) yield* assertTenantGroup(ctx.organization.id, groupId);
-
-        // A scoped administrator cannot attach an application to another
-        // region's group or device, even when the application itself is in
-        // scope: that would push software outside their remit.
-        yield* assertResourcesScope(ctx, db, "group", groupIds, "A group");
-        yield* assertResourcesScope(ctx, db, "device", deviceIds, "A device");
-
-        if (
-          !ctx.scopeUnrestricted &&
-          ((body.assign?.userGroups?.length ?? 0) > 0 ||
-            (body.unassign?.userGroups?.length ?? 0) > 0)
-        )
-          return yield* Effect.fail(
-            new EnterprisePermissionDenied({
-              message:
-                "Directory user-group assignments are tenant-wide and cannot be changed by a scope-tagged role yet.",
-              permission: "applications.write",
-              roleName: ctx.role.roleName,
-              roleKind: ctx.role.roleKind,
-            }),
-          );
 
         yield* assertTenantUserGroups(ctx.organization.id, [
           ...(body.assign?.userGroups ?? []),
@@ -29917,7 +28920,12 @@ export const createEnterpriseService = ({
         }
 
         const affectedDevices = [...allAffected.values()];
-        yield* applePush.pushAppleDevices(affectedDevices.map((device) => device.id));
+        yield* applePush.pushAppleDevices(
+          affectedDevices.map((device) => device.id),
+          {
+            organizationId: ctx.organization.id,
+          },
+        );
         yield* syncAndroidDevices(
           ctx.organization.id,
           affectedDevices.flatMap((device) => (device.proto === "android" ? [device.id] : [])),
@@ -29943,8 +28951,6 @@ export const createEnterpriseService = ({
 
         if (!app)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Application not found" }));
-
-        yield* assertResourceScope(ctx, db, "application", applicationId, "This application");
 
         const installerRows = yield* applicationInstallers(ctx.organization.id, applicationId);
 
@@ -29979,14 +28985,6 @@ export const createEnterpriseService = ({
               ];
 
         const devices = yield* applicationAssignedDeviceIds(ctx.organization.id, applicationId);
-
-        yield* assertResourcesScope(
-          ctx,
-          db,
-          "device",
-          devices.map((device) => device.id),
-          "A device",
-        );
 
         const appleEnrollment = yield* appleEnrollmentModes(
           devices.flatMap((device) => (device.proto === "apple" ? [device.id] : [])),
@@ -30392,7 +29390,12 @@ export const createEnterpriseService = ({
               });
             }
 
-            yield* applePush.pushAppleDevices(targets.map((device) => device.id));
+            yield* applePush.pushAppleDevices(
+              targets.map((device) => device.id),
+              {
+                organizationId: ctx.organization.id,
+              },
+            );
             queued += targets.length;
             continue;
           }
@@ -30473,7 +29476,12 @@ export const createEnterpriseService = ({
               });
             }
 
-            yield* applePush.pushAppleDevices(targets.map((device) => device.id));
+            yield* applePush.pushAppleDevices(
+              targets.map((device) => device.id),
+              {
+                organizationId: ctx.organization.id,
+              },
+            );
             queued += targets.length;
             continue;
           }
@@ -30528,7 +29536,7 @@ export const createEnterpriseService = ({
                   }),
                 );
 
-              const asset = yield* findVppAssetByStoreId(db, ctx.organization.id, storeId);
+              const asset = yield* findVppAssetByStoreId(vppStore, ctx.organization.id, storeId);
 
               if (!asset) {
                 skipped += storeDevices.length;
@@ -30541,7 +29549,7 @@ export const createEnterpriseService = ({
               for (const device of storeDevices) {
                 const outcome = yield* mapVppFailure(
                   assignVppLicence({
-                    db,
+                    store: vppStore,
                     organizationId: ctx.organization.id,
                     deviceId: device.id,
                     adamId: storeId,
@@ -30582,7 +29590,12 @@ export const createEnterpriseService = ({
                     });
                 }
 
-                yield* applePush.pushAppleDevices(queuedDevices.map((device) => device.id));
+                yield* applePush.pushAppleDevices(
+                  queuedDevices.map((device) => device.id),
+                  {
+                    organizationId: ctx.organization.id,
+                  },
+                );
               }
 
               queued += queuedDevices.length;
@@ -30692,8 +29705,6 @@ export const createEnterpriseService = ({
         if (!application)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Application not found" }));
 
-        yield* assertResourceScope(ctx, db, "application", applicationId, "This application");
-
         const appInstallers = yield* applicationInstallers(ctx.organization.id, applicationId);
         const appStorefronts = yield* applicationStorefronts(ctx.organization.id, applicationId);
         const assignedDevices = yield* applicationAssignedDeviceIds(
@@ -30749,14 +29760,6 @@ export const createEnterpriseService = ({
 
         const devices = [...assignedDevices, ...extraDevices];
 
-        yield* assertResourcesScope(
-          ctx,
-          db,
-          "device",
-          devices.map((device) => device.id),
-          "A device",
-        );
-
         const at = now();
 
         const appleEnrollment = yield* appleEnrollmentModes(
@@ -30784,6 +29787,7 @@ export const createEnterpriseService = ({
         if (outcome.queued > 0)
           yield* applePush.pushAppleDevices(
             devices.flatMap((device) => (device.proto === "apple" ? [device.id] : [])),
+            { organizationId: ctx.organization.id },
           );
 
         yield* audit(ctx, "application.uninstall_requested", "application", applicationId, {
@@ -30820,7 +29824,6 @@ export const createEnterpriseService = ({
         const r2 = yield* R2Storage;
         const ctx = yield* requireTenant(request, tenantId, "write");
         yield* assertTenantApplications(ctx.organization.id, [applicationId]);
-        yield* assertResourceScope(ctx, db, "application", applicationId, "This application");
 
         const existing = yield* db.query.application.findFirst({
           where: { id: applicationId, organizationId: ctx.organization.id },
@@ -30869,7 +29872,7 @@ export const createEnterpriseService = ({
           const at = now();
 
           yield* db.insert(schema.applicationInstaller).values({
-            id: id(),
+            id: InstallerId.make(),
             organizationId: ctx.organization.id,
             applicationId,
             platform: existing?.platform ?? "apple",
@@ -30909,7 +29912,7 @@ export const createEnterpriseService = ({
           contentType: body.contentType ?? null,
           size: bytes.byteLength,
         };
-      }).pipe(Effect.provide(r2Layer)),
+      }),
     downloadApplication: (request, tenantId, applicationId, sha256) =>
       Effect.gen(function* () {
         const r2 = yield* R2Storage;
@@ -30921,8 +29924,6 @@ export const createEnterpriseService = ({
 
         if (!app)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Application not found" }));
-
-        yield* assertResourceScope(ctx, db, "application", applicationId, "This application");
 
         if (app.sha256 !== sha256 || !isTenantApplicationObjectKey(ctx.organization.id, app.r2Key))
           return yield* Effect.fail(
@@ -30946,12 +29947,11 @@ export const createEnterpriseService = ({
           size: object.size ?? bytes.byteLength,
           content: bytesToBase64(new Uint8Array(bytes)),
         };
-      }).pipe(Effect.provide(r2Layer)),
+      }),
     uploadApplicationInstaller: (request, tenantId, applicationId, installerId, payload) =>
       Effect.gen(function* () {
         const r2 = yield* R2Storage;
         const ctx = yield* requireTenant(request, tenantId, "write");
-        yield* assertResourceScope(ctx, db, "application", applicationId, "This application");
 
         const [installer] = yield* db
           .select()
@@ -31018,12 +30018,11 @@ export const createEnterpriseService = ({
           contentType: body.contentType ?? null,
           size: bytes.byteLength,
         };
-      }).pipe(Effect.provide(r2Layer)),
+      }),
     downloadApplicationInstaller: (request, tenantId, applicationId, installerId, sha256) =>
       Effect.gen(function* () {
         const r2 = yield* R2Storage;
         const ctx = yield* requireTenant(request, tenantId);
-        yield* assertResourceScope(ctx, db, "application", applicationId, "This application");
 
         const [installer] = yield* db
           .select()
@@ -31063,7 +30062,7 @@ export const createEnterpriseService = ({
           size: object.size ?? bytes.byteLength,
           content: bytesToBase64(new Uint8Array(bytes)),
         };
-      }).pipe(Effect.provide(r2Layer)),
+      }),
     syncPolicies: (request, tenantId, ids) =>
       Effect.gen(function* () {
         yield* requireTenant(request, tenantId, "write");
@@ -31082,8 +30081,11 @@ export const createEnterpriseService = ({
         );
 
         const deviceIds = affected.flat();
-        const pushed = yield* applePush.pushAppleDevices(deviceIds);
-        yield* reportPolicyDeliveryFailure(tenantId, { policyIds: [...ids] }, pushed);
+        yield* applePush.pushAppleDevices(deviceIds, {
+          organizationId: tenantId,
+          onComplete: (pushed) =>
+            reportPolicyDeliveryFailure(tenantId, { policyIds: [...ids] }, pushed),
+        });
         // Android has no push channel: the sync endpoint must recompute its
         // policies explicitly, as every other policy mutation does.
         yield* syncAndroidDevices(tenantId, deviceIds);
@@ -31101,10 +30103,8 @@ export const createEnterpriseService = ({
         if (!source)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Policy not found" }));
 
-        yield* assertResourceScope(ctx, db, "policy", policyId, "This policy");
-
         const body: { name?: string } = payload;
-        const newId = id();
+        const newId = PolicyId.make();
         yield* db.insert(schema.policy).values({
           id: newId,
           organizationId: ctx.organization.id,
@@ -31131,7 +30131,6 @@ export const createEnterpriseService = ({
               hash: c.hash,
             })),
           );
-        yield* copyResourceTags(ctx, db, "policy", policyId, newId);
 
         // Certificate material stays sealed under the same deployment secret,
         // so a duplicate copies the ciphertext instead of asking for the PFX
@@ -31209,7 +30208,6 @@ export const createEnterpriseService = ({
               .where(
                 and(
                   eq(schema.device.organizationId, ctx.organization.id),
-                  scopeCondition(db, ctx, "device", schema.device.id),
                   or(
                     like(schema.device.name, pattern),
                     like(schema.device.serial, pattern),
@@ -31229,7 +30227,6 @@ export const createEnterpriseService = ({
               .where(
                 and(
                   eq(schema.enterpriseGroup.organizationId, ctx.organization.id),
-                  scopeCondition(db, ctx, "group", schema.enterpriseGroup.id),
                   like(schema.enterpriseGroup.name, pattern),
                 ),
               )
@@ -31244,7 +30241,6 @@ export const createEnterpriseService = ({
               .where(
                 and(
                   eq(schema.policy.organizationId, ctx.organization.id),
-                  scopeCondition(db, ctx, "policy", schema.policy.id),
                   like(schema.policy.name, pattern),
                 ),
               )
@@ -31254,8 +30250,7 @@ export const createEnterpriseService = ({
 
         // Both administrator accounts and directory people are gated by
         // `members.read`; tenant-level read must not bypass it.
-        const canReadPeople =
-          ctx.scopeUnrestricted && hasPermission(ctx.permissions, "members.read");
+        const canReadPeople = hasPermission(ctx.permissions, "members.read");
 
         const accounts = canReadPeople
           ? yield* db
@@ -31339,13 +30334,6 @@ export const createEnterpriseService = ({
                 .where(
                   and(
                     eq(schema.deviceApplication.organizationId, ctx.organization.id),
-                    (() => {
-                      const devices = scopedResourceIds(db, ctx, "device");
-
-                      return devices
-                        ? inArray(schema.deviceApplication.deviceId, devices)
-                        : undefined;
-                    })(),
                     or(
                       like(schema.deviceApplication.name, pattern),
                       like(schema.deviceApplication.bundleId, pattern),
@@ -31401,7 +30389,6 @@ export const createEnterpriseService = ({
           .where(
             and(
               eq(schema.device.organizationId, ctx.organization.id),
-              scopeCondition(db, ctx, "device", schema.device.id),
             ),
           );
 
@@ -31443,7 +30430,6 @@ export const createEnterpriseService = ({
         const filters = normalizeDeviceSearchQuery(query);
         const where = and(
           yield* deviceSearchWhere(ctx.organization, filters),
-          scopeCondition(db, ctx, "device", schema.device.id),
         );
 
         if (filters.query) {
@@ -31790,7 +30776,7 @@ export const createEnterpriseService = ({
             new EnterpriseConflict({ message: "You already have a view with that name." }),
           );
 
-        const viewId = id();
+        const viewId = ViewId.make();
         const timestamp = now();
         yield* db.insert(schema.deviceView).values({
           id: viewId,
@@ -31925,7 +30911,7 @@ export const createEnterpriseService = ({
         if (viewId !== null) {
           const timestamp = now();
           yield* db.insert(schema.deviceViewDefault).values({
-            id: id(),
+            id: ViewId.make(),
             organizationId: ctx.organization.id,
             accountId: ctx.account.id,
             viewId,
@@ -31950,7 +30936,6 @@ export const createEnterpriseService = ({
           .where(
             and(
               eq(schema.dashboard.organizationId, ctx.organization.id),
-              scopeCondition(db, ctx, "dashboard", schema.dashboard.id),
             ),
           )
           .orderBy(asc(schema.dashboard.name));
@@ -31966,7 +30951,10 @@ export const createEnterpriseService = ({
           );
 
         const countByDashboard = new Map<string, number>();
-        const previewsByDashboard = new Map<string, Array<ReturnType<typeof dashboardWidgetRow>>>();
+        const previewsByDashboard = new Map<
+          string,
+          Array<Effect.Success<ReturnType<typeof dashboardWidgetRow>>>
+        >();
 
         for (const widget of widgets) {
           countByDashboard.set(
@@ -31977,7 +30965,7 @@ export const createEnterpriseService = ({
 
           // Three widgets are enough for the gallery composition; the fourth
           // would be too small to read at card scale.
-          if (previews.length < 3) previews.push(dashboardWidgetRow(widget));
+          if (previews.length < 3) previews.push(yield* dashboardWidgetRow(widget));
           previewsByDashboard.set(widget.dashboardId, previews);
         }
 
@@ -32008,7 +30996,7 @@ export const createEnterpriseService = ({
           .where(eq(schema.dashboard.organizationId, ctx.organization.id))
           .limit(1);
 
-        const dashboardId = id();
+        const dashboardId = DashboardId.make();
         const timestamp = now();
         yield* db.insert(schema.dashboard).values({
           id: dashboardId,
@@ -32030,7 +31018,7 @@ export const createEnterpriseService = ({
                 const layout = normalizeWidgetLayout(widget);
 
                 return {
-                  id: id(),
+                  id: DashboardId.make(),
                   organizationId: ctx.organization.id,
                   dashboardId,
                   type: widget.type,
@@ -32046,8 +31034,6 @@ export const createEnterpriseService = ({
               }),
             );
         }
-
-        yield* tagNewResource(ctx, db, "dashboard", dashboardId);
         yield* audit(ctx, "dashboard.created", "dashboard", dashboardId, {
           template: body.template ?? null,
         });
@@ -32059,10 +31045,11 @@ export const createEnterpriseService = ({
         const ctx = yield* requireTenant(request, tenantId);
         const row = yield* requireDashboard(ctx, dashboardId);
         const widgets = yield* loadDashboardWidgets(row.id);
+        const widgetRows = yield* Effect.all(widgets.map((widget) => dashboardWidgetRow(widget)));
 
         return {
           ...dashboardSummaryRow(row, widgets.length),
-          widgets: widgets.map(dashboardWidgetRow),
+          widgets: widgetRows,
         };
       }),
     patchDashboard: (request, tenantId, dashboardId, payload) =>
@@ -32132,8 +31119,6 @@ export const createEnterpriseService = ({
               .where(eq(schema.dashboard.id, next.id));
         }
 
-        yield* deleteResourceTags(db, ctx.organization.id, "dashboard", [row.id]);
-
         yield* audit(ctx, "dashboard.deleted", "dashboard", row.id);
 
         return ok;
@@ -32159,9 +31144,9 @@ export const createEnterpriseService = ({
           return yield* Effect.fail(
             new EnterpriseBadRequest({ message: "Widget title is required" }),
           );
-        const type = Schema.decodeUnknownSync(DashboardWidgetType)(body.type);
+        const type = yield* decodeWidgetType(body.type, "input");
         const layout = normalizeWidgetLayout(body);
-        const widgetId = id();
+        const widgetId = WidgetId.make();
         const timestamp = now();
         yield* db.insert(schema.dashboardWidget).values({
           id: widgetId,
@@ -32185,7 +31170,7 @@ export const createEnterpriseService = ({
           .from(schema.dashboardWidget)
           .where(eq(schema.dashboardWidget.id, widgetId));
 
-        return dashboardWidgetRow(created);
+        return yield* dashboardWidgetRow(created);
       }),
     patchDashboardWidget: (request, tenantId, dashboardId, widgetId, payload) =>
       Effect.gen(function* () {
@@ -32213,9 +31198,10 @@ export const createEnterpriseService = ({
           h?: number;
         } = payload;
 
-        const type = body.type
-          ? Schema.decodeUnknownSync(DashboardWidgetType)(body.type)
-          : Schema.decodeUnknownSync(DashboardWidgetType)(existing.type);
+        const type = yield* decodeWidgetType(
+          body.type === undefined ? existing.type : body.type,
+          body.type === undefined ? "stored" : "input",
+        );
 
         const title = body.title?.trim();
 
@@ -32265,7 +31251,7 @@ export const createEnterpriseService = ({
           .from(schema.dashboardWidget)
           .where(eq(schema.dashboardWidget.id, existing.id));
 
-        return dashboardWidgetRow(updated);
+        return yield* dashboardWidgetRow(updated);
       }),
     deleteDashboardWidget: (request, tenantId, dashboardId, widgetId) =>
       Effect.gen(function* () {
@@ -32331,43 +31317,17 @@ export const createEnterpriseService = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
 
-        // Dashboard widgets aggregate across the whole tenant. Until the query
-        // engine filters devices by scope, a scoped role must not run one: it
-        // would expose another region's fleet through a count or a list.
-        if (!ctx.scopeUnrestricted)
-          return yield* Effect.fail(
-            new EnterprisePermissionDenied({
-              message:
-                "Dashboard queries cover the whole tenant and are not available to a scope-tagged role yet.",
-              permission: "dashboards.read",
-              roleName: ctx.role.roleName,
-              roleKind: ctx.role.roleKind,
-            }),
-          );
-
         return yield* runDashboardQuery(db, ctx.organization.id, payload);
       }),
     queryDashboardBatch: (request, tenantId, payload: DashboardQueryBatchRequest) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
 
-        if (!ctx.scopeUnrestricted)
-          return yield* Effect.fail(
-            new EnterprisePermissionDenied({
-              message:
-                "Dashboard queries cover the whole tenant and are not available to a scope-tagged role yet.",
-              permission: "dashboards.read",
-              roleName: ctx.role.roleName,
-              roleKind: ctx.role.roleKind,
-            }),
-          );
-
         return yield* runDashboardQueryBatch(db, ctx.organization.id, payload.queries);
       }),
     listDashboardReports: (request, tenantId, dashboardId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
-        yield* assertTenantWideRead(ctx, "dashboards.read", "Dashboard reports");
         const dashboardRow = yield* requireDashboard(ctx, dashboardId);
 
         const rows = yield* db
@@ -32381,17 +31341,9 @@ export const createEnterpriseService = ({
     createDashboardReport: (request, tenantId, dashboardId, payload) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
-        yield* assertTenantWideRead(ctx, "dashboards.write", "Dashboard reports");
         const dashboardRow = yield* requireDashboard(ctx, dashboardId);
 
-        const body: {
-          name?: string;
-          frequency?: "daily" | "weekly" | "monthly";
-          hourUtc?: number;
-          format?: "csv" | "pdf";
-          recipients?: { memberAccountIds: string[]; emails: string[] };
-          enabled?: boolean;
-        } = payload;
+        const body = payload;
 
         const name = body.name?.trim();
 
@@ -32438,7 +31390,7 @@ export const createEnterpriseService = ({
           );
 
         const timestamp = now();
-        const reportId = id();
+        const reportId = ReportId.make();
 
         const values = {
           id: reportId,
@@ -32467,7 +31419,6 @@ export const createEnterpriseService = ({
     patchDashboardReport: (request, tenantId, dashboardId, reportId, payload) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
-        yield* assertTenantWideRead(ctx, "dashboards.write", "Dashboard reports");
         const dashboardRow = yield* requireDashboard(ctx, dashboardId);
 
         const report = yield* requireDashboardReport(
@@ -32476,14 +31427,7 @@ export const createEnterpriseService = ({
           reportId,
         );
 
-        const body: {
-          name?: string;
-          frequency?: "daily" | "weekly" | "monthly";
-          hourUtc?: number;
-          format?: "csv" | "pdf";
-          recipients?: { memberAccountIds: string[]; emails: string[] };
-          enabled?: boolean;
-        } = payload;
+        const body = payload;
 
         if (body.name !== undefined && !body.name.trim())
           return yield* Effect.fail(
@@ -32500,7 +31444,7 @@ export const createEnterpriseService = ({
         if (scheduleProblem)
           return yield* Effect.fail(new EnterpriseBadRequest({ message: scheduleProblem }));
 
-        let recipients: { memberAccountIds: string[]; emails: string[] } | undefined;
+        let recipients: { memberAccountIds: AccountId[]; emails: string[] } | undefined;
 
         if (body.recipients) {
           const validated = yield* validateReportRecipients(
@@ -32577,7 +31521,6 @@ export const createEnterpriseService = ({
     listDashboardReportRuns: (request, tenantId, dashboardId, reportId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
-        yield* assertTenantWideRead(ctx, "dashboards.read", "Dashboard reports");
         const dashboardRow = yield* requireDashboard(ctx, dashboardId);
         yield* requireDashboardReport(ctx.organization.id, dashboardRow.id, reportId);
 
@@ -32588,7 +31531,6 @@ export const createEnterpriseService = ({
     sendDashboardReport: (request, tenantId, dashboardId, reportId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
-        yield* assertTenantWideRead(ctx, "dashboards.write", "Dashboard reports");
         const dashboardRow = yield* requireDashboard(ctx, dashboardId);
 
         const report = yield* requireDashboardReport(
@@ -32630,17 +31572,6 @@ export const createEnterpriseService = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
         const dashboardRow = yield* requireDashboard(ctx, dashboardId);
-
-        if (!ctx.scopeUnrestricted)
-          return yield* Effect.fail(
-            new EnterprisePermissionDenied({
-              message:
-                "Dashboard reports cover the whole tenant and are not available to a scope-tagged role yet.",
-              permission: "dashboards.read",
-              roleName: ctx.role.roleName,
-              roleKind: ctx.role.roleKind,
-            }),
-          );
 
         const generatedAt = now();
 
@@ -32686,7 +31617,6 @@ export const createEnterpriseService = ({
         const filters = normalizeDeviceSearchQuery(query);
         const where = and(
           yield* deviceSearchWhere(ctx.organization, filters),
-          scopeCondition(db, ctx, "device", schema.device.id),
         );
         // Fetch one extra row so truncation is detected without a second count
         // query; the extra row is never written to the CSV.
@@ -32851,7 +31781,6 @@ export const createEnterpriseService = ({
             and(
               eq(schema.device.id, deviceId),
               eq(schema.device.organizationId, ctx.organization.id),
-              scopeCondition(db, ctx, "device", schema.device.id),
             ),
           )
           .limit(1);
@@ -33075,8 +32004,6 @@ export const createEnterpriseService = ({
 
         if (!device)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Device not found" }));
-
-        yield* assertResourceScope(ctx, db, "device", deviceId, "This device");
 
         const applications = yield* db
           .select()
@@ -33982,7 +32909,7 @@ export const createEnterpriseService = ({
           body: new Uint8Array(bytes),
           headers: { "cache-control": "no-store" as const },
         });
-      }).pipe(Effect.provide(r2Layer)),
+      }),
     uploadWindowsDiagnostics: (request: HttpServerRequest | Request) =>
       Effect.gen(function* () {
         const unauthorized = {
@@ -34063,23 +32990,32 @@ export const createEnterpriseService = ({
 
         // The scoped token is proved before the first body pull. Keep the
         // streaming cap as defence in depth for authenticated uploads.
-        const bounded = yield* readBoundedRequestBody(request, windowsDiagnosticsMaxBytes);
+        const bounded = yield* readBoundedRequestBody(request, windowsDiagnosticsMaxBytes).pipe(
+          Effect.map((bytes) => ({ ok: true as const, bytes })),
+          Effect.catchTag("RequestBodyTooLarge", () =>
+            Effect.succeed({ ok: false as const, tooLarge: true }),
+          ),
+          Effect.catchTag("RequestBodyReadFailed", (error) =>
+            Effect.logWarning("Windows diagnostics upload read failed", error).pipe(
+              Effect.as({ ok: false as const, tooLarge: false }),
+            ),
+          ),
+        );
 
         if (!bounded.ok)
           return {
-            status: (bounded.reason === "too_large" ? 413 : 400) as 413 | 400,
+            status: (bounded.tooLarge ? 413 : 400) as 413 | 400,
             body: {
               status: "error" as const,
-              error:
-                bounded.reason === "too_large"
-                  ? "Diagnostic archives must be " +
-                    Math.floor(windowsDiagnosticsMaxBytes / 1024 / 1024) +
-                    " MB or smaller."
-                  : "The upload body could not be read.",
+              error: bounded.tooLarge
+                ? "Diagnostic archives must be " +
+                  Math.floor(windowsDiagnosticsMaxBytes / 1024 / 1024) +
+                  " MB or smaller."
+                : "The upload body could not be read.",
             },
           };
 
-        const bytes = bounded.bytes!;
+        const bytes = bounded.bytes;
 
         if (bytes.byteLength === 0)
           return {
@@ -34172,7 +33108,7 @@ export const createEnterpriseService = ({
         });
 
         return { status: 200 as const, body: { status: "ok" as const } };
-      }).pipe(Effect.provide(r2Layer)),
+      }),
     getDeviceRecoveryKey: (request, tenantId, deviceId) =>
       Effect.gen(function* () {
         // Reading a recovery key is a privileged action: the same role check as
@@ -34186,8 +33122,6 @@ export const createEnterpriseService = ({
 
         if (!device)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Device not found" }));
-
-        yield* assertResourceScope(ctx, db, "device", deviceId, "This device");
         yield* requireStepUp(auth, request, origin, "recovery-key-reveal");
 
         if (!authSecret)
@@ -34321,8 +33255,6 @@ export const createEnterpriseService = ({
 
         if (!device)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Device not found" }));
-
-        yield* assertResourceScope(ctx, db, "device", deviceId, "This device");
         yield* requireStepUp(auth, request, origin, "recovery-key-reveal");
 
         if (!authSecret)
@@ -34507,16 +33439,7 @@ export const createEnterpriseService = ({
         const rows = yield* db
           .select()
           .from(schema.deviceApplication)
-          .where(
-            and(
-              eq(schema.deviceApplication.organizationId, ctx.organization.id),
-              (() => {
-                const devices = scopedResourceIds(db, ctx, "device");
-
-                return devices ? inArray(schema.deviceApplication.deviceId, devices) : undefined;
-              })(),
-            ),
-          );
+          .where(eq(schema.deviceApplication.organizationId, ctx.organization.id));
 
         type InventoryGroup = {
           bundleId: string;
@@ -34610,8 +33533,6 @@ export const createEnterpriseService = ({
         if (!row)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Device not found" }));
 
-        yield* assertResourceScope(ctx, db, "device", deviceId, "This device");
-
         yield* claimEnrollmentAnswers(db, ctx.organization.id, [row]);
 
         return yield* resolveEffectivePolicyForDevice(
@@ -34635,7 +33556,6 @@ export const createEnterpriseService = ({
           .where(
             and(
               eq(schema.enterpriseGroup.organizationId, ctx.organization.id),
-              scopeCondition(db, ctx, "group", schema.enterpriseGroup.id),
             ),
           )
           .orderBy(asc(schema.enterpriseGroup.name), asc(schema.enterpriseGroup.id));
@@ -34651,7 +33571,6 @@ export const createEnterpriseService = ({
         const where = and(
           eq(schema.enterpriseGroup.organizationId, ctx.organization.id),
           groupListWhere(filters),
-          scopeCondition(db, ctx, "group", schema.enterpriseGroup.id),
         );
 
         const [[total], rows] = yield* Effect.all(
@@ -34684,8 +33603,6 @@ export const createEnterpriseService = ({
         });
 
         if (!row) return yield* Effect.fail(new EnterpriseNotFound({ message: "Group not found" }));
-
-        yield* assertResourceScope(ctx, db, "group", groupId, "This group");
 
         const [deviceLinks, policyLinks, directoryGroup] = yield* Effect.all(
           [
@@ -34736,7 +33653,6 @@ export const createEnterpriseService = ({
                           schema.device.id,
                           deviceLinks.map((link) => link.deviceId),
                         ),
-                        scopeCondition(db, ctx, "device", schema.device.id),
                       ),
                     )
                 : emptyRows<{ id: string; name: string }>(),
@@ -34757,7 +33673,6 @@ export const createEnterpriseService = ({
                           schema.policy.id,
                           policyLinks.map((link) => link.policyId),
                         ),
-                        scopeCondition(db, ctx, "policy", schema.policy.id),
                       ),
                     )
                 : emptyRows<{ id: string; name: string; priority: number }>(),
@@ -34796,7 +33711,6 @@ export const createEnterpriseService = ({
                       and(
                         eq(schema.enterpriseGroup.organizationId, ctx.organization.id),
                         inArray(schema.enterpriseGroup.id, childIds),
-                        scopeCondition(db, ctx, "group", schema.enterpriseGroup.id),
                       ),
                     )
                 : emptyRows<{
@@ -34943,7 +33857,6 @@ export const createEnterpriseService = ({
     previewGroup: (request, tenantId, groupId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
-        yield* assertResourceScope(ctx, db, "group", groupId, "This group");
 
         const preview = yield* previewDynamicGroup(db, ctx.organization.id, groupId, {
           now: now(),
@@ -34972,7 +33885,6 @@ export const createEnterpriseService = ({
           .where(
             and(
               eq(schema.policy.organizationId, ctx.organization.id),
-              scopeCondition(db, ctx, "policy", schema.policy.id),
             ),
           )
           .orderBy(asc(schema.policy.name), asc(schema.policy.id));
@@ -34988,7 +33900,6 @@ export const createEnterpriseService = ({
         const where = and(
           eq(schema.policy.organizationId, ctx.organization.id),
           policyListWhere(filters),
-          scopeCondition(db, ctx, "policy", schema.policy.id),
         );
 
         const [[total], rows] = yield* Effect.all(
@@ -35023,8 +33934,6 @@ export const createEnterpriseService = ({
         if (!row)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Policy not found" }));
 
-        yield* assertResourceScope(ctx, db, "policy", policyId, "This policy");
-
         return yield* rowPolicy(row, true);
       }),
     getPolicyScope: (request, tenantId, policyId) =>
@@ -35038,22 +33947,13 @@ export const createEnterpriseService = ({
         if (!row)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Policy not found" }));
 
-        yield* assertResourceScope(ctx, db, "policy", policyId, "This policy");
-
         const input = yield* loadPolicyScopeResolutionInput(db, ctx.organization.id, {
           policyId,
         });
 
-        const summary = yield* Effect.promise(() =>
+        return yield* Effect.promise(() =>
           resolvePolicyScope(input, policyId, { apple: applePolicySupport }),
         );
-        const allowedDevices = yield* scopedDeviceIdSet(ctx);
-
-        if (!allowedDevices) return summary;
-
-        const devices = summary.devices.filter((device) => allowedDevices.has(device.deviceId));
-
-        return { ...summary, devices, deviceCount: devices.length, truncated: false };
       }),
     getGroupScope: (request, tenantId, groupId) =>
       Effect.gen(function* () {
@@ -35065,36 +33965,19 @@ export const createEnterpriseService = ({
 
         if (!row) return yield* Effect.fail(new EnterpriseNotFound({ message: "Group not found" }));
 
-        yield* assertResourceScope(ctx, db, "group", groupId, "This group");
-
         const input = yield* loadPolicyScopeResolutionInput(db, ctx.organization.id, {
           groupId,
         });
 
-        const summary = yield* Effect.promise(() =>
+        return yield* Effect.promise(() =>
           resolveGroupScope(input, groupId, { apple: applePolicySupport }),
         );
-        const allowedDevices = yield* scopedDeviceIdSet(ctx);
-
-        if (!allowedDevices) return summary;
-
-        const policies = summary.policies.map((policy) => ({
-          ...policy,
-          devices: policy.devices.filter((device) => allowedDevices.has(device.deviceId)),
-        }));
-
-        return {
-          ...summary,
-          policies,
-          memberCount: policies.reduce((count, policy) => count + policy.devices.length, 0),
-          truncated: false,
-        };
       }),
     storageUsage: (request, tenantId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
 
-        return yield* Effect.promise(() => collectTenantStorageUsage(storage, ctx.organization.id));
+        return yield* collectTenantStorageUsage(ctx.organization.id);
       }),
     billing: (request, tenantId) =>
       Effect.gen(function* () {
@@ -35215,7 +34098,20 @@ export const createEnterpriseService = ({
           ? { "set-cookie": registrationNonceCookie(rotatedNonce, audience.startsWith("https:")) }
           : {};
 
-        if (tokenAttempted && (yield* proveRegistrationEmail(proof))) {
+        // A verifier outage or timeout is logged and treated as "no proof";
+        // the ordinary emailed code remains available.
+        let emailProven = false;
+
+        if (tokenAttempted)
+          emailProven = yield* proveRegistrationEmail(proof).pipe(
+            Effect.catchTag("RegistrationTokenVerificationError", (error) =>
+              Effect.logWarning("Registration email verification failed", error).pipe(
+                Effect.as(false),
+              ),
+            ),
+          );
+
+        if (emailProven) {
           const code = generateEmailCode();
           const codeHash = yield* emailCodeHash(authSecret, `register:${address}`, code);
           const grant = registrationGrant();
@@ -35623,7 +34519,7 @@ export const createEnterpriseService = ({
             }),
           );
 
-        const revision = id();
+        const revision = RevisionId.make();
         yield* db.transaction((tx) =>
           Effect.gen(function* () {
             yield* tx
@@ -35670,14 +34566,12 @@ export const createEnterpriseService = ({
     listFleetMigrations: (request, tenantId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
-        yield* assertTenantWideRead(ctx, "devices.read", "Fleet migration cohorts");
 
         return yield* listMigrationRecords(db, ctx.organization.id, now());
       }),
     getFleetMigration: (request, tenantId, migrationId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
-        yield* assertTenantWideRead(ctx, "devices.read", "Fleet migration cohorts");
 
         const detail = yield* getMigrationRecord(
           db,
@@ -35840,7 +34734,6 @@ export const createEnterpriseService = ({
     exportFleetMigration: (request, tenantId, migrationId, query) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
-        yield* assertTenantWideRead(ctx, "devices.read", "Fleet migration exports");
 
         const result = yield* exportMigrationRecord(
           db,
@@ -35863,7 +34756,7 @@ export const createEnterpriseService = ({
       auth.beginStepUpPasskey(webRequestFromRequest(request, origin), payload),
     completeStepUpPasskey: (request, payload) =>
       auth.completeStepUpPasskey(webRequestFromRequest(request, origin), payload),
-  } satisfies Record<string, (...args: Array<Dynamic>) => Effect.Effect<Dynamic, Dynamic, Dynamic>>;
+  } satisfies EnterpriseServiceResults<R2 | HttpClient.HttpClient | AndroidManagement>;
 
   const observeMcpActivity: McpActivityObserver = (dispatch) =>
     Effect.gen(function* () {
@@ -35908,7 +34801,35 @@ export const createEnterpriseService = ({
       });
     }).pipe(Effect.catchCause((cause) => Effect.logWarning("MCP activity audit failed", cause)));
 
-  return wrapServiceErrors(service, true, analytics, diagnostics, observeMcpActivity);
+  return wrapServiceErrors(service, true, analytics, diagnostics, observeMcpActivity, r2);
+};
+
+/**
+ * The assembled service before the factory surface widens branded ids. Kept as
+ * its own type so `EveryServiceMethodNeedsNoService` checks the real
+ * requirement channel rather than the factory contract's declared `never`.
+ */
+export type AssembledEnterpriseService = ReturnType<typeof createEnterpriseServiceImpl>;
+
+/**
+ * Build the enterprise service.
+ *
+ * The proxy re-fails modelled tagged errors unchanged and converts every
+ * unmodelled failure to `EnterpriseInternal`; a modelled error that clients
+ * should see must be declared on the endpoint's error schema. The implementation
+ * failure channel is `unknown` (drizzle's effect driver), so the compiler
+ * cannot prove `ErrorOf<Id>` here. The factory surface widens branded ids so
+ * direct callers (including tests) do not have to brand values they only pass
+ * through. The implementation literal above and the tag in `service.ts` are
+ * what check the shape, so this is one boundary narrowing, not a per-method
+ * cast.
+ */
+export const createEnterpriseService = (
+  config: EnterpriseRuntimeConfig,
+): EnterpriseServiceFactoryContract<never> => {
+  const assembled: unknown = createEnterpriseServiceImpl(config);
+
+  return assembled as EnterpriseServiceFactoryContract<never>;
 };
 
 /** Device handover export and one-time download. */
@@ -36254,6 +35175,16 @@ export const enterpriseApprovalHandlers = (
         service.restoreTenantBackup(request, params.tenantId, params.id, payload),
       ),
     )
+    .handle("previewTenantBackupRestore", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.previewTenantBackupRestore(request, params.tenantId, payload),
+      ),
+    )
+    .handle("restoreTenantBackupFromUpload", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.restoreTenantBackupFromUpload(request, params.tenantId, payload),
+      ),
+    )
     .handle("deleteTenant", ({ request, params }) =>
       Effect.flatMap(EnterpriseService, (service) =>
         service.deleteTenant(request, params.tenantId),
@@ -36447,7 +35378,7 @@ export const enterpriseAccountHandlers = (
       Effect.flatMap(EnterpriseService, (service) => service.listApiTokens(request)),
     )
     .handle("getMcpContext", ({ request }) =>
-      Effect.flatMap(EnterpriseService, (service) => service.mcpContext(request)),
+      Effect.flatMap(EnterpriseService, (service) => service.getMcpContext(request)),
     )
     .handle("listMcpConnections", ({ request }) =>
       Effect.flatMap(EnterpriseService, (service) => service.listMcpConnections(request)),
@@ -36558,26 +35489,22 @@ export const enterpriseAccountHandlers = (
       Effect.flatMap(EnterpriseService, (service) => service.deleteMe(request, payload)),
     );
 
-export const enterpriseAdminHandlers = (
-  handlers: HttpApiBuilder.Handlers.FromGroup<typeof enterpriseAdminApi>,
-) =>
-  handlers
-    .handle("listAdminAccounts", ({ request, query }) =>
-      Effect.flatMap(EnterpriseService, (service) => service.listAdminAccounts(request, query)),
-    )
-    .handle("patchAdminAccountSuperadmin", ({ request, params, payload }) =>
-      Effect.flatMap(EnterpriseService, (service) =>
-        service.patchAdminAccountSuperadmin(request, params.accountId, payload),
-      ),
-    );
-
 export const enterpriseAdeHandlers = (
   handlers: HttpApiBuilder.Handlers.FromGroup<typeof enterpriseAdeApi>,
 ) =>
   handlers.handleRaw("enrollAdeDevice", ({ request }) =>
     Effect.flatMap(EnterpriseService, (service) =>
       Effect.gen(function* () {
-        const body = new Uint8Array(yield* request.arrayBuffer);
+        const body = new Uint8Array(
+          yield* request.arrayBuffer.pipe(
+            Effect.mapError(
+              () =>
+                new EnterpriseInternal({
+                  message: "The ADE enrollment request could not be read.",
+                }),
+            ),
+          ),
+        );
 
         if (body.byteLength === 0)
           return yield* Effect.fail(
@@ -37097,6 +36024,11 @@ export const enterpriseHandlers = (
     .handle("getApns", ({ request, params }) =>
       Effect.flatMap(EnterpriseService, (service) => service.getApns(request, params.tenantId)),
     )
+    .handle("getApnsIdentity", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getApnsIdentity(request, params.tenantId),
+      ),
+    )
     .handle("getApnsCsr", ({ request, params }) =>
       Effect.flatMap(EnterpriseService, (service) => service.getApnsCsr(request, params.tenantId)),
     )
@@ -37487,7 +36419,12 @@ export const enterpriseHandlers = (
     )
     .handle("refreshApplicationStorefronts", ({ request, params, payload }) =>
       Effect.flatMap(ApplicationStorefrontService, (service) =>
-        service.refresh(request, params.tenantId, params.id, payload),
+        service.refresh(
+          request,
+          TenantId.fromParam(params.tenantId),
+          ApplicationId.fromParam(params.id),
+          payload,
+        ),
       ),
     )
     .handle("unlinkApplicationAssignments", ({ request, params, payload }) =>
@@ -37806,46 +36743,6 @@ export const fleetMigrationHandlers = (
               ),
             }),
         ),
-      ),
-    );
-
-export const enterpriseScopeTagHandlers = (
-  handlers: HttpApiBuilder.Handlers.FromGroup<typeof enterpriseScopeTagApi>,
-) =>
-  handlers
-    .handle("listScopeTags", ({ request, params }) =>
-      Effect.flatMap(EnterpriseService, (service) =>
-        service.listScopeTags(request, params.tenantId),
-      ),
-    )
-    .handle("createScopeTag", ({ request, params, payload }) =>
-      Effect.flatMap(EnterpriseService, (service) =>
-        service.createScopeTag(request, params.tenantId, payload),
-      ),
-    )
-    .handle("patchScopeTag", ({ request, params, payload }) =>
-      Effect.flatMap(EnterpriseService, (service) =>
-        service.patchScopeTag(request, params.tenantId, params.tagId, payload),
-      ),
-    )
-    .handle("deleteScopeTag", ({ request, params }) =>
-      Effect.flatMap(EnterpriseService, (service) =>
-        service.deleteScopeTag(request, params.tenantId, params.tagId),
-      ),
-    )
-    .handle("listScopeTagAssignments", ({ request, params, query }) =>
-      Effect.flatMap(EnterpriseService, (service) =>
-        service.listScopeTagAssignments(request, params.tenantId, query),
-      ),
-    )
-    .handle("setScopeTagAssignments", ({ request, params, payload }) =>
-      Effect.flatMap(EnterpriseService, (service) =>
-        service.setScopeTagAssignments(request, params.tenantId, payload),
-      ),
-    )
-    .handle("setMemberScopeTags", ({ request, params, payload }) =>
-      Effect.flatMap(EnterpriseService, (service) =>
-        service.setMemberScopeTags(request, params.tenantId, params.accountId, payload),
       ),
     );
 

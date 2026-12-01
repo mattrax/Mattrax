@@ -8,6 +8,7 @@ import {
   For,
   onSettled,
   Show,
+  untrack,
 } from "solid-js";
 import {
   Popover,
@@ -903,13 +904,27 @@ function FilterChip(props: {
   );
 }
 
+/**
+ * The advanced editor is mounted once and keeps its own focus and draft. The
+ * descriptor is rebuilt whenever the active-condition count changes, so reading
+ * `content()` reactively here would replace the editor mid-edit.
+ */
+function AdvancedFilterPanel(props: { content: () => JSX.Element }) {
+  const content = untrack(() => props.content());
+
+  return <>{content}</>;
+}
+
 function AddFilter(props: {
   fields: ReadonlyArray<FilterField>;
   addLabel: string;
   onCreate: (condition: FilterCondition) => void;
   variant: "default" | "compact";
+  advanced?: FilterAdvanced;
+  advancedCount?: number;
 }) {
   const [open, setOpen] = createSignal(false);
+  const [advancedOpen, setAdvancedOpen] = createSignal(false);
 
   const [draft, setDraft] = createSignal<{ field: FilterField; condition: FilterCondition } | null>(
     null,
@@ -920,34 +935,66 @@ function AddFilter(props: {
     setOpen(false);
   };
 
+  const advancedLabel = () => props.advanced?.label ?? "Advanced filters";
+
   return (
     <Popover
       open={open()}
       onOpenChange={(next) => {
         setOpen(next);
 
-        if (!next) setDraft(null);
+        if (next) setAdvancedOpen((props.advanced?.activeCount ?? 0) > 0);
+        else setDraft(null);
       }}
       modal={false}
     >
       <PopoverTrigger
         class={cn(
-          "flex h-7 items-center gap-1.5 rounded-full border bg-card text-xs text-muted-foreground outline-none transition duration-150 ease-out hover:bg-hover hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/25",
+          "relative flex h-7 items-center gap-1.5 rounded-full border bg-card text-xs text-muted-foreground outline-none transition duration-150 ease-out hover:bg-hover hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/25",
           props.variant === "compact" ? "w-6 justify-center p-0" : "px-2.5",
           "border-border",
         )}
-        aria-label={props.addLabel}
+        aria-label={
+          props.advancedCount
+            ? `${props.addLabel} (including ${props.advancedCount} advanced condition${
+                props.advancedCount === 1 ? "" : "s"
+              })`
+            : props.addLabel
+        }
         title={props.addLabel}
       >
         <Show when={props.variant === "compact"} fallback={<FilterIcon class="size-3.5" />}>
           <Plus class="size-3.5" />
+          <Show when={props.advancedCount}>
+            <span
+              data-advanced-dot
+              aria-hidden="true"
+              class="absolute -right-0.5 -top-0.5 size-1.5 rounded-full bg-primary"
+            />
+          </Show>
         </Show>
         <Show when={props.variant !== "compact"}>
           <span>{props.addLabel}</span>
+          <Show when={props.advancedCount}>
+            {(count) => (
+              <span class="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary/10 px-1 text-xs font-semibold tabular-nums text-primary">
+                {count()}
+              </span>
+            )}
+          </Show>
         </Show>
       </PopoverTrigger>
 
-      <PopoverContent side="bottom" align="start" sideOffset={6} class={surface}>
+      <PopoverContent
+        side="bottom"
+        align="start"
+        sideOffset={6}
+        class={cn(
+          surface,
+          "max-h-(--available-height) overflow-y-auto",
+          props.advanced && "w-80",
+        )}
+      >
         <PopoverTitle class="sr-only">{props.addLabel}</PopoverTitle>
         <PopoverDescription class="sr-only">
           Choose a field, then its value, to narrow the table.
@@ -984,10 +1031,79 @@ function AddFilter(props: {
             </div>
           )}
         </Show>
+
+        <Show when={props.advanced}>
+          {(advanced) => (
+            <div class="mt-1 border-t border-border pt-1">
+              <button
+                type="button"
+                class="flex h-7 w-full items-center gap-1.5 rounded-md px-1.5 text-xs text-muted-foreground outline-none transition-colors hover:bg-hover hover:text-foreground focus-visible:bg-hover"
+                aria-expanded={advancedOpen() ? "true" : "false"}
+                onClick={() => setAdvancedOpen((value) => !value)}
+              >
+                <ChevronDown
+                  class={cn(
+                    "size-3 transition-transform duration-150",
+                    advancedOpen() && "rotate-180",
+                  )}
+                />
+                <span class="font-medium">{advancedLabel()}</span>
+                <Show when={advanced().activeCount}>
+                  {(count) => (
+                    <span class="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary/10 px-1 text-xs font-semibold tabular-nums text-primary">
+                      {count()}
+                    </span>
+                  )}
+                </Show>
+              </button>
+              <Show when={advancedOpen()}>
+                <div class="max-h-96 overflow-y-auto px-1 pb-1 pt-1.5">
+                  <Show when={advanced().description}>
+                    {(description) => (
+                      <p class="mb-2 px-0.5 text-xs leading-relaxed text-muted-foreground">
+                        {description()}
+                      </p>
+                    )}
+                  </Show>
+                  <AdvancedFilterPanel content={advanced().content} />
+                  <Show when={advanced().activeCount && advanced().onClear}>
+                    <button
+                      type="button"
+                      class="mt-2 flex h-6 items-center gap-1 rounded-md px-1.5 text-xs text-muted-foreground outline-none hover:bg-destructive/10 hover:text-destructive focus-visible:bg-destructive/10"
+                      onClick={() => advanced().onClear?.()}
+                    >
+                      <X class="size-3" />
+                      Clear {advancedLabel().toLowerCase()}
+                    </button>
+                  </Show>
+                </div>
+              </Show>
+            </div>
+          )}
+        </Show>
       </PopoverContent>
     </Popover>
   );
 }
+
+/**
+ * A richer condition editor that belongs to the same filter affordance.
+ *
+ * Pages whose filters are expressions rather than one field/value pair (the
+ * device table's all/any/none query) previously needed a second top-level
+ * "Advanced" button. Rendering the editor inside the filter panel keeps one
+ * trigger, while the active count still tells the reader conditions are on.
+ */
+export type FilterAdvanced = {
+  label?: string;
+  description?: string;
+  /** Number of active advanced conditions; shown on the trigger and panel. */
+  activeCount?: number;
+  /** Clears the advanced conditions without touching the chips. */
+  onClear?: () => void;
+  /** Mounted only while the advanced section is open. */
+  content: () => JSX.Element;
+};
 
 export type FilterBarProps = {
   fields: ReadonlyArray<FilterField>;
@@ -1008,10 +1124,13 @@ export type FilterBarProps = {
    */
   inline?: boolean;
   /**
-   * A filter-adjacent control rendered with the chips, such as the device
-   * table's advanced-query trigger.
+   * A filter-adjacent control rendered with the chips, such as a clear-all
+   * action. Interactive panels belong in `advanced` so the page keeps one
+   * filter button.
    */
   filterExtra?: JSX.Element;
+  /** Advanced conditions rendered inside the filter panel. */
+  advanced?: FilterAdvanced;
   /** Extra controls rendered after the filters (in the inline strip). */
   children?: JSX.Element;
 };
@@ -1066,6 +1185,8 @@ export function FilterBar(props: FilterBarProps) {
       fields={fields()}
       addLabel={props.conditions.length > 0 ? "Add filter" : (props.label ?? "Filter")}
       variant={variant}
+      advanced={props.advanced}
+      advancedCount={props.advanced?.activeCount}
       onCreate={(condition) => props.onChange([...props.conditions, condition])}
     />
   );

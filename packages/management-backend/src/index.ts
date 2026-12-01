@@ -1,5 +1,28 @@
+import type { DeviceId, PolicyId } from "@mattrax/crypto";
 import type { Effect } from "effect";
 import { Schema, Context } from "effect";
+import type { HttpClient } from "effect/http";
+import {
+  WindowsEnrollmentResult,
+  WindowsFailurePhase,
+  WindowsFailureReport,
+} from "@mattrax/dm-windows/port";
+import {
+  WindowsManagementRequest,
+  WindowsManagementResponse,
+  WindowsSyncMLCommand,
+  WindowsSyncMLEntry,
+  WindowsSyncMLItem,
+  WindowsSyncMLMeta,
+  WindowsSyncMLSource,
+  WindowsSyncMLTarget,
+} from "@mattrax/dm-windows/syncml-schema";
+
+/**
+ * Device-facing management work may emit an audit webhook, so every
+ * implementation can resolve the outbound client from the request context.
+ */
+type ManagementBackendEffect<A, E = never> = Effect.Effect<A, E, HttpClient.HttpClient>;
 
 export class ManagementNotSupported extends Schema.TaggedError<ManagementNotSupported>()(
   "ManagementNotSupported",
@@ -30,6 +53,81 @@ export class InternalServerError extends Schema.TaggedError<InternalServerError>
   },
 ) {}
 
+/**
+ * The webhook request could not be authenticated: a signature header is
+ * missing, the timestamp is outside the accepted window, or the signature does
+ * not match the body.
+ *
+ * This is a caller/credential fault, not a backend outage, so it is sent as
+ * HTTP 401 and carries a stable reason an operator can act on. The signature,
+ * timestamp and secret are never echoed or logged.
+ */
+export class WebhookUnauthorized extends Schema.TaggedError<WebhookUnauthorized>()(
+  "WebhookUnauthorized",
+  {
+    reason: Schema.Literals(["missing-credentials", "stale-timestamp", "invalid-signature"]),
+  },
+) {}
+
+/**
+ * Verified request metadata recorded in the audit log. It is never part of the
+ * device payload: the deployment boundary derives both fields, and a device
+ * cannot assert either.
+ */
+export const AuditContext = Schema.Struct({
+  /** Verified client address, after the deployment's trusted-proxy policy. */
+  clientIp: Schema.optional(Schema.String),
+  /** Bounded request `User-Agent`; audit only. */
+  userAgent: Schema.optional(Schema.String),
+});
+
+export type AuditContext = typeof AuditContext.Type;
+
+/**
+ * This backend has no webhook secret configured, so it cannot authenticate any
+ * request. That is a deployment fault rather than an outage of the backend's
+ * dependencies, so it is sent as HTTP 503 and named separately from
+ * `InternalServerError`.
+ */
+export class WebhookNotConfigured extends Schema.TaggedError<WebhookNotConfigured>()(
+  "WebhookNotConfigured",
+  {},
+) {}
+
+/**
+ * The request body is not valid JSON or does not decode to the endpoint's
+ * payload. Sent as HTTP 400 instead of an undeclared, bodyless response; the
+ * reason is stable and the body is never echoed back.
+ */
+export class MalformedWebhookPayload extends Schema.TaggedError<MalformedWebhookPayload>()(
+  "MalformedWebhookPayload",
+  {
+    reason: Schema.Literals(["invalid-json", "invalid-payload"]),
+  },
+) {}
+
+/**
+ * Failures of the webhook transport itself (authentication and configuration)
+ * rather than of the management backend's domain.
+ */
+export type ManagementWebhookError = WebhookUnauthorized | WebhookNotConfigured;
+
+/** Every error a management backend method can surface. */
+export type ManagementError =
+  | ManagementNotSupported
+  | UnknownDevice
+  | InternalServerError
+  | ManagementWebhookError;
+
+/**
+ * An Apple device event additionally parses its own body in the HTTP layer, so
+ * it can surface a declared 400 for input no other endpoint has to decode.
+ */
+export type AppleDeviceEventError = ManagementError | MalformedWebhookPayload;
+
+/** Every error an Apple management check-in can surface. */
+export type AppleCheckinError = ManagementError | ServerInitiatedUnenrollment;
+
 export class MdmOrigin extends Schema.Class<MdmOrigin>("MdmOrigin")({
   url: Schema.String,
 }) {
@@ -59,9 +157,7 @@ export const CheckinScope = Schema.Union([
      * with the deployment's trusted-proxy policy. Never taken from a device
      * payload and never echoed back to the device.
      */
-    clientIp: Schema.optional(Schema.String),
-    /** Bounded request `User-Agent` (audit only; not part of MDM protocol). */
-    userAgent: Schema.optional(Schema.String),
+    ...AuditContext.fields,
     mdmOrigin: MdmOrigin,
   }),
   Schema.TaggedStruct("user", {
@@ -69,8 +165,7 @@ export const CheckinScope = Schema.Union([
     identityCertificate: Schema.optional(Schema.String),
     identityCertificateFingerprintSha256: Schema.optional(Schema.String),
     identityCertificateSerial: Schema.optional(Schema.String),
-    clientIp: Schema.optional(Schema.String),
-    userAgent: Schema.optional(Schema.String),
+    ...AuditContext.fields,
     userId: Schema.String,
     userShortName: Schema.optional(Schema.String),
     /**
@@ -242,10 +337,7 @@ export const WindowsDiscoveryRequest = Schema.Struct({
    * identity, so this is how a request is routed to the right organization.
    */
   tenantToken: Schema.optional(Schema.String),
-  /** Verified client address for the audit log (never sent to the device). */
-  clientIp: Schema.optional(Schema.String),
-  /** Bounded request `User-Agent` (audit only). */
-  userAgent: Schema.optional(Schema.String),
+  ...AuditContext.fields,
 });
 
 export type WindowsDiscoveryRequest = typeof WindowsDiscoveryRequest.Type;
@@ -269,10 +361,7 @@ export const WindowsManagementScope = Schema.Struct({
   identityCertificateDerBase64: Schema.optional(Schema.String),
   /** Tenant token preserved on the management URL, if the device kept it. */
   tenantToken: Schema.optional(Schema.String),
-  /** Verified client address for the audit log (never sent to the device). */
-  clientIp: Schema.optional(Schema.String),
-  /** Bounded request `User-Agent` (audit only). */
-  userAgent: Schema.optional(Schema.String),
+  ...AuditContext.fields,
   mdmOrigin: MdmOrigin,
 });
 
@@ -288,12 +377,8 @@ export const WindowsEnrollmentPolicy = Schema.Struct({
 export type WindowsEnrollmentPolicy = typeof WindowsEnrollmentPolicy.Type;
 
 /** Request-scoped tenant identity for the WSTEP policy endpoint. */
-export type WindowsEnrollmentContext = {
+export type WindowsEnrollmentContext = AuditContext & {
   readonly tenantToken?: string;
-  /** Verified client address for the audit log (never sent to the device). */
-  readonly clientIp?: string;
-  /** Bounded request `User-Agent` (audit only). */
-  readonly userAgent?: string;
 };
 
 export const WindowsEnrollmentRequest = Schema.Struct({
@@ -306,10 +391,7 @@ export const WindowsEnrollmentRequest = Schema.Struct({
   mdmOrigin: MdmOrigin,
   /** Tenant token from the enrollment URL (or provisioning context). */
   tenantToken: Schema.optional(Schema.String),
-  /** Verified client address for the audit log (never sent to the device). */
-  clientIp: Schema.optional(Schema.String),
-  /** Bounded request `User-Agent` (audit only). */
-  userAgent: Schema.optional(Schema.String),
+  ...AuditContext.fields,
   /** Subject from the edge-verified mTLS handshake, when presented. */
   identityCertificate: Schema.optional(Schema.String),
   /** Serial from the edge-verified mTLS handshake, when presented. */
@@ -320,49 +402,19 @@ export const WindowsEnrollmentRequest = Schema.Struct({
 
 export type WindowsEnrollmentRequest = typeof WindowsEnrollmentRequest.Type;
 
-export const WindowsEnrollmentResult = Schema.Struct({
-  deviceId: Schema.String,
-  signedCertificate: Schema.String,
-  identityCertificate: Schema.String,
-  username: Schema.String,
-  secret: Schema.String,
-  providerId: Schema.String,
-});
-
-export type WindowsEnrollmentResult = typeof WindowsEnrollmentResult.Type;
-
-export const WindowsSyncMLCommand = Schema.Struct({
-  kind: Schema.String,
-  cmdID: Schema.String,
-  locURI: Schema.optional(Schema.String),
-  data: Schema.optional(Schema.String),
-  format: Schema.optional(Schema.String),
-});
-
-export type WindowsSyncMLCommand = typeof WindowsSyncMLCommand.Type;
-
-export const WindowsManagementRequest = Schema.Struct({
-  sessionID: Schema.String,
-  msgID: Schema.String,
-  source: Schema.String,
-  target: Schema.String,
-  statuses: Schema.Array(Schema.Unknown),
-  alerts: Schema.Array(Schema.Unknown),
-  /**
-   * OMA-DM `<Results>` blocks returned by the device for server `Get`
-   * commands. Each block carries `CmdRef` and `Item`/`Source`/`Data` entries;
-   * the inventory parser reads them.
-   */
-  results: Schema.optional(Schema.Array(Schema.Unknown)),
-});
-
-export type WindowsManagementRequest = typeof WindowsManagementRequest.Type;
-
-export const WindowsManagementResponse = Schema.Struct({
-  commands: Schema.Array(WindowsSyncMLCommand),
-});
-
-export type WindowsManagementResponse = typeof WindowsManagementResponse.Type;
+// The Windows wire shapes belong to the protocol package so the codec can be
+// used with no backend; the backend consumes the same canonical schemas.
+export { WindowsEnrollmentResult };
+export {
+  WindowsManagementRequest,
+  WindowsManagementResponse,
+  WindowsSyncMLCommand,
+  WindowsSyncMLEntry,
+  WindowsSyncMLItem,
+  WindowsSyncMLMeta,
+  WindowsSyncMLSource,
+  WindowsSyncMLTarget,
+};
 
 export const WindowsDeviceEvent = Schema.Union([
   Schema.TaggedStruct("Enrolled", { deviceId: Schema.String }),
@@ -376,44 +428,9 @@ export const WindowsDeviceEvent = Schema.Union([
 
 export type WindowsDeviceEvent = typeof WindowsDeviceEvent.Type;
 
-/** Where in the Windows protocol a failed request stopped. */
-export const WindowsFailurePhase = Schema.Literals([
-  "discovery",
-  "wstep",
-  "enrollment",
-  "policy",
-  "command",
-]);
-
-export type WindowsFailurePhase = typeof WindowsFailurePhase.Type;
-
-/**
- * A protocol-level Windows fault reported by the SOAP/SyncML layer.
- *
- * Those failures (a malformed envelope, a missing security token, an
- * unparseable SyncML body) happen above the management backend, so the HTTP
- * layer hands the request context back for tenant/device attribution. The
- * backend only records it; the SOAP fault returned to the device is unchanged.
- */
-export const WindowsFailureReport = Schema.Struct({
-  phase: WindowsFailurePhase,
-  /** Stable machine-readable cause, e.g. `missing_token`. */
-  code: Schema.String,
-  /** Curated, already-redacted reason; the recorder bounds it again. */
-  message: Schema.String,
-  detail: Schema.optional(Schema.String),
-  tenantToken: Schema.optional(Schema.String),
-  identityCertificate: Schema.optional(Schema.String),
-  identityCertificateSerial: Schema.optional(Schema.String),
-  /** Windows `DeviceID` the request asserted, when it got that far. */
-  deviceId: Schema.optional(Schema.String),
-  /** Verified client address for the audit log. */
-  clientIp: Schema.optional(Schema.String),
-  /** Bounded request `User-Agent` (audit only). */
-  userAgent: Schema.optional(Schema.String),
-});
-
-export type WindowsFailureReport = typeof WindowsFailureReport.Type;
+// The failure contract is defined beside the protocol port so the codec and
+// the backend cannot disagree about a phase or a recorded report.
+export { WindowsFailurePhase, WindowsFailureReport };
 
 /**
  * A failed Apple check-in reported by the protocol layer.
@@ -437,8 +454,7 @@ export const AppleFailureReport = Schema.Struct({
   identityCertificate: Schema.optional(Schema.String),
   identityCertificateFingerprintSha256: Schema.optional(Schema.String),
   identityCertificateSerial: Schema.optional(Schema.String),
-  clientIp: Schema.optional(Schema.String),
-  userAgent: Schema.optional(Schema.String),
+  ...AuditContext.fields,
 });
 
 export type AppleFailureReport = typeof AppleFailureReport.Type;
@@ -449,13 +465,10 @@ export declare namespace ManagementBackend {
     readonly appleDeviceEvent: (
       scope: CheckinScope,
       event: AppleDeviceEvent,
-    ) => Effect.Effect<
-      void | AppleDeviceEventResult,
-      ManagementNotSupported | UnknownDevice | InternalServerError
-    >;
+    ) => ManagementBackendEffect<void | AppleDeviceEventResult, AppleDeviceEventError>;
     readonly getAppleBootstrapToken: (
       scope: CheckinScope,
-    ) => Effect.Effect<string | null, ManagementNotSupported | UnknownDevice | InternalServerError>;
+    ) => ManagementBackendEffect<string | null, ManagementError>;
     /**
      * Answer Apple's `ReturnToService` check-in. Apple sends this before erasing
      * an ADE device that is configured for return to service; the response
@@ -464,44 +477,41 @@ export declare namespace ManagementBackend {
      */
     readonly appleReturnToServiceConfiguration: (
       scope: CheckinScope,
-    ) => Effect.Effect<
+    ) => ManagementBackendEffect<
       AppleReturnToServiceConfiguration,
-      ManagementNotSupported | UnknownDevice | InternalServerError
+      ManagementError
     >;
 
     // Regular device checkin: returns what the device should do next (imperative)
     readonly appleManagementCheckin: (
       scope: CheckinScope,
-    ) => Effect.Effect<
-      ManagementManifest,
-      ManagementNotSupported | UnknownDevice | ServerInitiatedUnenrollment | InternalServerError
-    >;
+    ) => ManagementBackendEffect<ManagementManifest, AppleCheckinError>;
 
     // DDM sub-endpoint handlers (device-initiated)
     readonly getAppleDeclarationTokens: (
       scope: CheckinScope,
-    ) => Effect.Effect<DdmTokens, ManagementNotSupported | UnknownDevice | InternalServerError>;
+    ) => ManagementBackendEffect<DdmTokens, ManagementError>;
     readonly getAppleDeclarationItems: (
       scope: CheckinScope,
-    ) => Effect.Effect<
+    ) => ManagementBackendEffect<
       DdmDeclarationItems,
-      ManagementNotSupported | UnknownDevice | InternalServerError
+      ManagementError
     >;
     readonly getAppleDeclaration: (
       scope: CheckinScope,
       type: string,
       identifier: string,
-    ) => Effect.Effect<
+    ) => ManagementBackendEffect<
       Schema.JsonObject | null,
-      ManagementNotSupported | UnknownDevice | InternalServerError
+      ManagementError
     >;
     readonly getAppleAsset: (
       identityCertificate: string | undefined,
       identifier: string,
       token?: string,
-    ) => Effect.Effect<
+    ) => ManagementBackendEffect<
       { content: Uint8Array; contentType: string } | null,
-      ManagementNotSupported | UnknownDevice | InternalServerError
+      ManagementError
     >;
     /**
      * Serve the OTA manifest an iPhone/iPad downloads for an uploaded `.ipa`.
@@ -515,9 +525,9 @@ export declare namespace ManagementBackend {
       identityCertificate: string | undefined,
       identifier: string,
       token?: string,
-    ) => Effect.Effect<
+    ) => ManagementBackendEffect<
       { content: Uint8Array; contentType: string } | null,
-      ManagementNotSupported | UnknownDevice | InternalServerError
+      ManagementError
     >;
     /**
      * Fetch the legacy `.mobileconfig` behind a DDM `com.apple.configuration.legacy`
@@ -525,57 +535,57 @@ export declare namespace ManagementBackend {
      * this, so this lookup only resolves policy content.
      */
     readonly getAppleProfile?: (
-      policyId: string,
+      policyId: PolicyId,
       kind: string,
-      deviceId: string,
-    ) => Effect.Effect<
+      deviceId: DeviceId,
+    ) => ManagementBackendEffect<
       { content: Uint8Array; contentType: string } | null,
-      ManagementNotSupported | UnknownDevice | InternalServerError
+      ManagementError
     >;
 
     readonly windowsDiscovery: (
       request: WindowsDiscoveryRequest,
-    ) => Effect.Effect<
+    ) => ManagementBackendEffect<
       WindowsDiscoveryResponse,
-      ManagementNotSupported | UnknownDevice | InternalServerError
+      ManagementError
     >;
     readonly getWindowsEnrollmentPolicy: (
       authToken: string,
       context?: WindowsEnrollmentContext,
-    ) => Effect.Effect<
+    ) => ManagementBackendEffect<
       WindowsEnrollmentPolicy,
-      ManagementNotSupported | UnknownDevice | InternalServerError
+      ManagementError
     >;
     readonly windowsEnroll: (
       request: WindowsEnrollmentRequest,
-    ) => Effect.Effect<
+    ) => ManagementBackendEffect<
       WindowsEnrollmentResult,
-      ManagementNotSupported | UnknownDevice | InternalServerError
+      ManagementError
     >;
     readonly windowsManagementCheckin: (
       scope: WindowsManagementScope,
       request: WindowsManagementRequest,
-    ) => Effect.Effect<
+    ) => ManagementBackendEffect<
       WindowsManagementResponse,
-      ManagementNotSupported | UnknownDevice | InternalServerError
+      ManagementError
     >;
     readonly windowsDeviceEvent: (
       scope: WindowsManagementScope,
       event: WindowsDeviceEvent,
-    ) => Effect.Effect<void, ManagementNotSupported | UnknownDevice | InternalServerError>;
+    ) => ManagementBackendEffect<void, ManagementError>;
     /**
      * Persist an Apple check-in failure the protocol layer detected (an
      * unparseable payload, a bad signature or an invalid DDM report). Optional
      * so protocol adapters without a database (the compliance harness) keep
      * working; the 400 the device receives is never affected.
      */
-    readonly appleRecordFailure?: (report: AppleFailureReport) => Effect.Effect<void>;
+    readonly appleRecordFailure?: (report: AppleFailureReport) => ManagementBackendEffect<void>;
     /**
      * Persist a fault that never reached the Windows backend (bad SOAP/SyncML).
      * Optional so protocol adapters without a database (the compliance harness)
      * keep working; the fault response is never affected.
      */
-    readonly windowsRecordFailure?: (report: WindowsFailureReport) => Effect.Effect<void>;
+    readonly windowsRecordFailure?: (report: WindowsFailureReport) => ManagementBackendEffect<void>;
   };
 }
 

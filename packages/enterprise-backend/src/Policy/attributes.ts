@@ -1,4 +1,6 @@
+import { AttributeId, ScriptId } from "@mattrax/crypto";
 import { Effect, Option, Schema } from "effect";
+import type { HttpClient } from "effect/http";
 import { and, eq, inArray } from "drizzle-orm";
 import { schema } from "@mattrax/enterprise-core";
 import type { EnterpriseDb } from "@mattrax/enterprise-core";
@@ -122,7 +124,7 @@ export const attributeDefinitionRow = (
   options: { readonly deviceCount?: number; readonly scriptName?: string | null } = {},
 ): AttributeDefinitionRow => {
   const result: AttributeDefinitionRow = {
-    id: row.id,
+    id: AttributeId.fromParam(row.id),
     key: row.key,
     label: row.label,
     type: row.type,
@@ -130,7 +132,7 @@ export const attributeDefinitionRow = (
     required: row.required,
     visibility: row.visibility,
     source: row.source,
-    scriptId: row.scriptId ?? null,
+    scriptId: row.scriptId ? ScriptId.fromParam(row.scriptId) : null,
     scriptOutputKey: row.scriptOutputKey ?? null,
     scriptName: options.scriptName ?? null,
     sortOrder: row.sortOrder,
@@ -238,20 +240,6 @@ export const attributeValuesProblem = (
   }
 
   return null;
-};
-
-/** Canonical stored value for a key, or null when the value should be cleared. */
-export const canonicalAttributeValue = (
-  definitions: ReadonlyArray<AttributeDefinition>,
-  key: string,
-  value: string | null | undefined,
-): string | null => {
-  const definition = definitions.find((candidate) => candidate.key === key);
-
-  if (!definition || isEmptyAttributeValue(value)) return null;
-  const result = validateAttributeValue(definition, value);
-
-  return result.ok ? result.value : null;
 };
 
 /**
@@ -623,18 +611,6 @@ export const decodeAttributeFilter = (
   return filter.value;
 };
 
-/** One row's worth of canonical values, used by the import handler. */
-export const canonicalCsvValues = (
-  definitions: ReadonlyArray<AttributeDefinition>,
-  values: Readonly<Record<string, string | null>>,
-): Record<string, string | null> =>
-  Object.fromEntries(
-    Object.entries(values).map(([key, value]) => [
-      key,
-      value === null ? null : (canonicalAttributeValue(definitions, key, value) ?? ""),
-    ]),
-  );
-
 // ─── Script collection ────────────────────────────────────────────
 
 export type ScriptAttributeCollection = {
@@ -669,7 +645,7 @@ export const collectScriptAttributeValues = (
     readonly failure?: string | null;
     readonly now: Date;
   },
-): Effect.Effect<ScriptAttributeCollection, unknown> =>
+): Effect.Effect<ScriptAttributeCollection, unknown, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const bindings = yield* (
       db

@@ -1,8 +1,17 @@
 import { Effect, Layer, Option, Schema } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import type { HttpServerRequest } from "effect/http";
-import type { PlanLimitsConfig } from "@mattrax/enterprise-core";
+import type { PlanLimitsConfig } from "@mattrax/enterprise-core/plan-limits-config";
 import { StripeService } from "@mattrax/effect-stripe";
+import {
+  HostedBillingCheckoutRequest,
+  HostedBillingInvoicesRequest,
+  HostedBillingPortalRequest,
+  HostedBillingRenameRequest,
+  HostedBillingSummaryRequest,
+  HostedBillingTeardownRequest,
+  HostedBillingUsageRequest,
+} from "@mattrax/enterprise-domain";
 import { Db } from "./db.ts";
 import { makeStripeBillingService } from "./billingService.ts";
 
@@ -24,6 +33,10 @@ const json = (body: Schema.Json, status = 200) => HttpServerResponse.jsonUnsafe(
 
 const problem = (message: string, status: number) => json({ message }, status);
 
+/** A missing Stripe configuration is a setup status, not an upstream outage. */
+const failureProblem = (error: { readonly _tag?: string; readonly message: string }) =>
+  problem(error.message, error._tag === "EnterpriseNotConfigured" ? 503 : 502);
+
 /** Length-independent comparison so a token cannot be guessed byte-by-byte. */
 const safeEqual = (left: string, right: string) => {
   const length = Math.max(left.length, right.length);
@@ -41,45 +54,6 @@ const bearer = (request: HttpServerRequest.HttpServerRequest) => {
 
   return header?.startsWith("Bearer ") ? header.slice("Bearer ".length).trim() : undefined;
 };
-
-const Organization = Schema.Struct({ id: Schema.String, name: Schema.String });
-
-const Usage = Schema.Struct({
-  organizationId: Schema.optional(Schema.NullOr(Schema.String)),
-  deviceCount: Schema.Number,
-  devicesUsed: Schema.Number,
-  tenantCount: Schema.Number,
-});
-
-const SummaryBody = Schema.Struct({
-  organizationId: Schema.String,
-  accountId: Schema.String,
-  organization: Organization,
-  usage: Usage,
-});
-
-const PortalBody = Schema.Struct({
-  origin: Schema.String,
-  tenantId: Schema.String,
-  organization: Organization,
-  returnUrl: Schema.optional(Schema.NullOr(Schema.String)),
-});
-
-const CheckoutBody = Schema.Struct({
-  origin: Schema.String,
-  tenantId: Schema.String,
-  organization: Organization,
-  usage: Usage,
-  request: Schema.optional(
-    Schema.NullOr(Schema.Struct({ trialDays: Schema.optional(Schema.NullOr(Schema.Number)) })),
-  ),
-});
-
-const InvoicesBody = Schema.Struct({ organization: Organization });
-
-const RenameBody = Schema.Struct({ tenantId: Schema.String, name: Schema.String });
-
-const TeardownBody = Schema.Struct({ tenantId: Schema.String });
 
 const readJson = <A>(
   request: HttpServerRequest.HttpServerRequest,
@@ -107,7 +81,7 @@ export const hostedBillingRoutes = (config: HostedBillingConfig) =>
         if (!config.token) return problem("Hosted billing is not configured.", 503);
         if (!safeEqual(bearer(request) ?? "", config.token)) return problem("Unauthorized.", 401);
 
-        const body = yield* readJson(request, SummaryBody);
+        const body = yield* readJson(request, HostedBillingSummaryRequest);
 
         if (!body) return problem("Invalid billing request.", 400);
 
@@ -121,17 +95,12 @@ export const hostedBillingRoutes = (config: HostedBillingConfig) =>
           planLimits: config.planLimits,
         });
 
-        return yield* billing
-          .summary({
-            ...body,
-            usage: { ...body.usage, organizationId: body.usage.organizationId ?? undefined },
-          })
-          .pipe(
-            Effect.match({
-              onFailure: (error) => problem(error.message, 502),
-              onSuccess: (summary) => json(summary),
-            }),
-          );
+        return yield* billing.summary(body).pipe(
+          Effect.match({
+            onFailure: failureProblem,
+            onSuccess: (summary) => json(summary),
+          }),
+        );
       }),
     ),
 
@@ -140,7 +109,7 @@ export const hostedBillingRoutes = (config: HostedBillingConfig) =>
         if (!config.token) return problem("Hosted billing is not configured.", 503);
         if (!safeEqual(bearer(request) ?? "", config.token)) return problem("Unauthorized.", 401);
 
-        const body = yield* readJson(request, PortalBody);
+        const body = yield* readJson(request, HostedBillingPortalRequest);
 
         if (!body) return problem("Invalid billing request.", 400);
 
@@ -166,7 +135,7 @@ export const hostedBillingRoutes = (config: HostedBillingConfig) =>
           })
           .pipe(
             Effect.match({
-              onFailure: (error) => problem(error.message, 502),
+              onFailure: failureProblem,
               onSuccess: (result) => json(result),
             }),
           );
@@ -178,7 +147,7 @@ export const hostedBillingRoutes = (config: HostedBillingConfig) =>
         if (!config.token) return problem("Hosted billing is not configured.", 503);
         if (!safeEqual(bearer(request) ?? "", config.token)) return problem("Unauthorized.", 401);
 
-        const body = yield* readJson(request, CheckoutBody);
+        const body = yield* readJson(request, HostedBillingCheckoutRequest);
 
         if (!body) return problem("Invalid billing request.", 400);
 
@@ -203,11 +172,11 @@ export const hostedBillingRoutes = (config: HostedBillingConfig) =>
             request: {
               trialDays: body.request?.trialDays ?? undefined,
             },
-            usage: { ...body.usage, organizationId: body.usage.organizationId ?? undefined },
+            usage: body.usage,
           })
           .pipe(
             Effect.match({
-              onFailure: (error) => problem(error.message, 502),
+              onFailure: failureProblem,
               onSuccess: (result) => json(result),
             }),
           );
@@ -219,7 +188,7 @@ export const hostedBillingRoutes = (config: HostedBillingConfig) =>
         if (!config.token) return problem("Hosted billing is not configured.", 503);
         if (!safeEqual(bearer(request) ?? "", config.token)) return problem("Unauthorized.", 401);
 
-        const body = yield* readJson(request, InvoicesBody);
+        const body = yield* readJson(request, HostedBillingInvoicesRequest);
 
         if (!body) return problem("Invalid billing request.", 400);
 
@@ -235,7 +204,7 @@ export const hostedBillingRoutes = (config: HostedBillingConfig) =>
 
         return yield* billing.invoices({ organization: body.organization }).pipe(
           Effect.match({
-            onFailure: (error) => problem(error.message, 502),
+            onFailure: failureProblem,
             onSuccess: (result) => json(result),
           }),
         );
@@ -247,9 +216,9 @@ export const hostedBillingRoutes = (config: HostedBillingConfig) =>
         if (!config.token) return problem("Hosted billing is not configured.", 503);
         if (!safeEqual(bearer(request) ?? "", config.token)) return problem("Unauthorized.", 401);
 
-        const body = yield* readJson(request, Usage);
+        const body = yield* readJson(request, HostedBillingUsageRequest);
 
-        if (!body || !body.organizationId) return problem("Invalid usage report.", 400);
+        if (!body) return problem("Invalid usage report.", 400);
 
         const db = yield* Db;
         const stripe = Option.getOrUndefined(yield* Effect.serviceOption(StripeService));
@@ -261,9 +230,9 @@ export const hostedBillingRoutes = (config: HostedBillingConfig) =>
           planLimits: config.planLimits,
         });
 
-        return yield* billing.reportUsage({ ...body, organizationId: body.organizationId }).pipe(
+        return yield* billing.reportUsage(body).pipe(
           Effect.match({
-            onFailure: (error) => problem(error.message, 502),
+            onFailure: failureProblem,
             onSuccess: () => json({ status: "ok" }),
           }),
         );
@@ -275,7 +244,7 @@ export const hostedBillingRoutes = (config: HostedBillingConfig) =>
         if (!config.token) return problem("Hosted billing is not configured.", 503);
         if (!safeEqual(bearer(request) ?? "", config.token)) return problem("Unauthorized.", 401);
 
-        const body = yield* readJson(request, RenameBody);
+        const body = yield* readJson(request, HostedBillingRenameRequest);
 
         if (!body) return problem("Invalid billing request.", 400);
 
@@ -291,7 +260,7 @@ export const hostedBillingRoutes = (config: HostedBillingConfig) =>
 
         return yield* billing.renameTenant(body).pipe(
           Effect.match({
-            onFailure: (error) => problem(error.message, 502),
+            onFailure: failureProblem,
             onSuccess: () => json({ status: "ok" }),
           }),
         );
@@ -303,7 +272,7 @@ export const hostedBillingRoutes = (config: HostedBillingConfig) =>
         if (!config.token) return problem("Hosted billing is not configured.", 503);
         if (!safeEqual(bearer(request) ?? "", config.token)) return problem("Unauthorized.", 401);
 
-        const body = yield* readJson(request, TeardownBody);
+        const body = yield* readJson(request, HostedBillingTeardownRequest);
 
         if (!body) return problem("Invalid billing request.", 400);
 
@@ -319,7 +288,7 @@ export const hostedBillingRoutes = (config: HostedBillingConfig) =>
 
         return yield* billing.preflightTenantDeletion(body).pipe(
           Effect.match({
-            onFailure: (error) => problem(error.message, 502),
+            onFailure: failureProblem,
             onSuccess: () => json({ status: "ok" }),
           }),
         );
@@ -331,7 +300,7 @@ export const hostedBillingRoutes = (config: HostedBillingConfig) =>
         if (!config.token) return problem("Hosted billing is not configured.", 503);
         if (!safeEqual(bearer(request) ?? "", config.token)) return problem("Unauthorized.", 401);
 
-        const body = yield* readJson(request, TeardownBody);
+        const body = yield* readJson(request, HostedBillingTeardownRequest);
 
         if (!body) return problem("Invalid billing request.", 400);
 
@@ -347,7 +316,7 @@ export const hostedBillingRoutes = (config: HostedBillingConfig) =>
 
         return yield* billing.cancelTenant(body).pipe(
           Effect.match({
-            onFailure: (error) => problem(error.message, 502),
+            onFailure: failureProblem,
             onSuccess: (status) => json(status),
           }),
         );

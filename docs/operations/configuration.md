@@ -13,6 +13,12 @@ This page lists the runtime configuration for the Cloud API Worker. Secrets are 
 Back up `AUTH_SECRET`. Rotating it makes existing sealed values unreadable. There is no
 online re-wrap; export and re-seal with the old secret before rotating.
 
+The self-hosted deployment identity is sealed with the same secret. If it can no longer be
+opened, usage and heartbeat calls fall back to the licence bearer and analytics keeps the
+public fingerprint, but the installation cannot sign as itself until you restore the
+secret or rotate the identity. See
+[Deployment identity](/operations/deployment-identity#auth_secret-recovery).
+
 ### Web Worker
 
 `AUTH_SECRET` is also a runtime secret on the dashboard Worker (`mattrax`), not just the
@@ -72,53 +78,47 @@ with the write and avoids similar stale reads on policy and membership changes.
 | ----------------- | ------- | --------------------------------------- |
 | `TRUSTED_ORIGINS` | —       | Comma-separated extra same-site origins |
 
-## Platform superadmins
+## CloudFront edge (Node host)
 
-| Variable              | Default | Purpose                                                     |
-| --------------------- | ------- | ----------------------------------------------------------- |
-| `MATTRAX_SUPERADMINS` | —       | Comma-separated verified emails that always hold superadmin |
+These are opt-in and apply to the Node/Railway host. Leave both unset on the
+Cloudflare Worker and on a self-hosted container behind its own reverse proxy.
 
-A superadmin is a platform operator, not a tenant role. It grants the
-cross-tenant account catalogue at **Account menu → Platform accounts**
-(`/admin/accounts`): listing every account, its tenant memberships and its
-platform-access flag, and promoting or demoting other accounts. It does not
-grant access to any tenant's devices, policies, members or audit log.
+| Variable                     | Default | Purpose                                                                                         |
+| ---------------------------- | ------- | ----------------------------------------------------------------------------------------------- |
+| `MATTRAX_EDGE`               | off     | `cloudfront` trusts CloudFront viewer-certificate headers at the Node boundary.                 |
+| `MATTRAX_EDGE_ORIGIN_SECRET` | —       | At least 32 characters; must match the CloudFront origin custom header `x-mattrax-edge-secret`. |
 
-`MATTRAX_SUPERADMINS` is the bootstrap path: a fresh deployment has no stored
-superadmin, so the deployer names one before the first sign-in. Entries are
-trimmed and compared case-insensitively; blank entries are ignored. The listed
-address must be verified on the account, and the allowlist is authoritative
-over the stored flag — an account named there cannot be demoted from the
-dashboard or the API. Removing the entry and redeploying is the only way to
-take that account's access away.
-
-Keep the list small and owned by the deployer. The first stored superadmin can
-then grant access to the others without a redeploy. The API refuses to demote
-the caller themselves or the last enabled superadmin, and refuses to promote a
-disabled account. Every grant and revocation is written to the account audit
-stream with the actor, target and before/after state.
+With `MATTRAX_EDGE=cloudfront`, a request without the origin secret is rejected
+except for `GET`/`HEAD /api/health`, which Railway polls directly. The origin
+secret is read by the Node host configuration only and is never copied into the
+shared API environment. Caller-supplied
+`x-device-identity-*`, `x-mattrax-*`, `CloudFront-*`, `x-forwarded-*`,
+`cf-connecting-ip` and `x-real-ip` values are removed before the runtime
+sees them. See [CloudFront](/operations/cloudfront) for the distribution
+configuration.
 
 ## Billing
 
-| Variable              | Purpose                                                    |
-| --------------------- | ---------------------------------------------------------- |
-| `SERVICES_TOKEN`      | Shared Cloud-to-services bearer and APNs relay HMAC key    |
-| `STRIPE_*`            | Configured on the services deployment, not the application |
-| `MATTRAX_PLAN_LIMITS` | JSON plan/seat catalogue                                   |
+| Variable              | Purpose                                                     |
+| --------------------- | ----------------------------------------------------------- |
+| `SERVICES_TOKEN`      | Shared Cloud-to-services bearer; APNs relay HMAC on Workers |
+| `STRIPE_*`            | Configured on the services deployment, not the application  |
+| `MATTRAX_PLAN_LIMITS` | JSON plan/seat catalogue                                    |
 
 All are optional. Without them billing reports `configured: false`.
 
 The hosted services origin is built into the application at
-`https://services.mattrax.app`; it is not deployment configuration. Cloud and
-self-hosted installs both use it, so the billing endpoints
-(`/v1/billing/hosted/*` and `/api/platform/billing/*`) and the APNs relay
-(`/v1/apns/push`) are derived from the same origin.
+`https://services.mattrax.app`; it is not deployment configuration. Billing
+endpoints (`/v1/billing/hosted/*` and `/api/platform/billing/*`) are derived
+from it for hosted Cloud and self-hosted installs. The APNs relay
+(`/v1/apns/push`) is derived from the same origin but is used only by the
+Cloudflare Worker; the Node host sends APNs directly.
 
-`APNS_RELAY_URL` and `MATTRAX_BILLING_URL` are no longer read, and a custom
-relay is not supported: push and billing always use the built-in origin. Cloud
-authenticates the relay with `SERVICES_TOKEN`; a self-hosted install uses
-`MATTRAX_LICENSE_KEY`. The old separate relay secret is also ignored; remove
-all three from an upgraded deployment.
+`APNS_RELAY_URL` and `MATTRAX_BILLING_URL` are no longer read, and neither a
+custom relay nor a custom billing endpoint is supported. Hosted Cloud
+authenticates to the relay with `SERVICES_TOKEN`. A self-hosted install uses
+`MATTRAX_LICENSE_KEY` for billing; it does not use the relay. The old separate
+relay secret is ignored; remove it from an upgraded deployment.
 
 ```json
 {
@@ -141,11 +141,14 @@ all three from an upgraded deployment.
 | `APPLE_PROFILE_SIGNING_CHAIN`            | Optional intermediate/root PEM bundle                                                           |
 | `MATTRAX_ENROLLMENT_PROFILE_TTL_SECONDS` | Lifetime of the bearer SCEP challenge in an enrollment profile, 60–86400 seconds (default 3600) |
 
-Without the vendor key, tenants upload a manually signed APNs certificate. Pushes
-go through the hosted relay at `https://services.mattrax.app/v1/apns/push`.
-Cloud authenticates with `SERVICES_TOKEN`; a self-hosted install uses its
-`MATTRAX_LICENSE_KEY`. Without either there is no authorised push transport and
-devices poll.
+Without the vendor key, tenants upload a manually signed APNs certificate.
+The Cloudflare Worker sends pushes through the hosted relay at
+`https://services.mattrax.app/v1/apns/push` and authenticates with
+`SERVICES_TOKEN` (or, for a self-hosted Worker-only deployment, the licence
+key). A Node host, including the self-hosted container and the Railway target,
+does not use the relay: it opens HTTP/2 directly to `api.push.apple.com` with
+each tenant's certificate. Without a relay credential the Worker has no push
+transport and devices poll; the Node host needs only outbound HTTPS to Apple.
 
 When the profile signing identity is absent, the owning tenant's SCEP CA signs profile
 downloads. The CA is created on first use, so there is no unsigned window. A configured
@@ -390,17 +393,20 @@ per-isolate limits.
 
 ## Analytics and error tracking
 
-| Variable                              | Default                    | Purpose                 |
-| ------------------------------------- | -------------------------- | ----------------------- |
-| `POSTHOG_KEY`                         | —                          | PostHog project API key |
-| `POSTHOG_HOST`                        | `https://us.i.posthog.com` | PostHog ingestion host  |
-| `POSTHOG_ENVIRONMENT`                 | —                          | Environment tag         |
-| `POSTHOG_ERROR_SAMPLE_RATE`           | `1`                        | Error sampling, `0`–`1` |
-| `POSTHOG_ERROR_MAX_EVENTS_PER_MINUTE` | `20`                       | Per-isolate error cap   |
+| Variable                              | Default                    | Purpose                                                                          |
+| ------------------------------------- | -------------------------- | -------------------------------------------------------------------------------- |
+| `POSTHOG_KEY`                         | —                          | PostHog project API key                                                          |
+| `POSTHOG_HOST`                        | `https://us.i.posthog.com` | PostHog ingestion host                                                           |
+| `POSTHOG_PROXY_URL`                   | —                          | Optional services Worker ingestion proxy (`https://services.mattrax.app/ingest`) |
+| `POSTHOG_ENVIRONMENT`                 | —                          | Environment tag                                                                  |
+| `POSTHOG_ERROR_SAMPLE_RATE`           | `1`                        | Error sampling, `0`–`1`                                                          |
+| `POSTHOG_ERROR_MAX_EVENTS_PER_MINUTE` | `20`                       | Per-isolate error cap                                                            |
 
 `POSTHOG_KEY` is a write-only project key. Set it on both the dashboard and API
 Workers: the dashboard injects it into the HTML for browser analytics, and the API
-uses it for server-side product events and error tracking. The dashboard classifies
+uses it for server-side product events and error tracking. Setting `POSTHOG_PROXY_URL`
+points browser batches at the services Worker, which strips IP data and only accepts
+the matching project key. The dashboard classifies
 its environment from the public hostname (`production`, `preview` or `development`)
 and attaches its deployment id to every event. API payloads contain a redacted
 message, request id, path, method, status, release and deployment id. Bodies,

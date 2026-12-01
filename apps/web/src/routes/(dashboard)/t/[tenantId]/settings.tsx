@@ -1,4 +1,5 @@
 import { useLocation, useParams } from "@solidjs/router";
+import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { createEffect, createMemo, For, Loading } from "solid-js";
 import type { ParentProps } from "solid-js";
 import { LoadingState } from "@mattrax/ui";
@@ -11,6 +12,7 @@ import {
   Boxes,
   Download,
   HardDrive,
+  Info,
   KeyRound,
   LinkIcon,
   MonitorSmartphone,
@@ -19,10 +21,12 @@ import {
   Settings,
   ShieldCheck,
   SlidersHorizontal,
-  Tag,
   UsersRound,
-} from "~/components/ui/icons";
+} from "~/components/ui/app-icons";
 import { MIGRATION_MOVE_PERMISSIONS, settingsTabPermissions, useCan } from "~/lib/permissions";
+import { enterpriseQueries } from "~/lib/enterprise";
+import { queryClient } from "~/lib/query-client";
+import { preloadSettingsPage } from "~/components/settings/preload";
 import { useUnsavedChanges } from "~/lib/unsaved-changes";
 import {
   createTenantProfileDraft,
@@ -51,7 +55,6 @@ const icons: Record<SettingsTabId, SectionIcon> = {
   identity: KeyRound,
   enrollment: MonitorSmartphone,
   attributes: SlidersHorizontal,
-  tags: Tag,
   management: Boxes,
   migration: ArrowRightLeft,
   delivery: Activity,
@@ -60,7 +63,22 @@ const icons: Record<SettingsTabId, SectionIcon> = {
   audit: BookOpen,
   billing: Package,
   storage: HardDrive,
-  legal: ShieldCheck,
+  about: Info,
+};
+
+export const route = {
+  preload: (args: RoutePreloadFuncArgs) => {
+    const { tenantId } = args.params;
+
+    // The layout's profile draft reads the tenant on every tab, so warm it
+    // once here instead of repeating the query in each tab's preload.
+    return preloadSettingsPage(args, [
+      {
+        permission: "tenant.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.tenant(tenantId)),
+      },
+    ]);
+  },
 };
 
 export default function TenantSettingsLayout(props: ParentProps) {
@@ -129,7 +147,7 @@ export default function TenantSettingsLayout(props: ParentProps) {
       >
         <header
           data-slot="settings-masthead"
-          class="row-start-1 flex flex-col xl:col-start-2 xl:row-start-1 gap-1.5 border-b border-border px-8 py-3 sm:px-10 sm:py-4 xl:px-12"
+          class="row-start-1 flex flex-col gap-1.5 border-b border-border px-4 py-3 sm:px-6 sm:py-4 xl:col-start-2 xl:row-start-1 xl:px-8 xl:py-4"
         >
           <div class="label-caps">Settings</div>
           <div class="flex flex-col gap-1">

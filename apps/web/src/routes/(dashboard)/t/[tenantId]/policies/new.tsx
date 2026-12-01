@@ -5,12 +5,12 @@ import { createSignal, Show } from "solid-js";
 import CisTemplateDialog from "~/components/mdm/cis-template-dialog";
 import type { CisTemplateOutcome } from "~/components/mdm/cis-template-dialog";
 import { ErrorText, Field, Page, PageHeader, Panel } from "~/components/mdm/common";
-import { Button } from "~/components/ui/button";
-import { Input } from "~/components/ui/input";
-import { ShieldCheck } from "~/components/ui/icons";
+import { Button } from "@mattrax/ui";
+import { Input } from "@mattrax/ui";
+import { ShieldCheck } from "~/components/ui/app-icons";
 import { enterprise, enterpriseKeys } from "~/lib/enterprise";
+import { routes } from "~/lib/routes";
 import { AccessDenied, useCan } from "~/lib/permissions";
-import { ScopeTagSelect } from "~/components/scope-tags/scope-tag-select";
 import { policyToConfigurations } from "~/lib/policy-designer/build";
 import type { PolicyDraft } from "~/lib/policy-designer/build";
 
@@ -25,11 +25,11 @@ export default function NewPolicyPage() {
   const [name, setName] = createSignal("");
   const [nameInvalid, setNameInvalid] = createSignal(false);
   const [notes, setNotes] = createSignal("");
-  const [scopeTags, setScopeTags] = createSignal<Array<string>>([]);
   const [cisOpen, setCisOpen] = createSignal(false);
   const [cisTemplate, setCisTemplate] = createSignal<CisTemplateOutcome | null>(null);
 
   const create = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: async () => {
       const template = cisTemplate();
 
@@ -52,21 +52,6 @@ export default function NewPolicyPage() {
       return { ...policy, fromTemplate: template !== null };
     },
     onSuccess: async ({ id, fromTemplate }) => {
-      // Tagging is a second request. If it fails, keep the created resource
-      // and let the detail page's tag editor retry rather than leaving the
-      // form ready to create a duplicate on the next click.
-      if (scopeTags().length > 0) {
-        try {
-          await enterprise.setScopeTagAssignments(params.tenantId, {
-            resourceType: "policy",
-            resourceIds: [id],
-            tagIds: scopeTags(),
-          });
-        } catch {
-          // The resource exists; its tag editor remains available.
-        }
-      }
-
       await qc.invalidateQueries({ queryKey: enterpriseKeys.list(params.tenantId, "policy") });
       await qc.invalidateQueries({
         queryKey: enterpriseKeys.entitySearchPrefix(params.tenantId, "policy"),
@@ -79,7 +64,6 @@ export default function NewPolicyPage() {
     <Show when={can("policies.write")} fallback={<AccessDenied />}>
       <Page>
         <PageHeader
-          eyebrow="Policies"
           title="Create policy"
           description="Create a policy, then configure payloads in the editor or start from a CIS benchmark."
         />
@@ -170,11 +154,6 @@ export default function NewPolicyPage() {
                   )}
                 </Show>
               </Field>
-              <ScopeTagSelect
-                tenantId={params.tenantId!}
-                value={scopeTags()}
-                onChange={setScopeTags}
-              />
               <ErrorText error={create.error} />
               <div class="flex flex-wrap items-center gap-2 pt-1">
                 <Button type="submit" disabled={create.isPending}>
@@ -212,6 +191,16 @@ export default function NewPolicyPage() {
             </ol>
           </Panel>
         </div>
+        <p class="mt-5 max-w-3xl text-xs text-muted-foreground">
+          Already have a policy exported from Mattrax or a .mobileconfig profile?{" "}
+          <a
+            href={routes.tenant(params.tenantId).importPolicy()}
+            class="font-medium text-foreground underline decoration-border underline-offset-2 transition-colors hover:decoration-foreground"
+          >
+            Import it from a file
+          </a>
+          .
+        </p>
       </Page>
       <CisTemplateDialog
         open={cisOpen()}

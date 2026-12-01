@@ -10,7 +10,7 @@
  * carries the `contentType` and `messageDigest` signed attributes required by
  * RFC 5652. SHA-256 is used explicitly: PKIjs defaults to SHA-1.
  */
-import { Data, Schema } from "effect";
+import { Data, Effect, Schema } from "effect";
 import type * as pkijs from "pkijs";
 import { loadPkijs } from "@mattrax/mdm-pki";
 import type { Asn1jsModule, PkijsModule } from "@mattrax/mdm-pki";
@@ -64,6 +64,12 @@ export type AppleProfileSigningMaterial = {
 
 export type AppleProfileSigner = {
   sign(plist: string): Promise<Uint8Array>;
+  /**
+   * Effect form of {@link sign}. Callers inside an Effect should yield this
+   * directly so {@link AppleProfileSigningError} stays in the typed error
+   * channel instead of becoming an `UnknownException`.
+   */
+  signEffect(plist: string): Effect.Effect<Uint8Array, AppleProfileSigningError>;
 };
 
 // ─── Helpers ─────────────────────────────────────────────────────
@@ -72,6 +78,14 @@ const toArrayBuffer = (bytes: Uint8Array): ArrayBuffer => new Uint8Array(bytes).
 
 const errorMessage = (cause: unknown): string =>
   cause instanceof Error ? cause.message : String(cause);
+
+const asAppleProfileSigningError = (cause: unknown): AppleProfileSigningError =>
+  cause instanceof AppleProfileSigningError
+    ? cause
+    : new AppleProfileSigningError({
+        message: `Apple profile signing failed: ${errorMessage(cause)}`,
+        cause,
+      });
 
 const decodeBase64 = (value: string, label: string): Uint8Array => {
   const cleaned = value.replaceAll(/\s/g, "");
@@ -279,6 +293,20 @@ export async function signAppleProfilePlist(
   }
 }
 
+/**
+ * Effect form of {@link signAppleProfilePlist}. Prefer this inside an Effect:
+ * the tagged signing error is preserved instead of being flattened into an
+ * unknown defect by `Effect.tryPromise`.
+ */
+export const signAppleProfilePlistEffect = (
+  plist: string,
+  material: AppleProfileSigningMaterial,
+): Effect.Effect<Uint8Array, AppleProfileSigningError> =>
+  Effect.tryPromise({
+    try: () => signAppleProfilePlist(plist, material),
+    catch: asAppleProfileSigningError,
+  });
+
 type LoadedAppleProfileSigner = {
   readonly pkijs: PkijsModule;
   readonly asn1js: Asn1jsModule;
@@ -334,18 +362,25 @@ export const createAppleProfileSigner = (config: AppleProfileSigningConfig): App
     return loaded;
   };
 
-  return {
-    sign: async (plist) => {
-      const material = await load();
+  const sign = async (plist: string): Promise<Uint8Array> => {
+    const material = await load();
 
-      return encodeSignedProfile(
-        material.pkijs,
-        material.asn1js,
-        plist,
-        material.signerCertificate,
-        material.chain,
-        material.privateKey,
-      );
-    },
+    return encodeSignedProfile(
+      material.pkijs,
+      material.asn1js,
+      plist,
+      material.signerCertificate,
+      material.chain,
+      material.privateKey,
+    );
+  };
+
+  return {
+    sign,
+    signEffect: (plist) =>
+      Effect.tryPromise({
+        try: () => sign(plist),
+        catch: asAppleProfileSigningError,
+      }),
   };
 };

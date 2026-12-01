@@ -14,6 +14,8 @@ export {
 
 export * from "./enterprise.ts";
 
+export * from "./Email.ts";
+
 export * from "./Errors.ts";
 
 export * from "./Preconditions.ts";
@@ -69,6 +71,15 @@ export {
 } from "./storage.ts";
 
 export { ApplicationStorefrontService, EnterpriseAuth, EnterpriseService } from "./service.ts";
+export { RAW_ROUTE_SERVICE_METHODS } from "./serviceContract.ts";
+export type {
+  EnterpriseEndpointId,
+  EnterpriseServiceContract,
+  EnterpriseServiceContractIsExhaustive,
+  EnterpriseServiceFactoryContract,
+  EnterpriseServiceResults,
+  EnterpriseServiceMethod,
+} from "./serviceContract.ts";
 
 export type {
   EnterpriseAuthApiToken,

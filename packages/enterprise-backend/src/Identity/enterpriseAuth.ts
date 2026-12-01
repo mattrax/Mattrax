@@ -1,6 +1,8 @@
+import { EmailChangeId, RevisionId, TokenId } from "@mattrax/crypto";
 import { and, desc, eq, gt, inArray, isNull } from "drizzle-orm";
 import { Cause, DateTime, Effect, Layer, Option, Redacted, Schema } from "effect";
 import {
+  EmailAddress as EmailAddressSchema,
   EnterpriseAuth,
   EnterpriseBadRequest,
   EnterpriseConflict,
@@ -24,6 +26,7 @@ import {
 } from "@mattrax/enterprise-domain";
 import type {
   EnterpriseAuthFailure,
+  HeaderRecord,
   Permission,
   StepUpAction,
   StepUpMethod,
@@ -63,11 +66,11 @@ import {
 import { captureSessionContext } from "../Account/sessions.ts";
 import { signToken, verifyToken } from "@mattrax/enterprise-tokens";
 
-type HeadersRecord = Record<string, string | string[] | undefined>;
+type HeadersRecord = HeaderRecord;
 
 const SessionReference = Schema.Struct({ sessionId: Schema.optional(Schema.String) });
 
-const sessionIdOf = (session: Schema.Json | undefined) =>
+const sessionIdOf = (session: unknown) =>
   Option.getOrUndefined(Schema.decodeUnknownOption(SessionReference)(session))?.sessionId;
 
 const StepUpMethods = Schema.Struct({
@@ -89,7 +92,7 @@ const SessionAssurance = Schema.Struct({
 });
 
 /** Human sign-in method recorded on the session ("passkey", "sso-oidc", …). */
-const sessionMethod = (session: Schema.Json | undefined): string | undefined =>
+const sessionMethod = (session: unknown): string | undefined =>
   Option.getOrUndefined(Schema.decodeUnknownOption(SessionAssurance)(session))?.assurance?.method;
 
 const parseCookies = (header: string | null | undefined) =>
@@ -220,7 +223,6 @@ export const normalizeCredentialScopes = (
   return ["read", "write"];
 };
 
-const newId = () => crypto.randomUUID().replaceAll("-", "").slice(0, 24);
 
 const randomToken = (prefix = "") =>
   `${prefix}${btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
@@ -439,7 +441,7 @@ export const makeEnterpriseAuthLive = (options: EnterpriseAuthOptions) =>
        * exist. Failure to record is never allowed to fail authentication: a
        * descriptor is metadata, not a security decision.
        */
-      const captureSession = (request: Request, session: Schema.Json | undefined) =>
+      const captureSession = (request: Request, session: unknown) =>
         Effect.gen(function* () {
           const reference = Option.getOrUndefined(
             Schema.decodeUnknownOption(
@@ -1134,7 +1136,7 @@ export const makeEnterpriseAuthLive = (options: EnterpriseAuthOptions) =>
           const tokenHash = yield* sha256(raw);
 
           const item = {
-            id: crypto.randomUUID().replaceAll("-", "").slice(0, 24),
+            id: TokenId.make(),
             accountId: user.id,
             name,
             tokenPrefix: raw.slice(0, 12),
@@ -1218,9 +1220,11 @@ export const makeEnterpriseAuthLive = (options: EnterpriseAuthOptions) =>
                 message: "Verify your current email address before changing it",
               }),
             );
-          const newEmail = body.newEmail.trim().toLowerCase();
+          const newEmail = Option.getOrUndefined(
+            Schema.decodeUnknownOption(EmailAddressSchema)(body.newEmail),
+          );
 
-          if (!newEmail || !newEmail.includes("@"))
+          if (newEmail === undefined)
             return yield* Effect.fail(
               new EnterpriseBadRequest({ message: "Enter a valid email address" }),
             );
@@ -1250,7 +1254,7 @@ export const makeEnterpriseAuthLive = (options: EnterpriseAuthOptions) =>
           const now = DateTime.toDate(yield* DateTime.now);
           const confirmToken = randomToken();
           const cancelToken = randomToken();
-          const changeId = newId();
+          const changeId = EmailChangeId.make();
 
           // One live request per account: a new request supersedes any pending
           // one, which also invalidates its links.
@@ -1514,7 +1518,11 @@ export const makeEnterpriseAuthLive = (options: EnterpriseAuthOptions) =>
                 new EnterpriseBadRequest({ message: "Enter the six-digit code" }),
               );
 
-            const challenge = yield* verifyToken(authSecret, body.challenge ?? "").pipe(
+            const challenge = yield* verifyToken(
+              authSecret,
+              body.challenge ?? "",
+              "email-verify-code",
+            ).pipe(
               Effect.catch(() =>
                 Effect.fail(
                   new EnterpriseBadRequest({
@@ -1528,8 +1536,6 @@ export const makeEnterpriseAuthLive = (options: EnterpriseAuthOptions) =>
 
             if (
               challenge.exp <= now ||
-              challenge.purpose !== "email-verify-code" ||
-              codeHash === undefined ||
               challenge.sub !== user.id ||
               challenge.email.toLowerCase() !== user.email.toLowerCase()
             )
@@ -1562,13 +1568,13 @@ export const makeEnterpriseAuthLive = (options: EnterpriseAuthOptions) =>
           }
 
           const now = DateTime.toEpochMillis(yield* DateTime.now);
-          const payload = yield* verifyToken(authSecret, body.token ?? "").pipe(
+          const payload = yield* verifyToken(authSecret, body.token ?? "", "email-verify").pipe(
             Effect.catch(() =>
               Effect.fail(new EnterpriseBadRequest({ message: "Invalid or expired token" })),
             ),
           );
 
-          if (payload.exp <= now || payload.purpose !== "email-verify")
+          if (payload.exp <= now)
             return yield* Effect.fail(
               new EnterpriseBadRequest({ message: "Invalid or expired token" }),
             );
@@ -1633,7 +1639,7 @@ export const makeEnterpriseAuthLive = (options: EnterpriseAuthOptions) =>
           if (user.email.toLowerCase() !== pending.oldEmail.toLowerCase())
             return yield* Effect.fail(invalid);
 
-          const revision = newId();
+          const revision = RevisionId.make();
 
           yield* db
             .transaction((tx) =>

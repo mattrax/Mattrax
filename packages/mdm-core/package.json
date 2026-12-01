@@ -6,14 +6,13 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./testing": "./src/testing.ts",
     "./package.json": "./package.json"
   },
   "dependencies": {
-    "@mattrax/apns": "workspace:*",
     "@mattrax/crypto": "workspace:*",
     "@mattrax/enterprise-core": "workspace:*",
     "@mattrax/enterprise-domain": "workspace:*",
-    "@mattrax/management-backend": "workspace:*",
     "@mattrax/plist": "workspace:*",
     "@mattrax/scep": "workspace:*",
     "drizzle-orm": "catalog:",

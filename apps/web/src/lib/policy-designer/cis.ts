@@ -484,9 +484,6 @@ export const cisTemplateIndex = (
 export const cisControlIds = (template: CompiledCisTemplate): string[] =>
   template.controls.filter((control) => control.mapped).map((control) => control.id);
 
-export const cisMappedControlIds = (template: CompiledCisTemplate): ReadonlySet<string> =>
-  new Set(cisControlIds(template));
-
 const findCollection = (
   template: CompiledCisTemplate,
   id: string,

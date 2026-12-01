@@ -1,7 +1,9 @@
 import { describe, it, expect } from "vitest";
 import { Effect, Layer, Predicate, Schema } from "effect";
 import { HttpRouter } from "effect/http";
-import { AppleMdmServiceLive, AppleMdmTopic } from "../service.js";
+import { AppleMdmServicesLive } from "../service.js";
+import { AppleMdmTrustDisabled } from "../trust.js";
+import { AppleMdmTopic } from "../topic.js";
 import { AppleMdmConfig } from "../config.js";
 import type {
   AppleDeviceEvent,
@@ -10,6 +12,7 @@ import type {
 } from "@mattrax/management-backend";
 import { ManagementManifest } from "@mattrax/management-backend";
 import { appleMdmRoutes } from "../handlers.js";
+import { HttpClientTest } from "./httpClient.js";
 import { parsePlist, PlistValue } from "@mattrax/plist";
 import { mockManagementBackend } from "./helpers.js";
 
@@ -40,7 +43,8 @@ const DeclarationItems = Schema.Struct({
 });
 
 async function makeMdmHandler(backendLayer: Layer.Layer<ManagementBackend>) {
-  const serviceLayer = AppleMdmServiceLive.pipe(
+  const serviceLayer = AppleMdmServicesLive.pipe(
+    Layer.provideMerge(AppleMdmTrustDisabled),
     Layer.provideMerge(backendLayer),
     Layer.provideMerge(AppleMdmConfig.layer({ origin: TEST_CONFIG.origin })),
     Layer.provideMerge(
@@ -48,7 +52,10 @@ async function makeMdmHandler(backendLayer: Layer.Layer<ManagementBackend>) {
     ),
   );
 
-  const appLayer = appleMdmRoutes.pipe(Layer.provideMerge(serviceLayer));
+  const appLayer = appleMdmRoutes.pipe(
+    Layer.provideMerge(serviceLayer),
+    Layer.provideMerge(HttpClientTest),
+  );
   const { handler } = HttpRouter.toWebHandler(appLayer);
 
   return handler;

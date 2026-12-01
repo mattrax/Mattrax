@@ -257,12 +257,12 @@ describe("platform recipes", () => {
     const apple = migrationEnrolmentGuide({
       platform: "apple",
       origin: "https://mattrax.test/",
-      organizationId: "org-1",
+      enrollmentId: "en-1",
     });
 
-    expect(apple.enrollmentUrl).toBe("https://mattrax.test/enroll/org-1");
+    expect(apple.enrollmentUrl).toBe("https://mattrax.test/enroll/en-1");
     expect(apple.profileUrl).toBe(
-      "https://mattrax.test/api/v1/enrollment/org-1/apple.mobileconfig",
+      "https://mattrax.test/api/v1/enrollment/en-1/apple.mobileconfig",
     );
     expect(apple.steps.join(" ")).toContain("System Settings");
 
@@ -271,8 +271,8 @@ describe("platform recipes", () => {
         migrationEnrolmentGuide({
           platform,
           origin: "https://mattrax.test",
-          organizationId: "org-1",
+          enrollmentId: "en-1",
         }).enrollmentUrl,
-      ).toBe("https://mattrax.test/enroll/org-1");
+      ).toBe("https://mattrax.test/enroll/en-1");
   });
 });

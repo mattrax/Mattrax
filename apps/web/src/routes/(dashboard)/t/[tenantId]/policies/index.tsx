@@ -1,24 +1,17 @@
 import { useParams, useSearchParams } from "@solidjs/router";
 import { useInfiniteQuery } from "@tanstack/solid-query";
 import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
-import {
-  EmptyState,
-  formatDate,
-  LinkButton,
-  Page,
-  PageHeader,
-  relativeTime,
-} from "~/components/mdm/common";
+import { EmptyState, LinkButton, Page, PageHeader } from "~/components/mdm/common";
 import EntityHoverCard from "~/components/entity-hover-card";
+import TimeHoverCard from "~/components/time-hover-card";
 import EntityActions from "~/components/mdm/entity-actions";
 import { EntityQueryBar, formatEntityQuery, parseEntityQuery } from "~/components/mdm/entity-query";
 import type { EntityCondition, EntityField } from "~/components/mdm/entity-query";
-import { MdmTable } from "~/components/mdm/table";
-import type { MdmSortState } from "~/components/mdm/table";
-import { Button } from "~/components/ui/button";
-import { Badge } from "~/components/ui/badge";
-import { ShieldCheck } from "~/components/ui/icons";
-import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip";
+import { MdmServerTable } from "~/components/mdm/entity-table";
+import type { MdmSortState } from "~/components/mdm/entity-table";
+import { Badge } from "@mattrax/ui";
+import { ShieldCheck } from "~/components/ui/app-icons";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@mattrax/ui";
 import { enterprise } from "~/lib/enterprise";
 import type { PolicyRow } from "~/lib/enterprise";
 import {
@@ -43,11 +36,7 @@ function PolicyCountCell(props: { count: number | undefined; label: string; desc
   return (
     <Tooltip>
       <span class="inline-flex cursor-default rounded-xs tabular-nums outline-none focus-within:outline-none focus-within:ring-2 focus-within:ring-ring/40">
-        <TooltipTrigger
-          as="span"
-          tabindex={0}
-          aria-label={`${props.label}. ${props.description}`}
-        >
+        <TooltipTrigger as="span" tabindex={0} aria-label={`${props.label}. ${props.description}`}>
           <span class={props.count && props.count > 0 ? undefined : "text-muted-foreground"}>
             {props.count ?? "—"}
           </span>
@@ -225,7 +214,6 @@ export default function PoliciesPage() {
   return (
     <Page>
       <PageHeader
-        eyebrow="Configuration"
         title="Policies"
         description="Configure device restrictions, payloads, and deployment behavior."
         meta={
@@ -240,29 +228,31 @@ export default function PoliciesPage() {
           </Show>
         }
         actions={
-          <Show when={can("policies.write")}>
-            <div class="flex items-center gap-2">
-              <LinkButton variant="outline" href={routes.tenant(params.tenantId).importPolicy()}>
-                Import
-              </LinkButton>
-              <Show when={total() > 0}>
-                <LinkButton href={routes.tenant(params.tenantId).newPolicy()}>
-                  Create policy
-                </LinkButton>
-              </Show>
-            </div>
+          <Show when={can("policies.write") && total() > 0}>
+            <LinkButton href={routes.tenant(params.tenantId).newPolicy()}>Create policy</LinkButton>
           </Show>
         }
       />
-      <MdmTable<PolicyRow>
-        mode="server"
+      <MdmServerTable<PolicyRow>
         rows={rows()}
         total={total()}
         selectable={can("policies.write")}
         loading={policies.isPending}
         isFetching={policies.isFetching}
+        pageToken={policies.data?.pages.length ?? 0}
         onRefresh={() => void policies.refetch()}
-        error={policies.error}
+        onLoadMore={() => {
+          if (
+            policies.hasNextPage &&
+            !policies.isFetchingNextPage &&
+            !policies.isFetchNextPageError
+          )
+            void policies.fetchNextPage().catch(() => {});
+        }}
+        hasMore={policies.hasNextPage}
+        isLoadingMore={policies.isFetchingNextPage || policies.isPlaceholderData}
+        loadMoreError={policies.isFetchNextPageError}
+        error={rows().length === 0 ? policies.error : undefined}
         storageKey="policies"
         selectionKey={JSON.stringify(filters())}
         searchValue={q()}
@@ -290,34 +280,6 @@ export default function PoliciesPage() {
             </p>
           </Show>
         }
-        footer={
-          <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-3.5 py-2 shadow-card">
-            <span
-              role="status"
-              aria-live="polite"
-              class="text-xs tabular-nums text-muted-foreground"
-            >
-              {rows().length} of {total()} policy{total() === 1 ? "" : "s"} loaded
-            </span>
-            <Show
-              when={policies.hasNextPage}
-              fallback={
-                <span class="text-xs text-muted-foreground">
-                  All matching policies are loaded.
-                </span>
-              }
-            >
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={policies.isFetchingNextPage || policies.isPlaceholderData}
-                onClick={() => void policies.fetchNextPage()}
-              >
-                {policies.isFetchingNextPage ? "Loading…" : "Load more"}
-              </Button>
-            </Show>
-          </div>
-        }
         rowHref={(row) => routes.tenant(params.tenantId).policy(row.id)}
         actions={(selected, clear, select, selection) => (
           <EntityActions
@@ -341,12 +303,20 @@ export default function PoliciesPage() {
             <EmptyState
               icon={(props) => <ShieldCheck {...props} />}
               title="No policies"
-              description="Create a policy to start configuring managed devices."
+              description="Create a policy to start configuring managed devices, or import one from a file."
               action={
                 <Show when={can("policies.write")}>
-                  <LinkButton href={routes.tenant(params.tenantId).newPolicy()}>
-                    Create policy
-                  </LinkButton>
+                  <div class="flex flex-wrap items-center justify-center gap-2">
+                    <LinkButton href={routes.tenant(params.tenantId).newPolicy()}>
+                      Create policy
+                    </LinkButton>
+                    <LinkButton
+                      variant="ghost"
+                      href={routes.tenant(params.tenantId).importPolicy()}
+                    >
+                      Import
+                    </LinkButton>
+                  </div>
                 </Show>
               }
             />
@@ -380,9 +350,9 @@ export default function PoliciesPage() {
                 </span>
                 <Show when={row.notes}>
                   <span
-                  class="mt-0.5 block max-w-(--notes-width) truncate text-xs text-muted-foreground"
-                  style={{ "--notes-width": "38ch" }}
-                >
+                    class="mt-0.5 block max-w-(--notes-width) truncate text-xs text-muted-foreground"
+                    style={{ "--notes-width": "38ch" }}
+                  >
                     {row.notes}
                   </span>
                 </Show>
@@ -398,9 +368,7 @@ export default function PoliciesPage() {
 
               return (
                 <span class="inline-flex items-center gap-1.5">
-                  <Badge variant={count > 0 ? "secondary" : "outline"}>
-                    {count}
-                  </Badge>
+                  <Badge variant={count > 0 ? "secondary" : "outline"}>{count}</Badge>
                   <Show when={(row.userConfigurationCount ?? 0) > 0}>
                     <Badge
                       variant="outline"
@@ -470,14 +438,12 @@ export default function PoliciesPage() {
             sort: (row) => row.updatedAt,
             sortId: "updatedAt",
             cell: (row) => (
-              <span class="block min-w-0">
-                <span class="block whitespace-nowrap text-xs">
-                  {relativeTime(row.updatedAt)}
-                </span>
-                <span class="block truncate text-xs text-muted-foreground">
-                  {formatDate(row.updatedAt)}
-                </span>
-              </span>
+              <TimeHoverCard
+                label="Updated"
+                value={row.updatedAt}
+                focusable={false}
+                class="whitespace-nowrap text-xs"
+              />
             ),
           },
           {
@@ -487,9 +453,13 @@ export default function PoliciesPage() {
             sort: (row) => row.createdAt,
             sortId: "createdAt",
             cell: (row) => (
-              <span class="whitespace-nowrap text-xs text-muted-foreground">
-                {formatDate(row.createdAt)}
-              </span>
+              <TimeHoverCard
+                label="Created"
+                value={row.createdAt}
+                display="local"
+                focusable={false}
+                class="w-auto whitespace-nowrap text-xs text-muted-foreground"
+              />
             ),
           },
         ]}

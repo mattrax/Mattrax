@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { Effect, Layer } from "effect";
-import { HttpRouter } from "effect/http";
+import { FetchHttpClient, HttpRouter } from "effect/http";
 import {
   AppleMdmConfig,
-  AppleMdmServiceLive,
+  AppleMdmServicesLive,
   AppleMdmTopic,
+  AppleMdmTrustDisabled,
   appleMdmRoutesWith,
 } from "@mattrax/dm-apple";
 import {
@@ -102,8 +103,9 @@ const makeHandler = (observedFingerprints: Array<string | undefined>) => {
       windowsDeviceEvent: () => Effect.fail(new ManagementNotSupported()),
     }),
   );
-  const serviceLayer = AppleMdmServiceLive.pipe(
+  const serviceLayer = AppleMdmServicesLive.pipe(
     Layer.provideMerge(backend),
+    Layer.provideMerge(AppleMdmTrustDisabled),
     Layer.provideMerge(AppleMdmConfig.layer({ origin })),
     Layer.provideMerge(
       Layer.succeed(
@@ -112,7 +114,10 @@ const makeHandler = (observedFingerprints: Array<string | undefined>) => {
       ),
     ),
   );
-  const appLayer = appleMdmRoutesWith().pipe(Layer.provideMerge(serviceLayer));
+  const appLayer = appleMdmRoutesWith().pipe(
+    Layer.provideMerge(serviceLayer),
+    Layer.provideMerge(FetchHttpClient.layer),
+  );
 
   return HttpRouter.toWebHandler(appLayer);
 };

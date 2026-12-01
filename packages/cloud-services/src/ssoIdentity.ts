@@ -1,4 +1,6 @@
-import { Effect, Option, Schema } from "effect";
+import { AccountId, CredentialId, MemberId, RevisionId } from "@mattrax/crypto";
+import { Data, Effect, Option, Schedule, Schema } from "effect";
+import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import { and, eq } from "drizzle-orm";
 import { authCredentials, schema } from "@mattrax/enterprise-core";
 import type { EnterpriseDb } from "@mattrax/enterprise-core";
@@ -36,32 +38,61 @@ export type SsoOidc = {
   >;
 };
 
-export const safeEmail = (claims: {
-  email?: string;
-  preferred_username?: string;
-  upn?: string;
-}) => (claims.email ?? claims.preferred_username ?? claims.upn ?? "").trim().toLowerCase();
+export const safeEmail = (claims: { email?: string; preferred_username?: string; upn?: string }) =>
+  (claims.email ?? claims.preferred_username ?? claims.upn ?? "").trim().toLowerCase();
 
-export const ensureCredential = (db: EnterpriseDb, subjectId: string) =>
+/**
+ * Sign-in cannot continue as though the credential were stored: later
+ * authorization and step-up checks read this row. Both the read and the insert
+ * therefore fail the callback with a typed failure.
+ */
+export class SsoCredentialPersistenceFailed extends Data.TaggedError(
+  "SsoCredentialPersistenceFailed",
+)<{
+  readonly message: string;
+  readonly cause: unknown;
+}> {}
+
+export const ensureCredential = (
+  db: EnterpriseDb,
+  subjectId: string,
+): Effect.Effect<void, SsoCredentialPersistenceFailed> =>
   Effect.gen(function* () {
-    const existing = yield* db
-      .select({ credentialId: authCredentials.credentialId })
-      .from(authCredentials)
-      .where(and(eq(authCredentials.subjectId, subjectId), eq(authCredentials.active, true)))
-      .limit(1);
+    const existing = yield* Effect.gen(function* () {
+      return yield* db
+        .select({ credentialId: authCredentials.credentialId })
+        .from(authCredentials)
+        .where(and(eq(authCredentials.subjectId, subjectId), eq(authCredentials.active, true)))
+        .limit(1);
+    }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new SsoCredentialPersistenceFailed({
+            message: "The SSO credential could not be read.",
+            cause,
+          }),
+      ),
+    );
 
     if (existing.length > 0) return;
 
-    yield* db
-      .insert(authCredentials)
-      .ignore()
-      .values({
-        credentialId: crypto.randomUUID().replaceAll("-", "").slice(0, 24),
+    yield* Effect.gen(function* () {
+      yield* db.insert(authCredentials).ignore().values({
+        credentialId: CredentialId.make(),
         subjectId,
-        revision: crypto.randomUUID().replaceAll("-", "").slice(0, 24),
+        revision: RevisionId.make(),
         active: true,
       });
-  }).pipe(Effect.catch(() => Effect.void));
+    }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new SsoCredentialPersistenceFailed({
+            message: "The SSO credential could not be stored.",
+            cause,
+          }),
+      ),
+    );
+  });
 
 /**
  * Redeem the IdP authorization code and validate the resulting ID token.
@@ -69,6 +100,21 @@ export const ensureCredential = (db: EnterpriseDb, subjectId: string) =>
  * Shared by the normal dashboard sign-in and the Apple BYOD web-auth callback
  * so both paths enforce the same issuer, audience, nonce and email rules.
  */
+/** An IdP that accepts the connection must still answer within this budget. */
+export const SSO_DISCOVERY_TIMEOUT_MS = 10_000;
+
+export const SSO_TOKEN_EXCHANGE_TIMEOUT_MS = 15_000;
+
+/** Transport failures are retried; a status or token rejection is not. */
+export const SSO_TRANSPORT_RETRY_ATTEMPTS = 2;
+
+const SSO_RETRY_BASE_DELAY_MS = 100;
+
+class SsoTransportFailure extends Data.TaggedError("SsoTransportFailure")<{
+  readonly message: string;
+  readonly cause: unknown;
+}> {}
+
 export const exchangeSsoCode = (input: {
   readonly code: string;
   readonly azureTenantId: string;
@@ -77,6 +123,12 @@ export const exchangeSsoCode = (input: {
   readonly redirectUri: string;
   readonly nonce: string;
   readonly oidc: SsoOidc;
+  /** Test/operator override for the token exchange deadline. */
+  readonly timeoutMs?: number;
+  /** Test/operator override for the discovery deadline. */
+  readonly discoveryTimeoutMs?: number;
+  /** Test/operator override for transport retries. */
+  readonly retryAttempts?: number;
 }): Effect.Effect<
   | {
       readonly ok: true;
@@ -91,40 +143,93 @@ export const exchangeSsoCode = (input: {
     const fail = (code: SsoFailureCode, reason: LoginAttemptFailure, email?: string) =>
       Effect.succeed({ ok: false as const, failure: { code, reason, email: email ?? null } });
 
-    const discovery = yield* input.oidc
-      .discovery(input.azureTenantId)
-      .pipe(
-        Effect.catch((error) =>
-          Effect.logWarning("Azure SSO discovery failed", error).pipe(Effect.as(null)),
-        ),
-      );
+    const timeoutMs = input.timeoutMs ?? SSO_TOKEN_EXCHANGE_TIMEOUT_MS;
+
+    const discoveryTimeoutMs = input.discoveryTimeoutMs ?? SSO_DISCOVERY_TIMEOUT_MS;
+
+    const discovery = yield* input.oidc.discovery(input.azureTenantId).pipe(
+      Effect.timeoutOrElse({
+        duration: discoveryTimeoutMs,
+        orElse: () =>
+          Effect.fail(
+            new SsoTransportFailure({
+              message: `Azure SSO discovery timed out after ${discoveryTimeoutMs}ms.`,
+              cause: new Error("discovery timed out"),
+            }),
+          ),
+      }),
+      Effect.catch((error) =>
+        Effect.logWarning("Azure SSO discovery failed", error).pipe(Effect.as(null)),
+      ),
+    );
 
     if (!discovery?.token_endpoint) return yield* fail("idp_unavailable", "sso_rejected");
 
-    const tokenResponse = yield* Effect.tryPromise({
-      try: () =>
-        fetch(discovery.token_endpoint as string, {
-          method: "POST",
-          headers: { "content-type": "application/x-www-form-urlencoded" },
-          body: new URLSearchParams({
-            client_id: input.clientId,
-            client_secret: input.clientSecret,
-            code: input.code,
-            redirect_uri: input.redirectUri,
-            grant_type: "authorization_code",
-            scope: "openid profile email",
-          }),
+    const params = new URLSearchParams({
+      client_id: input.clientId,
+      client_secret: input.clientSecret,
+      code: input.code,
+      redirect_uri: input.redirectUri,
+      grant_type: "authorization_code",
+      scope: "openid profile email",
+    });
+
+    // The Effect HTTP client keeps the request on the shared fetch port, so a
+    // test can provide `FetchHttpClient.Fetch` without touching the global.
+    const request = HttpClientRequest.post(discovery.token_endpoint).pipe(
+      HttpClientRequest.bodyText(params.toString(), "application/x-www-form-urlencoded"),
+      HttpClientRequest.setHeader("accept", "application/json"),
+    );
+
+    const tokenResponse = yield* Effect.gen(function* () {
+      // Only the request is retried. Reading the response body happens after
+      // the IdP has consumed the single-use code, so retrying it would replay
+      // the exchange and turn a read failure into a bogus rejection.
+      const response = yield* HttpClient.execute(request).pipe(
+        Effect.mapError(
+          (cause) =>
+            new SsoTransportFailure({
+              message: "Azure SSO token exchange request failed.",
+              cause,
+            }),
+        ),
+        Effect.retry({
+          schedule: Schedule.exponential(SSO_RETRY_BASE_DELAY_MS),
+          times: input.retryAttempts ?? SSO_TRANSPORT_RETRY_ATTEMPTS,
         }),
-      catch: (cause) => cause,
+      );
+
+      const text = yield* response.text.pipe(
+        Effect.mapError(
+          (cause) =>
+            new SsoTransportFailure({
+              message: "Azure SSO token response could not be read.",
+              cause,
+            }),
+        ),
+      );
+
+      return { status: response.status, text };
     }).pipe(
-      Effect.catch((error) =>
+      Effect.provide(FetchHttpClient.layer),
+      Effect.timeoutOrElse({
+        duration: timeoutMs,
+        orElse: () =>
+          Effect.fail(
+            new SsoTransportFailure({
+              message: `Azure SSO token exchange timed out after ${timeoutMs}ms.`,
+              cause: new Error("token exchange timed out"),
+            }),
+          ),
+      }),
+      Effect.catchTag("SsoTransportFailure", (error) =>
         Effect.logWarning("Azure SSO token exchange request failed", error).pipe(Effect.as(null)),
       ),
     );
 
     if (!tokenResponse) return yield* fail("idp_unavailable", "sso_rejected");
 
-    if (!tokenResponse.ok) {
+    if (tokenResponse.status < 200 || tokenResponse.status > 299) {
       yield* Effect.logWarning(
         "Azure SSO token endpoint rejected the code: HTTP " + tokenResponse.status,
       );
@@ -132,11 +237,12 @@ export const exchangeSsoCode = (input: {
       return yield* fail("idp_rejected", "sso_rejected");
     }
 
-    const rawTokens = yield* Effect.tryPromise(() => tokenResponse.json()).pipe(
+    const rawTokens = yield* Effect.try({
+      try: () => JSON.parse(tokenResponse.text) as unknown,
+      catch: (cause) => cause,
+    }).pipe(
       Effect.catch((error) =>
-        Effect.logWarning("Azure SSO token response was not JSON", error).pipe(
-          Effect.as(null),
-        ),
+        Effect.logWarning("Azure SSO token response was not JSON", error).pipe(Effect.as(null)),
       ),
     );
     const tokens = Option.getOrUndefined(Schema.decodeUnknownOption(TokenResponse)(rawTokens));
@@ -150,8 +256,7 @@ export const exchangeSsoCode = (input: {
       })
       .pipe(Effect.catch(() => Effect.succeed(null)));
 
-    if (!claims)
-      yield* Effect.logWarning("Azure SSO ID token validation failed");
+    if (!claims) yield* Effect.logWarning("Azure SSO ID token validation failed");
 
     if (!claims) return yield* fail("idp_rejected", "sso_rejected");
 
@@ -191,11 +296,7 @@ export const resolveSsoAccount = (input: {
 > =>
   Effect.gen(function* () {
     const db = input.db;
-    const fail = (
-      code: SsoFailureCode,
-      reason: LoginAttemptFailure,
-      accountId?: string | null,
-    ) =>
+    const fail = (code: SsoFailureCode, reason: LoginAttemptFailure, accountId?: string | null) =>
       Effect.succeed({
         ok: false as const,
         failure: { code, reason, accountId: accountId ?? null, email: input.email },
@@ -258,12 +359,11 @@ export const resolveSsoAccount = (input: {
         createdAt: new Date(),
       });
     } else {
-      if (!input.autoProvision)
-        return yield* fail("provisioning_disabled", "unknown_account");
+      if (!input.autoProvision) return yield* fail("provisioning_disabled", "unknown_account");
 
-      const accountId = crypto.randomUUID().replaceAll("-", "").slice(0, 24);
+      const accountId = AccountId.make();
       const timestamp = new Date();
-      const memberId = crypto.randomUUID().replaceAll("-", "").slice(0, 24);
+      const memberId = MemberId.make();
 
       yield* db.insert(schema.account).values({
         id: accountId,
@@ -272,7 +372,7 @@ export const resolveSsoAccount = (input: {
         emailVerified: true,
         image: null,
         disabled: false,
-        authRevision: crypto.randomUUID().replaceAll("-", "").slice(0, 24),
+        authRevision: RevisionId.make(),
         createdAt: timestamp,
         updatedAt: timestamp,
       });

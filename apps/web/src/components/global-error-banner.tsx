@@ -1,8 +1,9 @@
 import { Show } from "solid-js";
+import ErrorDetails from "~/components/error-details";
 import { errorPresentation } from "~/lib/errors";
 import { dismissGlobalError, globalError } from "~/lib/global-errors";
-import { CircleAlert, X } from "~/components/ui/icons";
-import { Button } from "~/components/ui/button";
+import { CircleAlert, X } from "~/components/ui/app-icons";
+import { Button } from "@mattrax/ui";
 
 /**
  * Last-resort display for mutation failures. Individual forms still render
@@ -27,6 +28,10 @@ export default function GlobalErrorBanner() {
                 <p class="mt-0.5 text-xs leading-relaxed text-muted-foreground">
                   {presentation().message}
                 </p>
+                <ErrorDetails
+                  error={notice().error}
+                  class="mt-1 space-y-0.5 text-xs leading-relaxed text-muted-foreground"
+                />
               </div>
               <Button
                 type="button"

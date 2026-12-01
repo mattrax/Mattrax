@@ -1,16 +1,25 @@
-import { Effect } from "effect";
-import { describe, expect, it, vi } from "vitest";
+import { Effect, Schema } from "effect";
+import { describe, expect, it } from "vitest";
 import {
   EnterpriseBadRequest,
   EnterpriseConflict,
   EnterpriseForbidden,
   EnterpriseNotFound,
+  InvitationOptionsResponse,
 } from "@mattrax/enterprise-domain";
+import type { Permission } from "@mattrax/enterprise-domain";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
 import { makeEmailTransport } from "@mattrax/enterprise-backend";
 import { sendTransactionalEmail } from "@mattrax/enterprise-backend";
 import type { OutboundEmailMessage } from "@mattrax/email";
-import { makeDb, request, runEffect, schema } from "./helpers.js";
+import {
+  makeDb,
+  request,
+  runEffect,
+  schema,
+  makeTestR2,
+  makeTestEnterpriseConfig,
+} from "./helpers.js";
 
 const origin = "https://enterprise.test";
 
@@ -75,17 +84,19 @@ const makeContext = (
     requireStepUp: () => Effect.void,
   };
 
-  const service = createEnterpriseService({
-    db,
-    schema,
-    origin,
-    // SAFETY: these tests never reach R2; the service only stores the binding.
-    storage: {} as any,
-    // SAFETY: the fake implements only the auth methods these tests exercise.
-    auth: auth as any,
-    authSecret,
-    email,
-  });
+  const service = createEnterpriseService(
+    makeTestEnterpriseConfig({
+      db,
+      schema,
+      origin,
+      // SAFETY: these tests never reach R2; the service only stores the binding.
+      r2: makeTestR2(),
+      // SAFETY: the fake implements only the auth methods these tests exercise.
+      auth: auth as any,
+      authSecret,
+      email,
+    }),
+  );
 
   return { db, service, user, sent, headers: { cookie: "mattrax_session=test" } };
 };
@@ -121,7 +132,7 @@ const createRole = (
   context: ReturnType<typeof makeContext>,
   tenantId: string,
   name: string,
-  permissions: ReadonlyArray<string>,
+  permissions: ReadonlyArray<Permission>,
 ) =>
   runEffect(
     context.service.createTenantRole(request(context.headers), tenantId, { name, permissions }),
@@ -612,11 +623,14 @@ describe("tenant invitations", () => {
   it("queues the invitation even while the provider is down", async () => {
     const logged: string[] = [];
 
-    const spies = (["log", "warn", "error"] as const).map((method) =>
-      vi.spyOn(console, method).mockImplementation((...args: unknown[]) => {
+    const methods = ["log", "warn", "error"] as const;
+    const originals = methods.map((method) => console[method]);
+
+    for (const method of methods) {
+      console[method] = (...args: unknown[]) => {
         logged.push(args.map(String).join(" "));
-      }),
-    );
+      };
+    }
 
     try {
       const owner = makeContext({
@@ -640,7 +654,9 @@ describe("tenant invitations", () => {
       expect(owner.db.store.email_outbox).toHaveLength(1);
       expect(logged.join("\n")).not.toContain(token);
     } finally {
-      for (const spy of spies) spy.mockRestore();
+      methods.forEach((method, index) => {
+        console[method] = originals[index]!;
+      });
     }
   });
 
@@ -837,7 +853,10 @@ describe("tenant invitations", () => {
     expect(asOwner.roles.find((option: any) => option.role === "owner")).toMatchObject({
       label: "Owner",
       assignable: true,
+      roleId: null,
     });
+    // Built-in roles carry a null roleId; the response schema must accept it.
+    expect(Schema.encodeSync(InvitationOptionsResponse)(asOwner).roles[0]?.roleId).toBeNull();
     expect(asOwner.roles.find((option: any) => option.roleId === privileged.id)).toMatchObject({
       label: "Lifecycle",
       assignable: true,

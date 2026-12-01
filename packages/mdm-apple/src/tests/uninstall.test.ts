@@ -1,4 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { HttpClientTest } from "./httpClient.js";
+
+const runTest = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.runPromise(effect.pipe(Effect.provide(HttpClientTest)) as Effect.Effect<A, E, never>);
 import { Effect } from "effect";
 import { schema } from "@mattrax/enterprise-core";
 import { AppleDeviceEvent, MdmOrigin } from "@mattrax/management-backend";
@@ -99,7 +103,7 @@ const setup = (options: { readonly deadline?: Date } = {}) => {
 };
 
 const inventoryReport = (backend: ReturnType<typeof setup>["backend"]) =>
-  Effect.runPromise(
+  runTest(
     backend.appleDeviceEvent(
       scope,
       CommandResultEvent.make({
@@ -134,7 +138,7 @@ describe("uninstall reconciliation", () => {
   it("does not release a licence when the uninstall deadline has not passed and the app is present", async () => {
     const { db, backend, released } = setup();
 
-    await Effect.runPromise(
+    await runTest(
       backend.appleDeviceEvent(
         scope,
         CommandResultEvent.make({

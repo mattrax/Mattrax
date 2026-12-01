@@ -1,7 +1,9 @@
+import { JobId } from "@mattrax/crypto";
 import { Data, Effect, Match } from "effect";
+import type { HttpClient } from "effect/http";
 import { and, eq, lte, or } from "drizzle-orm";
-import { isUniqueViolationForConstraint, schema } from "@mattrax/enterprise-core";
-import type { R2Bucket, TenantDeletionStep } from "@mattrax/enterprise-core";
+import { isUniqueViolationForConstraint, R2, schema } from "@mattrax/enterprise-core";
+import type { TenantDeletionStep } from "@mattrax/enterprise-core";
 import type { EnterpriseDb, EnterpriseOrganization } from "../schema.ts";
 
 /** Object prefixes owned by a tenant; see `@mattrax/enterprise-domain/storage`. */
@@ -30,39 +32,41 @@ export type TenantObjectDeletion = {
 /**
  * Delete every object under the tenant's prefixes. Listing happens before
  * deleting because R2 cursor pagination is not stable while keys disappear.
- * Throws on storage failure so the caller keeps the tenant row and retries.
+ * A storage failure fails the effect so the caller keeps the tenant row and
+ * retries.
  */
-export const deleteTenantObjects = async (
-  storage: R2Bucket,
+export const deleteTenantObjects = (
   organizationId: string,
-): Promise<TenantObjectDeletion> => {
-  const keys: string[] = [];
-  let complete = true;
+): Effect.Effect<TenantObjectDeletion, unknown, R2> =>
+  Effect.gen(function* () {
+    const r2 = yield* R2;
+    const keys: string[] = [];
+    let complete = true;
 
-  for (const prefix of tenantObjectPrefixes(organizationId)) {
-    let cursor: string | undefined;
+    for (const prefix of tenantObjectPrefixes(organizationId)) {
+      let cursor: string | undefined;
 
-    do {
-      const page = await storage.list({ prefix, cursor, limit: 1_000 });
+      do {
+        const page = yield* r2.list({ prefix, cursor, limit: 1_000 });
 
-      for (const object of page.objects) keys.push(object.key);
+        for (const object of page.objects) keys.push(object.key);
 
-      if (keys.length >= TENANT_TEARDOWN_MAX_OBJECTS) {
-        complete = false;
-        break;
-      }
+        if (keys.length >= TENANT_TEARDOWN_MAX_OBJECTS) {
+          complete = false;
+          break;
+        }
 
-      cursor = page.truncated ? page.cursor : undefined;
-    } while (cursor !== undefined);
+        cursor = page.truncated ? page.cursor : undefined;
+      } while (cursor !== undefined);
 
-    if (!complete) break;
-  }
+      if (!complete) break;
+    }
 
-  for (let index = 0; index < keys.length; index += DELETE_BATCH_SIZE)
-    await storage.delete(keys.slice(index, index + DELETE_BATCH_SIZE));
+    for (let index = 0; index < keys.length; index += DELETE_BATCH_SIZE)
+      yield* r2.delete(keys.slice(index, index + DELETE_BATCH_SIZE));
 
-  return { deleted: keys.length, complete };
-};
+    return { deleted: keys.length, complete };
+  });
 
 export type UnreachableDevice = {
   readonly id: string;
@@ -97,7 +101,7 @@ export type TenantTeardownDependencies = {
   readonly preflight?: () => Effect.Effect<void, unknown>;
   readonly unenrollDevices: (
     organizationId: string,
-  ) => Effect.Effect<DeviceUnenrollSummary, unknown>;
+  ) => Effect.Effect<DeviceUnenrollSummary, unknown, HttpClient.HttpClient>;
   readonly cancelSubscription: (
     organization: EnterpriseOrganization,
   ) => Effect.Effect<SubscriptionReclamation, unknown>;
@@ -137,8 +141,6 @@ export type TenantTeardownOptions = {
   readonly deps: TenantTeardownDependencies;
   readonly now?: () => Date;
 };
-
-const newId = () => crypto.randomUUID().replaceAll("-", "").slice(0, 24);
 
 /**
  * MySQL reports the unique organization index as `ER_DUP_ENTRY`/1062. Losing
@@ -184,12 +186,11 @@ const summaryFromSteps = (steps: ReadonlyArray<TenantDeletionStep>): TenantTeard
  */
 export const teardownTenant = (
   db: EnterpriseDb,
-  storage: R2Bucket,
   { organizationId, actor, deps, now = () => new Date() }: TenantTeardownOptions,
 ): Effect.Effect<
   TenantTeardownResult,
   TenantTeardownStepFailed | TenantTeardownInProgress,
-  never
+  R2 | HttpClient.HttpClient
 > =>
   Effect.gen(function* () {
     const existing = yield* db.query.tenantDeletion.findFirst({
@@ -256,7 +257,7 @@ export const teardownTenant = (
 
       jobId = existing.id;
     } else {
-      jobId = newId();
+      jobId = JobId.make();
 
       // The unique organization index is the cross-request claim for a new
       // job. A duplicate insert means another request won the race.
@@ -404,10 +405,7 @@ export const teardownTenant = (
     );
     yield* persist({ status: "pending" });
 
-    const objects = yield* Effect.tryPromise({
-      try: () => deleteTenantObjects(storage, organizationId),
-      catch: (cause) => cause,
-    }).pipe(
+    const objects = yield* deleteTenantObjects(organizationId).pipe(
       Effect.catch((error) =>
         Effect.gen(function* () {
           return yield* fail(

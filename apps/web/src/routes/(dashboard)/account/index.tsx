@@ -1,15 +1,14 @@
 import { useSearchParams } from "@solidjs/router";
+import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useNavigate } from "~/lib/navigation";
 import { useQuery, useQueryClient } from "@tanstack/solid-query";
 import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
-import { isServer } from "@solidjs/web";
-import { Option, Schema } from "effect";
 import { PERMISSIONS } from "@mattrax/enterprise-domain/client";
 import type { Permission } from "@mattrax/enterprise-domain/client";
 import AccountActivity from "~/components/account-activity";
-import AccountLoginAttempts from "~/components/account-login-attempts";
 import AccountSecurity from "~/components/account-security";
-import { Field, Page, PageHeader, Panel } from "~/components/mdm/common";
+import { Field, Page, PageHeader, Panel, relativeAge } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import ThemeSwitcher from "~/components/theme-switcher";
 import PermissionPicker from "~/components/permission-picker";
 import {
@@ -19,39 +18,41 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "~/components/ui/dialog";
-import { Badge } from "~/components/ui/badge";
+} from "@mattrax/ui";
+import { Badge } from "@mattrax/ui";
+import { copyToClipboard } from "~/components/toast";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
-import { Button } from "~/components/ui/button";
-import { Input } from "~/components/ui/input";
-import Skeleton from "~/components/ui/skeleton";
+import { Button } from "@mattrax/ui";
+import { Input } from "@mattrax/ui";
+import { Skeleton } from "@mattrax/ui";
 import { authClient } from "~/lib/auth";
 import { enterprise, enterpriseKeys, enterpriseQueries, meQueryOptions } from "~/lib/enterprise";
 import type { McpConnectionInfo } from "~/lib/enterprise";
+import { TenantId } from "@mattrax/crypto";
 import { optimisticallyPatchMe, optimisticallyUpdateCollection } from "~/lib/optimistic";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import { routes } from "~/lib/routes";
 import { refreshMeAfterEmailVerification } from "~/lib/me-refresh";
+import { cachedMe, preloadAccountPage } from "~/lib/route-preload";
+import { queryClient } from "~/lib/query-client";
+import { accountApiTokensKey, accountApiTokensQueryOptions } from "~/lib/account-queries";
 
-/** "2h ago" style label for a session's last authenticated request. */
-const relativeTime = (value: string) => {
-  const date = new Date(value);
+export const route = {
+  preload: (args: RoutePreloadFuncArgs) => {
+    const me = cachedMe();
 
-  if (Number.isNaN(date.getTime())) return "recently";
-  const seconds = Math.round((Date.now() - date.getTime()) / 1000);
+    if (!me) return;
 
-  if (seconds < 60) return "just now";
-  const minutes = Math.round(seconds / 60);
+    const accountId = me.account.id;
 
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.round(minutes / 60);
-
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.round(hours / 24);
-
-  if (days < 30) return `${days}d ago`;
-
-  return date.toLocaleDateString();
+    return preloadAccountPage(args, [
+      () => queryClient.ensureQueryData(enterpriseQueries.mcpConnections()),
+      () => queryClient.ensureInfiniteQueryData(enterpriseQueries.accountActivity({ limit: 25 })),
+      () => queryClient.ensureQueryData(enterpriseQueries.loginAttempts(accountId)),
+      () => queryClient.ensureQueryData(enterpriseQueries.accountSessions()),
+      () => queryClient.ensureQueryData(accountApiTokensQueryOptions()),
+    ]);
+  },
 };
 
 export default function AccountPage() {
@@ -193,97 +194,38 @@ export default function AccountPage() {
 
   type ApiTokens = Awaited<ReturnType<typeof authClient.listApiTokens>>;
 
-  const [tokens, setTokens] = createSignal<ApiTokens>();
-  const [tokensPending, setTokensPending] = createSignal(false);
-  const [tokensError, setTokensError] = createSignal<string | null>(null);
+  const tokensQuery = useQuery(() => accountApiTokensQueryOptions());
+  const tokens = () => tokensQuery.data;
+  const tokensPending = () => tokensQuery.isPending;
+  const [tokensActionError, setTokensActionError] = createSignal<string | null>(null);
+  const tokensError = () =>
+    tokensQuery.error ? errorMessage(raisedFailure(tokensQuery.error)) : tokensActionError();
   const [revokingToken, setRevokingToken] = createSignal<string | null>(null);
 
   const refetchTokens = async () => {
-    setTokensPending(true);
-    setTokensError(null);
-
-    try {
-      setTokens(await authClient.listApiTokens());
-    } catch (error) {
-      setTokens(undefined);
-      setTokensError(errorMessage(raisedFailure(error)));
-    } finally {
-      setTokensPending(false);
-    }
+    setTokensActionError(null);
+    await tokensQuery.refetch();
   };
 
-  onSettled(() => {
-    if (!isServer) void refetchTokens();
-  });
+  type AccountSessions = Awaited<ReturnType<typeof enterprise.listAccountSessions>>;
 
-  const Sessions = Schema.Struct({
-    sessions: Schema.Array(
-      Schema.Struct({
-        id: Schema.String,
-        current: Schema.Boolean,
-        createdAt: Schema.String,
-        expiresAt: Schema.String,
-        method: Schema.optional(Schema.NullOr(Schema.String)),
-        lastUsedAt: Schema.optional(Schema.NullOr(Schema.String)),
-        browser: Schema.optional(Schema.NullOr(Schema.String)),
-        platform: Schema.optional(Schema.NullOr(Schema.String)),
-        deviceType: Schema.optional(Schema.NullOr(Schema.String)),
-      }),
-    ),
-  });
-
-  type Sessions = typeof Sessions.Type;
-
-  const [sessions, setSessions] = createSignal<Sessions>();
-  const [sessionsError, setSessionsError] = createSignal<string | null>(null);
+  const sessionsQuery = useQuery(() => enterpriseQueries.accountSessions());
+  const sessions = () => sessionsQuery.data;
+  const [sessionsActionError, setSessionsActionError] = createSignal<string | null>(null);
+  const sessionsError = () =>
+    sessionsQuery.error ? errorMessage(raisedFailure(sessionsQuery.error)) : sessionsActionError();
 
   const refetchSessions = async () => {
-    setSessionsError(null);
-
-    try {
-      const body = await enterprise.listAccountSessions();
-      const decoded = Option.getOrUndefined(Schema.decodeUnknownOption(Sessions)(body));
-
-      if (decoded === undefined) throw new Error("Unexpected sessions response");
-
-      setSessions(decoded);
-    } catch (error) {
-      setSessionsError(errorMessage(raisedFailure(error)));
-    }
+    setSessionsActionError(null);
+    await sessionsQuery.refetch();
   };
 
-  onSettled(() => {
-    if (!isServer) void refetchSessions();
-  });
-
-  const revokeSession = async (id: string, current: boolean) => {
-    setSessionsError(null);
-
-    if (current) {
-      try {
-        const result = await authClient.signOut();
-
-        if (result.error) {
-          setSessionsError(
-            errorMessage(raisedFailure(result.error), "Could not sign out. Try again."),
-          );
-
-          return;
-        }
-      } catch (error) {
-        setSessionsError(errorMessage(raisedFailure(error), "Could not sign out. Try again."));
-
-        return;
-      }
-
-      navigate("/login", { replace: true });
-
-      return;
-    }
+  const revokeSession = async (id: string) => {
+    setSessionsActionError(null);
 
     // Drop the row immediately; a failed revoke puts it back.
-    const previous = sessions();
-    setSessions((value) =>
+    const previous = queryClient.getQueryData<AccountSessions>(enterpriseKeys.accountSessions());
+    queryClient.setQueryData<AccountSessions>(enterpriseKeys.accountSessions(), (value) =>
       value ? { sessions: value.sessions.filter((item) => item.id !== id) } : value,
     );
 
@@ -293,8 +235,10 @@ export default function AccountPage() {
       // Already gone from the list above; the refetch confirms it.
       await refetchSessions();
     } catch (error) {
-      setSessions(previous);
-      setSessionsError(
+      if (previous) {
+        queryClient.setQueryData(enterpriseKeys.accountSessions(), previous);
+      }
+      setSessionsActionError(
         errorMessage(raisedFailure(error), "Could not revoke that session. Try again."),
       );
     }
@@ -308,7 +252,7 @@ export default function AccountPage() {
    * unauthenticated, so the page navigates to the sign-in screen.
    */
   const signOutEverywhere = async () => {
-    setSessionsError(null);
+    setSessionsActionError(null);
     setSigningOutEverywhere(true);
 
     try {
@@ -316,13 +260,13 @@ export default function AccountPage() {
       window.location.href = "/login";
     } catch (error) {
       setSigningOutEverywhere(false);
-      setSessionsError(
+      setSessionsActionError(
         errorMessage(raisedFailure(error), "Could not sign out everywhere. Try again."),
       );
     }
   };
 
-  const sessionLabel = (item: Sessions["sessions"][number]) => {
+  const sessionLabel = (item: AccountSessions["sessions"][number]) => {
     if (item.browser && item.platform) return `${item.browser} on ${item.platform}`;
 
     if (item.browser) return item.browser;
@@ -425,10 +369,14 @@ export default function AccountPage() {
     setDefaultTenantError(null);
     setDefaultTenantSaved(false);
 
-    const restore = await optimisticallyPatchMe(queryClient, { defaultTenantId: value });
+    const restore = await optimisticallyPatchMe(queryClient, {
+      defaultTenantId: value === null ? null : TenantId.fromParam(value),
+    });
 
     try {
-      await enterprise.updateMe({ defaultTenantId: value });
+      await enterprise.updateMe({
+        defaultTenantId: value === null ? null : TenantId.fromParam(value),
+      });
       setDefaultTenantId(value ?? "");
       setDefaultTenantSaved(true);
       setTimeout(() => setDefaultTenantSaved(false), 3000);
@@ -507,8 +455,8 @@ export default function AccountPage() {
     setRevokingToken(tokenId);
 
     // Mark the row revoked before the request; a failure restores the list.
-    const previous = tokens();
-    setTokens((value) =>
+    const previous = queryClient.getQueryData<ApiTokens>(accountApiTokensKey);
+    queryClient.setQueryData<ApiTokens>(accountApiTokensKey, (value) =>
       value
         ? {
             tokens: value.tokens.map((token) =>
@@ -522,7 +470,7 @@ export default function AccountPage() {
       await authClient.revokeApiToken(tokenId);
       await refetchTokens();
     } catch (error) {
-      setTokens(previous);
+      if (previous) queryClient.setQueryData(accountApiTokensKey, previous);
       setTokenError(errorMessage(raisedFailure(error), "Could not revoke that token. Try again."));
     } finally {
       setRevokingToken(null);
@@ -542,16 +490,8 @@ export default function AccountPage() {
             {(current) => (
               <>
                 <span class="break-all">{current()}</span>
-                <Show
-                  when={emailVerified()}
-                  fallback={<Badge variant="outline">Not verified</Badge>}
-                >
-                  <Badge
-                    variant="success"
-                    data-success-badge="verified"
-                  >
-                    Verified
-                  </Badge>
+                <Show when={!emailVerified()}>
+                  <Badge variant="outline">Not verified</Badge>
                 </Show>
               </>
             )}
@@ -560,12 +500,12 @@ export default function AccountPage() {
       />
 
       <Panel
-        title="Display name"
-        description="This is the name visible to others in your organisation."
+        title="Profile"
+        description="Your name, sign-in email and theme. These settings are personal to your account."
       >
         <form onSubmit={handleNameSave} class="flex flex-col gap-3 sm:flex-row sm:items-end">
           <div class="min-w-0 flex-1">
-            <Field label="Name">
+            <Field label="Name" hint="Visible to others in your organisation.">
               <Input
                 id="name"
                 type="text"
@@ -591,13 +531,75 @@ export default function AccountPage() {
         <Show when={nameSuccess()}>
           <p class="mt-2 text-xs text-success">Name updated successfully.</p>
         </Show>
-      </Panel>
 
-      <Panel
-        title="Appearance"
-        description="Mattrax follows your system theme unless you pick one. The choice is remembered for this account on this browser."
-      >
-        <ThemeSwitcher userId={user()?.id} class="max-w-sm" />
+        <div class="mt-5 border-t border-border pt-4">
+          <div class="mb-3">
+            <h3 class="text-xs font-medium text-foreground">Email address</h3>
+            <p class="mt-0.5 flex flex-wrap items-center gap-2 text-xs leading-relaxed text-muted-foreground">
+              Your current email is
+              <span class="font-medium text-foreground">{email()}</span>
+              <Show when={!emailVerified()}>
+                <Badge variant="outline">Not verified</Badge>
+              </Show>
+            </p>
+            <p class="mt-1 text-xs leading-relaxed text-muted-foreground">
+              A verification link will be sent to your new address. The change takes effect after
+              you confirm it.
+            </p>
+          </div>
+          <Show when={emailCancelled()}>
+            <div class="mb-4 rounded-lg border border-warning/25 bg-warning/[0.08] px-4 py-3 text-xs leading-relaxed text-warning-foreground">
+              The pending address change was cancelled. No change was made. If you did not expect a
+              change, review your active sessions below.
+            </div>
+          </Show>
+          <Show
+            when={!emailSent()}
+            fallback={
+              <div class="rounded-lg border border-success/25 bg-success/[0.08] px-4 py-3 text-xs leading-relaxed text-success">
+                Verification email sent. Please check your inbox and click the link to confirm the
+                change.
+              </div>
+            }
+          >
+            <form onSubmit={handleEmailChange} class="flex flex-col gap-3 sm:flex-row sm:items-end">
+              <div class="min-w-0 flex-1">
+                <Field label="New email address">
+                  <Input
+                    id="new-email"
+                    type="email"
+                    required
+                    class="h-8"
+                    value={newEmail()}
+                    onInput={(e) => setNewEmail(e.currentTarget.value)}
+                    placeholder="new@example.com"
+                  />
+                </Field>
+              </div>
+              <Button type="submit" variant="secondary" disabled={emailPending()}>
+                {emailPending() ? "Sending…" : "Send verification"}
+              </Button>
+            </form>
+          </Show>
+          <Show when={emailError()}>
+            {(msg) => (
+              <p role="alert" class="mt-2 text-xs text-destructive">
+                {msg()}
+              </p>
+            )}
+          </Show>
+        </div>
+
+        <div class="mt-5 border-t border-border pt-4">
+          <div class="mb-3">
+            <h3 class="text-xs font-medium text-foreground">Theme</h3>
+            <p class="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+              Mattrax follows your system theme unless you pick one. The choice is remembered for
+              this account on this browser.
+            </p>
+          </div>
+          <ThemeSwitcher userId={user()?.id} class="max-w-sm" />
+        </div>
       </Panel>
 
       <Panel
@@ -679,62 +681,96 @@ export default function AccountPage() {
       </Panel>
 
       <Panel
-        title="Email address"
-        description="A verification link will be sent to your new address. The change takes effect after you confirm it."
+        title="Agent access (MCP)"
+        description="OAuth clients you have authorised to manage Mattrax through the Model Context Protocol. API tokens work with MCP too. Revoking a client ends its access and refresh tokens immediately."
       >
-        <p class="mb-4 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-          Your current email is
-          <span class="font-medium text-foreground">{email()}</span>
-          <Show when={emailVerified()} fallback={<Badge variant="outline">Not verified</Badge>}>
-            <Badge
-              variant="success"
-              data-success-badge="verified"
-            >
-              Verified
-            </Badge>
-          </Show>
-        </p>
-        <Show when={emailCancelled()}>
-          <div class="mb-4 rounded-lg border border-warning/25 bg-warning/[0.08] px-4 py-3 text-xs leading-relaxed text-warning-foreground">
-            The pending address change was cancelled. No change was made. If you did not expect a
-            change, review your active sessions below and add another passkey.
-          </div>
-        </Show>
-        <Show
-          when={!emailSent()}
-          fallback={
-            <div class="rounded-lg border border-success/25 bg-success/[0.08] px-4 py-3 text-xs leading-relaxed text-success">
-              Verification email sent. Please check your inbox and click the link to confirm the
-              change.
-            </div>
-          }
-        >
-          <form onSubmit={handleEmailChange} class="flex flex-col gap-3 sm:flex-row sm:items-end">
-            <div class="min-w-0 flex-1">
-              <Field label="New email address">
-                <Input
-                  id="new-email"
-                  type="email"
-                  required
-                  class="h-8"
-                  value={newEmail()}
-                  onInput={(e) => setNewEmail(e.currentTarget.value)}
-                  placeholder="new@example.com"
-                />
-              </Field>
-            </div>
-            <Button type="submit" variant="secondary" disabled={emailPending()}>
-              {emailPending() ? "Sending…" : "Send verification"}
-            </Button>
-          </form>
-        </Show>
-        <Show when={emailError()}>
-          {(msg) => (
-            <p role="alert" class="mt-2 text-xs text-destructive">
-              {msg()}
+        <div class="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2">
+          <span class="text-xs text-muted-foreground">MCP endpoint</span>
+          <code class="min-w-0 flex-1 truncate font-mono text-xs text-foreground">/mcp</code>
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() => {
+              void copyToClipboard(`${window.location.origin}/mcp`, "MCP URL");
+            }}
+          >
+            Copy URL
+          </Button>
+          <Button as="a" href="/docs/" size="xs" variant="ghost">
+            Docs
+          </Button>
+        </div>
+        <Show when={connections.error}>
+          {(error) => (
+            <p role="alert" class="text-xs text-destructive">
+              {errorMessage(raisedFailure(error()), "Could not load MCP connections")}
             </p>
           )}
         </Show>
+        <Show when={connectionError()}>
+          {(message) => (
+            <p role="alert" class="mb-2 text-xs text-destructive">
+              {message()}
+            </p>
+          )}
+        </Show>
+        <div class="space-y-2">
+          <For each={connections.data?.connections ?? []}>
+            {(connection) => (
+              <div class="flex flex-col gap-2 rounded-lg border border-border bg-surface p-3 sm:flex-row sm:items-center sm:justify-between">
+                <div class="min-w-0">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <p class="text-xs font-medium text-foreground">{connection.clientName}</p>
+                    <Show when={connection.revokedAt}>
+                      <Badge variant="destructive">Revoked</Badge>
+                    </Show>
+                  </div>
+                  <p class="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                    {scopeLabel(connection.permissions, connection.scopes)} · Connected{" "}
+                    <TimeHoverCard
+                      label="Connected"
+                      value={connection.createdAt}
+                      display="local"
+                      class="inline w-auto"
+                    />{" "}
+                    · Last used{" "}
+                    <TimeHoverCard
+                      label="Last used"
+                      value={connection.lastUsedAt}
+                      display="local"
+                      fallback="never"
+                      class="inline w-auto"
+                    />
+                    {connection.requestCount > 0
+                      ? ` · ${connection.requestCount} action${connection.requestCount === 1 ? "" : "s"}`
+                      : ""}
+                    {connection.lastAction ? ` · ${connection.lastAction}` : ""}
+                  </p>
+                </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={Boolean(connection.revokedAt) || revoking() === connection.id}
+                  onClick={() => void revokeConnection(connection.id)}
+                >
+                  {revoking() === connection.id ? "Revoking…" : "Revoke"}
+                </Button>
+              </div>
+            )}
+          </For>
+          <Show
+            when={
+              !connections.isPending &&
+              !connections.error &&
+              (connections.data?.connections.length ?? 0) === 0
+            }
+          >
+            <p class="text-xs text-muted-foreground">
+              No agent clients are connected. An OAuth-capable MCP client will appear here after you
+              authorise it.
+            </p>
+          </Show>
+        </div>
       </Panel>
 
       <AccountSecurity
@@ -743,10 +779,6 @@ export default function AccountPage() {
         mfaRequired={me.data?.account.mfaRequired ?? false}
         email={email() ?? ""}
       />
-
-      <AccountLoginAttempts userId={user()?.id} />
-
-      <AccountActivity userId={user()?.id} />
 
       <Show when={sessionsError()}>
         {(msg) => (
@@ -777,34 +809,46 @@ export default function AccountPage() {
                   <p class="flex flex-wrap items-center gap-2 text-xs font-medium text-foreground">
                     <span>{sessionLabel(item)}</span>
                     <Show when={item.current}>
-                      <Badge
-                        variant="success"
-                        data-success-badge="current-session"
-                      >
+                      <Badge variant="success" data-success-badge="current-session">
                         This session
                       </Badge>
                     </Show>
                   </p>
                   <p class="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-                    {item.lastUsedAt
-                      ? `Last used ${relativeTime(item.lastUsedAt)}`
-                      : "Not used since sign-in"}
-                    {" · "}Signed in {new Date(item.createdAt).toLocaleString()}
-                    {" · "}expires {new Date(item.expiresAt).toLocaleString()}
+                    <Show when={item.lastUsedAt} fallback={<>Not used since sign-in</>}>
+                      Last used{" "}
+                      <TimeHoverCard
+                        label="Last used"
+                        value={item.lastUsedAt}
+                        class="inline w-auto"
+                      />
+                    </Show>
+                    {" · "}Signed in{" "}
+                    <TimeHoverCard
+                      label="Signed in"
+                      value={item.createdAt}
+                      display="local"
+                      class="inline w-auto"
+                    />
+                    {" · "}expires{" "}
+                    <TimeHoverCard
+                      label="Session expires"
+                      value={item.expiresAt}
+                      display="local"
+                      class="inline w-auto"
+                    />
                   </p>
                 </div>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  aria-label={
-                    item.current
-                      ? "Sign out of this session"
-                      : `Revoke ${sessionLabel(item)} last used ${item.lastUsedAt ? relativeTime(item.lastUsedAt) : "never"}`
-                  }
-                  onClick={() => revokeSession(item.id, item.current)}
-                >
-                  {item.current ? "Sign out" : "Revoke"}
-                </Button>
+                <Show when={!item.current}>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    aria-label={`Revoke ${sessionLabel(item)} last used ${item.lastUsedAt ? relativeAge(item.lastUsedAt) : "never"}`}
+                    onClick={() => revokeSession(item.id)}
+                  >
+                    Revoke
+                  </Button>
+                </Show>
               </div>
             )}
           </For>
@@ -815,6 +859,8 @@ export default function AccountPage() {
           </Show>
         </div>
       </Panel>
+
+      <AccountActivity userId={user()?.id} />
 
       <Panel
         title="API tokens"
@@ -852,9 +898,7 @@ export default function AccountPage() {
               </Field>
               <Show
                 when={availablePermissions().length > 0}
-                fallback={
-                  <p class="text-xs text-muted-foreground">Loading your permissions…</p>
-                }
+                fallback={<p class="text-xs text-muted-foreground">Loading your permissions…</p>}
               >
                 <PermissionPicker
                   available={availablePermissions()}
@@ -936,11 +980,30 @@ export default function AccountPage() {
                   <p class="mt-0.5 text-xs leading-relaxed text-muted-foreground">
                     {scopeLabel(token.permissions, token.scopes)} · {tenantLabel(token.tenantId)} ·{" "}
                     {token.tokenPrefix}
-                    ... · Created {new Date(token.createdAt).toLocaleDateString()} · Last used{" "}
-                    {token.lastUsedAt ? new Date(token.lastUsedAt).toLocaleDateString() : "never"}
+                    ... · Created{" "}
+                    <TimeHoverCard
+                      label="Token created"
+                      value={token.createdAt}
+                      display="local"
+                      class="inline w-auto"
+                    />{" "}
+                    · Last used{" "}
+                    <TimeHoverCard
+                      label="Token last used"
+                      value={token.lastUsedAt}
+                      display="local"
+                      fallback="never"
+                      class="inline w-auto"
+                    />
                     <Show when={token.expiresAt}>
                       {" "}
-                      · Expires {new Date(token.expiresAt!).toLocaleDateString()}
+                      · Expires{" "}
+                      <TimeHoverCard
+                        label="Token expires"
+                        value={token.expiresAt}
+                        display="local"
+                        class="inline w-auto"
+                      />
                     </Show>
                   </p>
                   <Show when={token.revokedAt}>
@@ -973,89 +1036,6 @@ export default function AccountPage() {
         </div>
       </Panel>
 
-      <Panel
-        title="Agent access (MCP)"
-        description="OAuth clients you have authorised to manage Mattrax through the Model Context Protocol. API tokens above work with MCP too. Revoking a client ends its access and refresh tokens immediately."
-      >
-        <div class="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2">
-          <span class="text-xs text-muted-foreground">MCP endpoint</span>
-          <code class="min-w-0 flex-1 truncate font-mono text-xs text-foreground">/mcp</code>
-          <Button
-            size="xs"
-            variant="outline"
-            onClick={() => {
-              void navigator.clipboard?.writeText(`${window.location.origin}/mcp`);
-            }}
-          >
-            Copy URL
-          </Button>
-          <Button as="a" href="/docs/" size="xs" variant="ghost">
-            Docs
-          </Button>
-        </div>
-        <Show when={connections.error}>
-          {(error) => (
-            <p role="alert" class="text-xs text-destructive">
-              {errorMessage(raisedFailure(error()), "Could not load MCP connections")}
-            </p>
-          )}
-        </Show>
-        <Show when={connectionError()}>
-          {(message) => (
-            <p role="alert" class="mb-2 text-xs text-destructive">
-              {message()}
-            </p>
-          )}
-        </Show>
-        <div class="space-y-2">
-          <For each={connections.data?.connections ?? []}>
-            {(connection) => (
-              <div class="flex flex-col gap-2 rounded-lg border border-border bg-surface p-3 sm:flex-row sm:items-center sm:justify-between">
-                <div class="min-w-0">
-                  <div class="flex flex-wrap items-center gap-2">
-                    <p class="text-xs font-medium text-foreground">{connection.clientName}</p>
-                    <Show when={connection.revokedAt}>
-                      <Badge variant="destructive">Revoked</Badge>
-                    </Show>
-                  </div>
-                  <p class="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-                    {scopeLabel(connection.permissions, connection.scopes)} · Connected{" "}
-                    {new Date(connection.createdAt).toLocaleDateString()} · Last used{" "}
-                    {connection.lastUsedAt
-                      ? new Date(connection.lastUsedAt).toLocaleString()
-                      : "never"}
-                    {connection.requestCount > 0
-                      ? ` · ${connection.requestCount} action${connection.requestCount === 1 ? "" : "s"}`
-                      : ""}
-                    {connection.lastAction ? ` · ${connection.lastAction}` : ""}
-                  </p>
-                </div>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={Boolean(connection.revokedAt) || revoking() === connection.id}
-                  onClick={() => void revokeConnection(connection.id)}
-                >
-                  {revoking() === connection.id ? "Revoking…" : "Revoke"}
-                </Button>
-              </div>
-            )}
-          </For>
-          <Show
-            when={
-              !connections.isPending &&
-              !connections.error &&
-              (connections.data?.connections.length ?? 0) === 0
-            }
-          >
-            <p class="text-xs text-muted-foreground">
-              No agent clients are connected. An OAuth-capable MCP client will appear here after you
-              authorise it.
-            </p>
-          </Show>
-        </div>
-      </Panel>
-
       <ConfirmDialog
         open={signOutEverywhereOpen()}
         onOpenChange={setSignOutEverywhereOpen}
@@ -1071,9 +1051,7 @@ export default function AccountPage() {
         class="border-destructive/25 bg-destructive/[0.025]"
         header={
           <div class="min-w-0">
-            <h2 class="text-xs font-semibold tracking-tight text-destructive">
-              Delete account
-            </h2>
+            <h2 class="text-xs font-semibold tracking-tight text-destructive">Delete account</h2>
             <p class="mt-0.5 text-xs leading-relaxed text-muted-foreground">
               Deleting your account also deletes the tenant you own, including its devices,
               policies, audit history and subscription. Mattrax checks that you are the only member

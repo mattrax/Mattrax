@@ -1,15 +1,15 @@
 import { useParams, useSearchParams } from "@solidjs/router";
 import { useInfiniteQuery } from "@tanstack/solid-query";
 import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
-import { EmptyState, formatDate, LinkButton, Page, PageHeader } from "~/components/mdm/common";
+import { EmptyState, LinkButton, Page, PageHeader } from "~/components/mdm/common";
 import EntityHoverCard from "~/components/entity-hover-card";
+import TimeHoverCard from "~/components/time-hover-card";
 import EntityActions from "~/components/mdm/entity-actions";
 import { EntityQueryBar, formatEntityQuery, parseEntityQuery } from "~/components/mdm/entity-query";
 import type { EntityCondition, EntityField } from "~/components/mdm/entity-query";
-import { MdmTable } from "~/components/mdm/table";
-import type { MdmSortState } from "~/components/mdm/table";
-import { Button } from "~/components/ui/button";
-import { UsersRound } from "~/components/ui/icons";
+import { MdmServerTable } from "~/components/mdm/entity-table";
+import type { MdmSortState } from "~/components/mdm/entity-table";
+import { UsersRound } from "~/components/ui/app-icons";
 import { enterprise } from "~/lib/enterprise";
 import type { GroupRow } from "~/lib/enterprise";
 import { useCan } from "~/lib/permissions";
@@ -178,15 +178,22 @@ export default function GroupsPage() {
           </Show>
         }
       />
-      <MdmTable<GroupRow>
-        mode="server"
+      <MdmServerTable<GroupRow>
         rows={rows()}
         total={total()}
         selectable={can("groups.write")}
         loading={groups.isPending}
         isFetching={groups.isFetching}
+        pageToken={groups.data?.pages.length ?? 0}
         onRefresh={() => void groups.refetch()}
-        error={groups.error}
+        onLoadMore={() => {
+          if (groups.hasNextPage && !groups.isFetchingNextPage && !groups.isFetchNextPageError)
+            void groups.fetchNextPage().catch(() => {});
+        }}
+        hasMore={groups.hasNextPage}
+        isLoadingMore={groups.isFetchingNextPage || groups.isPlaceholderData}
+        loadMoreError={groups.isFetchNextPageError}
+        error={rows().length === 0 ? groups.error : undefined}
         storageKey="groups"
         selectionKey={JSON.stringify(filters())}
         searchValue={q()}
@@ -213,34 +220,6 @@ export default function GroupsPage() {
               this finishes.
             </p>
           </Show>
-        }
-        footer={
-          <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-3.5 py-2 shadow-card">
-            <span
-              role="status"
-              aria-live="polite"
-              class="text-xs tabular-nums text-muted-foreground"
-            >
-              {rows().length} of {total()} group{total() === 1 ? "" : "s"} loaded
-            </span>
-            <Show
-              when={groups.hasNextPage}
-              fallback={
-                <span class="text-xs text-muted-foreground">
-                  All matching groups are loaded.
-                </span>
-              }
-            >
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={groups.isFetchingNextPage || groups.isPlaceholderData}
-                onClick={() => void groups.fetchNextPage()}
-              >
-                {groups.isFetchingNextPage ? "Loading…" : "Load more"}
-              </Button>
-            </Show>
-          </div>
         }
         rowHref={(row) => routes.tenant(params.tenantId).group(row.id)}
         actions={(selected, clear, select, selection) => (
@@ -333,9 +312,13 @@ export default function GroupsPage() {
             sort: (row) => row.updatedAt,
             sortId: "updatedAt",
             cell: (row) => (
-              <span class="whitespace-nowrap text-xs text-muted-foreground">
-                {formatDate(row.updatedAt)}
-              </span>
+              <TimeHoverCard
+                label="Updated"
+                value={row.updatedAt}
+                display="local"
+                focusable={false}
+                class="w-auto whitespace-nowrap text-xs text-muted-foreground"
+              />
             ),
           },
         ]}

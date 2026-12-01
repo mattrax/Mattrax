@@ -454,20 +454,27 @@ export const loadPolicyScopeResolutionInput = (
 
     const knownPolicyIds = new Set(policyRows.map((row) => row.id));
 
-    const decoded = configurationRows.flatMap((row) => {
-      const data = Schema.decodeUnknownOption(Schema.Json)(row.data);
-
-      return Option.isSome(data) ? [{ ...row, data: data.value }] : [];
-    });
-
     // The scope summary uses a configuration's payload for OS support and
     // payload type only. Variable substitution changes values, not support, so
     // the stored template is enough; skipping it also keeps this read from
     // depending on every candidate device's attributes.
-    // SAFETY: every row comes from `configuration` and its `data` was decoded
-    // above; the remaining resolver fields (`policyId`, `kind`, `scope`, `hash`)
-    // are exactly the columns selected, so the row satisfies the resolver type.
-    const configurations = decoded as Array<PolicyResolutionConfiguration>;
+    const configurations: Array<PolicyResolutionConfiguration> = configurationRows.flatMap(
+      (row) => {
+        const data = Schema.decodeUnknownOption(Schema.Json)(row.data);
+
+        return Option.isSome(data)
+          ? [
+              {
+                policyId: row.policyId,
+                kind: row.kind,
+                scope: row.scope,
+                data: data.value,
+                hash: row.hash,
+              },
+            ]
+          : [];
+      },
+    );
 
     const linkedUserGroupMemberRows = userGroupMemberRowsForKnownUsers;
     const relevantGroupIds = new Set(memberGroupIds);

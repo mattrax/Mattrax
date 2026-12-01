@@ -3,23 +3,15 @@ import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { Match } from "effect";
 import { useInfiniteQuery } from "@tanstack/solid-query";
 import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
-import {
-  EmptyState,
-  formatDate,
-  LinkButton,
-  Page,
-  PageHeader,
-  PlatformBadge,
-  relativeTime,
-} from "~/components/mdm/common";
+import { EmptyState, LinkButton, Page, PageHeader, PlatformBadge } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import ApplicationViewTabs from "~/components/mdm/application-view-tabs";
-import { MdmTable } from "~/components/mdm/table";
-import type { MdmSortState } from "~/components/mdm/table";
-import { Button } from "~/components/ui/button";
+import { MdmServerTable } from "~/components/mdm/entity-table";
+import type { MdmSortState } from "~/components/mdm/entity-table";
 import { EntityQueryBar, formatEntityQuery, parseEntityQuery } from "~/components/mdm/entity-query";
 import type { EntityCondition, EntityField } from "~/components/mdm/entity-query";
-import { Badge } from "~/components/ui/badge";
-import { Package } from "~/components/ui/icons";
+import { Badge } from "@mattrax/ui";
+import { Package } from "~/components/ui/app-icons";
 import { enterpriseQueries } from "~/lib/enterprise";
 import type { ApplicationRow } from "~/lib/enterprise";
 import { preloadPage } from "~/lib/page-data";
@@ -177,7 +169,6 @@ export default function ApplicationsPage() {
   return (
     <Page>
       <PageHeader
-        eyebrow="Applications"
         title="Applications"
         description="Catalogue installers and assign them to groups or devices."
         meta={
@@ -202,14 +193,21 @@ export default function ApplicationsPage() {
         }
       />
       <ApplicationViewTabs tenantId={params.tenantId ?? ""} active="applications" />
-      <MdmTable<ApplicationRow>
-        mode="server"
+      <MdmServerTable<ApplicationRow>
         rows={rows()}
         total={total()}
         loading={apps.isPending}
         isFetching={apps.isFetching}
+        pageToken={apps.data?.pages.length ?? 0}
         onRefresh={() => void apps.refetch()}
-        error={apps.error}
+        onLoadMore={() => {
+          if (apps.hasNextPage && !apps.isFetchingNextPage && !apps.isFetchNextPageError)
+            void apps.fetchNextPage().catch(() => {});
+        }}
+        hasMore={apps.hasNextPage}
+        isLoadingMore={apps.isFetchingNextPage || apps.isPlaceholderData}
+        loadMoreError={apps.isFetchNextPageError}
+        error={rows().length === 0 ? apps.error : undefined}
         storageKey="applications"
         selectionKey={JSON.stringify(filters())}
         searchValue={q()}
@@ -236,34 +234,6 @@ export default function ApplicationsPage() {
               this finishes.
             </p>
           </Show>
-        }
-        footer={
-          <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-3.5 py-2 shadow-card">
-            <span
-              role="status"
-              aria-live="polite"
-              class="text-xs tabular-nums text-muted-foreground"
-            >
-              {rows().length} of {total()} application{total() === 1 ? "" : "s"} loaded
-            </span>
-            <Show
-              when={apps.hasNextPage}
-              fallback={
-                <span class="text-xs text-muted-foreground">
-                  All matching applications are loaded.
-                </span>
-              }
-            >
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={apps.isFetchingNextPage || apps.isPlaceholderData}
-                onClick={() => void apps.fetchNextPage()}
-              >
-                {apps.isFetchingNextPage ? "Loading…" : "Load more"}
-              </Button>
-            </Show>
-          </div>
         }
         rowHref={(row) => routes.tenant(params.tenantId).application(row.id)}
         empty={
@@ -327,11 +297,7 @@ export default function ApplicationsPage() {
             header: "Source",
             sort: (row) => row.source,
             search: (row) => row.source,
-            cell: (row) => (
-              <Badge variant="outline">
-                {sourceLabel(row.source)}
-              </Badge>
-            ),
+            cell: (row) => <Badge variant="outline">{sourceLabel(row.source)}</Badge>,
           },
           {
             id: "version",
@@ -370,14 +336,12 @@ export default function ApplicationsPage() {
             sort: (row) => row.updatedAt,
             sortId: "updatedAt",
             cell: (row) => (
-              <span class="block min-w-0">
-                <span class="block whitespace-nowrap text-xs">
-                  {relativeTime(row.updatedAt)}
-                </span>
-                <span class="block truncate text-xs text-muted-foreground">
-                  {formatDate(row.updatedAt)}
-                </span>
-              </span>
+              <TimeHoverCard
+                label="Updated"
+                value={row.updatedAt}
+                focusable={false}
+                class="w-auto whitespace-nowrap text-xs"
+              />
             ),
           },
           {
@@ -387,9 +351,13 @@ export default function ApplicationsPage() {
             sort: (row) => row.createdAt,
             sortId: "createdAt",
             cell: (row) => (
-              <span class="whitespace-nowrap text-xs text-muted-foreground">
-                {formatDate(row.createdAt)}
-              </span>
+              <TimeHoverCard
+                label="Created"
+                value={row.createdAt}
+                display="local"
+                focusable={false}
+                class="w-auto whitespace-nowrap text-xs text-muted-foreground"
+              />
             ),
           },
         ]}

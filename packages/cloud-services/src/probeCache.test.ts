@@ -1,96 +1,150 @@
+import { Deferred, Effect, Exit, Fiber, Ref } from "effect";
+
 import { describe, expect, it } from "vitest";
 import { createProbeCache } from "./probeCache.js";
+
+const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect);
 
 describe("readiness probe cache", () => {
   it("probes once and serves the cached result inside the window", async () => {
     let now = 1_000;
-    let calls = 0;
-    const cache = createProbeCache<string>(30_000, () => now);
+    const calls = await run(Ref.make(0));
+    const cache = createProbeCache(30_000, () => now);
 
-    const probe = async () => {
-      calls++;
+    const probe = Ref.updateAndGet(calls, (count) => count + 1);
 
-      return "ok";
-    };
-
-    await expect(cache.get(probe)).resolves.toBe("ok");
+    await expect(run(cache.get(probe))).resolves.toBe(1);
     now += 1_000;
-    await expect(cache.get(probe)).resolves.toBe("ok");
+    await expect(run(cache.get(probe))).resolves.toBe(1);
     now += 28_999;
-    await expect(cache.get(probe)).resolves.toBe("ok");
+    await expect(run(cache.get(probe))).resolves.toBe(1);
 
-    expect(calls).toBe(1);
+    expect(await run(Ref.get(calls))).toBe(1);
   });
 
   it("probes again once the window expires", async () => {
     let now = 1_000;
-    let calls = 0;
-    const cache = createProbeCache<string>(30_000, () => now);
+    const calls = await run(Ref.make(0));
+    const cache = createProbeCache(30_000, () => now);
 
-    const probe = async () => {
-      calls++;
+    const probe = Ref.updateAndGet(calls, (count) => count + 1);
 
-      return `ok-${calls}`;
-    };
-
-    await cache.get(probe);
+    await run(cache.get(probe));
     now += 30_000;
 
-    await expect(cache.get(probe)).resolves.toBe("ok-2");
-    expect(calls).toBe(2);
+    await expect(run(cache.get(probe))).resolves.toBe(2);
+    expect(await run(Ref.get(calls))).toBe(2);
   });
 
   it("shares one probe between concurrent polls", async () => {
-    let calls = 0;
-    const cache = createProbeCache<string>(30_000, () => 1_000);
+    const calls = await run(Ref.make(0));
+    const cache = createProbeCache(30_000, () => 1_000);
 
-    const probe = async () => {
-      calls++;
-      await Promise.resolve();
+    const probe = Ref.updateAndGet(calls, (count) => count + 1).pipe(
+      Effect.tap(() => Effect.yieldNow),
+    );
 
-      return "ok";
-    };
+    const results = await run(
+      Effect.all([cache.get(probe), cache.get(probe), cache.get(probe)], { concurrency: 3 }),
+    );
 
-    const results = await Promise.all([cache.get(probe), cache.get(probe), cache.get(probe)]);
-
-    expect(results).toEqual(["ok", "ok", "ok"]);
-    expect(calls).toBe(1);
+    expect(results).toEqual([1, 1, 1]);
+    expect(await run(Ref.get(calls))).toBe(1);
   });
 
-  it("caches a rejection for the window so a broken dependency is not hammered", async () => {
-    let now = 1_000;
-    let calls = 0;
-    const cache = createProbeCache<string>(30_000, () => now);
+  it("does not cache a failure for the window, so the next poll probes again", async () => {
+    const calls = await run(Ref.make(0));
+    const cache = createProbeCache(30_000, () => 1_000);
 
-    const probe = async () => {
-      calls++;
+    const probe = Ref.updateAndGet(calls, (count) => count + 1).pipe(
+      Effect.flatMap((count) => Effect.fail(new Error(`storage unavailable ${count}`))),
+    );
 
-      throw new Error("storage unavailable");
-    };
+    const first = await run(Effect.flip(cache.get(probe)));
 
-    await expect(cache.get(probe)).rejects.toThrow("storage unavailable");
-    await expect(cache.get(probe)).rejects.toThrow("storage unavailable");
-    expect(calls).toBe(1);
+    expect(first.message).toBe("storage unavailable 1");
 
-    now += 30_000;
-    await expect(cache.get(probe)).rejects.toThrow("storage unavailable");
-    expect(calls).toBe(2);
+    // Still inside the TTL, but the failure was not pinned: the probe runs
+    // again rather than replaying the same failed result.
+    const second = await run(Effect.flip(cache.get(probe)));
+
+    expect(second.message).toBe("storage unavailable 2");
+    expect(await run(Ref.get(calls))).toBe(2);
+  });
+
+  it("shares a failed probe between polls that join it", async () => {
+    const calls = await run(Ref.make(0));
+    const cache = createProbeCache(30_000, () => 1_000);
+
+    const probe = Ref.updateAndGet(calls, (count) => count + 1).pipe(
+      Effect.andThen(Effect.yieldNow),
+      Effect.andThen(Effect.fail(new Error("storage unavailable"))),
+    );
+
+    const results = await run(
+      Effect.all([Effect.exit(cache.get(probe)), Effect.exit(cache.get(probe))], {
+        concurrency: 2,
+      }),
+    );
+
+    expect(results.every((exit) => Exit.isFailure(exit))).toBe(true);
+    expect(await run(Ref.get(calls))).toBe(1);
+  });
+
+  it("does not pin a failure when the caller that started the probe is cancelled", async () => {
+    const calls = await run(Ref.make(0));
+    const cache = createProbeCache(30_000, () => 1_000);
+
+    const started = Deferred.makeUnsafe<void>();
+    const release = Deferred.makeUnsafe<void>();
+
+    const probe = Effect.gen(function* () {
+      yield* Ref.updateAndGet(calls, (count) => count + 1);
+      yield* Deferred.succeed(started, undefined);
+      yield* Deferred.await(release);
+
+      return yield* Effect.fail(new Error("storage unavailable"));
+    });
+
+    const result = await run(
+      Effect.gen(function* () {
+        const creator = yield* Effect.forkChild(cache.get(probe).pipe(Effect.exit), {
+          startImmediately: true,
+        });
+        yield* Deferred.await(started);
+
+        // A second poll joins the in-flight attempt while the creator is still
+        // alive, then the creator is cancelled before the probe fails.
+        const joiner = yield* Effect.forkChild(cache.get(probe).pipe(Effect.exit), {
+          startImmediately: true,
+        });
+        yield* Effect.yieldNow;
+        yield* Fiber.interrupt(creator);
+        yield* Deferred.succeed(release, undefined);
+
+        const joinerExit = yield* Fiber.join(joiner);
+        // Still inside the TTL: this must probe again, not replay the failure.
+        const next = yield* Effect.flip(cache.get(probe));
+
+        return { joinerExit, next, calls: yield* Ref.get(calls) };
+      }),
+    );
+
+    expect(Exit.isFailure(result.joinerExit)).toBe(true);
+    expect(result.next.message).toBe("storage unavailable");
+    expect(result.calls).toBe(2);
   });
 
   it("forgets the memo when cleared", async () => {
-    let calls = 0;
-    const cache = createProbeCache<string>(30_000, () => 1_000);
+    const calls = await run(Ref.make(0));
+    const cache = createProbeCache(30_000, () => 1_000);
 
-    const probe = async () => {
-      calls++;
+    const probe = Ref.updateAndGet(calls, (count) => count + 1);
 
-      return "ok";
-    };
-
-    await cache.get(probe);
+    await run(cache.get(probe));
     cache.clear();
-    await cache.get(probe);
+    await expect(run(cache.get(probe))).resolves.toBe(2);
 
-    expect(calls).toBe(2);
+    expect(await run(Ref.get(calls))).toBe(2);
   });
 });

@@ -1,9 +1,6 @@
 import { Effect } from "effect";
 import { SoftwareUpdateBackground } from "@mattrax/enterprise-backend";
-
-type WaitUntilContext = {
-  readonly waitUntil: (promise: Promise<unknown>) => void;
-};
+import type { WaitUntilContext } from "./runtimeWiring.js";
 
 /** Tie stale-while-revalidate work to the Worker invocation, not the response fiber. */
 export const softwareUpdateRequestService = (ctx: WaitUntilContext) =>

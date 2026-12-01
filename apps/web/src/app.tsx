@@ -16,7 +16,7 @@ import { LoadingState } from "@mattrax/ui";
 import { PageErrorFallback } from "~/components/error-boundary";
 import GlobalErrorBanner from "~/components/global-error-banner";
 import { NewVersionNotice } from "~/components/new-version-notice";
-import { installSkewProtection } from "~/lib/skew-protection";
+import { checkDeploymentOnNavigation, installSkewProtection } from "~/lib/skew-protection";
 import { installTheme } from "~/lib/theme";
 import { capturePostHogPageview } from "~/lib/posthog";
 import {
@@ -82,6 +82,29 @@ function RouteUrl(props: { origin: string }) {
   );
 }
 
+/**
+ * Version skew usually bites on the request after a client-side navigation.
+ * The probe runs after the router commits the change, so it catches the next
+ * chunk or server call made with a stale bundle and leaves recovery to the
+ * existing reload prompt.
+ */
+function DeploymentNavigationCheck() {
+  const location = useLocation();
+
+  createEffect(
+    () => `${location.pathname}${location.search}`,
+    (key, previous) => {
+      // The first run is the document the server just rendered; only a later
+      // route or query change proves the tab is navigating with this bundle.
+      if (previous === undefined || key === previous) return;
+
+      checkDeploymentOnNavigation();
+    },
+  );
+
+  return null;
+}
+
 export default function App() {
   const origin = siteOrigin();
 
@@ -113,6 +136,7 @@ export default function App() {
             <Loading fallback={<BootSplash />}>{props.children}</Loading>
           </Errored>
           <GlobalErrorBanner />
+          <DeploymentNavigationCheck />
           <NewVersionNotice />
         </HeadTags>
       )}

@@ -258,11 +258,13 @@ export const ssoRoutes = (options: SsoRoutesOptions) => {
         // signed state. Detect that purpose so the failure stays in Apple's
         // authentication session instead of redirecting to the dashboard.
         if (!code && state) {
-          const possible = yield* verifyToken(options.authSecret!, state).pipe(
-            Effect.catch(() => Effect.succeed(undefined)),
-          );
+          const possible = yield* verifyToken(
+            options.authSecret!,
+            state,
+            "apple-byod-sso-state",
+          ).pipe(Effect.catch(() => Effect.succeed(undefined)));
 
-          if (possible?.purpose === APPLE_BYOD_STATE_PURPOSE)
+          if (possible)
             return appleByodFailure(
               providerError
                 ? "idp_rejected"
@@ -288,7 +290,10 @@ export const ssoRoutes = (options: SsoRoutesOptions) => {
           clearState: false,
         });
 
-      const verified = yield* verifyToken(options.authSecret!, state).pipe(
+      const verified = yield* verifyToken(options.authSecret!, state, [
+        "apple-byod-sso-state",
+        "sso-state",
+      ] as const).pipe(
         Effect.map((payload) => ({ ok: true as const, payload })),
         Effect.catchCause((cause) =>
           Effect.logWarning("Azure SSO state verification failed", cause).pipe(
@@ -328,11 +333,6 @@ export const ssoRoutes = (options: SsoRoutesOptions) => {
           reason: "expired",
         });
 
-      if (payload.purpose !== "sso-state")
-        return yield* reject({
-          code: "state_expired",
-          reason: "expired",
-        });
       const tenantId = payload.sub;
       const returnTo = safeReturnTo(payload.returnTo);
 
@@ -354,7 +354,7 @@ export const ssoRoutes = (options: SsoRoutesOptions) => {
         clientId: options.clientId!,
         clientSecret: options.clientSecret!,
         redirectUri: redirectUri(options.origin),
-        nonce: payload.nonce ?? "",
+        nonce: payload.nonce,
         oidc,
       });
 
@@ -389,7 +389,21 @@ export const ssoRoutes = (options: SsoRoutesOptions) => {
         });
 
       const user = resolved.user;
-      yield* ensureCredential(db, user.id);
+      const credentialFailure = yield* ensureCredential(db, user.id).pipe(
+        Effect.match({
+          onFailure: (error) => error,
+          onSuccess: () => undefined,
+        }),
+      );
+
+      if (credentialFailure) {
+        yield* Effect.logError("Azure SSO credential persistence failed", {
+          tag: credentialFailure._tag,
+          reason: credentialFailure.message,
+        });
+
+        return completionFailure(options.origin, "sign_in_failed", returnTo);
+      }
 
       const assertion = yield* signToken(options.authSecret!, {
         sub: user.id,

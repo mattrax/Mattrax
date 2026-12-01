@@ -13,8 +13,8 @@ import {
   Show,
   untrack,
 } from "solid-js";
-import { Badge } from "~/components/ui/badge";
-import { Button } from "~/components/ui/button";
+import { Badge } from "@mattrax/ui";
+import { Button } from "@mattrax/ui";
 import AdmxImportDialog from "~/components/mdm/admx-import";
 import CisTemplateDialog from "~/components/mdm/cis-template-dialog";
 import type { CisTemplateOutcome } from "~/components/mdm/cis-template-dialog";
@@ -26,7 +26,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "~/components/ui/dialog";
+} from "@mattrax/ui";
 import {
   ArrowLeft,
   Check,
@@ -41,8 +41,8 @@ import {
   ShieldCheck,
   TriangleAlert,
   X,
-} from "~/components/ui/icons";
-import { Input } from "~/components/ui/input";
+} from "~/components/ui/app-icons";
+import { Input } from "@mattrax/ui";
 import { useUnsavedChanges } from "~/lib/unsaved-changes";
 import {
   Sheet,
@@ -50,7 +50,7 @@ import {
   SheetDescription,
   SheetHeader,
   SheetTitle,
-} from "~/components/ui/sheet";
+} from "@mattrax/ui";
 import { authClient } from "~/lib/auth";
 import { chord, useCommands } from "~/lib/commands";
 import type { Command } from "~/lib/commands";
@@ -1609,10 +1609,12 @@ export default function PolicyDesigner(props: PolicyDesignerProps) {
             onClick={() => applyTemplate(template.keys)}
             class="w-full text-left disabled:cursor-not-allowed"
           >
-            <strong class="block text-xs font-semibold text-foreground">
+            <strong class="block text-xs font-semibold">
               {template.label}
             </strong>
-            <span class="mt-0.5 block text-xs text-muted-foreground">{template.description}</span>
+            <span class="mt-0.5 block text-xs text-primary-foreground/80">
+              {template.description}
+            </span>
             <span class="mt-2 inline-flex whitespace-nowrap rounded-full bg-brand-solid px-2 py-0.5 text-xs font-medium text-brand-foreground">
               Recommended
             </span>
@@ -1630,14 +1632,14 @@ export default function PolicyDesigner(props: PolicyDesignerProps) {
     >
       <span class="flex flex-wrap items-center gap-x-2 gap-y-1">
         <ShieldCheck class="size-4" />
-        <strong class="text-xs font-semibold text-foreground">
+        <strong class="text-xs font-semibold">
           Start from a CIS benchmark
         </strong>
         <Badge variant="outline" class="h-4">
           Template
         </Badge>
       </span>
-      <span class="mt-0.5 block text-xs text-muted-foreground">
+      <span class="mt-0.5 block text-xs text-primary-foreground/80">
         Review a benchmark's controls, see what each maps to, and apply only the ones you want.
       </span>
     </Button>
@@ -2090,7 +2092,7 @@ export default function PolicyDesigner(props: PolicyDesignerProps) {
                 onInput={(event) => setQuery(event.currentTarget.value)}
                 placeholder="Search settings…"
                 aria-label="Search settings"
-                class="h-8"
+                class="h-8 pl-8 pr-12"
               />
               <Show when={query()}>
                 <Button

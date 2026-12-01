@@ -1,5 +1,8 @@
 import { Match, Option, Schema } from "effect";
-import { DASHBOARD_REPORT_MAX_RECIPIENTS } from "@mattrax/enterprise-domain";
+import {
+  DASHBOARD_REPORT_MAX_RECIPIENTS,
+  DashboardWidgetConfig,
+} from "@mattrax/enterprise-domain";
 import type {
   DashboardQueryResponse,
   DashboardReportFormat,
@@ -204,20 +207,6 @@ export type ReportDocument = {
   readonly sections: ReadonlyArray<ReportSection>;
 };
 
-const WidgetConfig = Schema.Struct({
-  dataset: Schema.optional(Schema.Literals(["devices", "software", "users"])),
-  columns: Schema.optional(Schema.Array(Schema.String)),
-  label: Schema.optional(Schema.String),
-  markdown: Schema.optional(Schema.String),
-});
-
-type WidgetOptions = {
-  readonly dataset?: "devices" | "software" | "users";
-  readonly columns?: ReadonlyArray<string>;
-  readonly label?: string;
-  readonly markdown?: string;
-};
-
 type Column = { readonly id: string; readonly label: string };
 
 const DEVICE_COLUMNS: ReadonlyArray<Column> = [
@@ -348,8 +337,8 @@ export const buildReportDocument = (input: {
   readonly results: ReadonlyArray<DashboardQueryResponse>;
 }): ReportDocument => {
   const sections: ReportSection[] = input.widgets.map((widget, index) => {
-    const config: WidgetOptions = Option.getOrElse(
-      Schema.decodeUnknownOption(WidgetConfig)(widget.config),
+    const config: DashboardWidgetConfig = Option.getOrElse(
+      Schema.decodeUnknownOption(DashboardWidgetConfig)(widget.config),
       () => ({}),
     );
 

@@ -1,4 +1,6 @@
+import { DeviceId, base64ToArrayBuffer, openSecret, sealSecret } from "@mattrax/crypto";
 import { Cause, Effect, Option, Predicate, Schema } from "effect";
+import type { HttpClient } from "effect/http";
 import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
 import { DN } from "./ldapjs-dn.js";
 import {
@@ -7,7 +9,6 @@ import {
   windowsOsUpdatePolicyNodes,
   windowsRotationTerminalOutcome,
 } from "@mattrax/enterprise-domain";
-import { base64ToArrayBuffer, openSecret, sealSecret } from "@mattrax/crypto";
 import {
   certificateMaterialKey,
   loadCertificateMaterials,
@@ -43,7 +44,6 @@ import {
   windowsPolicyNodeHash,
   windowsPolicyRejectionDetail,
   windowsSyncMLData,
-  windowsSyncMLLocURI,
 } from "./windowsCommands.ts";
 import type { WindowsDeliveredPolicyNode, WindowsPolicyFailure } from "./windowsCommands.ts";
 import {
@@ -147,17 +147,6 @@ const withTokenService = <A, E>(
   }).pipe(Effect.provide(WindowsTokenServiceLive));
 
 const JsonArray = Schema.Array(Schema.Json);
-
-const StatusEntry = Schema.Struct({
-  cmdRef: Schema.optional(Schema.Json),
-  data: Schema.optional(Schema.Json),
-});
-
-const AlertEntry = Schema.Struct({
-  cmdRef: Schema.optional(Schema.Json),
-  data: Schema.optional(Schema.Json),
-  items: Schema.optional(Schema.Array(Schema.Json)),
-});
 
 type WindowsCommandPayload = { [key: string]: Schema.Json };
 
@@ -852,7 +841,7 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
     readonly userAgent?: string | null;
     /** How the device was identified: a bound certificate or an asserted id. */
     readonly attribution?: "bound" | "asserted";
-  }): Effect.Effect<boolean> =>
+  }): Effect.Effect<boolean, never, HttpClient.HttpClient> =>
     input.organizationId
       ? recordWindowsFailure(db, {
           organizationId: input.organizationId,
@@ -955,7 +944,7 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
     readonly cause: Cause.Cause<unknown>;
     readonly clientIp?: string | null;
     readonly userAgent?: string | null;
-  }): Effect.Effect<boolean> =>
+  }): Effect.Effect<boolean, never, HttpClient.HttpClient> =>
     Effect.gen(function* () {
       const details = failureDetails(input.cause);
 
@@ -978,7 +967,7 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
       });
     });
 
-  const newDeviceId = () => crypto.randomUUID().replaceAll("-", "").slice(0, 24);
+  const newDeviceId = () => DeviceId.make();
 
   const insertDevice = (input: {
     readonly id: string;
@@ -1092,7 +1081,11 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
   return {
     windowsDiscovery: (
       request: WindowsDiscoveryRequest,
-    ): Effect.Effect<WindowsDiscoveryResponse, UnknownDevice | InternalServerError> => {
+    ): Effect.Effect<
+      WindowsDiscoveryResponse,
+      UnknownDevice | InternalServerError,
+      HttpClient.HttpClient
+    > => {
       let attributableOrganizationId: string | null = null;
 
       let boundaryRecorded = false;
@@ -1199,7 +1192,11 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
     getWindowsEnrollmentPolicy: (
       authToken: string,
       context = {},
-    ): Effect.Effect<WindowsEnrollmentPolicy, UnknownDevice | InternalServerError> => {
+    ): Effect.Effect<
+      WindowsEnrollmentPolicy,
+      UnknownDevice | InternalServerError,
+      HttpClient.HttpClient
+    > => {
       let attributableOrganizationId: string | null = null;
       let reported = false;
 
@@ -1354,7 +1351,11 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
 
     windowsEnroll: (
       request: WindowsEnrollmentRequest,
-    ): Effect.Effect<WindowsEnrollmentResult, UnknownDevice | InternalServerError> => {
+    ): Effect.Effect<
+      WindowsEnrollmentResult,
+      UnknownDevice | InternalServerError,
+      HttpClient.HttpClient
+    > => {
       let attributableOrganizationId: string | null = null;
       let reported = false;
 
@@ -1872,7 +1873,11 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
     windowsManagementCheckin: (
       scope: WindowsManagementScope,
       checkinRequest: WindowsManagementRequest,
-    ): Effect.Effect<WindowsManagementResponse, UnknownDevice | InternalServerError> => {
+    ): Effect.Effect<
+      WindowsManagementResponse,
+      UnknownDevice | InternalServerError,
+      HttpClient.HttpClient
+    > => {
       let attributableOrganizationId: string | null = null;
       let reported = false;
 
@@ -2118,8 +2123,7 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
         };
 
         for (const status of checkinRequest.statuses) {
-          if (!Schema.is(StatusEntry)(status)) continue;
-          const commandId = Schema.is(Schema.String)(status.cmdRef) ? status.cmdRef : undefined;
+          const commandId = status.cmdRef;
 
           if (!commandId) continue;
 
@@ -2279,7 +2283,6 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
         // removed management locally. Any other alert that names a policy node
         // is recorded against that node so the failure is visible.
         for (const alert of checkinRequest.alerts) {
-          if (!Schema.is(AlertEntry)(alert)) continue;
           const data = windowsSyncMLData(alert.data)?.trim();
 
           if (!data) continue;
@@ -2289,7 +2292,12 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
             continue;
           }
 
-          const uri = (alert.items ?? []).map(windowsSyncMLLocURI).find(Boolean);
+          const uri = (alert.items ?? [])
+            .map(
+              (item) =>
+                (item.source?.locURI ?? "").trim() || (item.target?.locURI ?? "").trim(),
+            )
+            .find(Boolean);
           const row = uri ? replaceRowsByUri.get(uri) : undefined;
 
           if (!uri || !row) continue;
@@ -2374,12 +2382,7 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
         const resultCommandIds = new Set<string>();
 
         for (const entry of checkinRequest.results ?? []) {
-          const parsed = Schema.decodeUnknownOption(
-            Schema.Struct({ cmdRef: Schema.optional(Schema.Json) }),
-          )(entry);
-
-          if (Option.isNone(parsed)) continue;
-          const cmdRef = windowsSyncMLData(parsed.value.cmdRef);
+          const cmdRef = entry.cmdRef;
 
           if (cmdRef) {
             resultCommandIds.add(cmdRef);
@@ -3130,7 +3133,7 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
     windowsDeviceEvent: (
       scope: WindowsManagementScope,
       event: WindowsDeviceEvent,
-    ): Effect.Effect<void, UnknownDevice | InternalServerError> => {
+    ): Effect.Effect<void, UnknownDevice | InternalServerError, HttpClient.HttpClient> => {
       let attributableOrganizationId: string | null = null;
 
       let boundaryRecorded = false;
@@ -3406,7 +3409,7 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
      * SyncML body). Tenant attribution is best effort: an unattributable
      * request is dropped rather than guessed.
      */
-    windowsRecordFailure: (report: WindowsFailureReport): Effect.Effect<void> =>
+    windowsRecordFailure: (report: WindowsFailureReport): Effect.Effect<void, never, HttpClient.HttpClient> =>
       Effect.gen(function* () {
         const organizationId = yield* resolveOrganization({
           tenantToken: report.tenantToken,
@@ -3459,8 +3462,3 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
   };
 };
 
-/**
- * @deprecated Use {@link createWindowsBackend}. Kept as an alias for existing
- * external callers.
- */
-export const makeWindowsBackend = createWindowsBackend;

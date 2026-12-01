@@ -3,7 +3,14 @@ import { describe, expect, it } from "vitest";
 import { EnterpriseForbidden, EnterpriseUnauthorized } from "@mattrax/enterprise-domain";
 import { parsePlanLimits, planLimitsFor } from "@mattrax/enterprise-core";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
-import { makeDb, request, runEffect, schema } from "./helpers.js";
+import {
+  makeDb,
+  request,
+  runEffect,
+  schema,
+  makeTestR2,
+  makeTestEnterpriseConfig,
+} from "./helpers.js";
 
 /** Assert a service call rejected with the forbidden tag and message fragment. */
 const expectForbidden = async (run: Promise<unknown>, message?: string) => {
@@ -59,17 +66,19 @@ const makeContext = (planLimits = planConfig()) => {
     verifyEmailChange: () => Effect.succeed({ status: "ok" }),
   };
 
-  const service = createEnterpriseService({
-    db,
-    schema,
-    origin,
-    // SAFETY: this test never reaches R2; the service only stores the binding.
-    storage: {} as any,
-    // SAFETY: the fake only implements the auth methods these tests exercise.
-    auth: auth as any,
-    authSecret,
-    planLimits,
-  });
+  const service = createEnterpriseService(
+    makeTestEnterpriseConfig({
+      db,
+      schema,
+      origin,
+      // SAFETY: this test never reaches R2; the service only stores the binding.
+      r2: makeTestR2(),
+      // SAFETY: the fake only implements the auth methods these tests exercise.
+      auth: auth as any,
+      authSecret,
+      planLimits,
+    }),
+  );
 
   return { db, service, headers: { cookie: "mattrax_session=test" } };
 };
@@ -194,7 +203,7 @@ describe("enterprise service plan limits", () => {
 
     await expect(
       runEffect(service.createTenant(request(headers), { name: "Second", slug: "second" })),
-    ).resolves.toMatchObject({ id: expect.any(String) });
+    ).resolves.toMatchObject({ id: expect.stringMatching(/^tn_[0-9a-f]{24}$/) });
   });
 
   it("downgrades a canceled subscription to the default plan", async () => {

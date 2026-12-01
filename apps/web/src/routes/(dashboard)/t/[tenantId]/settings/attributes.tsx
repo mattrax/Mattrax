@@ -1,3 +1,4 @@
+import { ScriptId } from "@mattrax/crypto";
 import { useParams } from "@solidjs/router";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
@@ -10,16 +11,18 @@ import type {
   DeviceAttributeImportResult,
 } from "@mattrax/enterprise-domain/client";
 import { ErrorText, Field, Panel, QueryError } from "~/components/mdm/common";
-import { Button } from "~/components/ui/button";
+import { Button } from "@mattrax/ui";
 import { Checkbox } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
-import { Input } from "~/components/ui/input";
+import { Input } from "@mattrax/ui";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
+import { responseFailure } from "~/components/settings/http-failure";
+import { downloadBlob } from "~/lib/download";
 import {
   optimisticallyRemoveCollectionItems,
   optimisticallyUpdateCollection,
 } from "~/lib/optimistic";
-import { preloadPage } from "~/lib/page-data";
+import { preloadSettingsPage } from "~/components/settings/preload";
 import { queryClient } from "~/lib/query-client";
 import { ReadOnlyNotice, useCan } from "~/lib/permissions";
 
@@ -99,7 +102,7 @@ const bindingOf = (draft: Draft) =>
   draft.source === "script"
     ? {
         source: draft.source,
-        scriptId: draft.scriptId || null,
+        scriptId: draft.scriptId ? ScriptId.fromParam(draft.scriptId) : null,
         scriptOutputKey: draft.scriptOutputKey.trim() || null,
       }
     : { source: draft.source, scriptId: null, scriptOutputKey: null };
@@ -113,11 +116,19 @@ const optionsOf = (draft: Draft) =>
     : undefined;
 
 export const route = {
-  preload: ({ params, intent }: RoutePreloadFuncArgs) => {
-    if (intent === "initial") return;
+  preload: (args: RoutePreloadFuncArgs) => {
+    const { tenantId } = args.params;
 
-    return preloadPage([
-      () => queryClient.ensureQueryData(enterpriseQueries.attributes(params.tenantId)),
+    return preloadSettingsPage(args, [
+      {
+        permission: "devices.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.attributes(tenantId)),
+      },
+      {
+        // The always-rendered attribute form offers script-backed sources.
+        permission: "scripts.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.scripts(tenantId)),
+      },
     ]);
   },
 };
@@ -146,6 +157,10 @@ export default function AttributeSettingsPage() {
     updated: number;
     failed: number;
   } | null>(null);
+
+  const [exportingDevices, setExportingDevices] = createSignal(false);
+  const [exportDevicesError, setExportDevicesError] = createSignal<unknown>();
+  const [exportTruncated, setExportTruncated] = createSignal(false);
 
   const invalidate = async () => {
     await qc.invalidateQueries({ queryKey: enterpriseKeys.attributes(params.tenantId) });
@@ -244,6 +259,7 @@ export default function AttributeSettingsPage() {
   }));
 
   const remove = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: (id: string) => enterprise.deleteAttribute(params.tenantId, id),
     onMutate: async (id) =>
       optimisticallyRemoveCollectionItems(qc, enterpriseKeys.attributes(params.tenantId), "rows", [
@@ -276,6 +292,31 @@ export default function AttributeSettingsPage() {
     setCsv(await file.text());
     setImportResults(null);
     setImportSummary(null);
+  };
+
+  const exportDevices = async () => {
+    setExportingDevices(true);
+    setExportDevicesError(undefined);
+    setExportTruncated(false);
+
+    try {
+      // The helper resolves the tenant slug to its API id and keeps the
+      // truncation header available.
+      const response = await enterprise.exportDevicesDownload(params.tenantId);
+
+      if (!response.ok) throw await responseFailure(response, `Export failed (${response.status})`);
+
+      const csv = await response.text();
+      setExportTruncated(response.headers.get("X-Export-Truncated") === "true");
+      downloadBlob(
+        new Blob([csv], { type: "text/csv;charset=utf-8" }),
+        `devices-${new Date().toISOString().slice(0, 10)}.csv`,
+      );
+    } catch (error) {
+      setExportDevicesError(error);
+    } finally {
+      setExportingDevices(false);
+    }
   };
 
   return (
@@ -530,8 +571,8 @@ export default function AttributeSettingsPage() {
       </Panel>
 
       <Panel
-        title="Import device values"
-        description="CSV with a serial column and one attribute:<key> column per attribute. Empty cells clear the value; values are validated before they are written."
+        title="Import and export device CSVs"
+        description="Import a CSV with a serial column and one attribute:<key> column per attribute. Export downloads every device with its current attributes. Empty import cells clear the value; values are validated before they are written."
       >
         <div class="space-y-3">
           <div class="space-y-1.5">
@@ -565,10 +606,31 @@ export default function AttributeSettingsPage() {
             >
               {importValues.isPending ? "Importing…" : "Import values"}
             </Button>
-            <Button as="a" variant="outline" href={`/t/${params.tenantId}/devices`}>
-              Export from Devices
+            <Button
+              variant="outline"
+              disabled={!can("devices.read") || exportingDevices()}
+              onClick={() => void exportDevices()}
+            >
+              {exportingDevices() ? "Exporting…" : "Export devices"}
             </Button>
           </div>
+          <Show when={exportDevicesError()}>
+            <ErrorText error={exportDevicesError()} />
+          </Show>
+          <Show when={exportTruncated()}>
+            <div
+              role="status"
+              class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-warning/25 bg-warning/[0.07] px-3.5 py-2.5 text-xs text-warning-foreground"
+            >
+              <span>
+                The export is capped at {10_000} devices and was truncated. Use the API's device
+                filters to export a narrower set.
+              </span>
+              <Button variant="ghost" size="xs" onClick={() => setExportTruncated(false)}>
+                Dismiss
+              </Button>
+            </div>
+          </Show>
           <Show when={importSummary()}>
             {(summary) => (
               <p class="text-xs text-muted-foreground">

@@ -1,3 +1,4 @@
+import { PolicyId } from "@mattrax/crypto";
 import { Option, Schema } from "effect";
 
 /**
@@ -690,7 +691,7 @@ export const DeviceWindowsLapsInfo = Schema.Struct({
   retrievable: Schema.Boolean,
   backupDirectory: Schema.optional(Schema.NullOr(WindowsLapsBackupDirectory)),
   accountName: Schema.optional(Schema.NullOr(Schema.String)),
-  policyId: Schema.optional(Schema.NullOr(Schema.String)),
+  policyId: Schema.optional(Schema.NullOr(PolicyId.schema)),
   passwordBackedUpAt: Schema.optional(Schema.NullOr(Schema.String)),
   passwordRefreshAt: Schema.optional(Schema.NullOr(Schema.String)),
   passwordExpiresAt: Schema.optional(Schema.NullOr(Schema.String)),

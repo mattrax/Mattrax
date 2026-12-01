@@ -16,8 +16,6 @@
     "@mattrax/crypto": "workspace:*",
     "@mattrax/directory-sync": "workspace:*",
     "@mattrax/dm-android": "workspace:*",
-    "@mattrax/dm-apple": "workspace:*",
-    "@mattrax/effect-stripe": "workspace:*",
     "@mattrax/email": "workspace:*",
     "@mattrax/enterprise-billing": "workspace:*",
     "@mattrax/enterprise-core": "workspace:*",

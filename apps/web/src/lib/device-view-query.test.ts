@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { deviceFilterConditions, staleDaysValue } from "./device-view-query";
+import {
+  DEVICE_LIST_DEFAULT_PAGE_SIZE,
+  deviceFilterConditions,
+  deviceSearchQueryFromParams,
+  staleDaysValue,
+} from "./device-view-query";
 
 const filterState = {
   status: "",
@@ -33,6 +38,88 @@ describe("device view filters", () => {
         values: ["2026-01-01T00:00:00.000Z"],
       },
     ]);
+  });
+});
+
+describe("device search preload key", () => {
+  it("matches the default device table request", () => {
+    expect(deviceSearchQueryFromParams({})).toEqual({
+      q: undefined,
+      query: undefined,
+      status: undefined,
+      proto: undefined,
+      groupId: undefined,
+      staleDays: undefined,
+      health: undefined,
+      push: undefined,
+      lostMode: undefined,
+      localAccount: undefined,
+      setup: undefined,
+      notSeenSince: undefined,
+      activation: undefined,
+      attributes: undefined,
+      sort: "name",
+      direction: "asc",
+      limit: DEVICE_LIST_DEFAULT_PAGE_SIZE,
+      offset: 0,
+    });
+  });
+
+  it("keeps the filters and paging a deep link carries", () => {
+    expect(
+      deviceSearchQueryFromParams({
+        q: "alice",
+        health: "missing",
+        groupId: "group-1",
+        staleDays: "30",
+        attributeKey: "cost_centre",
+        attributeValue: "EMEA",
+        page: "3",
+        pageSize: "25",
+        sort: "lastSeenAt",
+        direction: "desc",
+      }),
+    ).toMatchObject({
+      q: "alice",
+      health: "missing",
+      groupId: "group-1",
+      staleDays: 30,
+      attributes: '{"cost_centre":"EMEA"}',
+      sort: "lastSeenAt",
+      direction: "desc",
+      limit: 25,
+      offset: 50,
+    });
+  });
+
+  it("ignores presentation-only parameters that do not change the query", () => {
+    const key = deviceSearchQueryFromParams({
+      columns: "name,status",
+      view: "my-view",
+      import: "1",
+    });
+
+    expect(key).not.toHaveProperty("columns");
+    expect(key).not.toHaveProperty("view");
+    expect(key).not.toHaveProperty("import");
+    expect(key.limit).toBe(DEVICE_LIST_DEFAULT_PAGE_SIZE);
+    expect(key.offset).toBe(0);
+  });
+
+  it("falls back to the first page when paging values are out of range", () => {
+    expect(deviceSearchQueryFromParams({ page: "0", pageSize: "999" })).toMatchObject({
+      limit: DEVICE_LIST_DEFAULT_PAGE_SIZE,
+      offset: 0,
+    });
+  });
+
+  it("drops empty group and timestamp filters instead of warming a dead key", () => {
+    expect(
+      deviceSearchQueryFromParams({ groupId: "", notSeenSince: "" }),
+    ).toMatchObject({
+      groupId: undefined,
+      notSeenSince: undefined,
+    });
   });
 });
 

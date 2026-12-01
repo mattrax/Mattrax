@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Context, Data, Effect, Layer, Option, Schedule } from "effect";
 import { verifyEmailToken } from "email-verification-api";
 import type { VerifyEmailTokenInput } from "email-verification-api";
 
@@ -59,47 +59,111 @@ export const registrationAudience = (
 export const registrationTokenAttempted = (proof: RegistrationEmailProof): boolean =>
   Boolean(proof.token && proof.nonce && proof.sessionNonce === proof.nonce);
 
+/** A verifier that never answers must not hold the sign-up button open. */
+export const REGISTRATION_VERIFICATION_TIMEOUT_MS = 10_000;
+
+/** One retry covers a transient issuer/network blip without stalling sign-up. */
+export const REGISTRATION_VERIFICATION_RETRY_ATTEMPTS = 1;
+
+const REGISTRATION_VERIFICATION_RETRY_BASE_DELAY_MS = 100;
+
+/** The verifier port failed, stalled, or returned an unusable result. */
+export class RegistrationTokenVerificationError extends Data.TaggedError(
+  "RegistrationTokenVerificationError",
+)<{
+  readonly reason: "timeout" | "unavailable";
+  readonly message: string;
+  readonly cause?: unknown;
+}> {}
+
 /**
- * Verify a browser token. Every failure — absent input, binding mismatch, an
- * invalid token, a timeout, an unreachable issuer — is `false` so the code
- * flow always remains available.
+ * Verify a browser token through the Effect context. A missing binding is
+ * `false`; the issuer is only contacted for a complete token/nonce pair.
+ * A verifier timeout or failure is a typed `RegistrationTokenVerificationError`
+ * that the sign-up handler logs before falling back to the emailed code.
  *
- * `verify` is injectable so the handler's verified/absent/invalid paths can be
- * unit-tested without issuer or DNS traffic.
+ * The live verifier talks to the real issuer; tests provide a fake with
+ * `Effect.provideService(RegistrationTokenVerifier, ...)` rather than mocking
+ * the issuer module.
  */
-export type RegistrationTokenVerifier = (
-  input: VerifyEmailTokenInput,
-) => Promise<{ readonly ok: boolean }>;
+export class RegistrationTokenVerifier extends Context.Service<
+  RegistrationTokenVerifier,
+  RegistrationTokenVerifier.Service
+>()("@mattrax/enterprise-api/RegistrationTokenVerifier") {}
+
+export namespace RegistrationTokenVerifier {
+  export interface Service {
+    readonly verify: (
+      input: VerifyEmailTokenInput,
+    ) => Effect.Effect<{ readonly ok: boolean }, RegistrationTokenVerificationError>;
+  }
+
+  export const liveService = RegistrationTokenVerifier.of({
+    verify: (input) =>
+      Effect.tryPromise({
+        try: () => verifyEmailToken(input),
+        catch: (cause) =>
+          new RegistrationTokenVerificationError({
+            reason: "unavailable",
+            message: "The email verification issuer could not be reached.",
+            cause,
+          }),
+      }),
+  });
+
+  export const live = Layer.succeed(RegistrationTokenVerifier, liveService);
+}
 
 export const proveRegistrationEmail = (
   proof: RegistrationEmailProof,
-  verify: RegistrationTokenVerifier = verifyEmailToken,
-): Effect.Effect<boolean> => {
+  options: { readonly timeoutMs?: number; readonly retryAttempts?: number } = {},
+): Effect.Effect<boolean, RegistrationTokenVerificationError> => {
   if (!registrationTokenAttempted(proof) || !proof.token || !proof.nonce)
     return Effect.succeed(false);
 
-  return Effect.tryPromise(() =>
-    verify({
-      email: proof.email,
-      token: proof.token!,
-      nonce: proof.nonce!,
-      audience: proof.audience,
-      // The person is waiting on the sign-up button; never let issuer or DNS
-      // trouble stall it beyond an interactive budget.
-      timeoutMs: 10_000,
-      timeouts: {
-        resolveTxtMs: 2_000,
-        resolveHostMs: 2_000,
-        metadataFetchMs: 4_000,
-        jwksFetchMs: 4_000,
-      },
-    }),
-  ).pipe(
+  return Effect.gen(function* () {
+    // Deployments without an explicit layer keep the real issuer, so adding
+    // this port never changes production behaviour.
+    const provided = yield* Effect.serviceOption(RegistrationTokenVerifier);
+    const verifier = Option.getOrElse(provided, () => RegistrationTokenVerifier.liveService);
+    const timeoutMs = options.timeoutMs ?? REGISTRATION_VERIFICATION_TIMEOUT_MS;
+
+    const result = yield* verifier
+      .verify({
+        email: proof.email,
+        token: proof.token!,
+        nonce: proof.nonce!,
+        audience: proof.audience,
+        // The person is waiting on the sign-up button; never let issuer or DNS
+        // trouble stall it beyond an interactive budget.
+        timeoutMs,
+        timeouts: {
+          resolveTxtMs: 2_000,
+          resolveHostMs: 2_000,
+          metadataFetchMs: 4_000,
+          jwksFetchMs: 4_000,
+        },
+      })
+      .pipe(
+        Effect.retry({
+          schedule: Schedule.exponential(REGISTRATION_VERIFICATION_RETRY_BASE_DELAY_MS),
+          times: options.retryAttempts ?? REGISTRATION_VERIFICATION_RETRY_ATTEMPTS,
+        }),
+        Effect.timeoutOrElse({
+          duration: timeoutMs,
+          orElse: () =>
+            Effect.fail(
+              new RegistrationTokenVerificationError({
+                reason: "timeout",
+                message: `The email verification issuer did not answer within ${timeoutMs}ms.`,
+                cause: new Error("email verification timed out"),
+              }),
+            ),
+        }),
+      );
+
     // The library's success is a discriminated `{ ok: true, value }` result;
     // anything else (including a shape from a future version) is not proof.
-    Effect.map((result) => result.ok === true),
-    // A rejected promise (for example a DNS implementation missing on an
-    // unusual runtime) is a failed verification, never a failed sign-up.
-    Effect.catch(() => Effect.succeed(false)),
-  );
+    return result.ok === true;
+  });
 };

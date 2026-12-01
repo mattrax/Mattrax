@@ -1,3 +1,4 @@
+import { DeviceId, ExecutionId, GroupId } from "@mattrax/crypto";
 import { describe, expect, it } from "vitest";
 import { Effect } from "effect";
 import {
@@ -26,7 +27,14 @@ import {
 } from "@mattrax/enterprise-backend";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
 import { permissionForMethod } from "@mattrax/enterprise-identity";
-import { makeDb, request, runEffect, schema } from "./helpers.js";
+import {
+  makeDb,
+  makeTestEnterpriseConfig,
+  makeTestR2,
+  request,
+  runEffect,
+  schema,
+} from "./helpers.js";
 
 const now = new Date("2026-11-16T12:00:00.000Z");
 
@@ -97,8 +105,8 @@ const seed = async (
     account: [user],
     organization: [{ ...organization, scriptsEnabled: options.scriptsEnabled ?? true }],
     device: [
-      device("device-1"),
-      device("device-2", { proto: "win" }),
+      device("dv_device-1"),
+      device("dv_device-2", { proto: "win" }),
       device("device-3", { status: "unenrolled" }),
       device("device-4", { proto: "android" }),
     ],
@@ -203,15 +211,20 @@ describe("assignments", () => {
     const db = await seed();
     const { id } = await create(db);
 
-    db.store.enterprise_group.push({ id: "group-1", organizationId: orgId, name: "Macs" });
-    db.store.group_device.push({ groupId: "group-1", deviceId: "device-1", source: "manual" });
+    db.store.enterprise_group.push({ id: "gr_group-1", organizationId: orgId, name: "Macs" });
+    db.store.group_device.push({ groupId: "gr_group-1", deviceId: "dv_device-1", source: "manual" });
 
     const result = await runEffect(
       patchScriptAssignments(
         db,
         orgId,
         id,
-        { assign: { devices: ["device-2"], groups: ["group-1"] } },
+        {
+          assign: {
+            devices: [DeviceId.fromParam("dv_device-2")],
+            groups: [GroupId.fromParam("gr_group-1")],
+          },
+        },
         now,
       ),
     );
@@ -220,19 +233,19 @@ describe("assignments", () => {
 
     const assigned = await runEffect(scriptAssignedDeviceIds(db, orgId, id));
 
-    expect(assigned.map((row) => row.id).sort()).toEqual(["device-1", "device-2"]);
+    expect(assigned.map((row) => row.id).sort()).toEqual(["dv_device-1", "dv_device-2"]);
 
     const assignments = await runEffect(getScriptAssignments(db, orgId, id));
 
-    expect(assignments?.devices.map((row) => row.id)).toEqual(["device-2"]);
-    expect(assignments?.groups.map((row) => row.id)).toEqual(["group-1"]);
+    expect(assignments?.devices.map((row) => row.id)).toEqual(["dv_device-2"]);
+    expect(assignments?.groups.map((row) => row.id)).toEqual(["gr_group-1"]);
 
     await runEffect(
-      patchScriptAssignments(db, orgId, id, { unassign: { groups: ["group-1"] } }, now),
+      patchScriptAssignments(db, orgId, id, { unassign: { groups: [GroupId.fromParam("gr_group-1")] } }, now),
     );
 
     expect((await runEffect(scriptAssignedDeviceIds(db, orgId, id))).map((row) => row.id)).toEqual([
-      "device-2",
+      "dv_device-2",
     ]);
   });
 
@@ -240,10 +253,10 @@ describe("assignments", () => {
     const db = await seed();
     const { id } = await create(db);
 
-    db.store.device.push(device("other-device", { organizationId: otherOrgId }));
+    db.store.device.push(device("dv_other-device", { organizationId: otherOrgId }));
 
     const result = await runEffect(
-      patchScriptAssignments(db, orgId, id, { assign: { devices: ["other-device"] } }, now),
+      patchScriptAssignments(db, orgId, id, { assign: { devices: [DeviceId.fromParam("dv_other-device")] } }, now),
     );
 
     expect(result).toMatchObject({ problem: "One or more devices do not belong to this tenant" });
@@ -256,7 +269,7 @@ describe("run queue", () => {
   it("queues a manual run once and returns the existing execution on a retry", async () => {
     const db = await seed();
     const { id } = await create(db);
-    const deviceRow = db.store.device.find((row: any) => row.id === "device-1");
+    const deviceRow = db.store.device.find((row: any) => row.id === "dv_device-1");
 
     const first = await runEffect(
       queueScriptRun(db, orgId, scriptRow(db, id), deviceRow, user.id, now),
@@ -274,7 +287,7 @@ describe("run queue", () => {
   it("expires a stale queued run so a fresh one can be queued", async () => {
     const db = await seed();
     const { id } = await create(db);
-    const deviceRow = db.store.device.find((row: any) => row.id === "device-1");
+    const deviceRow = db.store.device.find((row: any) => row.id === "dv_device-1");
 
     const first = await runEffect(
       queueScriptRun(db, orgId, scriptRow(db, id), deviceRow, user.id, now),
@@ -335,12 +348,12 @@ describe("run queue", () => {
       scriptId: id,
       organizationId: orgId,
       targetType: "device",
-      targetId: "device-1",
+      targetId: "dv_device-1",
       createdAt: now,
     });
 
     const result = await runEffect(
-      runScript(db, orgId, scriptRow(db, id), { devices: ["device-2"] }, user.id, now),
+      runScript(db, orgId, scriptRow(db, id), { devices: ["dv_device-2"] }, user.id, now),
     );
 
     expect(result.targets).toEqual([]);
@@ -356,7 +369,7 @@ describe("agent sync and result ingestion", () => {
       scriptId: id,
       organizationId: orgId,
       targetType: "device",
-      targetId: "device-1",
+      targetId: "dv_device-1",
       createdAt: now,
     });
 
@@ -365,13 +378,13 @@ describe("agent sync and result ingestion", () => {
         db,
         orgId,
         db.store.script.find((row: any) => row.id === id),
-        db.store.device.find((row: any) => row.id === "device-1"),
+        db.store.device.find((row: any) => row.id === "dv_device-1"),
         user.id,
         now,
       ),
     );
 
-    const sync = await runEffect(scriptAgentSync(db, orgId, "device-1", now));
+    const sync = await runEffect(scriptAgentSync(db, orgId, "dv_device-1", now));
 
     expect(sync.scripts).toHaveLength(1);
     expect(sync.scripts[0]?.runId).toBe(queued.target.executionId);
@@ -382,9 +395,9 @@ describe("agent sync and result ingestion", () => {
     const result = await runEffect(
       recordScriptAgentResult(
         db,
-        { id: "device-1", organizationId: orgId },
+        { id: "dv_device-1", organizationId: orgId },
         {
-          runId: queued.target.executionId,
+          runId: ExecutionId.fromParam(queued.target.executionId),
           scriptId: id,
           trigger: "manual",
           exitCode: 0,
@@ -409,7 +422,7 @@ describe("agent sync and result ingestion", () => {
     expect(row.stdout).not.toContain("secret-value");
 
     const audit = db.store.audit_log.find(
-      (entry: any) => entry.action === "script.run_completed" && entry.targetId === "device-1",
+      (entry: any) => entry.action === "script.run_completed" && entry.targetId === "dv_device-1",
     );
 
     expect(audit).toMatchObject({ targetType: "device" });
@@ -418,9 +431,9 @@ describe("agent sync and result ingestion", () => {
     const duplicate = await runEffect(
       recordScriptAgentResult(
         db,
-        { id: "device-1", organizationId: orgId },
+        { id: "dv_device-1", organizationId: orgId },
         {
-          runId: queued.target.executionId,
+          runId: ExecutionId.fromParam(queued.target.executionId),
           scriptId: id,
           trigger: "manual",
           exitCode: 0,
@@ -445,16 +458,16 @@ describe("agent sync and result ingestion", () => {
       scriptId: id,
       organizationId: orgId,
       targetType: "device",
-      targetId: "device-1",
+      targetId: "dv_device-1",
       createdAt: now,
     });
 
     const result = await runEffect(
       recordScriptAgentResult(
         db,
-        { id: "device-1", organizationId: orgId },
+        { id: "dv_device-1", organizationId: orgId },
         {
-          runId: "install-abc",
+          runId: ExecutionId.fromParam("exe_install-abc"),
           scriptId: id,
           trigger: "install",
           exitCode: 1,
@@ -480,9 +493,9 @@ describe("agent sync and result ingestion", () => {
     const result = await runEffect(
       recordScriptAgentResult(
         db,
-        { id: "device-1", organizationId: orgId },
+        { id: "dv_device-1", organizationId: orgId },
         {
-          runId: "forged-run",
+          runId: ExecutionId.fromParam("exe_forged-run"),
           scriptId: id,
           trigger: "interval",
           exitCode: 0,
@@ -507,8 +520,8 @@ describe("agent sync and result ingestion", () => {
     const wrongTenant = await runEffect(
       recordScriptAgentResult(
         db,
-        { id: "device-1", organizationId: otherOrgId },
-        { runId: "x", scriptId: id, trigger: "manual", exitCode: 0, stdout: "", stderr: "" },
+        { id: "dv_device-1", organizationId: otherOrgId },
+        { runId: ExecutionId.fromParam("exe_x"), scriptId: id, trigger: "manual", exitCode: 0, stdout: "", stderr: "" },
         now,
       ),
     );
@@ -521,8 +534,8 @@ describe("agent sync and result ingestion", () => {
       await runEffect(
         recordScriptAgentResult(
           db,
-          { id: "device-1", organizationId: orgId },
-          { runId: "y", scriptId: id, trigger: "manual", exitCode: 0, stdout: "", stderr: "" },
+          { id: "dv_device-1", organizationId: orgId },
+          { runId: ExecutionId.fromParam("exe_y"), scriptId: id, trigger: "manual", exitCode: 0, stdout: "", stderr: "" },
           now,
         ),
       ),
@@ -534,7 +547,7 @@ describe("agent sync and result ingestion", () => {
 
     db.store.organization[0].scriptsEnabled = false;
 
-    expect(await runEffect(scriptAgentSync(db, orgId, "device-1", now))).toEqual({ scripts: [] });
+    expect(await runEffect(scriptAgentSync(db, orgId, "dv_device-1", now))).toEqual({ scripts: [] });
   });
 });
 
@@ -548,7 +561,7 @@ describe("execution history and retention", () => {
         id: "run-1",
         organizationId: orgId,
         scriptId: id,
-        deviceId: "device-1",
+        deviceId: "dv_device-1",
         triggerType: "manual",
         status: "succeeded",
         stdout: "hello",
@@ -562,7 +575,7 @@ describe("execution history and retention", () => {
         id: "run-2",
         organizationId: orgId,
         scriptId: id,
-        deviceId: "device-2",
+        deviceId: "dv_device-2",
         triggerType: "manual",
         status: "failed",
         stdout: "",
@@ -578,7 +591,7 @@ describe("execution history and retention", () => {
 
     expect(all.executions.map((run) => run.id)).toEqual(["run-2", "run-1"]);
 
-    const filtered = await runEffect(listScriptExecutions(db, orgId, id, { deviceId: "device-1" }));
+    const filtered = await runEffect(listScriptExecutions(db, orgId, id, { deviceId: "dv_device-1" }));
 
     expect(filtered.executions.map((run) => run.id)).toEqual(["run-1"]);
     expect(filtered.executions[0]?.stdout).toBe("hello");
@@ -593,7 +606,7 @@ describe("execution history and retention", () => {
         id: "queued",
         organizationId: orgId,
         scriptId: id,
-        deviceId: "device-1",
+        deviceId: "dv_device-1",
         triggerType: "manual",
         status: "queued",
         expiresAt: new Date(now.getTime() - 1),
@@ -604,7 +617,7 @@ describe("execution history and retention", () => {
         id: "old",
         organizationId: orgId,
         scriptId: id,
-        deviceId: "device-1",
+        deviceId: "dv_device-1",
         triggerType: "manual",
         status: "succeeded",
         createdAt: new Date(now.getTime() - 31 * 24 * 60 * 60 * 1000),
@@ -632,17 +645,39 @@ describe("effect import", () => {
 });
 
 describe("handler enforcement", () => {
-  const context = async (options: { stepUp: boolean; role?: string; scriptsEnabled?: boolean }) => {
+  const context = async (options: {
+    stepUp: boolean;
+    role?: string;
+    scriptsEnabled?: boolean;
+    customRolePermissions?: ReadonlyArray<string>;
+  }) => {
+    const customRoleId = options.customRolePermissions ? "role-script-reader" : null;
     const db = makeDb({
       account: [user],
       organization: [{ ...organization, scriptsEnabled: options.scriptsEnabled ?? true }],
+      ...(options.customRolePermissions
+        ? {
+            tenantRole: [
+              {
+                id: "role-script-reader",
+                organizationId: orgId,
+                name: "Script reader",
+                description: null,
+                permissions: options.customRolePermissions,
+                createdByAccountId: user.id,
+                createdAt: now,
+                updatedAt: now,
+              },
+            ],
+          }
+        : {}),
       member: [
         {
           id: "member-1",
           organizationId: orgId,
           accountId: user.id,
           role: options.role ?? "owner",
-          customRoleId: null,
+          customRoleId,
           createdAt: now,
           updatedAt: now,
         },
@@ -668,16 +703,18 @@ describe("handler enforcement", () => {
       verifyEmailChange: () => Effect.succeed({ status: "ok" }),
     };
 
-    const service = createEnterpriseService({
-      db,
-      schema,
-      origin: "https://enterprise.test",
-      // SAFETY: no script path touches R2; the service only stores the binding.
-      storage: {} as never,
-      // SAFETY: the fake implements only the auth methods these handlers use.
-      auth: auth as never,
-      authSecret: "script-test-secret",
-    });
+    const service = createEnterpriseService(
+      makeTestEnterpriseConfig({
+        db,
+        schema,
+        origin: "https://enterprise.test",
+        // SAFETY: no script path touches R2; the service only stores the binding.
+        r2: makeTestR2(),
+        // SAFETY: the fake implements only the auth methods these handlers use.
+        auth: auth as never,
+        authSecret: "script-test-secret",
+      }),
+    );
 
     return { db, service, headers: { cookie: "mattrax_session=test" } };
   };
@@ -763,6 +800,32 @@ describe("handler enforcement", () => {
     expect(listed.canRun).toBe(true);
   });
 
+  it("lists every tenant script for a permission-only custom role", async () => {
+    // #1019 removed scope tags. A delegated reader used to be post-filtered to
+    // the scripts carrying one of their tags; the list is now governed by the
+    // role's permission alone, so every script in the tenant is returned.
+    const { db, service, headers } = await context({
+      stepUp: true,
+      customRolePermissions: ["scripts.read"],
+    });
+
+    const first = await runEffect(
+      createScript(db, orgId, user.id, { ...scriptValues, name: "First script" }, now),
+    );
+    const second = await runEffect(
+      createScript(db, orgId, user.id, { ...scriptValues, name: "Second script" }, now),
+    );
+
+    if (!("id" in first) || !("id" in second)) throw new Error("Failed to seed scripts");
+
+    const listed = await runEffect(service.listScripts(request(headers), orgId));
+
+    expect(listed.scripts.map((script) => script.name).sort()).toEqual([
+      "First script",
+      "Second script",
+    ]);
+  });
+
   it("denies a read-only member and an outsider", async () => {
     const readOnly = await context({ stepUp: true, role: "member" });
     const { id } = await create(readOnly.db);
@@ -777,18 +840,20 @@ describe("handler enforcement", () => {
 
     const outsider = makeDb({ account: [user], organization: [organization] });
 
-    const service = createEnterpriseService({
-      db: outsider,
-      schema,
-      origin: "https://enterprise.test",
-      // SAFETY: the outsider path fails in auth before any storage call.
-      storage: {} as never,
-      // SAFETY: only requireUser is reached for an unauthenticated caller.
-      auth: {
-        requireUser: () => Effect.fail(new EnterpriseUnauthorized({ message: "no" })),
-      } as never,
-      authSecret: "script-test-secret",
-    });
+    const service = createEnterpriseService(
+      makeTestEnterpriseConfig({
+        db: outsider,
+        schema,
+        origin: "https://enterprise.test",
+        // SAFETY: the outsider path fails in auth before any storage call.
+        r2: makeTestR2(),
+        // SAFETY: only requireUser is reached for an unauthenticated caller.
+        auth: {
+          requireUser: () => Effect.fail(new EnterpriseUnauthorized({ message: "no" })),
+        } as never,
+        authSecret: "script-test-secret",
+      }),
+    );
 
     const denied = await runEffect(
       service

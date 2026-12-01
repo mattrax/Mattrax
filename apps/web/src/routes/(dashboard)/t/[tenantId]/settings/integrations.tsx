@@ -20,8 +20,10 @@ import type {
 import { Checkbox, FilterBar } from "@mattrax/ui";
 import type { FilterCondition, FilterField } from "@mattrax/ui";
 import { ErrorText, Field, Panel, QueryError } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import SectionTabs from "~/components/settings/section-tabs";
-import { Button } from "~/components/ui/button";
+import { copyToClipboard } from "~/components/toast";
+import { Button } from "@mattrax/ui";
 import {
   Dialog,
   DialogContent,
@@ -29,16 +31,16 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "~/components/ui/dialog";
-import { Input } from "~/components/ui/input";
-import { CheckCircle2, CircleAlert, Plus, RotateCcw } from "~/components/ui/icons";
+} from "@mattrax/ui";
+import { Input } from "@mattrax/ui";
+import { CheckCircle2, CircleAlert, Plus, RotateCcw } from "~/components/ui/app-icons";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
 import {
   optimisticallyRemoveCollectionItems,
   optimisticallyUpdateCollection,
 } from "~/lib/optimistic";
-import { preloadPage } from "~/lib/page-data";
+import { preloadSettingsPage } from "~/components/settings/preload";
 import { queryClient } from "~/lib/query-client";
 import { useCan } from "~/lib/permissions";
 import { cn } from "~/lib/utils";
@@ -64,12 +66,37 @@ function settledQueryData<T>(query: {
  */
 
 export const route = {
-  preload: ({ params, intent }: RoutePreloadFuncArgs) => {
-    if (intent === "initial") return;
+  preload: (args: RoutePreloadFuncArgs) => {
+    const { tenantId } = args.params;
+    const view = args.location.query.view;
+    const deliveries = (Array.isArray(view) ? view[0] : view) === "deliveries";
 
-    return preloadPage([
-      () => queryClient.ensureQueryData(enterpriseQueries.webhooks(params.tenantId)),
-      () => queryClient.ensureQueryData(enterpriseQueries.tenant(params.tenantId)),
+    return preloadSettingsPage(args, [
+      {
+        permission: "webhooks.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.webhooks(tenantId)),
+      },
+      ...(deliveries
+        ? [
+            {
+              permission: "webhooks.read" as const,
+              // The deliveries panel selects the first endpoint after mount;
+              // warm that history once the endpoint list settles.
+              load: async () => {
+                const webhooks = await queryClient.ensureQueryData(
+                  enterpriseQueries.webhooks(tenantId),
+                );
+                const endpoint = webhooks.endpoints[0];
+
+                if (!endpoint) return;
+
+                await queryClient.ensureQueryData(
+                  enterpriseQueries.webhookDeliveries(tenantId, endpoint.id, {}),
+                );
+              },
+            },
+          ]
+        : []),
     ]);
   },
 };
@@ -492,9 +519,7 @@ export default function IntegrationsSettingsPage() {
                     <div class="rounded-lg border border-border bg-surface p-4">
                       <div class="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
                         <div class="min-w-0 space-y-1.5">
-                          <p class="break-all font-mono text-xs text-foreground">
-                            {endpoint.url}
-                          </p>
+                          <p class="break-all font-mono text-xs text-foreground">{endpoint.url}</p>
                           <Show when={endpoint.description}>
                             <p class="text-xs text-muted-foreground">{endpoint.description}</p>
                           </Show>
@@ -509,7 +534,13 @@ export default function IntegrationsSettingsPage() {
                             </Show>
                             <Show when={endpoint.lastDeliveryAt}>
                               <span class="text-xs text-muted-foreground">
-                                Last delivery {new Date(endpoint.lastDeliveryAt!).toLocaleString()}{" "}
+                                Last delivery{" "}
+                                <TimeHoverCard
+                                  label="Last delivery"
+                                  value={endpoint.lastDeliveryAt}
+                                  display="local"
+                                  class="inline w-auto"
+                                />{" "}
                                 · {endpoint.lastDeliveryStatus ?? "unknown"}
                               </span>
                             </Show>
@@ -701,9 +732,13 @@ export default function IntegrationsSettingsPage() {
                               <span class="font-mono text-xs text-foreground">
                                 {delivery.event}
                               </span>
-                              <span class="text-xs text-muted-foreground">
-                                {new Date(delivery.createdAt).toLocaleString()}
-                              </span>
+                              <TimeHoverCard
+                                label="Delivery"
+                                value={delivery.createdAt}
+                                display="local"
+                                focusable={false}
+                                class="w-auto whitespace-nowrap text-xs text-muted-foreground"
+                              />
                             </div>
                             <p class="text-xs text-muted-foreground">
                               Attempt {delivery.attempt} · Response{" "}
@@ -880,7 +915,7 @@ export default function IntegrationsSettingsPage() {
                 type="button"
                 variant="outline"
                 class="shrink-0"
-                onClick={() => void navigator.clipboard?.writeText(secret() ?? "")}
+                onClick={() => void copyToClipboard(secret() ?? "", "Signing secret")}
               >
                 Copy
               </Button>
@@ -1006,7 +1041,7 @@ export default function IntegrationsSettingsPage() {
                       variant="outline"
                       size="sm"
                       class="absolute right-2 top-2"
-                      onClick={() => void navigator.clipboard?.writeText(payloadText())}
+                      onClick={() => void copyToClipboard(payloadText(), "Webhook payload")}
                     >
                       Copy payload
                     </Button>

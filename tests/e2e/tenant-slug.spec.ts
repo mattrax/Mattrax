@@ -17,13 +17,16 @@ test.describe("tenant URL slugs", () => {
   });
 
   test("does not resolve a slug that names no membership", async ({ page }) => {
-    const tenant = await bootstrapTenant(page, "Wrong Slug Tenant");
+    await bootstrapTenant(page, "Wrong Slug Tenant");
 
     await gotoHydrated(page, "/t/not-this-tenant/devices");
 
     await expect(page).not.toHaveURL(/not-this-tenant/, { timeout: 20_000 });
     await expect(page.getByRole("alert")).toHaveCount(0);
-    await expect(page).toHaveURL(new RegExp(`/t/${tenant.slug}|/dashboard`));
+    // Concurrent tests create tenants under the same account, so the guard may
+    // remember a different real tenant. The outcome under test is that the
+    // unknown slug never renders as a tenant.
+    await expect(page).toHaveURL(/\/dashboard|\/t\/[^/]+$/, { timeout: 20_000 });
   });
 
   test("moves the settings page to a newly saved slug", async ({ page }) => {
@@ -39,9 +42,18 @@ test.describe("tenant URL slugs", () => {
     });
     await expect(dialog).toBeVisible();
     await dialog.getByRole("textbox").fill("I understand");
+    const saved = page.waitForResponse(
+      (response) =>
+        response.request().method() === "PATCH" &&
+        response.url().includes("/api/v1/tenants/") &&
+        response.ok(),
+    );
     await dialog.getByRole("button", { name: "Change slug and save" }).click();
+    await saved;
 
-    await expect(page).toHaveURL(new RegExp(`/t/${renamed}/settings$`), { timeout: 20_000 });
+    await expect
+      .poll(() => page.url(), { timeout: 30_000 })
+      .toMatch(new RegExp(`/t/${renamed}/settings$`));
     await gotoHydrated(page, `/t/${renamed}/devices`);
     await expect(page.getByRole("heading", { name: "Devices", exact: true })).toBeVisible();
   });

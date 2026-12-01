@@ -229,6 +229,7 @@ describe("parseAdmxFile", () => {
       if (!(error instanceof AdmxImportError)) throw error;
 
       expect(error.code).toBe("malformed-xml");
+      expect(error._tag).toBe("AdmxImportError");
     }
   });
 

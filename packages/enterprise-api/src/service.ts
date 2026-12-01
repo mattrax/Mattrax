@@ -1,7 +1,6 @@
 import { Effect, Layer, Option } from "effect";
 import { FetchHttpClient, HttpClient } from "effect/http";
 import { Db, Env, R2, schema } from "@mattrax/enterprise-core";
-import type { PlanLimitsConfig } from "@mattrax/enterprise-core";
 import {
   EnterpriseAuth,
   EnterpriseErrorDiagnostics,
@@ -9,93 +8,102 @@ import {
   ApplicationStoreService,
   ApplicationStorefrontService,
 } from "@mattrax/enterprise-domain";
+import type { EnterpriseServiceContract } from "@mattrax/enterprise-domain";
 import { ApnsService } from "@mattrax/apns";
-import type { AppleProfileSigningConfig } from "@mattrax/dm-apple";
 import { createEnterpriseService } from "./enterpriseHandlers.js";
+import type { AssembledEnterpriseService } from "./enterpriseHandlers.js";
 import { makeApplicationStoreService } from "./appStore.js";
-import type { EnterpriseAnalytics } from "./enterpriseHandlers.js";
+import type {
+  EnterpriseAnalyticsConfig,
+  EnterpriseAppleConfig,
+  EnterpriseApplicationsConfig,
+  EnterpriseBillingConfig,
+  EnterpriseDeploymentMode,
+  EnterpriseDirectoryConfig,
+  EnterpriseEmailConfig,
+  EnterpriseOperationsConfig,
+  EnterpriseRuntimeConfig,
+  EnterpriseSoftwareUpdatesConfig,
+  EnterpriseWindowsConfig,
+} from "./enterpriseHandlers.js";
 import { BillingService } from "@mattrax/enterprise-billing";
-import type { BillingOperations } from "@mattrax/enterprise-billing";
 import { AzureGraph } from "@mattrax/azure-graph";
-import type { AzureGraphService } from "@mattrax/azure-graph";
-import type { AndroidDeliveryConfig, OnboardingEmailBranding } from "@mattrax/enterprise-backend";
-import type { AppleApiConfig } from "@mattrax/apple-business-manager";
-import type { EmailTransport } from "@mattrax/email";
-import type { GoogleWorkspaceCredentials } from "@mattrax/google-workspace";
 import { SoftwareUpdateCache } from "@mattrax/enterprise-backend";
 
-type R2Bucket = Parameters<typeof R2.layer>[0];
-
+/**
+ * Deployment-owned options, grouped by the same concerns as the assembled
+ * runtime config. The layer supplies the groups it owns from context (database,
+ * auth, storage, APNs and the request-scoped caches); tests pass the same
+ * `EnterpriseRuntimeConfig` shape directly to `createEnterpriseService`.
+ */
 export type EnterpriseServiceOptions = {
-  /** True on Mattrax Cloud, where per-tenant custom hostnames do not exist yet. */
-  readonly hosted?: boolean;
-  readonly azureGraph?: AzureGraphService;
-  readonly azureClientId?: string;
-  /** Deployment-wide Google Workspace directory credentials (optional). */
-  readonly googleWorkspace?: GoogleWorkspaceCredentials;
-  /** Federated WSTEP configuration shown in Settings → Management. */
-  readonly windowsFederated?: {
-    readonly audience?: string;
-    readonly authServiceUrl?: (tenantId: string) => string;
-  };
-  /** Google Android Enterprise delivery config; omit when unconfigured. */
-  readonly android?: AndroidDeliveryConfig;
-  /** ABM/VPP client overrides; omit to use the real Apple endpoints. */
-  readonly appleApi?: AppleApiConfig;
-  /** Typed catalogue lookup port; defaults to the bounded iTunes client. */
-  readonly applicationStore?: ApplicationStoreService["Service"];
-  /** Deployment plan catalogue; omit for unlimited plans. */
-  readonly planLimits?: PlanLimitsConfig;
+  /** `hosted` selects the Cloud deployment mode; everything else is self-hosted. */
+  readonly deployment?: { readonly hosted?: boolean };
+  readonly billing?: EnterpriseBillingConfig;
   /**
-   * Retention window for the Windows failure history shown in Settings →
-   * Delivery. Defaults to the maintenance default; `0` means kept forever.
+   * Explicit push transport. When omitted the layer reads {@link ApnsService}
+   * from context. A Node host passes a direct HTTP/2 transport here; the
+   * Cloudflare Worker keeps the relay supplied by the app layer.
    */
-  readonly windowsFailureRetentionDays?: number;
-  /** Test/deployment override for the Windows diagnostic archive byte cap. */
-  readonly windowsDiagnosticsMaxBytes?: number;
-  /** Stripe price for the per-device plan; enables Checkout and seat sync. */
-  /**
-   * Customer-facing billing implementation. Omit on hosted deployments to use
-   * Stripe; a self-hosted deployment supplies the remote cloud service.
-   */
-  readonly billing?: BillingOperations;
-  /** Optional static analytics sink, used when the request has no sink. */
-  readonly analytics?: EnterpriseAnalytics;
-  /**
-   * Deployment identity used to CMS-sign Apple enrollment profiles. This is an
-   * explicit self-hosted override; when omitted, each tenant's SCEP CA signs the
-   * download.
-   */
-  readonly appleProfileSigning?: AppleProfileSigningConfig;
-  readonly email?: EmailTransport;
-  /**
-   * Deployment-owned platform operators, parsed from `MATTRAX_SUPERADMINS`.
-   * The list is authoritative over the stored account flag.
-   */
-  readonly superadmins?: ReadonlyArray<string>;
-  /** Verified invitation sender; defaults to `hello@mattrax.cloud`. */
-  readonly invitationFromEmail?: string;
-  /** Deployment branding for account email sent before a tenant exists. */
-  readonly branding?: OnboardingEmailBranding | null;
-  /**
-   * Lifetime of the bearer SCEP challenge in an Apple enrollment profile, in
-   * seconds. Defaults to one hour (see `ENROLLMENT_PROFILE_DEFAULT_TTL_SECONDS`).
-   */
-  readonly enrollmentProfileTtlSeconds?: number;
-  /**
-   * SOFA macOS update feed. Omit to use the public feed and its defaults.
-   * `softwareUpdateDisabled` keeps every macOS status `unknown` on an
-   * air-gapped deployment rather than reporting devices as up to date.
-   */
-  readonly softwareUpdateFeedUrl?: string;
-  readonly softwareUpdateCacheTtlMs?: number;
-  readonly softwareUpdateRetryMs?: number;
-  readonly softwareUpdateTimeoutMs?: number;
-  readonly softwareUpdateSupportedMajors?: number;
-  readonly softwareUpdateDisabled?: boolean;
-  /** Injectable Effect client for the SOFA feed; production uses runtime fetch. */
-  readonly softwareUpdateHttpClient?: HttpClient.HttpClient;
+  readonly apns?: ApnsService.Service;
+  readonly apple?: Omit<
+    EnterpriseAppleConfig,
+    "cloudAppleVendorCert" | "cloudAppleVendorKey" | "apns"
+  >;
+  readonly windows?: EnterpriseWindowsConfig;
+  readonly softwareUpdates?: Omit<EnterpriseSoftwareUpdatesConfig, "cache">;
+  readonly email?: EnterpriseEmailConfig;
+  readonly analytics?: EnterpriseAnalyticsConfig;
+  readonly directory?: Pick<
+    EnterpriseDirectoryConfig,
+    "azureClientId" | "googleWorkspace" | "entraConsentRevocationTimeoutMs"
+  >;
+  readonly applications?: EnterpriseApplicationsConfig;
+  readonly operations?: Pick<EnterpriseOperationsConfig, "webhookTimeoutMs">;
 };
+
+type ServiceMethodRequirements<S> = {
+  [K in keyof S]: S[K] extends (...args: never[]) => Effect.Effect<unknown, unknown, infer R>
+    ? R
+    : never;
+}[keyof S];
+
+type Equal<A, B> =
+  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
+
+type Expect<T extends true> = T;
+
+type AssembledService = AssembledEnterpriseService;
+
+/**
+ * Every method must be callable without asking the route for another service.
+ * The deployment services the app layer owns (R2, HttpClient and Android
+ * delivery) are stripped by `wrapServiceErrors`; any other requirement is a
+ * missing dependency and fails this guard.
+ */
+export type EveryServiceMethodNeedsNoService = Expect<
+  Equal<ServiceMethodRequirements<AssembledService>, never>
+>;
+
+type MethodArity<F> = F extends (...args: infer P) => infer _R
+  ? ({ [K in keyof P]-?: P[K] } & ReadonlyArray<unknown>)["length"]
+  : never;
+
+type ServiceArityMismatches = {
+  [K in keyof EnterpriseServiceContract<never>]: Equal<
+    MethodArity<AssembledService[K]>,
+    MethodArity<EnterpriseServiceContract<never>[K]>
+  > extends true
+    ? never
+    : K;
+}[keyof EnterpriseServiceContract<never>];
+
+/**
+ * Every implementation keeps exactly the argument tuple the contract declares.
+ * Assignability alone would let a method drop a trailing parameter, which the
+ * handler would then pass and the implementation would silently ignore.
+ */
+export type EveryServiceMethodHasExactArity = Expect<Equal<ServiceArityMismatches, never>>;
 
 export const EnterpriseService = (options: EnterpriseServiceOptions = {}) =>
   Layer.unwrap(
@@ -107,79 +115,76 @@ export const EnterpriseService = (options: EnterpriseServiceOptions = {}) =>
       const r2 = yield* R2;
       const softwareUpdateCache = yield* SoftwareUpdateCache;
       const errorDiagnostics = yield* EnterpriseErrorDiagnostics;
-      const softwareUpdateHttpClient =
-        options.softwareUpdateHttpClient ?? (yield* HttpClient.HttpClient);
-      const apns = yield* ApnsService;
-      const azureGraph = yield* Effect.serviceOption(AzureGraph);
+      const httpClient = yield* HttpClient.HttpClient;
+      const apns = options.apns ?? (yield* ApnsService);
+      const azureGraph = Option.getOrUndefined(yield* Effect.serviceOption(AzureGraph));
       const applicationStore =
-        options.applicationStore ??
+        options.applications?.applicationStore ??
         Option.getOrUndefined(yield* Effect.serviceOption(ApplicationStoreService)) ??
-        makeApplicationStoreService(options.appleApi);
+        makeApplicationStoreService(options.apple?.appleApi);
 
-      const storage: R2Bucket = {
-        head: (key) =>
-          Effect.runPromise(
-            r2.head(key).pipe(Effect.catchTag("R2FileNotFound", () => Effect.succeed(null))),
-          ),
-        get: (key, options) =>
-          Effect.runPromise(
-            r2
-              .get(key, options)
-              .pipe(Effect.catchTag("R2FileNotFound", () => Effect.succeed(null))),
-          ),
-        put: (key, value, options) => Effect.runPromise(r2.put(key, value, options)),
-        delete: (keys) => Effect.runPromise(r2.delete(keys)),
-        list: (options) => Effect.runPromise(r2.list(options)),
+      const mode: EnterpriseDeploymentMode = options.deployment?.hosted ? "hosted" : "self-hosted";
+
+      const authSecret = env.authSecret;
+
+      if (!authSecret) {
+        return yield* Effect.die(
+          new Error("AUTH_SECRET must be configured for a hosted or self-hosted deployment."),
+        );
+      }
+
+      const appleProfileSigning =
+        options.apple?.profileSigning ??
+        (env.appleProfileSigningCert || env.appleProfileSigningKey || env.appleProfileSigningChain
+          ? {
+              certificatePem: env.appleProfileSigningCert,
+              privateKeyPem: env.appleProfileSigningKey,
+              chainPem: env.appleProfileSigningChain,
+            }
+          : undefined);
+
+      const runtimeConfig: EnterpriseRuntimeConfig = {
+        deployment: { mode, origin: env.origin },
+        database: { db, schema },
+        auth: {
+          mode,
+          service: auth,
+          secret: authSecret,
+        },
+        storage: { r2 },
+        billing: {
+          operations: billing ?? options.billing?.operations,
+          planLimits: options.billing?.planLimits,
+        },
+        apple: {
+          ...options.apple,
+          apns,
+          cloudAppleVendorCert: env.cloudAppleVendorCert,
+          cloudAppleVendorKey: env.cloudAppleVendorKey,
+          profileSigning: appleProfileSigning,
+        },
+        windows: options.windows,
+        softwareUpdates: {
+          ...options.softwareUpdates,
+          httpClient: options.softwareUpdates?.httpClient ?? httpClient,
+          cache: softwareUpdateCache,
+        },
+        email: options.email,
+        analytics: options.analytics,
+        directory: {
+          azureGraph,
+          azureClientId: options.directory?.azureClientId,
+          googleWorkspace: options.directory?.googleWorkspace,
+          entraConsentRevocationTimeoutMs: options.directory?.entraConsentRevocationTimeoutMs,
+        },
+        applications: { applicationStore },
+        operations: {
+          errorDiagnostics,
+          webhookTimeoutMs: options.operations?.webhookTimeoutMs,
+        },
       };
 
-      const service = createEnterpriseService({
-        db,
-        schema,
-        origin: env.origin,
-        hosted: options.hosted,
-        branding: options.branding,
-        billing: billing ?? options.billing,
-        storage,
-        r2,
-        errorDiagnostics,
-        auth,
-        authSecret: env.authSecret,
-        cloudAppleVendorCert: env.cloudAppleVendorCert,
-        cloudAppleVendorKey: env.cloudAppleVendorKey,
-        appleProfileSigning:
-          options.appleProfileSigning ??
-          (env.appleProfileSigningCert || env.appleProfileSigningKey || env.appleProfileSigningChain
-            ? {
-                certificatePem: env.appleProfileSigningCert,
-                privateKeyPem: env.appleProfileSigningKey,
-                chainPem: env.appleProfileSigningChain,
-              }
-            : undefined),
-        apns,
-        superadmins: options.superadmins,
-        android: options.android,
-        appleApi: options.appleApi,
-        applicationStore,
-        planLimits: options.planLimits,
-        windowsFailureRetentionDays: options.windowsFailureRetentionDays,
-        windowsDiagnosticsMaxBytes: options.windowsDiagnosticsMaxBytes,
-        analytics: options.analytics,
-        email: options.email,
-        invitationFromEmail: options.invitationFromEmail,
-        enrollmentProfileTtlSeconds: options.enrollmentProfileTtlSeconds,
-        softwareUpdateFeedUrl: options.softwareUpdateFeedUrl,
-        softwareUpdateCacheTtlMs: options.softwareUpdateCacheTtlMs,
-        softwareUpdateRetryMs: options.softwareUpdateRetryMs,
-        softwareUpdateTimeoutMs: options.softwareUpdateTimeoutMs,
-        softwareUpdateSupportedMajors: options.softwareUpdateSupportedMajors,
-        softwareUpdateDisabled: options.softwareUpdateDisabled,
-        softwareUpdateHttpClient,
-        softwareUpdateCache,
-        azureGraph: options.azureGraph ?? Option.getOrUndefined(azureGraph),
-        azureClientId: options.azureClientId,
-        googleWorkspace: options.googleWorkspace,
-        windowsFederated: options.windowsFederated,
-      });
+      const service = createEnterpriseService(runtimeConfig);
 
       return Layer.mergeAll(
         Layer.succeed(EnterpriseServiceTag, service),

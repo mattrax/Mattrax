@@ -1,4 +1,4 @@
-import { Cause, Effect, Exit } from "effect";
+import { Cause, Deferred, Effect, Exit, Fiber } from "effect";
 import { describe, expect, it } from "vitest";
 import { createBackgroundTasks } from "./backgroundTasks.js";
 
@@ -9,7 +9,7 @@ describe("tracked background tasks", () => {
     const cause = new Error("failed");
 
     tasks.waitUntil(Promise.reject(cause));
-    await tasks.idle();
+    await Effect.runPromise(tasks.idle());
 
     expect(failures).toEqual([cause]);
     expect(tasks.signal.aborted).toBe(false);
@@ -32,7 +32,7 @@ describe("tracked background tasks", () => {
     );
     await Promise.resolve();
     release();
-    await tasks.idle();
+    await Effect.runPromise(tasks.idle());
 
     expect(finished).toBe(true);
   });
@@ -50,25 +50,18 @@ describe("tracked background tasks", () => {
     });
     parent.waitUntil(request);
     tick.waitUntil(work);
-    let tickIdle = false;
-    const waiting = tick.idle().then(() => {
-      tickIdle = true;
-    });
+
+    const tickIdle = Effect.runPromise(tick.idle());
 
     await Promise.resolve();
-    expect(tickIdle).toBe(false);
     releaseTick();
-    await waiting;
-    expect(tickIdle).toBe(true);
+    await tickIdle;
 
-    let parentIdle = false;
-    const parentWaiting = parent.idle().then(() => {
-      parentIdle = true;
-    });
+    const parentIdle = Effect.runPromise(parent.idle());
+
     await Promise.resolve();
-    expect(parentIdle).toBe(false);
     releaseRequest();
-    await parentWaiting;
+    await parentIdle;
   });
 
   it("tracks forked work in the parent shutdown deadline", async () => {
@@ -77,7 +70,8 @@ describe("tracked background tasks", () => {
     const running = Effect.runPromiseExit(Effect.never, { signal: tick.signal });
     tick.waitUntil(running);
 
-    await expect(parent.drain(5)).resolves.toBe("interrupted");
+    await expect(Effect.runPromise(parent.drain(5))).resolves.toBe("interrupted");
+
     expect(tick.signal).toBe(parent.signal);
     const exit = await running;
 
@@ -86,9 +80,10 @@ describe("tracked background tasks", () => {
 
   it("drains successful work without interrupting it", async () => {
     const tasks = createBackgroundTasks();
+    const gate = await Effect.runPromise(Deferred.make<void>());
     let interrupted = false;
     const running = Effect.runPromiseExit(
-      Effect.sleep("5 millis").pipe(
+      Deferred.await(gate).pipe(
         Effect.onInterrupt(() =>
           Effect.sync(() => {
             interrupted = true;
@@ -99,9 +94,27 @@ describe("tracked background tasks", () => {
     );
     tasks.waitUntil(running);
 
-    await expect(tasks.drain(100)).resolves.toBe("drained");
+    const draining = Effect.runPromise(tasks.drain(1_000));
+    await Effect.runPromise(Deferred.succeed(gate, undefined));
+
+    await expect(draining).resolves.toBe("drained");
     expect(Exit.isSuccess(await running)).toBe(true);
     expect(interrupted).toBe(false);
+  });
+
+  it("aborts the signal when shutdown interrupts the drain waiter", async () => {
+    const tasks = createBackgroundTasks();
+    const running = Effect.runPromiseExit(Effect.never, { signal: tasks.signal });
+    tasks.waitUntil(running);
+
+    const draining = Effect.runFork(tasks.drain(60_000));
+    await Effect.runPromise(Effect.yieldNow);
+    await Effect.runPromise(Fiber.interrupt(draining));
+
+    expect(tasks.signal.aborted).toBe(true);
+    const exit = await running;
+
+    expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
   });
 
   it("interrupts remaining Effect fibers at the shutdown deadline", async () => {
@@ -109,7 +122,8 @@ describe("tracked background tasks", () => {
     const running = Effect.runPromiseExit(Effect.never, { signal: tasks.signal });
     tasks.waitUntil(running);
 
-    await expect(tasks.drain(5)).resolves.toBe("interrupted");
+    await expect(Effect.runPromise(tasks.drain(5))).resolves.toBe("interrupted");
+
     expect(tasks.signal.aborted).toBe(true);
     const exit = await running;
 

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { HttpClientTest } from "./httpClient.js";
 import { Effect } from "effect";
 import { schema } from "@mattrax/enterprise-core";
 import { sealSecret } from "@mattrax/crypto";
@@ -14,7 +15,8 @@ const mdmOrigin = new MdmOrigin({ url: origin });
 
 const now = new Date("2026-11-11T10:00:00.000Z");
 
-const run = <A, E>(effect: Effect.Effect<A, E, never>) => Effect.runPromise(effect);
+const run = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.runPromise(effect.pipe(Effect.provide(HttpClientTest)) as Effect.Effect<A, E, never>);
 
 const AuthenticateEvent = AppleDeviceEvent.members[0];
 
@@ -142,7 +144,11 @@ describe("ADE setup gating", () => {
       shortName: "mattrax-admin",
       hidden: true,
     });
-    expect(payload.AutoSetupAdminAccounts[0].passwordHash).toEqual(expect.any(String));
+    // Apple's passwordHash is a plist XML document encoded as base64.
+    expect(payload.AutoSetupAdminAccounts[0].passwordHash).toEqual(
+      expect.stringMatching(/^[A-Za-z0-9+/]+={0,2}$/),
+    );
+    expect(atob(payload.AutoSetupAdminAccounts[0].passwordHash)).toContain("SALTED-SHA512-PBKDF2");
 
     const secret = dbRows(db, tableName(schema.deviceSecret)).find(
       (row) => row.kind === "local_admin_password",

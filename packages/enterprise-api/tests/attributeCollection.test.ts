@@ -1,3 +1,4 @@
+import { ExecutionId, ScriptId } from "@mattrax/crypto";
 import { describe, expect, it } from "vitest";
 import { Effect } from "effect";
 import type { ScriptAgentResultRequest } from "@mattrax/enterprise-domain";
@@ -5,7 +6,14 @@ import { StepUpRequired, substitutePolicyVariables } from "@mattrax/enterprise-d
 import { recordScriptAgentResult } from "@mattrax/enterprise-backend";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
 import { permissionForMethod } from "@mattrax/enterprise-identity";
-import { makeDb, request, runEffect, schema } from "./helpers.js";
+import {
+  makeDb,
+  request,
+  runEffect,
+  schema,
+  makeTestR2,
+  makeTestEnterpriseConfig,
+} from "./helpers.js";
 
 const now = new Date("2026-11-20T10:00:00.000Z");
 
@@ -81,7 +89,7 @@ const attribute = (
   required: false,
   visibility: "visible",
   source: "script",
-  scriptId: script.id,
+  scriptId: ScriptId.fromParam(script.id),
   scriptOutputKey: null,
   sortOrder: 0,
   createdAt: now,
@@ -160,7 +168,7 @@ const seed = (extras: SeedExtras = {}) =>
     script: extras.scripts ? [...extras.scripts] : [script],
     script_assignment: [
       {
-        scriptId: script.id,
+        scriptId: ScriptId.fromParam(script.id),
         organizationId: orgId,
         targetType: "device",
         targetId: device.id,
@@ -200,16 +208,18 @@ const context = async (options: { stepUp?: boolean; extras?: SeedExtras } = {}) 
     verifyEmailChange: () => Effect.succeed({ status: "ok" }),
   };
 
-  const service = createEnterpriseService({
-    db,
-    schema,
-    origin: "https://enterprise.test",
-    // SAFETY: no attribute path touches R2; the service only stores the binding.
-    storage: {} as never,
-    // SAFETY: the fake implements only the auth methods these handlers use.
-    auth: auth as never,
-    authSecret: "attribute-test-secret",
-  });
+  const service = createEnterpriseService(
+    makeTestEnterpriseConfig({
+      db,
+      schema,
+      origin: "https://enterprise.test",
+      // SAFETY: no attribute path touches R2; the service only stores the binding.
+      r2: makeTestR2(),
+      // SAFETY: the fake implements only the auth methods these handlers use.
+      auth: auth as never,
+      authSecret: "attribute-test-secret",
+    }),
+  );
 
   return { db, service, headers: { cookie: "mattrax_session=test" } };
 };
@@ -220,8 +230,8 @@ const report = (db: any, stdout: string, overrides: Partial<ScriptAgentResultReq
       db,
       device,
       {
-        runId: "run-1",
-        scriptId: script.id,
+        runId: ExecutionId.fromParam("exe_run-1"),
+        scriptId: ScriptId.fromParam(script.id),
         trigger: "manual",
         exitCode: 0,
         stdout,
@@ -269,7 +279,7 @@ describe("script attribute collection", () => {
 
     expect(audit.metadata).toMatchObject({
       source: "script",
-      scriptId: script.id,
+      scriptId: ScriptId.fromParam(script.id),
       executionId: result.executionId,
       written: ["agent_version", "antivirus"],
     });
@@ -374,14 +384,14 @@ describe("script attribute collection", () => {
         type: "boolean",
         options: null,
         source: "script",
-        scriptId: script.id,
+        scriptId: ScriptId.fromParam(script.id),
         scriptOutputKey: "filevault",
       }),
     );
 
     expect(created).toMatchObject({
       source: "script",
-      scriptId: script.id,
+      scriptId: ScriptId.fromParam(script.id),
       scriptOutputKey: "filevault",
       scriptName: "Security inventory",
     });
@@ -406,7 +416,7 @@ describe("script attribute collection", () => {
 
     expect(antivirus).toMatchObject({
       source: "script",
-      scriptId: script.id,
+      scriptId: ScriptId.fromParam(script.id),
       scriptName: "Security inventory",
     });
     expect(note).toMatchObject({ source: "manual", scriptId: null });
@@ -425,7 +435,7 @@ describe("collect now", () => {
     expect(result.executionId).toBeTruthy();
     expect(db.store.script_execution).toHaveLength(1);
     expect(db.store.script_execution[0]).toMatchObject({
-      scriptId: script.id,
+      scriptId: ScriptId.fromParam(script.id),
       deviceId: device.id,
       triggerType: "manual",
       status: "queued",
@@ -456,7 +466,10 @@ describe("collect now", () => {
         .pipe(Effect.catch((error: any) => Effect.succeed(error))),
     );
 
-    expect(blocked).toMatchObject({ code: "approval_required", requestId: expect.any(String) });
+    expect(blocked).toMatchObject({
+      code: "approval_required",
+      requestId: expect.stringMatching(/^req_[0-9a-f]{24}$/),
+    });
     expect(db.store.script_execution).toHaveLength(0);
     expect(db.store.approval_request).toHaveLength(1);
   });
@@ -562,7 +575,7 @@ describe("attribute binding edits", () => {
             attributeId: "attr-antivirus",
             organizationId: orgId,
             source: "script",
-            scriptId: script.id,
+            scriptId: ScriptId.fromParam(script.id),
             lastCollectedAt: now,
             lastError: null,
             lastErrorAt: null,
@@ -607,7 +620,7 @@ describe("attribute binding edits", () => {
       service
         .patchAttribute(request(headers), orgId, "attr-note", {
           source: "script",
-          scriptId: script.id,
+          scriptId: ScriptId.fromParam(script.id),
         })
         .pipe(Effect.catch((error: any) => Effect.succeed(error))),
     );
@@ -628,7 +641,7 @@ describe("attribute binding edits", () => {
           type: "boolean",
           options: null,
           source: "script",
-          scriptId: script.id,
+          scriptId: ScriptId.fromParam(script.id),
         })
         .pipe(Effect.catch((error: any) => Effect.succeed(error))),
     );

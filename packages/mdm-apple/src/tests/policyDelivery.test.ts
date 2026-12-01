@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { HttpClientTest } from "./httpClient.js";
 import type { Schema } from "effect";
 import { Effect } from "effect";
 import { schema } from "@mattrax/enterprise-core";
@@ -13,7 +14,8 @@ const authSecret = "policy-delivery-secret";
 
 const mdmOrigin = new MdmOrigin({ url: origin });
 
-const run = <A, E>(effect: Effect.Effect<A, E, never>) => Effect.runPromise(effect);
+const run = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.runPromise(effect.pipe(Effect.provide(HttpClientTest)) as Effect.Effect<A, E, never>);
 
 const organization = (id: string) => ({
   id,
@@ -105,6 +107,67 @@ describe("Apple declaration delivery uses resolved policy", () => {
 
     expect(policyConfigurations).toHaveLength(1);
     expect(policyConfigurations[0].identifier).toBe(`high:${kind}`);
+  });
+
+  it("bounds declaration-token fan-out concurrency", async () => {
+    const policyIds = ["p1", "p2", "p3", "p4", "p5", "p6"];
+
+    const db = makeDb({
+      [tableName(schema.organization)]: [organization("org-1")],
+      [tableName(schema.device)]: [device("device-1", "udid-1", "org-1")],
+      [tableName(schema.scepIssuedCertificate)]: [appleIdentityCertificate()],
+      [tableName(schema.enterpriseGroup)]: [
+        { id: "group-1", organizationId: "org-1", name: "Engineering" },
+      ],
+      [tableName(schema.groupDevice)]: [{ groupId: "group-1", deviceId: "device-1" }],
+      [tableName(schema.groupPolicy)]: policyIds.map((policyId) => ({
+        groupId: "group-1",
+        policyId,
+        mode: "include" as const,
+      })),
+      [tableName(schema.policy)]: policyIds.map((policyId, index) =>
+        policy(policyId, "org-1", index + 1),
+      ),
+      [tableName(schema.configuration)]: policyIds.map((policyId, index) =>
+        configuration(
+          policyId,
+          `mttx.apple.custom.setting${index}`,
+          { kind: "com.apple.configuration.wifi" },
+          `hash-${policyId}`,
+        ),
+      ),
+    });
+
+    // SAFETY: The fake store implements only the query chains these tests exercise.
+    const backend = ManagementBackendEnterpriseLive.make({ db: db as any, origin, authSecret });
+
+    const originalDigest = crypto.subtle.digest;
+    let active = 0;
+    let peak = 0;
+
+    crypto.subtle.digest = (async (...args: Parameters<typeof originalDigest>) => {
+      active += 1;
+      peak = Math.max(peak, active);
+
+      try {
+        await new Promise<void>((resolve) => {
+          setTimeout(() => resolve(), 2);
+        });
+
+        return await originalDigest.apply(crypto.subtle, args);
+      } finally {
+        active -= 1;
+      }
+    }) as typeof crypto.subtle.digest;
+
+    try {
+      const items = await run(backend.getAppleDeclarationItems(appleScope));
+
+      expect(items.configurations.length).toBeGreaterThan(policyIds.length);
+      expect(peak).toBeLessThanOrEqual(4);
+    } finally {
+      crypto.subtle.digest = originalDigest;
+    }
   });
 
   it("removes a group include when the device directly excludes the policy", async () => {

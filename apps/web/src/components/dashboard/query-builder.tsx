@@ -1,4 +1,8 @@
-import type { DeviceQuery } from "@mattrax/enterprise-domain/client";
+import type {
+  DashboardDataset,
+  DeviceConditionField,
+  DeviceQuery,
+} from "@mattrax/enterprise-domain/client";
 import { DeviceCondition } from "@mattrax/enterprise-domain/client";
 import { FilterBar } from "@mattrax/ui";
 import type { FilterCondition, FilterField, FilterOperator } from "@mattrax/ui";
@@ -11,8 +15,8 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   UsersRound,
-} from "~/components/ui/icons";
-import { Input } from "~/components/ui/input";
+} from "~/components/ui/app-icons";
+import { Input } from "@mattrax/ui";
 import { formatDeviceQueryText, parseDeviceQueryText } from "~/lib/enterprise";
 
 type FieldKind = "text" | "number" | "select";
@@ -336,10 +340,6 @@ export const draftToCondition = (
   return condition;
 };
 
-export const queryConditions = (
-  query: DeviceQuery | null | undefined,
-): ReadonlyArray<DeviceCondition> => query?.all ?? [];
-
 const fieldIcons = {
   platform: Laptop,
   status: Activity,
@@ -350,7 +350,7 @@ const fieldIcons = {
   application: SlidersHorizontal,
   osEdition: SlidersHorizontal,
   group: UsersRound,
-} satisfies Partial<Record<string, typeof Activity>>;
+} satisfies Partial<Record<DeviceConditionField, typeof Activity>>;
 
 const filterFieldsFor = (
   fields: ReadonlyArray<FieldDefinition>,
@@ -429,7 +429,7 @@ export function DeviceQueryBuilder(props: {
   disabled?: boolean;
   compact?: boolean;
   /** Explain that a software widget filters the devices that reported apps. */
-  dataset?: "devices" | "software" | "users";
+  dataset?: DashboardDataset;
   /**
    * Offer conditions on the device's linked directory people. Only the
    * dynamic-group builder sets this; device tables have no user data.

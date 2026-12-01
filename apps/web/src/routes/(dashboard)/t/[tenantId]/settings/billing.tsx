@@ -6,17 +6,16 @@ import { useMutation, useQuery } from "@tanstack/solid-query";
 import { createEffect, createUniqueId, For, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { ErrorText, Panel, QueryError } from "~/components/mdm/common";
-import { LoadingState } from "~/components/ui";
-import { Button } from "~/components/ui/button";
+import { LoadingState } from "@mattrax/ui";
+import { Button } from "@mattrax/ui";
 import {
   ArrowUpRight,
   Building2,
   CircleAlert,
   CheckCircle2,
   Download,
-  HardDrive,
   MonitorSmartphone,
-} from "~/components/ui/icons";
+} from "~/components/ui/app-icons";
 import { enterprise, enterpriseQueries } from "~/lib/enterprise";
 import { billingUsageRemaining, billingUsageState } from "~/lib/billing-usage";
 import type { BillingUsageState } from "~/lib/billing-usage";
@@ -26,19 +25,12 @@ import { useCan } from "~/lib/permissions";
 import {
   PLAN_LIMIT_REACHED_BODY,
   PLAN_LIMIT_REACHED_TITLE,
-  UNLIMITED_PLAN_NOTICE,
   formatPlanUsage,
 } from "~/lib/plan-limits";
 import { cn } from "~/lib/utils";
 import Chip from "~/components/settings/status-chip";
 import type { StatusTone } from "~/components/settings/status-chip";
-
-const formatDate = (value: string | null | undefined) => {
-  if (!value) return "—";
-  const date = new Date(value);
-
-  return Number.isNaN(date.getTime()) ? "—" : date.toLocaleDateString();
-};
+import TimeHoverCard from "~/components/time-hover-card";
 
 /** Stripe totals are minor units; an unknown currency renders as a number. */
 const formatAmount = (amount: number, currency: string) => {
@@ -105,6 +97,7 @@ export default function BillingSettingsPage() {
   const billing = useQuery(() => enterpriseQueries.billing(params.tenantId));
 
   const portal = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.billingPortal(params.tenantId, globalThis.location.href),
     onSuccess: ({ url }) => {
       globalThis.location.href = url;
@@ -120,6 +113,7 @@ export default function BillingSettingsPage() {
   }));
 
   const checkout = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.billingCheckout(params.tenantId),
     onSuccess: ({ url }) => {
       globalThis.location.href = url;
@@ -278,7 +272,14 @@ export default function BillingSettingsPage() {
             <dl class="mt-6 divide-y divide-border text-xs">
               <DefinitionRow
                 label="Current period ends"
-                value={formatDate(billing.data?.periodEnd)}
+                value={
+                  <TimeHoverCard
+                    label="Current period ends"
+                    value={billing.data?.periodEnd}
+                    display="local"
+                    class="w-auto"
+                  />
+                }
               />
               <DefinitionRow label="Billable devices" value={billing.data?.billableDevices ?? 0} />
               <DefinitionRow
@@ -408,7 +409,13 @@ export default function BillingSettingsPage() {
                           </Chip>
                         </td>
                         <td class="py-3 pr-3 text-muted-foreground">
-                          {formatDate(invoice.createdAt)}
+                          <TimeHoverCard
+                            label="Invoice created"
+                            value={invoice.createdAt}
+                            display="local"
+                            focusable={false}
+                            class="w-auto whitespace-nowrap"
+                          />
                         </td>
                         <td class="py-3 pr-3 text-right font-medium tabular-nums">
                           {formatAmount(invoice.total, invoice.currency)}
@@ -455,45 +462,6 @@ export default function BillingSettingsPage() {
               </table>
             </div>
           </Show>
-        </Show>
-      </Panel>
-
-      <Panel
-        title="How billing works"
-        description="What counts toward your plan and what stays in Stripe."
-        class="xl:col-span-2"
-        actions={
-          <Button
-            as="a"
-            href={`/t/${params.tenantId}/settings/storage`}
-            variant="outline"
-            size="sm"
-          >
-            <HardDrive class="size-3.5" />
-            Review storage usage
-          </Button>
-        }
-      >
-        <ul class="grid gap-4 text-xs leading-5 text-muted-foreground sm:grid-cols-3">
-          <li>
-            <strong class="font-semibold text-foreground">Enrolled devices</strong>
-            <p class="mt-1">
-              Only enrolled devices are billable. Checked-out devices stop counting.
-            </p>
-          </li>
-          <li>
-            <strong class="font-semibold text-foreground">Automatic seat counts</strong>
-            <p class="mt-1">Your subscription quantity follows the current fleet automatically.</p>
-          </li>
-          <li>
-            <strong class="font-semibold text-foreground">Stripe manages payments</strong>
-            <p class="mt-1">Payment methods, plan changes and cancellations happen in Stripe.</p>
-          </li>
-        </ul>
-        <Show when={billing.data && !billing.data.limitsConfigured}>
-          <p class="mt-4 rounded-lg border border-border bg-surface p-3 text-xs leading-relaxed text-muted-foreground">
-            {UNLIMITED_PLAN_NOTICE}
-          </p>
         </Show>
       </Panel>
     </div>

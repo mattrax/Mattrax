@@ -1,14 +1,24 @@
+import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useQuery } from "@tanstack/solid-query";
 import { CheckboxField } from "@mattrax/ui";
 import { createSignal, For, Show } from "solid-js";
 import { Field, Page, PageHeader, Panel } from "~/components/mdm/common";
-import { Button } from "~/components/ui/button";
-import { Input } from "~/components/ui/input";
-import Skeleton from "~/components/ui/skeleton";
+import { Button } from "@mattrax/ui";
+import { Input } from "@mattrax/ui";
+import { Skeleton } from "@mattrax/ui";
 import { authClient } from "~/lib/auth";
 import { enterprise, enterpriseQueries, meQueryOptions } from "~/lib/enterprise";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import { routes } from "~/lib/routes";
+import { preloadAccountPage } from "~/lib/route-preload";
+import { queryClient } from "~/lib/query-client";
+
+export const route = {
+  preload: (args: RoutePreloadFuncArgs) =>
+    preloadAccountPage(args, [
+      () => queryClient.ensureQueryData(enterpriseQueries.accountDeletion()),
+    ]),
+};
 
 /**
  * The deletion confirmation is a real route so browser Back, the back link and
@@ -58,7 +68,6 @@ export default function DeleteAccountPage() {
       </Button>
 
       <PageHeader
-        eyebrow="Delete account"
         title="Delete your account and tenant"
         description="Account deletion is tenant deletion. Review exactly what will be removed before confirming."
       />

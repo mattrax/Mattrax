@@ -1,3 +1,4 @@
+import { InventoryRequestId } from "@mattrax/crypto";
 /**
  * Apple installed-application inventory scheduling.
  *
@@ -38,33 +39,6 @@ const IN_FLIGHT_COMMAND_STATUSES = ["queued", "sent", "deferred"] as const;
 
 /** Per-run bound so one large tenant cannot monopolise the daily cron. */
 export const APPLE_APPLICATION_INVENTORY_SWEEP_LIMIT = 500;
-
-/**
- * Whether an Apple device's installed-application inventory should be
- * refreshed. Unenrolled devices are skipped: their inventory cannot change and
- * the command would never be collected.
- */
-export const appleApplicationInventoryDue = (input: {
-  readonly proto: "apple" | "win" | "android";
-  readonly status: "enrolling" | "enrolled" | "unenrolling" | "unenrolled";
-  readonly lastUpdatedAt?: Date | string | null;
-  readonly now: Date;
-  readonly refreshMs?: number;
-}): boolean => {
-  if (input.proto !== "apple" || input.status !== "enrolled") return false;
-
-  if (!input.lastUpdatedAt) return true;
-
-  const updatedAt =
-    input.lastUpdatedAt instanceof Date ? input.lastUpdatedAt : new Date(input.lastUpdatedAt);
-
-  if (!Number.isFinite(updatedAt.getTime())) return true;
-
-  return (
-    input.now.getTime() - updatedAt.getTime() >=
-    (input.refreshMs ?? APPLE_APPLICATION_INVENTORY_REFRESH_MS)
-  );
-};
 
 /**
  * Queue the daily inventory refresh for every Apple device whose inventory is
@@ -145,7 +119,7 @@ export const refreshAppleApplicationInventory = (
           );
 
           return {
-            id: crypto.randomUUID().replaceAll("-", "").slice(0, 24),
+            id: InventoryRequestId.make(),
             organizationId: device.organizationId,
             deviceId: device.id,
             requestType: APPLE_APPLICATION_INVENTORY_REQUEST_TYPE,

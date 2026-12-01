@@ -21,8 +21,6 @@ import { resetMePreload } from "~/lib/me-preload";
  * sends the deduped key list (bounded) or, above the cap, a single tenant-wide
  * invalidation. Receivers never fan out per row.
  */
-export type CrossTabMessageType = "invalidate" | "set" | "reset";
-
 export const CROSS_TAB_CHANNEL = "mattrax:query-cache";
 
 export const CROSS_TAB_STORAGE_KEY = "mattrax:query-cache:last";
@@ -218,17 +216,6 @@ export const broadcastInvalidation = (
 
   pending.set(batchId, batch);
   schedule();
-};
-
-/** Mirror an optimistic write in other tabs. Opt-in: not every mutation should. */
-export const broadcastQueryData = (
-  tenantId: string | null,
-  key: readonly unknown[],
-  data: Schema.Json,
-): void => {
-  if (typeof window === "undefined") return;
-
-  deliver({ ...envelope(), type: "set", tenantId, key, data });
 };
 
 /** Ask every tab to drop its cache (sign-out, tenant deletion). */

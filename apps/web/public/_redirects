@@ -21,3 +21,4 @@
 /instances /dashboard 308
 /instances/* /dashboard 308
 /admin /dashboard 308
+/admin/* /dashboard 308

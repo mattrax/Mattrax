@@ -157,6 +157,13 @@ export const DeviceCondition = Schema.Union([
 export type DeviceCondition = typeof DeviceCondition.Type;
 
 /**
+ * Every field a device condition can name. Keyed UI catalogues (icons, labels)
+ * use it so a rename or typo fails to compile instead of rendering an empty
+ * fallback.
+ */
+export type DeviceConditionField = DeviceCondition["field"];
+
+/**
  * The tenant-scoped group ids a condition references.
  *
  * A group condition accepts a bare id for convenience, so both shapes are

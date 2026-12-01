@@ -1,5 +1,7 @@
+import { Effect, Layer } from "effect";
+import { FetchHttpClient } from "effect/http";
 import { describe, expect, it } from "vitest";
-import { sealSecret } from "@mattrax/crypto";
+import { RestrictedSoftwareId, sealSecret } from "@mattrax/crypto";
 import { makeEmailTransport } from "@mattrax/email";
 import {
   markAndroidRestrictedSoftwarePolicyDelivered,
@@ -675,8 +677,8 @@ describe("restricted software configuration", () => {
     const result = await runEffect(listRestrictedSoftware(db, "org-1"));
     const byId = new Map(result.rules.map((row) => [row.id, row]));
 
-    expect(byId.get("rule-1")?.assignedDeviceCount).toBe(0);
-    expect(byId.get("rule-2")?.assignedDeviceCount).toBe(1);
+    expect(byId.get(RestrictedSoftwareId.fromParam("rule-1"))?.assignedDeviceCount).toBe(0);
+    expect(byId.get(RestrictedSoftwareId.fromParam("rule-2"))?.assignedDeviceCount).toBe(1);
   });
 
   it("computes the violation summary from the whole set, not the capped page", async () => {
@@ -768,16 +770,18 @@ describe("restricted software notifications", () => {
       return new Response("ok", { status: 200 });
     }) as typeof globalThis.fetch;
 
+    const transport = FetchHttpClient.layer.pipe(
+      Layer.provide(Layer.succeed(FetchHttpClient.Fetch, fakeFetch)),
+    );
     const result = await runEffect(
       notifyRestrictedSoftwareViolations({
         db,
         authSecret,
-        fetch: fakeFetch,
         email: makeEmailTransport(async (message) => {
           emails.push({ to: message.to, subject: message.subject });
         }),
         now,
-      }),
+      }).pipe(Effect.provide(transport)),
     );
 
     expect(result).toEqual({ due: 1, notified: 1 });
@@ -798,10 +802,9 @@ describe("restricted software notifications", () => {
       notifyRestrictedSoftwareViolations({
         db,
         authSecret,
-        fetch: fakeFetch,
         email: makeEmailTransport(async () => {}),
         now,
-      }),
+      }).pipe(Effect.provide(transport)),
     );
 
     expect(second).toEqual({ due: 0, notified: 0 });

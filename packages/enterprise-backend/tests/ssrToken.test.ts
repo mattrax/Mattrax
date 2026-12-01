@@ -1,14 +1,23 @@
+import { AccountId, RoleId, TenantId } from "@mattrax/crypto";
 import { Effect } from "effect";
 import {
   BUILT_IN_ROLE_PERMISSIONS,
   PERMISSIONS,
   SSR_TOKEN_MAX_LENGTH,
   SSR_TOKEN_TTL_MILLIS,
+  SsrRevisionExpired,
+  SsrTokenExpired,
+  SsrTokenInvalid,
   ssrSessionFingerprint,
   ssrTenantPermissions,
 } from "@mattrax/enterprise-domain";
 import { describe, expect, it } from "vitest";
-import { signSsrToken, verifySsrToken } from "../src/Account/ssrToken.ts";
+import {
+  signSsrRevision,
+  signSsrToken,
+  verifySsrRevision,
+  verifySsrToken,
+} from "../src/Account/ssrToken.ts";
 import type { SignSsrTokenInput } from "../src/Account/ssrToken.ts";
 import { signToken } from "@mattrax/enterprise-tokens";
 
@@ -23,7 +32,7 @@ const input = (overrides: Partial<SignSsrTokenInput> = {}): SignSsrTokenInput =>
   emailVerified: true,
   authRevision: "revision-1",
   account: {
-    id: "user-1",
+    id: AccountId.fromParam("user-1"),
     name: "Owner",
     email: "owner@example.com",
     emailVerified: true,
@@ -35,7 +44,7 @@ const input = (overrides: Partial<SignSsrTokenInput> = {}): SignSsrTokenInput =>
   },
   tenants: [
     {
-      id: "tenant-1",
+      id: TenantId.fromParam("tn_tenant-1"),
       name: "Acme",
       slug: "acme",
       role: "owner",
@@ -74,7 +83,7 @@ describe("SSR bootstrap token", () => {
       exp: now + SSR_TOKEN_TTL_MILLIS,
       ch: await ssrSessionFingerprint(secret, "opaque-session-cookie"),
     });
-    expect(payload.tenants?.map((tenant) => tenant.id)).toEqual(["tenant-1"]);
+    expect(payload.tenants?.map((tenant) => tenant.id)).toEqual(["tn_tenant-1"]);
     expect(payload.tenants?.[0]?.permissions).toBeUndefined();
     expect([...ssrTenantPermissions(payload.tenants![0])]).toEqual([
       ...BUILT_IN_ROLE_PERMISSIONS.owner,
@@ -83,12 +92,14 @@ describe("SSR bootstrap token", () => {
 
   it("round-trips the account default tenant", async () => {
     const signed = await run(
-      signSsrToken(secret, input({ account: { ...input().account, defaultTenantId: "tenant-1" } })),
+      signSsrToken(secret, input({
+        account: { ...input().account, defaultTenantId: TenantId.fromParam("tn_tenant-1") },
+      })),
     );
 
     const payload = await run(verifySsrToken(secret, signed!.token));
 
-    expect(payload.account.defaultTenantId).toBe("tenant-1");
+    expect(payload.account.defaultTenantId).toBe(TenantId.fromParam("tn_tenant-1"));
   });
 
   it("accepts tokens minted before the default tenant existed", async () => {
@@ -115,6 +126,45 @@ describe("SSR bootstrap token", () => {
     ).rejects.toThrow(/Expired/);
   });
 
+  it("reports the expiry and invalid-payload cases as typed failures", async () => {
+    const signed = await run(signSsrToken(secret, input()));
+    const expired = await run(
+      verifySsrToken(secret, signed!.token, Date.now() + SSR_TOKEN_TTL_MILLIS + 1).pipe(Effect.flip),
+    );
+
+    expect(expired).toBeInstanceOf(SsrTokenExpired);
+    expect(expired).toMatchObject({ _tag: "SsrTokenExpired", message: "Expired SSR token" });
+
+    const foreignPurpose = await run(
+      signToken(secret, {
+        sub: "user-1",
+        email: "owner@example.com",
+        exp: Date.now() + 60_000,
+        purpose: "sso-assertion",
+        tenantId: "tenant-1",
+        jti: "assertion-1",
+      }),
+    );
+    const invalid = await run(verifySsrToken(secret, foreignPurpose).pipe(Effect.flip));
+
+    expect(invalid).toBeInstanceOf(SsrTokenInvalid);
+    expect(invalid).toMatchObject({ _tag: "SsrTokenInvalid", message: "Invalid SSR token" });
+  });
+
+  it("reports an expired revision as a typed failure", async () => {
+    const signed = await run(
+      signSsrRevision(secret, { sessionId: "session-1", authRevision: "revision-1" }),
+    );
+    const failure = await run(
+      verifySsrRevision(secret, signed!.token, Date.now() + SSR_TOKEN_TTL_MILLIS + 1).pipe(
+        Effect.flip,
+      ),
+    );
+
+    expect(failure).toBeInstanceOf(SsrRevisionExpired);
+    expect(failure).toMatchObject({ _tag: "SsrRevisionExpired" });
+  });
+
   it("rejects a tampered signature", async () => {
     const signed = await run(signSsrToken(secret, input()));
     const [body, signature] = signed!.token.split(".");
@@ -129,7 +179,9 @@ describe("SSR bootstrap token", () => {
         sub: "user-1",
         email: "owner@example.com",
         exp: Date.now() + 60_000,
-        purpose: "password-reset",
+        purpose: "sso-assertion",
+        tenantId: "tenant-1",
+        jti: "assertion-1",
       }),
     );
 
@@ -139,7 +191,7 @@ describe("SSR bootstrap token", () => {
   it("signs no token when the tenant list exceeds the cookie budget", async () => {
     const tenants = Array.from({ length: 20 }, (_, index) => ({
       ...input().tenants[0],
-      id: `tenant-${index}`,
+      id: TenantId.fromParam(`tn_tenant-${index}`),
       name: `Tenant ${index}`,
       permissions: PERMISSIONS,
     }));
@@ -154,7 +206,7 @@ describe("SSR bootstrap token", () => {
   it("keeps three owner tenants warm by omitting built-in permissions", async () => {
     const tenants = Array.from({ length: 3 }, (_, index) => ({
       ...input().tenants[0],
-      id: `tenant-${index}`,
+      id: TenantId.fromParam(`tn_tenant-${index}`),
       name: `Tenant ${index}`,
       slug: `tenant-${index}`,
       permissions: PERMISSIONS,
@@ -181,7 +233,7 @@ describe("SSR bootstrap token", () => {
     const custom = {
       ...input().tenants[0],
       role: "custom",
-      roleId: "role-1",
+      roleId: RoleId.fromParam("rol_role-1"),
       roleName: "Auditor plus devices",
       roleKind: "custom" as const,
       permissions: ["tenant.read", "devices.read"] as const,

@@ -1,3 +1,4 @@
+import { RoleId } from "@mattrax/crypto";
 import { Schema } from "effect";
 
 /**
@@ -45,8 +46,6 @@ export const PERMISSIONS = [
   "members.write",
   "roles.read",
   "roles.write",
-  "scope_tags.read",
-  "scope_tags.write",
   "approvals.read",
   "approvals.write",
 ] as const;
@@ -287,23 +286,6 @@ export const PERMISSION_GROUPS: ReadonlyArray<{
     ],
   },
   {
-    id: "scope_tags",
-    label: "Scope tags",
-    description: "Regional or team scopes for delegated administrators.",
-    permissions: [
-      {
-        id: "scope_tags.read",
-        label: "View scope tags",
-        description: "See tags and which resources carry them.",
-      },
-      {
-        id: "scope_tags.write",
-        label: "Manage scope tags",
-        description: "Create tags, rename them and tag resources.",
-      },
-    ],
-  },
-  {
     id: "approvals",
     label: "Approvals",
     description: "Second-person approval policies and the approval queue.",
@@ -337,6 +319,22 @@ export const PERMISSION_GROUPS: ReadonlyArray<{
     ],
   },
 ];
+
+/**
+ * Permissions that stay with owners even when delegated. Custom roles may hold
+ * them, but only an owner can create, edit or assign such a role. Every other
+ * permission is itself a ceiling: an actor can only grant what their own
+ * resolved role already holds.
+ *
+ * This is exported through the browser-safe `/client` surface because the role
+ * editor uses the same set to disable controls the API would reject.
+ */
+export const OWNER_ONLY_PERMISSIONS: ReadonlySet<Permission> = new Set([
+  "tenant.delete",
+  "tenant.export",
+  "backups.read",
+  "backups.write",
+]);
 
 export const BUILT_IN_TENANT_ROLES = ["owner", "admin", "member", "auditor"] as const;
 
@@ -520,7 +518,7 @@ export const permissionLabel = (permission: string): string => {
 };
 
 export const TenantRole = Schema.Struct({
-  id: Schema.String,
+  id: RoleId.schema,
   name: Schema.String,
   description: Schema.optional(Schema.NullOr(Schema.String)),
   permissions: Schema.Array(Permission),
@@ -555,7 +553,7 @@ export type PatchTenantRoleRequest = typeof PatchTenantRoleRequest.Type;
 
 export const RoleAssignment = Schema.Struct({
   /** Present for a custom role. Built-in assignments use `role`. */
-  roleId: Schema.optional(Schema.NullOr(Schema.String)),
+  roleId: Schema.optional(Schema.NullOr(RoleId.schema)),
   role: Schema.optional(Schema.NullOr(Schema.String)),
 });
 

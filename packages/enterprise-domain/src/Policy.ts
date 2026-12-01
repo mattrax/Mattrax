@@ -1,13 +1,12 @@
+import { DeviceId, GroupId, PolicyId, UserId } from "@mattrax/crypto";
 import { Schema } from "effect";
 import type { DeviceRow } from "./Device.js";
-import { GroupPolicyRelation } from "./Group.js";
 import type { GroupRow } from "./Group.js";
 import { JsonRecord } from "./Errors.js";
 import { NullableString } from "./Errors.js";
 import { EnterprisePolicyApplicationDownloadErrors } from "./Errors.js";
 import { EnterprisePolicyApplicationUploadErrors } from "./Errors.js";
 import { PolicyAssignmentMode } from "./Group.js";
-import { PolicyAssignmentRef } from "./Group.js";
 
 /**
  * Whether the current deployment has reached the devices in the policy's
@@ -89,7 +88,7 @@ export const POLICY_SNAPSHOT_SCOPES_KEY = "@@scopes";
 export const POLICY_SNAPSHOT_ENABLED_KEY = "@@enabled";
 
 export const PolicyRow = Schema.Struct({
-  id: Schema.String,
+  id: PolicyId.schema,
   name: Schema.String,
   notes: Schema.optional(NullableString),
   /** Higher wins when policies provide the same configuration kind. */
@@ -199,8 +198,18 @@ export const DownloadPolicyApplicationResponse = Schema.Struct({
 
 export type DownloadPolicyApplicationResponse = typeof DownloadPolicyApplicationResponse.Type;
 
+/** A device group assigned to a policy; the id is the group, not the policy. */
+export const PolicyGroupRelation = Schema.Struct({
+  id: GroupId.schema,
+  name: Schema.String,
+  mode: PolicyAssignmentMode,
+  priority: Schema.Number,
+});
+
+export type PolicyGroupRelation = typeof PolicyGroupRelation.Type;
+
 export const PolicyAssignmentUser = Schema.Struct({
-  id: Schema.String,
+  id: UserId.schema,
   name: Schema.String,
   email: Schema.String,
   mode: PolicyAssignmentMode,
@@ -210,7 +219,7 @@ export const PolicyAssignmentUser = Schema.Struct({
 export type PolicyAssignmentUser = typeof PolicyAssignmentUser.Type;
 
 export const PolicyAssignmentUserGroup = Schema.Struct({
-  id: Schema.String,
+  id: GroupId.schema,
   name: Schema.String,
   mode: PolicyAssignmentMode,
   priority: Schema.Number,
@@ -220,10 +229,10 @@ export const PolicyAssignmentUserGroup = Schema.Struct({
 export type PolicyAssignmentUserGroup = typeof PolicyAssignmentUserGroup.Type;
 
 export const PolicyAssignmentsResponse = Schema.Struct({
-  groups: Schema.Array(GroupPolicyRelation),
+  groups: Schema.Array(PolicyGroupRelation),
   devices: Schema.Array(
     Schema.Struct({
-      id: Schema.String,
+      id: DeviceId.schema,
       name: Schema.String,
       mode: PolicyAssignmentMode,
       priority: Schema.Number,
@@ -235,16 +244,33 @@ export const PolicyAssignmentsResponse = Schema.Struct({
 
 export type PolicyAssignmentsResponse = typeof PolicyAssignmentsResponse.Type;
 
+/**
+ * A bare id means "include"; the object form can also exclude. The id kind
+ * differs per field, so each assignment list gets its own schema.
+ */
+const DeviceAssignmentRef = Schema.Union([
+  DeviceId.schema,
+  Schema.Struct({ id: DeviceId.schema, mode: Schema.optional(PolicyAssignmentMode) }),
+]);
+const UserAssignmentRef = Schema.Union([
+  UserId.schema,
+  Schema.Struct({ id: UserId.schema, mode: Schema.optional(PolicyAssignmentMode) }),
+]);
+const UserGroupAssignmentRef = Schema.Union([
+  GroupId.schema,
+  Schema.Struct({ id: GroupId.schema, mode: Schema.optional(PolicyAssignmentMode) }),
+]);
+
 export const PatchPolicyAssignmentsRequest = Schema.Struct({
   /** Direct device assignments. */
-  assign: Schema.optional(Schema.Array(PolicyAssignmentRef)),
-  unassign: Schema.optional(Schema.Array(PolicyAssignmentRef)),
+  assign: Schema.optional(Schema.Array(DeviceAssignmentRef)),
+  unassign: Schema.optional(Schema.Array(DeviceAssignmentRef)),
   /** Directory users linked to devices. */
-  assignUsers: Schema.optional(Schema.Array(PolicyAssignmentRef)),
-  unassignUsers: Schema.optional(Schema.Array(PolicyAssignmentRef)),
+  assignUsers: Schema.optional(Schema.Array(UserAssignmentRef)),
+  unassignUsers: Schema.optional(Schema.Array(UserAssignmentRef)),
   /** Directory user groups. */
-  assignUserGroups: Schema.optional(Schema.Array(PolicyAssignmentRef)),
-  unassignUserGroups: Schema.optional(Schema.Array(PolicyAssignmentRef)),
+  assignUserGroups: Schema.optional(Schema.Array(UserGroupAssignmentRef)),
+  unassignUserGroups: Schema.optional(Schema.Array(UserGroupAssignmentRef)),
 });
 
 export const EffectivePolicyScope = Schema.Literals(["direct", "group", "user", "user-group"]);
@@ -253,15 +279,15 @@ export type EffectivePolicyScope = typeof EffectivePolicyScope.Type;
 
 export const EffectivePolicyConfiguration = Schema.Struct({
   kind: Schema.String,
-  policyId: Schema.String,
+  policyId: PolicyId.schema,
   policyName: Schema.String,
   priority: Schema.Number,
   scope: EffectivePolicyScope,
-  groupIds: Schema.Array(Schema.String),
+  groupIds: Schema.Array(GroupId.schema),
   groupNames: Schema.Array(Schema.String),
-  userIds: Schema.optional(Schema.Array(Schema.String)),
+  userIds: Schema.optional(Schema.Array(UserId.schema)),
   userNames: Schema.optional(Schema.Array(Schema.String)),
-  userGroupIds: Schema.optional(Schema.Array(Schema.String)),
+  userGroupIds: Schema.optional(Schema.Array(GroupId.schema)),
   userGroupNames: Schema.optional(Schema.Array(Schema.String)),
   hash: Schema.String,
 });
@@ -269,15 +295,15 @@ export const EffectivePolicyConfiguration = Schema.Struct({
 export type EffectivePolicyConfiguration = typeof EffectivePolicyConfiguration.Type;
 
 export const EffectivePolicyContributor = Schema.Struct({
-  policyId: Schema.String,
+  policyId: PolicyId.schema,
   policyName: Schema.String,
   priority: Schema.Number,
   scope: EffectivePolicyScope,
-  groupIds: Schema.Array(Schema.String),
+  groupIds: Schema.Array(GroupId.schema),
   groupNames: Schema.Array(Schema.String),
-  userIds: Schema.optional(Schema.Array(Schema.String)),
+  userIds: Schema.optional(Schema.Array(UserId.schema)),
   userNames: Schema.optional(Schema.Array(Schema.String)),
-  userGroupIds: Schema.optional(Schema.Array(Schema.String)),
+  userGroupIds: Schema.optional(Schema.Array(GroupId.schema)),
   userGroupNames: Schema.optional(Schema.Array(Schema.String)),
   kinds: Schema.Array(Schema.String),
 });
@@ -297,15 +323,15 @@ export type EffectivePolicyOverrideReason = typeof EffectivePolicyOverrideReason
 
 export const EffectivePolicyOverride = Schema.Struct({
   kind: Schema.String,
-  policyId: Schema.String,
+  policyId: PolicyId.schema,
   policyName: Schema.String,
   priority: Schema.Number,
   scope: EffectivePolicyScope,
-  groupIds: Schema.Array(Schema.String),
+  groupIds: Schema.Array(GroupId.schema),
   groupNames: Schema.Array(Schema.String),
-  userIds: Schema.optional(Schema.Array(Schema.String)),
+  userIds: Schema.optional(Schema.Array(UserId.schema)),
   userNames: Schema.optional(Schema.Array(Schema.String)),
-  userGroupIds: Schema.optional(Schema.Array(Schema.String)),
+  userGroupIds: Schema.optional(Schema.Array(GroupId.schema)),
   userGroupNames: Schema.optional(Schema.Array(Schema.String)),
   reason: EffectivePolicyOverrideReason,
 });
@@ -322,14 +348,14 @@ export const EffectivePolicyExclusionReason = Schema.Literals([
 export type EffectivePolicyExclusionReason = typeof EffectivePolicyExclusionReason.Type;
 
 export const EffectivePolicyExclusion = Schema.Struct({
-  policyId: Schema.String,
+  policyId: PolicyId.schema,
   policyName: Schema.String,
   scope: EffectivePolicyScope,
-  groupId: Schema.NullOr(Schema.String),
+  groupId: Schema.NullOr(GroupId.schema),
   groupName: Schema.NullOr(Schema.String),
-  userIds: Schema.optional(Schema.Array(Schema.String)),
+  userIds: Schema.optional(Schema.Array(UserId.schema)),
   userNames: Schema.optional(Schema.Array(Schema.String)),
-  userGroupId: Schema.optional(Schema.NullOr(Schema.String)),
+  userGroupId: Schema.optional(Schema.NullOr(GroupId.schema)),
   userGroupName: Schema.optional(Schema.NullOr(Schema.String)),
   kinds: Schema.Array(Schema.String),
   effective: Schema.Boolean,
@@ -339,7 +365,7 @@ export const EffectivePolicyExclusion = Schema.Struct({
 export type EffectivePolicyExclusion = typeof EffectivePolicyExclusion.Type;
 
 export const EffectivePolicyResponse = Schema.Struct({
-  deviceId: Schema.String,
+  deviceId: DeviceId.schema,
   configurations: Schema.Array(EffectivePolicyConfiguration),
   policies: Schema.Array(EffectivePolicyContributor),
   overridden: Schema.Array(EffectivePolicyOverride),

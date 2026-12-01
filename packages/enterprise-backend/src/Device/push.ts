@@ -1,13 +1,15 @@
-import { Cause, Effect } from "effect";
+import { Cause, Effect, Schema } from "effect";
+import { HttpClient } from "effect/http";
 import { and, eq, inArray } from "drizzle-orm";
 import type { ApnsService } from "@mattrax/apns";
-import { APNS_REQUEST_TIMEOUT_MS, ApnsError } from "@mattrax/apns";
-import { importPrivateKeyJwk, openSecret, pemEncode } from "@mattrax/crypto";
+import { APNS_REQUEST_TIMEOUT_MS, ApnsError, redactApnsDiagnostics } from "@mattrax/apns";
+import { ApnsPrivateKeyJwk, importPrivateKeyJwk, openSecret, pemEncode } from "@mattrax/crypto";
 import {
   SYSTEM_AUDIT_ACTIONS,
   pushInvalidTokenTransition,
   writeSystemAudit,
 } from "@mattrax/mdm-core";
+import type { BackgroundDeliveryService } from "@mattrax/mdm-core";
 import type { EnterpriseDb, EnterpriseSchema } from "../schema.ts";
 import { forEachBounded } from "../bounded.ts";
 
@@ -67,12 +69,15 @@ export const classifyApplePushFailure = (error: ApplePushFailure): ApplePushFail
   return "delivery_failed";
 };
 
-/** Condense an error into the short, secret-free string stored on the device. */
-export const describeApplePushFailure = (error: ApplePushFailure, limit = 255) => {
-  const text = apnsErrorText(error).replaceAll(/\s+/g, " ").trim();
-
-  return (text || "APNs push failed").slice(0, limit);
-};
+/**
+ * Condense an error into the short, secret-free string stored on the device.
+ *
+ * The transport attaches the upstream APNs/relay body to its message, so the
+ * shared APNs redactor strips credentials, addresses and PEM material before
+ * this value can reach `lastPushError` and the admin UI.
+ */
+export const describeApplePushFailure = (error: ApplePushFailure, limit = 255) =>
+  redactApnsDiagnostics(apnsErrorText(error), limit) || "APNs push failed";
 
 export type ApplePushHealthRow = {
   readonly token?: string | null;
@@ -124,8 +129,12 @@ export type ApplePushOptions = {
   readonly pushConcurrency?: number;
   /** Items scheduled together; defaults to twice the concurrency. */
   readonly pushChunkSize?: number;
-  /** Injected fetch used by outbound webhook deliveries (tests). */
-  readonly webhookFetch?: typeof globalThis.fetch;
+  /**
+   * Host-owned delivery queue. When set, a fan-out is enqueued and the request
+   * returns after the devices are accepted, not after every APNs exchange.
+   * Omit it on Workers and in tests to keep inline delivery.
+   */
+  readonly backgroundDelivery?: BackgroundDeliveryService;
 };
 
 type MutableApplePushBatchResult = {
@@ -133,14 +142,50 @@ type MutableApplePushBatchResult = {
   succeeded: string[];
   failed: Array<{ deviceId: string; error: string }>;
   skipped: string[];
+  queued: number;
+  dropped: number;
 };
 
-/** Per-device outcome of a fan-out. `skipped` means nothing was pushable. */
+/**
+ * Outcome of a fan-out. `skipped` means nothing was pushable.
+ *
+ * `queued + succeeded + failed + skipped + dropped === requested` at every
+ * point in time. Inline delivery has `queued: 0, dropped: 0`; a queued batch
+ * has `queued: requested` until its job settles; a batch rejected by a full
+ * queue has `dropped: requested` and no per-device outcome.
+ */
 export type ApplePushBatchResult = {
   readonly requested: number;
   readonly succeeded: ReadonlyArray<string>;
   readonly failed: ReadonlyArray<{ readonly deviceId: string; readonly error: string }>;
   readonly skipped: ReadonlyArray<string>;
+  /**
+   * Device ids accepted by the background queue at return time. These are
+   * pending, not delivered; `onComplete` receives the settled result.
+   */
+  readonly queued: number;
+  /** Device ids the queue refused because it was full or closing. */
+  readonly dropped: number;
+};
+
+export type ApplePushBatchOptions = {
+  readonly concurrency?: number;
+  readonly chunkSize?: number;
+  /**
+   * Deliver inline even when the host configured a background queue. Use it
+   * for callers that need the per-device outcome before they can proceed (for
+   * example a tenant teardown that marks devices unenrolling).
+   */
+  readonly inline?: boolean;
+  /** Tenant attached to queue drop diagnostics. */
+  readonly organizationId?: string;
+  /**
+   * Runs once the fan-out settles, including after a queued job. Failures in
+   * the hook are logged; they never fail the push job or trigger a resend.
+   */
+  readonly onComplete?: (
+    result: ApplePushBatchResult,
+  ) => Effect.Effect<void, unknown, HttpClient.HttpClient>;
 };
 
 type PushOutcome =
@@ -164,7 +209,7 @@ export const applePushService = ({
   pushTimeoutMs,
   pushConcurrency = 12,
   pushChunkSize,
-  webhookFetch,
+  backgroundDelivery,
 }: ApplePushOptions) => {
   const backstopMs = pushTimeoutMs ?? APNS_PUSH_BACKSTOP_MS;
   const concurrency = Math.max(1, Math.floor(pushConcurrency));
@@ -174,7 +219,9 @@ export const applePushService = ({
     Effect.tryPromise({
       try: async () => {
         if (!authSecret) throw new Error("APNs key encryption is not configured");
-        const jwk: JsonWebKey = JSON.parse(await openSecret(authSecret, encryptedKey));
+        const jwk = Schema.decodeUnknownSync(ApnsPrivateKeyJwk)(
+          JSON.parse(await openSecret(authSecret, encryptedKey)),
+        );
         const key = await importPrivateKeyJwk(jwk);
         const der = await crypto.subtle.exportKey("pkcs8", key);
 
@@ -237,7 +284,7 @@ export const applePushService = ({
             targetId: deviceId,
             metadata: { previousCode: apple.lastPushErrorCode ?? null },
           },
-          { authSecret, webhookFetch },
+          { authSecret },
         );
     }).pipe(
       Effect.catchCause((cause) =>
@@ -250,7 +297,7 @@ export const applePushService = ({
   const pushAppleDeviceInternal = (
     deviceId: string,
     allowUnenrolling = false,
-  ): Effect.Effect<PushOutcome> =>
+  ): Effect.Effect<PushOutcome, never, HttpClient.HttpClient> =>
     Effect.gen(function* () {
       const device = yield* db.query.device.findFirst({ where: { id: deviceId } });
 
@@ -310,7 +357,7 @@ export const applePushService = ({
       // A DB/decrypt failure is per-device: report it to the batch instead of
       // aborting every other device.
       Effect.catchCause((cause) => {
-        const error = Cause.pretty(cause).slice(0, 255);
+        const error = redactApnsDiagnostics(Cause.pretty(cause), 255) || "APNs push failed";
 
         return Effect.logWarning(`Failed to send APNs push for device ${deviceId}: ${error}`).pipe(
           Effect.as({ status: "failed" as const, error }),
@@ -318,7 +365,10 @@ export const applePushService = ({
       }),
     );
 
-  const pushAppleDevice = (deviceId: string, allowUnenrolling = false): Effect.Effect<void> =>
+  const pushAppleDevice = (
+    deviceId: string,
+    allowUnenrolling = false,
+  ): Effect.Effect<void, never, HttpClient.HttpClient> =>
     Effect.asVoid(pushAppleDeviceInternal(deviceId, allowUnenrolling));
 
   /**
@@ -418,7 +468,7 @@ export const applePushService = ({
       return { status: "pushed" as const };
     }).pipe(
       Effect.catchCause((cause) => {
-        const error = Cause.pretty(cause).slice(0, 255);
+        const error = redactApnsDiagnostics(Cause.pretty(cause), 255) || "APNs push failed";
 
         return Effect.logWarning(
           `Failed to send APNs push for user channel ${userId} on device ${deviceId}: ${error}`,
@@ -433,12 +483,11 @@ export const applePushService = ({
       (outcome) => outcome.status === "pushed",
     );
 
-  const pushAppleDevices = (
-    deviceIds: ReadonlyArray<string>,
-    options?: { readonly concurrency?: number; readonly chunkSize?: number },
-  ): Effect.Effect<ApplePushBatchResult> =>
+  const runPushBatch = (
+    ids: ReadonlyArray<string>,
+    options?: Pick<ApplePushBatchOptions, "concurrency" | "chunkSize">,
+  ): Effect.Effect<ApplePushBatchResult, never, HttpClient.HttpClient> =>
     Effect.gen(function* () {
-      const ids = [...new Set(deviceIds)];
       const outcomes: Array<PushOutcome | undefined> = [];
       yield* forEachBounded(
         ids,
@@ -460,6 +509,8 @@ export const applePushService = ({
         succeeded: [],
         failed: [],
         skipped: [],
+        queued: 0,
+        dropped: 0,
       };
 
       ids.forEach((deviceId, index) => {
@@ -477,6 +528,103 @@ export const applePushService = ({
         );
 
       return result;
+    });
+
+  /** Run the optional completion hook without letting it fail the delivery. */
+  const observeCompletion = (
+    result: ApplePushBatchResult,
+    onComplete: ApplePushBatchOptions["onComplete"],
+  ): Effect.Effect<void, never, HttpClient.HttpClient> =>
+    onComplete
+      ? onComplete(result).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning(
+              "APNs push completion hook failed",
+              redactApnsDiagnostics(Cause.pretty(cause), 255),
+            ),
+          ),
+        )
+      : Effect.void;
+
+  /**
+   * Push a batch of devices.
+   *
+   * With a host queue (the Node process) the fan-out becomes one bounded job
+   * and this returns as soon as the queue accepts it: `queued` counts the
+   * devices, while `succeeded`/`failed`/`skipped` settle later. Without a
+   * queue (Workers, tests) it runs inline and returns the full per-device
+   * outcome. Pass `inline: true` when a caller must know that result before it
+   * continues.
+   *
+   * Queued delivery is best-effort by design: the queue drops at capacity and
+   * loses accepted jobs on a crash, and devices still poll for commands, so a
+   * lost wake-up delays convergence rather than losing it.
+   */
+  const pushAppleDevices = (
+    deviceIds: ReadonlyArray<string>,
+    options?: ApplePushBatchOptions,
+  ): Effect.Effect<ApplePushBatchResult, never, HttpClient.HttpClient> =>
+    Effect.gen(function* () {
+      const ids = [...new Set(deviceIds)];
+
+      if (ids.length === 0)
+        return {
+          requested: 0,
+          succeeded: [],
+          failed: [],
+          skipped: [],
+          queued: 0,
+          dropped: 0,
+        } satisfies ApplePushBatchResult;
+
+      if (!backgroundDelivery || options?.inline === true) {
+        const result = yield* runPushBatch(ids, options);
+        yield* observeCompletion(result, options?.onComplete);
+
+        return result;
+      }
+
+      // Queue workers are forked from the host graph and do not inherit this
+      // request context, so capture the HTTP client the completion hook uses.
+      const httpClient = yield* HttpClient.HttpClient;
+      const job = Effect.gen(function* () {
+        const result = yield* runPushBatch(ids, options);
+        yield* observeCompletion(result, options?.onComplete);
+      }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient));
+
+      const accepted = yield* backgroundDelivery.enqueue("apns.push.batch", job, {
+        organizationId: options?.organizationId,
+      });
+
+      if (accepted)
+        return {
+          requested: ids.length,
+          succeeded: [],
+          failed: [],
+          skipped: [],
+          queued: ids.length,
+          dropped: 0,
+        } satisfies ApplePushBatchResult;
+
+      const tenant = options?.organizationId ? ` for tenant ${options.organizationId}` : "";
+      yield* Effect.logWarning(
+        `APNs push batch of ${ids.length} device(s) was dropped by the delivery queue${tenant}; devices will poll`,
+      );
+
+      // The caller still gets an explicit completion signal: a dropped batch
+      // must be able to raise its policy-deployment webhook rather than look
+      // like a successful empty push.
+      const dropped: ApplePushBatchResult = {
+        requested: ids.length,
+        succeeded: [],
+        failed: [],
+        skipped: [],
+        queued: 0,
+        dropped: ids.length,
+      };
+      yield* observeCompletion(dropped, options?.onComplete);
+
+      return dropped;
     });
 
   /** Device ids assigned to any of the given groups, including unenrolled ones. */

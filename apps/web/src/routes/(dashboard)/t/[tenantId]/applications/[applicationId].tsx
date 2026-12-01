@@ -1,14 +1,15 @@
+import { DeviceId, GroupId, InstallerId } from "@mattrax/crypto";
 import { useParams } from "@solidjs/router";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useNavigate } from "~/lib/navigation";
 import { Match, Option, Schema } from "effect";
 import { ApplicationNode } from "@mattrax/enterprise-domain/client";
+import type { PatchApplicationAssignmentsRequest } from "@mattrax/enterprise-domain/client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { Checkbox } from "@mattrax/ui";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import StaleWriteBanner from "~/components/stale-write-banner";
 import { toast } from "~/components/toast";
-import { ScopeTagAssignmentEditor } from "~/components/scope-tags/scope-tag-select";
 import {
   ErrorText,
   Field,
@@ -18,13 +19,13 @@ import {
   Panel,
   PlatformBadge,
   QueryError,
-  relativeTime,
 } from "~/components/mdm/common";
-import { Badge } from "~/components/ui/badge";
-import { Button } from "~/components/ui/button";
+import TimeHoverCard from "~/components/time-hover-card";
+import { Badge } from "@mattrax/ui";
+import { Button } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
-import { Input } from "~/components/ui/input";
-import { CircleAlert } from "~/components/ui/icons";
+import { Input } from "@mattrax/ui";
+import { CircleAlert } from "~/components/ui/app-icons";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
 import type { ApplicationRow, DeviceRow, GroupRow } from "~/lib/enterprise";
 import {
@@ -33,7 +34,7 @@ import {
   optimisticallyUpdateCollection,
   optimisticUpdate,
 } from "~/lib/optimistic";
-import { preloadPage } from "~/lib/page-data";
+import { preloadPageWithPermissions } from "~/lib/route-preload";
 import { queryClient } from "~/lib/query-client";
 import { arrayBufferToBase64, selectFile } from "~/lib/upload-file";
 import { ReadOnlyNotice, useCan } from "~/lib/permissions";
@@ -42,17 +43,38 @@ import { createStaleWriteGuard } from "~/lib/stale-write";
 import { handleStaleWriteWithToast } from "~/lib/stale-write-toast";
 
 export const route = {
-  preload: ({ params, intent }: RoutePreloadFuncArgs) => {
-    if (intent === "initial") return;
+  preload: (args: RoutePreloadFuncArgs) => {
+    const { tenantId, applicationId } = args.params;
 
-    return preloadPage([
-      () =>
-        queryClient.ensureQueryData(
-          enterpriseQueries.application(params.tenantId, params.applicationId),
-        ),
-      () => queryClient.ensureQueryData(enterpriseQueries.list(params.tenantId, "group")),
-      () => queryClient.ensureQueryData(enterpriseQueries.directory(params.tenantId)),
-      () => queryClient.ensureQueryData(enterpriseQueries.list(params.tenantId, "device")),
+    if (!tenantId || !applicationId) return;
+
+    return preloadPageWithPermissions(args, [
+      {
+        permission: "applications.read",
+        load: () =>
+          queryClient.ensureQueryData(enterpriseQueries.application(tenantId, applicationId)),
+      },
+      {
+        permission: "groups.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "group")),
+      },
+      {
+        permission: "members.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.directory(tenantId)),
+      },
+      {
+        permission: "devices.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "device")),
+      },
+      {
+        // The install action and licence card read the tenant's VPP pool.
+        permission: "management.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.vpp(tenantId)),
+      },
+      {
+        permission: "management.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.vppAssets(tenantId)),
+      },
     ]);
   },
 };
@@ -81,10 +103,7 @@ type InstallerDraft = {
   priority: string;
 };
 
-type ApplicationAssignmentPatch = {
-  assign: { groups: string[]; userGroups: string[]; devices: string[] };
-  unassign: { groups: string[]; userGroups: string[]; devices: string[] };
-};
+type ApplicationAssignmentPatch = PatchApplicationAssignmentsRequest;
 
 /** Diff against the loaded row before an optimistic write can hide the change. */
 const applicationAssignmentDiff = (
@@ -124,14 +143,14 @@ const applicationAssignmentDiff = (
 
   return {
     assign: {
-      groups: assignGroups,
-      userGroups: assignUserGroups,
-      devices: assignDevices,
+      groups: assignGroups.map((id) => GroupId.fromParam(id)),
+      userGroups: assignUserGroups.map((id) => GroupId.fromParam(id)),
+      devices: assignDevices.map((id) => DeviceId.fromParam(id)),
     },
     unassign: {
-      groups: unassignGroups,
-      userGroups: unassignUserGroups,
-      devices: unassignDevices,
+      groups: unassignGroups.map((id) => GroupId.fromParam(id)),
+      userGroups: unassignUserGroups.map((id) => GroupId.fromParam(id)),
+      devices: unassignDevices.map((id) => DeviceId.fromParam(id)),
     },
   };
 };
@@ -171,13 +190,12 @@ const sourceLabel = (source: ApplicationNode["source"]) =>
 /** The installer row an unsaved draft should show once it is written to cache. */
 const installerFromDraft = (
   draft: InstallerDraft,
-  index: number,
   previous: ApplicationNode["installers"][number] | undefined,
 ): ApplicationNode["installers"][number] => ({
   ...previous,
-  // The server owns installer ids; a draft without one gets a placeholder that
-  // the settled invalidation replaces.
-  id: draft.id ?? previous?.id ?? `pending-installer:${index}`,
+  // The server owns installer ids; a draft without one gets a real placeholder
+  // that the settled invalidation replaces.
+  id: draft.id ? InstallerId.fromParam(draft.id) : (previous?.id ?? InstallerId.make()),
   platform: draft.platform,
   source: draft.source,
   bundleId: draft.bundleId || null,
@@ -353,7 +371,10 @@ export default function ApplicationDetailPage() {
     for (const group of row()?.groups ?? [])
       if (!names.has(group.id)) names.set(group.id, group.name);
 
-    return [...groupIds()].map((id) => ({ id, name: names.get(id) ?? id }));
+    return [...groupIds()].map((id) => ({
+      id: GroupId.fromParam(id),
+      name: names.get(GroupId.fromParam(id)) ?? id,
+    }));
   };
 
   /** Directory group relations for the checkboxes, named from the directory. */
@@ -365,7 +386,10 @@ export default function ApplicationDetailPage() {
     for (const group of row()?.userGroups ?? [])
       if (!names.has(group.id)) names.set(group.id, group.name);
 
-    return [...userGroupIds()].map((id) => ({ id, name: names.get(id) ?? id }));
+    return [...userGroupIds()].map((id) => ({
+      id: GroupId.fromParam(id),
+      name: names.get(GroupId.fromParam(id)) ?? id,
+    }));
   };
 
   /** Device relations for the checkboxes, named from the cached device list. */
@@ -379,7 +403,10 @@ export default function ApplicationDetailPage() {
     for (const device of row()?.devices ?? [])
       if (!names.has(device.id)) names.set(device.id, device.name);
 
-    return [...deviceIds()].map((id) => ({ id, name: names.get(id) ?? id }));
+    return [...deviceIds()].map((id) => ({
+      id: DeviceId.fromParam(id),
+      name: names.get(DeviceId.fromParam(id)) ?? id,
+    }));
   };
 
   let savedThisRun = false;
@@ -393,7 +420,7 @@ export default function ApplicationDetailPage() {
         removeOnUnassign: draft.removeOnUnassign,
         expectedUpdatedAt: draft.expectedUpdatedAt,
         installers: draft.installers.map((installer) => ({
-          id: installer.id,
+          id: installer.id ? InstallerId.fromParam(installer.id) : undefined,
           platform: installer.platform,
           source: installer.source,
           bundleId: installer.bundleId || null,
@@ -423,10 +450,9 @@ export default function ApplicationDetailPage() {
             name: draft.name,
             notes: draft.notes,
             removeOnUnassign: draft.removeOnUnassign,
-            installers: draft.installers.map((installer, index) =>
+            installers: draft.installers.map((installer) =>
               installerFromDraft(
                 installer,
-                index,
                 current.installers.find((existing) => existing.id === installer.id),
               ),
             ),
@@ -515,6 +541,7 @@ export default function ApplicationDetailPage() {
   >();
 
   const install = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.installApplication(params.tenantId, params.applicationId),
     onMutate: () => setInstallNotice(undefined),
     // Nothing queued is not a success: report why instead of showing a green
@@ -540,6 +567,7 @@ export default function ApplicationDetailPage() {
   const [confirmUninstall, setConfirmUninstall] = createSignal(false);
 
   const uninstall = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.uninstallApplication(params.tenantId, params.applicationId),
     onMutate: () => setInstallNotice(undefined),
     onSuccess: (result) => {
@@ -563,6 +591,7 @@ export default function ApplicationDetailPage() {
   }));
 
   const saveStorefronts = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () =>
       enterprise.patchApplicationStorefronts(params.tenantId, params.applicationId, {
         storefronts: storefronts().map((storefront) => {
@@ -587,6 +616,7 @@ export default function ApplicationDetailPage() {
   }));
 
   const refreshStorefronts = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () =>
       enterprise.refreshApplicationStorefronts(params.tenantId, params.applicationId),
     onSuccess: async (result) => {
@@ -610,6 +640,7 @@ export default function ApplicationDetailPage() {
   }));
 
   const unlink = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () =>
       enterprise.unlinkApplicationAssignments(params.tenantId, params.applicationId, {
         reason: "Application unavailable in the App Store",
@@ -628,6 +659,7 @@ export default function ApplicationDetailPage() {
   }));
 
   const upload = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: async () => {
       const file = await selectFile("*/*");
 
@@ -644,6 +676,7 @@ export default function ApplicationDetailPage() {
   }));
 
   const uploadInstaller = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: async (installerId: string) => {
       const file = await selectFile("*/*");
 
@@ -667,6 +700,7 @@ export default function ApplicationDetailPage() {
   const [confirmDelete, setConfirmDelete] = createSignal(false);
 
   const remove = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.deleteApplications(params.tenantId, [params.applicationId!]),
     onMutate: () =>
       optimisticallyRemoveCollectionItems(
@@ -752,15 +786,12 @@ export default function ApplicationDetailPage() {
         />
       </Show>
       <PageHeader
-        eyebrow="Application"
         title={row()?.name ?? "Application"}
         description="Catalogue metadata, assignments and delivery."
         meta={
           <Show when={row()}>
             <PlatformBadge proto={row()!.platform} />
-            <Badge variant="outline">
-              {sourceLabel(row()!.source)}
-            </Badge>
+            <Badge variant="outline">{sourceLabel(row()!.source)}</Badge>
             <Show when={row()?.version}>
               <span class="font-mono text-xs text-muted-foreground">v{row()!.version}</span>
             </Show>
@@ -845,7 +876,17 @@ export default function ApplicationDetailPage() {
                         {application().availabilityReason ??
                           "No configured App Store storefront currently lists this app."}
                         <Show when={application().lastSeenAt}>
-                          {(lastSeen) => <> Last seen {relativeTime(lastSeen())}.</>}
+                          {(lastSeen) => (
+                            <>
+                              {" Last seen "}
+                              <TimeHoverCard
+                                label="Last seen"
+                                value={lastSeen()}
+                                class="inline w-auto"
+                              />
+                              .
+                            </>
+                          )}
                         </Show>
                       </p>
                       <p class="mt-1 text-xs leading-relaxed text-warning-foreground/80">
@@ -880,9 +921,7 @@ export default function ApplicationDetailPage() {
                   </Show>
                   <div class="flex flex-wrap items-center gap-2 text-xs">
                     <PlatformBadge proto={application().platform} />
-                    <Badge variant="outline">
-                      {sourceLabel(application().source)}
-                    </Badge>
+                    <Badge variant="outline">{sourceLabel(application().source)}</Badge>
                     <Show when={application().sha256}>
                       {(sha) => (
                         <span class="truncate font-mono text-xs text-muted-foreground">
@@ -905,9 +944,7 @@ export default function ApplicationDetailPage() {
                       <div class="rounded-lg border border-border bg-surface p-3">
                         <div class="flex flex-wrap items-center gap-2">
                           <Badge variant="secondary">VPP</Badge>
-                          <span class="text-xs font-medium text-foreground">
-                            {asset().name}
-                          </span>
+                          <span class="text-xs font-medium text-foreground">{asset().name}</span>
                           <Show when={asset().bundleId}>
                             <span class="font-mono text-xs text-muted-foreground">
                               {asset().bundleId}
@@ -1209,9 +1246,13 @@ export default function ApplicationDetailPage() {
                                 {(expiresAt) => (
                                   <p class="text-xs leading-relaxed text-muted-foreground">
                                     The embedded provisioning profile expires{" "}
-                                    {relativeTime(expiresAt())}. Mattrax does not re-sign the
-                                    upload; renew the enterprise or ad-hoc profile and upload the
-                                    signed .ipa again before then.
+                                    <TimeHoverCard
+                                      label="Provisioning profile expires"
+                                      value={expiresAt()}
+                                      class="inline w-auto"
+                                    />
+                                    . Mattrax does not re-sign the upload; renew the enterprise or
+                                    ad-hoc profile and upload the signed .ipa again before then.
                                   </p>
                                 )}
                               </Show>
@@ -1324,11 +1365,7 @@ export default function ApplicationDetailPage() {
               <Panel
                 title="Assignments"
                 description="Saved with the form above."
-                actions={
-                  <Badge variant="secondary">
-                    {assignedCount()}
-                  </Badge>
-                }
+                actions={<Badge variant="secondary">{assignedCount()}</Badge>}
               >
                 <div class="space-y-4">
                   <div>
@@ -1365,9 +1402,7 @@ export default function ApplicationDetailPage() {
                     <Show
                       when={(settledQueryData(directory)?.groups.length ?? 0) > 0}
                       fallback={
-                        <p class="text-xs text-muted-foreground">
-                          No directory groups synced yet.
-                        </p>
+                        <p class="text-xs text-muted-foreground">No directory groups synced yet.</p>
                       }
                     >
                       <div class="max-h-48 divide-y divide-border/60 overflow-auto rounded-lg border border-border">
@@ -1378,7 +1413,9 @@ export default function ApplicationDetailPage() {
                                 class="size-3.5"
                                 checked={userGroupIds().has(group.id)}
                                 disabled={!writable()}
-                                onCheckedChange={() => toggle(userGroupIds, setUserGroupIds, group.id)}
+                                onCheckedChange={() =>
+                                  toggle(userGroupIds, setUserGroupIds, group.id)
+                                }
                               />
                               <span class="min-w-0 flex-1 truncate">{group.name}</span>
                               <span class="shrink-0 text-xs tabular-nums text-muted-foreground">
@@ -1474,26 +1511,11 @@ export default function ApplicationDetailPage() {
                 </dl>
               </Panel>
 
-              <Panel
-                title="Scope tags"
-                description="Limit which delegated administrators can see and change this application."
-              >
-                <ScopeTagAssignmentEditor
-                  tenantId={params.tenantId!}
-                  resourceType="application"
-                  resourceIds={[params.applicationId!]}
-                />
-              </Panel>
-
               <Show when={application().platform === "apple" || storefronts().length > 0}>
                 <Panel
                   title="App Store regions"
                   description="Storefront-specific ids and availability. The tenant's default region is preferred when resolving an id for a device."
-                  actions={
-                    <Badge variant="secondary">
-                      {storefronts().length}
-                    </Badge>
-                  }
+                  actions={<Badge variant="secondary">{storefronts().length}</Badge>}
                 >
                   <div class="space-y-3">
                     <Show
@@ -1519,11 +1541,7 @@ export default function ApplicationDetailPage() {
                                 <div class="flex flex-wrap items-center gap-1.5">
                                   <Show
                                     when={server()}
-                                    fallback={
-                                      <Badge variant="outline">
-                                        Not checked
-                                      </Badge>
-                                    }
+                                    fallback={<Badge variant="outline">Not checked</Badge>}
                                   >
                                     {(storefront) => (
                                       <Badge
@@ -1594,9 +1612,25 @@ export default function ApplicationDetailPage() {
                                       when={storefront().lastSeenAt}
                                       fallback={<>Not seen in this storefront yet.</>}
                                     >
-                                      {(lastSeen) => <>Last seen {relativeTime(lastSeen())}. </>}
+                                      {(lastSeen) => (
+                                        <>
+                                          Last seen{" "}
+                                          <TimeHoverCard
+                                            label="Last seen"
+                                            value={lastSeen()}
+                                            class="inline w-auto"
+                                          />
+                                          .{" "}
+                                        </>
+                                      )}
                                     </Show>
-                                    Checked {relativeTime(storefront().checkedAt)}.
+                                    Checked{" "}
+                                    <TimeHoverCard
+                                      label="Storefront checked"
+                                      value={storefront().checkedAt}
+                                      class="inline w-auto"
+                                    />
+                                    .
                                     <Show when={storefront().reason}>
                                       {(reason) => <> {reason()}</>}
                                     </Show>

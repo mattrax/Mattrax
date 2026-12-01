@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { Effect, Schema } from "effect";
 import * as pkijs from "pkijs";
@@ -7,7 +8,17 @@ import {
   APPLE_ROOT_CA,
   APPLE_WORLDWIDE_DEVELOPER_RELATIONS_CERTIFICATION_AUTHORITY,
 } from "../appleCerts.js";
-import { buildApnsCsr, createApnsCsrDer, exportApnsKeyJwk } from "../csr.js";
+import {
+  apnsVendorCertificateValidity,
+  buildApnsCsr,
+  buildApnsCsrPlist,
+  createApnsCsrDer,
+  exportApnsKeyJwk,
+  inspectApnsCsr,
+  sanitizeApnsVendorCertificate,
+  validateApnsVendorIdentity,
+  verifyApnsCsrSignature,
+} from "../csr.js";
 import { createTestApnsCertificate, createTestApnsKeys } from "./helpers.js";
 
 const CsrPlist = Schema.Struct({
@@ -102,5 +113,181 @@ describe("APNs CSR generation", () => {
     );
 
     expect(valid).toBe(true);
+  });
+
+  it("signs an externally generated CSR without its private key", async () => {
+    const fixture = readFileSync(
+      new URL("./fixtures/apns-csr.base64", import.meta.url),
+      "utf8",
+    ).trim();
+    const csrDer = toArrayBuffer(Uint8Array.from(atob(fixture), (char) => char.charCodeAt(0)));
+
+    const subject = await inspectApnsCsr(csrDer);
+    expect(subject).toEqual({ organization: "Acme", organizationalUnit: "tenant-fixture" });
+
+    const vendorKeys = await createTestApnsKeys();
+    const vendor = await createTestApnsCertificate({
+      keyPair: vendorKeys,
+      topic: "com.apple.mgmt.External.vendor",
+      commonName: "MDM Vendor",
+    });
+    const result = await buildApnsCsrPlist(csrDer, {
+      certificatePem: vendor.pem,
+      privateKeyPem: pemEncode(
+        "PRIVATE KEY",
+        await crypto.subtle.exportKey("pkcs8", vendorKeys.privateKey),
+      ),
+    });
+
+    const plist = await decodePlist(result.plist);
+    expect(plist.PushCertRequestCSR).toBe(fixture);
+    expect(plist.PushCertSignature).not.toBe("");
+
+    const bytes = Uint8Array.from(atob(plist.PushCertSignature), (char) => char.charCodeAt(0));
+    const publicKey = await vendor.certificate.getPublicKey();
+
+    expect(
+      await crypto.subtle.verify({ name: "RSASSA-PKCS1-v1_5" }, publicKey, bytes, csrDer),
+    ).toBe(true);
+    expect(result).not.toHaveProperty("privateKeyJwk");
+  });
+
+  it("rejects a tampered CSR and reports the vendor certificate validity", async () => {
+    const fixture = readFileSync(
+      new URL("./fixtures/apns-csr.base64", import.meta.url),
+      "utf8",
+    ).trim();
+    const bytes = Uint8Array.from(atob(fixture), (char) => char.charCodeAt(0));
+    const tampered = new Uint8Array(bytes);
+
+    tampered[tampered.length - 1] ^= 0xff;
+
+    await expect(inspectApnsCsr(toArrayBuffer(tampered))).rejects.toThrow(
+      "The APNs CSR signature is invalid",
+    );
+
+    const vendorKeys = await createTestApnsKeys();
+    const vendor = await createTestApnsCertificate({
+      keyPair: vendorKeys,
+      topic: "com.apple.mgmt.External.vendor",
+      commonName: "MDM Vendor",
+    });
+
+    await expect(apnsVendorCertificateValidity(vendor.pem)).resolves.toMatchObject({
+      notBefore: expect.any(Date),
+      notAfter: expect.any(Date),
+    });
+  });
+
+  it("rejects an undersized RSA CSR", async () => {
+    const weak = await crypto.subtle.generateKey(
+      {
+        name: "RSASSA-PKCS1-v1_5",
+        hash: "SHA-256",
+        modulusLength: 1024,
+        publicExponent: new Uint8Array([1, 0, 1]),
+      } satisfies RsaHashedKeyGenParams,
+      true,
+      ["sign", "verify"],
+    );
+    const csrDer = await createApnsCsrDer(weak, {
+      organization: "Acme",
+      organizationalUnit: "tenant-weak",
+    });
+
+    await expect(inspectApnsCsr(csrDer)).rejects.toThrow("modulus is too small");
+  });
+
+  it("rejects a combined certificate and private key PEM", async () => {
+    const vendorKeys = await createTestApnsKeys();
+    const vendor = await createTestApnsCertificate({
+      keyPair: vendorKeys,
+      topic: "com.apple.mgmt.External.vendor",
+      commonName: "MDM Vendor",
+    });
+    const privateKeyPem = pemEncode(
+      "PRIVATE KEY",
+      await crypto.subtle.exportKey("pkcs8", vendorKeys.privateKey),
+    );
+
+    await expect(
+      sanitizeApnsVendorCertificate(`${vendor.pem}\n${privateKeyPem}`),
+    ).rejects.toThrow("must not contain a private key");
+
+    const keyPair = await createTestApnsKeys();
+    const csrDer = await createApnsCsrDer(keyPair, {
+      organization: "Acme",
+      organizationalUnit: "tenant-123",
+    });
+
+    await expect(
+      buildApnsCsrPlist(csrDer, {
+        certificatePem: `${vendor.pem}\n${privateKeyPem}`,
+        privateKeyPem,
+      }),
+    ).rejects.toThrow("must not contain a private key");
+  });
+
+  it("validates the vendor key pairing and verifies a returned signature", async () => {
+    const vendorKeys = await createTestApnsKeys();
+    const vendor = await createTestApnsCertificate({
+      keyPair: vendorKeys,
+      topic: "com.apple.mgmt.External.vendor",
+      commonName: "MDM Vendor",
+    });
+    const privateKeyPem = pemEncode(
+      "PRIVATE KEY",
+      await crypto.subtle.exportKey("pkcs8", vendorKeys.privateKey),
+    );
+
+    // A self-signed fixture is rejected in production mode.
+    await expect(
+      validateApnsVendorIdentity({ certificatePem: vendor.pem, privateKeyPem }),
+    ).rejects.toThrow("not issued by Apple WWDR");
+
+    const identity = await validateApnsVendorIdentity(
+      { certificatePem: vendor.pem, privateKeyPem },
+      { allowSelfSigned: true },
+    );
+    expect(identity.thumbprint).toMatch(/^[0-9a-f]{64}$/);
+
+    const other = await createTestApnsKeys();
+    await expect(
+      validateApnsVendorIdentity(
+        {
+          certificatePem: vendor.pem,
+          privateKeyPem: pemEncode(
+            "PRIVATE KEY",
+            await crypto.subtle.exportKey("pkcs8", other.privateKey),
+          ),
+        },
+        { allowSelfSigned: true },
+      ),
+    ).rejects.toThrow("does not match");
+
+    const keyPair = await createTestApnsKeys();
+    const csrDer = await createApnsCsrDer(keyPair, {
+      organization: "Acme",
+      organizationalUnit: "tenant-123",
+    });
+    const plist = await buildApnsCsrPlist(csrDer, {
+      certificatePem: vendor.pem,
+      privateKeyPem,
+    });
+
+    await expect(
+      verifyApnsCsrSignature({
+        csrDer,
+        signature: plist.signature,
+        certificateChain: plist.certificateChain,
+      }),
+    ).resolves.toBe(true);
+    await expect(
+      verifyApnsCsrSignature({
+        csrDer,
+        signature: plist.signature,
+        certificateChain: APPLE_ROOT_CA,
+      }),
+    ).resolves.toBe(false);
   });
 });

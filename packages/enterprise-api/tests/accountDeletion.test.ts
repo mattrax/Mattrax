@@ -4,10 +4,17 @@ import { createEnterpriseService } from "@mattrax/enterprise-api";
 import {
   EnterpriseBadRequest,
   EnterpriseConflict,
-  EnterpriseDbError,
+  EnterpriseTenantTeardownFailed,
   EnterpriseForbidden,
 } from "@mattrax/enterprise-domain";
-import { makeDb, request, runEffect, schema } from "./helpers.js";
+import {
+  makeDb,
+  makeTestR2,
+  request,
+  runEffect,
+  schema,
+  makeTestEnterpriseConfig,
+} from "./helpers.js";
 
 const origin = "https://enterprise.test";
 const authSecret = "account-deletion-test-secret";
@@ -23,7 +30,6 @@ const account = (id: string, email: string) => ({
   totpEnabled: false,
   authRevision: "rev-" + id,
   defaultTenantId: null,
-  superadmin: false,
   source: "manual",
   createdAt: timestamp,
   updatedAt: timestamp,
@@ -131,24 +137,26 @@ const makeContext = (
     ...options.billing,
   };
 
-  const service = createEnterpriseService({
-    db,
-    schema,
-    origin,
-    // SAFETY: the fake only implements the auth methods these tests exercise.
-    auth: auth as any,
-    // SAFETY: teardown lists and deletes tenant-prefixed objects; these tests
-    // own no objects, so an empty bucket is the whole contract.
-    storage: {
-      list: async () => ({ objects: [], truncated: false }),
-      delete: async () => undefined,
-      ...options.storage,
-    } as any,
-    // SAFETY: the tenant is solo and has no subscription; only the teardown
-    // preflight and cancellation are reached.
-    billing: billing as any,
-    authSecret,
-  });
+  const service = createEnterpriseService(
+    makeTestEnterpriseConfig({
+      db,
+      schema,
+      origin,
+      // SAFETY: the fake only implements the auth methods these tests exercise.
+      auth: auth as any,
+      // SAFETY: teardown lists and deletes tenant-prefixed objects; these tests
+      // own no objects, so an empty bucket is the whole contract.
+      r2: makeTestR2({
+        list: async () => ({ objects: [], truncated: false, delimitedPrefixes: [] }),
+        delete: async () => undefined,
+        ...options.storage,
+      } as any),
+      // SAFETY: the tenant is solo and has no subscription; only the teardown
+      // preflight and cancellation are reached.
+      billing: billing as any,
+      authSecret,
+    }),
+  );
 
   return { db, service, user };
 };
@@ -288,9 +296,10 @@ describe("deleting an account", () => {
       service.deleteMe(request(headers), { confirmEmail: "owner@example.com" }),
     );
 
-    expect(failureTag(outcome)).toBe("EnterpriseDbError");
-    expect((outcome as any).failure).toBeInstanceOf(EnterpriseDbError);
+    expect(failureTag(outcome)).toBe("EnterpriseTenantTeardownFailed");
+    expect((outcome as any).failure).toBeInstanceOf(EnterpriseTenantTeardownFailed);
     expect((outcome as any).failure.message).toContain("account was kept");
+    expect((outcome as any).failure.step).toBe("subscription");
     expect(db.store.account).toHaveLength(1);
     expect(db.store.organization).toHaveLength(1);
   });
@@ -308,8 +317,10 @@ describe("deleting an account", () => {
       service.deleteMe(request(headers), { confirmEmail: "owner@example.com" }),
     );
 
-    expect(failureTag(outcome)).toBe("EnterpriseDbError");
+    expect(failureTag(outcome)).toBe("EnterpriseTenantTeardownFailed");
+    expect((outcome as any).failure).toBeInstanceOf(EnterpriseTenantTeardownFailed);
     expect((outcome as any).failure.message).toContain("account was kept");
+    expect((outcome as any).failure.step).toBe("storage");
     expect(db.store.account).toHaveLength(1);
     expect(db.store.organization).toHaveLength(1);
     expect(db.store.tenant_deletion[0]).toMatchObject({ status: "failed" });

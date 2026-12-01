@@ -190,7 +190,7 @@ export const openCommandPayload = async (
 
   if (!Schema.is(Schema.String)(sealed)) return payload;
 
-  return JSON.parse(await openSecret(authSecret, sealed)) as Schema.Json;
+  return Schema.decodeUnknownSync(Schema.Json)(JSON.parse(await openSecret(authSecret, sealed)));
 };
 
 /** Seal the legacy policy profile payload, which may contain a PKCS#12. */

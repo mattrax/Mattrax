@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import { Crypto, CryptoError } from "@mattrax/crypto";
+import { bytesToBase64Url, Crypto, CryptoError } from "@mattrax/crypto";
 
 /**
  * HMAC-signed URLs for DDM legacy profiles and certificate assets.
@@ -31,14 +31,6 @@ export const APPLE_ASSET_TOKEN_TTL_SECONDS = 60 * 60;
 /** How often an asset declaration's `ServerToken` (and therefore URL) changes. */
 export const APPLE_ASSET_TOKEN_REFRESH_SECONDS = 30 * 60;
 
-const toBase64Url = (bytes: Uint8Array): string => {
-  let binary = "";
-
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-
-  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
-};
-
 const fromBase64Url = (value: string): string | null => {
   if (!/^[A-Za-z0-9_-]*$/.test(value)) return null;
 
@@ -62,7 +54,7 @@ const sign = async (secret: string, message: string): Promise<string> => {
 
   const signature = await crypto.subtle.sign("HMAC", key, encoder.encode(message));
 
-  return toBase64Url(new Uint8Array(signature));
+  return bytesToBase64Url(new Uint8Array(signature));
 };
 
 const timingSafeEqual = (left: string, right: string): boolean => {
@@ -85,7 +77,7 @@ const signEffect = (secret: string, message: string): Effect.Effect<string, Cryp
     Effect.map((hex) => {
       const bytes = Uint8Array.from(hex.match(/../g) ?? [], (byte) => Number.parseInt(byte, 16));
 
-      return toBase64Url(bytes);
+      return bytesToBase64Url(bytes);
     }),
   );
 
@@ -177,7 +169,7 @@ export const signAppleAssetToken = (
     throw new Error("Asset token expiry must be a positive Unix timestamp");
   }
 
-  const payload = toBase64Url(encoder.encode(`${context.expiresAt}.${context.deviceId}`));
+  const payload = bytesToBase64Url(encoder.encode(`${context.expiresAt}.${context.deviceId}`));
 
   return sign(secret, assetMessage(context)).then((signature) => `${payload}.${signature}`);
 };
@@ -190,7 +182,7 @@ export const signAppleAssetTokenEffect = (
     return Effect.fail(
       new CryptoError({ message: "Asset token expiry must be a positive Unix timestamp" }),
     );
-  const payload = toBase64Url(encoder.encode(`${context.expiresAt}.${context.deviceId}`));
+  const payload = bytesToBase64Url(encoder.encode(`${context.expiresAt}.${context.deviceId}`));
 
   return signEffect(secret, assetMessage(context)).pipe(
     Effect.map((signature) => `${payload}.${signature}`),

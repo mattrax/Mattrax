@@ -7,17 +7,17 @@
   "exports": {
     ".": "./src/index.ts",
     "./filter-values": "./src/filter-values.ts",
+    "./solid": "./src/lib/solid.ts",
     "./styles.css": "./src/styles.css",
     "./package.json": "./package.json"
   },
   "dependencies": {
-    "@solidjs/router": "catalog:",
+    "@solidjs/web": "catalog:",
     "@ui-sdk/core": "catalog:",
     "@ui-sdk/solid": "catalog:",
     "class-variance-authority": "catalog:",
     "clsx": "catalog:",
     "solid-js": "catalog:",
-    "@solidjs/web": "catalog:",
     "tailwind-merge": "catalog:"
   },
   "peerDependencies": {

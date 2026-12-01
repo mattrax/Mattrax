@@ -14,14 +14,14 @@ import {
   QueryError,
 } from "~/components/mdm/common";
 import PolicyViewTabs from "~/components/mdm/policy-view-tabs";
-import { Badge } from "~/components/ui/badge";
-import { Button } from "~/components/ui/button";
-import { Input } from "~/components/ui/input";
-import { Search } from "~/components/ui/icons";
+import { Badge } from "@mattrax/ui";
+import { Button } from "@mattrax/ui";
+import { Input } from "@mattrax/ui";
+import { Search } from "~/components/ui/app-icons";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
 import type { DeviceRow } from "~/lib/enterprise";
 import { isPolicyEnabled, policyStatePresentation } from "~/lib/policy-delivery";
-import { preloadPage } from "~/lib/page-data";
+import { preloadPageWithPermissions } from "~/lib/route-preload";
 import { queryClient } from "~/lib/query-client";
 import { ReadOnlyNotice, useCan } from "~/lib/permissions";
 
@@ -37,19 +37,28 @@ const precedence = [
 ];
 
 export const route = {
-  preload: ({ params, intent }: RoutePreloadFuncArgs) => {
-    if (intent === "initial") return;
+  preload: (args: RoutePreloadFuncArgs) => {
+    const { tenantId, policyId } = args.params;
 
-    return preloadPage([
-      () =>
-        queryClient.ensureQueryData(
-          enterpriseQueries.item(params.tenantId, "policy", params.policyId),
-        ),
-      () =>
-        queryClient.ensureQueryData(
-          enterpriseQueries.policyAssignments(params.tenantId, params.policyId),
-        ),
-      () => queryClient.ensureQueryData(enterpriseQueries.list(params.tenantId, "device")),
+    return preloadPageWithPermissions(args, [
+      {
+        permission: "policies.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.item(tenantId, "policy", policyId)),
+      },
+      {
+        permission: "policies.read",
+        load: () =>
+          queryClient.ensureQueryData(enterpriseQueries.policyAssignments(tenantId, policyId)),
+      },
+      {
+        permission: "devices.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "device")),
+      },
+      {
+        // Both the user and user-group panels read the directory.
+        permission: "members.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.directory(tenantId)),
+      },
     ]);
   },
 };
@@ -226,7 +235,6 @@ export default function PolicyAssignmentsPage() {
     <Page>
       <PageBreadcrumbs resourceName={row()?.name} />
       <PageHeader
-        eyebrow="Policy"
         title={`Assignments — ${row()?.name ?? "Policy"}`}
         description="Direct device assignments beat group assignments. Excludes veto a policy; group excludes can only be overridden by a direct include of that same policy."
         meta={

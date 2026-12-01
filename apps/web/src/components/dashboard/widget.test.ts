@@ -1,61 +1,86 @@
 // @vitest-environment happy-dom
 import { createComponent, flush } from "solid-js";
 import { render } from "@solidjs/web";
+import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
+import { createEnterpriseServices, EnterpriseProvider } from "~/lib/enterprise/context";
+import type { createDashboardsClient } from "~/lib/enterprise/dashboards";
 import type { JSX } from "@solidjs/web";
 import { Option } from "effect";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { WidgetId } from "@mattrax/crypto";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { dashboardQueryForWidget } from "@mattrax/enterprise-domain/client";
 import type {
   DashboardQueryBatchResponse,
   DashboardQueryRequest,
+  DashboardQueryResponse,
   DashboardWidget,
+  DashboardWidgetConfig,
 } from "@mattrax/enterprise-domain/client";
-
-const mocks = vi.hoisted(() => ({
-  useQueries: vi.fn(),
-  useQuery: vi.fn(),
-  queryDashboard: vi.fn(),
-  queryDashboardBatch: vi.fn(),
-}));
-
-vi.mock("@tanstack/solid-query", () => ({
-  useQueries: mocks.useQueries,
-  useQuery: mocks.useQuery,
-}));
-
-vi.mock("~/lib/enterprise", () => ({
-  enterprise: {
-    queryDashboard: mocks.queryDashboard,
-    queryDashboardBatch: mocks.queryDashboardBatch,
-  },
-  enterpriseKeys: {
-    dashboardQuery: (tenantId: string, request: DashboardQueryRequest) =>
-      ["dashboard-query", tenantId, request] as const,
-    dashboardQueryBatch: (tenantId: string, requests: ReadonlyArray<DashboardQueryRequest>) =>
-      ["dashboard-query-batch", tenantId, requests] as const,
-  },
-}));
-
-vi.mock("~/components/mdm/common", () => ({
-  relativeTime: (value: string) => value,
-}));
-
-vi.mock("~/components/dashboard/markdown", () => ({
-  default: (props: { content: string }) => props.content,
-}));
-
-vi.mock("~/lib/errors", () => ({
-  errorPresentation: () => ({ title: "Error", message: "Could not load widget data." }),
-  raisedFailure: (error: unknown) => error,
-}));
+import { asFake, recorder } from "../../../../../packages/config/testing/recorder.ts";
+import {
+  createDashboardWidgetConfigResolver,
+  DashboardWidgetBatchProvider,
+  DashboardWidgetServicesProvider,
+  DashboardWidgetView,
+  dashboardPreviewQueryRequest,
+  dashboardWidgetQueryRequest,
+  dashboardWidgetRequestChunks,
+  useDashboardWidgetBatch,
+} from "./widget";
+import type { DashboardWidgetServices } from "./widget";
 
 type CapturedQuery = {
-  queryKey: readonly [string, string, ReadonlyArray<DashboardQueryRequest>];
+  queryKey: readonly [
+    "enterprise",
+    "dashboard-query-batch",
+    string,
+    ReadonlyArray<DashboardQueryRequest>,
+  ];
   queryFn: () => Promise<DashboardQueryBatchResponse>;
 };
 
 let queriesOptions: (() => { queries: CapturedQuery[] }) | undefined;
 const cleanups: Array<() => void> = [];
+
+/** Fakes supplied through the widget's injectable query seams. */
+const useQueries = recorder((options: () => { queries: CapturedQuery[] }) => {
+  queriesOptions = options;
+
+  return [];
+});
+
+const useQuery = recorder(() => ({
+  data: undefined,
+  isSuccess: false,
+  isPending: true,
+  error: undefined,
+  refetch: recorder(),
+}));
+
+const queryDashboard = recorder(async (_tenantId: string, _request: DashboardQueryRequest) => ({
+  total: 0,
+  rows: [],
+  buckets: [],
+}));
+
+const queryDashboardBatch = recorder(
+  async (_tenantId: string, _requests: ReadonlyArray<DashboardQueryRequest>) => ({ results: [] }),
+);
+
+const services: DashboardWidgetServices = {
+  useQueries: asFake<DashboardWidgetServices["useQueries"]>(useQueries),
+  useQuery: asFake<DashboardWidgetServices["useQuery"]>(useQuery),
+  queryDashboard,
+  queryDashboardBatch,
+};
+
+const withServices = (child: () => JSX.Element) =>
+  createComponent(DashboardWidgetServicesProvider, {
+    value: services,
+    get children() {
+      return child();
+    },
+  });
 
 const renderHtml = (view: () => JSX.Element) => {
   const container = document.createElement("div");
@@ -66,16 +91,6 @@ const renderHtml = (view: () => JSX.Element) => {
 
   return { html: container.innerHTML, text: container.textContent ?? "" };
 };
-
-const {
-  createDashboardWidgetConfigResolver,
-  dashboardPreviewQueryRequest,
-  dashboardWidgetQueryRequest,
-  dashboardWidgetRequestChunks,
-  DashboardWidgetBatchProvider,
-  DashboardWidgetView,
-  useDashboardWidgetBatch,
-} = await import("./widget");
 
 const COLUMNS = [
   "name",
@@ -91,8 +106,8 @@ const COLUMNS = [
 
 const countedConfig = () => {
   const accesses = { dataset: 0, columns: 0, limit: 0 };
-  const config = {
-    get dataset() {
+  const config: DashboardWidgetConfig = {
+    get dataset(): DashboardWidgetConfig["dataset"] {
       accesses.dataset += 1;
 
       return "devices";
@@ -112,8 +127,9 @@ const countedConfig = () => {
   return { config, accesses };
 };
 
-const widget = (overrides: Partial<DashboardWidget> = {}): DashboardWidget => ({
-  id: "widget-1",
+const widget = (
+  overrides: Partial<Omit<DashboardWidget, "id">> & { id?: string } = {},
+): DashboardWidget => ({
   type: "table",
   title: "Devices",
   config: {
@@ -129,6 +145,7 @@ const widget = (overrides: Partial<DashboardWidget> = {}): DashboardWidget => ({
   createdAt: "2026-01-01T00:00:00.000Z",
   updatedAt: "2026-01-01T00:00:00.000Z",
   ...overrides,
+  id: WidgetId.fromParam(overrides.id ?? "widget-1"),
 });
 
 const rows = Array.from({ length: 200 }, (_, index) => ({
@@ -148,8 +165,10 @@ const batch = {
   data: { total: 200, rows, buckets: [] },
   pending: false,
   error: undefined,
-  retry: vi.fn(),
+  retry: recorder(),
 };
+
+const batchOf = (data: DashboardQueryResponse) => ({ ...batch, data });
 
 function ModeConsumer(props: { preview?: boolean }) {
   useDashboardWidgetBatch({ preview: props.preview });
@@ -169,13 +188,15 @@ function FullWidgetConsumer(props: { widget: DashboardWidget; tenantId: string }
 
 const renderProvider = (widgets: ReadonlyArray<DashboardWidget>, preview: boolean) =>
   renderHtml(() =>
-    createComponent(DashboardWidgetBatchProvider, {
-      widgets,
-      tenantId: "tenant-1",
-      get children() {
-        return createComponent(ModeConsumer, { preview });
-      },
-    }),
+    withServices(() =>
+      createComponent(DashboardWidgetBatchProvider, {
+        widgets,
+        tenantId: "tenant-1",
+        get children() {
+          return createComponent(ModeConsumer, { preview });
+        },
+      }),
+    ),
   );
 
 const capturedRequests = () => {
@@ -183,25 +204,17 @@ const capturedRequests = () => {
 
   if (!options) throw new Error("Expected useQueries options to be captured");
 
-  return options.queries.map((query) => query.queryKey[2]);
+  return options.queries.map((query) => query.queryKey[3]);
 };
 
 beforeEach(() => {
-  vi.clearAllMocks();
   queriesOptions = undefined;
-  mocks.queryDashboard.mockResolvedValue({ total: 0, rows: [], buckets: [] });
-  mocks.queryDashboardBatch.mockResolvedValue({ results: [] });
-  mocks.useQuery.mockReturnValue({
-    data: undefined,
-    isPending: true,
-    error: undefined,
-    refetch: vi.fn(),
-  });
-  mocks.useQueries.mockImplementation((options: () => { queries: CapturedQuery[] }) => {
-    queriesOptions = options;
-
-    return [];
-  });
+  useQueries.mockClear();
+  useQuery.mockClear();
+  queryDashboard.mockClear();
+  queryDashboardBatch.mockClear();
+  queryDashboard.mockResolvedValue({ total: 0, rows: [], buckets: [] });
+  queryDashboardBatch.mockResolvedValue({ results: [] });
 });
 
 afterEach(() => {
@@ -212,7 +225,7 @@ afterEach(() => {
 
 describe("dashboard widget config decoding", () => {
   it("decodes an immutable config once and decodes a new version again", () => {
-    const decode = vi.fn((_config: unknown) => Option.some({}));
+    const decode = recorder((_config: unknown) => Option.some({}));
     const resolve = createDashboardWidgetConfigResolver(decode);
     const first = { limit: 200 };
     const second = { limit: 100 };
@@ -234,11 +247,13 @@ describe("dashboard widget config decoding", () => {
 
     const { config, accesses } = countedConfig();
     const { html, text } = renderHtml(() =>
-      createComponent(DashboardWidgetView, {
-        widget: widget({ config }),
-        tenantId: "tenant-1",
-        batch,
-      }),
+      withServices(() =>
+        createComponent(DashboardWidgetView, {
+          widget: widget({ config }),
+          tenantId: "tenant-1",
+          batch,
+        }),
+      ),
     );
 
     expect(html.match(/<td/g)).toHaveLength(1_800);
@@ -246,6 +261,24 @@ describe("dashboard widget config decoding", () => {
     expect(html).toContain("Devices matching this widget");
     expect(text).toContain("200 of 200 rows");
     expect(accesses).toEqual(probe.accesses);
+  });
+
+  it("degrades a widget whose stored config predates the typed fields", () => {
+    const legacy = widget({ config: {} });
+
+    expect(dashboardWidgetQueryRequest(legacy)).toEqual(dashboardQueryForWidget(legacy));
+
+    const { html } = renderHtml(() =>
+      withServices(() =>
+        createComponent(DashboardWidgetView, {
+          widget: legacy,
+          tenantId: "tenant-1",
+          batch,
+        }),
+      ),
+    );
+
+    expect(html).toContain("Devices matching this widget");
   });
 
   it("shares one decode between the batch provider and its widget view", () => {
@@ -257,16 +290,18 @@ describe("dashboard widget config decoding", () => {
     const device = widget({ config });
 
     renderHtml(() =>
-      createComponent(DashboardWidgetBatchProvider, {
-        widgets: [device],
-        tenantId: "tenant-1",
-        get children() {
-          return createComponent(FullWidgetConsumer, {
-            widget: device,
-            tenantId: "tenant-1",
-          });
-        },
-      }),
+      withServices(() =>
+        createComponent(DashboardWidgetBatchProvider, {
+          widgets: [device],
+          tenantId: "tenant-1",
+          get children() {
+            return createComponent(FullWidgetConsumer, {
+              widget: device,
+              tenantId: "tenant-1",
+            });
+          },
+        }),
+      ),
     );
 
     expect(accesses).toEqual(probe.accesses);
@@ -278,17 +313,20 @@ describe("dashboard widget query requests", () => {
     { dataset: "devices", query: { all: [] }, limit: 200 },
     {
       dataset: "software",
-      query: { any: [{ field: "status", op: "eq", value: "active" }] },
+      query: { any: [{ field: "status", op: "eq", value: "enrolled" }] },
       limit: 25,
     },
     { dataset: "users", userFilter: { status: "active", source: "entra" }, limit: 10 },
     { dataset: "devices", dimension: "platform", limit: 50 },
     {},
-  ])("keeps full-dashboard request semantics for $dataset", (config) => {
-    const device = widget({ config });
+  ] satisfies ReadonlyArray<DashboardWidgetConfig>)(
+    "keeps full-dashboard request semantics for $dataset",
+    (config) => {
+      const device = widget({ config });
 
-    expect(dashboardWidgetQueryRequest(device)).toEqual(dashboardQueryForWidget(device));
-  });
+      expect(dashboardWidgetQueryRequest(device)).toEqual(dashboardQueryForWidget(device));
+    },
+  );
 
   it("clamps preview rows without mutating the full request or dropping count-only stats", () => {
     const request: DashboardQueryRequest = {
@@ -396,5 +434,107 @@ describe("dashboard widget request chunks", () => {
     expect(preview.flat().every((request) => request.limit === 3)).toBe(true);
     expect(full.map((chunk) => chunk.length)).toEqual([24, 1]);
     expect(full.flat().every((request) => request.limit === 200)).toBe(true);
+  });
+});
+
+describe("dashboard pie widget", () => {
+  const pie = () =>
+    widget({
+      type: "pie",
+      title: "Platforms",
+      config: { dataset: "devices", dimension: "platform" },
+    });
+
+  const renderPie = (data: DashboardQueryResponse) =>
+    renderHtml(() =>
+      withServices(() =>
+        createComponent(DashboardWidgetView, {
+          widget: pie(),
+          tenantId: "tenant-1",
+          batch: batchOf(data),
+        }),
+      ),
+    );
+
+  it("shows a no-data state instead of an empty conic-gradient when every bucket is zero", () => {
+    const { html, text } = renderPie({
+      total: 0,
+      rows: [],
+      buckets: [
+        { label: "macOS", value: 0 },
+        { label: "Windows", value: 0 },
+      ],
+    });
+
+    expect(text).toContain("No data to chart.");
+    // `conic-gradient()` with zero stops is invalid CSS, so nothing may paint.
+    expect(html).not.toContain("conic-gradient");
+    expect(html).not.toContain("macOS");
+  });
+
+  it("paints slices and lists the legend when buckets have values", () => {
+    const { html, text } = renderPie({
+      total: 10,
+      rows: [],
+      buckets: [
+        { label: "macOS", value: 6 },
+        { label: "Windows", value: 4 },
+      ],
+    });
+
+    expect(html).toContain("conic-gradient(var(--chart-1) 0% 60%");
+    expect(html).not.toContain("No data to chart.");
+    expect(text).toContain("macOS");
+    expect(text).toContain("Windows");
+    expect(text).toContain("10");
+  });
+});
+
+describe("dashboard widget enterprise injection", () => {
+  it("uses a substituted dashboards client without a widget services provider", async () => {
+    const queryDashboard = recorder(async (_tenantId: string, _request: DashboardQueryRequest) => ({
+      total: 0,
+      rows: [],
+      buckets: [],
+    }));
+    const services = createEnterpriseServices({
+      dashboards: {
+        queryDashboard:
+          asFake<ReturnType<typeof createDashboardsClient>["queryDashboard"]>(queryDashboard),
+      },
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const container = document.createElement("div");
+
+    document.body.append(container);
+    cleanups.push(
+      render(
+        () =>
+          createComponent(EnterpriseProvider, {
+            value: services,
+            get children() {
+              return createComponent(QueryClientProvider, {
+                client,
+                get children() {
+                  return createComponent(DashboardWidgetView, {
+                    widget: widget(),
+                    tenantId: "tenant-1",
+                  });
+                },
+              });
+            },
+          }),
+        container,
+      ),
+    );
+    flush();
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 0);
+    });
+    flush();
+
+    expect(queryDashboard.calls.length).toBeGreaterThan(0);
+    expect(queryDashboard.calls[0]?.[0]).toBe("tenant-1");
+    client.clear();
   });
 });

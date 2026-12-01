@@ -2,13 +2,14 @@ import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import { PERMISSION_SET } from "@mattrax/enterprise-domain";
 import {
+  descriptorForMethod,
   isAccountMethod,
   isPublicMethod,
   permissionForMethod,
   UNMAPPED_METHOD_PERMISSION,
 } from "@mattrax/enterprise-identity";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
-import { makeDb, schema } from "./helpers.js";
+import { makeDb, schema, makeTestR2, makeTestEnterpriseConfig } from "./helpers.js";
 
 /**
  * The permission map is the only place a service method becomes a tenant
@@ -31,15 +32,17 @@ const serviceMethods = () => {
     requireStepUp: () => Effect.void,
   };
 
-  const service = createEnterpriseService({
-    db,
-    schema,
-    origin: "https://enterprise.test",
-    // SAFETY: permission classification never reaches storage or the database.
-    storage: {} as never,
-    auth: auth as never,
-    authSecret: "rbac-matrix-test-secret",
-  });
+  const service = createEnterpriseService(
+    makeTestEnterpriseConfig({
+      db,
+      schema,
+      origin: "https://enterprise.test",
+      // SAFETY: permission classification never reaches storage or the database.
+      r2: makeTestR2(),
+      auth: auth as never,
+      authSecret: "rbac-matrix-test-secret",
+    }),
+  );
 
   return Object.keys(service);
 };
@@ -53,6 +56,9 @@ describe("permission message matrix", () => {
     for (const method of methods) {
       const permission = permissionForMethod(method);
 
+      // The service also exposes a handful of raw routes that are not contract
+      // endpoints, so this covers descriptors the endpoint union cannot.
+      expect(descriptorForMethod(method), method).toBeDefined();
       expect(permission, method).not.toBe(UNMAPPED_METHOD_PERMISSION);
 
       if (permission === undefined) {

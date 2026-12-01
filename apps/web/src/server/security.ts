@@ -195,7 +195,7 @@ export const HTML_CONTENT_SECURITY_POLICY_REPORT_ONLY = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob: https:",
   "font-src 'self' data:",
-  "connect-src 'self' https://us.i.posthog.com https://*.posthog.com",
+  "connect-src 'self' https://us.i.posthog.com https://*.posthog.com https://services.mattrax.app",
   "worker-src 'self' blob:",
   "frame-src 'self' https://*.posthog.com",
   "media-src 'self'",

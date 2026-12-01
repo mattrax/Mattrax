@@ -1,10 +1,11 @@
-import http2 from "node:http2";
-import { Data, Effect, identity, Layer, Option } from "effect";
+import { Data, Effect, identity, Layer, Option, Schema } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
 export class ApnsError extends Data.TaggedError("ApnsError")<{
   message: string;
   cause?: unknown;
+  /** Failure mode so callers can distinguish transport, timeout and rejection. */
+  reason?: "certificate" | "connect" | "request" | "timeout" | "rejected";
 }> {}
 
 export const APNS_PRODUCTION_ENDPOINT = "https://api.push.apple.com";
@@ -15,16 +16,42 @@ export const APNS_REQUEST_TIMEOUT_MS = 10_000;
 /** The relay is our own service, so the same deadline applies. */
 export const APNS_RELAY_TIMEOUT_MS = 10_000;
 
-export type ApnsPushRequest = {
+export const ApnsPushRequest = Schema.Struct({
   /** Hex encoded device push token. */
-  readonly pushToken: string;
-  readonly pushMagic: string;
-  readonly topic: string;
+  pushToken: Schema.String,
+  pushMagic: Schema.String,
+  topic: Schema.String,
   /** PEM certificate. Required by transports that attach it directly. */
-  readonly certPem?: string;
+  certPem: Schema.optional(Schema.String),
   /** PEM private key. Required by transports that attach it directly. */
-  readonly privateKeyPem?: string;
-};
+  privateKeyPem: Schema.optional(Schema.String),
+});
+
+export type ApnsPushRequest = typeof ApnsPushRequest.Type;
+
+/**
+ * A relay request always carries the tenant's certificate and key: the relay
+ * has no other credential to sign the push with. The direct transports accept
+ * the same fields as optional defaults instead.
+ */
+export const ApnsRelayPushRequest = Schema.Struct({
+  ...ApnsPushRequest.fields,
+  certPem: Schema.String,
+  privateKeyPem: Schema.String,
+});
+
+export type ApnsRelayPushRequest = typeof ApnsRelayPushRequest.Type;
+
+/**
+ * The relay client may omit the certificate fields when the transport has
+ * defaults, so its wire body keeps the same shape with optional credentials.
+ * The relay itself upgrades this to {@link ApnsRelayPushRequest}.
+ */
+const ApnsRelayPushBody = Schema.Struct({
+  ...ApnsRelayPushRequest.fields,
+  certPem: Schema.optional(Schema.String),
+  privateKeyPem: Schema.optional(Schema.String),
+});
 
 export type ApnsPushTransport = {
   readonly name: string;
@@ -32,9 +59,6 @@ export type ApnsPushTransport = {
   readonly available: boolean;
   readonly push: (request: ApnsPushRequest) => Effect.Effect<void, ApnsError>;
 };
-
-export const apnsDeviceUrl = (pushToken: string) =>
-  `${APNS_PRODUCTION_ENDPOINT}/3/device/${pushToken}`;
 
 export const apnsHeaders = (topic: string) => ({
   "apns-topic": topic,
@@ -62,136 +86,6 @@ const fetchClientLayer = (fetchImpl: typeof globalThis.fetch) =>
 
 const rejected = (status: number, text: string) =>
   `APNs rejected push (HTTP ${status})${text ? `: ${text}` : ""}`;
-
-/**
- * Direct HTTP/2 delivery using the tenant's APNs client certificate. Used by
- * self-hosted deployments (and by Cloudflare Workers through `nodejs_compat`).
- *
- * The whole connect + request lifecycle is bounded by `timeoutMs` (default
- * {@link APNS_REQUEST_TIMEOUT_MS}); on expiry or error the HTTP/2 session is
- * destroyed so a hung Apple gateway cannot pin the request open.
- */
-export function NodePushTransport(defaults?: {
-  readonly certPem?: string;
-  readonly privateKeyPem?: string;
-  readonly timeoutMs?: number;
-  /** Override the Apple endpoint (tests, or an APNs proxy). */
-  readonly endpoint?: string;
-}): ApnsPushTransport {
-  const timeoutMs = defaults?.timeoutMs ?? APNS_REQUEST_TIMEOUT_MS;
-  const endpoint = defaults?.endpoint ?? APNS_PRODUCTION_ENDPOINT;
-
-  return {
-    name: "node",
-    available: true,
-    push: (input) => {
-      const certPem = input.certPem ?? defaults?.certPem;
-      const privateKeyPem = input.privateKeyPem ?? defaults?.privateKeyPem;
-
-      if (!certPem || !privateKeyPem)
-        return Effect.fail(
-          new ApnsError({
-            message: "APNs push requires a certificate and private key for this transport",
-          }),
-        );
-
-      return Effect.tryPromise({
-        try: (signal) => {
-          const request = buildApnsRequest(input, endpoint);
-          const url = new URL(request.url);
-          const body = Buffer.from(request.body);
-
-          const client = http2.connect(url.origin, {
-            cert: certPem,
-            key: privateKeyPem,
-          });
-
-          return new Promise<void>((resolve, reject) => {
-            let status = 0;
-            let settled = false;
-            // Assigned once, after the callbacks that read it are defined, so
-            // it cannot be a \`const\` declaration.
-            // oxlint-disable-next-line prefer-const -- assigned after the closures that capture it.
-            let timer: ReturnType<typeof setTimeout> | undefined;
-
-            const timeoutError = () =>
-              new ApnsError({ message: `APNs request timed out after ${timeoutMs}ms` });
-
-            const onAbort = () => fail(new ApnsError({ message: "APNs request was interrupted" }));
-
-            const close = () => {
-              // `close` only waits for existing streams; `destroy` guarantees
-              // the socket (and any in-flight TLS handshake) is released.
-              try {
-                client.close();
-              } catch {
-                // The socket may already be closed; destroy still releases it.
-              }
-
-              try {
-                client.destroy();
-              } catch {
-                // Already destroyed by a concurrent failure path.
-              }
-
-              signal.removeEventListener("abort", onAbort);
-            };
-
-            const fail = (cause: unknown) => {
-              if (settled) return;
-              settled = true;
-
-              if (timer !== undefined) clearTimeout(timer);
-              close();
-              reject(cause);
-            };
-
-            timer = setTimeout(() => fail(timeoutError()), timeoutMs);
-            timer.unref?.();
-
-            // Parent interruption must release a TLS handshake or in-flight
-            // stream immediately rather than waiting for the deadline.
-            signal.addEventListener("abort", onAbort, { once: true });
-            if (signal.aborted) onAbort();
-
-            // Covers a stalled TCP/TLS connect as well as an idle socket.
-            client.setTimeout(timeoutMs, () => fail(timeoutError()));
-            client.on("error", fail);
-
-            const req = client.request({
-              ":method": request.method,
-              ":path": url.pathname + url.search,
-              ...request.headers,
-            });
-
-            const chunks: Buffer[] = [];
-            req.on("response", (headers) => {
-              status = Number(headers[":status"] ?? 0);
-            });
-            req.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
-            req.on("error", fail);
-            req.on("end", () => {
-              if (settled) return;
-              settled = true;
-
-              if (timer !== undefined) clearTimeout(timer);
-              close();
-
-              if (status === 200) return resolve();
-              const text = Buffer.concat(chunks).toString("utf8");
-              reject(new ApnsError({ message: rejected(status, text) }));
-            });
-            req.end(body);
-          });
-        },
-        catch: (cause) =>
-          cause instanceof ApnsError
-            ? cause
-            : new ApnsError({ message: "APNs request failed", cause }),
-      });
-    },
-  };
-}
 
 /**
  * Deliver through a preconfigured Workers mTLS Fetcher binding. Whitelabel
@@ -307,13 +201,7 @@ export function RelayPushTransport(options: RelayPushTransportOptions): ApnsPush
     available: Boolean(options.secret || options.token),
     push: (input) =>
       Effect.gen(function* () {
-        const body = JSON.stringify({
-          pushToken: input.pushToken,
-          pushMagic: input.pushMagic,
-          topic: input.topic,
-          certPem: input.certPem,
-          privateKeyPem: input.privateKeyPem,
-        });
+        const body = JSON.stringify(Schema.encodeSync(ApnsRelayPushBody)(input));
 
         const headers: Record<string, string> = {};
 

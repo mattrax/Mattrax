@@ -2,6 +2,7 @@ import { useLocation } from "@solidjs/router";
 import { Match } from "effect";
 import { createMemo, createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
 import { deriveDevicePresence } from "@mattrax/enterprise-domain/client";
+import type { DeviceHealthLevel, DeviceHealthReason } from "@mattrax/enterprise-domain/client";
 import type { JSX } from "@solidjs/web";
 import {
   Card,
@@ -20,7 +21,7 @@ import {
   TableHeader,
   TableRow,
 } from "@mattrax/ui";
-import { Badge } from "~/components/ui/badge";
+import { Badge } from "@mattrax/ui";
 import {
   Breadcrumb,
   BreadcrumbEllipsis,
@@ -30,7 +31,7 @@ import {
   BreadcrumbPage,
   BreadcrumbSeparator,
 } from "~/components/ui/breadcrumb";
-import { Button } from "~/components/ui/button";
+import { Button } from "@mattrax/ui";
 import {
   CheckCircle2,
   ChevronRight,
@@ -39,10 +40,11 @@ import {
   MonitorSmartphone,
   Smartphone,
   TabletSmartphone,
-} from "~/components/ui/icons";
-import Skeleton from "~/components/ui/skeleton";
-import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip";
+} from "~/components/ui/app-icons";
+import { Skeleton } from "@mattrax/ui";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@mattrax/ui";
 import { buildBreadcrumbs } from "~/lib/breadcrumbs";
+import ErrorDetails from "~/components/error-details";
 import { errorPresentation, raisedFailure } from "~/lib/errors";
 import { cn } from "~/lib/utils";
 
@@ -142,15 +144,11 @@ export function PageHeader(props: {
   title: string;
   description?: string;
   actions?: JSX.Element;
-  eyebrow?: string;
   meta?: JSX.Element;
 }) {
   return (
     <UIPageHeader class="sm:items-center">
       <PageHeaderBody>
-        <Show when={props.eyebrow}>
-          <div class="label-caps mb-1.5">{props.eyebrow}</div>
-        </Show>
         <PageTitle>{props.title}</PageTitle>
         <Show when={props.description}>
           <PageDescription class="mt-1 max-w-2xl">
@@ -176,7 +174,7 @@ export function Panel(props: {
   class?: string;
   header?: JSX.Element;
   title?: string;
-  description?: string;
+  description?: JSX.Element;
   actions?: JSX.Element;
   flush?: boolean;
 }) {
@@ -416,12 +414,15 @@ export function ErrorText(props: { error: unknown }) {
 
   return (
     <Show when={props.error}>
-      <p role="alert" aria-live="polite" class="text-sm text-destructive">
-        <Show when={showTitle()}>
-          <span class="font-medium">{presentation().title}. </span>
-        </Show>
-        {presentation().message}
-      </p>
+      <div role="alert" aria-live="polite" class="text-sm text-destructive">
+        <p>
+          <Show when={showTitle()}>
+            <span class="font-medium">{presentation().title}. </span>
+          </Show>
+          {presentation().message}
+        </p>
+        <ErrorDetails error={props.error} class="mt-1 space-y-0.5 text-xs leading-relaxed" />
+      </div>
     </Show>
   );
 }
@@ -444,6 +445,7 @@ export function QueryError(props: { error: unknown; onRetry?: () => void; class?
             <p class="mt-0.5 text-xs leading-relaxed text-muted-foreground">
               {presentation().message}
             </p>
+            <ErrorDetails error={props.error} class="mt-1 space-y-0.5 text-xs leading-relaxed" />
             <div class="mt-3 flex flex-wrap gap-2">
               <Show when={props.onRetry}>
                 <Button size="sm" variant="outline" onClick={() => props.onRetry?.()}>
@@ -593,7 +595,7 @@ export function PresenceDot(props: { online: boolean; class?: string }) {
   );
 }
 
-const healthStyles = new Map<string, { class: string; label: string }>([
+const healthStyles = new Map<DeviceHealthLevel, { class: string; label: string }>([
   [
     "healthy",
     { class: "border-success/25 bg-success/10 text-success-foreground", label: "Healthy" },
@@ -610,10 +612,8 @@ const healthStyles = new Map<string, { class: string; label: string }>([
   ["unknown", { class: "border-border bg-surface text-muted-foreground", label: "Unknown" }],
 ]);
 
-const healthStyle = (level: string) =>
+const healthStyle = (level: DeviceHealthLevel) =>
   healthStyles.get(level) ?? healthStyles.get("unknown") ?? { class: "", label: level };
-
-type HealthReason = { code: string; label: string; severity: string };
 
 /**
  * Health/compliance rollup derived by the backend.
@@ -622,7 +622,10 @@ type HealthReason = { code: string; label: string; severity: string };
  * the device out of `healthy`; the list is also the trigger's accessible name,
  * so the information is not hover-only.
  */
-export function DeviceHealthBadge(props: { level: string; reasons?: ReadonlyArray<HealthReason> }) {
+export function DeviceHealthBadge(props: {
+  level: DeviceHealthLevel;
+  reasons?: ReadonlyArray<DeviceHealthReason>;
+}) {
   const style = () => healthStyle(props.level);
   const reasons = () => props.reasons ?? [];
 
@@ -752,6 +755,16 @@ export function formatDate(value?: string | null) {
   return formatTimestamp(value);
 }
 
+/** The instant in the machine-readable ISO 8601 form, always UTC. */
+export function formatIsoDate(value?: string | null) {
+  if (!value) return "Unknown";
+  const date = new Date(value);
+
+  if (Number.isNaN(date.getTime())) return value;
+
+  return date.toISOString();
+}
+
 /**
  * The device timestamps the search can match (enrollment and last seen) are
  * stored and searched in UTC. Rendering them in UTC means the day and clock
@@ -781,4 +794,79 @@ export function relativeTime(value?: string | null) {
   if (days < 30) return `${days}d ago`;
 
   return date.toLocaleDateString(undefined, { dateStyle: "medium" });
+}
+
+/**
+ * Like `relativeTime`, but never falls back to an absolute date: anything
+ * older than a month reads as months or years. A time card carries the exact
+ * date, so a row that only needs an age never repeats it.
+ */
+export function relativeAge(value?: string | null) {
+  if (!value) return "Never";
+  const date = new Date(value);
+
+  if (Number.isNaN(date.getTime())) return value;
+  const diff = Date.now() - date.getTime();
+  const future = diff < 0;
+  const minutes = Math.round(Math.abs(diff) / 60_000);
+  const age = (amount: number, unit: string) =>
+    future ? `in ${amount}${unit}` : `${amount}${unit} ago`;
+
+  if (minutes < 1) return future ? "in a moment" : "Just now";
+
+  if (minutes < 60) return age(minutes, "m");
+  const hours = Math.round(minutes / 60);
+
+  if (hours < 24) return age(hours, "h");
+  const days = Math.round(hours / 24);
+
+  if (days < 30) return age(days, "d");
+  const months = Math.round(days / 30);
+
+  if (months < 12) return age(months, "mo");
+
+  return age(Math.round(months / 12), "y");
+}
+
+const DURATION_UNITS = [
+  ["year", 365 * 24 * 60 * 60],
+  ["month", 30 * 24 * 60 * 60],
+  ["day", 24 * 60 * 60],
+  ["hour", 60 * 60],
+  ["minute", 60],
+  ["second", 1],
+] as const;
+
+/**
+ * The same instant as `relativeAge`, spelled out with the two largest units,
+ * such as "1 day 10 hours ago". Time cards use it for the headline so the
+ * trigger can stay compact while the card still explains the interval.
+ */
+export function relativeDuration(value?: string | null, now = Date.now()) {
+  if (!value) return "Never";
+  const date = new Date(value);
+
+  if (Number.isNaN(date.getTime())) return value;
+  const diff = date.getTime() - now;
+  const future = diff > 0;
+  let remaining = Math.abs(diff) / 1000;
+
+  if (remaining < 60) return future ? "in a moment" : "Just now";
+
+  const parts: string[] = [];
+
+  for (const [unit, seconds] of DURATION_UNITS) {
+    if (remaining < seconds || parts.length === 2) continue;
+
+    const amount = Math.floor(remaining / seconds);
+
+    if (amount > 0) {
+      parts.push(`${amount} ${unit}${amount === 1 ? "" : "s"}`);
+      remaining -= amount * seconds;
+    }
+  }
+
+  const text = parts.join(" ");
+
+  return future ? `in ${text}` : `${text} ago`;
 }

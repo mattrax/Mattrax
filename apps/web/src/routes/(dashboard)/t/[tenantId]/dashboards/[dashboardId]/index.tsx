@@ -2,21 +2,27 @@ import { useParams, useSearchParams } from "@solidjs/router";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useNavigate } from "~/lib/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
-import { DeviceQuery } from "@mattrax/enterprise-domain/client";
+import {
+  DashboardDataset,
+  DashboardWidgetConfig,
+  DashboardWidgetType,
+  DeviceQuery,
+} from "@mattrax/enterprise-domain/client";
 import { Match, Option, Schema } from "effect";
 import { createEffect, createSignal, For, onCleanup, Show, untrack } from "solid-js";
-import { ErrorText, Page, QueryError, relativeTime } from "~/components/mdm/common";
+import { ErrorText, Page, QueryError } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import {
   DashboardWidgetBatchProvider,
   DashboardWidgetView,
   useDashboardWidgetBatch,
 } from "~/components/dashboard/widget";
 import { DeviceQueryBuilder } from "~/components/dashboard/query-builder";
-import { Badge } from "~/components/ui/badge";
+import DashboardEmptyState from "~/components/dashboard/empty-state";
+import { Badge, Skeleton } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
 import { toast } from "~/components/toast";
-import { ScopeTagAssignmentEditor } from "~/components/scope-tags/scope-tag-select";
-import { Button } from "~/components/ui/button";
+import { Button } from "@mattrax/ui";
 import {
   Dialog,
   DialogContent,
@@ -24,14 +30,14 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "~/components/ui/dialog";
-import { BookOpen, GripVertical, Plus, Star, X } from "~/components/ui/icons";
-import { Input } from "~/components/ui/input";
+} from "@mattrax/ui";
+import { BookOpen, GripVertical, Plus, Star, X } from "~/components/ui/app-icons";
+import { Input } from "@mattrax/ui";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
-import type { DashboardWidget, DashboardWidgetType } from "~/lib/enterprise";
+import type { DashboardWidget } from "~/lib/enterprise";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import { optimisticUpdate } from "~/lib/optimistic";
-import { preloadPage } from "~/lib/page-data";
+import { preloadPageWithPermissions } from "~/lib/route-preload";
 import { queryClient as appQueryClient } from "~/lib/query-client";
 import { cn } from "~/lib/utils";
 import { useCan } from "~/lib/permissions";
@@ -42,22 +48,34 @@ import { createDashboardLayoutResolver } from "./dashboard-layout";
 import type { DashboardLayout } from "./dashboard-layout";
 
 export const route = {
-  preload: ({ params, intent }: RoutePreloadFuncArgs) => {
-    if (intent === "initial") return;
+  preload: (args: RoutePreloadFuncArgs) => {
+    const { tenantId, dashboardId } = args.params;
 
-    return preloadPage([
-      () =>
-        appQueryClient.ensureQueryData(
-          enterpriseQueries.dashboard(params.tenantId, params.dashboardId),
-        ),
+    if (!tenantId || !dashboardId) return;
+
+    return preloadPageWithPermissions(args, [
+      {
+        permission: "dashboards.read",
+        load: () =>
+          appQueryClient.ensureQueryData(enterpriseQueries.dashboard(tenantId, dashboardId)),
+      },
     ]);
   },
 };
 
 /** Static grid placement utilities for dashboard widgets (12 columns, 24 rows). */
-const columnStartClasses = ["", ...Array.from({ length: 12 }, (_, index) => "col-start-" + (index + 1))];
-const columnSpanClasses = ["", ...Array.from({ length: 12 }, (_, index) => "col-span-" + (index + 1))];
-const rowStartClasses = ["", ...Array.from({ length: 24 }, (_, index) => "row-start-" + (index + 1))];
+const columnStartClasses = [
+  "",
+  ...Array.from({ length: 12 }, (_, index) => "col-start-" + (index + 1)),
+];
+const columnSpanClasses = [
+  "",
+  ...Array.from({ length: 12 }, (_, index) => "col-span-" + (index + 1)),
+];
+const rowStartClasses = [
+  "",
+  ...Array.from({ length: 24 }, (_, index) => "row-start-" + (index + 1)),
+];
 const rowSpanClasses = ["", ...Array.from({ length: 24 }, (_, index) => "row-span-" + (index + 1))];
 
 type MutableJsonObject = { [key: string]: Schema.Json };
@@ -72,11 +90,11 @@ const decodeWidgetConfig = Schema.decodeUnknownOption(Schema.JsonObject);
 
 const decodeDeviceQuery = Schema.decodeUnknownOption(DeviceQuery);
 
-const decodeWidgetType = Schema.decodeUnknownOption(
-  Schema.Literals(["table", "pie", "stat", "markdown"]),
-);
+const decodeWidgetType = Schema.decodeUnknownOption(DashboardWidgetType);
 
-const decodeDataset = Schema.decodeUnknownOption(Schema.Literals(["devices", "software", "users"]));
+const decodeDataset = Schema.decodeUnknownOption(DashboardDataset);
+
+const decodeWireWidgetConfig = Schema.decodeUnknownOption(DashboardWidgetConfig);
 
 const widgetConfig = (widget: DashboardWidget): MutableJsonObject => {
   const decoded = Option.getOrUndefined(decodeWidgetConfig(widget.config));
@@ -84,7 +102,7 @@ const widgetConfig = (widget: DashboardWidget): MutableJsonObject => {
   return decoded === undefined ? {} : { ...decoded };
 };
 
-const isDataset = Schema.is(Schema.Literals(["devices", "software", "users"]));
+const isDataset = Schema.is(DashboardDataset);
 
 const configString = (config: MutableJsonObject, key: string) => {
   const value = config[key];
@@ -193,14 +211,14 @@ const userColumns = [
   ["source", "Source"],
 ] as const;
 
-const tableColumnsFor = (dataset: "devices" | "software" | "users") =>
+const tableColumnsFor = (dataset: DashboardDataset) =>
   Match.value(dataset).pipe(
     Match.when("software", () => ["name", "version", "managed", "deviceCount"]),
     Match.when("users", () => ["name", "email", "status", "source"]),
     Match.orElse(() => ["name", "platform", "osVersion", "status", "health", "lastSeenAt"]),
   );
 
-const pieDimensionFor = (dataset: "devices" | "software" | "users") =>
+const pieDimensionFor = (dataset: DashboardDataset) =>
   Match.value(dataset).pipe(
     Match.when("software", () => "managed"),
     Match.when("users", () => "status"),
@@ -233,6 +251,22 @@ function settledQueryData<T>(query: {
   readonly data: T | undefined;
 }): T | undefined {
   return query.isSuccess ? query.data : undefined;
+}
+
+/** The widget grid's shape while the dashboard detail loads. */
+function DashboardWidgetsSkeleton() {
+  return (
+    <div aria-busy="true">
+      <p role="status" class="sr-only">
+        Loading dashboard
+      </p>
+      <div class="grid gap-3 sm:grid-cols-2">
+        <Skeleton class="h-28 rounded-lg" />
+        <Skeleton class="h-28 rounded-lg" />
+        <Skeleton class="h-56 rounded-lg sm:col-span-2" />
+      </div>
+    </div>
+  );
 }
 
 export default function DashboardPage() {
@@ -445,20 +479,26 @@ export default function DashboardPage() {
         throw new Error("Choose at least one column");
 
       if (value.type === "pie" && !config.dimension) throw new Error("Choose a pie dimension");
+
+      // The editor edits the config as JSON; decode it once so the request
+      // carries the wire shape rather than an unchecked cast.
+      const wireConfig = Option.getOrUndefined(decodeWireWidgetConfig(config));
+
+      if (!wireConfig) throw new Error("That widget configuration is not valid");
       const existing = editingWidget();
 
       if (existing)
         return enterprise.patchDashboardWidget(params.tenantId, params.dashboardId, existing.id, {
           type: value.type,
           title,
-          config,
+          config: wireConfig,
         });
       const nextY = widgets().reduce((bottom, widget) => Math.max(bottom, widget.y + widget.h), 0);
 
       return enterprise.createDashboardWidget(params.tenantId, params.dashboardId, {
         type: value.type,
         title,
-        config,
+        config: wireConfig,
         x: 0,
         y: nextY,
         w: 6,
@@ -673,7 +713,7 @@ export default function DashboardPage() {
     window.addEventListener("pointercancel", up);
   };
 
-  const dataset = (): "devices" | "software" | "users" => {
+  const dataset = (): DashboardDataset => {
     const value = draft().config.dataset;
 
     return isDataset(value) ? value : "devices";
@@ -853,17 +893,18 @@ export default function DashboardPage() {
       </Show>
 
       <Show
-        when={widgets().length > 0}
+        when={settledQueryData(dashboard) && widgets().length > 0}
         fallback={
-          <div class="flex min-h-48 flex-col items-center justify-center rounded-lg border border-dashed border-border bg-surface px-6 text-center">
-            <p class="text-xs font-medium">This dashboard is empty</p>
-            <p class="mt-1 text-xs text-muted-foreground">
-              Add a table, pie chart, count or markdown note.
-            </p>
-            <Button size="sm" class="mt-3" onClick={openCreate}>
-              Add the first widget
-            </Button>
-          </div>
+          <Show
+            when={settledQueryData(dashboard)}
+            fallback={
+              <Show when={dashboard.isPending}>
+                <DashboardWidgetsSkeleton />
+              </Show>
+            }
+          >
+            <DashboardEmptyState writable={writable()} onAdd={openCreate} />
+          </Show>
         }
       >
         <DashboardWidgetBatchProvider widgets={widgets()} tenantId={params.tenantId!}>
@@ -899,16 +940,16 @@ export default function DashboardPage() {
                             size="icon-sm"
                             aria-label={`Move ${widget.title}`}
                             class="-ml-1 mt-0.5 cursor-grab touch-none active:cursor-grabbing"
-                            onPointerDown={(event: PointerEvent) => startDrag(event, widget, "move")}
+                            onPointerDown={(event: PointerEvent) =>
+                              startDrag(event, widget, "move")
+                            }
                           >
                             <GripVertical class="size-3.5" />
                           </Button>
                         </span>
                       </Show>
                       <div class="min-w-0 flex-1">
-                        <h2 class="truncate text-xs font-medium text-foreground">
-                          {widget.title}
-                        </h2>
+                        <h2 class="truncate text-xs font-medium text-foreground">{widget.title}</h2>
                         <p class="truncate text-xs capitalize text-muted-foreground">
                           {widget.type === "markdown"
                             ? "Markdown"
@@ -953,7 +994,9 @@ export default function DashboardPage() {
                           size="icon-xs"
                           aria-label={`Resize ${widget.title}`}
                           class="absolute bottom-1 right-1 cursor-nwse-resize touch-none"
-                          onPointerDown={(event: PointerEvent) => startDrag(event, widget, "resize")}
+                          onPointerDown={(event: PointerEvent) =>
+                            startDrag(event, widget, "resize")
+                          }
                         />
                       </span>
                     </Show>
@@ -1006,9 +1049,7 @@ export default function DashboardPage() {
 
             <Show when={draft().type === "markdown"}>
               <label class="block">
-                <span class="mb-1 block text-xs font-medium text-muted-foreground">
-                  Markdown
-                </span>
+                <span class="mb-1 block text-xs font-medium text-muted-foreground">Markdown</span>
                 <textarea
                   class="min-h-48 w-full rounded-lg border border-input bg-background px-3 py-2 font-mono text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
                   value={configString(draft().config, "markdown") ?? ""}
@@ -1028,9 +1069,7 @@ export default function DashboardPage() {
             <Show when={draft().type !== "markdown"}>
               <div class="grid gap-2 sm:grid-cols-2">
                 <label>
-                  <span class="mb-1 block text-xs font-medium text-muted-foreground">
-                    Dataset
-                  </span>
+                  <span class="mb-1 block text-xs font-medium text-muted-foreground">Dataset</span>
                   <select
                     class="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
                     value={dataset()}
@@ -1209,24 +1248,17 @@ export default function DashboardPage() {
         </DialogContent>
       </Dialog>
 
-      <section class="rounded-xl border border-border bg-card p-4">
-        <h2 class="text-xs font-medium text-foreground">Scope tags</h2>
-        <p class="mb-3 mt-1 text-xs leading-relaxed text-muted-foreground">
-          Limit which delegated administrators can see and edit this dashboard. Its widgets are
-          tenant-wide queries, so a scoped administrator cannot run them yet.
-        </p>
-        <ScopeTagAssignmentEditor
-          tenantId={params.tenantId!}
-          resourceType="dashboard"
-          resourceIds={[params.dashboardId!]}
-        />
-      </section>
-
       <p class="text-xs text-muted-foreground">
         Shared with everyone in this tenant.
         <Show when={settledQueryData(dashboard)?.updatedAt}>
           {" "}
-          Last updated {relativeTime(settledQueryData(dashboard)!.updatedAt)}.
+          Last updated{" "}
+          <TimeHoverCard
+            label="Dashboard updated"
+            value={settledQueryData(dashboard)!.updatedAt}
+            class="inline w-auto"
+          />
+          .
         </Show>
       </p>
 

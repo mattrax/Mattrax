@@ -1,3 +1,4 @@
+import { AccountId } from "@mattrax/crypto";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { Match, Schema } from "effect";
 import { createMemo, createSignal, For, Show } from "solid-js";
@@ -6,8 +7,8 @@ import {
   DashboardReportFrequency as ReportFrequencySchema,
 } from "@mattrax/enterprise-domain/client";
 import type { JSX } from "@solidjs/web";
-import { Badge } from "~/components/ui/badge";
-import { Button } from "~/components/ui/button";
+import { Badge } from "@mattrax/ui";
+import { Button } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
 import {
   Dialog,
@@ -16,10 +17,11 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "~/components/ui/dialog";
-import { Input } from "~/components/ui/input";
-import { ArrowUpRight, BookOpen, Download, Plus, X } from "~/components/ui/icons";
-import { Panel, QueryError, relativeTime } from "~/components/mdm/common";
+} from "@mattrax/ui";
+import { Input } from "@mattrax/ui";
+import { ArrowUpRight, BookOpen, Download, Plus, X } from "~/components/ui/app-icons";
+import { Panel, QueryError } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import { toast } from "~/components/toast";
 import { downloadBlob } from "~/lib/download";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
@@ -126,7 +128,7 @@ export default function DashboardReportsPanel(props: { tenantId: string; dashboa
       if (!title) throw new Error("Give the report a name first");
 
       const recipients = {
-        memberAccountIds: memberIds(),
+        memberAccountIds: memberIds().map((id) => AccountId.fromParam(id)),
         // A member without the external-recipient right keeps whatever an
         // owner configured; the API only allows that exact list through.
         emails: mayExternal()
@@ -169,19 +171,6 @@ export default function DashboardReportsPanel(props: { tenantId: string; dashboa
       setFormError(errorMessage(raisedFailure(cause), "Could not save the report.")),
   }));
 
-  const toggleEnabled = useMutation(() => ({
-    meta: { inlineError: true },
-    mutationFn: (report: DashboardReport) =>
-      enterprise.patchDashboardReport(props.tenantId, props.dashboardId, report.id, {
-        enabled: !report.enabled,
-      }),
-    onSuccess: () => invalidate(),
-    onError: (cause) =>
-      toast.error("Could not change the schedule", {
-        description: errorMessage(raisedFailure(cause), "Try again in a moment."),
-      }),
-  }));
-
   const remove = useMutation(() => ({
     meta: { inlineError: true },
     mutationFn: (report: DashboardReport) =>
@@ -199,28 +188,24 @@ export default function DashboardReportsPanel(props: { tenantId: string; dashboa
     },
   }));
 
-  const send = useMutation(() => ({
-    meta: { inlineError: true },
-    mutationFn: (report: DashboardReport) =>
-      enterprise.sendDashboardReport(props.tenantId, props.dashboardId, report.id),
-    onSuccess: (run, report) => {
-      setExpanded(report.id);
-      invalidate();
-      void queryClient.invalidateQueries({
-        queryKey: enterpriseKeys.dashboardReportRuns(props.tenantId, props.dashboardId, report.id),
-      });
+  const reportSent = (report: DashboardReport, run: DashboardReportRun) => {
+    setExpanded(report.id);
+    invalidate();
+    void queryClient.invalidateQueries({
+      queryKey: enterpriseKeys.dashboardReportRuns(props.tenantId, props.dashboardId, report.id),
+    });
 
-      if (run.status === "failed")
-        toast.error("The report could not be sent", {
-          description: run.error ?? "Check that email is configured for this deployment.",
-        });
-      else toast.success("Report queued for delivery");
-    },
-    onError: (cause) =>
-      toast.error("Could not send the report", {
-        description: errorMessage(raisedFailure(cause), "Try again in a moment."),
-      }),
-  }));
+    if (run.status === "failed")
+      toast.error("The report could not be sent", {
+        description: run.error ?? "Check that email is configured for this deployment.",
+      });
+    else toast.success("Report queued for delivery");
+  };
+
+  const reportSendFailed = (cause: unknown) =>
+    toast.error("Could not send the report", {
+      description: errorMessage(raisedFailure(cause), "Try again in a moment."),
+    });
 
   const download = async (wanted: DashboardReportFormat) => {
     setDownloadError(null);
@@ -302,9 +287,7 @@ export default function DashboardReportsPanel(props: { tenantId: string; dashboa
                 <div class="flex flex-wrap items-start justify-between gap-2">
                   <div class="min-w-0">
                     <div class="flex flex-wrap items-center gap-2">
-                      <p class="truncate text-xs font-medium text-foreground">
-                        {report.name}
-                      </p>
+                      <p class="truncate text-xs font-medium text-foreground">{report.name}</p>
                       <Badge variant={report.enabled ? "secondary" : "outline"}>
                         {report.enabled ? "Active" : "Paused"}
                       </Badge>
@@ -321,11 +304,23 @@ export default function DashboardReportsPanel(props: { tenantId: string; dashboa
                       1
                         ? ""
                         : "s"}
-                      <Show when={report.nextRunAt}> · next {relativeTime(report.nextRunAt)}</Show>
+                      <Show when={report.nextRunAt}>
+                        {" · next "}
+                        <TimeHoverCard
+                          label="Next run"
+                          value={report.nextRunAt}
+                          class="inline w-auto"
+                        />
+                      </Show>
                     </p>
                     <p class="mt-0.5 text-xs text-muted-foreground">
                       <Show when={report.lastRunAt} fallback="Not sent yet">
-                        Last run {relativeTime(report.lastRunAt)}
+                        Last run{" "}
+                        <TimeHoverCard
+                          label="Last run"
+                          value={report.lastRunAt}
+                          class="inline w-auto"
+                        />
                       </Show>
                     </p>
                   </div>
@@ -340,26 +335,22 @@ export default function DashboardReportsPanel(props: { tenantId: string; dashboa
                       {expanded() === report.id ? "Hide history" : "History"}
                     </Button>
                     <Show when={writable()}>
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        disabled={send.isPending}
-                        onClick={() => send.mutate(report)}
-                      >
-                        <ArrowUpRight class="size-3" />
-                        {send.isPending ? "Sending…" : "Send now"}
-                      </Button>
+                      <SendReportButton
+                        tenantId={props.tenantId}
+                        dashboardId={props.dashboardId}
+                        report={report}
+                        onSent={(run) => reportSent(report, run)}
+                        onError={reportSendFailed}
+                      />
                       <Button size="xs" variant="ghost" onClick={() => openEdit(report)}>
                         Edit
                       </Button>
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        disabled={toggleEnabled.isPending}
-                        onClick={() => toggleEnabled.mutate(report)}
-                      >
-                        {report.enabled ? "Pause" : "Resume"}
-                      </Button>
+                      <ToggleReportButton
+                        tenantId={props.tenantId}
+                        dashboardId={props.dashboardId}
+                        report={report}
+                        onToggled={() => invalidate()}
+                      />
                       <span class="group inline-flex">
                         <Button
                           size="xs"
@@ -427,9 +418,7 @@ export default function DashboardReportsPanel(props: { tenantId: string; dashboa
 
             <div class="grid gap-2 sm:grid-cols-2">
               <label>
-                <span class="mb-1 block text-xs font-medium text-muted-foreground">
-                  Schedule
-                </span>
+                <span class="mb-1 block text-xs font-medium text-muted-foreground">Schedule</span>
                 <select
                   class="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
                   value={frequency()}
@@ -445,9 +434,7 @@ export default function DashboardReportsPanel(props: { tenantId: string; dashboa
                 </select>
               </label>
               <label>
-                <span class="mb-1 block text-xs font-medium text-muted-foreground">
-                  Hour (UTC)
-                </span>
+                <span class="mb-1 block text-xs font-medium text-muted-foreground">Hour (UTC)</span>
                 <Input
                   class="h-8"
                   type="number"
@@ -498,9 +485,7 @@ export default function DashboardReportsPanel(props: { tenantId: string; dashboa
                           onChange={() => toggleMember(account.accountId)}
                         />
                         <span class="min-w-0 flex-1 truncate">{account.name || account.email}</span>
-                        <span class="truncate text-xs text-muted-foreground">
-                          {account.email}
-                        </span>
+                        <span class="truncate text-xs text-muted-foreground">{account.email}</span>
                       </label>
                     )}
                   </For>
@@ -543,6 +528,64 @@ export default function DashboardReportsPanel(props: { tenantId: string; dashboa
         </DialogContent>
       </Dialog>
     </Panel>
+  );
+}
+
+/**
+ * A row owns its send mutation so in-flight state stays local to the row.
+ *
+ * A mutation created once for the whole list reports one shared isPending, and
+ * a plain signal written from the click only commits when the mutation's
+ * transition settles, so neither can show "Sending…" on just the row that was
+ * triggered while the request is still open.
+ */
+function SendReportButton(props: {
+  tenantId: string;
+  dashboardId: string;
+  report: DashboardReport;
+  onSent: (run: DashboardReportRun) => void;
+  onError: (cause: unknown) => void;
+}) {
+  const send = useMutation(() => ({
+    meta: { inlineError: true },
+    mutationFn: () =>
+      enterprise.sendDashboardReport(props.tenantId, props.dashboardId, props.report.id),
+    onSuccess: (run) => props.onSent(run),
+    onError: (cause) => props.onError(cause),
+  }));
+
+  return (
+    <Button size="xs" variant="outline" disabled={send.isPending} onClick={() => send.mutate()}>
+      <ArrowUpRight class="size-3" />
+      {send.isPending ? "Sending…" : "Send now"}
+    </Button>
+  );
+}
+
+/** The row's Pause/Resume action, kept local for the same reason as Send now. */
+function ToggleReportButton(props: {
+  tenantId: string;
+  dashboardId: string;
+  report: DashboardReport;
+  onToggled: () => void;
+}) {
+  const toggle = useMutation(() => ({
+    meta: { inlineError: true },
+    mutationFn: () =>
+      enterprise.patchDashboardReport(props.tenantId, props.dashboardId, props.report.id, {
+        enabled: !props.report.enabled,
+      }),
+    onSuccess: () => props.onToggled(),
+    onError: (cause) =>
+      toast.error("Could not change the schedule", {
+        description: errorMessage(raisedFailure(cause), "Try again in a moment."),
+      }),
+  }));
+
+  return (
+    <Button size="xs" variant="ghost" disabled={toggle.isPending} onClick={() => toggle.mutate()}>
+      {props.report.enabled ? "Pause" : "Resume"}
+    </Button>
   );
 }
 
@@ -597,7 +640,12 @@ function ReportRuns(props: {
                   {run.recipients.length > 0 ? ` · ${run.recipients.length} recipients` : ""}
                   {run.sizeBytes > 0 ? ` · ${formatBytes(run.sizeBytes)}` : ""}
                 </span>
-                <span class="ml-auto text-muted-foreground">{relativeTime(run.createdAt)}</span>
+                <TimeHoverCard
+                  label="Report run"
+                  value={run.createdAt}
+                  focusable={false}
+                  class="ml-auto w-auto whitespace-nowrap text-xs text-muted-foreground"
+                />
                 <Show when={run.error}>
                   <span class="w-full text-xs text-destructive">{run.error}</span>
                 </Show>

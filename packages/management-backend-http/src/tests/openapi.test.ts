@@ -93,13 +93,71 @@ describe("management webhook OpenAPI", () => {
     expect(managementWebhookOpenApi()).toBe(document);
   });
 
-  it("declares both 200 and 204 for appleDeviceEvent", () => {
+  it("declares both 200 and 204 plus typed failures for appleDeviceEvent", () => {
     const operation = operations.find(
       (candidate) => candidate.operationId === "ManagementWebhook.appleDeviceEvent",
     );
 
     expect(operation).toBeDefined();
-    expect(Object.keys(operation!.responses).sort()).toEqual(["200", "204", "500"]);
+    expect(Object.keys(operation!.responses).sort()).toEqual([
+      "200",
+      "204",
+      "400",
+      "401",
+      "404",
+      "500",
+      "501",
+      "503",
+    ]);
+  });
+
+  it("declares distinct statuses for authentication and configuration failures", () => {
+    for (const operation of operations) {
+      expect(operation.responses["401"]).toBeDefined();
+      expect(operation.responses["503"]).toBeDefined();
+    }
+  });
+
+  it("maps each typed failure to its own status and schema", () => {
+    const operation = operations.find(
+      (candidate) => candidate.operationId === "ManagementWebhook.appleManagementCheckin",
+    );
+
+    const ref = (status: number) =>
+      operation?.responses[status]?.content?.["application/json"]?.schema;
+
+    expect(ref(401)).toEqual({ $ref: "#/components/schemas/WebhookUnauthorizedEncoded" });
+    expect(ref(404)).toEqual({ $ref: "#/components/schemas/UnknownDeviceEncoded" });
+    expect(ref(410)).toEqual({ $ref: "#/components/schemas/ServerInitiatedUnenrollmentEncoded" });
+    expect(ref(501)).toEqual({ $ref: "#/components/schemas/ManagementNotSupportedEncoded" });
+    expect(ref(503)).toEqual({ $ref: "#/components/schemas/WebhookNotConfiguredEncoded" });
+  });
+
+  it("keeps the legacy 500 tags for a mixed-version rollout", () => {
+    const operation = operations.find(
+      (candidate) => candidate.operationId === "ManagementWebhook.appleManagementCheckin",
+    );
+
+    const schema = operation?.responses["500"]?.content?.["application/json"]?.schema;
+
+    expect(schema).toMatchObject({
+      anyOf: expect.arrayContaining([
+        { $ref: "#/components/schemas/InternalServerErrorEncoded" },
+        { $ref: "#/components/schemas/ManagementNotSupportedEncoded" },
+        { $ref: "#/components/schemas/UnknownDeviceEncoded" },
+        { $ref: "#/components/schemas/ServerInitiatedUnenrollmentEncoded" },
+      ]),
+    });
+  });
+
+  it("declares a typed 400 for a malformed apple device event", () => {
+    const operation = operations.find(
+      (candidate) => candidate.operationId === "ManagementWebhook.appleDeviceEvent",
+    );
+
+    expect(operation?.responses["400"]?.content?.["application/json"]?.schema).toEqual({
+      $ref: "#/components/schemas/MalformedWebhookPayloadEncoded",
+    });
   });
 
   it("documents optional Windows enrollment audit context", () => {

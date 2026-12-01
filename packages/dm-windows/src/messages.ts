@@ -1,5 +1,12 @@
 import { Schema } from "effect";
 import { DiscoverNs, PolicyNs, EnrollmentNs, SoapEnvelopeNs } from "@mattrax/soap";
+import {
+  WindowsSyncMLEntry,
+  WindowsSyncMLItem,
+  WindowsSyncMLMeta,
+  WindowsSyncMLSource,
+  WindowsSyncMLTarget,
+} from "./syncmlSchema.js";
 
 // ---------------------------------------------------------------------------
 // Discovery Service
@@ -335,23 +342,36 @@ export const ProvisioningParam = Schema.Struct({
 
 export type ProvisioningParam = typeof ProvisioningParam.Type;
 
-export interface ProvisioningCharacteristic {
+/**
+ * The recursive shape is private: the exported type below is derived from the
+ * schema, so the two cannot describe different fields.
+ *
+ * `Schema.Tree` only models arrays and records of one node, so it cannot carry
+ * the per-field SOAP annotations (`soapAttribute`/`soapElementName`) that this
+ * WAP characteristic needs. Keep the explicit `Schema.suspend` recursion.
+ */
+type ProvisioningCharacteristicShape = {
   readonly type: string;
   readonly params?: ReadonlyArray<ProvisioningParam>;
-  readonly characteristics?: ReadonlyArray<ProvisioningCharacteristic>;
-}
+  readonly characteristics?: ReadonlyArray<ProvisioningCharacteristicShape>;
+};
 
-export const ProvisioningCharacteristic: Schema.Schema<ProvisioningCharacteristic> = Schema.Struct({
-  type: Schema.String.pipe(Schema.annotateKey({ soapAttribute: true, soapAttributeName: "type" })),
-  params: Schema.optional(
-    Schema.Array(ProvisioningParam).pipe(Schema.annotateKey({ soapElementName: "parm" })),
-  ),
-  characteristics: Schema.optional(
-    Schema.Array(Schema.suspend(() => ProvisioningCharacteristic)).pipe(
-      Schema.annotateKey({ soapElementName: "characteristic" }),
+export const ProvisioningCharacteristic: Schema.Schema<ProvisioningCharacteristicShape> =
+  Schema.Struct({
+    type: Schema.String.pipe(
+      Schema.annotateKey({ soapAttribute: true, soapAttributeName: "type" }),
     ),
-  ),
-}).pipe(Schema.annotate({ identifier: "characteristic" }));
+    params: Schema.optional(
+      Schema.Array(ProvisioningParam).pipe(Schema.annotateKey({ soapElementName: "parm" })),
+    ),
+    characteristics: Schema.optional(
+      Schema.Array(Schema.suspend(() => ProvisioningCharacteristic)).pipe(
+        Schema.annotateKey({ soapElementName: "characteristic" }),
+      ),
+    ),
+  }).pipe(Schema.annotate({ identifier: "characteristic" }));
+
+export type ProvisioningCharacteristic = typeof ProvisioningCharacteristic.Type;
 
 export const WapProvisioningDoc = Schema.Struct({
   version: Schema.String.pipe(
@@ -364,47 +384,31 @@ export const WapProvisioningDoc = Schema.Struct({
 
 export type WapProvisioningDoc = typeof WapProvisioningDoc.Type;
 
-export const SyncMLTarget = Schema.Struct({
-  locURI: Schema.String.pipe(Schema.annotateKey({ soapElementName: "LocURI" })),
-}).pipe(Schema.annotate({ identifier: "Target" }));
+// The item and command shapes are the canonical protocol schemas. This module
+// only adds the per-command XML identifier the serializer uses.
+export const SyncMLTarget = WindowsSyncMLTarget;
 
-export const SyncMLSource = Schema.Struct({
-  locURI: Schema.String.pipe(Schema.annotateKey({ soapElementName: "LocURI" })),
-}).pipe(Schema.annotate({ identifier: "Source" }));
+export type SyncMLTarget = typeof SyncMLTarget.Type;
 
-export const SyncMLMeta = Schema.Struct({
-  format: Schema.optional(Schema.String.pipe(Schema.annotateKey({ soapElementName: "Format" }))),
-  type: Schema.optional(Schema.String.pipe(Schema.annotateKey({ soapElementName: "Type" }))),
-}).pipe(Schema.annotate({ identifier: "Meta" }));
+export const SyncMLSource = WindowsSyncMLSource;
+
+export type SyncMLSource = typeof SyncMLSource.Type;
+
+export const SyncMLMeta = WindowsSyncMLMeta;
 
 export type SyncMLMeta = typeof SyncMLMeta.Type;
 
-export const SyncMLItem = Schema.Struct({
-  target: Schema.optional(SyncMLTarget.pipe(Schema.annotateKey({ soapElementName: "Target" }))),
-  source: Schema.optional(SyncMLSource.pipe(Schema.annotateKey({ soapElementName: "Source" }))),
-  meta: Schema.optional(SyncMLMeta.pipe(Schema.annotateKey({ soapElementName: "Meta" }))),
-  data: Schema.optional(Schema.String.pipe(Schema.annotateKey({ soapElementName: "Data" }))),
-}).pipe(Schema.annotate({ identifier: "Item" }));
+export const SyncMLItem = WindowsSyncMLItem;
 
 export type SyncMLItem = typeof SyncMLItem.Type;
 
+/**
+ * Annotate the canonical entry with the element name it carries on the wire
+ * (`Status`, `Alert`, `Results`, ...). The serializer uses the identifier as
+ * the repeated item's element name.
+ */
 const SyncMLCommand = (identifier: string) =>
-  Schema.Struct({
-    cmdID: Schema.String.pipe(Schema.annotateKey({ soapElementName: "CmdID" })),
-    msgRef: Schema.optional(Schema.String.pipe(Schema.annotateKey({ soapElementName: "MsgRef" }))),
-    cmdRef: Schema.optional(Schema.String.pipe(Schema.annotateKey({ soapElementName: "CmdRef" }))),
-    cmd: Schema.optional(Schema.String.pipe(Schema.annotateKey({ soapElementName: "Cmd" }))),
-    targetRef: Schema.optional(
-      Schema.String.pipe(Schema.annotateKey({ soapElementName: "TargetRef" })),
-    ),
-    sourceRef: Schema.optional(
-      Schema.String.pipe(Schema.annotateKey({ soapElementName: "SourceRef" })),
-    ),
-    data: Schema.optional(Schema.String.pipe(Schema.annotateKey({ soapElementName: "Data" }))),
-    items: Schema.optional(
-      Schema.Array(SyncMLItem).pipe(Schema.annotateKey({ soapElementName: "Item" })),
-    ),
-  }).pipe(Schema.annotate({ identifier }));
+  WindowsSyncMLEntry.pipe(Schema.annotate({ identifier }));
 
 export const SyncMLStatus = SyncMLCommand("Status");
 

@@ -1,9 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { Effect, Layer, Schema } from "effect";
-import { HttpRouter } from "effect/http";
-import { ManagementBackend, ManagementNotSupported } from "@mattrax/management-backend";
-import type { WindowsEnrollmentRequest, WindowsManagementScope } from "@mattrax/management-backend";
-import { WindowsMdmServiceLive, windowsMdmRoutes } from "@mattrax/dm-windows";
+import { Effect, Layer } from "effect";
+import { FetchHttpClient, HttpRouter } from "effect/http";
+import { EDGE_VERIFIED_HEADER, EDGE_VERIFIED_VALUE } from "@mattrax/cloud-services";
+import {
+  WindowsCheckinError,
+  WindowsCheckinPort,
+  WindowsMdmServiceLive,
+  windowsMdmRoutes,
+} from "@mattrax/dm-windows";
+import type { WindowsEnrollmentRequest, WindowsManagementScope } from "@mattrax/dm-windows";
 import { deviceIdentityHeaders, NODE_PEER_ADDRESS_HEADER } from "./deviceIdentity.js";
 import { parseTrustedPeerAddresses } from "./trustedPeer.js";
 
@@ -216,9 +221,101 @@ describe("device identity trust boundary", () => {
   });
 });
 
+describe("CloudFront edge identity boundary", () => {
+  const edge = { mode: "cloudfront" } as const;
+
+  it("ignores CloudFront fields unless the Node boundary marked the request", () => {
+    const headers = deviceIdentityHeaders(
+      request({
+        ...identityHeaders,
+        "cloudfront-viewer-cert-subject": "CN=forged,OU=org-dummy",
+        "cloudfront-viewer-cert-serial-number": "FF:FF",
+        "cloudfront-viewer-address": "198.51.100.25:443",
+        "x-mattrax-client-address": "203.0.113.9",
+      }),
+      { trustIdentityHeaders: false, trustedPeers, trustForwarded: false, edge },
+    );
+
+    expect(identity(headers)).toEqual(noIdentity);
+    expect(headers.get("x-mattrax-client-address")).toBeNull();
+    expect(headers.get("cloudfront-viewer-cert-subject")).toBeNull();
+    expect(headers.get(EDGE_VERIFIED_HEADER)).toBeNull();
+  });
+
+  it("preserves the boundary's canonical identity and IPv6 address only with its marker", () => {
+    const headers = deviceIdentityHeaders(
+      request({
+        ...identityHeaders,
+        "x-mattrax-client-address": "2001:db8:85a3::8a2e:370:7334",
+        [EDGE_VERIFIED_HEADER]: EDGE_VERIFIED_VALUE,
+      }),
+      { trustIdentityHeaders: false, trustedPeers, trustForwarded: false, edge },
+    );
+
+    expect(identity(headers)).toEqual(expectedIdentity);
+    expect(headers.get("x-mattrax-client-address")).toBe("2001:db8:85a3::8a2e:370:7334");
+    expect(headers.get(EDGE_VERIFIED_HEADER)).toBeNull();
+  });
+
+  it("drops an invalid boundary address and an incomplete identity", () => {
+    const headers = deviceIdentityHeaders(
+      request({
+        "x-device-identity-certificate": "CN=device-dummy,OU=org-dummy",
+        "x-mattrax-client-address": "203.0.113.42:443",
+        [EDGE_VERIFIED_HEADER]: EDGE_VERIFIED_VALUE,
+      }),
+      { trustIdentityHeaders: false, trustedPeers, trustForwarded: false, edge },
+    );
+
+    expect(identity(headers)).toEqual(noIdentity);
+    expect(headers.get("x-mattrax-client-address")).toBeNull();
+  });
+
+  it("drops a boundary identity whose certificate has no CN", () => {
+    const headers = deviceIdentityHeaders(
+      request({
+        "x-device-identity-certificate": "O=Mattrax,OU=org-dummy",
+        "x-device-identity-certificate-serial": "A1:B2:C3",
+        [EDGE_VERIFIED_HEADER]: EDGE_VERIFIED_VALUE,
+      }),
+      { trustIdentityHeaders: false, trustedPeers, trustForwarded: false, edge },
+    );
+
+    expect(identity(headers)).toEqual(noIdentity);
+  });
+
+  it("never trusts the boundary marker on a Cloudflare request", () => {
+    const headers = deviceIdentityHeaders(
+      request(
+        {
+          ...identityHeaders,
+          "x-mattrax-client-address": "203.0.113.9",
+          [EDGE_VERIFIED_HEADER]: EDGE_VERIFIED_VALUE,
+        },
+        {},
+      ),
+      { trustIdentityHeaders: false, trustedPeers, trustForwarded: false, edge },
+    );
+
+    expect(identity(headers)).toEqual(noIdentity);
+    expect(headers.get("x-mattrax-client-address")).toBeNull();
+  });
+
+  it("keeps the existing off behaviour when no edge adapter is configured", () => {
+    const headers = deviceIdentityHeaders(
+      request({
+        ...identityHeaders,
+        [NODE_PEER_ADDRESS_HEADER]: "127.0.0.1",
+      }),
+      { trustIdentityHeaders: true, trustedPeers, trustForwarded: false },
+    );
+
+    expect(identity(headers)).toEqual(expectedIdentity);
+  });
+});
+
 describe("Windows device identity ingress", () => {
   const config = { origin: "https://mattrax.example.com", providerId: "Mattrax" };
-  const IdleManifest = Schema.TaggedStruct("Idle", {});
   const enrollBody =
     '<wst:RequestSecurityToken xmlns:wst="http://docs.oasis-open.org/ws-sx/ws-trust/200512"><TokenType>token</TokenType><RequestType>issue</RequestType><BinarySecurityToken ValueType="pkcs10" EncodingType="base64">csr</BinarySecurityToken><ac:AdditionalContext xmlns:ac="http://schemas.xmlsoap.org/ws/2006/12/authorization"><ContextItem Name="DeviceID"><Value>device-dummy</Value></ContextItem></ac:AdditionalContext></wst:RequestSecurityToken>';
   const enrollEnvelope = `<?xml version="1.0" encoding="UTF-8"?>
@@ -231,26 +328,10 @@ describe("Windows device identity ingress", () => {
     | { readonly kind: "checkin"; readonly scope: WindowsManagementScope };
 
   const handler = (calls: BackendCall[]) => {
-    const backend = ManagementBackend.of({
-      getAppleBootstrapToken: () => Effect.succeed(null),
-      appleReturnToServiceConfiguration: () => Effect.succeed({ enabled: false }),
-      appleDeviceEvent: () => Effect.void,
-      appleManagementCheckin: () => Effect.succeed(IdleManifest.make({})),
-      getAppleDeclarationTokens: () =>
-        Effect.succeed({
-          activationsToken: "a",
-          configurationsToken: "c",
-          assetsToken: "as",
-          managementToken: "m",
-          declarationsToken: "d",
-        }),
-      getAppleDeclarationItems: () =>
-        Effect.succeed({ activations: [], configurations: [], assets: [], management: [] }),
-      getAppleDeclaration: () => Effect.succeed(null),
-      getAppleAsset: () => Effect.succeed(null),
-      windowsDiscovery: () => Effect.fail(new ManagementNotSupported()),
-      getWindowsEnrollmentPolicy: () => Effect.fail(new ManagementNotSupported()),
-      windowsEnroll: (request) => {
+    const port = WindowsCheckinPort.of({
+      discovery: () => Effect.fail(new WindowsCheckinError({ kind: "other" })),
+      policy: () => Effect.fail(new WindowsCheckinError({ kind: "other" })),
+      enroll: (request) => {
         calls.push({ kind: "enroll", request });
 
         return Effect.succeed({
@@ -262,22 +343,22 @@ describe("Windows device identity ingress", () => {
           providerId: "Mattrax",
         });
       },
-      windowsManagementCheckin: (scope) => {
+      checkin: ({ scope }) => {
         calls.push({ kind: "checkin", scope });
 
         return Effect.succeed({ commands: [] });
       },
-      windowsDeviceEvent: () => Effect.void,
-      windowsRecordFailure: () => Effect.void,
+      recordFailure: () => Effect.void,
     });
 
     return HttpRouter.toWebHandler(
       windowsMdmRoutes.pipe(
         Layer.provideMerge(
           WindowsMdmServiceLive(config).pipe(
-            Layer.provideMerge(Layer.succeed(ManagementBackend, backend)),
+            Layer.provideMerge(Layer.succeed(WindowsCheckinPort, port)),
           ),
         ),
+        Layer.provideMerge(FetchHttpClient.layer),
       ),
     ).handler;
   };

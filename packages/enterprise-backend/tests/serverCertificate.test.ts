@@ -1,12 +1,15 @@
-import { Effect } from "effect";
-import { afterEach, describe, expect, it } from "vitest";
+import { Effect, Fiber } from "effect";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import * as asn1js from "asn1js";
 import * as pkijs from "pkijs";
 import { createServer } from "node:https";
 import type { Server } from "node:https";
-import type { AddressInfo } from "node:net";
+import { createServer as createTcpServer } from "node:net";
+import type { AddressInfo, Socket } from "node:net";
 import { generateCaKeyPair, pemEncode } from "@mattrax/crypto";
+import { EventEmitter } from "node:events";
 import {
+  ServerCertificateProbeError,
   probeServerCertificate,
   runServerCertificateCheck,
   serverCertificatePeerFromDer,
@@ -56,6 +59,24 @@ const makeServerCertificate = async (notAfter: Date) => {
     keyPem: pemEncode("PRIVATE KEY", await crypto.subtle.exportKey("pkcs8", keys.privateKey)),
   };
 };
+
+// Each certificate costs an RSA key generation. The tests only read the
+// material (the TLS servers are created per test), so build the three variants
+// once per file.
+type ServerCertificateSet = {
+  der: Awaited<ReturnType<typeof makeServerCertificate>>;
+  fresh: Awaited<ReturnType<typeof makeServerCertificate>>;
+  expired: Awaited<ReturnType<typeof makeServerCertificate>>;
+};
+let shared: ServerCertificateSet;
+
+beforeAll(async () => {
+  shared = {
+    der: await makeServerCertificate(daysFromNow(90)),
+    fresh: await makeServerCertificate(daysFromNow(60)),
+    expired: await makeServerCertificate(daysFromNow(-5)),
+  };
+});
 
 describe("serverCertificateInfo", () => {
   it("reports a missing observation as missing rather than healthy", () => {
@@ -123,7 +144,7 @@ describe("serverCertificateInfo", () => {
 
 describe("serverCertificatePeerFromDer", () => {
   it("reads subject, issuer, serial and expiry from DER", async () => {
-    const { certificate } = await makeServerCertificate(daysFromNow(90));
+    const { certificate } = shared.der;
     const der = new Uint8Array(certificate.toSchema().toBER(false));
 
     const peer = await serverCertificatePeerFromDer({
@@ -225,7 +246,13 @@ describe("runServerCertificateCheck", () => {
         origin: "https://e.mattrax.app",
         now,
         force: true,
-        probe: () => Effect.fail(new Error("getaddrinfo ENOTFOUND e.mattrax.app")),
+        probe: () =>
+          Effect.fail(
+            new ServerCertificateProbeError({
+              kind: "dns",
+              message: "getaddrinfo ENOTFOUND e.mattrax.app",
+            }),
+          ),
       }),
     );
 
@@ -269,9 +296,7 @@ describe("probeServerCertificate", () => {
     server = undefined;
   });
 
-  const serve = async (notAfter: Date) => {
-    const material = await makeServerCertificate(notAfter);
-
+  const serve = async (material: Awaited<ReturnType<typeof makeServerCertificate>>) => {
     server = createServer({ key: material.keyPem, cert: material.certPem }, (_request, response) =>
       response.end("ok"),
     );
@@ -287,7 +312,7 @@ describe("probeServerCertificate", () => {
   };
 
   it("performs a real TLS handshake and reports the served certificate", async () => {
-    const origin = await serve(daysFromNow(60));
+    const origin = await serve(shared.fresh);
 
     const peer = await runEffect(probeServerCertificate({ origin, timeoutMs: 5_000 }));
 
@@ -301,7 +326,7 @@ describe("probeServerCertificate", () => {
   });
 
   it("observes an expired certificate rather than failing the probe", async () => {
-    const origin = await serve(daysFromNow(-5));
+    const origin = await serve(shared.expired);
 
     const peer = await runEffect(probeServerCertificate({ origin, timeoutMs: 5_000 }));
 
@@ -313,5 +338,62 @@ describe("probeServerCertificate", () => {
     await expect(
       runEffect(probeServerCertificate({ origin: "https://127.0.0.1:1", timeoutMs: 2_000 })),
     ).rejects.toBeInstanceOf(Error);
+  });
+
+  it("times out a TLS handshake that never completes", async () => {
+    const sockets = new Set<Socket>();
+    const tcp = createTcpServer((socket) => {
+      sockets.add(socket);
+      socket.on("close", () => sockets.delete(socket));
+      // Accept TCP but never answer the TLS ClientHello.
+    });
+
+    await new Promise<void>((resolve) => {
+      tcp.listen(0, "127.0.0.1", () => resolve());
+    });
+
+    try {
+      const port = (tcp.address() as AddressInfo).port;
+      const error = await runEffect(
+        probeServerCertificate({ origin: `https://127.0.0.1:${port}`, timeoutMs: 25 }).pipe(
+          Effect.flip,
+        ),
+      );
+
+      expect(error).toBeInstanceOf(Error);
+      expect(error).toMatchObject({ _tag: "ServerCertificateProbeError", kind: "timeout" });
+      expect(error.message).toContain("timed out");
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>((resolve) => {
+        tcp.close(() => resolve());
+      });
+    }
+  });
+
+  it("destroys the socket when the probe is interrupted", async () => {
+    let destroyed = 0;
+    const socket = Object.assign(new EventEmitter(), {
+      destroy: () => {
+        destroyed += 1;
+      },
+    });
+
+    await runEffect(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(
+          probeServerCertificate({
+            origin: "https://e.mattrax.app",
+            timeoutMs: 5_000,
+            connect: () => socket as never,
+          }),
+        );
+
+        yield* Effect.sleep("10 millis");
+        yield* Fiber.interrupt(fiber);
+      }),
+    );
+
+    expect(destroyed).toBe(1);
   });
 });

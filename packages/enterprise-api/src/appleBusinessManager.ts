@@ -81,11 +81,18 @@ export type AppleBusinessManagerAccess = Pick<
 export const makeAppleBusinessManagerAccess = (
   load: AppleBusinessManagerLoader = () => import("@mattrax/apple-business-manager"),
 ): AppleBusinessManagerAccess => {
+  // One loader boundary: the dynamic import is attempted once per accessor
+  // call and its rejection is mapped onto the requesting client's typed error.
+  const loaded = Effect.tryPromise({
+    try: () => load(),
+    catch: (cause) => cause,
+  });
+
   const withAppleBusinessManager: AppleBusinessManagerAccess["withAppleBusinessManager"] = (run) =>
-    Effect.flatMap(Effect.tryPromise({ try: () => load(), catch: moduleUnavailable }), run);
+    Effect.flatMap(loaded.pipe(Effect.mapError(moduleUnavailable)), run);
 
   const withVpp: AppleBusinessManagerAccess["withVpp"] = (run) =>
-    Effect.flatMap(Effect.tryPromise({ try: () => load(), catch: vppModuleUnavailable }), run);
+    Effect.flatMap(loaded.pipe(Effect.mapError(vppModuleUnavailable)), run);
 
   return {
     withAppleBusinessManager,
@@ -106,9 +113,8 @@ export const makeAppleBusinessManagerAccess = (
       withAppleBusinessManager((module) => module.createAdeProfileToken(...args)),
     readAdeProfileToken: (...args) =>
       withAppleBusinessManager((module) => module.readAdeProfileToken(...args)),
-    // Async in the client. A rejected chunk rejects this promise, which the
-    // caller's `Effect.tryPromise` already turns into its typed error.
-    openAbmCredential: async (...args) => (await load()).openAbmCredential(...args),
+    openAbmCredential: (...args) =>
+      withAppleBusinessManager((module) => module.openAbmCredential(...args)),
     vppInfo: (...args) => withVpp((module) => module.vppInfo(...args)),
     saveVppToken: (...args) => withVpp((module) => module.saveVppToken(...args)),
     clearVppToken: (...args) => withVpp((module) => module.clearVppToken(...args)),

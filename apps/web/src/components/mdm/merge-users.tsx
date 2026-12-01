@@ -3,7 +3,7 @@ import { useParams } from "@solidjs/router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { For, Show, createMemo, createSignal, createUniqueId } from "solid-js";
 import { isServer } from "@solidjs/web";
-import { Button } from "~/components/ui/button";
+import { Button } from "@mattrax/ui";
 import {
   Dialog,
   DialogContent,
@@ -11,10 +11,10 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "~/components/ui/dialog";
-import { Badge } from "~/components/ui/badge";
-import { Input } from "~/components/ui/input";
-import { GitMerge, Search } from "~/components/ui/icons";
+} from "@mattrax/ui";
+import { Badge } from "@mattrax/ui";
+import { Input } from "@mattrax/ui";
+import { GitMerge, Search } from "~/components/ui/app-icons";
 import { toast } from "~/components/toast";
 import { EmptyState, ErrorText } from "./common";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
@@ -359,7 +359,7 @@ export function MergeUsersDialog(props: {
                   value={search()}
                   onInput={(event) => setSearch(event.currentTarget.value)}
                   placeholder="Search by name, email or external id…"
-                  class="w-full"
+                  class="w-full pl-8"
                   aria-label="Search directory people to merge"
                 />
               </div>

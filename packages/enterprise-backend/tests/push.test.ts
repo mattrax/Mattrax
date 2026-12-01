@@ -1,6 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { HttpClientTest } from "./httpClient.js";
+
+const runTest = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.runPromise(effect.pipe(Effect.provide(HttpClientTest)) as Effect.Effect<A, E, never>);
+import { beforeAll, describe, expect, it } from "vitest";
 import type { Schema } from "effect";
-import { Effect } from "effect";
+import { Deferred, Effect, Fiber } from "effect";
+import { TestClock } from "effect/testing";
 import { exportPrivateKeyJwk, generateCaKeyPair, sealSecret } from "@mattrax/crypto";
 import { schema } from "@mattrax/enterprise-core";
 import { makeApplePush } from "../src/Device/push.ts";
@@ -48,6 +53,20 @@ describe("describeApplePushFailure", () => {
 
   it("falls back to a stable message", () => {
     expect(describeApplePushFailure(null)).toBe("APNs push failed");
+  });
+
+  it("redacts upstream credentials before the message can be stored", () => {
+    const message = describeApplePushFailure(
+      new Error(
+        'APNs rejected push (HTTP 400): user@corp.test {"reason":"BadDeviceToken","token":"SECRET"} -----BEGIN PRIVATE KEY----- abc',
+      ),
+    );
+
+    expect(message).not.toContain("user@corp.test");
+    expect(message).not.toContain("SECRET");
+    expect(message).toContain("[email]");
+    expect(message).toContain("[redacted]");
+    expect(message).toContain("[pem]");
   });
 });
 
@@ -103,6 +122,17 @@ describe("summarizeApplePushHealth", () => {
 
 describe("makeApplePush outbound backstop", () => {
   const authSecret = "push-test-secret";
+
+  // The key and its sealed envelope are read-only here: every test builds its
+  // own fake DB and captures its own effects. Generate once per file.
+  let sealedKey: string;
+
+  beforeAll(async () => {
+    const keyPair = await generateCaKeyPair();
+    const jwk = await exportPrivateKeyJwk(keyPair.privateKey);
+
+    sealedKey = await sealSecret(authSecret, JSON.stringify(jwk));
+  });
 
   /** Columns `pushAppleDevice` writes back to the device row. */
   type PushPatch = Partial<{
@@ -205,39 +235,94 @@ describe("makeApplePush outbound backstop", () => {
     });
 
   it("gives up on a transport that never settles and records delivery_failed", async () => {
-    const keyPair = await generateCaKeyPair();
-    const jwk = await exportPrivateKeyJwk(keyPair.privateKey);
-    const sealedKey = await sealSecret(authSecret, JSON.stringify(jwk));
     const captured: PushCapture = {};
+    const started = Deferred.makeUnsafe<void>();
 
-    const apple = makePush(makeFakeDb(sealedKey, captured), () => Effect.never, 25);
+    const apple = makePush(
+      makeFakeDb(sealedKey, captured),
+      () => Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+      5,
+    );
 
-    const started = Date.now();
-    await Effect.runPromise(apple.pushAppleDevice("device-1"));
-    expect(Date.now() - started).toBeLessThan(2_000);
+    await runTest(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(apple.pushAppleDevice("device-1"), {
+          startImmediately: true,
+        });
+        // Gate virtual time on the transport starting so the 5ms backstop is
+        // installed before the clock is advanced.
+        yield* Deferred.await(started);
+        yield* TestClock.adjust("5 millis");
+        yield* Fiber.join(fiber);
+      }).pipe(Effect.provide(TestClock.layer())),
+    );
+
     expect(captured.patch).toMatchObject({ lastPushErrorCode: "delivery_failed" });
     expect(String(captured.patch?.lastPushError)).toContain("timed out");
   });
 
+  it("stores a redacted failure message on the device", async () => {
+    const captured: PushCapture = {};
+
+    const apple = makePush(
+      makeFakeDb(sealedKey, captured),
+      () => Effect.fail(new Error("APNs rejected push (HTTP 400): user@corp.test token=SECRET")),
+      5_000,
+    );
+
+    await runTest(
+      apple.pushAppleDevice("device-1").pipe(Effect.provide(TestClock.layer())),
+    );
+
+    expect(captured.patch).toMatchObject({
+      lastPushError: "APNs rejected push (HTTP 400): [email] token=[redacted]",
+      lastPushErrorCode: "delivery_failed",
+    });
+  });
+
+  it("rejects a stored key that is not an RSA private JWK", async () => {
+    const captured: PushCapture = {};
+    const malformed = await sealSecret(
+      authSecret,
+      JSON.stringify({ kty: "oct", k: "c2VjcmV0", d: "not-a-private-key" }),
+    );
+    let transports = 0;
+
+    const apple = makePush(
+      makeFakeDb(malformed, captured),
+      () => {
+        transports += 1;
+
+        return Effect.void;
+      },
+      5_000,
+    );
+
+    await runTest(
+      apple.pushAppleDevice("device-1").pipe(Effect.provide(TestClock.layer())),
+    );
+
+    // The key never reaches WebCrypto or the transport, so no outcome is
+    // recorded as a delivery attempt.
+    expect(transports).toBe(0);
+    expect(captured.patch).toBeUndefined();
+  });
+
   it("records success without waiting for the backstop", async () => {
-    const keyPair = await generateCaKeyPair();
-    const jwk = await exportPrivateKeyJwk(keyPair.privateKey);
-    const sealedKey = await sealSecret(authSecret, JSON.stringify(jwk));
     const captured: PushCapture = {};
 
     const apple = makePush(makeFakeDb(sealedKey, captured), () => Effect.void, 5_000);
 
-    const started = Date.now();
-    await Effect.runPromise(apple.pushAppleDevice("device-1"));
-    expect(Date.now() - started).toBeLessThan(1_000);
+    // On virtual time, completion itself proves the 5s backstop never had to
+    // fire, so no wall-clock budget is asserted.
+    await runTest(
+      apple.pushAppleDevice("device-1").pipe(Effect.provide(TestClock.layer())),
+    );
+
     expect(captured.patch).toMatchObject({ consecutivePushFailures: 0 });
   });
 
   it("writes a system audit event on the first invalid-token failure", async () => {
-    const keyPair = await generateCaKeyPair();
-    const jwk = await exportPrivateKeyJwk(keyPair.privateKey);
-    const sealedKey = await sealSecret(authSecret, JSON.stringify(jwk));
-
     const captured: PushCapture = { audit: [] };
 
     const apple = makePush(
@@ -246,7 +331,7 @@ describe("makeApplePush outbound backstop", () => {
       5_000,
     );
 
-    await Effect.runPromise(apple.pushAppleDevice("device-1"));
+    await runTest(apple.pushAppleDevice("device-1"));
     expect(captured.patch).toMatchObject({ lastPushErrorCode: "invalid_token" });
     expect(captured.audit).toHaveLength(1);
     expect(captured.audit?.[0]).toMatchObject({
@@ -259,10 +344,6 @@ describe("makeApplePush outbound backstop", () => {
   });
 
   it("does not audit a repeated invalid-token state or ordinary delivery failures", async () => {
-    const keyPair = await generateCaKeyPair();
-    const jwk = await exportPrivateKeyJwk(keyPair.privateKey);
-    const sealedKey = await sealSecret(authSecret, JSON.stringify(jwk));
-
     const repeated: PushCapture = { audit: [] };
 
     const repeatedApple = makePush(
@@ -271,7 +352,7 @@ describe("makeApplePush outbound backstop", () => {
       5_000,
     );
 
-    await Effect.runPromise(repeatedApple.pushAppleDevice("device-1"));
+    await runTest(repeatedApple.pushAppleDevice("device-1"));
     expect(repeated.audit).toHaveLength(0);
 
     const delivery: PushCapture = { audit: [] };
@@ -282,7 +363,7 @@ describe("makeApplePush outbound backstop", () => {
       5_000,
     );
 
-    await Effect.runPromise(deliveryApple.pushAppleDevice("device-1"));
+    await runTest(deliveryApple.pushAppleDevice("device-1"));
     expect(delivery.audit).toHaveLength(0);
   });
 });

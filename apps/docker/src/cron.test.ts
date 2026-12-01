@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import { describe, expect, it, vi } from "vitest";
 import { createBackgroundTasks } from "./backgroundTasks.ts";
 import { parseCron, startCronScheduler } from "./cron.ts";
@@ -35,7 +36,8 @@ describe("cron", () => {
         expressions: ["* * * * *"],
         trigger: () => {
           calls += 1;
-          return gate;
+
+          return Effect.promise(() => gate);
         },
         log: () => {},
       });
@@ -46,7 +48,7 @@ describe("cron", () => {
       expect(calls).toBe(1);
 
       let idle = false;
-      const waiting = stop.idle().then(() => {
+      const waiting = Effect.runPromise(stop.idle()).then(() => {
         idle = true;
       });
       await Promise.resolve();
@@ -59,6 +61,35 @@ describe("cron", () => {
       expect(calls).toBe(2);
       stop();
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not start another tick after stop", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-24T12:00:00Z"));
+    let calls = 0;
+    const stop = startCronScheduler({
+      expressions: ["* * * * *"],
+      trigger: () => {
+        calls += 1;
+
+        return Effect.void;
+      },
+      log: () => {},
+    });
+
+    try {
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(calls).toBe(1);
+
+      stop();
+      await Effect.runPromise(stop.idle());
+
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect(calls).toBe(1);
+    } finally {
+      stop();
       vi.useRealTimers();
     }
   });
@@ -76,12 +107,13 @@ describe("cron", () => {
     let calls = 0;
     const stop = startCronScheduler({
       expressions: ["* * * * *"],
-      trigger: async () => {
-        const tickTasks = processTasks.fork();
-        calls += 1;
-        tickTasks.waitUntil(Promise.resolve());
-        await tickTasks.idle();
-      },
+      trigger: () =>
+        Effect.gen(function* () {
+          const tickTasks = processTasks.fork();
+          calls += 1;
+          tickTasks.waitUntil(Promise.resolve());
+          yield* tickTasks.idle();
+        }),
       log: () => {},
     });
 
@@ -91,11 +123,11 @@ describe("cron", () => {
       await vi.advanceTimersByTimeAsync(60_000);
       expect(calls).toBe(2);
       stop();
-      await stop.idle();
+      await Effect.runPromise(stop.idle());
     } finally {
       stop();
       releaseAnalytics();
-      await processTasks.idle();
+      await Effect.runPromise(processTasks.idle());
       vi.useRealTimers();
     }
   });

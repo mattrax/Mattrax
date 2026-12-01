@@ -27,9 +27,12 @@ function HoverCard(props: HoverCardProps) {
 type HoverCardTriggerProps = ComponentProps<typeof HoverCardTriggerPrimitive> & {
   /**
    * The trigger element. Links stay links; `span` is for a preview on content
-   * that has no destination of its own.
+   * that has no destination of its own, and `time` keeps a timestamp
+   * machine-readable through its `datetime` attribute.
    */
-  as?: "a" | "span";
+  as?: "a" | "span" | "time";
+  /** The machine-readable instant, used when `as` is `time`. */
+  datetime?: string;
 };
 
 function HoverCardTrigger(props: HoverCardTriggerProps) {
@@ -37,7 +40,13 @@ function HoverCardTrigger(props: HoverCardTriggerProps) {
 
   return (
     <HoverCardTriggerPrimitive
-      render={local.as === "span" ? (partProps) => <span {...partProps} /> : undefined}
+      render={
+        local.as === "span"
+          ? (partProps) => <span {...partProps} />
+          : local.as === "time"
+            ? (partProps) => <time {...partProps} />
+            : undefined
+      }
       {...others}
     />
   );
@@ -56,7 +65,9 @@ function HoverCardContent(props: HoverCardContentProps) {
       sideOffset={8}
       collisionPadding={12}
       class={cn(
-        "z-50 w-88 max-w-full overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-panel outline-none",
+        // Cards are opened from table rows, whose cells set `whitespace-nowrap`;
+        // reset it here so card copy wraps inside the card instead of spilling.
+        "z-50 w-88 max-w-full overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground whitespace-normal shadow-panel outline-none",
         // Opens from the trigger and settles in place. The global
         // reduced-motion rule keeps the fade and drops the movement.
         "origin-(--ui-popup-transform-origin,top) transition duration-150 ease-out",

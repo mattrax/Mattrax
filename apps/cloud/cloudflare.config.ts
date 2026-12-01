@@ -1,3 +1,4 @@
+import { DAILY_CRON, HOURLY_CRON } from "@mattrax/cloud-services/crons";
 import { bindings, defineConfig, triggers } from "cf/config";
 import type { InferEnv, UnwrapConfig } from "cf/config";
 
@@ -126,13 +127,14 @@ export const apiWorker = {
     region: "aws:us-east-1",
   },
   // Daily maintenance: expired invitations, stale devices, expired auth
-  // proofs/sessions and audit retention. Keep the off-peak UTC schedule.
-  // The values are mirrored in `src/crons.ts`, which dispatches them.
+  // proofs/sessions and audit retention, plus the hourly sweep for due Entra
+  // directory syncs. Both schedules come from `@mattrax/cloud-services` so the
+  // Worker and the self-hosted Node scheduler cannot drift apart.
   triggers: [
-    triggers.scheduled({ schedule: "17 3 * * *" }),
-    // Hourly sweep for due Entra directory syncs. Runs after the daily job's
-    // maintenance/backups window and is a no-op when no tenant is due.
-    triggers.scheduled({ schedule: "47 * * * *" }),
+    triggers.scheduled({ schedule: DAILY_CRON }),
+    // Runs after the daily job's maintenance/backups window and is a no-op when
+    // no tenant is due.
+    triggers.scheduled({ schedule: HOURLY_CRON }),
   ],
   env: {
     // The canonical origin is deployment configuration, not a secret: a
@@ -154,14 +156,16 @@ export const apiWorker = {
     MATTRAX_SERVICES_URL: bindings.text(process.env.MATTRAX_SERVICES_URL ?? ""),
     /** Shared services token: hosted billing bearer and APNs relay HMAC key. */
     SERVICES_TOKEN: bindings.secret(),
+    /** Release version stamped into the image; empty on a source build. */
+    MATTRAX_VERSION: bindings.text(process.env.MATTRAX_VERSION ?? ""),
+    /**
+     * `true` on the hosted Workers. It disables the self-hosted update-check
+     * endpoints; the deploy workflow sets it for production and previews.
+     */
+    MATTRAX_CLOUD: bindings.text(process.env.MATTRAX_CLOUD ?? ""),
+    ...(process.env.GITHUB_TOKEN ? { GITHUB_TOKEN: bindings.secret() } : {}),
     /** Optional JSON plan catalogue; absent means unlimited plans. */
     MATTRAX_PLAN_LIMITS: bindings.secret(),
-    /**
-     * Comma-separated verified emails that always hold platform superadmin.
-     * Not a secret: this is an operator allowlist, and an unset value simply
-     * means no environment-granted superadmin exists yet.
-     */
-    MATTRAX_SUPERADMINS: bindings.text(process.env.MATTRAX_SUPERADMINS ?? ""),
     /**
      * Lifetime of the bearer SCEP challenge in an Apple enrollment profile.
      * One hour by default; deployments can raise it up to one day.
@@ -326,7 +330,9 @@ const useAppleProfileSigning = Boolean(process.env.APPLE_PROFILE_SIGNING_CERT);
  */
 const EMAIL_PROVIDER_SECRETS = ["MAIL_SMTP_PASSWORD"] as const;
 
-const emailProviderSecrets: Record<string, ReturnType<typeof bindings.secret>> = {};
+const emailProviderSecrets: Partial<
+  Record<(typeof EMAIL_PROVIDER_SECRETS)[number], ReturnType<typeof bindings.secret>>
+> = {};
 
 for (const name of EMAIL_PROVIDER_SECRETS)
   if (process.env[name]) emailProviderSecrets[name] = bindings.secret();

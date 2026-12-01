@@ -1,3 +1,4 @@
+import { DeviceId, PolicyId } from "@mattrax/crypto";
 import { Effect } from "effect";
 import type { DeviceRow, GroupRow, PolicyRow, TenantInfo } from "@mattrax/enterprise-domain/client";
 import type { MattraxApi } from "../client.ts";
@@ -180,15 +181,16 @@ export const resolvePolicyIds = (
   api: MattraxApi,
   tenantId: string,
   references: ReadonlyArray<string>,
-): Effect.Effect<ReadonlyArray<string>, CliFailure> =>
+): Effect.Effect<ReadonlyArray<PolicyId>, CliFailure> =>
   Effect.gen(function* () {
     const { rows } = yield* api.listPolicies(tenantId);
-    const ids: string[] = [];
+    const ids: PolicyId[] = [];
 
     for (const reference of references) {
       const policy = yield* findPolicy(rows, reference);
 
-      if (!ids.includes(policy.id)) ids.push(policy.id);
+      const id = PolicyId.fromParam(policy.id);
+      if (!ids.includes(id)) ids.push(id);
     }
 
     return ids;
@@ -212,12 +214,12 @@ export const resolveDeviceIds = (
   api: MattraxApi,
   tenantId: string,
   references: ReadonlyArray<string>,
-): Effect.Effect<ReadonlyArray<string>, CliFailure> =>
+): Effect.Effect<ReadonlyArray<DeviceId>, CliFailure> =>
   Effect.gen(function* () {
     if (references.length === 0) return [];
 
     const { rows } = yield* api.listDevices(tenantId);
-    const ids: string[] = [];
+    const ids: DeviceId[] = [];
 
     for (const reference of references) {
       const matches = rows.filter((device) => deviceMatches(device, reference));
@@ -238,7 +240,8 @@ export const resolveDeviceIds = (
           }),
         );
 
-      if (!ids.includes(matches[0].id)) ids.push(matches[0].id);
+      const id = DeviceId.fromParam(matches[0].id);
+      if (!ids.includes(id)) ids.push(id);
     }
 
     return ids;

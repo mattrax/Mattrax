@@ -1,5 +1,7 @@
+import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import {
+  bootstrapFreshTenant,
   bootstrapTenant,
   createTenant,
   gotoHydrated,
@@ -12,10 +14,15 @@ const primaryNav = (page: import("@playwright/test").Page) =>
   page.getByRole("navigation", { name: "Primary" });
 
 test.describe("top navigation", () => {
-  test("navigates between every tenant section", async ({ page }) => {
-    const tenant = await bootstrapTenant(page, "Nav Tenant");
+  // Four cases share one registration, tenant and shell session.
+  test("navigates tenant sections, keeps one shell, collapses the sidebar and guards unknown tenants", async ({
+    page,
+  }) => {
+    test.setTimeout(180_000);
+    const tenant = await bootstrapFreshTenant(page, "Nav Tenant");
     const base = `/t/${tenant.slug}`;
 
+    // Original: "navigates between every tenant section"
     for (const [label, path, heading] of [
       ["Overview", base, "Fleet overview"],
       ["Dashboards", `${base}/dashboards`, "Dashboards"],
@@ -43,10 +50,8 @@ test.describe("top navigation", () => {
       .click();
     await expect(page).toHaveURL(new RegExp(`${base}/settings$`));
     await expect(page.getByRole("heading", { name: "General", exact: true }).first()).toBeVisible();
-  });
 
-  test("mounts exactly one application shell", async ({ page }) => {
-    const tenant = await bootstrapTenant(page, "Shell Tenant");
+    // Original: "mounts exactly one application shell"
     await gotoHydrated(page, `/t/${tenant.id}/devices`);
     await expect(page.locator("header")).toHaveCount(1);
     await expect(page.getByRole("navigation", { name: "Primary" })).toHaveCount(1);
@@ -57,10 +62,8 @@ test.describe("top navigation", () => {
 
     await page.reload();
     await expect(page.locator("header")).toHaveCount(1);
-  });
 
-  test("collapses the sidebar to icons and remembers the choice", async ({ page }) => {
-    const tenant = await bootstrapTenant(page, "Collapsed Nav Tenant");
+    // Original: "collapses the sidebar to icons and remembers the choice"
     await gotoHydrated(page, `/t/${tenant.slug}/devices`);
 
     const aside = page.locator("aside");
@@ -79,10 +82,9 @@ test.describe("top navigation", () => {
 
     await page.getByRole("button", { name: "Expand sidebar" }).click();
     await expect(aside).toHaveCSS("width", "244px");
-  });
 
-  test("sends an unknown tenant back to the dashboard", async ({ page }) => {
-    const tenant = await bootstrapTenant(page, "Unknown Tenant");
+    // Original: "sends an unknown tenant back to the dashboard". The shared
+    // tenant is the remembered one, so the guard redirects back to it.
     await gotoHydrated(page, "/t/not-a-tenant/devices");
 
     // The tenant guard replaces the invalid URL with /dashboard, which then
@@ -96,12 +98,12 @@ test.describe("top navigation", () => {
     await expect(page.getByRole("alert")).toHaveCount(0);
   });
 
+  // Verification is a distinct identity flow, so it keeps the original setup.
   test("refuses tenant work until the email code is verified", async ({ page }) => {
     const email = uniqueEmail("unverified");
 
     await installVirtualAuthenticator(page);
-    await page.goto("/register", { waitUntil: "networkidle" });
-    await page.waitForFunction(() => document.documentElement.dataset.hydrated === "true");
+    await gotoHydrated(page, "/register");
     await page.locator("#name").fill("Unverified User");
     await page.locator("#email").fill(email);
     await page.getByRole("button", { name: /^continue$/i }).click();
@@ -113,15 +115,16 @@ test.describe("top navigation", () => {
 
     expect(blocked).toBe(401);
 
-    const blockedCreate = await page.evaluate(async () => {
+    const slug = `blocked-${randomUUID().slice(0, 8)}`;
+    const blockedCreate = await page.evaluate(async (slug) => {
       const response = await fetch("/api/v1/tenants", {
         method: "POST",
         headers: { "content-type": "application/json", "x-effect-auth-csrf": "1" },
-        body: JSON.stringify({ name: "Blocked", slug: `blocked-${Date.now()}` }),
+        body: JSON.stringify({ name: "Blocked", slug }),
       });
 
       return response.status;
-    });
+    }, slug);
 
     expect(blockedCreate).toBe(401);
 
@@ -147,13 +150,16 @@ test.describe("top navigation", () => {
     expect(allowed).toBe(200);
   });
 
-  test("opens the tenant switcher from an unscoped page", async ({ page }) => {
+  // Both switcher cases use the same session and two tenants.
+  test("opens the tenant switcher and remembers the last tenant", async ({ page }) => {
+    test.setTimeout(120_000);
     const tenant = await bootstrapTenant(page, "Switch Tenant");
     const second = await createTenant(page, "Second Tenant");
 
+    // Original: "opens the tenant switcher from an unscoped page"
     await gotoHydrated(page, "/account");
     await page.getByRole("button", { name: "Switch tenant" }).click();
-    const item = page.getByRole("menuitemradio", { name: /Second Tenant/i });
+    const item = page.getByRole("menuitemradio", { name: new RegExp(second.slug) });
     await expect(item).toBeVisible();
     await item.click();
     await expect(page).toHaveURL(new RegExp(`/t/${second.slug}`));
@@ -165,18 +171,14 @@ test.describe("top navigation", () => {
     const me = await page.evaluate(async () => (await fetch("/api/v1/me")).json());
     expect(me.tenants.some((entry: { id: string }) => entry.id === tenant.id)).toBe(true);
     expect(me.tenants.some((entry: { id: string }) => entry.id === second.id)).toBe(true);
-  });
 
-  test("remembers the last tenant from the switcher", async ({ page }) => {
-    const first = await bootstrapTenant(page, "Remember One");
-    const second = await createTenant(page, "Remember Two");
-
+    // Original: "remembers the last tenant from the switcher"
     await gotoHydrated(page, `/t/${second.id}/devices`);
     await gotoHydrated(page, "/dashboard");
     await page.getByRole("button", { name: "Switch tenant" }).click();
-    await expect(page.getByRole("menuitemradio", { name: /Remember One/i })).toBeVisible();
-    await page.getByRole("menuitemradio", { name: /Remember One/i }).click();
-    await expect(page).toHaveURL(new RegExp(`/t/${first.slug}`));
+    await expect(page.getByRole("menuitemradio", { name: new RegExp(tenant.slug) })).toBeVisible();
+    await page.getByRole("menuitemradio", { name: new RegExp(tenant.slug) }).click();
+    await expect(page).toHaveURL(new RegExp(`/t/${tenant.slug}`));
   });
 });
 
@@ -196,12 +198,18 @@ test.describe("mobile navigation", () => {
     page,
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await bootstrapTenant(page, "Menu Tenant");
+    await bootstrapFreshTenant(page, "Menu Tenant");
 
     const tenants = [];
+    const targetName = `Tenant 23 ${randomUUID().slice(0, 8)}`;
 
     for (let index = 0; index < 24; index++) {
-      tenants.push(await createTenant(page, `Tenant ${String(index).padStart(2, "0")}`));
+      tenants.push(
+        await createTenant(
+          page,
+          index === 23 ? targetName : `Tenant ${String(index).padStart(2, "0")}`,
+        ),
+      );
     }
 
     // `createTenant` calls the API directly rather than going through the
@@ -209,8 +217,27 @@ test.describe("mobile navigation", () => {
     // only the first tenant. Reload to read the switcher from a fresh cache.
     await gotoHydrated(page, "/dashboard");
 
+    // The dashboard redirect can still be settling when the first press lands.
+    // Wait for the redirect to finish, then open the sheet exactly once.
+    await page.waitForLoadState("networkidle");
+    const switchTenant = page.getByRole("button", { name: /Switch tenant/ });
     await page.getByRole("button", { name: "Open navigation" }).click();
-    await page.getByRole("button", { name: /Switch tenant/ }).click();
+    await expect(switchTenant).toBeVisible();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            document
+              .getAnimations()
+              .filter(
+                (animation) =>
+                  animation.playState === "running" &&
+                  animation.effect?.getComputedTiming().iterations !== Infinity,
+              ).length,
+        ),
+      )
+      .toBe(0);
+    await switchTenant.click();
 
     const menu = page.locator('[data-slot="menu-content"]');
     await expect(menu).toBeVisible();
@@ -226,7 +253,7 @@ test.describe("mobile navigation", () => {
       .poll(() => menu.evaluate((element) => element.scrollHeight > element.clientHeight))
       .toBe(true);
 
-    const target = menu.getByRole("menuitemradio", { name: /Tenant 23/ });
+    const target = menu.getByRole("menuitemradio", { name: new RegExp(targetName) });
     await target.scrollIntoViewIfNeeded();
     await expect(target).toBeInViewport();
     await target.click();

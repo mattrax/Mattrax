@@ -47,8 +47,11 @@ honoured. Flags override environment variables, which override the file.
 | `version`                                     | CLI version                                    |
 
 Global flags: `--url`, `--token`, `--tenant`, `--json`, `--yes` (accepted before or after the
-subcommand). `--json` is stable and scriptable. Failures exit non-zero; tokens are redacted in
-all output.
+subcommand). `--json` is stable and scriptable. Failures exit non-zero. API tokens, bearer
+credentials and signed enrollment URLs are redacted from diagnostics, errors and secret-bearing
+display fields, and non-JSON server error bodies are summarised instead of printed. Data
+documents written by `policies export` and `devices handover decrypt` are emitted verbatim so
+stdout matches their `-o` file.
 
 ## Tests
 

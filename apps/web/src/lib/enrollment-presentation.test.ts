@@ -5,6 +5,7 @@ import {
   enrollmentPlatformAvailable,
   enrollmentPlatformLabel,
   enrollmentPlatformUnavailableCopy,
+  enrollmentSupportEmail,
   formatEnrollmentDate,
 } from "./enrollment-presentation";
 
@@ -127,5 +128,23 @@ describe("enrollment branding and dates", () => {
     expect(formatEnrollmentDate("2026-12-01T10:30:00.000Z")).toContain("Dec 1, 2026");
     expect(formatEnrollmentDate(undefined)).toBeUndefined();
     expect(formatEnrollmentDate("invalid")).toBeUndefined();
+  });
+});
+
+describe("enrollment support email", () => {
+  it("prefers the tenant's own email over the Mattrax default", () => {
+    // A tenant's support email is never replaced with a Mattrax address when
+    // tenant email information is available.
+    expect(enrollmentSupportEmail({ supportEmail: "owner@acme.test" })).toBe("owner@acme.test");
+    expect(enrollmentSupportEmail({ supportEmail: "help@acme.test" })).toBe("help@acme.test");
+    expect(enrollmentSupportEmail({ supportEmail: "  help@acme.test  " })).toBe("help@acme.test");
+  });
+
+  it("only falls back to the hosted default when no tenant email exists", () => {
+    expect(enrollmentSupportEmail(undefined)).toBe("hello@mattrax.app");
+    expect(enrollmentSupportEmail({})).toBe("hello@mattrax.app");
+    expect(enrollmentSupportEmail({ supportEmail: null })).toBe("hello@mattrax.app");
+    expect(enrollmentSupportEmail({ supportEmail: "" })).toBe("hello@mattrax.app");
+    expect(enrollmentSupportEmail({ supportEmail: "   " })).toBe("hello@mattrax.app");
   });
 });

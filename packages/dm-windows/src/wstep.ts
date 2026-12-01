@@ -3,7 +3,7 @@ import { arrayBufferToBase64, pemDecode, toArrayBuffer, uint8ArrayToBase64 } fro
 import { serializeSoapElement } from "@mattrax/soap";
 import { WapProvisioningDoc } from "./messages.js";
 import type { WapProvisioningDoc as WapProvisioningDocType } from "./messages.js";
-import type { WindowsEnrollmentResult } from "@mattrax/management-backend";
+import type { WindowsEnrollmentResult } from "./port.js";
 
 export class WstepError extends Data.TaggedError("WstepError")<{
   message: string;

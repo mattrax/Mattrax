@@ -4,6 +4,7 @@ import { HttpRouter, HttpServerResponse } from "effect/http";
 import type { HttpServerRequest } from "effect/http";
 import { Db, schema } from "@mattrax/enterprise-core";
 import type { EnterpriseDb } from "@mattrax/enterprise-core";
+import { BillingEntitlement } from "@mattrax/enterprise-domain";
 
 /**
  * Receive a billing entitlement from the services deployment.
@@ -15,17 +16,16 @@ export type BillingEntitlementConfig = {
   readonly token?: string;
 };
 
-const EntitlementBody = Schema.Struct({
-  organizationId: Schema.String,
-  plan: Schema.String,
-  status: Schema.optional(Schema.NullOr(Schema.String)),
-  revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
-});
+/**
+ * The receiver decodes the same domain schema the services deployment encodes,
+ * so the revision constraint is enforced on both sides of the wire.
+ */
+type EntitlementBody = typeof BillingEntitlement.Type;
 
 /** Apply only a strictly newer billing snapshot. Returns MySQL affected rows. */
 export const applyBillingEntitlement = (
   db: EnterpriseDb,
-  body: Schema.Schema.Type<typeof EntitlementBody>,
+  body: EntitlementBody,
 ) =>
   db
     .update(schema.organization)
@@ -68,7 +68,7 @@ export const billingEntitlementRoutes = (config: BillingEntitlementConfig) =>
 
       const body = yield* request.json.pipe(
         Effect.map((value) =>
-          Option.getOrUndefined(Schema.decodeUnknownOption(EntitlementBody)(value)),
+          Option.getOrUndefined(Schema.decodeUnknownOption(BillingEntitlement)(value)),
         ),
         Effect.catch(() => Effect.succeed(undefined)),
       );

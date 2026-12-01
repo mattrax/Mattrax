@@ -95,7 +95,10 @@ export const cloudflareConsumer = ({
 export const RateLimiterCloudflare = (options: CloudflareRateLimiterOptions) =>
   Layer.succeed(RateLimiter, {
     check: checkWith(
-      { trustForwarded: options.trustForwarded ?? false },
+      {
+        trustForwarded: options.trustForwarded ?? false,
+        trustEdgeVerified: options.trustEdgeVerified ?? false,
+      },
       cloudflareConsumer(options),
     ),
   });

@@ -2,7 +2,7 @@ import { Effect, FileSystem, Option } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import type { DeviceSearchRow } from "@mattrax/enterprise-domain/client";
 import { decodeMattraxArchive } from "../handover.ts";
-import { formatJson, formatKeyValues, formatTable, line } from "../output.ts";
+import { formatJson, formatKeyValues, formatTable, line, rawLine } from "../output.ts";
 import { CliFailure, environmentValue } from "../settings.ts";
 import { CliSecureFileStore } from "../secureFileStore.ts";
 import { commandContext, requireConfirmation, resolveGroupId, resolveTenantId } from "./shared.ts";
@@ -317,17 +317,18 @@ const handoverDecrypt = Command.make(
       ),
     );
 
-    const decoded = yield* Effect.tryPromise({
-      try: () => decodeMattraxArchive(text, passphrase),
-      catch: (cause) =>
-        new CliFailure({
-          message:
-            cause instanceof Error
-              ? cause.message
-              : "The archive could not be decrypted with that passphrase.",
-          hint: "The passphrase, or the file, did not match.",
-        }),
-    });
+    const decoded = yield* decodeMattraxArchive(text, passphrase).pipe(
+      Effect.mapError(
+        (cause) =>
+          new CliFailure({
+            message: cause.message,
+            hint:
+              cause._tag === "BadPassphrase"
+                ? "The passphrase is wrong, or the archive was modified. Check the file and passphrase and try again."
+                : "Check that the file is the cutover or handover archive Mattrax exported.",
+          }),
+      ),
+    );
 
     const body = formatJson(decoded.kind === "handover" ? decoded.document : decoded.payload);
     const output = Option.getOrUndefined(config.output);
@@ -340,7 +341,7 @@ const handoverDecrypt = Command.make(
       return;
     }
 
-    yield* line(body);
+    yield* rawLine(body);
   }),
 ).pipe(Command.withDescription("Decrypt a handover or cutover archive without uploading it"));
 

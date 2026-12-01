@@ -1,29 +1,21 @@
+import { DeviceId, GroupId } from "@mattrax/crypto";
 import { useParams } from "@solidjs/router";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useNavigate } from "~/lib/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { scriptTriggerLabel } from "@mattrax/enterprise-domain/client";
-import {
-  DataTable,
-  ErrorText,
-  Page,
-  PageHeader,
-  Panel,
-  QueryError,
-  formatDate,
-  relativeTime,
-} from "~/components/mdm/common";
+import { DataTable, ErrorText, Page, PageHeader, Panel, QueryError } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import { ScriptEditor } from "~/components/mdm/script-editor";
 import type { ScriptDraftValues } from "~/components/mdm/script-editor";
 import StaleWriteBanner from "~/components/stale-write-banner";
-import { toast } from "~/components/toast";
-import { ScopeTagAssignmentEditor } from "~/components/scope-tags/scope-tag-select";
+import { copyToClipboard, toast, toastFailure } from "~/components/toast";
 import { Checkbox } from "@mattrax/ui";
-import { Badge } from "~/components/ui/badge";
-import { Button } from "~/components/ui/button";
+import { Badge } from "@mattrax/ui";
+import { Button } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
-import { ChevronDown } from "~/components/ui/icons";
+import { ChevronDown } from "~/components/ui/app-icons";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
 import type {
   ScriptAssignmentsResponse,
@@ -37,7 +29,7 @@ import {
   optimisticallyUpdateCollection,
   optimisticUpdate,
 } from "~/lib/optimistic";
-import { preloadPage } from "~/lib/page-data";
+import { preloadPageWithPermissions } from "~/lib/route-preload";
 import { ReadOnlyNotice, AccessDenied, useCan } from "~/lib/permissions";
 import { createStaleWriteGuard } from "~/lib/stale-write";
 import { handleStaleWriteWithToast } from "~/lib/stale-write-toast";
@@ -45,15 +37,36 @@ import { queryClient } from "~/lib/query-client";
 import { downloadBlob } from "~/lib/download";
 
 export const route = {
-  preload: ({ params, intent }: RoutePreloadFuncArgs) => {
-    if (intent === "initial") return;
+  preload: (args: RoutePreloadFuncArgs) => {
+    const { tenantId, scriptId } = args.params;
 
-    return preloadPage([
-      () => queryClient.ensureQueryData(enterpriseQueries.script(params.tenantId, params.scriptId)),
-      () =>
-        queryClient.ensureQueryData(
-          enterpriseQueries.scriptAssignments(params.tenantId, params.scriptId),
-        ),
+    if (!tenantId || !scriptId) return;
+
+    return preloadPageWithPermissions(args, [
+      {
+        permission: "scripts.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.script(tenantId, scriptId)),
+      },
+      {
+        permission: "scripts.read",
+        load: () =>
+          queryClient.ensureQueryData(enterpriseQueries.scriptAssignments(tenantId, scriptId)),
+      },
+      {
+        permission: "scripts.read",
+        load: () =>
+          queryClient.ensureQueryData(
+            enterpriseQueries.scriptExecutions(tenantId, scriptId, undefined),
+          ),
+      },
+      {
+        permission: "groups.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "group")),
+      },
+      {
+        permission: "devices.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "device")),
+      },
     ]);
   },
 };
@@ -235,6 +248,7 @@ export default function ScriptDetailPage() {
   }));
 
   const saveAssignments = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => {
       const current = assignments.data ?? { devices: [], groups: [] };
       const currentGroups = new Set(current.groups.map((group) => group.id));
@@ -244,8 +258,14 @@ export default function ScriptDetailPage() {
 
       return enterprise.patchScriptAssignments(params.tenantId, params.scriptId, {
         assign: {
-          groups: [...nextGroups].filter((id) => !currentGroups.has(id)),
-          devices: [...nextDevices].filter((id) => !currentDevices.has(id)),
+          groups: [...nextGroups].flatMap((id) => {
+            const groupId = GroupId.fromParam(id);
+            return currentGroups.has(groupId) ? [] : [groupId];
+          }),
+          devices: [...nextDevices].flatMap((id) => {
+            const deviceId = DeviceId.fromParam(id);
+            return currentDevices.has(deviceId) ? [] : [deviceId];
+          }),
         },
         unassign: {
           groups: [...currentGroups].filter((id) => !nextGroups.has(id)),
@@ -263,22 +283,28 @@ export default function ScriptDetailPage() {
         ...(devices.data?.rows ?? []).map((device) => [device.id, device.name] as const),
       ]);
 
-      const relation = (ids: Set<string>) =>
-        [...ids].map((id) => ({ id, name: names.get(id) ?? id }));
+      const groupRelation = (ids: Set<string>) =>
+        [...ids].map((id) => ({
+          id: GroupId.fromParam(id),
+          name: names.get(id) ?? id,
+        }));
+
+      const deviceRelation = (ids: Set<string>) =>
+        [...ids].map((id) => ({
+          id: DeviceId.fromParam(id),
+          name: names.get(id) ?? id,
+        }));
 
       return optimisticUpdate<ScriptAssignmentsResponse>(
         qc,
         enterpriseKeys.scriptAssignments(params.tenantId, params.scriptId),
         () => ({
-          groups: relation(groupIds()),
-          devices: relation(selectedDeviceIds()),
+          groups: groupRelation(groupIds()),
+          devices: deviceRelation(selectedDeviceIds()),
         }),
       );
     },
-    onError: (error, _variables, restore) => {
-      restore?.();
-      toast.error("Could not save assignments", { description: String(error) });
-    },
+    onError: (_error, _variables, restore) => restore?.(),
     onSuccess: () =>
       toast.success("Assignments saved", {
         description: "Devices receive the profile on their next check-in.",
@@ -287,6 +313,7 @@ export default function ScriptDetailPage() {
   }));
 
   const run = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.runScript(params.tenantId, params.scriptId, {}),
     onMutate: async () => {
       const now = new Date().toISOString();
@@ -334,13 +361,14 @@ export default function ScriptDetailPage() {
     },
     onError: (error, _variables, restore) => {
       restore?.();
-      toast.error("Could not queue the run", { description: String(error) });
+      toastFailure("Could not queue the run", error, "Try again in a moment.");
     },
     // Run history rows are created server-side, so this is where they appear.
     onSettled: () => void invalidate(),
   }));
 
   const remove = useMutation(() => ({
+    meta: { inlineError: true },
     mutationFn: () => enterprise.deleteScript(params.tenantId, params.scriptId),
     onMutate: () =>
       optimisticallyRemoveCollectionItems(qc, enterpriseKeys.scripts(params.tenantId), "scripts", [
@@ -373,9 +401,7 @@ export default function ScriptDetailPage() {
     {
       header: "Status",
       cell: (row: ScriptExecutionInfo) => (
-        <Badge variant={statusVariant(row.status)}>
-          {row.status}
-        </Badge>
+        <Badge variant={statusVariant(row.status)}>{row.status}</Badge>
       ),
     },
     {
@@ -397,9 +423,12 @@ export default function ScriptDetailPage() {
     {
       header: "When",
       cell: (row: ScriptExecutionInfo) => (
-        <span class="text-muted-foreground" title={formatDate(row.createdAt)}>
-          {relativeTime(row.createdAt)}
-        </span>
+        <TimeHoverCard
+          label="Run started"
+          value={row.createdAt}
+          focusable={false}
+          class="w-auto whitespace-nowrap text-xs text-muted-foreground"
+        />
       ),
     },
     {
@@ -418,10 +447,7 @@ export default function ScriptDetailPage() {
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={async () => {
-                  await navigator.clipboard.writeText(outputFor(row));
-                  toast.success("Output copied");
-                }}
+                onClick={() => void copyToClipboard(outputFor(row), "Script output")}
               >
                 Copy
               </Button>
@@ -479,7 +505,6 @@ export default function ScriptDetailPage() {
                 />
               </Show>
               <PageHeader
-                eyebrow="Scripts"
                 title={detail().script.name}
                 description={
                   detail().script.description ||
@@ -527,9 +552,9 @@ export default function ScriptDetailPage() {
               </Show>
 
               <div
-              class="grid gap-5 lg:grid-cols-(--script-grid) lg:items-start"
-              style={{ "--script-grid": "minmax(0,1fr) 360px" }}
-            >
+                class="grid gap-5 lg:grid-cols-(--script-grid) lg:items-start"
+                style={{ "--script-grid": "minmax(0,1fr) 360px" }}
+              >
                 <div class="space-y-5">
                   <Panel title="Script" description="Changing the body re-delivers the profile.">
                     <Show
@@ -694,23 +719,27 @@ export default function ScriptDetailPage() {
                       </div>
                       <div class="flex justify-between gap-3">
                         <dt class="text-muted-foreground">Created</dt>
-                        <dd>{formatDate(detail().script.createdAt)}</dd>
+                        <dd>
+                          <TimeHoverCard
+                            label="Created"
+                            value={detail().script.createdAt}
+                            display="local"
+                            class="w-auto text-right"
+                          />
+                        </dd>
                       </div>
                       <div class="flex justify-between gap-3">
                         <dt class="text-muted-foreground">Updated</dt>
-                        <dd>{formatDate(detail().script.updatedAt)}</dd>
+                        <dd>
+                          <TimeHoverCard
+                            label="Updated"
+                            value={detail().script.updatedAt}
+                            display="local"
+                            class="w-auto text-right"
+                          />
+                        </dd>
                       </div>
                     </dl>
-                  </Panel>
-                  <Panel
-                    title="Scope tags"
-                    description="Limit which delegated administrators can see and run this script."
-                  >
-                    <ScopeTagAssignmentEditor
-                      tenantId={params.tenantId!}
-                      resourceType="script"
-                      resourceIds={[params.scriptId!]}
-                    />
                   </Panel>
                 </div>
               </div>
@@ -723,6 +752,7 @@ export default function ScriptDetailPage() {
                 confirmLabel="Delete script"
                 destructive
                 pending={remove.isPending}
+                error={remove.error}
                 onConfirm={() => remove.mutate()}
               />
             </>

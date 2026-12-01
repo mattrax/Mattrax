@@ -1,19 +1,29 @@
 import { expect, test } from "@playwright/test";
-import { bootstrapTenant, confirmStepUp, createTenant, gotoHydrated } from "./helpers";
+import { bootstrapFreshTenant, confirmStepUp, createTenant, gotoHydrated } from "./helpers";
 
 test.describe("account", () => {
   test("updates the profile and manages API tokens", async ({ page }) => {
-    await bootstrapTenant(page, "Account Tenant");
+    await bootstrapFreshTenant(page, "Account Tenant");
     await gotoHydrated(page, "/account");
     // The section heading, not "No active sessions were found" in the
     // pre-fetch state: `getByText` matches substrings case-insensitively.
     await expect(page.getByRole("heading", { name: "Active sessions" })).toBeVisible();
     await expect(page.getByText("This session")).toBeVisible();
 
+    // Signing out is a sidebar action; the current session row has no button.
+    const sessions = page.getByRole("region", { name: "Active sessions" });
+    await expect(sessions.getByRole("button", { name: "Sign out", exact: true })).toHaveCount(0);
+
+    // Sign-in attempts are part of the single activity log, not a second panel.
+    await expect(page.getByRole("heading", { name: "Login attempts" })).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Activity" })).toBeVisible();
+    await expect(page.getByLabel("Filter by event type")).toBeVisible();
+    await expect(page.getByLabel("Search account activity")).toBeVisible();
+
     const name = page.locator("#name");
     await name.fill("Renamed User");
     await page
-      .getByRole("region", { name: "Display name" })
+      .getByRole("region", { name: "Profile" })
       .getByRole("button", { name: /^Save$/ })
       .click();
     await expect
@@ -38,7 +48,6 @@ test.describe("account", () => {
     await confirmStepUp(page);
     await expect(page.getByText("Copy this token now")).toBeVisible();
     await expect(page.getByRole("dialog")).toHaveCount(0);
-    await page.waitForTimeout(350);
     await expect(page.getByText("E2E token").first()).toBeVisible();
     await expect(page.getByText(/All permissions · All tenants/)).toBeVisible();
 
@@ -55,7 +64,7 @@ test.describe("account", () => {
     page,
     request,
   }) => {
-    const tenant = await bootstrapTenant(page, "Scoped Token Tenant");
+    const tenant = await bootstrapFreshTenant(page, "Scoped Token Tenant");
     const other = await createTenant(page, "Scoped Other Tenant");
     await gotoHydrated(page, "/account");
 

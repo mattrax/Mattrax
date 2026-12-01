@@ -5,9 +5,12 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./windowsCheckinPort": "./src/windowsCheckinPort.ts",
     "./package.json": "./package.json"
   },
   "dependencies": {
+    "@mattrax/crypto": "workspace:*",
+    "@mattrax/dm-windows": "workspace:*",
     "effect": "catalog:"
   },
   "devDependencies": {

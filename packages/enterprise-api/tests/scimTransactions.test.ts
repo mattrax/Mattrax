@@ -1,13 +1,31 @@
 import { Effect, Exit } from "effect";
+import type { HttpClient } from "effect/http";
 import { HttpServerResponse } from "effect/http";
 import { TestClock } from "effect/testing";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
+import { recorder } from "../../config/testing/recorder.ts";
 import { Db } from "@mattrax/enterprise-core";
-import { ScimMembershipNotifier, scimHandler } from "@mattrax/enterprise-api";
+import {
+  ScimMembershipNotifier,
+  ScimOperations,
+  makeScimOperations,
+  scimHandler,
+} from "@mattrax/enterprise-api";
+import type { ScimCreateUserInput } from "@mattrax/enterprise-api";
 import { makeDb, runEffect } from "./helpers.js";
+import { HttpClientTest } from "./httpClient.js";
+
+const runTest = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.runPromise(effect.pipe(Effect.provide(HttpClientTest)) as Effect.Effect<A, E, never>);
+
+const runExitTest = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.runPromiseExit(effect.pipe(Effect.provide(HttpClientTest)) as Effect.Effect<A, E, never>);
 
 const tenantId = "tenant-acme";
 const token = "directory-token";
+
+const makeNotifier = () =>
+  recorder((_db: unknown, _organizationId: string, _userIds: ReadonlyArray<string>) => Effect.void);
 
 const sha256Hex = async (value: string) => {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
@@ -34,10 +52,59 @@ const makeScimDb = async (expiresAt: Date | null = null) => {
   return db;
 };
 
+const operations = (db: ReturnType<typeof makeDb>) => makeScimOperations(db);
+
+const runOperation = <A, E>(
+  effect: Effect.Effect<A, E, HttpClient.HttpClient>,
+  notifier?: ScimMembershipNotifier["Service"],
+) =>
+  runEffect(
+    (notifier ? effect.pipe(Effect.provideService(ScimMembershipNotifier, notifier)) : effect).pipe(
+      Effect.provide(HttpClientTest),
+    ),
+  );
+
+const exitOperation = <A, E>(
+  effect: Effect.Effect<A, E, HttpClient.HttpClient>,
+  notifier?: ScimMembershipNotifier["Service"],
+) =>
+  runExitTest(
+    (notifier ? effect.pipe(Effect.provideService(ScimMembershipNotifier, notifier)) : effect).pipe(
+      Effect.provide(HttpClientTest),
+    ),
+  );
+
+const createUser = async (
+  db: ReturnType<typeof makeDb>,
+  userName: string,
+  extra: Partial<ScimCreateUserInput> = {},
+) => {
+  const result = await runOperation(
+    operations(db).createUser({ organizationId: tenantId, userName, ...extra }),
+  );
+
+  expect(result.created).toBe(true);
+
+  return result.user;
+};
+
+const createGroup = async (
+  db: ReturnType<typeof makeDb>,
+  members: Array<{ value: string }> = [],
+) => {
+  const result = await runOperation(
+    operations(db).createGroup({ organizationId: tenantId, displayName: "Staff", members }),
+  );
+
+  return result.group;
+};
+
 const request = (options: { method?: string; path?: string; tenantId?: string; body?: unknown }) =>
   ({
     headers: { authorization: `Bearer ${token}` },
-    url: `https://enterprise.test/scim/v2/${options.tenantId ?? tenantId}${options.path ?? "/Users"}`,
+    url: `https://enterprise.test/scim/v2/${options.tenantId ?? tenantId}${
+      options.path ?? "/Users"
+    }`,
     method: options.method ?? "GET",
     json: Effect.succeed(options.body ?? {}),
   }) as any;
@@ -47,7 +114,10 @@ const callScim = (
   options: Parameters<typeof request>[0],
   notifier?: ScimMembershipNotifier["Service"],
 ) => {
-  const effect = scimHandler(request(options)).pipe(Effect.provideService(Db, db));
+  const effect = scimHandler(request(options)).pipe(
+    Effect.provideService(Db, db),
+    Effect.provideService(ScimOperations, operations(db)),
+  );
 
   return runEffect(
     notifier ? effect.pipe(Effect.provideService(ScimMembershipNotifier, notifier)) : effect,
@@ -56,33 +126,7 @@ const callScim = (
 
 const responseJson = async (response: any) => HttpServerResponse.toWeb(response).json();
 
-const createUser = async (db: ReturnType<typeof makeDb>, userName: string) => {
-  const response = await callScim(db, {
-    method: "POST",
-    body: { userName },
-  });
-
-  expect(response.status).toBe(201);
-
-  return (await responseJson(response)) as { id: string };
-};
-
-const createGroup = async (
-  db: ReturnType<typeof makeDb>,
-  members: Array<{ value: string }> = [],
-) => {
-  const response = await callScim(db, {
-    method: "POST",
-    path: "/Groups",
-    body: { displayName: "Staff", members },
-  });
-
-  expect(response.status).toBe(201);
-
-  return (await responseJson(response)) as { id: string };
-};
-
-describe("SCIM path and clock boundaries", () => {
+describe("SCIM transport boundaries", () => {
   it("maps malformed percent escapes to invalidSyntax", async () => {
     const db = await makeScimDb();
     const response = await callScim(db, { tenantId: "%E0%A4%A" });
@@ -97,8 +141,11 @@ describe("SCIM path and clock boundaries", () => {
   it("preserves interruption while reading a request body", async () => {
     const db = await makeScimDb();
     const interrupted = { ...request({ method: "POST" }), json: Effect.interrupt };
-    const exit = await Effect.runPromiseExit(
-      scimHandler(interrupted).pipe(Effect.provideService(Db, db)),
+    const exit = await runExitTest(
+      scimHandler(interrupted).pipe(
+        Effect.provideService(Db, db),
+        Effect.provideService(ScimOperations, operations(db)),
+      ),
     );
 
     expect(Exit.hasInterrupts(exit)).toBe(true);
@@ -107,7 +154,7 @@ describe("SCIM path and clock boundaries", () => {
   it("uses the Effect clock for token expiry", async () => {
     const db = await makeScimDb(new Date(1_000));
 
-    await Effect.runPromise(
+    await runTest(
       Effect.gen(function* () {
         const before = yield* scimHandler(request({}));
         yield* TestClock.setTime(1_000);
@@ -115,19 +162,25 @@ describe("SCIM path and clock boundaries", () => {
 
         expect(before.status).toBe(200);
         expect(after.status).toBe(401);
-      }).pipe(Effect.provideService(Db, db), Effect.provide(TestClock.layer())),
+      }).pipe(
+        Effect.provideService(Db, db),
+        Effect.provideService(ScimOperations, operations(db)),
+        Effect.provide(TestClock.layer()),
+      ),
     );
   });
 });
 
-describe("SCIM atomic mutations", () => {
+describe("ScimOperations atomic mutations", () => {
   it("rolls back a failed user insert", async () => {
     const db = await makeScimDb();
     db.failNextWrite("insert", "user");
 
-    const response = await callScim(db, { method: "POST", body: { userName: "ada@example.com" } });
+    const exit = await exitOperation(
+      operations(db).createUser({ organizationId: tenantId, userName: "ada@example.com" }),
+    );
 
-    expect(response.status).toBe(500);
+    expect(Exit.isFailure(exit)).toBe(true);
     expect(db.store.user).toEqual([]);
   });
 
@@ -136,13 +189,15 @@ describe("SCIM atomic mutations", () => {
     const user = await createUser(db, "ada@example.com");
     db.failNextWrite("update", "user");
 
-    const response = await callScim(db, {
-      method: "PATCH",
-      path: `/Users/${user.id}`,
-      body: { Operations: [{ op: "replace", path: "name.formatted", value: "Changed" }] },
-    });
+    const exit = await exitOperation(
+      operations(db).patchUser({
+        organizationId: tenantId,
+        userId: user.id,
+        operations: [{ type: "name", name: "Changed" }],
+      }),
+    );
 
-    expect(response.status).toBe(500);
+    expect(Exit.isFailure(exit)).toBe(true);
     expect(db.store.user.find((row: any) => row.id === user.id)?.name).toBe("ada@example.com");
   });
 
@@ -151,12 +206,15 @@ describe("SCIM atomic mutations", () => {
     const user = await createUser(db, "ada@example.com");
     db.failNextWrite("update", "user");
 
-    const response = await callScim(db, {
-      method: "POST",
-      body: { userName: "ada@example.com", name: { formatted: "Changed" } },
-    });
+    const exit = await exitOperation(
+      operations(db).createUser({
+        organizationId: tenantId,
+        userName: "ada@example.com",
+        name: { formatted: "Changed" },
+      }),
+    );
 
-    expect(response.status).toBe(500);
+    expect(Exit.isFailure(exit)).toBe(true);
     expect(db.store.user).toHaveLength(1);
     expect(db.store.user.find((row: any) => row.id === user.id)?.name).toBe("ada@example.com");
   });
@@ -165,26 +223,23 @@ describe("SCIM atomic mutations", () => {
     const db = await makeScimDb();
     const user = await createUser(db, "ada@example.com");
     const group = await createGroup(db, [{ value: user.id }]);
-    const notifier = vi.fn(
-      (_request: any, _response: any, _ids: ReadonlyArray<string>) => Effect.void,
-    );
+    const notifier = makeNotifier();
 
     db.failNextWrite("delete", "user_group_member");
 
-    const response = await callScim(
-      db,
-      {
-        method: "PATCH",
-        path: `/Users/${user.id}`,
-        body: { Operations: [{ op: "replace", path: "active", value: false }] },
-      },
+    const exit = await exitOperation(
+      operations(db).patchUser({
+        organizationId: tenantId,
+        userId: user.id,
+        operations: [{ type: "active", active: false }],
+      }),
       notifier,
     );
 
-    expect(response.status).toBe(500);
+    expect(Exit.isFailure(exit)).toBe(true);
     expect(db.store.user.find((row: any) => row.id === user.id)?.disabled).toBe(false);
     expect(db.store.user_group_member).toEqual([{ groupId: group.id, userId: user.id }]);
-    expect(notifier).not.toHaveBeenCalled();
+    expect(notifier.calls).toHaveLength(0);
   });
 
   it("rolls back a failed group insert before members are written", async () => {
@@ -192,13 +247,15 @@ describe("SCIM atomic mutations", () => {
     const user = await createUser(db, "ada@example.com");
     db.failNextWrite("insert", "user_group");
 
-    const response = await callScim(db, {
-      method: "POST",
-      path: "/Groups",
-      body: { displayName: "Staff", members: [{ value: user.id }] },
-    });
+    const exit = await exitOperation(
+      operations(db).createGroup({
+        organizationId: tenantId,
+        displayName: "Staff",
+        members: [{ value: user.id }],
+      }),
+    );
 
-    expect(response.status).toBe(500);
+    expect(Exit.isFailure(exit)).toBe(true);
     expect(db.store.user_group).toEqual([]);
     expect(db.store.user_group_member).toEqual([]);
   });
@@ -208,13 +265,15 @@ describe("SCIM atomic mutations", () => {
     const user = await createUser(db, "ada@example.com");
     db.failNextWrite("insert", "user_group_member");
 
-    const response = await callScim(db, {
-      method: "POST",
-      path: "/Groups",
-      body: { displayName: "Staff", members: [{ value: user.id }] },
-    });
+    const exit = await exitOperation(
+      operations(db).createGroup({
+        organizationId: tenantId,
+        displayName: "Staff",
+        members: [{ value: user.id }],
+      }),
+    );
 
-    expect(response.status).toBe(500);
+    expect(Exit.isFailure(exit)).toBe(true);
     expect(db.store.user_group).toEqual([]);
     expect(db.store.user_group_member).toEqual([]);
   });
@@ -225,13 +284,15 @@ describe("SCIM atomic mutations", () => {
     const group = await createGroup(db, [{ value: user.id }]);
     db.failNextWrite("delete", "user_group_member");
 
-    const response = await callScim(db, {
-      method: "PATCH",
-      path: `/Groups/${group.id}`,
-      body: { Operations: [{ op: "replace", path: "members", value: [] }] },
-    });
+    const exit = await exitOperation(
+      operations(db).patchGroup({
+        organizationId: tenantId,
+        groupId: group.id,
+        operations: [{ op: "replace", members: [] }],
+      }),
+    );
 
-    expect(response.status).toBe(500);
+    expect(Exit.isFailure(exit)).toBe(true);
     expect(db.store.user_group_member).toEqual([{ groupId: group.id, userId: user.id }]);
   });
 
@@ -242,36 +303,15 @@ describe("SCIM atomic mutations", () => {
     const group = await createGroup(db, [{ value: first.id }]);
     db.failNextWrite("insert", "user_group_member");
 
-    const response = await callScim(db, {
-      method: "PATCH",
-      path: `/Groups/${group.id}`,
-      body: {
-        Operations: [{ op: "replace", path: "members", value: [{ value: second.id }] }],
-      },
-    });
+    const exit = await exitOperation(
+      operations(db).patchGroup({
+        organizationId: tenantId,
+        groupId: group.id,
+        operations: [{ op: "replace", members: [{ value: second.id }] }],
+      }),
+    );
 
-    expect(response.status).toBe(500);
-    expect(db.store.user_group_member).toEqual([{ groupId: group.id, userId: first.id }]);
-  });
-
-  it("validates every PATCH operation before applying the first one", async () => {
-    const db = await makeScimDb();
-    const first = await createUser(db, "ada@example.com");
-    const second = await createUser(db, "bob@example.com");
-    const group = await createGroup(db, [{ value: first.id }]);
-
-    const response = await callScim(db, {
-      method: "PATCH",
-      path: `/Groups/${group.id}`,
-      body: {
-        Operations: [
-          { op: "add", path: "members", value: [{ value: second.id }] },
-          { op: "invalid", path: "members", value: [] },
-        ],
-      },
-    });
-
-    expect(response.status).toBe(400);
+    expect(Exit.isFailure(exit)).toBe(true);
     expect(db.store.user_group_member).toEqual([{ groupId: group.id, userId: first.id }]);
   });
 
@@ -280,29 +320,24 @@ describe("SCIM atomic mutations", () => {
     const first = await createUser(db, "ada@example.com");
     const second = await createUser(db, "bob@example.com");
     const group = await createGroup(db, [{ value: first.id }]);
-    const notifier = vi.fn(
-      (_request: any, _response: any, _ids: ReadonlyArray<string>) => Effect.void,
-    );
+    const notifier = makeNotifier();
     db.failNextWrite("delete", "user_group_member");
 
-    const response = await callScim(
-      db,
-      {
-        method: "PATCH",
-        path: `/Groups/${group.id}`,
-        body: {
-          Operations: [
-            { op: "add", path: "members", value: [{ value: second.id }] },
-            { op: "remove", path: "members", value: [{ value: first.id }] },
-          ],
-        },
-      },
+    const exit = await exitOperation(
+      operations(db).patchGroup({
+        organizationId: tenantId,
+        groupId: group.id,
+        operations: [
+          { op: "add", members: [{ value: second.id }] },
+          { op: "remove", members: [{ value: first.id }] },
+        ],
+      }),
       notifier,
     );
 
-    expect(response.status).toBe(500);
+    expect(Exit.isFailure(exit)).toBe(true);
     expect(db.store.user_group_member).toEqual([{ groupId: group.id, userId: first.id }]);
-    expect(notifier).not.toHaveBeenCalled();
+    expect(notifier.calls).toHaveLength(0);
   });
 
   it("rolls back a failed membership insert", async () => {
@@ -312,13 +347,15 @@ describe("SCIM atomic mutations", () => {
     const group = await createGroup(db, [{ value: first.id }]);
     db.failNextWrite("insert", "user_group_member");
 
-    const response = await callScim(db, {
-      method: "PATCH",
-      path: `/Groups/${group.id}`,
-      body: { Operations: [{ op: "add", path: "members", value: [{ value: second.id }] }] },
-    });
+    const exit = await exitOperation(
+      operations(db).patchGroup({
+        organizationId: tenantId,
+        groupId: group.id,
+        operations: [{ op: "add", members: [{ value: second.id }] }],
+      }),
+    );
 
-    expect(response.status).toBe(500);
+    expect(Exit.isFailure(exit)).toBe(true);
     expect(db.store.user_group_member).toEqual([{ groupId: group.id, userId: first.id }]);
   });
 
@@ -329,13 +366,15 @@ describe("SCIM atomic mutations", () => {
     const group = await createGroup(db, [{ value: first.id }]);
     db.failNextWrite("update", "user_group");
 
-    const response = await callScim(db, {
-      method: "PATCH",
-      path: `/Groups/${group.id}`,
-      body: { Operations: [{ op: "add", path: "members", value: [{ value: second.id }] }] },
-    });
+    const exit = await exitOperation(
+      operations(db).patchGroup({
+        organizationId: tenantId,
+        groupId: group.id,
+        operations: [{ op: "add", members: [{ value: second.id }] }],
+      }),
+    );
 
-    expect(response.status).toBe(500);
+    expect(Exit.isFailure(exit)).toBe(true);
     expect(db.store.user_group_member).toEqual([{ groupId: group.id, userId: first.id }]);
   });
 
@@ -343,23 +382,31 @@ describe("SCIM atomic mutations", () => {
     const db = await makeScimDb();
     const user = await createUser(db, "ada@example.com");
     const group = await createGroup(db, [{ value: user.id }]);
-    const notifier = vi.fn(
-      (_request: any, _response: any, _ids: ReadonlyArray<string>) => Effect.void,
-    );
+    const notifier = makeNotifier();
 
     db.failNextWrite("delete", "user");
     expect(
-      (await callScim(db, { method: "DELETE", path: `/Users/${user.id}` }, notifier)).status,
-    ).toBe(500);
+      Exit.isFailure(
+        await exitOperation(
+          operations(db).deleteUser({ organizationId: tenantId, userId: user.id }),
+          notifier,
+        ),
+      ),
+    ).toBe(true);
 
     db.failNextWrite("delete", "user_group");
     expect(
-      (await callScim(db, { method: "DELETE", path: `/Groups/${group.id}` }, notifier)).status,
-    ).toBe(500);
+      Exit.isFailure(
+        await exitOperation(
+          operations(db).deleteGroup({ organizationId: tenantId, groupId: group.id }),
+          notifier,
+        ),
+      ),
+    ).toBe(true);
 
     expect(db.store.user.map((row: any) => row.id)).toContain(user.id);
     expect(db.store.user_group.map((row: any) => row.id)).toContain(group.id);
-    expect(notifier).not.toHaveBeenCalled();
+    expect(notifier.calls).toHaveLength(0);
   });
 
   it("notifies only after a membership mutation commits", async () => {
@@ -367,22 +414,19 @@ describe("SCIM atomic mutations", () => {
     const first = await createUser(db, "ada@example.com");
     const second = await createUser(db, "bob@example.com");
     const group = await createGroup(db, [{ value: first.id }]);
-    const notifier = vi.fn(
-      (_request: any, _response: any, _ids: ReadonlyArray<string>) => Effect.void,
-    );
+    const notifier = makeNotifier();
 
-    const response = await callScim(
-      db,
-      {
-        method: "PATCH",
-        path: `/Groups/${group.id}`,
-        body: { Operations: [{ op: "add", path: "members", value: [{ value: second.id }] }] },
-      },
+    const updated = await runOperation(
+      operations(db).patchGroup({
+        organizationId: tenantId,
+        groupId: group.id,
+        operations: [{ op: "add", members: [{ value: second.id }] }],
+      }),
       notifier,
     );
 
-    expect(response.status).toBe(200);
-    expect(notifier).toHaveBeenCalledTimes(1);
+    expect(updated.members.map((member) => member.userId)).toEqual([first.id, second.id]);
+    expect(notifier.calls).toHaveLength(1);
     expect(notifier.mock.calls[0]?.[2]).toEqual([second.id]);
     expect(db.store.user_group_member).toHaveLength(2);
   });

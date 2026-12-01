@@ -2,20 +2,32 @@ import { useParams } from "@solidjs/router";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useQuery } from "@tanstack/solid-query";
 import { Show } from "solid-js";
-import { Page, PageHeader, QueryError, relativeTime } from "~/components/mdm/common";
+import { Page, PageHeader, QueryError } from "~/components/mdm/common";
+import TimeHoverCard from "~/components/time-hover-card";
 import DashboardReportsPanel from "~/components/dashboard/reports";
-import { Button } from "~/components/ui/button";
+import { Button } from "@mattrax/ui";
 import { enterpriseQueries } from "~/lib/enterprise";
-import { preloadPage } from "~/lib/page-data";
+import { preloadPageWithPermissions } from "~/lib/route-preload";
 import { queryClient } from "~/lib/query-client";
 import { routes } from "~/lib/routes";
 
 export const route = {
-  preload: ({ params, intent }: RoutePreloadFuncArgs) => {
-    if (intent === "initial") return;
+  preload: (args: RoutePreloadFuncArgs) => {
+    const { tenantId, dashboardId } = args.params;
 
-    return preloadPage([
-      () => queryClient.ensureQueryData(enterpriseQueries.dashboard(params.tenantId, params.dashboardId)),
+    if (!tenantId || !dashboardId) return;
+
+    return preloadPageWithPermissions(args, [
+      {
+        permission: "dashboards.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.dashboard(tenantId, dashboardId)),
+      },
+      {
+        // The reports panel is the page's whole list.
+        permission: "dashboards.read",
+        load: () =>
+          queryClient.ensureQueryData(enterpriseQueries.dashboardReports(tenantId, dashboardId)),
+      },
     ]);
   },
 };
@@ -45,7 +57,6 @@ export default function DashboardReportsPage() {
       </Button>
 
       <PageHeader
-        eyebrow="Reports"
         title={dashboard.data ? `Reports for ${name()}` : "Dashboard reports"}
         description="Email this dashboard on a schedule or download a snapshot now. The live widgets and the emailed copy are the same view."
       />
@@ -58,7 +69,13 @@ export default function DashboardReportsPage() {
           Reports belong to this dashboard.
           <Show when={dashboard.data?.updatedAt}>
             {" "}
-            The dashboard was last updated {relativeTime(dashboard.data!.updatedAt)}.
+            The dashboard was last updated{" "}
+            <TimeHoverCard
+              label="Dashboard updated"
+              value={dashboard.data!.updatedAt}
+              class="inline w-auto"
+            />
+            .
           </Show>
         </p>
       </Show>

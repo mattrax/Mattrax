@@ -2,12 +2,17 @@ import { DateTime, Effect, Option, Schema } from "effect";
 import {
   SSR_TOKEN_MAX_LENGTH,
   SSR_TOKEN_TTL_MILLIS,
+  SsrRevisionExpired,
+  SsrRevisionInvalid,
   SsrRevisionPayload,
+  SsrTokenExpired,
+  SsrTokenInvalid,
   SsrTokenPayload,
   ssrSessionFingerprint,
 } from "@mattrax/enterprise-domain";
 import type { SsrTokenTenant, SsrTokenAccount } from "@mattrax/enterprise-domain";
 import { signToken, verifyToken } from "@mattrax/enterprise-tokens";
+import type { TokenError } from "@mattrax/enterprise-tokens";
 
 export {
   SSR_REVISION_COOKIE,
@@ -120,6 +125,21 @@ export const signSsrToken = (secret: string, input: SignSsrTokenInput) =>
 
 const decodePayload = Schema.decodeUnknownOption(SsrTokenPayload);
 
+/**
+ * A well-signed token that does not match this contract is an invalid SSR
+ * token, not a generic codec failure. Keep the codec's own crypto, malformed
+ * and signature reasons untouched.
+ */
+const asSsrPayloadError = <A, R, Invalid extends SsrTokenInvalid | SsrRevisionInvalid>(
+  effect: Effect.Effect<A, TokenError, R>,
+  invalid: Invalid,
+): Effect.Effect<A, TokenError | Invalid, R> =>
+  effect.pipe(
+    Effect.catchTag("TokenError", (cause): Effect.Effect<never, TokenError | Invalid> =>
+      cause.reason === "invalid_payload" ? Effect.fail(invalid) : Effect.fail(cause),
+    ),
+  );
+
 export type SignSsrRevisionInput = {
   readonly sessionId: string;
   readonly authRevision: string;
@@ -161,14 +181,19 @@ export const signSsrRevision = (secret: string, input: SignSsrRevisionInput) =>
  */
 export const verifySsrToken = (secret: string, token: string, now?: number) =>
   Effect.gen(function* () {
-    const raw = yield* verifyToken(secret, token);
+    const raw = yield* asSsrPayloadError(
+      verifyToken(secret, token, "ssr"),
+      new SsrTokenInvalid({ message: "Invalid SSR token" }),
+    );
     const currentTime = now ?? DateTime.toEpochMillis(yield* DateTime.now);
 
-    if (raw.exp <= currentTime) return yield* Effect.fail(new Error("Expired SSR token"));
+    if (raw.exp <= currentTime)
+      return yield* Effect.fail(new SsrTokenExpired({ message: "Expired SSR token" }));
 
     const payload = Option.getOrUndefined(decodePayload(raw));
 
-    if (payload === undefined) return yield* Effect.fail(new Error("Invalid SSR token"));
+    if (payload === undefined)
+      return yield* Effect.fail(new SsrTokenInvalid({ message: "Invalid SSR token" }));
 
     return payload;
   });
@@ -177,14 +202,19 @@ const decodeRevision = Schema.decodeUnknownOption(SsrRevisionPayload);
 
 export const verifySsrRevision = (secret: string, token: string, now?: number) =>
   Effect.gen(function* () {
-    const raw = yield* verifyToken(secret, token);
+    const raw = yield* asSsrPayloadError(
+      verifyToken(secret, token, "ssr-rev"),
+      new SsrRevisionInvalid({ message: "Invalid SSR revision" }),
+    );
     const currentTime = now ?? DateTime.toEpochMillis(yield* DateTime.now);
 
-    if (raw.exp <= currentTime) return yield* Effect.fail(new Error("Expired SSR revision"));
+    if (raw.exp <= currentTime)
+      return yield* Effect.fail(new SsrRevisionExpired({ message: "Expired SSR revision" }));
 
     const payload = Option.getOrUndefined(decodeRevision(raw));
 
-    if (payload === undefined) return yield* Effect.fail(new Error("Invalid SSR revision"));
+    if (payload === undefined)
+      return yield* Effect.fail(new SsrRevisionInvalid({ message: "Invalid SSR revision" }));
 
     return payload;
   });

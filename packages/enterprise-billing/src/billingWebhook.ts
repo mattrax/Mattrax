@@ -1,9 +1,9 @@
-import { Data, Effect, Option, Schema } from "effect";
-import { and, eq, isNull } from "drizzle-orm";
+import { SubscriptionId } from "@mattrax/crypto";
+import { Cause, Data, Effect, Exit, Option, Schema } from "effect";
+import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import { verifyStripeWebhookSignature } from "@mattrax/effect-stripe";
-import { isUniqueViolationForConstraint } from "@mattrax/enterprise-core";
-import { Db } from "./db.ts";
+import { Db, isServicesNoRowsChanged } from "./db.ts";
 import type { ServicesDb } from "./db.ts";
 import { servicesSchema as schema } from "./schema.ts";
 
@@ -336,6 +336,8 @@ type ApplySubscriptionInput = {
   readonly now: Date;
   /** Only a validated Checkout completion may replace the tenant's subscription. */
   readonly allowReplacement?: boolean;
+  /** A tenant resolved earlier in the same event, so a queued insert is reused. */
+  readonly tenant?: BillingTenantRow;
 };
 
 const applySubscription = (input: ApplySubscriptionInput) =>
@@ -360,20 +362,21 @@ const applySubscription = (input: ApplySubscriptionInput) =>
     const customerId = idOf(subscription.customer);
     const metadata = tenantMetadata(subscription.metadata);
 
-    const tenant = yield* resolveTenant({
-      db: input.db,
-      metadataTenantId: metadata.id,
-      metadataTenantName: metadata.name,
-      customerId,
-      now: input.now,
-    });
+    const tenant =
+      input.tenant ??
+      (yield* resolveTenant({
+        db: input.db,
+        metadataTenantId: metadata.id,
+        metadataTenantName: metadata.name,
+        customerId,
+        now: input.now,
+      }));
 
     const [byStripeId] = yield* input.db
       .select()
       .from(schema.subscription)
       .where(eq(schema.subscription.stripeSubscriptionId, stripeSubscriptionId))
-      .limit(1)
-      .for("update");
+      .limit(1);
 
     if (byStripeId && byStripeId.tenantId !== tenant.id)
       return yield* Effect.fail(
@@ -387,8 +390,7 @@ const applySubscription = (input: ApplySubscriptionInput) =>
         .select()
         .from(schema.subscription)
         .where(eq(schema.subscription.tenantId, tenant.id))
-        .limit(1)
-        .for("update");
+        .limit(1);
 
       if (tenantSubscription && !input.allowReplacement)
         return yield* Effect.fail(
@@ -410,17 +412,17 @@ const applySubscription = (input: ApplySubscriptionInput) =>
       );
 
     const { periodStart, periodEnd } = subscriptionPeriod(subscription);
+    const sameSubscription = existing?.stripeSubscriptionId === stripeSubscriptionId;
 
-    // `canceled` is terminal for one Stripe subscription id. A stale invoice
-    // or checkout event must not resurrect it after `subscription.deleted`.
-    // The row lock makes this terminal-state guard and the revision increment
-    // one serialized decision for the current Stripe subscription id.
+    // `canceled` is terminal for one Stripe subscription id. A stale event must
+    // not resurrect it; a Checkout that introduces a new Stripe subscription
+    // id is a new billing relationship and may replace the row.
+    if (existing?.status === "canceled" && sameSubscription) return { tenantId: tenant.id };
+
     const status =
-      byStripeId?.status === "canceled"
-        ? "canceled"
-        : (input.statusOverride ??
-          Option.getOrUndefined(Schema.decodeUnknownOption(Schema.String)(subscription.status)) ??
-          "incomplete");
+      input.statusOverride ??
+      Option.getOrUndefined(Schema.decodeUnknownOption(Schema.String)(subscription.status)) ??
+      "incomplete";
 
     const values = {
       plan: planFor(subscription, input.deviceMonthlyPriceId),
@@ -438,7 +440,7 @@ const applySubscription = (input: ApplySubscriptionInput) =>
         .update(schema.subscription)
         .set({
           ...values,
-          entitlementRevision: existing.entitlementRevision + 1,
+          entitlementRevision: sql`${schema.subscription.entitlementRevision} + 1`,
           updatedAt: input.now,
         })
         .where(
@@ -449,16 +451,18 @@ const applySubscription = (input: ApplySubscriptionInput) =>
                 ? isNull(schema.subscription.stripeSubscriptionId)
                 : eq(schema.subscription.stripeSubscriptionId, existing.stripeSubscriptionId)
               : eq(schema.subscription.stripeSubscriptionId, stripeSubscriptionId),
+            sameSubscription ? ne(schema.subscription.status, "canceled") : undefined,
           ),
-        );
+        )
+        .returning({ id: schema.subscription.id });
 
       // The pointer can change while this event is in flight. Never write by
       // local id alone after a replacement has committed.
-      if (updated.affectedRows === 0)
+      if (updated.length === 0)
         return yield* Effect.fail(fail("Stripe subscription is no longer current for this tenant"));
     } else {
       yield* input.db.insert(schema.subscription).values({
-        id: crypto.randomUUID().replaceAll("-", "").slice(0, 24),
+        id: SubscriptionId.make(),
         ...values,
         entitlementRevision: 1,
         createdAt: input.now,
@@ -515,14 +519,14 @@ const applyInvoice = (input: ApplyInvoiceInput) =>
     }
 
     if (license) {
+      // A canceled licence is terminal, matching subscriptions. A late
+      // invoice.paid must not reactivate a deployment that was cancelled.
+      if (license.status === "canceled") return { licenseId: license.id };
+
       yield* input.db
         .update(schema.deploymentLicense)
         .set({
-          status: input.paymentFailed
-            ? license.status === "canceled"
-              ? "canceled"
-              : "past_due"
-            : "active",
+          status: input.paymentFailed ? "past_due" : "active",
           updatedAt: input.now,
         })
         .where(eq(schema.deploymentLicense.id, license.id));
@@ -574,8 +578,7 @@ const applyInvoice = (input: ApplyInvoiceInput) =>
       .select()
       .from(schema.subscription)
       .where(eq(schema.subscription.stripeSubscriptionId, stripeSubscriptionId))
-      .limit(1)
-      .for("update");
+      .limit(1);
 
     if (!existing)
       return yield* Effect.fail(fail("Invoice does not match a known Mattrax subscription"));
@@ -587,23 +590,26 @@ const applyInvoice = (input: ApplyInvoiceInput) =>
         fail("Stripe invoice subscription already belongs to another Mattrax tenant"),
       );
 
+    // A late invoice must not resurrect a canceled subscription.
+    if (existing.status === "canceled") return { tenantId: tenant.id };
+
     const updated = yield* input.db
       .update(schema.subscription)
       .set({
-        // A late invoice event must not resurrect a canceled subscription.
-        status:
-          existing.status === "canceled" ? "canceled" : input.paymentFailed ? "past_due" : "active",
-        entitlementRevision: existing.entitlementRevision + 1,
+        status: input.paymentFailed ? "past_due" : "active",
+        entitlementRevision: sql`${schema.subscription.entitlementRevision} + 1`,
         updatedAt: input.now,
       })
       .where(
         and(
           eq(schema.subscription.id, existing.id),
           eq(schema.subscription.stripeSubscriptionId, stripeSubscriptionId),
+          ne(schema.subscription.status, "canceled"),
         ),
-      );
+      )
+      .returning({ id: schema.subscription.id });
 
-    if (updated.affectedRows === 0)
+    if (updated.length === 0)
       return yield* Effect.fail(fail("Stripe invoice subscription is no longer current"));
 
     return { tenantId: tenant.id };
@@ -715,6 +721,7 @@ const applyCheckoutSession = (input: ApplyCheckoutSessionInput) =>
       },
       now: input.now,
       allowReplacement: true,
+      tenant,
     });
   });
 
@@ -724,14 +731,6 @@ export type ProcessStripeWebhookInput = BillingWebhookConfig & {
   readonly db: ServicesDb;
   /** Injectable clock for deterministic tests. */
   readonly now?: Date;
-};
-
-/** Only the ledger insert can claim an event id for this transaction. */
-const isDuplicateEventError = (cause: unknown): boolean => {
-  return (
-    isUniqueViolationForConstraint(cause, "services_stripe_event.PRIMARY") ||
-    isUniqueViolationForConstraint(cause, "PRIMARY")
-  );
 };
 
 /** The database surface the apply helpers use; transaction handles included. */
@@ -836,9 +835,12 @@ export const processStripeWebhook = (input: ProcessStripeWebhookInput) =>
 
     if (!eventId) return yield* Effect.fail(fail("Stripe event is missing an id"));
 
-    const outcome = yield* input.db.transaction((tx: BillingDb) =>
-      Effect.gen(function* () {
-        const marker = yield* Effect.gen(function* () {
+    const transactionExit = yield* Effect.exit(
+      input.db.transaction((tx: BillingDb) =>
+        Effect.gen(function* () {
+          // D1 has no interactive transaction: every write below is queued and
+          // executed as one atomic batch. The ledger primary key aborts that
+          // batch when a duplicate delivery races this one.
           yield* tx.insert(schema.stripeEvent).values({
             id: eventId,
             type: event.type,
@@ -847,54 +849,62 @@ export const processStripeWebhook = (input: ProcessStripeWebhookInput) =>
             receivedAt: now,
           });
 
-          return { inserted: true as const };
-        }).pipe(
-          Effect.catchCause((cause) =>
-            isDuplicateEventError(cause)
-              ? Effect.succeed({ duplicate: true as const })
-              : Effect.failCause(cause),
-          ),
-        );
+          const applied = yield* applyVerifiedEvent(
+            { ...input, db: tx },
+            { type: event.type, data: { object: event.data.object } },
+            now,
+          );
 
-        // A redelivery loses the primary-key race before any billing writes
-        // run. Other failures, including later writes in this transaction,
-        // must propagate so Stripe retries the event.
-        if ("duplicate" in marker) return marker;
+          if ("tenantId" in applied && applied.tenantId)
+            yield* tx
+              .update(schema.stripeEvent)
+              .set({ tenantId: applied.tenantId })
+              .where(eq(schema.stripeEvent.id, eventId));
 
-        const applied = yield* applyVerifiedEvent(
-          { ...input, db: tx },
-          { type: event.type, data: { object: event.data.object } },
-          now,
-        );
+          if ("licenseId" in applied && applied.licenseId)
+            yield* tx
+              .update(schema.stripeEvent)
+              .set({ licenseId: applied.licenseId })
+              .where(eq(schema.stripeEvent.id, eventId));
 
-        if ("tenantId" in applied && applied.tenantId)
-          yield* tx
-            .update(schema.stripeEvent)
-            .set({ tenantId: applied.tenantId })
-            .where(eq(schema.stripeEvent.id, eventId));
-
-        if ("licenseId" in applied && applied.licenseId)
-          yield* tx
-            .update(schema.stripeEvent)
-            .set({ licenseId: applied.licenseId })
-            .where(eq(schema.stripeEvent.id, eventId));
-
-        return applied;
-      }),
+          return applied;
+        }),
+      ),
     );
 
-    if ("duplicate" in outcome) {
+    if (Exit.isFailure(transactionExit)) {
+      // A guarded update may have matched no rows. D1 batches commit before we
+      // can inspect meta.changes, so this is a compensating step: the batch is
+      // already committed, then we delete its ledger claim and ask Stripe to
+      // retry. A crash between COMMIT and DELETE leaves the claim behind; the
+      // retry then takes the duplicate path and replays the entitlement push,
+      // but it cannot repair a lost conditional write. Keep the WHERE guards
+      // strong enough that this window only affects retry bookkeeping.
+      if (isServicesNoRowsChanged(transactionExit.cause)) {
+        yield* input.db.delete(schema.stripeEvent).where(eq(schema.stripeEvent.id, eventId));
+
+        return yield* Effect.fail(fail("Billing event lost a write race; retry.", 500));
+      }
+
+      // The only other expected failure is a duplicate delivery: the ledger
+      // primary key aborted the batch. Re-read the committed row and replay
+      // the entitlement push so a first delivery that committed but failed to
+      // reach Cloud is repaired on Stripe's retry.
       const [recorded] = yield* input.db
         .select({ tenantId: schema.stripeEvent.tenantId, licenseId: schema.stripeEvent.licenseId })
         .from(schema.stripeEvent)
         .where(eq(schema.stripeEvent.id, eventId))
         .limit(1);
 
-      if (recorded?.tenantId) yield* syncApplied(input, { tenantId: recorded.tenantId });
-      if (recorded?.licenseId) yield* syncApplied(input, { licenseId: recorded.licenseId });
+      if (!recorded) return yield* Effect.failCause(transactionExit.cause);
+
+      if (recorded.tenantId) yield* syncApplied(input, { tenantId: recorded.tenantId });
+      if (recorded.licenseId) yield* syncApplied(input, { licenseId: recorded.licenseId });
 
       return { duplicate: true } satisfies StripeWebhookOutcome;
     }
+
+    const outcome = transactionExit.value;
 
     if ("ignored" in outcome) return { ignored: true } satisfies StripeWebhookOutcome;
 
@@ -912,6 +922,13 @@ export const processStripeWebhook = (input: ProcessStripeWebhookInput) =>
 
     return { ignored: true } satisfies StripeWebhookOutcome;
   }).pipe(
+    Effect.tapCause((cause) => {
+      const expected = cause.reasons.every(
+        (reason) => Cause.isFailReason(reason) && reason.error instanceof BillingWebhookError,
+      );
+
+      return expected ? Effect.void : Effect.logError("Stripe webhook processing failed", cause);
+    }),
     Effect.mapError((cause) =>
       cause instanceof BillingWebhookError ? cause : fail("Webhook processing failed", 500),
     ),

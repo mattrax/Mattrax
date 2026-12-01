@@ -16,8 +16,6 @@ export * from "./Errors.ts";
 
 export * from "./rbac.ts";
 
-export * from "./ScopeTag.ts";
-
 export * from "./branding.ts";
 
 export * from "./webhooks.ts";
@@ -64,3 +62,7 @@ export * from "./approvals.ts";
 export * from "./ssr.ts";
 
 export * from "./paths.ts";
+
+export * from "./registration.ts";
+
+export * from "./deviceInventory.ts";

@@ -1,7 +1,14 @@
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
-import { createEnterpriseService } from "@mattrax/enterprise-api";
-import { makeDb, request, runEffect, schema } from "./helpers.js";
+import { createEnterpriseService, scriptWritePayloadHash } from "@mattrax/enterprise-api";
+import {
+  makeDb,
+  request,
+  runEffect,
+  schema,
+  makeTestR2,
+  makeTestEnterpriseConfig,
+} from "./helpers.js";
 
 const origin = "https://enterprise.test";
 const authSecret = "approval-test-secret";
@@ -44,7 +51,6 @@ const makeContext = (options: { solo?: boolean } = {}) => {
       totpEnabled: false,
       authRevision: "rev-" + account.id,
       defaultTenantId: "org-1",
-      superadmin: false,
       source: "manual",
       createdAt: timestamp,
       updatedAt: timestamp,
@@ -133,16 +139,18 @@ const makeContext = (options: { solo?: boolean } = {}) => {
     verifyEmailChange: () => Effect.succeed({ status: "ok" }),
   };
 
-  const service = createEnterpriseService({
-    db,
-    schema,
-    origin,
-    // SAFETY: no test reaches R2; the service only stores the binding.
-    storage: {} as any,
-    // SAFETY: the fake implements only the auth methods these tests exercise.
-    auth: auth as any,
-    authSecret,
-  });
+  const service = createEnterpriseService(
+    makeTestEnterpriseConfig({
+      db,
+      schema,
+      origin,
+      // SAFETY: no test reaches R2; the service only stores the binding.
+      r2: makeTestR2(),
+      // SAFETY: the fake implements only the auth methods these tests exercise.
+      auth: auth as any,
+      authSecret,
+    }),
+  );
 
   return { db, service };
 };
@@ -227,7 +235,7 @@ const runScriptPayload = {
   runAs: "user",
   timeoutSeconds: 300,
   trigger: { type: "manual" },
-};
+} as const;
 
 describe("approval policies", () => {
   it("creates, lists, edits and deletes a policy with effective RBAC", async () => {
@@ -808,6 +816,22 @@ describe("every gated endpoint asks for approval", () => {
         }),
     },
     {
+      name: "backup.restore upload",
+      action: "policy.delete",
+      run: (context) =>
+        context.service.restoreTenantBackupFromUpload(request(headers("owner")), "org-1", {
+          confirm: "acme",
+          bundle: {
+            version: 1,
+            tenant: { name: "Acme" },
+            groups: [],
+            policies: [],
+            applications: [],
+            preRegistrations: [],
+          },
+        }),
+    },
+    {
       name: "script.write",
       action: "script.write",
       run: (context) =>
@@ -1002,6 +1026,26 @@ describe("an approved request allows the original action", () => {
           "org-1",
           "backup-1",
           { confirm: "acme" },
+        ),
+    },
+    {
+      name: "backup.restore upload",
+      action: "policy.delete",
+      run: (context, approvalId) =>
+        context.service.restoreTenantBackupFromUpload(
+          request(approvalId ? withApproval(approvalId) : headers("owner")),
+          "org-1",
+          {
+            confirm: "acme",
+            bundle: {
+              version: 1,
+              tenant: { name: "Acme" },
+              groups: [],
+              policies: [],
+              applications: [],
+              preRegistrations: [],
+            },
+          },
         ),
     },
     {
@@ -1338,5 +1382,31 @@ describe("approval request edge cases", () => {
 
     expect(isFailure(outcome)).toBe(true);
     expect((outcome as any).failure._tag).toBe("EnterprisePermissionDenied");
+  });
+});
+
+describe("script write approval binding", () => {
+  it("hashes the payload without the optimistic-concurrency timestamp", async () => {
+    const withoutTimestamp = await runEffect(
+      scriptWritePayloadHash({ name: "Acme", language: "shell", body: "echo ok" }),
+    );
+    const withTimestamp = await runEffect(
+      scriptWritePayloadHash({
+        name: "Acme",
+        language: "shell",
+        body: "echo ok",
+        expectedUpdatedAt: "2026-11-23T09:00:00.000Z",
+      }),
+    );
+
+    expect(withTimestamp).toBe(withoutTimestamp);
+  });
+
+  it("fails a malformed payload instead of hashing a cast record", async () => {
+    const failure = await runEffect(
+      Effect.flip(scriptWritePayloadHash({ name: "Acme", body: () => "not json" })),
+    );
+
+    expect(failure._tag).toBe("EnterpriseBadRequest");
   });
 });

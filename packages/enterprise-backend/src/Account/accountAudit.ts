@@ -1,8 +1,10 @@
+import { AuditId } from "@mattrax/crypto";
 import { Effect, Option, Result, Schema } from "effect";
 import { NetAddress } from "effect/net";
 import { and, desc, eq, gte, like, lt, lte, or } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import type { EnterpriseDb } from "@mattrax/enterprise-core";
+import type { HeaderRecord } from "@mattrax/enterprise-domain";
 import { escapeLike } from "./auditLog.ts";
 import type { AuditExportEntry, AuditSearchFilters } from "./auditLog.ts";
 import type { EnterpriseSchema } from "../schema.ts";
@@ -35,9 +37,6 @@ export const ACCOUNT_AUDIT = {
   mcpOAuthRevoked: "account.mcp_oauth_revoked",
   sessionRevoked: "account.session_revoked",
   sessionsRevoked: "account.sessions_revoked",
-  /** A platform operator granted or revoked the target's superadmin flag. */
-  superadminGranted: "account.superadmin_granted",
-  superadminRevoked: "account.superadmin_revoked",
   deleted: "account.deleted",
   recoveryRequested: "account.recovery_requested",
   recoveryApproved: "account.recovery_approved",
@@ -63,7 +62,7 @@ export type AccountAuditInput = {
   readonly at?: Date;
 };
 
-const accountAuditId = () => crypto.randomUUID().replaceAll("-", "").slice(0, 24);
+const accountAuditId = () => AuditId.make();
 
 /**
  * The audit writer only needs `insert`, not the whole database handle. Narrowing
@@ -120,7 +119,7 @@ export type ClientDescriptor = {
 const USER_AGENT_LIMIT = 512;
 
 const headerValue = (
-  headers: Headers | Readonly<Record<string, string | string[] | undefined>>,
+  headers: Headers | HeaderRecord,
   name: string,
 ): string | undefined => {
   if (headers instanceof Headers) return headers.get(name) ?? undefined;
@@ -136,7 +135,7 @@ const headerValue = (
  * can identify a proxy rather than the caller.
  */
 export const clientAddress = (
-  headers: Headers | Readonly<Record<string, string | string[] | undefined>>,
+  headers: Headers | HeaderRecord,
 ): string | null => {
   const value = headerValue(headers, "x-mattrax-client-address")?.trim();
 
@@ -207,7 +206,7 @@ export const parseUserAgent = (
 
 /** Everything a session row stores about its client, derived from one request. */
 export const clientDescriptor = (
-  headers: Headers | Readonly<Record<string, string | string[] | undefined>>,
+  headers: Headers | HeaderRecord,
   secret: string | undefined,
 ) =>
   Effect.gen(function* () {
@@ -248,6 +247,20 @@ export const accountAuditWhere = (
     const condition = or(
       like(schema.accountAuditLog.actorEmail, pattern),
       like(schema.accountAuditLog.actorAccountId, pattern),
+    );
+
+    if (condition) conditions.push(condition);
+  }
+
+  if (filters.q) {
+    const pattern = `%${escapeLike(filters.q)}%`;
+
+    const condition = or(
+      like(schema.accountAuditLog.action, pattern),
+      like(schema.accountAuditLog.actorEmail, pattern),
+      like(schema.accountAuditLog.actorAccountId, pattern),
+      like(schema.accountAuditLog.targetType, pattern),
+      like(schema.accountAuditLog.targetId, pattern),
     );
 
     if (condition) conditions.push(condition);

@@ -1,0 +1,24 @@
+import type { RouteParam } from "./transport";
+import { enterpriseKeys } from "./keys";
+import { enterpriseQueryOptions } from "./query-options";
+import { isServer } from "@solidjs/web";
+
+import type { Enterprise } from "./clients";
+
+/** Applications, their installers, assignments and storefronts. */
+export const createApplicationsQueries = (api: Enterprise) => {
+  return {
+  applications: (tenantId: RouteParam) =>
+    enterpriseQueryOptions({
+      queryKey: enterpriseKeys.applications(tenantId),
+      queryFn: () => api.listApplications(tenantId),
+      enabled: Boolean(tenantId) && !isServer,
+    }),
+  application: (tenantId: RouteParam, id: RouteParam) =>
+    enterpriseQueryOptions({
+      queryKey: enterpriseKeys.application(tenantId, id),
+      queryFn: () => api.getApplication(tenantId, id),
+      enabled: Boolean(tenantId && id) && !isServer,
+    }),
+  };
+};

@@ -1,4 +1,5 @@
 import { useParams, useSearchParams } from "@solidjs/router";
+import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useQuery } from "@tanstack/solid-query";
 import { Show, createSignal } from "solid-js";
 import {
@@ -9,11 +10,10 @@ import {
   PageHeader,
   Panel,
   QueryError,
-  formatDate,
-  relativeTime,
 } from "~/components/mdm/common";
-import { Badge } from "~/components/ui/badge";
-import { Button } from "~/components/ui/button";
+import TimeHoverCard from "~/components/time-hover-card";
+import { Badge } from "@mattrax/ui";
+import { Button } from "@mattrax/ui";
 import { enterpriseQueries } from "~/lib/enterprise";
 import type { RestrictedSoftwareRuleInfo, RestrictedSoftwareViolationInfo } from "~/lib/enterprise";
 import {
@@ -23,13 +23,13 @@ import {
   restrictedSoftwareCapability,
 } from "@mattrax/enterprise-domain/client";
 import { AccessDenied, useCan } from "~/lib/permissions";
+import { preloadPageWithPermissions } from "~/lib/route-preload";
+import { queryClient } from "~/lib/query-client";
 import { restrictedSoftwareQueryAccess } from "./query-access";
 
 type View = "rules" | "violations";
 
-const enforcementTone = (
-  state: string,
-): "success" | "destructive" | "warning" | "outline" => {
+const enforcementTone = (state: string): "success" | "destructive" | "warning" | "outline" => {
   switch (state) {
     case "enforced":
       return "success";
@@ -40,6 +40,36 @@ const enforcementTone = (
     default:
       return "outline";
   }
+};
+
+export const route = {
+  preload: (args: RoutePreloadFuncArgs) => {
+    const { tenantId } = args.params;
+    const rule = args.location.query.rule;
+    const ruleId = Array.isArray(rule) ? rule[0] : rule;
+
+    return preloadPageWithPermissions(args, [
+      {
+        permission: "restricted_software.read",
+        load: () => queryClient.ensureQueryData(enterpriseQueries.restrictedSoftware(tenantId)),
+      },
+      ...(ruleId
+        ? [
+            {
+              permission: "restricted_software.read" as const,
+              // A rule deep-link opens the violations view on its open rules.
+              load: () =>
+                queryClient.ensureQueryData(
+                  enterpriseQueries.restrictedSoftwareViolations(tenantId, {
+                    status: "open" as const,
+                    ruleId,
+                  }),
+                ),
+            },
+          ]
+        : []),
+    ]);
+  },
 };
 
 const stateLabel = (state: string) =>
@@ -119,9 +149,7 @@ export default function RestrictedSoftwarePage() {
           <span class="block text-xs text-muted-foreground">
             {RESTRICTED_SOFTWARE_MATCH_LABELS[row.matchType]}
           </span>
-          <span class="block truncate font-mono text-xs text-foreground">
-            {row.matchValue}
-          </span>
+          <span class="block truncate font-mono text-xs text-foreground">{row.matchValue}</span>
         </div>
       ),
     },
@@ -175,7 +203,13 @@ export default function RestrictedSoftwarePage() {
     {
       header: "Updated",
       cell: (row: RestrictedSoftwareRuleInfo) => (
-        <span class="text-muted-foreground">{formatDate(row.updatedAt)}</span>
+        <TimeHoverCard
+          label="Updated"
+          value={row.updatedAt}
+          display="local"
+          focusable={false}
+          class="w-auto whitespace-nowrap text-xs text-muted-foreground"
+        />
       ),
     },
   ];
@@ -233,9 +267,12 @@ export default function RestrictedSoftwarePage() {
     {
       header: "Last seen",
       cell: (row: RestrictedSoftwareViolationInfo) => (
-        <span class="text-muted-foreground" title={formatDate(row.lastDetectedAt)}>
-          {relativeTime(row.lastDetectedAt)}
-        </span>
+        <TimeHoverCard
+          label="Last detected"
+          value={row.lastDetectedAt}
+          focusable={false}
+          class="w-auto whitespace-nowrap text-xs text-muted-foreground"
+        />
       ),
     },
   ];
@@ -244,7 +281,6 @@ export default function RestrictedSoftwarePage() {
     <Show when={can("restricted_software.read")} fallback={<AccessDenied />}>
       <Page>
         <PageHeader
-          eyebrow="Software"
           title="Restricted software"
           description="Deny-list applications, record violations and enforce removal where a platform supports it."
           meta={

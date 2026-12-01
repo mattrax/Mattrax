@@ -1,10 +1,11 @@
+import { RoleId, TenantId } from "@mattrax/crypto";
 import { describe, expect, it } from "vitest";
 import { BUILT_IN_ROLE_PERMISSIONS } from "./rbac.js";
 import { ssrTenantPermissions } from "./ssr.ts";
 import type { SsrTokenTenant } from "./ssr.ts";
 
 const tenant = (overrides: Partial<SsrTokenTenant> = {}): SsrTokenTenant => ({
-  id: "tenant-1",
+  id: TenantId.fromParam("tn_tenant-1"),
   name: "Acme",
   slug: "acme",
   role: "owner",
@@ -37,7 +38,7 @@ describe("SSR token tenant permissions", () => {
           role: "member",
           roleName: "Custom",
           roleKind: "custom",
-          roleId: "role-1",
+          roleId: RoleId.fromParam("rol_role-1"),
         }),
       ),
     ]).toEqual([]);

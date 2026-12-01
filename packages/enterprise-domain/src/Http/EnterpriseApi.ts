@@ -33,6 +33,7 @@ import { AbmProfileUrlResponse } from "../Apple.js";
 import { AcceptInvitationRequest } from "../Account.js";
 import { AcceptInvitationResponse } from "../Account.js";
 import { ApnsCsrResponse } from "../Credential.js";
+import { ApnsIdentityStatus } from "../Credential.js";
 import { ApnsInfo } from "../Credential.js";
 import { AppleBusinessManagerInfo } from "../Apple.js";
 import { AppleBusinessManagerSyncResponse } from "../Apple.js";
@@ -117,6 +118,7 @@ import { AndroidSyncResponse } from "../Android.js";
 import { EnterpriseAndroidErrors } from "../Errors.js";
 import { EnterpriseAndroidReadErrors } from "../Errors.js";
 import { EnterpriseApnsErrors } from "../Errors.js";
+import { EnterpriseApnsIdentityErrors } from "../Errors.js";
 import { EnterpriseStepUpRequired } from "../Errors.js";
 import { PatchTenantAndroidRequest } from "../Android.js";
 import { EnterpriseAppleReadErrors } from "../Errors.js";
@@ -182,24 +184,32 @@ import { ScimTokensResponse } from "../Scim.js";
 import { SearchResult } from "../Directory.js";
 import { SetDeviceUsersRequest } from "../Directory.js";
 import { SsoConfigResponse } from "../Tenant.js";
+import { TenantAdamIdParam } from "./Params.js";
 import { TenantAutopilotDeviceParam } from "./Params.js";
 import { TenantAutopilotProfileParam } from "./Params.js";
 import { TenantBackupsResponse } from "../Backup.js";
 import { TenantDashboardParam } from "./Params.js";
+import { TenantDeploymentParam } from "./Params.js";
 import { TenantDashboardWidgetParam } from "./Params.js";
 import { TenantDetail } from "../Tenant.js";
 import { TenantDeviceUserParam } from "./Params.js";
 import { TenantEnrollmentInfo } from "../Enrollment.js";
-import { TenantIdParam } from "./Params.js";
+import { TenantApplicationParam } from "./Params.js";
+import { TenantBackupParam } from "./Params.js";
+import { TenantDeviceParam } from "./Params.js";
+import { TenantPolicyParam } from "./Params.js";
 import { TenantImportRequest } from "../Backup.js";
 import { TenantImportResponse } from "../Backup.js";
 import { TenantInvitationParam } from "./Params.js";
 import { TenantInvitationsResponse } from "../Tenant.js";
 import { TenantAccountParam } from "./Params.js";
 import { TenantParam } from "./Params.js";
+import { TenantPolicyApplicationParam } from "./Params.js";
 import { TenantPreRegistrationParam } from "./Params.js";
 import { TenantRoleParam } from "./Params.js";
 import { TenantScepCaInfo } from "../Enrollment.js";
+import { TenantSerialParam } from "./Params.js";
+import { TenantTokenParam } from "./Params.js";
 import { TenantSecuritySettings } from "../Account.js";
 import { TenantWebhookDeliveryParam } from "./Params.js";
 import { TenantWebhookParam } from "./Params.js";
@@ -291,21 +301,21 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
   .add(
     HttpApiEndpoint.post("pinTenantBackup", "/v1/tenants/:tenantId/backups/:id/pin", {
       error: [...EnterpriseBackupWriteErrors, ...EnterpriseStepUpRequired],
-      params: TenantIdParam,
+      params: TenantBackupParam,
       success: BackupRunInfo,
     }),
   )
   .add(
     HttpApiEndpoint.post("unpinTenantBackup", "/v1/tenants/:tenantId/backups/:id/unpin", {
       error: [...EnterpriseBackupWriteErrors, ...EnterpriseStepUpRequired],
-      params: TenantIdParam,
+      params: TenantBackupParam,
       success: BackupRunInfo,
     }),
   )
   .add(
     HttpApiEndpoint.delete("deleteTenantBackup", "/v1/tenants/:tenantId/backups/:id", {
       error: [...EnterpriseBackupWriteErrors, ...EnterpriseStepUpRequired],
-      params: TenantIdParam,
+      params: TenantBackupParam,
       success: OkResponse,
     }),
   )
@@ -545,7 +555,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
   .add(
     HttpApiEndpoint.delete("revokeScimToken", "/v1/tenants/:tenantId/scim-tokens/:tokenId", {
       error: EnterpriseTenantWriteErrors,
-      params: { tenantId: Schema.String, tokenId: Schema.String },
+      params: TenantTokenParam,
       success: OkResponse,
     }),
   )
@@ -945,6 +955,13 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
     }),
   )
   .add(
+    HttpApiEndpoint.get("getApnsIdentity", "/v1/tenants/:tenantId/apns/identity", {
+      error: EnterpriseApnsIdentityErrors,
+      params: TenantParam,
+      success: ApnsIdentityStatus,
+    }),
+  )
+  .add(
     HttpApiEndpoint.get("getApnsCsr", "/v1/tenants/:tenantId/apns/csr", {
       error: EnterpriseApnsErrors,
       params: TenantParam,
@@ -1033,7 +1050,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
   .add(
     HttpApiEndpoint.get("getAbmDevice", "/v1/tenants/:tenantId/abm/devices/:serial", {
       error: EnterpriseAppleReadErrors,
-      params: { tenantId: Schema.String, serial: Schema.String },
+      params: TenantSerialParam,
       success: AbmDeviceInfo,
     }),
   )
@@ -1043,7 +1060,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
       "/v1/tenants/:tenantId/abm/devices/:serial/assign",
       {
         error: EnterpriseAppleWriteErrors,
-        params: { tenantId: Schema.String, serial: Schema.String },
+        params: TenantSerialParam,
         success: AbmAssignDeviceResponse,
       },
     ),
@@ -1054,7 +1071,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
       "/v1/tenants/:tenantId/abm/devices/:serial/profile-url",
       {
         error: EnterpriseAppleWriteErrors,
-        params: { tenantId: Schema.String, serial: Schema.String },
+        params: TenantSerialParam,
         success: AbmProfileUrlResponse,
       },
     ),
@@ -1139,7 +1156,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
   .add(
     HttpApiEndpoint.post("installVppAsset", "/v1/tenants/:tenantId/vpp/assets/:adamId/install", {
       error: EnterpriseAppleWriteErrors,
-      params: { tenantId: Schema.String, adamId: Schema.String },
+      params: TenantAdamIdParam,
       payload: VppInstallRequest,
       success: VppInstallResponse,
     }),
@@ -1147,7 +1164,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
   .add(
     HttpApiEndpoint.post("releaseVppAsset", "/v1/tenants/:tenantId/vpp/assets/:adamId/release", {
       error: EnterpriseAppleWriteErrors,
-      params: { tenantId: Schema.String, adamId: Schema.String },
+      params: TenantAdamIdParam,
       payload: VppReleaseRequest,
       success: VppReleaseResponse,
     }),
@@ -1281,7 +1298,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
   .add(
     HttpApiEndpoint.get("getDevice", "/v1/tenants/:tenantId/devices/:id", {
       error: EnterpriseTenantReadErrors,
-      params: TenantIdParam,
+      params: TenantDeviceParam,
       success: DeviceRow,
     }),
   )
@@ -1291,7 +1308,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
       "/v1/tenants/:tenantId/devices/:id/applications",
       {
         error: EnterpriseTenantReadErrors,
-        params: TenantIdParam,
+        params: TenantDeviceParam,
         success: DeviceApplicationsResponse,
       },
     ),
@@ -1302,14 +1319,14 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
       // restricts the endpoint to owners/admins while still requiring the
       // caller to prove tenant membership.
       error: [...EnterpriseTenantWriteErrors, ...EnterpriseStepUpRequired],
-      params: TenantIdParam,
+      params: TenantDeviceParam,
       success: DeviceRecoveryKeyResponse,
     }),
   )
   .add(
     HttpApiEndpoint.get("getDeviceLocalAdmin", "/v1/tenants/:tenantId/devices/:id/local-admin", {
       error: [...EnterpriseTenantWriteErrors, ...EnterpriseStepUpRequired],
-      params: TenantIdParam,
+      params: TenantDeviceParam,
       success: DeviceLocalAdminResponse,
     }),
   )
@@ -1320,7 +1337,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
       {
         // Same privilege, step-up and audit requirements as the recovery key.
         error: [...EnterpriseTenantWriteErrors, ...EnterpriseStepUpRequired],
-        params: TenantIdParam,
+        params: TenantDeviceParam,
         success: DeviceActivationLockBypassCodeResponse,
       },
     ),
@@ -1331,7 +1348,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
       "/v1/tenants/:tenantId/devices/:id/effective-policy",
       {
         error: EnterpriseTenantReadErrors,
-        params: TenantIdParam,
+        params: TenantDeviceParam,
         success: EffectivePolicyResponse,
       },
     ),
@@ -1393,7 +1410,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
   .add(
     HttpApiEndpoint.patch("patchDevice", "/v1/tenants/:tenantId/devices/:id", {
       error: EnterpriseTenantWriteErrors,
-      params: TenantIdParam,
+      params: TenantDeviceParam,
       payload: PatchDeviceRequest,
       success: OkResponse,
     }),
@@ -1401,7 +1418,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
   .add(
     HttpApiEndpoint.get("listDeviceCommands", "/v1/tenants/:tenantId/devices/:id/commands", {
       error: EnterpriseTenantReadErrors,
-      params: TenantIdParam,
+      params: TenantDeviceParam,
       success: DeviceCommandsResponse,
     }),
   )
@@ -1411,7 +1428,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
       "/v1/tenants/:tenantId/devices/:id/declarations",
       {
         error: EnterpriseTenantReadErrors,
-        params: TenantIdParam,
+        params: TenantDeviceParam,
         success: DeviceDeclarationsResponse,
       },
     ),
@@ -1419,7 +1436,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
   .add(
     HttpApiEndpoint.get("listDeviceAppleUsers", "/v1/tenants/:tenantId/devices/:id/apple-users", {
       error: EnterpriseTenantReadErrors,
-      params: TenantIdParam,
+      params: TenantDeviceParam,
       success: AppleDeviceUsersResponse,
     }),
   )
@@ -1471,21 +1488,21 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
       // Android unenrolment is a Google API call: it can require a step-up
       // grant and can fail because the integration is unavailable.
       error: [...EnterpriseAndroidErrors, ...EnterpriseStepUpRequired],
-      params: TenantIdParam,
+      params: TenantDeviceParam,
       success: OkResponse,
     }),
   )
   .add(
     HttpApiEndpoint.get("getDeviceHealth", "/v1/tenants/:tenantId/devices/:id/health", {
       error: EnterpriseTenantReadErrors,
-      params: TenantIdParam,
+      params: TenantDeviceParam,
       success: DeviceHealthResponse,
     }),
   )
   .add(
     HttpApiEndpoint.get("getDeviceActivity", "/v1/tenants/:tenantId/devices/:id/activity", {
       error: EnterpriseTenantValidatedReadErrors,
-      params: TenantIdParam,
+      params: TenantDeviceParam,
       query: Schema.Struct({
         limit: Schema.optional(Schema.Number),
         /**
@@ -1508,7 +1525,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
       "/v1/tenants/:tenantId/devices/:id/revoke-identity",
       {
         error: EnterpriseTenantWriteErrors,
-        params: TenantIdParam,
+        params: TenantDeviceParam,
         success: DeviceIdentityRevokeResponse,
       },
     ),
@@ -1544,14 +1561,14 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
   .add(
     HttpApiEndpoint.get("getDeviceUsers", "/v1/tenants/:tenantId/devices/:id/users", {
       error: EnterpriseTenantReadErrors,
-      params: TenantIdParam,
+      params: TenantDeviceParam,
       success: DeviceUsersResponse,
     }),
   )
   .add(
     HttpApiEndpoint.put("setDeviceUsers", "/v1/tenants/:tenantId/devices/:id/users", {
       error: EnterpriseTenantWriteErrors,
-      params: TenantIdParam,
+      params: TenantDeviceParam,
       payload: SetDeviceUsersRequest,
       success: DeviceUsersResponse,
     }),
@@ -1559,7 +1576,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
   .add(
     HttpApiEndpoint.get("getPolicyAssignments", "/v1/tenants/:tenantId/policies/:id/assignments", {
       error: EnterpriseTenantReadErrors,
-      params: TenantIdParam,
+      params: TenantPolicyParam,
       success: PolicyAssignmentsResponse,
     }),
   )
@@ -1573,7 +1590,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
   .add(
     HttpApiEndpoint.get("getPolicy", "/v1/tenants/:tenantId/policies/:id", {
       error: EnterpriseTenantReadErrors,
-      params: TenantIdParam,
+      params: TenantPolicyParam,
       success: PolicyRow,
     }),
   )
@@ -1588,7 +1605,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
   .add(
     HttpApiEndpoint.patch("patchPolicy", "/v1/tenants/:tenantId/policies/:id", {
       error: EnterpriseConditionalWriteErrors,
-      params: TenantIdParam,
+      params: TenantPolicyParam,
       payload: PatchPolicyRequest,
       success: OkResponse,
     }),
@@ -1599,7 +1616,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
       "/v1/tenants/:tenantId/policies/:id/applications",
       {
         error: EnterprisePolicyApplicationUploadErrors,
-        params: TenantIdParam,
+        params: TenantPolicyParam,
         payload: UploadPolicyApplicationRequest,
         success: PolicyApplicationObject,
       },
@@ -1611,7 +1628,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
       "/v1/tenants/:tenantId/policies/:id/applications/:sha256",
       {
         error: EnterprisePolicyApplicationDownloadErrors,
-        params: { tenantId: Schema.String, id: Schema.String, sha256: Schema.String },
+        params: TenantPolicyApplicationParam,
         success: DownloadPolicyApplicationResponse,
       },
     ),
@@ -1634,7 +1651,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
   .add(
     HttpApiEndpoint.get("getApplication", "/v1/tenants/:tenantId/applications/:id", {
       error: EnterpriseTenantReadErrors,
-      params: TenantIdParam,
+      params: TenantApplicationParam,
       success: ApplicationNode,
     }),
   )
@@ -1649,7 +1666,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
   .add(
     HttpApiEndpoint.patch("patchApplication", "/v1/tenants/:tenantId/applications/:id", {
       error: EnterpriseConditionalWriteErrors,
-      params: TenantIdParam,
+      params: TenantApplicationParam,
       payload: PatchApplicationRequest,
       success: OkResponse,
     }),
@@ -1668,7 +1685,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
       "/v1/tenants/:tenantId/applications/:id/storefronts",
       {
         error: EnterpriseApplicationErrors,
-        params: TenantIdParam,
+        params: TenantApplicationParam,
         payload: PatchApplicationStorefrontsRequest,
         success: ApplicationStorefrontListResponse,
       },
@@ -1680,7 +1697,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
       "/v1/tenants/:tenantId/applications/:id/storefronts/refresh",
       {
         error: EnterpriseApplicationErrors,
-        params: TenantIdParam,
+        params: TenantApplicationParam,
         payload: RefreshApplicationStorefrontsRequest,
         success: ApplicationStorefrontRefreshResult,
       },
@@ -1692,7 +1709,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
       "/v1/tenants/:tenantId/applications/:id/unlink",
       {
         error: EnterpriseApplicationErrors,
-        params: TenantIdParam,
+        params: TenantApplicationParam,
         payload: UnlinkApplicationRequest,
         success: UnlinkApplicationResult,
       },
@@ -1704,7 +1721,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
       "/v1/tenants/:tenantId/applications/:id/assignments",
       {
         error: EnterpriseTenantWriteErrors,
-        params: TenantIdParam,
+        params: TenantApplicationParam,
         payload: PatchApplicationAssignmentsRequest,
         success: OkResponse,
       },
@@ -1716,7 +1733,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
       "/v1/tenants/:tenantId/policies/:id/assignments",
       {
         error: EnterpriseTenantWriteErrors,
-        params: TenantIdParam,
+        params: TenantPolicyParam,
         payload: PatchPolicyAssignmentsRequest,
         success: OkResponse,
       },
@@ -1725,7 +1742,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
   .add(
     HttpApiEndpoint.get("listPolicyDeployments", "/v1/tenants/:tenantId/policies/:id/deployments", {
       error: EnterpriseTenantReadErrors,
-      params: TenantIdParam,
+      params: TenantPolicyParam,
       success: PolicyDeploymentsResponse,
     }),
   )
@@ -1735,11 +1752,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
       "/v1/tenants/:tenantId/policies/:id/deployments/:deploymentId/rollback",
       {
         error: EnterpriseTenantWriteErrors,
-        params: {
-          tenantId: Schema.String,
-          id: Schema.String,
-          deploymentId: Schema.String,
-        },
+        params: TenantDeploymentParam,
         success: OkResponse,
       },
     ),
@@ -1755,7 +1768,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
   .add(
     HttpApiEndpoint.post("duplicatePolicy", "/v1/tenants/:tenantId/policies/:id/duplicate", {
       error: EnterpriseTenantWriteErrors,
-      params: TenantIdParam,
+      params: TenantPolicyParam,
       payload: DuplicateRequest,
       success: IdResponse,
     }),

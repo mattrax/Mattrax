@@ -4,6 +4,7 @@ import { CliSecureFileStore } from "./secureFileStore.ts";
 import { CliFailure } from "./failure.ts";
 
 export { CliFailure } from "./failure.ts";
+export { redactSecrets, redactToken } from "./redact.ts";
 
 export const DEFAULT_ORIGIN = "https://e.mattrax.app";
 
@@ -122,22 +123,6 @@ export const normalizeOrigin = (raw: string): Effect.Effect<string, CliFailure> 
 
     return `${parsed.origin}${pathname}`;
   });
-
-export const redactToken = (token: string | undefined): string => {
-  if (!token) return "(none)";
-
-  const suffix = token.slice(-4);
-
-  return token.startsWith("mtx_") ? `mtx_…${suffix}` : `…${suffix}`;
-};
-
-/**
- * Scrub tokens from server messages and unexpected exceptions. The CLI never
- * prints the raw token it was given, but upstream errors sometimes echo the
- * request they rejected.
- */
-export const redactSecrets = (text: string): string =>
-  text.replaceAll(/mtx_[A-Za-z0-9_-]{6,}/gu, (match) => redactToken(match));
 
 const parseJson = (text: string, label: string): Effect.Effect<Schema.Json, CliFailure> =>
   Effect.try({

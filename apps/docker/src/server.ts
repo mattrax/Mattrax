@@ -1,14 +1,18 @@
 import { createServer } from "node:http";
-import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { Effect, Exit, Scope } from "effect";
+import { DAILY_CRON, HOURLY_CRON } from "@mattrax/cloud-services";
+import { Cause, Effect, Exit, Scope } from "effect";
 import { createBackgroundTasks } from "./backgroundTasks.js";
 import { runtimeConfigFromEnv } from "./config.js";
+import { createCronLock } from "./cronLock.js";
 import { startCronScheduler } from "./cron.js";
 import { migrate } from "./migrate.js";
 import { makeApiHttpHandler } from "./httpBridge.js";
-import type { ApiRuntime, RuntimeContext } from "./httpBridge.js";
+import { createRequestListener, isApiPath } from "./serverHandler.js";
+import type { RuntimeContext } from "./runtimeBundle.js";
+import { decodeApiRuntime, decodeWebRuntime } from "./runtimeBundle.js";
+import { SHUTDOWN_DEADLINE_MS, SHUTDOWN_FORCE_EXIT_MS, shutdown } from "./shutdown.js";
 
 /**
  * Self-hosted Node runtime.
@@ -19,22 +23,20 @@ import type { ApiRuntime, RuntimeContext } from "./httpBridge.js";
  * platform cron trigger.
  */
 
-type WebRuntime = {
-  listener: (request: IncomingMessage, response: ServerResponse) => void;
-};
-
 // Validate host and database configuration before importing the API bundle or
 // running migrations. Invalid values fail the container immediately.
 const config = runtimeConfigFromEnv(process.env);
-const { host, port, origin, databaseUrl, skipMigrations } = config;
+const { host, port, origin, databaseUrl, skipMigrations, edge } = config;
 const root = path.resolve(import.meta.dirname, "..");
 
-// SAFETY: the staged layout places the two bundles at these paths and each
-// exports the shape declared above.
-const api = (await import(pathToFileURL(path.join(root, "api/node.js")).href)) as ApiRuntime;
+// The bundle paths come from the staged layout, so the module namespaces are
+// decoded rather than asserted: a stale or incomplete artifact fails here,
+// before the process starts listening or schedules cron work.
+const api = decodeApiRuntime(await import(pathToFileURL(path.join(root, "api/node.js")).href));
 
-// SAFETY: same staged layout; the dashboard host exports `listener`.
-const web = (await import(pathToFileURL(path.join(root, "web/server/node.js")).href)) as WebRuntime;
+const web = decodeWebRuntime(
+  await import(pathToFileURL(path.join(root, "web/server/node.js")).href),
+);
 
 const backgroundTasks = createBackgroundTasks();
 const context: RuntimeContext = {
@@ -43,60 +45,67 @@ const context: RuntimeContext = {
   signal: backgroundTasks.signal,
 };
 
-const apiPath = (pathname: string): boolean =>
-  pathname === "/api" ||
-  pathname.startsWith("/api/") ||
-  pathname === "/mdm" ||
-  pathname.startsWith("/mdm/") ||
-  pathname === "/scim" ||
-  pathname.startsWith("/scim/");
-
 // A single Effect scope owns every API request fiber. NodeHttpServer handles
 // streaming, client disconnects and post-header failures without allowing this
 // bridge to append a second error body.
 const requestScope = await Effect.runPromise(Scope.make());
 const apiHandler = await Effect.runPromise(makeApiHttpHandler(api, context, requestScope));
 
-const server = createServer((request, response) => {
-  const pathname = new URL(request.url ?? "/", origin).pathname;
-
-  if (!apiPath(pathname)) {
-    web.listener(request, response);
-
-    return;
-  }
-
-  apiHandler(request, response);
-});
+const server = createServer(
+  createRequestListener({
+    origin: new URL(origin),
+    edge,
+    apiPath: isApiPath,
+    api: apiHandler,
+    web: (request, response) => web.listener(request, response),
+  }),
+);
 
 if (!skipMigrations)
   await migrate({ databaseUrl, migrationsDirectory: path.join(root, "migrations") });
 
-/**
- * The same expressions `cloudflare.config.ts` declares: daily maintenance at
- * 03:17 and the hourly outbox/Entra/certificate sweep at minute 47.
- */
+// The Worker deployment declares the same triggers from these constants, so a
+// schedule change cannot leave the two hosts firing on different minutes.
+//
+// Railway can restart or (mis)scale the service. A MySQL advisory lock makes
+// one process win each tick; the others log a skip and do no work. The lock is
+// held until this tick's waitUntil work finishes, so a slow backup cannot
+// overlap the next instance's copy.
+const cronLock = createCronLock({
+  databaseUrl,
+  origin,
+  log: (message) => console.log(message),
+});
 const stopCron = startCronScheduler({
-  expressions: ["17 3 * * *", "47 * * * *"],
-  trigger: async (cron) => {
-    // Only work registered by this tick may hold the overlap guard. Request
-    // analytics and other process-wide work stay in the shutdown collector.
-    const tickTasks = backgroundTasks.fork();
+  expressions: [DAILY_CRON, HOURLY_CRON],
+  trigger: (cron) =>
+    cronLock
+      .run(
+        Effect.gen(function* () {
+          // Only work registered by this tick may hold the overlap guard.
+          // Request analytics and other process-wide work stay in the shutdown
+          // collector.
+          const tickTasks = backgroundTasks.fork();
 
-    await api.scheduled(
-      // SAFETY: `ScheduledController` only requires the cron expression and
-      // schedule time for these handlers; `noRetry` is a no-op in-process.
-      {
-        cron,
-        scheduledTime: Date.now(),
-        noRetry: () => {},
-      },
-      { ...context, waitUntil: tickTasks.waitUntil, signal: tickTasks.signal },
-    );
-    // scheduled returns after registering Workers waitUntil work. Keep the
-    // scheduler's running guard set until this tick's jobs actually finish.
-    await tickTasks.idle();
-  },
+          yield* Effect.promise(() =>
+            api.scheduled(
+              // SAFETY: `ScheduledController` only requires the cron expression
+              // and schedule time for these handlers; `noRetry` is a no-op
+              // in-process.
+              {
+                cron,
+                scheduledTime: Date.now(),
+                noRetry: () => {},
+              },
+              { ...context, waitUntil: tickTasks.waitUntil, signal: tickTasks.signal },
+            ),
+          );
+          // scheduled returns after registering Workers waitUntil work. Keep
+          // the scheduler's running guard set until this tick's jobs finish.
+          yield* tickTasks.idle();
+        }),
+      )
+      .pipe(Effect.asVoid),
   log: (message) => console.log(message),
 });
 
@@ -104,35 +113,72 @@ server.listen(port, host, () => {
   console.log(`mattrax self-host: listening on http://${host}:${port}`);
 });
 
-const shutdown = async (signal: string): Promise<void> => {
-  console.log(`mattrax self-host: ${signal} received, shutting down`);
+let shuttingDown = false;
 
-  stopCron();
-  const deadline = Date.now() + 10_000;
+/**
+ * Run the graceful path. The force timer is a hard cap strictly above the
+ * graceful deadline: if it fires, the shutdown did not finish, so the process
+ * must not report success. Both the scope close and the shutdown promise
+ * itself are observed, so a failed or hanging close can never become an
+ * unhandled rejection.
+ */
+const shutdownOnSignal = (signal: string): void => {
+  if (shuttingDown) return;
+  shuttingDown = true;
+
   const forceExit = setTimeout(() => {
-    void Effect.runPromise(Scope.close(requestScope, Exit.void)).finally(() => process.exit(0));
-  }, 10_000);
+    console.error("mattrax self-host: shutdown exceeded its deadline; forcing exit");
+    // Nothing is left to drain. Drop hung requests and keep-alive sockets so
+    // the process can exit, then report the failed shutdown.
+    server.closeAllConnections();
+    void Effect.runPromise(Scope.close(requestScope, Exit.void))
+      .catch((error: unknown) =>
+        console.error("mattrax self-host: closing the request scope failed", error),
+      )
+      .finally(() => process.exit(1));
+  }, SHUTDOWN_FORCE_EXIT_MS);
   forceExit.unref();
-  const serverClosed = new Promise<void>((resolve) => {
-    server.close(() => {
-      resolve();
-    });
-  });
-  const remaining = () => Math.max(0, deadline - Date.now());
-  const results = await Promise.all([
-    serverClosed,
-    backgroundTasks.drain(remaining()),
-    api.backgroundTasks?.drain(remaining()),
-    stopCron.idle(),
-  ]);
 
-  if (results.some((result) => result === "interrupted"))
-    console.warn("mattrax self-host: background work exceeded the shutdown deadline");
+  // Completed requests may be holding keep-alive sockets; close them so
+  // `server.close()` does not wait for them until the deadline.
+  server.closeIdleConnections();
 
-  await Effect.runPromise(Scope.close(requestScope, Exit.void));
-  clearTimeout(forceExit);
-  process.exit(0);
+  // The API bundle reports its collectors with Promise-based Workers shapes;
+  // adapt them once so shutdown composes a single Effect.
+  const apiBackgroundTasks = api.backgroundTasks
+    ? {
+        drain: (deadlineMs: number) => Effect.promise(() => api.backgroundTasks!.drain(deadlineMs)),
+      }
+    : undefined;
+
+  void Effect.runPromise(
+    shutdown({
+      signal,
+      serverClosed: Effect.callback<void>((resume) => {
+        server.close(() => resume(Effect.void));
+      }),
+      requestScope,
+      backgroundTasks,
+      apiBackgroundTasks,
+      stopCron,
+      deadlineMs: SHUTDOWN_DEADLINE_MS,
+    }).pipe(
+      Effect.tap((code) =>
+        Effect.sync(() => {
+          clearTimeout(forceExit);
+          process.exit(code);
+        }),
+      ),
+      Effect.catchCause((cause) =>
+        Effect.sync(() => {
+          console.error("mattrax self-host: shutdown failed", Cause.squash(cause));
+          clearTimeout(forceExit);
+          process.exit(1);
+        }),
+      ),
+    ),
+  );
 };
 
 for (const signal of ["SIGTERM", "SIGINT"] as const)
-  process.once(signal, () => void shutdown(signal));
+  process.once(signal, () => shutdownOnSignal(signal));

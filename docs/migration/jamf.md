@@ -21,8 +21,8 @@ serial,name,asset_tag,group,notes
 C02XXXXXXX,Reception Mac,AST-1042,Macs,Front desk
 ```
 
-Import in **Devices → Import CSV**. Apple `Authenticate` consumes the row by serial and
-applies the name, asset tag, notes and group.
+Import under **Settings → Enrollment → Pre-registered devices → Import CSV**. Apple
+`Authenticate` consumes the row by serial and applies the name, asset tag, notes and group.
 
 If a device already exists in Mattrax with the same serial, the pre-registration updates
 it.

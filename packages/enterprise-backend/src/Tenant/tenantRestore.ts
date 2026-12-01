@@ -1,3 +1,4 @@
+import { ApplicationId, AuditId, DeploymentId, EnrollmentId, GroupId, InstallerId, PolicyId, PreRegistrationId, UserId } from "@mattrax/crypto";
 import { Data, Effect, Option, Schema } from "effect";
 import { eq, inArray } from "drizzle-orm";
 import {
@@ -16,7 +17,7 @@ import {
 import type { TenantExportGroup } from "@mattrax/enterprise-domain";
 import { syncDirectoryGroupsForTenant, syncGroupInheritance } from "@mattrax/mdm-core";
 import { validateConfiguration } from "@mattrax/mdm-apple";
-import { schema } from "@mattrax/enterprise-core";
+import { R2, schema } from "@mattrax/enterprise-core";
 import { loadTenantEscrowKey } from "../Device/fdeEscrow.ts";
 import { readTenantBackup, runTenantBackup } from "./backup.ts";
 import type { BackupActionError, BackupActor } from "./backup.ts";
@@ -107,6 +108,12 @@ export type TenantRestoreResult = {
   /** Uploaded applications whose object bytes could not be re-linked. */
   readonly applicationsWithoutFiles: number;
 };
+
+/**
+ * A restore result without a stored backup id. Uploaded bundles have no row in
+ * the backup history, so they report the same result minus {@link backupId}.
+ */
+export type TenantBundleRestoreResult = Omit<TenantRestoreResult, "backupId">;
 
 type ParsedBundle = {
   name: string;
@@ -708,7 +715,6 @@ export const parseTenantRestoreBundle = (
     ),
   );
 
-const newId = () => crypto.randomUUID().replaceAll("-", "").slice(0, 24);
 
 const hashJson = (value: Schema.Json) =>
   Effect.promise(() =>
@@ -868,7 +874,7 @@ export const applyTenantBundle = (
       const policyIdByKey = new Map<string, string>();
 
       for (const policy of bundle.policies) {
-        const policyId = newId();
+        const policyId = PolicyId.make();
         policyIdByKey.set(policy.key, policyId);
         yield* tx.insert(schema.policy).values({
           id: policyId,
@@ -897,7 +903,7 @@ export const applyTenantBundle = (
         }
 
         yield* tx.insert(schema.policyDeployment).values({
-          id: newId(),
+          id: DeploymentId.make(),
           organizationId: organization.id,
           policyId,
           version: 1,
@@ -918,7 +924,7 @@ export const applyTenantBundle = (
 
       // Ids are generated up front so a rule can reference a group that is
       // inserted later in the same backup.
-      for (const group of bundle.groups) groupIdByKey.set(group.key, newId());
+      for (const group of bundle.groups) groupIdByKey.set(group.key, GroupId.make());
 
       for (const group of bundle.groups) {
         const groupId = groupIdByKey.get(group.key)!;
@@ -1013,7 +1019,7 @@ export const applyTenantBundle = (
       }
 
       for (const user of directoryUsersToCreate.values()) {
-        const id = newId();
+        const id = UserId.make();
         yield* tx.insert(schema.user).values({
           id,
           organizationId: organization.id,
@@ -1238,7 +1244,7 @@ export const applyTenantBundle = (
       let applicationsWithoutFiles = 0;
 
       for (const application of bundle.applications) {
-        const applicationId = newId();
+        const applicationId = ApplicationId.make();
         applicationIdByKey.set(application.key, applicationId);
 
         // A bundle can only reference objects this tenant owns. Restore and
@@ -1309,7 +1315,7 @@ export const applyTenantBundle = (
           if (installer.source === "upload" && installerR2Key === null) missingObject = true;
 
           yield* tx.insert(schema.applicationInstaller).values({
-            id: newId(),
+            id: InstallerId.make(),
             organizationId: organization.id,
             applicationId,
             platform: installer.platform,
@@ -1442,7 +1448,7 @@ export const applyTenantBundle = (
         if (row.consumedDeviceKey && !consumedDeviceId) continue;
 
         yield* tx.insert(schema.devicePreRegistration).values({
-          id: newId(),
+          id: PreRegistrationId.make(),
           organizationId: organization.id,
           serial: row.serial,
           name: row.name,
@@ -1473,7 +1479,7 @@ export const applyTenantBundle = (
             .where(eq(schema.enterpriseEnrollment.organizationId, organization.id));
         else
           yield* tx.insert(schema.enterpriseEnrollment).values({
-            id: organization.id,
+            id: EnrollmentId.make(),
             organizationId: organization.id,
             ...value,
             createdAt: timestamp,
@@ -1529,29 +1535,21 @@ const applyBundle = (
   timestamp: Date,
 ) => db.transaction((tx) => applyTenantBundle(tx, organization, bundle, actor, timestamp));
 
+type RestoreSource =
+  | { readonly kind: "backup"; readonly backupId: string }
+  | { readonly kind: "upload"; readonly exportedAt?: string };
+
 /**
- * Restore one backup into its own tenant. A pinned snapshot is taken first so
- * the operator can restore the pre-restore state if the bundle turns out to be
- * the wrong one. The restore itself is a single transaction.
+ * Parse a bundle with the target tenant's escrow key. Validation happens
+ * before any approval request and before the pre-restore snapshot, so a
+ * malformed or incompatible file cannot consume an approval or write anything.
  */
-export const restoreTenantFromBackup = (
+const parseBundleForTenant = (
   db: EnterpriseDb,
-  storage: Parameters<typeof runTenantBackup>[1],
   organization: EnterpriseOrganization,
-  options: {
-    readonly backupId: string;
-    readonly actor: BackupActor;
-    readonly now?: Date;
-    /** The operator must retype the tenant slug; ids cannot be restored blind. */
-    readonly confirm: string;
-  },
-): Effect.Effect<TenantRestoreResult, BackupActionError | TenantRestoreError, never> =>
+  text: string,
+): Effect.Effect<ParsedBundle, TenantRestoreError, never> =>
   Effect.gen(function* () {
-    if (options.confirm !== organization.slug)
-      return yield* Effect.fail(invalid("Type the tenant slug to confirm this restore"));
-
-    const loaded = yield* readTenantBackup(db, storage, organization.id, options.backupId);
-
     // Restoring into the same tenant keeps its escrow key, so a policy that
     // escrows FileVault keys must validate against that key rather than the
     // "new tenant" null used by import.
@@ -1559,13 +1557,48 @@ export const restoreTenantFromBackup = (
       Effect.catch(() => Effect.succeed(undefined)),
     );
 
-    const bundle = yield* parseTenantRestoreBundle(loaded.text, {
+    return yield* parseTenantRestoreBundle(text, {
       escrowCertificateFingerprintSha256: escrowKey?.certificateFingerprintSha256 ?? null,
     });
+  });
+
+/**
+ * Validate an uploaded bundle for this tenant without writing anything. Used
+ * before an approval is requested and by the restore preview.
+ */
+export const validateTenantRestoreBundle = (
+  db: EnterpriseDb,
+  organization: EnterpriseOrganization,
+  bundle: TenantImportRequest,
+): Effect.Effect<void, TenantRestoreError, never> =>
+  Effect.asVoid(parseBundleForTenant(db, organization, JSON.stringify(bundle)));
+
+/**
+ * Restore one decoded bundle into its own tenant. A pinned snapshot is taken
+ * first so the operator can restore the pre-restore state if the bundle turns
+ * out to be the wrong one. The restore itself is a single transaction.
+ */
+const restoreTenantFromText = (
+  db: EnterpriseDb,
+  organization: EnterpriseOrganization,
+  options: {
+    readonly text: string;
+    readonly source: RestoreSource;
+    readonly actor: BackupActor;
+    readonly now?: Date;
+    /** The operator must retype the tenant slug; ids cannot be restored blind. */
+    readonly confirm: string;
+  },
+): Effect.Effect<TenantBundleRestoreResult, BackupActionError | TenantRestoreError, R2> =>
+  Effect.gen(function* () {
+    if (options.confirm !== organization.slug)
+      return yield* Effect.fail(invalid("Type the tenant slug to confirm this restore"));
+
+    const bundle = yield* parseBundleForTenant(db, organization, options.text);
 
     const timestamp = options.now ?? new Date();
 
-    const snapshot = yield* runTenantBackup(db, storage, organization.id, "manual", {
+    const snapshot = yield* runTenantBackup(db, organization.id, "manual", {
       retention: "pinned",
       actor: options.actor,
       now: timestamp,
@@ -1608,7 +1641,7 @@ export const restoreTenantFromBackup = (
 
     yield* Effect.gen(function* () {
       yield* db.insert(schema.auditLog).values({
-        id: newId(),
+        id: AuditId.make(),
         organizationId: organization.id,
         actorAccountId: options.actor.accountId,
         actorEmail: options.actor.email,
@@ -1616,7 +1649,12 @@ export const restoreTenantFromBackup = (
         targetType: "tenant",
         targetId: organization.id,
         metadata: {
-          backupId: options.backupId,
+          ...(options.source.kind === "backup"
+            ? { backupId: options.source.backupId }
+            : {
+                source: "upload",
+                exportedAt: options.source.exportedAt?.slice(0, 40) ?? null,
+              }),
           preRestoreBackupId: snapshot.id,
           counts: applied.counts,
           skipped: {
@@ -1643,7 +1681,6 @@ export const restoreTenantFromBackup = (
     );
 
     return {
-      backupId: options.backupId,
       preRestoreBackupId: snapshot.id,
       restoredAt: timestamp.toISOString(),
       counts: applied.counts,
@@ -1657,4 +1694,59 @@ export const restoreTenantFromBackup = (
       },
       applicationsWithoutFiles: applied.applicationsWithoutFiles,
     };
+  });
+
+/** Restore a stored backup run after re-reading its object. */
+export const restoreTenantFromBackup = (
+  db: EnterpriseDb,
+  organization: EnterpriseOrganization,
+  options: {
+    readonly backupId: string;
+    readonly actor: BackupActor;
+    readonly now?: Date;
+    /** The operator must retype the tenant slug; ids cannot be restored blind. */
+    readonly confirm: string;
+  },
+): Effect.Effect<TenantRestoreResult, BackupActionError | TenantRestoreError, R2> =>
+  Effect.gen(function* () {
+    if (options.confirm !== organization.slug)
+      return yield* Effect.fail(invalid("Type the tenant slug to confirm this restore"));
+
+    const loaded = yield* readTenantBackup(db, organization.id, options.backupId);
+    const restored = yield* restoreTenantFromText(db, organization, {
+      text: loaded.text,
+      source: { kind: "backup", backupId: options.backupId },
+      actor: options.actor,
+      ...(options.now === undefined ? {} : { now: options.now }),
+      confirm: options.confirm,
+    });
+
+    return { backupId: options.backupId, ...restored };
+  });
+
+/**
+ * Restore an uploaded bundle into this tenant. The file may be a downloaded
+ * backup or a tenant export from another deployment, so the bundle parser
+ * validates its version and shape before the snapshot or any write happens.
+ */
+export const restoreTenantFromUploadedBundle = (
+  db: EnterpriseDb,
+  organization: EnterpriseOrganization,
+  options: {
+    readonly bundle: TenantImportRequest;
+    readonly actor: BackupActor;
+    readonly now?: Date;
+    /** The operator must retype the tenant slug; ids cannot be restored blind. */
+    readonly confirm: string;
+  },
+): Effect.Effect<TenantBundleRestoreResult, BackupActionError | TenantRestoreError, R2> =>
+  restoreTenantFromText(db, organization, {
+    text: JSON.stringify(options.bundle),
+    source: {
+      kind: "upload",
+      ...(options.bundle.exportedAt === undefined ? {} : { exportedAt: options.bundle.exportedAt }),
+    },
+    actor: options.actor,
+    ...(options.now === undefined ? {} : { now: options.now }),
+    confirm: options.confirm,
   });

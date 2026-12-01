@@ -11,6 +11,12 @@
 
 FROM node:26-bookworm-slim AS build
 
+# The release workflow passes the git tag (1.4.0). Both the API bundle and the
+# dashboard read this, and the runtime stage keeps it so `GET /api/version`
+# reports what the image actually is. A local build keeps the package version.
+ARG MATTRAX_VERSION=
+ENV MATTRAX_VERSION=${MATTRAX_VERSION}
+
 # Node validates the system trust store when it starts, even for a build.
 # binutils strips debug symbols from the Node binary that reaches the runtime;
 # it stays in this stage.
@@ -31,7 +37,7 @@ RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store pnpm install --frozen-lo
 # Prebuild every entry point. Nothing is bundled or transpiled at boot. The docs
 # are built into the dashboard's client assets so a self-hosted install serves
 # the same `/docs/` surface (and sitemap) as the hosted deployment.
-RUN pnpm doc:build && pnpm docker build:api \
+RUN pnpm doc:build && pnpm docker build:api && pnpm docker build:server \
     && pnpm --filter @mattrax/web build:selfhost
 
 # Collect the API bundle, dashboard server/client and migrations, dropping
@@ -46,7 +52,8 @@ RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
     pnpm --filter @mattrax/docker deploy --prod --legacy \
       --config.allow-unused-patches=true /out/selfhost \
     && node apps/docker/scripts/prune-node-modules.mjs /out/selfhost/node_modules \
-    && rm -rf /out/selfhost/node_modules/.pnpm/@types+node@* \
+    && rm -rf /out/selfhost/src /out/selfhost/scripts \
+      /out/selfhost/node_modules/.pnpm/@types+node@* \
       /out/selfhost/node_modules/.pnpm/undici-types@* \
     && find /out/selfhost/node_modules -xtype l -delete
 
@@ -74,6 +81,11 @@ RUN mkdir -p /out/etc /out/data /out/home/node \
 # the image and leaves nothing to run arbitrary installs with if the process is
 # compromised. Node comes from the build stage so it can be stripped.
 FROM gcr.io/distroless/cc-debian12:nonroot AS runtime
+
+# Carry the release version into the running container. It is a label-value
+# display only; nothing in the update check trusts it over the git tag.
+ARG MATTRAX_VERSION=
+ENV MATTRAX_VERSION=${MATTRAX_VERSION}
 
 # Static OCI metadata so `docker inspect` and registry UIs describe the image
 # without relying on the build command. The release workflow adds the version,
@@ -106,6 +118,7 @@ COPY --from=build /usr/lib/*-linux-gnu/libatomic.so.1* /usr/lib/node-libs/
 WORKDIR /app
 
 COPY --from=build --chown=1000:1000 /out/selfhost/ ./
+COPY --from=build --chown=1000:1000 /out/server/ ./server/
 COPY --from=build --chown=1000:1000 /out/api/ ./api/
 COPY --from=build --chown=1000:1000 /out/web/ ./web/
 COPY --from=build --chown=1000:1000 /out/migrations/ ./migrations/
@@ -124,4 +137,4 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=25s --retries=3 \
   CMD ["/usr/local/bin/node", "-e", "fetch('http://127.0.0.1:'+(process.env.PORT||8080)+'/api/health').then((response)=>process.exit(response.ok?0:1)).catch(()=>process.exit(1))"]
 
 ENTRYPOINT ["/usr/local/bin/node"]
-CMD ["src/server.ts"]
+CMD ["server/server.js"]

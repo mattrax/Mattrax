@@ -1,3 +1,4 @@
+import { DeviceId, ExecutionId, FleetMigrationId, GroupId, MigrationEntryId } from "@mattrax/crypto";
 import { Schema } from "effect";
 import { NullableString } from "./Errors.js";
 
@@ -540,8 +541,8 @@ export const migrationUnenrolDeploymentHint = (source: FleetMigrationSource): st
 
 // --- Enrolment handoff -----------------------------------------------------
 
-export const migrationEnrollmentUrl = (origin: string, organizationId: string): string =>
-  `${origin.replace(/\/+$/, "")}/enroll/${encodeURIComponent(organizationId)}`;
+export const migrationEnrollmentUrl = (origin: string, enrollmentId: string): string =>
+  `${origin.replace(/\/+$/, "")}/enroll/${encodeURIComponent(enrollmentId)}`;
 
 /** The per-platform enrolment instructions included in the export. */
 export type MigrationEnrolmentGuide = {
@@ -557,9 +558,10 @@ export type MigrationEnrolmentGuide = {
 export const migrationEnrolmentGuide = (input: {
   readonly platform: FleetMigrationPlatform;
   readonly origin: string;
-  readonly organizationId: string;
+  /** The `enterprise_enrollment` row id, never the tenant id. */
+  readonly enrollmentId: string;
 }): MigrationEnrolmentGuide => {
-  const enrollmentUrl = migrationEnrollmentUrl(input.origin, input.organizationId);
+  const enrollmentUrl = migrationEnrollmentUrl(input.origin, input.enrollmentId);
 
   switch (input.platform) {
     case "apple":
@@ -567,7 +569,7 @@ export const migrationEnrolmentGuide = (input: {
         platform: "apple",
         enrollmentUrl,
         label: "Apple enrolment URL",
-        profileUrl: `${input.origin.replace(/\/+$/, "")}/api/v1/enrollment/${encodeURIComponent(input.organizationId)}/apple.mobileconfig`,
+        profileUrl: `${input.origin.replace(/\/+$/, "")}/api/v1/enrollment/${encodeURIComponent(input.enrollmentId)}/apple.mobileconfig`,
         steps: [
           `Open ${enrollmentUrl} in Safari on the Mac, iPhone or iPad.`,
           "Download the enrolment profile and install it in System Settings → General → Device Management.",
@@ -619,11 +621,11 @@ export const FleetMigrationCounts = Schema.Struct({
 export type FleetMigrationCounts = typeof FleetMigrationCounts.Type;
 
 export const FleetMigrationSummary = Schema.Struct({
-  id: Schema.String,
+  id: FleetMigrationId.schema,
   name: Schema.String,
   sourceMdm: FleetMigrationSource,
   platforms: Schema.Array(FleetMigrationPlatform),
-  groupId: Schema.optional(NullableString),
+  groupId: Schema.optional(Schema.NullOr(GroupId.schema)),
   groupName: Schema.optional(NullableString),
   stuckAfterDays: Schema.Number,
   counts: FleetMigrationCounts,
@@ -634,14 +636,14 @@ export const FleetMigrationSummary = Schema.Struct({
 export type FleetMigrationSummary = typeof FleetMigrationSummary.Type;
 
 export const FleetMigrationEntry = Schema.Struct({
-  id: Schema.String,
-  migrationId: Schema.String,
+  id: MigrationEntryId.schema,
+  migrationId: FleetMigrationId.schema,
   serial: Schema.String,
   platform: FleetMigrationPlatform,
   status: FleetMigrationEntryStatus,
-  deviceId: Schema.optional(NullableString),
+  deviceId: Schema.optional(Schema.NullOr(DeviceId.schema)),
   deviceName: Schema.optional(NullableString),
-  executionId: Schema.optional(NullableString),
+  executionId: Schema.optional(Schema.NullOr(ExecutionId.schema)),
   unenrolIssuedAt: Schema.optional(NullableString),
   awaitingEnrolmentAt: Schema.optional(NullableString),
   enrolledAt: Schema.optional(NullableString),
@@ -696,7 +698,7 @@ export const CreateFleetMigrationRequest = Schema.Struct({
   sourceMdm: FleetMigrationSource,
   platforms: Schema.Array(FleetMigrationPlatform),
   /** Seed from an existing device group's serials, when no explicit list is given. */
-  groupId: Schema.optional(NullableString),
+  groupId: Schema.optional(Schema.NullOr(GroupId.schema)),
   /**
    * Explicit serials, for devices the incumbent manages and Mattrax cannot see.
    * A serial with no matching device takes the first target platform, because
@@ -709,7 +711,7 @@ export const CreateFleetMigrationRequest = Schema.Struct({
 export type CreateFleetMigrationRequest = typeof CreateFleetMigrationRequest.Type;
 
 export const CreateFleetMigrationResponse = Schema.Struct({
-  id: Schema.String,
+  id: FleetMigrationId.schema,
   /** Serials added to the cohort. */
   added: Schema.Number,
   /** Serials dropped because the cohort already contained them. */
@@ -722,7 +724,7 @@ export type CreateFleetMigrationResponse = typeof CreateFleetMigrationResponse.T
 
 export const IssueFleetMigrationUnenrolRequest = Schema.Struct({
   /** Defaults to the whole cohort, newest-first within the batch bound. */
-  entryIds: Schema.optional(Schema.Array(Schema.String)),
+  entryIds: Schema.optional(Schema.Array(MigrationEntryId.schema)),
   limit: Schema.optional(Schema.Number),
   /**
    * Required when a targeted device is currently enrolled in Mattrax: removing
@@ -734,12 +736,12 @@ export const IssueFleetMigrationUnenrolRequest = Schema.Struct({
 export type IssueFleetMigrationUnenrolRequest = typeof IssueFleetMigrationUnenrolRequest.Type;
 
 export const FleetMigrationUnenrolResult = Schema.Struct({
-  entryId: Schema.String,
+  entryId: MigrationEntryId.schema,
   serial: Schema.String,
   platform: FleetMigrationPlatform,
   status: FleetMigrationEntryStatus,
   delivery: Schema.Literals(["script", "manual"]),
-  executionId: Schema.optional(NullableString),
+  executionId: Schema.optional(Schema.NullOr(ExecutionId.schema)),
   instructions: Schema.String,
   skippedReason: Schema.optional(NullableString),
 });

@@ -16,6 +16,10 @@ export default {
   jsPlugins: [
     "@shadcn/lint",
     {
+      name: "testing",
+      specifier: fileURLToPath(new URL("./packages/config/testing/plugin.ts", import.meta.url)),
+    },
+    {
       name: "design-system",
       specifier: fileURLToPath(
         new URL("./packages/config/design-system/plugin.ts", import.meta.url),
@@ -38,8 +42,7 @@ export default {
     "design-system/no-boolean-variants": "error",
     "design-system/no-cross-surface-imports": "error",
     "design-system/no-deprecated": "error",
-    // The web app intentionally keeps thin shims that mirror shared primitive names.
-    "design-system/no-duplicate-primitives": ["error", { allow: ["badge", "button", "card", "dialog", "icons", "input", "passwordinput", "primitives", "sheet", "table", "tooltip"] }],
+    "design-system/no-duplicate-primitives": "error",
     "design-system/no-important": "error",
     "design-system/no-inline-style": "error",
     "design-system/no-raw-values": "error",
@@ -69,6 +72,22 @@ export default {
   },
   overrides: [
     ...(config.overrides ?? []),
+    {
+      // Dependencies belong in the Effect service graph. Test doubles are
+      // local recorders or injected layers, so there is no grandfathered set.
+      files: ["**/*.test.ts", "**/*.test.tsx", "**/tests/**/*.{ts,tsx}"],
+      rules: {
+        "testing/no-vitest-mocking": [
+          "error",
+          {
+            // Zero tolerance: test doubles are local recorders or injected
+            // Effect layers, never replacements for imported modules.
+            baseline: {},
+            fn: true,
+          },
+        ],
+      },
+    },
     {
       // The docs theme is plain CSS driven by Rspress, not Tailwind. Utility
       // classes there are Rspress hooks Tailwind cannot see, and the theme

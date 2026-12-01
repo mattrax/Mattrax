@@ -1,9 +1,9 @@
 import { expect, test } from "@playwright/test";
-import { api, bootstrapTenant, gotoHydrated } from "./helpers";
+import { api, bootstrapSession, gotoHydrated } from "./helpers";
 
 test.describe("groups and policies", () => {
   test("creates, edits, duplicates, and deletes a group", async ({ page }) => {
-    const tenant = await bootstrapTenant(page, "CRUD Tenant");
+    const { tenant } = await bootstrapSession(page, "CRUD Tenant");
     await page.goto(`/t/${tenant.id}/groups`);
     await page
       .getByRole("link", { name: /create group/i })
@@ -17,13 +17,30 @@ test.describe("groups and policies", () => {
     // Edit mode renames through the shared save action.
     await page.getByRole("button", { name: /^edit$/i }).click();
     await page.locator("form input").first().fill("Field Operations");
+    const saved = page.waitForResponse(
+      (response) =>
+        response.request().method() === "PATCH" &&
+        response.url().includes(`/api/v1/tenants/${tenant.id}/groups/`) &&
+        response.ok(),
+    );
     await page.getByRole("button", { name: /^save$/i }).click();
+    await saved;
     await expect(page.getByRole("heading", { name: "Field Operations" })).toBeVisible();
 
+    const duplicated = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        response.url().includes(`/api/v1/tenants/${tenant.id}/groups`) &&
+        response.ok(),
+    );
     await page.getByRole("button", { name: /duplicate/i }).click();
-    await expect(
-      page.getByRole("heading", { name: /Field Operations \[duplicated\]/ }),
-    ).toBeVisible();
+    await duplicated;
+    await expect
+      .poll(
+        () => page.getByRole("heading", { name: /Field Operations \[duplicated\]/ }).count(),
+        { timeout: 30_000 },
+      )
+      .toBe(1);
 
     await page.getByRole("button", { name: /^delete$/i }).click();
     await page.locator('[data-slot="dialog-content"] input').fill("Field Operations [duplicated]");
@@ -35,7 +52,7 @@ test.describe("groups and policies", () => {
   });
 
   test("creates a dynamic group and shows its rule-based membership", async ({ page }) => {
-    const tenant = await bootstrapTenant(page, "Dynamic Tenant");
+    const { tenant } = await bootstrapSession(page, "Dynamic Tenant");
 
     const group = await api<{ id: string }>(page, `/api/v1/tenants/${tenant.id}/groups`, {
       method: "POST",
@@ -84,7 +101,7 @@ test.describe("groups and policies", () => {
   });
 
   test("creates a policy and configures a device restriction", async ({ page }) => {
-    const tenant = await bootstrapTenant(page, "Policy Tenant");
+    const { tenant } = await bootstrapSession(page, "Policy Tenant");
     await page.goto(`/t/${tenant.id}/policies`);
     await page
       .getByRole("link", { name: /create policy/i })

@@ -1,39 +1,31 @@
 import { describe, expect, it } from "vitest";
 import { Effect, Layer } from "effect";
 import { HttpRouter } from "effect/http";
-import { AppleMdmConfig } from "../config.js";
-import { AppleMdmServiceLive, AppleMdmTopic } from "../service.js";
-import { appleMdmRoutes } from "../handlers.js";
+import { AppleAssets } from "../assets.js";
+import { appleMdmAssetRoutes } from "../handlers.js";
+import { HttpClientTest } from "./httpClient.js";
 import { mockManagementBackend } from "./helpers.js";
 
-const TEST_CONFIG = {
-  origin: "https://test.mattrax.app",
-  topic: "com.apple.mgmt.External.test",
-  authSecret: "asset-secret",
-};
+/**
+ * This is the narrow-composition guard for issue #953: the asset route must be
+ * buildable with `AppleAssets` and a management backend only. No check-in,
+ * DDM, signature trust, vendor topic or profile configuration is provided.
+ */
+const handler = (backend: ReturnType<typeof mockManagementBackend>) => {
+  const serviceLayer = AppleAssets.layer.pipe(Layer.provide(backend));
 
-const handler = (content: Uint8Array) => {
-  const backend = mockManagementBackend({
-    getAppleAsset: () => Effect.succeed({ content, contentType: "application/pem" }),
-  });
-
-  const serviceLayer = AppleMdmServiceLive.pipe(
-    Layer.provideMerge(backend),
-    Layer.provideMerge(
-      AppleMdmConfig.layer({ origin: TEST_CONFIG.origin, authSecret: TEST_CONFIG.authSecret }),
-    ),
-    Layer.provideMerge(
-      Layer.succeed(AppleMdmTopic, AppleMdmTopic.of({ get: Effect.succeed(TEST_CONFIG.topic) })),
-    ),
-  );
-
-  return HttpRouter.toWebHandler(appleMdmRoutes.pipe(Layer.provideMerge(serviceLayer))).handler;
+  return HttpRouter.toWebHandler(
+    appleMdmAssetRoutes.pipe(Layer.provideMerge(serviceLayer), Layer.provideMerge(HttpClientTest)),
+  ).handler;
 };
 
 describe("GET /mdm/apple/assets", () => {
   it("serves a signed asset with a bounded private cache policy", async () => {
     const bytes = new TextEncoder().encode("certificate");
-    const request = handler(bytes);
+    const backend = mockManagementBackend({
+      getAppleAsset: () => Effect.succeed({ content: bytes, contentType: "application/pem" }),
+    });
+    const request = handler(backend);
 
     const response = await request(
       new Request("http://localhost/mdm/apple/assets/policy-1.certificate.asset?token=signed"),
@@ -51,20 +43,7 @@ describe("GET /mdm/apple/assets", () => {
 
   it("does not cache a missing asset", async () => {
     const backend = mockManagementBackend({ getAppleAsset: () => Effect.succeed(null) });
-
-    const serviceLayer = AppleMdmServiceLive.pipe(
-      Layer.provideMerge(backend),
-      Layer.provideMerge(
-        AppleMdmConfig.layer({ origin: TEST_CONFIG.origin, authSecret: TEST_CONFIG.authSecret }),
-      ),
-      Layer.provideMerge(
-        Layer.succeed(AppleMdmTopic, AppleMdmTopic.of({ get: Effect.succeed(TEST_CONFIG.topic) })),
-      ),
-    );
-
-    const request = HttpRouter.toWebHandler(
-      appleMdmRoutes.pipe(Layer.provideMerge(serviceLayer)),
-    ).handler;
+    const request = handler(backend);
 
     const response = await request(
       new Request("http://localhost/mdm/apple/assets/missing.asset?token=signed"),

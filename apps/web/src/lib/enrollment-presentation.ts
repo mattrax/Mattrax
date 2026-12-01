@@ -1,9 +1,19 @@
 import { Schema } from "effect";
+import { DEFAULT_SUPPORT_EMAIL } from "@mattrax/enterprise-domain/client";
 import type { AndroidEnrollment, PlatformEnrollment, WindowsEnrollment } from "~/lib/enterprise";
 import type { EnrollmentPlatform } from "~/lib/enrollment-platform";
 
 export type EnrollmentLinkProblemStatus = "expired" | "invalid" | "unavailable";
 export type EnrollmentNoticeTone = "info" | "warning" | "danger";
+
+/**
+ * The help email shown on the enrollment page. A tenant's own email always
+ * wins; the hosted Mattrax support address is only a last resort when no
+ * tenant email information is available at all.
+ */
+export const enrollmentSupportEmail = (
+  branding: { readonly supportEmail?: string | null } | undefined,
+): string => branding?.supportEmail?.trim() || DEFAULT_SUPPORT_EMAIL;
 
 export const enrollmentPlatformLabel = (platform: EnrollmentPlatform): string =>
   platform === "apple" ? "Apple" : platform === "windows" ? "Windows" : "Android";

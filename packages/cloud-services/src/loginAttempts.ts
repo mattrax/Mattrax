@@ -1,4 +1,4 @@
-import { Effect, Option } from "effect";
+import { Context, Effect, Option } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { Db } from "@mattrax/enterprise-core";
 import { isObservedSignInPath, recordObservedLoginAttempt } from "@mattrax/enterprise-backend";
@@ -16,7 +16,44 @@ import { normalisePath } from "./rateLimit.js";
  *
  * It never changes the response. A missing database service or a failed write
  * only loses the log entry.
+ *
+ * The write is owned by the host invocation when a keep-alive is available
+ * ({@link LoginAttemptBackground}); otherwise it is joined with a short deadline.
+ * A client abort cannot cancel host-owned work, so the audit row survives the
+ * response; the deadline only bounds the database wait.
  */
+
+/** A wedged database must not hold a sign-in open indefinitely. */
+export const LOGIN_ATTEMPT_WRITE_TIMEOUT_MS = 1_000;
+
+/**
+ * Request-scoped host hook, backed by `ctx.waitUntil` on Cloudflare Workers
+ * and by the drainable background-task set on the self-hosted Node runtime.
+ */
+export class LoginAttemptBackground extends Context.Service<
+  LoginAttemptBackground,
+  {
+    readonly run: (effect: Effect.Effect<unknown>) => void;
+  }
+>()("@mattrax/cloud-services/LoginAttemptBackground") {}
+
+/** Optional structured sink for audit-write failures; defaults to a log. */
+export class LoginAttemptDiagnostics extends Context.Service<
+  LoginAttemptDiagnostics,
+  {
+    readonly warn: (message: string, cause?: unknown) => Effect.Effect<void>;
+  }
+>()("@mattrax/cloud-services/LoginAttemptDiagnostics") {}
+
+const reportLoginAttemptFailure = (message: string, cause?: unknown): Effect.Effect<void> =>
+  Effect.gen(function* () {
+    const diagnostics = yield* Effect.serviceOption(LoginAttemptDiagnostics);
+
+    if (Option.isSome(diagnostics)) return yield* diagnostics.value.warn(message, cause);
+
+    yield* Effect.logWarning(message, cause);
+  });
+
 export const loginAttemptObserver = HttpRouter.middleware(
   (handler) =>
     Effect.gen(function* () {
@@ -46,14 +83,27 @@ export const loginAttemptObserver = HttpRouter.middleware(
         }
       });
 
-      // The write is bookkeeping: start it detached and uninterruptible so a
-      // slow or unavailable database never delays the response, and losing the
-      // row never fails the sign-in.
-      yield* recordObservedLoginAttempt(db.value, {
+      // The write is bookkeeping, but it must not be lost to a client abort or
+      // a frozen Worker. Give it to the host's keep-alive when one is wired; the
+      // separate invocation-owned fiber is not cancelled by the response. The
+      // fallback joins it for callers without a host hook (tests, embedders).
+      const write = recordObservedLoginAttempt(db.value, {
         path,
         headers: request.headers,
         body,
-      }).pipe(Effect.forkDetach({ uninterruptible: true }));
+      }).pipe(
+        Effect.timeoutOrElse({
+          duration: LOGIN_ATTEMPT_WRITE_TIMEOUT_MS,
+          orElse: () => reportLoginAttemptFailure("Observed login attempt write timed out"),
+        }),
+        Effect.catchCause((cause) =>
+          reportLoginAttemptFailure("Observed login attempt write failed", cause),
+        ),
+      );
+      const background = yield* Effect.serviceOption(LoginAttemptBackground);
+
+      if (Option.isSome(background)) background.value.run(write);
+      else yield* write;
 
       return HttpServerResponse.fromWeb(web);
     }),

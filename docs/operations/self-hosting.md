@@ -308,13 +308,27 @@ Migrations are forward-only, so take a database dump and a `mattrax-data`
 backup before a version jump: rolling back to an older image may need that
 backup rather than only re-pinning `MATTRAX_VERSION`.
 
+Settings → About shows the release the container reports and, unless the
+deployment is hosted, a `Check for updates` button. The check reads
+`server-channels/latest.json` from the project's GitHub releases. It only
+compares versions: pulling the image and restarting stays a deliberate
+operator action. An installation without outbound access simply reports
+"Could not check for updates"; it is not an error. Set `GITHUB_TOKEN` to a
+read-only token if anonymous GitHub requests are rate limited.
+
+The channel asset is created by the first stable `vX.Y.Z` release, or by a
+`workflow_dispatch` release whose version is the newest stable one. Before
+that first publication the About check reports "Could not check for updates";
+there is no separate seeding step.
+
 ### Breaking change: hosted services endpoints
 
 `APNS_RELAY_URL` and `MATTRAX_BILLING_URL` are no longer read. Remove them,
-and the old separate relay secret, from the container environment. Push and
-billing always use `https://services.mattrax.app`, and a custom relay is no
-longer supported. `MATTRAX_LICENSE_KEY` authenticates both the hosted relay
-and billing; without a licence the relay is disabled and devices poll.
+and the old separate relay secret, from the container environment. Billing
+always uses `https://services.mattrax.app`, and a custom billing endpoint is
+no longer supported. APNs pushes do not use the hosted relay: the Node process
+connects to Apple directly with each tenant's certificate (see
+[Apple push](#apple-push)).
 
 ## Building from source
 
@@ -355,6 +369,8 @@ would ship the files twice. Licences are kept.
 | `TRUST_DEVICE_IDENTITY_HEADERS` | no         | Set to `1` when a TLS proxy forwards verified device certificates.                              |
 | `TRUSTED_DEVICE_IDENTITY_PEERS` | with trust | Comma-separated numeric proxy addresses allowed to supply device identity.                      |
 | `TRUST_PROXY_HEADERS`           | no         | Set to `1` when the proxy overwrites `X-Forwarded-For`; used for rate limits and audit IPs.     |
+| `MATTRAX_EDGE`                  | no         | `cloudfront` opts in to the CloudFront adapter; leave unset for a normal proxy.                 |
+| `MATTRAX_EDGE_ORIGIN_SECRET`    | with edge  | At least 32 characters, matching the CloudFront origin custom header.                           |
 | `MATTRAX_BIND_ADDRESS`          | no         | Compose host bind address; defaults to `127.0.0.1`. Use a private interface for a remote proxy. |
 | `PORT`                          | no         | HTTP port inside the container. Defaults to `8080`.                                             |
 | `DATA_DIR`                      | no         | Object storage and runtime state. Defaults to `/data`.                                          |
@@ -362,11 +378,46 @@ would ship the files twice. Licences are kept.
 | `MAIL_TRANSPORT`                | no         | `smtp`; unset disables outbound email.                                                          |
 | `MAIL_FROM`                     | with mail  | Verified sender, e.g. `Mattrax <notifications@example.com>`.                                    |
 | `MATTRAX_VERSION`               | no         | Compose image tag. Defaults to `latest`; set a release version to pin.                          |
+| `GITHUB_TOKEN`                  | no         | Read-only token for the release manifest. Optional; raises GitHub's anonymous rate limit.       |
 
 Optional integrations use the same names as the hosted deployment. See
 [Configuration](/operations/configuration) for the full list. Anything unset is
-disabled rather than fatal: no push relay, no Entra SSO, no Android management,
-no analytics, and no Stripe billing.
+disabled rather than fatal: no Entra SSO, no Android management, no analytics,
+and no Stripe billing. APNs needs only the tenant certificate uploaded in the
+dashboard and outbound HTTPS to Apple.
+
+### Apple push
+
+The container sends Apple MDM wake-ups itself. For each push it opens an HTTP/2
+connection to `api.push.apple.com:443`, presents the tenant's APNs certificate
+and decrypted private key from the database, and closes the connection. Keys
+are never cached between pushes, so two tenants cannot share a credential, and
+no push token, certificate or private key leaves the deployment.
+
+Requirements:
+
+- An APNs certificate uploaded for each Apple tenant, as described in
+  [Quick start](/getting-started/quick-start#2-configure-apns).
+- Outbound HTTPS (TCP 443) from the container to `api.push.apple.com`. A proxy
+  that performs TLS interception must trust Apple's gateway or allow this host
+  through unmodified.
+- Reverse-proxy and firewall rules that allow the container's DNS and outbound
+  connections; nothing needs to reach the hosted services for push.
+
+Bulk changes (policy, group, script or application edits) enqueue one bounded
+push batch instead of holding the request open for every device. The queue is
+in-process and best-effort: it drops work when its capacity is reached, and a
+crash or shutdown past the 10-second deadline loses accepted work. Devices
+still poll for commands, so a lost wake-up delays convergence; it does not lose
+the configuration. The delivery panel records per-device success and failure
+from the queued job, including invalid-token audits. Shutdown waits for queued
+jobs only until the existing 10-second grace period ends; work that outlives it
+is interrupted rather than promised to finish.
+
+Each push opens its own HTTP/2 connection to Apple. A queued batch runs up to 12
+pushes at once, and the queue runs up to 4 batches concurrently, so a large
+fan-out can briefly open roughly 48 outbound connections to `api.push.apple.com`
+(single-device actions open one). Size proxy connection limits accordingly.
 
 ### Email
 
@@ -410,24 +461,24 @@ set `DEV_MAILBOX=true`, `DEV_MAILBOX_ALLOW_REMOTE=true` and a non-empty
 
 ### Mattrax services and licensing
 
-A self-hosted install owns its database, storage, email and TLS. Two optional
-features use the hosted services origin at `https://services.mattrax.app`, and
-they are the only calls it makes there. The origin is built into the release:
-there is no endpoint to configure.
+A self-hosted install owns its database, storage, email, TLS and Apple push.
+The hosted services origin at `https://services.mattrax.app` is built into the
+release (there is no endpoint to configure) and handles licence billing plus
+optional vendor signing of APNs CSRs.
 
-| Feature         | Configuration         | Data sent                                                                                                                                                                     |
-| --------------- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| APNs push relay | `MATTRAX_LICENSE_KEY` | Each device push: push token, push magic, topic and the tenant's APNs certificate and private key, which the relay uses to authenticate the request to Apple. It stores none. |
-| Licence billing | `MATTRAX_LICENSE_KEY` | A daily count of enrolled devices and tenants, plus the licence summary, portal, checkout and invoice requests an owner starts.                                               |
+| Feature             | Configuration         | Data sent                                                                                                                                            |
+| ------------------- | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Licence billing     | `MATTRAX_LICENSE_KEY` | A daily count of enrolled devices and tenants, plus the licence summary, portal, checkout and invoice requests an owner starts.                      |
+| Vendor APNs CSR     | `MATTRAX_LICENSE_KEY` | The deployment origin and the public APNs CSR (public key, tenant name and id). The vendor signs it; the private key stays local.                    |
+| Deployment identity | `MATTRAX_LICENSE_KEY` | The public Ed25519 key and fingerprint, plus a signature over usage and heartbeat calls. See [Deployment identity](/operations/deployment-identity). |
 
 The licence key is issued against the cloud billing account (see
-[Operations](/admin/operations#deployment-licences)). It authenticates both the
-hosted relay and billing calls, so the deployment needs no separate shared
-secret. The hosted relay holds the Apple connectivity and the Stripe secret, so
-the install does not need vendor APNs credentials to wake devices. The release
-has no separate relay URL: a self-hosted install always wakes devices through
-the hosted relay. Without a licence the relay is disabled and devices poll for
-changes.
+[Operations](/admin/operations#deployment-licences)) and authenticates billing
+and identity-signing calls. It is not used for push. Apple delivery uses the
+tenant certificate and the container's own outbound connection, so push works
+without a licence; a licence is required for billing, the paid deployment
+record, and optional vendor-signed CSR issuance. Manual CSRs remain available
+when the vendor gate is closed or services is unreachable.
 
 Self-hosted deployments are billed to the operator for the whole deployment,
 based on enrolled devices. The install does not need its own Stripe account:
@@ -439,14 +490,12 @@ MATTRAX_LICENSE_KEY=mtx_lic_...
 The deployment reports its enrolled device and tenant counts once a day; the
 cloud keeps the Stripe subscription quantity in step. Settings → Billing shows
 the licence status, Stripe Checkout, the customer portal and invoices from the
-cloud. Without a licence the rest of the product keeps running; the billing page
-reports that the deployment is unlicensed, and the APNs relay is disabled.
+cloud. Without a licence the rest of the product keeps running, including APNs
+push; the billing page reports that the deployment is unlicensed.
 
 Your deployment's own product analytics is separate and opt-in: the
-dashboard and API send events only when you configure `POSTHOG_KEY`. The hosted
-relay also reports each relayed push to the Mattrax operator's PostHog project,
-identified only by a SHA-256 hash of the deployment licence id (no tenant data,
-push token, certificate or request body), so relay usage can be told apart.
+dashboard and API send events only when you configure `POSTHOG_KEY`. Pushes
+go directly to Apple, so no push metadata reaches the Mattrax operator.
 See [Monitoring](/operations/monitoring) for the analytics and metrics your
 deployment exposes.
 
@@ -473,8 +522,9 @@ deployment exposes.
   is unusable. With no mail transport (or `MATTRAX_EMAIL_DISABLED=1`) `checks.mailer` is
   `skipped` and the overall status is `degraded` (HTTP 200) rather than unhealthy.
 - **Backups and restore.** The daily job writes tenant bundles into the `mattrax-data`
-  volume. Owners can pin, unpin, delete and restore them from Settings → Backups; a
-  restore runs in place and creates a pinned pre-restore snapshot first. See
+  volume. Owners can pin, unpin, delete and download them from Settings → Backups;
+  restoring requires downloading a bundle and uploading it again. The restore runs in
+  place, shows what will change first and creates a pinned pre-restore snapshot. See
   [Operations](/admin/operations#restoring-in-place). To move a tenant in or out of
   this deployment without re-enrolling devices, see
   [Move a deployment](/operations/cutover).
@@ -489,9 +539,8 @@ deployment exposes.
 - R2 is local to the `/data` volume; it is not replicated off the host.
 - Only `linux/amd64` images are published. An arm64 build is not available yet;
   ARM hosts run the amd64 image under emulation.
-- Cloudflare-specific secrets (vendor APNs relay, managed Android Pub/Sub) still
-  point at the hosted services if configured, and are otherwise disabled.
-- The hosted APNs relay reports each push to the Mattrax operator's PostHog
-  project when that project is configured, with a hash of the deployment licence
-  id. It is not a per-deployment analytics feed, and it is not enabled by your
-  deployment's `POSTHOG_KEY`.
+- Managed Android Pub/Sub still points at the hosted services if configured,
+  and is otherwise disabled.
+- Push delivery is in-process and non-durable. A crash, a full queue or a
+  shutdown that exceeds the grace period can drop a wake-up push; devices
+  converge on their next poll.

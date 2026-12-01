@@ -1,43 +1,85 @@
-import { Effect, Layer } from "effect";
-import { MysqlClient } from "@effect/sql-mysql2";
-import {
-  makeEntitlementSync,
-  reconcileEntitlements,
-  ServicesDbService,
-} from "@mattrax/enterprise-billing";
-import { databaseConfigFromUrl, mysqlClientOptions } from "@mattrax/cloud-services";
+import { Effect } from "effect";
+import { d1HttpConfigFromEnv, d1Query } from "@mattrax/cloud-services/d1-http";
+import { makeEntitlementSync } from "@mattrax/enterprise-billing";
 
 /**
- * Post-drain entitlement reconciliation for the revision rollout.
+ * Promote legacy revision-0 rows and repush every tenant entitlement.
  *
- * Run after both migrations are applied, new services are deployed, all old
- * services instances/in-flight pushes have drained, and the revision-aware
- * Cloud receiver is live:
+ * Run after the D1 import, after old services instances have drained, and
+ * after the revision-aware Cloud receiver is live:
  *
- *   DATABASE_URL=… MATTRAX_CLOUD_URL=… SERVICES_TOKEN=… \
+ *   CLOUDFLARE_ACCOUNT_ID=… CLOUDFLARE_API_TOKEN=… MATTRAX_SERVICES_D1_ID=… \
+ *   MATTRAX_CLOUD_URL=… SERVICES_TOKEN=… \
  *     pnpm --filter @mattrax/services entitlements:reconcile
+ *
+ * Repushing every row makes the command retry-safe: a failed HTTP push can be
+ * repaired by running it again, and equal revisions remain no-ops at the
+ * receiver.
  */
 
-const databaseUrl = process.env.DATABASE_URL?.trim();
+const d1 = d1HttpConfigFromEnv();
 const cloudUrl = process.env.MATTRAX_CLOUD_URL?.trim();
 const servicesToken = process.env.SERVICES_TOKEN?.trim();
 
-if (!databaseUrl || !cloudUrl || !servicesToken) {
-  console.error("DATABASE_URL, MATTRAX_CLOUD_URL and SERVICES_TOKEN are required");
+if (!d1 || !cloudUrl || !servicesToken) {
+  console.error(
+    "CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, MATTRAX_SERVICES_D1_ID, MATTRAX_CLOUD_URL and SERVICES_TOKEN are required",
+  );
   process.exit(1);
 }
 
-const database = MysqlClient.layer(mysqlClientOptions(databaseConfigFromUrl(databaseUrl)));
-const servicesDb = ServicesDbService.layer.pipe(Layer.provide(database));
-const sync = makeEntitlementSync({ url: cloudUrl, token: servicesToken, fetch: globalThis.fetch });
+const text = (value: unknown): string | undefined =>
+  typeof value === "string" && value.trim() ? value : undefined;
 
-const program = Effect.gen(function* () {
-  const db = yield* ServicesDbService;
-  const result = yield* reconcileEntitlements(db, sync);
-
-  console.log(
-    `Reconciled ${result.tenants} tenant entitlements; promoted ${result.promoted} revision-0 rows.`,
-  );
+const sync = makeEntitlementSync({
+  url: cloudUrl,
+  token: servicesToken,
+  fetch: globalThis.fetch,
 });
 
-await Effect.runPromise(program.pipe(Effect.provide(servicesDb)));
+const select = async () =>
+  d1Query(
+    d1,
+    "SELECT tenant_id, plan, status, entitlement_revision FROM services_subscription ORDER BY tenant_id",
+  );
+
+const before = await select();
+let promoted = 0;
+
+for (const row of before.rows) {
+  if (Number(row.entitlement_revision ?? 0) !== 0) continue;
+
+  const tenantId = text(row.tenant_id);
+
+  if (!tenantId) continue;
+
+  const result = await d1Query(
+    d1,
+    "UPDATE services_subscription SET entitlement_revision = 1, updated_at = ? WHERE tenant_id = ? AND entitlement_revision = 0",
+    [Date.now(), tenantId],
+  );
+
+  if (result.changes > 0) promoted += 1;
+}
+
+const after = await select();
+
+for (const row of after.rows) {
+  const tenantId = text(row.tenant_id);
+  const plan = text(row.plan);
+  const status = text(row.status);
+  const revision = Number(row.entitlement_revision ?? 0);
+
+  if (!tenantId || !plan || !status) continue;
+
+  if (revision === 0)
+    throw new Error(
+      `Billing entitlement reconciliation left a revision-0 subscription for ${tenantId}.`,
+    );
+
+  await Effect.runPromise(sync({ organizationId: tenantId, plan, status, revision }));
+}
+
+console.log(
+  `Reconciled ${after.rows.length} tenant entitlements; promoted ${promoted} revision-0 rows.`,
+);

@@ -4,9 +4,9 @@ import { NodeRuntime, NodeServices } from "@effect/platform-node";
 import { FetchHttpClient } from "effect/http";
 import { version } from "../package.json" with { type: "json" };
 import { cli } from "./cli.ts";
+import { handleCliFailure } from "./failure.ts";
 import { errorLine, processOutputLayer } from "./output.ts";
 import { processRuntimeLayer } from "./runtime.ts";
-import { redactSecrets } from "./settings.ts";
 import { CliSecureFileStore } from "./secureFileStore.ts";
 
 const isEpipe = (error: PlatformError.PlatformError): boolean =>
@@ -16,16 +16,16 @@ const isEpipe = (error: PlatformError.PlatformError): boolean =>
 
 const nodeLayer = CliSecureFileStore.layer.pipe(Layer.provideMerge(NodeServices.layer));
 
+const infrastructureLayer = Layer.mergeAll(FetchHttpClient.layer, nodeLayer);
+
+/**
+ * The runtime service absorbs FileSystem, Path and HttpClient here, at the
+ * process boundary. Commands therefore depend only on CliRuntime.
+ */
+const runtimeLayer = processRuntimeLayer.pipe(Layer.provide(infrastructureLayer));
+
 const program = Command.run(cli, { version }).pipe(
-  Effect.catchTag("CliFailure", (error) =>
-    Effect.gen(function* () {
-      if (!error.silent) yield* errorLine(redactSecrets(error.message));
-
-      if (error.hint) yield* errorLine(redactSecrets(error.hint));
-
-      process.exitCode = error.exitCode ?? 1;
-    }),
-  ),
+  Effect.catchTag("CliFailure", handleCliFailure),
   Effect.catchTag("PlatformError", (error) =>
     Effect.gen(function* () {
       // A downstream command such as `head` closing the pipe is normal CLI
@@ -40,9 +40,8 @@ const program = Command.run(cli, { version }).pipe(
   ),
   Effect.provide(
     Layer.mergeAll(
-      FetchHttpClient.layer,
-      nodeLayer,
-      processRuntimeLayer,
+      infrastructureLayer,
+      runtimeLayer,
       processOutputLayer.pipe(Layer.provide(nodeLayer)),
     ),
   ),

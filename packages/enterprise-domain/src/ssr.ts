@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { AccountId, RoleId, TenantId } from "@mattrax/crypto";
 import { builtInRolePermissions, Permission } from "./rbac.ts";
 
 /**
@@ -33,6 +34,32 @@ export const SSR_REVISION_COOKIE = "__Host-mattrax_ssr_rev";
 /** Five minutes: long enough for a page and its navigations, short enough to ignore revocation lag. */
 export const SSR_TOKEN_TTL_MILLIS = 5 * 60 * 1000;
 
+/** The SSR token's signed expiry has passed; bootstrap again as usual. */
+export class SsrTokenExpired extends Schema.TaggedError<SsrTokenExpired>()("SsrTokenExpired", {
+  message: Schema.String,
+}) {}
+
+/** The SSR token's payload did not match the current contract. */
+export class SsrTokenInvalid extends Schema.TaggedError<SsrTokenInvalid>()("SsrTokenInvalid", {
+  message: Schema.String,
+}) {}
+
+/** The signed revision's expiry has passed, so a warm token must not be painted. */
+export class SsrRevisionExpired extends Schema.TaggedError<SsrRevisionExpired>()(
+  "SsrRevisionExpired",
+  {
+    message: Schema.String,
+  },
+) {}
+
+/** The signed revision's payload did not match the current contract. */
+export class SsrRevisionInvalid extends Schema.TaggedError<SsrRevisionInvalid>()(
+  "SsrRevisionInvalid",
+  {
+    message: Schema.String,
+  },
+) {}
+
 export const SsrRevisionPayload = Schema.Struct({
   purpose: Schema.Literal("ssr-rev"),
   /** Session the revision belongs to; must match the SSR token's `sid`. */
@@ -55,11 +82,11 @@ const NullableString = Schema.NullOr(Schema.String);
 
 /** The subset of a membership the dashboard shell reads on first paint. */
 export const SsrTokenTenant = Schema.Struct({
-  id: Schema.String,
+  id: TenantId.schema,
   name: Schema.String,
   slug: Schema.String,
   role: Schema.String,
-  roleId: Schema.optional(NullableString),
+  roleId: Schema.optional(Schema.NullOr(RoleId.schema)),
   roleName: Schema.String,
   roleKind: Schema.Literals(["built-in", "custom"]),
   /**
@@ -89,7 +116,7 @@ export const ssrTenantPermissions = (tenant: SsrTokenTenant): ReadonlyArray<Perm
 
 /** The account fields `me` exposes, duplicated here so the client can decode them. */
 export const SsrTokenAccount = Schema.Struct({
-  id: Schema.String,
+  id: AccountId.schema,
   name: Schema.String,
   email: Schema.String,
   emailVerified: Schema.Boolean,
@@ -99,9 +126,7 @@ export const SsrTokenAccount = Schema.Struct({
   passkeyEnabled: Schema.Boolean,
   mfaRequired: Schema.Boolean,
   /** Account-level landing tenant; mirrors the `me` payload. */
-  defaultTenantId: Schema.optional(NullableString),
-  /** Effective platform-operator flag; mirrors the `me` payload. */
-  superadmin: Schema.optional(Schema.Boolean),
+  defaultTenantId: Schema.optional(Schema.NullOr(TenantId.schema)),
 });
 
 export type SsrTokenAccount = typeof SsrTokenAccount.Type;
