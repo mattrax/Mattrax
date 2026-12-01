@@ -29467,9 +29467,11 @@ const createEnterpriseServiceImpl = ({
         const ctx = yield* requireTenant(request, tenantId);
 
         const filters = normalizeEntityListQuery(query, USER_LIST_SORTS, userQueryFields);
+        const status = query.status ?? "active";
 
         const where = and(
           eq(schema.user.organizationId, ctx.organization.id),
+          status === "all" ? undefined : eq(schema.user.disabled, status === "disabled"),
           userListWhere(filters),
         );
 

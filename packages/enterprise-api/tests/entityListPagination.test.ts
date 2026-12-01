@@ -228,16 +228,30 @@ describe("searchUsers pagination", () => {
     const first = await runEffect(
       context.service.searchUsers(request(headers), tenant.id, { limit: 2 }),
     );
-    const second = await runEffect(
-      context.service.searchUsers(request(headers), tenant.id, { limit: 2, offset: 2 }),
-    );
-
-    expect(first.total).toBe(3);
-    expect(first.users.map((user) => user.name)).toEqual(["Ada Lovelace", "Bob Stone"]);
+    // Active is the picker default; the disabled row is not counted.
+    expect(first.total).toBe(2);
+    expect(first.users.map((user) => user.name)).toEqual(["Ada Lovelace", "Carol Danvers"]);
     // Pickers must not pay for the grouped counts the full list computes.
     expect(first.users[0]).not.toHaveProperty("groupCount");
     expect(first.users[0]).not.toHaveProperty("deviceCount");
-    expect(second.users.map((user) => user.name)).toEqual(["Carol Danvers"]);
+
+    const disabled = await runEffect(
+      context.service.searchUsers(request(headers), tenant.id, {
+        status: "disabled",
+        limit: 10,
+      }),
+    );
+
+    expect(disabled.total).toBe(1);
+    expect(disabled.users.map((user) => user.name)).toEqual(["Bob Stone"]);
+
+    const all = await runEffect(
+      context.service.searchUsers(request(headers), tenant.id, { status: "all", limit: 10 }),
+    );
+
+    expect(all.total).toBe(3);
+    expect(first.users.map((user) => user.id)).not.toContain("user-2");
+    expect(all.users.map((user) => user.id)).toEqual(["user-1", "user-2", "user-3"]);
   });
 
   it("searches name and email inside the page and the total", async () => {
@@ -250,7 +264,10 @@ describe("searchUsers pagination", () => {
       context.service.searchUsers(request(headers), tenant.id, { q: "ada" }),
     );
     const byEmail = await runEffect(
-      context.service.searchUsers(request(headers), tenant.id, { q: "example.test" }),
+      context.service.searchUsers(request(headers), tenant.id, {
+        q: "example.test",
+        status: "disabled",
+      }),
     );
 
     expect(byName.users.map((user) => user.id)).toEqual(["user-1"]);
@@ -479,5 +496,87 @@ describe("searchApplications pagination", () => {
 
     expect(found.total).toBe(1);
     expect(found.applications.map((application) => application.name)).toEqual(["Slack"]);
+  });
+});
+
+describe("searchDevices view=options", () => {
+  it("skips group and OS-update enrichment while the default response keeps it", async () => {
+    const context = makeContext();
+    const tenant = await makeTenant(context);
+
+    context.db.store.device.push({
+      id: "device-1",
+      organizationId: tenant.id,
+      proto: "apple",
+      status: "enrolled",
+      name: "Device 1",
+      enrolledAt: timestamp,
+      lastSeenAt: timestamp,
+    });
+    context.db.store.enterprise_group.push({
+      ...groupRow("group-1", "Engineering"),
+      organizationId: tenant.id,
+    });
+    context.db.store.group_device.push({ groupId: "group-1", deviceId: "device-1" });
+
+    const full = await runEffect(
+      context.service.searchDevices(request(headers), tenant.id, { limit: 10 }),
+    );
+    const options = await runEffect(
+      context.service.searchDevices(request(headers), tenant.id, {
+        limit: 10,
+        view: "options",
+      }),
+    );
+
+    expect(full.devices[0]?.groups).toHaveLength(1);
+    expect(options.devices[0]?.groups).toEqual([]);
+    expect("osUpdate" in full.devices[0]!).toBe(true);
+    expect("osUpdate" in options.devices[0]!).toBe(false);
+  });
+});
+
+describe("directory search tenant isolation", () => {
+  it("never returns another tenant's people or directory groups", async () => {
+    const context = makeContext();
+    const tenant = await makeTenant(context);
+    const other = await runEffect(
+      context.service.createTenant(request(headers), { name: "Other", slug: "other" }),
+    );
+
+    context.db.store.user.push({
+      id: "user-other",
+      organizationId: other.id,
+      name: "Other Person",
+      email: "other@example.test",
+      externalId: null,
+      source: "manual",
+      disabled: false,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    });
+    context.db.store.user_group.push({
+      id: "group-other",
+      organizationId: other.id,
+      name: "Other Group",
+      source: "manual",
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    });
+
+    const users = await runEffect(
+      context.service.searchUsers(request(headers), tenant.id, { q: "other", limit: 10 }),
+    );
+    const groups = await runEffect(
+      context.service.searchDirectoryGroups(request(headers), tenant.id, {
+        q: "other",
+        limit: 10,
+      }),
+    );
+
+    expect(users.total).toBe(0);
+    expect(users.users).toEqual([]);
+    expect(groups.total).toBe(0);
+    expect(groups.groups).toEqual([]);
   });
 });

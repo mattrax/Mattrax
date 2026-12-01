@@ -206,10 +206,21 @@ export const UserListSort = Schema.Literals(USER_LIST_SORTS);
 
 export type UserListSort = typeof UserListSort.Type;
 
+export const USER_SEARCH_STATUSES = ["active", "disabled", "all"] as const;
+
+export const UserSearchStatus = Schema.Literals(USER_SEARCH_STATUSES);
+
+export type UserSearchStatus = typeof UserSearchStatus.Type;
+
 /** Paged, searchable directory people for assignment pickers. */
 export const UserSearchQuery = Schema.Struct({
   ...EntityListQueryFields,
   sort: Schema.optional(UserListSort),
+  /**
+   * Defaults to active people. Pickers ignore leavers unless the caller asks
+   * for them, so the page count and empty state describe the same rows.
+   */
+  status: Schema.optional(UserSearchStatus),
 });
 
 export type UserSearchQuery = typeof UserSearchQuery.Type;
