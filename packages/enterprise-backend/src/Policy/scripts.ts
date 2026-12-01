@@ -17,7 +17,10 @@ import {
   capScriptOutput,
   manualRunDedupeSource,
   normalizeScriptTrigger,
+  parseScriptConfigurationKind,
   resolveAssignedScriptIds,
+  scriptConfigurationKind,
+  scriptPolicySystemKey,
   scriptExecutionIsExpired,
   scriptProblem,
   scriptSecretValues,
@@ -35,6 +38,11 @@ import type {
   ScriptInfo,
   ScriptSettings,
 } from "@mattrax/enterprise-domain";
+import {
+  loadTenantPolicyResolutionInputs,
+  resolveEffectivePolicy,
+  resolveEffectivePolicyForDevice,
+} from "@mattrax/mdm-core";
 import type { EnterpriseDb } from "../schema.ts";
 import { collectScriptAttributeValues } from "./attributes.ts";
 
@@ -143,7 +151,40 @@ const toScriptInfo = (
 const scriptById = (db: EnterpriseDb, organizationId: string, scriptId: string) =>
   db.query.script.findFirst({ where: { id: scriptId, organizationId } });
 
-/** Device ids a script resolves to, using one query per assignment source. */
+/**
+ * Device ids each script reaches through policy configuration kinds.
+ *
+ * Script delivery is a policy configuration, so the assignment shim is not the
+ * only source. The tenant graph is loaded once and resolved in memory, which
+ * keeps the per-script lookups from issuing a query set per device.
+ */
+const policyScriptDeviceIds = (db: EnterpriseDb, organizationId: string) =>
+  Effect.gen(function* () {
+    const inputs = yield* loadTenantPolicyResolutionInputs(db, organizationId);
+    const byScript = new Map<string, Set<string>>();
+
+    for (const device of inputs.devices) {
+      const input = inputs.inputFor(device.id);
+
+      if (!input) continue;
+
+      const effective = resolveEffectivePolicy({ ...input, channel: "device" });
+
+      for (const configuration of effective.configurations) {
+        const scriptId = parseScriptConfigurationKind(configuration.kind);
+
+        if (!scriptId) continue;
+        const devices = byScript.get(scriptId) ?? new Set<string>();
+
+        devices.add(device.id);
+        byScript.set(scriptId, devices);
+      }
+    }
+
+    return byScript;
+  });
+
+/** Device ids a script resolves to, unioning policy delivery and the shim. */
 export const scriptAssignedDeviceIds = (
   db: EnterpriseDb,
   organizationId: string,
@@ -179,7 +220,10 @@ export const scriptAssignedDeviceIds = (
             .where(inArray(s.groupDevice.groupId, groupIds))).map((row) => row.deviceId)
         : [];
 
-    const ids = [...new Set([...directIds, ...memberIds])];
+    const policyDevices = yield* policyScriptDeviceIds(db, organizationId);
+    const ids = [
+      ...new Set([...directIds, ...memberIds, ...(policyDevices.get(scriptId) ?? [])]),
+    ];
 
     if (ids.length === 0) return [];
 
@@ -204,6 +248,20 @@ export const scriptAssignedToDevice = (
   scriptId: string,
 ) =>
   Effect.gen(function* () {
+    // Policy delivery is authoritative: a device may have received the script
+    // without a script_assignment row (the migration removed them).
+    const effective = yield* resolveEffectivePolicyForDevice(db, {
+      id: deviceId,
+      organizationId,
+    });
+
+    if (
+      effective.configurations.some(
+        (configuration) => parseScriptConfigurationKind(configuration.kind) === scriptId,
+      )
+    )
+      return true;
+
     const [direct] = yield* db
       .select({ scriptId: s.scriptAssignment.scriptId })
       .from(s.scriptAssignment)
@@ -255,6 +313,8 @@ const scriptSummaries = (
     if (rows.length === 0) return [];
 
     const scriptIds = rows.map((row) => row.id);
+
+    const policyDevices = yield* policyScriptDeviceIds(db, organizationId);
 
     const assignments = yield* db
       .select()
@@ -332,6 +392,8 @@ const scriptSummaries = (
             if (member.groupId === assignment.targetId && tenantDeviceIds.has(member.deviceId))
               assigned.add(member.deviceId);
       }
+
+      for (const deviceId of policyDevices.get(row.id) ?? []) assigned.add(deviceId);
 
       const run = lastRun.get(row.id);
 
@@ -519,6 +581,41 @@ export const deleteScript = (db: EnterpriseDb, organizationId: string, scriptId:
 
     if (!existing) return { deleted: false };
 
+    // Remove the delivery edge before the script row. Migrated scripts have a
+    // system policy of their own; an operator-authored policy may also carry
+    // the kind, so delete it from every policy in the tenant.
+    const [systemPolicy] = yield* db
+      .select({ id: s.policy.id })
+      .from(s.policy)
+      .where(
+        and(
+          eq(s.policy.organizationId, organizationId),
+          eq(s.policy.systemKey, scriptPolicySystemKey(scriptId)),
+        ),
+      )
+      .limit(1);
+
+    const policyIds = yield* db
+      .select({ id: s.policy.id })
+      .from(s.policy)
+      .where(eq(s.policy.organizationId, organizationId));
+
+    if (policyIds.length > 0)
+      yield* db
+        .delete(s.configuration)
+        .where(
+          and(
+            eq(s.configuration.kind, scriptConfigurationKind(scriptId)),
+            inArray(
+              s.configuration.policyId,
+              policyIds.map((policy) => policy.id),
+            ),
+          ),
+        );
+
+    if (systemPolicy)
+      yield* db.delete(s.policy).where(eq(s.policy.id, systemPolicy.id));
+
     // Assignments and executions cascade with the script row.
     yield* db
       .delete(s.script)
@@ -543,8 +640,41 @@ export const getScriptAssignments = (db: EnterpriseDb, organizationId: string, s
         ),
       );
 
-    const deviceIds = rows.filter((row) => row.targetType === "device").map((row) => row.targetId);
-    const groupIds = rows.filter((row) => row.targetType === "group").map((row) => row.targetId);
+    const [systemPolicy] = yield* db
+      .select({ id: s.policy.id })
+      .from(s.policy)
+      .where(
+        and(
+          eq(s.policy.organizationId, organizationId),
+          eq(s.policy.systemKey, scriptPolicySystemKey(scriptId)),
+        ),
+      )
+      .limit(1);
+    const policyDeviceRows = systemPolicy
+      ? yield* db
+          .select({ deviceId: s.devicePolicy.deviceId })
+          .from(s.devicePolicy)
+          .where(eq(s.devicePolicy.policyId, systemPolicy.id))
+      : [];
+    const policyGroupRows = systemPolicy
+      ? yield* db
+          .select({ groupId: s.groupPolicy.groupId })
+          .from(s.groupPolicy)
+          .where(eq(s.groupPolicy.policyId, systemPolicy.id))
+      : [];
+
+    const deviceIds = [
+      ...new Set([
+        ...rows.filter((row) => row.targetType === "device").map((row) => row.targetId),
+        ...policyDeviceRows.map((row) => row.deviceId),
+      ]),
+    ];
+    const groupIds = [
+      ...new Set([
+        ...rows.filter((row) => row.targetType === "group").map((row) => row.targetId),
+        ...policyGroupRows.map((row) => row.groupId),
+      ]),
+    ];
 
     const devices =
       deviceIds.length > 0
@@ -616,6 +746,64 @@ export const patchScriptAssignments = (
       if (found.length !== new Set(groupIds).size)
         return { problem: "One or more groups do not belong to this tenant" };
     }
+
+    // A migrated script has its own system policy. Keep the policy edge in
+    // step with the compatibility shim so an unassign actually withdraws the
+    // delivered kind instead of leaving the migrated edge behind.
+    const [scriptPolicy] = yield* db
+      .select({ id: s.policy.id })
+      .from(s.policy)
+      .where(
+        and(
+          eq(s.policy.organizationId, organizationId),
+          eq(s.policy.systemKey, scriptPolicySystemKey(scriptId)),
+        ),
+      )
+      .limit(1);
+
+    if (scriptPolicy && input.assign?.devices?.length)
+      yield* db
+        .insert(s.devicePolicy)
+        .ignore()
+        .values(
+          input.assign.devices.map((deviceId) => ({
+            deviceId,
+            policyId: scriptPolicy.id,
+            mode: "include" as const,
+          })),
+        );
+
+    if (scriptPolicy && input.assign?.groups?.length)
+      yield* db
+        .insert(s.groupPolicy)
+        .ignore()
+        .values(
+          input.assign.groups.map((groupId) => ({
+            groupId,
+            policyId: scriptPolicy.id,
+            mode: "include" as const,
+          })),
+        );
+
+    if (scriptPolicy && input.unassign?.devices?.length)
+      yield* db
+        .delete(s.devicePolicy)
+        .where(
+          and(
+            eq(s.devicePolicy.policyId, scriptPolicy.id),
+            inArray(s.devicePolicy.deviceId, input.unassign.devices),
+          ),
+        );
+
+    if (scriptPolicy && input.unassign?.groups?.length)
+      yield* db
+        .delete(s.groupPolicy)
+        .where(
+          and(
+            eq(s.groupPolicy.policyId, scriptPolicy.id),
+            inArray(s.groupPolicy.groupId, input.unassign.groups),
+          ),
+        );
 
     if (input.assign?.devices?.length)
       yield* db

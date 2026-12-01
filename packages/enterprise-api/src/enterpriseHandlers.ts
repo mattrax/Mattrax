@@ -233,8 +233,10 @@ import {
   osComplianceRank,
   osPolicyDeferralEndsAt,
   osPolicyPlatformForDevice,
+  isOsUpdateConfigurationKind,
   osPolicyRuleFromConfiguration,
   osPolicyRuleFromRow,
+  parseOsUpdateConfiguration,
   osUpdateConfigurationFromRule,
   osUpdateConfigurationKind,
   parseScriptConfigurationKind,
@@ -3579,9 +3581,21 @@ const createEnterpriseServiceImpl = ({
         readonly material: PreparedCertificateMaterial | null;
       }> = [];
 
-      for (const [kind, data] of input.entries) {
+      for (const [kind, originalData] of input.entries) {
         const parsed = parseCertificateConfigurationKind(kind);
         const scope = input.scopeFor(kind);
+        let data = originalData;
+
+        // Each platform's OS-update rule carries its own save time so saving
+        // iOS cannot restart macOS's deferral window. Supplied once on write,
+        // then part of the content hash that declaration reports compare to.
+        if (isOsUpdateConfigurationKind(kind)) {
+          const configuration = parseOsUpdateConfiguration(data);
+          const record = Schema.is(Schema.JsonObject)(data) ? data : null;
+
+          if (configuration.ok && record)
+            data = { ...record, savedAtMs: configuration.value.savedAtMs ?? Date.now() };
+        }
 
         if (!parsed || parsed.type === "trusted-root") {
           prepared.push({ kind, data, scope, material: null });
@@ -7182,8 +7196,8 @@ const createEnterpriseServiceImpl = ({
           organizationId,
           name: OS_UPDATE_SYSTEM_POLICY_NAME,
           notes:
-            "Edited by Settings → OS updates. Assign this policy or add the same configuration kinds to another policy to scope rules to devices.",
-          priority: 0,
+            "Edited by Settings → OS updates. It applies to every device; add the same configuration kinds to another policy to override it for a scope.",
+          priority: -1000,
           enabled: true,
           systemKey: OS_UPDATE_SYSTEM_POLICY_KEY,
           createdAt: timestamp,
@@ -7213,13 +7227,14 @@ const createEnterpriseServiceImpl = ({
           minimumVersion: schema.tenantOsPolicy.minimumVersion,
           enforcement: schema.tenantOsPolicy.enforcement,
           deferralDays: schema.tenantOsPolicy.deferralDays,
+          updatedAt: schema.tenantOsPolicy.updatedAt,
         })
         .from(schema.tenantOsPolicy)
         .where(eq(schema.tenantOsPolicy.organizationId, organizationId));
 
       for (const row of legacy) {
         const kind = osUpdateConfigurationKind(row.platform);
-        const data = osUpdateConfigurationFromRule(row);
+        const data = osUpdateConfigurationFromRule(row, row.updatedAt.getTime());
         const hash = yield* hashJson(data);
 
         yield* db
@@ -26175,7 +26190,7 @@ const createEnterpriseServiceImpl = ({
 
           for (const write of writes) {
             const kind = osUpdateConfigurationKind(write.platform);
-            const data = osUpdateConfigurationFromRule(write);
+            const data = osUpdateConfigurationFromRule(write, timestamp.getTime());
             const hash = yield* hashJson(data);
 
             yield* db
@@ -26237,10 +26252,9 @@ const createEnterpriseServiceImpl = ({
           const effective = input
             ? resolveEffectivePolicy({ ...input, channel: "device" })
             : null;
-          const deviceRules = osPolicyRulesFromConfigurations(effective?.configurations ?? []);
-          // A tenant that predates the policy model keeps its default rule
-          // until the next save migrates it into the default policy.
-          const rulesForDevice = deviceRules.length > 0 ? deviceRules : rules;
+          const rulesForDevice = osPolicyRulesFromConfigurations(
+            effective?.configurations ?? [],
+          );
           const info = platform
             ? osComplianceFor(device, rulesForDevice, softwareUpdates.catalog, at)
             : null;
@@ -27737,6 +27751,9 @@ const createEnterpriseServiceImpl = ({
 
               if (!existing) return { id: policyId, deleted: false as const, reason: "notFound" };
 
+              if (existing.systemKey)
+                return { id: policyId, deleted: false as const, reason: "system" };
+
               const devices = yield* applePush.deviceIdsInPolicies([policyId]);
               yield* db
                 .delete(schema.policy)
@@ -27787,6 +27804,13 @@ const createEnterpriseServiceImpl = ({
 
         if (!policy)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Policy not found" }));
+
+        if (policy.systemKey)
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message: "A system policy is edited through its owning feature, not the policy editor.",
+            }),
+          );
 
         const precondition = yield* preconditionFromRequest(request, body.expectedUpdatedAt);
 
@@ -28566,6 +28590,24 @@ const createEnterpriseServiceImpl = ({
         const ctx = yield* requireTenant(request, tenantId, "write");
         yield* assertTenantPolicies(ctx.organization.id, [policyId]);
 
+        const [targetPolicy] = yield* db
+          .select({ systemKey: schema.policy.systemKey })
+          .from(schema.policy)
+          .where(
+            and(
+              eq(schema.policy.id, policyId),
+              eq(schema.policy.organizationId, ctx.organization.id),
+            ),
+          )
+          .limit(1);
+
+        if (targetPolicy?.systemKey)
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message: "A system policy cannot be rolled back. Edit its owning feature instead.",
+            }),
+          );
+
         const deployment = yield* db.query.policyDeployment.findFirst({
           where: {
             id: deploymentId,
@@ -28600,6 +28642,19 @@ const createEnterpriseServiceImpl = ({
         const entries = Object.entries(snapshot).filter(
           ([kind]) => kind !== POLICY_SNAPSHOT_SCOPES_KEY && kind !== POLICY_SNAPSHOT_ENABLED_KEY,
         );
+
+        if (
+          entries.some(([kind]) => parseScriptConfigurationKind(kind)) &&
+          !hasPermission(ctx.permissions, "scripts.write")
+        )
+          return yield* Effect.fail(
+            new EnterprisePermissionDenied({
+              message: `Your role (${ctx.role.roleName}) does not include the scripts.write permission required to restore a script policy.`,
+              permission: "scripts.write",
+              roleName: ctx.role.roleName,
+              roleKind: ctx.role.roleKind,
+            }),
+          );
 
         // Material rows are not versioned with the configuration snapshot. A
         // rollback that claims an old certificate would leave the current PFX
@@ -29703,10 +29758,12 @@ const createEnterpriseServiceImpl = ({
         yield* assertTenantDevices(ctx.organization.id, [deviceId]);
 
         const body: { readonly userIds: ReadonlyArray<string> } = payload;
-        const userIds = [...new Set(body.userIds)];
-        yield* assertTenantUsers(ctx.organization.id, userIds);
+        const requested = [...new Set(body.userIds)];
+        yield* assertTenantUsers(ctx.organization.id, requested);
 
-        if (userIds.length > 0) {
+        const disabled = new Set<string>();
+
+        if (requested.length > 0) {
           const users = yield* queryEffect(
             db
               .select({ id: schema.user.id, disabled: schema.user.disabled })
@@ -29714,22 +29771,19 @@ const createEnterpriseServiceImpl = ({
               .where(
                 and(
                   eq(schema.user.organizationId, ctx.organization.id),
-                  inArray(schema.user.id, userIds),
+                  inArray(schema.user.id, requested),
                 ),
               ),
           );
 
-          // A disabled directory person is a leaver: the resolver refuses to
-          // deliver their user policy, so linking one would create a silent,
-          // invisible assignment. Reject it and let the operator resolve the
-          // directory state first.
-          if (users.some((user) => user.disabled))
-            return yield* Effect.fail(
-              new EnterpriseBadRequest({
-                message: "A disabled directory user cannot be linked to a device.",
-              }),
-            );
+          for (const user of users) if (user.disabled) disabled.add(user.id);
         }
+
+        // A disabled directory person is a leaver: the resolver refuses to
+        // deliver their user policy, so a link would be silent and invisible.
+        // Prune those ids instead of failing the whole request; the picker
+        // already hides disabled people.
+        const userIds = requested.filter((userId) => !disabled.has(userId));
 
         yield* db.transaction((tx) =>
           Effect.gen(function* () {
@@ -32060,6 +32114,13 @@ const createEnterpriseServiceImpl = ({
         if (!source)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Policy not found" }));
 
+        if (source.systemKey)
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message: "A system policy cannot be duplicated. Edit its owning feature instead.",
+            }),
+          );
+
         const body: { name?: string } = payload;
         const newId = PolicyId.make();
         yield* db.insert(schema.policy).values({
@@ -32077,6 +32138,19 @@ const createEnterpriseServiceImpl = ({
           .select()
           .from(schema.configuration)
           .where(eq(schema.configuration.policyId, policyId));
+
+        if (
+          configurations.some((configuration) => parseScriptConfigurationKind(configuration.kind)) &&
+          !hasPermission(ctx.permissions, "scripts.write")
+        )
+          return yield* Effect.fail(
+            new EnterprisePermissionDenied({
+              message: `Your role (${ctx.role.roleName}) does not include the scripts.write permission required to duplicate a script policy.`,
+              permission: "scripts.write",
+              roleName: ctx.role.roleName,
+              roleKind: ctx.role.roleKind,
+            }),
+          );
 
         if (configurations.length)
           yield* db.insert(schema.configuration).values(
@@ -35987,7 +36061,12 @@ const createEnterpriseServiceImpl = ({
         const rows = yield* db
           .select()
           .from(schema.policy)
-          .where(and(eq(schema.policy.organizationId, ctx.organization.id)))
+          .where(
+            and(
+              eq(schema.policy.organizationId, ctx.organization.id),
+              isNull(schema.policy.systemKey),
+            ),
+          )
           .orderBy(asc(schema.policy.name), asc(schema.policy.id));
 
         return { rows: yield* policyRowsFor(ctx.organization.id, rows) };
@@ -36000,6 +36079,7 @@ const createEnterpriseServiceImpl = ({
 
         const where = and(
           eq(schema.policy.organizationId, ctx.organization.id),
+          isNull(schema.policy.systemKey),
           policyListWhere(filters),
         );
 

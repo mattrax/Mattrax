@@ -200,6 +200,13 @@ export type PolicyResolutionInput = {
   }>;
   readonly userAssignments?: ReadonlyArray<PolicyResolutionUserAssignment>;
   readonly userGroupAssignments?: ReadonlyArray<PolicyResolutionUserGroupAssignment>;
+  /**
+   * Policies the product includes for every device without an assignment row
+   * (currently the tenant's default OS-update policy). They act like the
+   * weakest group include: a direct include or group include wins, and an
+   * explicit device or group exclude still removes them.
+   */
+  readonly implicitIncludes?: ReadonlyArray<string>;
   readonly policies: ReadonlyArray<PolicyResolutionPolicy>;
   readonly configurations: ReadonlyArray<PolicyResolutionConfiguration>;
 };
@@ -474,6 +481,35 @@ export const resolveEffectivePolicy = (input: PolicyResolutionInput): EffectiveP
     }
 
     const groupCandidates: Array<InternalCandidate> = [];
+
+    for (const policyId of input.implicitIncludes ?? []) {
+      const policy = policies.get(policyId);
+
+      if (!policy) continue;
+
+      // An explicit edge always replaces the implicit one, including an
+      // exclusion. Direct includes still outrank this candidate because the
+      // resolver only uses group candidates when no direct candidate exists.
+      if (
+        directIncludes.has(policyId) ||
+        directExcludes.has(policyId) ||
+        groupIncludes.has(policyId) ||
+        groupExcludes.has(policyId)
+      )
+        continue;
+
+      const configuration = withKind(policyId);
+
+      if (!configuration) continue;
+      groupCandidates.push({
+        policy,
+        configuration,
+        scope: "group",
+        groups: [],
+        users: [],
+        userGroups: [],
+      });
+    }
 
     for (const [policyId, includedGroups] of groupIncludes) {
       // A direct exclude is absolute, and any group exclusion vetoes group

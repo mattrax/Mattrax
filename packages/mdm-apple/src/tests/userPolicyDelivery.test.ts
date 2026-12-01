@@ -394,4 +394,15 @@ describe("user channel identity", () => {
     expect(items.configurations).toEqual([]);
     expect(items.activations).toEqual([]);
   });
+
+  it("serves nothing to a channel bound to a user outside the tenant", async () => {
+    const { db, backend } = setup({ bound: true });
+
+    db.store[tableName(schema.user)][0]!.organizationId = "org-2";
+
+    const items = await run(backend.getAppleDeclarationItems(userScope));
+
+    expect(items.configurations).toEqual([]);
+    expect(items.activations).toEqual([]);
+  });
 });

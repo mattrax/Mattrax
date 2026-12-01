@@ -2,7 +2,11 @@ import { Effect, Option, Schema } from "effect";
 import { and, eq, inArray } from "drizzle-orm";
 import { schema as s } from "@mattrax/enterprise-core";
 import type { EnterpriseDb } from "@mattrax/enterprise-core";
-import { containsPolicyVariables, substitutePolicyVariables } from "@mattrax/enterprise-domain";
+import {
+  containsPolicyVariables,
+  OS_UPDATE_SYSTEM_POLICY_KEY,
+  substitutePolicyVariables,
+} from "@mattrax/enterprise-domain";
 import type { PolicyVariableContext } from "@mattrax/enterprise-domain";
 import { policyDataHashEffect } from "./policyHash.ts";
 import { resolveEffectivePolicy } from "./policyResolution.ts";
@@ -23,6 +27,73 @@ const unique = (values: Iterable<string>) => [...new Set(values)];
  * in the result. Tenant scoping is applied to the device by the caller and to
  * groups/policies here, so a malformed cross-tenant row cannot leak a policy.
  */
+/** Substitute per-device policy variables and re-hash the resolved payload. */
+const resolveConfigurationVariablesForDevice = (
+  db: EnterpriseDb,
+  device: { readonly id: string; readonly organizationId: string },
+  configurations: ReadonlyArray<{
+    readonly policyId: string;
+    readonly kind: string;
+    readonly data?: Schema.Json;
+    readonly hash?: string;
+  }>,
+) =>
+  Effect.gen(function* () {
+    const needsVariables = configurations.some(
+      (configuration) =>
+        configuration.data !== undefined && containsPolicyVariables(configuration.data),
+    );
+
+    if (!needsVariables) return [...configurations];
+
+    const [deviceRow] = yield* db
+      .select({
+        name: s.device.name,
+        serial: s.device.serial,
+        model: s.device.model,
+      })
+      .from(s.device)
+      .where(and(eq(s.device.id, device.id), eq(s.device.organizationId, device.organizationId)))
+      .limit(1);
+
+    const [organization] = yield* db
+      .select({ name: s.organization.name })
+      .from(s.organization)
+      .where(eq(s.organization.id, device.organizationId))
+      .limit(1);
+
+    const attributeRows = yield* db
+      .select({ key: s.attributeDefinition.key, value: s.deviceAttribute.value })
+      .from(s.deviceAttribute)
+      .innerJoin(
+        s.attributeDefinition,
+        eq(s.attributeDefinition.id, s.deviceAttribute.attributeId),
+      )
+      .where(
+        and(
+          eq(s.deviceAttribute.organizationId, device.organizationId),
+          eq(s.deviceAttribute.deviceId, device.id),
+        ),
+      );
+
+    const variableContext: PolicyVariableContext = {
+      device: deviceRow ?? null,
+      tenant: organization ?? null,
+      attributes: Object.fromEntries(attributeRows.map((row) => [row.key, row.value])),
+    };
+
+    return yield* Effect.forEach(configurations, (configuration) => {
+      if (configuration.data === undefined || !containsPolicyVariables(configuration.data))
+        return Effect.succeed(configuration);
+
+      const data = substitutePolicyVariables(configuration.data, variableContext);
+
+      return policyDataHashEffect(data).pipe(
+        Effect.map((hash) => ({ ...configuration, data, hash })),
+      );
+    });
+  });
+
 export const loadPolicyResolutionInput = (
   db: EnterpriseDb,
   device: { readonly id: string; readonly organizationId: string },
@@ -86,6 +157,20 @@ export const loadPolicyResolutionInput = (
       .select()
       .from(s.devicePolicy)
       .where(eq(s.devicePolicy.deviceId, device.id));
+
+    // The default OS-update policy is a product-owned system policy. It is
+    // applied to every device without an assignment row; explicit device or
+    // group exclusions still win inside the resolver.
+    const [implicitPolicy] = yield* db
+      .select({ id: s.policy.id })
+      .from(s.policy)
+      .where(
+        and(
+          eq(s.policy.organizationId, device.organizationId),
+          eq(s.policy.systemKey, OS_UPDATE_SYSTEM_POLICY_KEY),
+        ),
+      )
+      .limit(1);
 
     // Linked directory users drive user-scoped policy. A disabled directory
     // user stops granting policies; directory sync disables a leaver instead of
@@ -155,6 +240,7 @@ export const loadPolicyResolutionInput = (
       ...deviceAssignments.map((assignment) => assignment.policyId),
       ...userAssignments.map((assignment) => assignment.policyId),
       ...userGroupAssignments.map((assignment) => assignment.policyId),
+      ...(implicitPolicy ? [implicitPolicy.id] : []),
     ]);
 
     const policies = policyIds.length
@@ -184,70 +270,11 @@ export const loadPolicyResolutionInput = (
       return Option.isSome(data) ? [{ ...row, data: data.value }] : [];
     });
 
-    // Variables are resolved per device at compile time. The extra reads only
-    // happen when a payload actually references one, so fleets without
-    // variables pay nothing.
-    const needsVariables = configurations.some(
-      (configuration) =>
-        configuration.data !== undefined && containsPolicyVariables(configuration.data),
+    const resolvedConfigurations = yield* resolveConfigurationVariablesForDevice(
+      db,
+      device,
+      configurations,
     );
-
-    const [deviceRow] = needsVariables
-      ? yield* db
-          .select({
-            name: s.device.name,
-            serial: s.device.serial,
-            model: s.device.model,
-          })
-          .from(s.device)
-          .where(
-            and(eq(s.device.id, device.id), eq(s.device.organizationId, device.organizationId)),
-          )
-          .limit(1)
-      : [];
-
-    const [organization] = needsVariables
-      ? yield* db
-          .select({ name: s.organization.name })
-          .from(s.organization)
-          .where(eq(s.organization.id, device.organizationId))
-          .limit(1)
-      : [];
-
-    const attributeRows = needsVariables
-      ? yield* db
-          .select({ key: s.attributeDefinition.key, value: s.deviceAttribute.value })
-          .from(s.deviceAttribute)
-          .innerJoin(
-            s.attributeDefinition,
-            eq(s.attributeDefinition.id, s.deviceAttribute.attributeId),
-          )
-          .where(
-            and(
-              eq(s.deviceAttribute.organizationId, device.organizationId),
-              eq(s.deviceAttribute.deviceId, device.id),
-            ),
-          )
-      : [];
-
-    const variableContext: PolicyVariableContext = {
-      device: deviceRow ?? null,
-      tenant: organization ?? null,
-      attributes: Object.fromEntries(attributeRows.map((row) => [row.key, row.value])),
-    };
-
-    const resolvedConfigurations = yield* Effect.forEach(configurations, (configuration) => {
-      if (configuration.data === undefined || !containsPolicyVariables(configuration.data))
-        return Effect.succeed(configuration);
-
-      const data = substitutePolicyVariables(configuration.data, variableContext);
-
-      // The resolved text is what the device receives, so the declaration
-      // server token must change when an attribute value changes.
-      return policyDataHashEffect(data).pipe(
-        Effect.map((hash) => ({ ...configuration, data, hash })),
-      );
-    });
 
     const policyUpdatedAt = new Map(policies.map((policy) => [policy.id, policy.updatedAt]));
 
@@ -260,6 +287,7 @@ export const loadPolicyResolutionInput = (
       deviceAssignments: deviceAssignments.filter((assignment) =>
         knownPolicyIds.has(assignment.policyId),
       ),
+      implicitIncludes: implicitPolicy ? [implicitPolicy.id] : [],
       groupUserExclusions: groupUserExclusions.map((row) => ({
         groupId: row.groupId,
         userId: row.userId,
@@ -411,10 +439,22 @@ export const loadTenantPolicyResolutionInputs = (
           )
       : [];
 
+    const policyUpdatedAt = new Map(policyRows.map((policy) => [policy.id, policy.updatedAt]));
+    const implicitPolicyIds = policyRows
+      .filter((policy) => policy.systemKey === OS_UPDATE_SYSTEM_POLICY_KEY)
+      .map((policy) => policy.id);
     const configurationRowsDecoded = configurationRows.flatMap((row) => {
       const data = Schema.decodeUnknownOption(Schema.Json)(row.data);
 
-      return Option.isSome(data) ? [{ ...row, data: data.value }] : [];
+      return Option.isSome(data)
+        ? [
+            {
+              ...row,
+              data: data.value,
+              updatedAt: policyUpdatedAt.get(row.policyId) ?? new Date(0),
+            },
+          ]
+        : [];
     });
 
     const deviceExclusions = new Map<string, Set<string>>();
@@ -540,9 +580,10 @@ export const loadTenantPolicyResolutionInputs = (
           policyId: row.policyId,
           mode: modeOf(row.mode),
         })),
-        groupUserExclusions: deviceGroupIds.flatMap((groupId) =>
-          (groupUserExclusions.get(deviceId) ?? []).filter((row) => row.groupId === groupId),
-        ),
+        implicitIncludes: implicitPolicyIds,
+        groupUserExclusions: users
+          .flatMap((user) => groupUserExclusions.get(user.id) ?? [])
+          .filter((row) => deviceGroupIds.includes(row.groupId)),
         users,
         userGroups: [...userGroupIdsForDevice].flatMap((groupId) => {
           const group = userGroupById.get(groupId);
@@ -721,18 +762,33 @@ export const resolveEffectivePolicyForUser = (
               .from(s.configuration)
               .where(inArray(s.configuration.policyId, extraPolicyIds))
           : [];
+        const extraUpdatedAt = new Map(extraPolicies.map((policy) => [policy.id, policy.updatedAt]));
         const extraConfigurations = extraConfigurationRows.flatMap((row) => {
           const data = Schema.decodeUnknownOption(Schema.Json)(row.data);
 
-          return Option.isSome(data) ? [{ ...row, data: data.value }] : [];
+          return Option.isSome(data)
+            ? [
+                {
+                  ...row,
+                  data: data.value,
+                  updatedAt: extraUpdatedAt.get(row.policyId) ?? new Date(0),
+                },
+              ]
+            : [];
         });
+
+        const resolvedExtraConfigurations = yield* resolveConfigurationVariablesForDevice(
+          db,
+          device,
+          extraConfigurations,
+        );
 
         return resolveEffectivePolicy({
           ...input,
           channel: "user",
           forUserId: userId,
           policies: [...input.policies, ...extraPolicies],
-          configurations: [...input.configurations, ...extraConfigurations],
+          configurations: [...input.configurations, ...resolvedExtraConfigurations],
           users: [...(input.users ?? []), user],
           userGroups: [...(input.userGroups ?? []), ...groups],
           userGroupMembers: [...(input.userGroupMembers ?? []), ...members],

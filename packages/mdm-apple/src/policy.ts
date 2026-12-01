@@ -27,7 +27,6 @@ import {
   appleSoftwareUpdateEnforcementDeclaration,
   certificateKindPlatformSupport,
   isIdentityCertificateKind,
-  isOsUpdateConfigurationKind,
   normalizeAppleLockScreenMessage,
   parseAppleLockScreenMessageConfiguration,
   parseOsUpdateConfiguration,
@@ -614,7 +613,7 @@ export const validateConfiguration = (
     switch (parsed.type) {
       case "unknown":
         return yield* Effect.fail(
-          `Unknown configuration kind "${kind}". Supported kinds are mttx.apple.device, mttx.apple.custom.<id>, mttx.apple.certificate.<id>, mttx.apple.pkcs.<id>, mttx.apple.pfx.<id>, mttx.apple.mail.<id>, mttx.apple.declaration.<id>, mttx.windows.custom.<id>, mttx.windows.laps, mttx.windows.certificate.<id>, mttx.windows.pkcs.<id>, mttx.windows.pfx.<id>, mttx.android.policy.<id> and mttx.android.certificate.<id>.`,
+          `Unknown configuration kind "${kind}". Supported kinds are mttx.apple.device, mttx.apple.custom.<id>, mttx.apple.certificate.<id>, mttx.apple.pkcs.<id>, mttx.apple.pfx.<id>, mttx.apple.mail.<id>, mttx.apple.declaration.<id>, mttx.apple.script.<id>, mttx.apple.osUpdate.<family>, mttx.windows.custom.<id>, mttx.windows.laps, mttx.windows.certificate.<id>, mttx.windows.pkcs.<id>, mttx.windows.pfx.<id>, mttx.windows.osUpdate, mttx.android.policy.<id>, mttx.android.certificate.<id> and mttx.android.osUpdate.`,
         );
       case "application": {
         if (scope === "user")
@@ -1121,22 +1120,9 @@ export const configurationServerToken = async (
   row: PolicyConfigurationRow,
   context: Pick<DeclarationContext, "origin" | "deviceToken">,
 ): Promise<string> => {
-  // An OS-update rule's deferral deadline is derived from the policy's save
-  // time, which is not part of the configuration JSON. The token must include
-  // it or saving an unchanged rule would not move the deadline on the device.
-  if (isOsUpdateConfigurationKind(row.kind)) {
-    const updatedAt =
-      row.updatedAt instanceof Date
-        ? row.updatedAt.toISOString()
-        : row.updatedAt === undefined
-          ? ""
-          : String(row.updatedAt);
-
-    return (
-      await sha256Hex([row.hash, row.policyId, row.kind, updatedAt].join("\u0000"))
-    ).toUpperCase();
-  }
-
+  // The OS-update payload carries its own savedAtMs anchor, so the content
+  // hash already changes when a rule is re-saved. The token is therefore the
+  // stored hash, which is also what declaration reports are compared with.
   if (isLegacyKind(row.kind)) {
     return (
       await sha256Hex(

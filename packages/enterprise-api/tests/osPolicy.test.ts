@@ -937,15 +937,21 @@ describe("OS policy migration and per-device compliance", () => {
     );
 
     expect(policy).toBeTruthy();
-    const kinds = db.store.configuration
-      .filter((row: any) => row.policyId === policy!.id)
-      .map((row: any) => row.kind)
-      .sort();
+    const configs = db.store.configuration.filter((row: any) => row.policyId === policy!.id);
+    const kinds = configs.map((row: any) => row.kind).sort();
 
     expect(kinds).toEqual([
       "mttx.apple.osUpdate.ios",
       "mttx.apple.osUpdate.macos",
     ]);
+
+    // The migrated macOS rule keeps its old anchor; the iOS save only moves
+    // its own platform.
+    const macos = configs.find((row: any) => row.kind === "mttx.apple.osUpdate.macos");
+    const ios = configs.find((row: any) => row.kind === "mttx.apple.osUpdate.ios");
+
+    expect(macos!.data.savedAtMs).toBe(now.getTime());
+    expect(ios!.data.savedAtMs).not.toBe(macos!.data.savedAtMs);
   });
 
   it("computes compliance from each device's effective policy", async () => {
@@ -996,5 +1002,103 @@ describe("OS policy migration and per-device compliance", () => {
 
     expect(macos.counts).toMatchObject({ total: 2, belowMinimum: 1, compliant: 1 });
     expect(macos.behind.map((row: any) => row.id)).toEqual(["mac-old"]);
+  });
+});
+
+describe("default OS policy implicit assignment", () => {
+  it("reaches a device with no assignment row in fleet and detail compliance", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    seedDevice(db, tenant.id, {
+      id: "mac-unassigned",
+      proto: "apple",
+      osEdition: "macOS",
+      osVersion: "14.5",
+    });
+
+    db.store.policy.push({
+      id: "policy-os-default",
+      organizationId: tenant.id,
+      name: "OS updates",
+      notes: null,
+      priority: -1000,
+      systemKey: "os-updates",
+      enabled: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.configuration.push({
+      policyId: "policy-os-default",
+      kind: "mttx.apple.osUpdate.macos",
+      scope: "device",
+      data: { minimumVersion: "15.0", enforcement: "enforce", deferralDays: 0 },
+      hash: "hash-os-default",
+    });
+
+    const fleet = await runEffect(service.getOsFleet(request(headers), tenant.id));
+    const macos = findPlatform(fleet, "macos");
+
+    expect(macos.counts).toMatchObject({ total: 1, belowMinimum: 1 });
+    expect(macos.behind.map((row: any) => row.id)).toEqual(["mac-unassigned"]);
+
+    const detail = await runEffect(
+      service.getDevice(request(headers), tenant.id, "mac-unassigned"),
+    );
+
+    expect(detail.osCompliance).toMatchObject({
+      status: "below-minimum",
+      minimumVersion: "15.0",
+    });
+  });
+});
+
+describe("per-platform deferral anchors", () => {
+  it("keeps a device inside a freshly saved deferral window out of below-minimum", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    seedDevice(db, tenant.id, {
+      id: "mac-deferred",
+      proto: "apple",
+      osEdition: "macOS",
+      osVersion: "14.5",
+    });
+
+    db.store.policy.push({
+      id: "policy-os-default",
+      organizationId: tenant.id,
+      name: "OS updates",
+      notes: null,
+      priority: -1000,
+      systemKey: "os-updates",
+      enabled: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.configuration.push({
+      policyId: "policy-os-default",
+      kind: "mttx.apple.osUpdate.macos",
+      scope: "device",
+      data: {
+        minimumVersion: "15.0",
+        enforcement: "enforce",
+        deferralDays: 7,
+        savedAtMs: Date.now(),
+      },
+      hash: "hash-os-deferred",
+    });
+
+    const fleet = await runEffect(service.getOsFleet(request(headers), tenant.id));
+    const macos = findPlatform(fleet, "macos");
+
+    expect(macos.counts).toMatchObject({ total: 1, belowMinimum: 0, updateAvailable: 1 });
+    expect(macos.behind[0]).toMatchObject({ id: "mac-deferred", reason: "deferral_active" });
   });
 });

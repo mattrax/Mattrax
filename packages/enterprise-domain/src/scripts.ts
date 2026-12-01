@@ -226,12 +226,27 @@ export const SCRIPT_CONFIGURATION_KIND_PREFIX = "mttx.apple.script.";
 export const scriptConfigurationKind = (scriptId: string): string =>
   `${SCRIPT_CONFIGURATION_KIND_PREFIX}${scriptId}`;
 
+/** Longest script id accepted from a configuration kind. */
+export const SCRIPT_CONFIGURATION_ID_MAX_LENGTH = 128;
+
 /** The script id a configuration kind delivers, or null for another kind. */
-export const parseScriptConfigurationKind = (kind: string): string | null =>
-  kind.startsWith(SCRIPT_CONFIGURATION_KIND_PREFIX) &&
-  kind.length > SCRIPT_CONFIGURATION_KIND_PREFIX.length
-    ? kind.slice(SCRIPT_CONFIGURATION_KIND_PREFIX.length)
-    : null;
+export const parseScriptConfigurationKind = (kind: string): string | null => {
+  if (!kind.startsWith(SCRIPT_CONFIGURATION_KIND_PREFIX)) return null;
+
+  const id = kind.slice(SCRIPT_CONFIGURATION_KIND_PREFIX.length);
+
+  if (id.length === 0 || id.length > SCRIPT_CONFIGURATION_ID_MAX_LENGTH) return null;
+  if (!/^[A-Za-z0-9_-]+$/.test(id)) return null;
+
+  return id;
+};
+
+/**
+ * Reserved policy key for the policy the script migration created. Assignment
+ * writes use it to update the policy edge without touching a policy an
+ * operator authored by hand.
+ */
+export const scriptPolicySystemKey = (scriptId: string): string => `script:${scriptId}`;
 
 /** The script fields validation needs; every mutation builds one of these. */
 export type ScriptDraft = {

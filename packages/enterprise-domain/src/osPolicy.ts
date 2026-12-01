@@ -1009,6 +1009,13 @@ export const OsUpdateConfiguration = Schema.Struct({
   minimumVersion: Schema.NullOr(Schema.String),
   enforcement: OsEnforcementMode,
   deferralDays: Schema.Finite,
+  /**
+   * When this platform's rule was last saved, as epoch milliseconds. Each
+   * platform carries its own anchor so saving iOS does not restart macOS's
+   * deferral window. Older payloads omit it and fall back to the policy's
+   * update time.
+   */
+  savedAtMs: Schema.optional(Schema.NullOr(Schema.Finite)),
 });
 
 export type OsUpdateConfiguration = typeof OsUpdateConfiguration.Type;
@@ -1041,12 +1048,20 @@ export const parseOsUpdateConfiguration = (
 
   if (decoded.enforcement !== "off" && minimumVersion === null) return { ok: false };
 
+  const savedAtMs =
+    decoded.savedAtMs === null ||
+    decoded.savedAtMs === undefined ||
+    !Number.isFinite(decoded.savedAtMs)
+      ? null
+      : Math.trunc(decoded.savedAtMs);
+
   return {
     ok: true,
     value: {
       minimumVersion,
       enforcement: decoded.enforcement,
       deferralDays: clampDeferralDays(decoded.deferralDays),
+      ...(savedAtMs === null ? {} : { savedAtMs }),
     },
   };
 };
@@ -1054,10 +1069,14 @@ export const parseOsUpdateConfiguration = (
 /** The configuration payload for a rule, as stored on a policy. */
 export const osUpdateConfigurationFromRule = (
   rule: Pick<OsPolicyRule, "minimumVersion" | "enforcement" | "deferralDays">,
+  savedAtMs?: number | null,
 ): OsUpdateConfiguration => ({
   minimumVersion: normalizeMinimumVersion(rule.minimumVersion),
   enforcement: rule.enforcement,
   deferralDays: clampDeferralDays(rule.deferralDays),
+  ...(savedAtMs !== undefined && savedAtMs !== null && Number.isFinite(savedAtMs)
+    ? { savedAtMs: Math.trunc(savedAtMs) }
+    : {}),
 });
 
 /**
@@ -1081,13 +1100,24 @@ export const osPolicyRuleFromConfiguration = (input: {
 
   if (!parsed.ok) return null;
 
-  const updatedAt =
+  const fallbackUpdatedAt =
     input.updatedAt instanceof Date ? input.updatedAt : new Date(input.updatedAt);
+  const savedAt =
+    parsed.value.savedAtMs === null || parsed.value.savedAtMs === undefined
+      ? null
+      : new Date(parsed.value.savedAtMs);
 
   return {
     platform,
-    ...parsed.value,
-    updatedAt: Number.isFinite(updatedAt.getTime()) ? updatedAt : new Date(0),
+    minimumVersion: parsed.value.minimumVersion,
+    enforcement: parsed.value.enforcement,
+    deferralDays: parsed.value.deferralDays,
+    updatedAt:
+      savedAt && Number.isFinite(savedAt.getTime())
+        ? savedAt
+        : Number.isFinite(fallbackUpdatedAt.getTime())
+          ? fallbackUpdatedAt
+          : new Date(0),
   };
 };
 

@@ -64,6 +64,7 @@ const rule = (
     minimumVersion: overrides.minimumVersion === undefined ? "18.2" : overrides.minimumVersion,
     enforcement: overrides.enforcement ?? "enforce",
     deferralDays: overrides.deferralDays ?? 7,
+    savedAtMs: (overrides.updatedAt ?? new Date("2026-11-15T12:00:00.000Z")).getTime(),
   },
   updatedAt: overrides.updatedAt ?? new Date("2026-11-15T12:00:00.000Z"),
 });
@@ -121,7 +122,7 @@ const makeBackend = (
               policyId: "policy-1",
               scope: "device",
               data: ruleValue.data,
-              hash: "os-update-hash",
+              hash: `os-update-hash-${ruleValue.data.savedAtMs}`,
             },
           ],
           [tableName(schema.devicePolicy)]: [assignment()],
@@ -151,6 +152,9 @@ describe("Apple DDM software-update enforcement delivery", () => {
     const entry = declarationFor(items, "mttx.apple.osUpdate.ios");
 
     expect(entry).toBeTruthy();
+    // The served token is the stored content hash, which is what declaration
+    // reports carry back; policy delivery evidence can compare them directly.
+    expect(entry!.serverToken).toBe(`os-update-hash-${rule().data.savedAtMs}`);
     expect(
       items.activations.find((item) => item.identifier === "direct:policy-1"),
     ).toBeTruthy();
