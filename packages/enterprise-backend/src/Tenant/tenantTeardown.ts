@@ -137,6 +137,10 @@ export type TenantTeardownResult = {
 
 export type TenantTeardownOptions = {
   readonly organizationId: string;
+  /**
+   * The account driving this attempt. Recorded on every journal step; it never
+   * replaces the immutable origin stored in `requestedByAccountId`/`Email`.
+   */
   readonly actor?: { readonly id: string; readonly email: string };
   readonly deps: TenantTeardownDependencies;
   readonly now?: () => Date;
@@ -227,6 +231,9 @@ export const teardownTenant = (
           ),
         );
 
+      // The origin attribution is immutable. A retry may be driven by another
+      // authorised operator, so the row keeps the account that first requested
+      // the deletion and each attempt records its own actor in the journal.
       const claim = yield* db
         .update(schema.tenantDeletion)
         .set({
@@ -235,8 +242,6 @@ export const teardownTenant = (
           updatedAt: startedAt,
           lastError: null,
           completedAt: null,
-          requestedByAccountId: actor?.id ?? existing.requestedByAccountId ?? null,
-          requestedByEmail: actor?.email ?? existing.requestedByEmail ?? null,
         })
         .where(
           and(
@@ -318,7 +323,17 @@ export const teardownTenant = (
       options: { readonly count?: number; readonly result?: string } = {},
     ) =>
       Effect.sync(() => {
-        const entry: MutableStep = { step, status, detail, at: timestamp() };
+        // Every entry names the actor of the attempt that wrote it. The
+        // immutable `requestedBy*` fields keep the original requester, so a
+        // retry by a different owner never overwrites who started the teardown.
+        const entry: MutableStep = {
+          step,
+          status,
+          detail,
+          at: timestamp(),
+          actorAccountId: actor?.id ?? null,
+          actorEmail: actor?.email ?? null,
+        };
 
         if (options.count !== undefined) entry.count = options.count;
 

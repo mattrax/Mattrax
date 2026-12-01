@@ -252,6 +252,68 @@ describe("tenant teardown", () => {
     });
   });
 
+  it("keeps the original requester and records the actor of each attempt", async () => {
+    const db = makeDb();
+    seed(db);
+
+    const storage = makeStorage({ "backups/org-1/run.json": "{}" });
+    storage.failNextDelete = true;
+
+    const first = await runWithBucket(
+      Effect.match(
+        teardownTenant(db, {
+          organizationId: "org-1",
+          actor: { id: "owner-a", email: "owner-a@example.test" },
+          deps: makeDeps(),
+          now: () => new Date("2026-11-01T00:00:00Z"),
+        }),
+        { onFailure: (error) => error, onSuccess: () => null },
+      ),
+      storage,
+    );
+
+    expect(failureStep(first)).toBe("storage");
+
+    const firstJournal = db.store.tenant_deletion.at(0)!;
+    expect(firstJournal).toMatchObject({
+      status: "failed",
+      attempts: 1,
+      requestedByAccountId: "owner-a",
+      requestedByEmail: "owner-a@example.test",
+    });
+    expect(
+      recordedSteps(firstJournal).every(
+        (step) => step.actorAccountId === "owner-a" && step.actorEmail === "owner-a@example.test",
+      ),
+    ).toBe(true);
+
+    // A different authorised operator completes the retry.
+    await runWithBucket(
+      teardownTenant(db, {
+        organizationId: "org-1",
+        actor: { id: "owner-b", email: "owner-b@example.test" },
+        deps: makeDeps(),
+        now: () => new Date("2026-11-01T01:00:00Z"),
+      }),
+      storage,
+    );
+
+    const journal = db.store.tenant_deletion.at(0)!;
+    // Origin attribution is immutable; the retry actor appears per step.
+    expect(journal).toMatchObject({
+      status: "completed",
+      attempts: 2,
+      requestedByAccountId: "owner-a",
+      requestedByEmail: "owner-a@example.test",
+    });
+    expect(recordedSteps(journal).length).toBeGreaterThan(0);
+    expect(
+      recordedSteps(journal).every(
+        (step) => step.actorAccountId === "owner-b" && step.actorEmail === "owner-b@example.test",
+      ),
+    ).toBe(true);
+  });
+
   it("reports unreachable devices without blocking the deletion", async () => {
     const db = makeDb();
     seed(db);
