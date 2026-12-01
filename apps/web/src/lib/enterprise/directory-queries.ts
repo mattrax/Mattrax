@@ -44,6 +44,18 @@ export const createDirectoryQueries = (api: Enterprise) => {
       queryFn: () => api.previewDirectoryUserMerge(tenantId, userId, sourceIds),
       enabled: Boolean(tenantId && userId) && sourceIds.length > 0 && !isServer,
     }),
+  entraCompliance: (tenantId: RouteParam) =>
+    enterpriseQueryOptions({
+      queryKey: enterpriseKeys.entraCompliance(tenantId),
+      queryFn: () => api.getEntraCompliance(tenantId),
+      enabled: Boolean(tenantId) && !isServer,
+    }),
+  entraCompliancePreview: (tenantId: RouteParam) =>
+    enterpriseQueryOptions({
+      queryKey: enterpriseKeys.entraCompliancePreview(tenantId),
+      queryFn: () => api.previewEntraCompliance(tenantId),
+      enabled: Boolean(tenantId) && !isServer,
+    }),
   directorySync: (tenantId: RouteParam) =>
     enterpriseQueryOptions({
       queryKey: enterpriseKeys.directorySync(tenantId),

@@ -368,6 +368,7 @@ export const routes = {
       ) => (tab === "" ? `${base}/settings` : `${base}/settings/${tab}`),
       settingsAdministrators: () => `${base}/settings/administrators`,
       settingsDirectory: () => `${base}/settings/identity/directory`,
+      settingsCompliance: () => `${base}/settings/identity/compliance`,
     };
   },
 } as const;

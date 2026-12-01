@@ -70,6 +70,7 @@ import {
   runScheduledBackups,
   runTenantJobSweep,
   runScheduledEntraSync,
+  runScheduledEntraCompliance,
   runScheduledReports,
   runScheduledGoogleSync,
   loadGoogleDirectoryConfig,
@@ -874,6 +875,39 @@ const makeMembershipRefresher = (db: EnterpriseDb, env: Env, apns: ApnsService.S
     });
 };
 
+/** Standalone scheduled Entra compliance sweep used by the hourly trigger. */
+const entraComplianceJob = (env: Env) =>
+  Effect.gen(function* () {
+    const db = yield* Db;
+    const now = new Date();
+
+    if (!env.AZURE_CLIENT_ID || !env.AZURE_CLIENT_SECRET)
+      return yield* runScheduledEntraCompliance({
+        db,
+        authSecret: apiEnv.AUTH_SECRET,
+        now,
+      });
+
+    return yield* Effect.scoped(
+      Effect.gen(function* () {
+        const context = yield* Layer.build(
+          AzureGraphLive({
+            clientId: env.AZURE_CLIENT_ID!,
+            clientSecret: env.AZURE_CLIENT_SECRET!,
+            origin: env.ORIGIN,
+          }),
+        );
+
+        return yield* runScheduledEntraCompliance({
+          db,
+          graph: Context.get(context, AzureGraph),
+          authSecret: apiEnv.AUTH_SECRET,
+          now,
+        });
+      }),
+    );
+  });
+
 /** Standalone scheduled Entra sweep used by the hourly trigger. */
 const entraSyncJob = (env: Env, apns: ApnsService.Service) =>
   Effect.gen(function* () {
@@ -1403,9 +1437,7 @@ const makeAppLayer = (
     }).pipe(Layer.provide(HttpServer.layerServices)),
     // Authenticated, tenant-scoped SSE invalidation. Mounted as a raw route so
     // it can return a bounded streaming body instead of an HttpApi JSON value.
-    realtimeRoutes({ authSecret: env.AUTH_SECRET }).pipe(
-      Layer.provide(HttpServer.layerServices),
-    ),
+    realtimeRoutes({ authSecret: env.AUTH_SECRET }).pipe(Layer.provide(HttpServer.layerServices)),
   );
 
   const scimNotifierLayer = Layer.succeed(
@@ -2161,6 +2193,14 @@ export const createApiRuntime = (
                 ),
               ]
             : []),
+          observeJob(
+            "Scheduled Entra compliance reporting failed",
+            entraComplianceJob(env),
+            (result) => {
+              if (result.due > 0)
+                console.log("Scheduled Entra compliance reporting complete", result);
+            },
+          ),
           observeJob(
             "Scheduled Google directory sync failed",
             googleSyncJob(env, apns),

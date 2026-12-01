@@ -266,6 +266,10 @@ export const enterpriseKeys = {
     ["enterprise", "device-users", keyTenant(tenantId), id ?? ""] as const,
   deviceAppleUsers: (tenantId: RouteParam, id: RouteParam) =>
     ["enterprise", "device-apple-users", keyTenant(tenantId), id ?? ""] as const,
+  entraCompliance: (tenantId: RouteParam) =>
+    ["enterprise", "entra-compliance", keyTenant(tenantId)] as const,
+  entraCompliancePreview: (tenantId: RouteParam) =>
+    ["enterprise", "entra-compliance-preview", keyTenant(tenantId)] as const,
   directorySync: (tenantId: RouteParam) =>
     ["enterprise", "directory-sync", keyTenant(tenantId)] as const,
   googleDirectorySync: (tenantId: RouteParam) =>

@@ -2,7 +2,11 @@ import type { RouteParam } from "./transport";
 import { required, endpoint, attributeEndpoint, userEndpoint, identityEndpoint } from "./transport";
 import { DeviceId, GroupId, ProfileId, TokenId, UserId } from "@mattrax/crypto";
 import type { AppleUserActionName } from "@mattrax/enterprise-domain/client";
-import type { AutopilotImportRequest, CreateAutopilotProfileRequest, UpdateAutopilotProfileRequest } from "@mattrax/enterprise-domain/client";
+import type {
+  AutopilotImportRequest,
+  CreateAutopilotProfileRequest,
+  UpdateAutopilotProfileRequest,
+} from "@mattrax/enterprise-domain/client";
 
 /** Directory users, Apple identities, SSO, SCIM and directory sync. */
 export const createDirectoryClient = () => ({
@@ -78,20 +82,29 @@ export const createDirectoryClient = () => ({
   getDeviceUsers: (tenantId: RouteParam, id: RouteParam) =>
     endpoint((api) =>
       api.getDeviceUsers({
-        params: { tenantId: required(tenantId, "tenantId"), id: DeviceId.fromParam(required(id, "id")) },
+        params: {
+          tenantId: required(tenantId, "tenantId"),
+          id: DeviceId.fromParam(required(id, "id")),
+        },
       }),
     ),
   setDeviceUsers: (tenantId: RouteParam, id: RouteParam, userIds: ReadonlyArray<string>) =>
     endpoint((api) =>
       api.setDeviceUsers({
-        params: { tenantId: required(tenantId, "tenantId"), id: DeviceId.fromParam(required(id, "id")) },
+        params: {
+          tenantId: required(tenantId, "tenantId"),
+          id: DeviceId.fromParam(required(id, "id")),
+        },
         payload: { userIds: userIds.map((id) => UserId.fromParam(id)) },
       }),
     ),
   listDeviceAppleUsers: (tenantId: RouteParam, id: RouteParam) =>
     endpoint((api) =>
       api.listDeviceAppleUsers({
-        params: { tenantId: required(tenantId, "tenantId"), id: DeviceId.fromParam(required(id, "id")) },
+        params: {
+          tenantId: required(tenantId, "tenantId"),
+          id: DeviceId.fromParam(required(id, "id")),
+        },
       }),
     ),
   deviceAppleUserAction: (
@@ -102,7 +115,11 @@ export const createDirectoryClient = () => ({
   ) =>
     endpoint((api) =>
       api.deviceAppleUserAction({
-        params: { tenantId: required(tenantId, "tenantId"), id: DeviceId.fromParam(required(id, "id")), userId },
+        params: {
+          tenantId: required(tenantId, "tenantId"),
+          id: DeviceId.fromParam(required(id, "id")),
+          userId,
+        },
         payload: { action },
       }),
     ),
@@ -131,6 +148,40 @@ export const createDirectoryClient = () => ({
           userId: platformUserId,
         },
       }),
+    ),
+  getEntraCompliance: (tenantId: RouteParam) =>
+    identityEndpoint((api) =>
+      api.getEntraCompliance({ params: { tenantId: required(tenantId, "tenantId") } }),
+    ),
+  patchEntraCompliance: (
+    tenantId: RouteParam,
+    payload: {
+      enabled?: boolean;
+      platforms?: ReadonlyArray<"macos" | "ios" | "ipados" | "windows" | "android">;
+      compliantHealthLevels?: ReadonlyArray<
+        "healthy" | "attention" | "missing" | "critical" | "unknown"
+      >;
+      includeOsPolicy?: boolean;
+      unknownIsNonCompliant?: boolean;
+      gracePeriodMinutes?: number;
+      reportWebhook?: boolean;
+      reportWindowsGraph?: boolean;
+      syncIntervalMinutes?: number;
+    },
+  ) =>
+    identityEndpoint((api) =>
+      api.patchEntraCompliance({
+        params: { tenantId: required(tenantId, "tenantId") },
+        payload,
+      }),
+    ),
+  previewEntraCompliance: (tenantId: RouteParam) =>
+    identityEndpoint((api) =>
+      api.previewEntraCompliance({ params: { tenantId: required(tenantId, "tenantId") } }),
+    ),
+  syncEntraCompliance: (tenantId: RouteParam) =>
+    identityEndpoint((api) =>
+      api.syncEntraCompliance({ params: { tenantId: required(tenantId, "tenantId") } }),
     ),
   getEntraDirectorySync: (tenantId: RouteParam) =>
     endpoint((api) =>
@@ -235,14 +286,20 @@ export const createDirectoryClient = () => ({
   ) =>
     endpoint((api) =>
       api.updateAutopilotProfile({
-        params: { tenantId: required(tenantId, "tenantId"), profileId: ProfileId.fromParam(profileId) },
+        params: {
+          tenantId: required(tenantId, "tenantId"),
+          profileId: ProfileId.fromParam(profileId),
+        },
         payload,
       }),
     ),
   assignAutopilotProfile: (tenantId: RouteParam, profileId: string, groupId: string) =>
     endpoint((api) =>
       api.assignAutopilotProfile({
-        params: { tenantId: required(tenantId, "tenantId"), profileId: ProfileId.fromParam(profileId) },
+        params: {
+          tenantId: required(tenantId, "tenantId"),
+          profileId: ProfileId.fromParam(profileId),
+        },
         payload: { groupId: GroupId.fromParam(groupId) },
       }),
     ),
