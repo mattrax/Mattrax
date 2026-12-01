@@ -67,10 +67,12 @@ export const route = {
       },
       {
         permission: "policies.read",
+        skipOnHover: true,
         load: () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "policy")),
       },
       {
         permission: "members.read",
+        skipOnHover: true,
         load: () => queryClient.ensureQueryData(enterpriseQueries.directory(tenantId)),
       },
       {

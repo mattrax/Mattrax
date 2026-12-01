@@ -14,6 +14,7 @@ import {
   QueryError,
 } from "~/components/mdm/common";
 import PolicyViewTabs from "~/components/mdm/policy-view-tabs";
+import { VirtualSelectionList } from "~/components/mdm/virtual-selection-list";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
 import { Input } from "@mattrax/ui";
@@ -52,11 +53,13 @@ export const route = {
       },
       {
         permission: "devices.read",
+        skipOnHover: true,
         load: () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "device")),
       },
       {
         // Both the user and user-group panels read the directory.
         permission: "members.read",
+        skipOnHover: true,
         load: () => queryClient.ensureQueryData(enterpriseQueries.directory(tenantId)),
       },
     ]);
@@ -387,10 +390,19 @@ export default function PolicyAssignmentsPage() {
                       />
                     </div>
                   </div>
-                  <div class="max-h-96 divide-y divide-border/60 overflow-auto rounded-lg border border-border">
-                    <For each={deviceRows()}>
+                  <div class="rounded-lg border border-border">
+                    <VirtualSelectionList
+                      items={deviceRows()}
+                      viewportHeight={384}
+                      rowHeight={34}
+                      empty={
+                        <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                          No devices match that filter.
+                        </p>
+                      }
+                    >
                       {(device: DeviceRow) => (
-                        <label class="flex items-center gap-2 px-2.5 py-1.5 text-xs transition-colors duration-140 ease-swift hover:bg-muted/30">
+                        <label class="flex items-center gap-2 px-2.5 text-xs transition-colors duration-140 ease-swift hover:bg-muted/30">
                           <span class="min-w-0 flex-1 truncate">{device.name}</span>
                           <span class="shrink-0 text-xs uppercase tracking-widest text-muted-foreground">
                             {device.proto}
@@ -416,12 +428,7 @@ export default function PolicyAssignmentsPage() {
                           </select>
                         </label>
                       )}
-                    </For>
-                    <Show when={deviceRows().length === 0}>
-                      <p class="px-2.5 py-3 text-xs text-muted-foreground">
-                        No devices match that filter.
-                      </p>
-                    </Show>
+                    </VirtualSelectionList>
                   </div>
                 </Show>
                 <ErrorText error={save.error} />

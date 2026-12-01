@@ -707,6 +707,7 @@ export const route = {
       },
       {
         permission: "members.read",
+        skipOnHover: true,
         load: () => queryClient.ensureQueryData(enterpriseQueries.directory(tenantId)),
       },
       {

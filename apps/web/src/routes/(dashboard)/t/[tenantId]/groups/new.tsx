@@ -5,6 +5,7 @@ import { Option, Schema } from "effect";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { createSignal, For, Show } from "solid-js";
 import { ErrorText, Field, Page, PageHeader, Panel, QueryError } from "~/components/mdm/common";
+import { VirtualSelectionList } from "~/components/mdm/virtual-selection-list";
 import GroupRuleBuilder from "~/components/mdm/group-rules";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
@@ -22,18 +23,22 @@ export const route = {
     return preloadPageWithPermissions(args, [
       {
         permission: "devices.read",
+        skipOnHover: true,
         load: () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "device")),
       },
       {
         permission: "policies.read",
+        skipOnHover: true,
         load: () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "policy")),
       },
       {
         permission: "groups.read",
+        skipOnHover: true,
         load: () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "group")),
       },
       {
         permission: "members.read",
+        skipOnHover: true,
         load: () => queryClient.ensureQueryData(enterpriseQueries.directory(tenantId)),
       },
     ]);
@@ -266,24 +271,22 @@ export default function NewGroupPage() {
                     </Show>
                   }
                 >
-                  <div class="max-h-64 divide-y divide-border overflow-auto">
-                    <For each={deviceList.data?.rows ?? []}>
-                      {(device) => (
-                        <label class="flex cursor-pointer items-center gap-2.5 accent-brand-solid px-4 py-2 text-xs transition-colors duration-150 ease-swift hover:bg-hover sm:px-5">
-                          <Input
-                            type="checkbox"
-                            class="size-3.5 shrink-0"
-                            checked={devices().has(device.id)}
-                            onChange={() => toggle(devices, setDevices, device.id)}
-                          />
-                          <span class="min-w-0 flex-1 truncate">{device.name}</span>
-                          <span class="shrink-0 font-mono text-xs text-muted-foreground">
-                            {device.serial ?? ""}
-                          </span>
-                        </label>
-                      )}
-                    </For>
-                  </div>
+                  <VirtualSelectionList items={deviceList.data?.rows ?? []}>
+                    {(device) => (
+                      <label class="flex cursor-pointer items-center gap-2.5 accent-brand-solid px-4 text-xs transition-colors duration-150 ease-swift hover:bg-hover sm:px-5">
+                        <Input
+                          type="checkbox"
+                          class="size-3.5 shrink-0"
+                          checked={devices().has(device.id)}
+                          onChange={() => toggle(devices, setDevices, device.id)}
+                        />
+                        <span class="min-w-0 flex-1 truncate">{device.name}</span>
+                        <span class="shrink-0 font-mono text-xs text-muted-foreground">
+                          {device.serial ?? ""}
+                        </span>
+                      </label>
+                    )}
+                  </VirtualSelectionList>
                 </Show>
               </Show>
             </Panel>

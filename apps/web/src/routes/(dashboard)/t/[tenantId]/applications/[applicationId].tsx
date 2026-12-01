@@ -21,6 +21,7 @@ import {
   QueryError,
 } from "~/components/mdm/common";
 import TimeHoverCard from "~/components/time-hover-card";
+import { VirtualSelectionList } from "~/components/mdm/virtual-selection-list";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
@@ -56,14 +57,17 @@ export const route = {
       },
       {
         permission: "groups.read",
+        skipOnHover: true,
         load: () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "group")),
       },
       {
         permission: "members.read",
+        skipOnHover: true,
         load: () => queryClient.ensureQueryData(enterpriseQueries.directory(tenantId)),
       },
       {
         permission: "devices.read",
+        skipOnHover: true,
         load: () => queryClient.ensureQueryData(enterpriseQueries.list(tenantId, "device")),
       },
       {
@@ -1442,10 +1446,14 @@ export default function ApplicationDetailPage() {
                         <p class="text-xs text-muted-foreground">No devices enrolled yet.</p>
                       }
                     >
-                      <div class="max-h-48 divide-y divide-border/60 overflow-auto rounded-lg border border-border">
-                        <For each={settledQueryData(devices)?.rows ?? []}>
+                      <div class="rounded-lg border border-border">
+                        <VirtualSelectionList
+                          items={settledQueryData(devices)?.rows ?? []}
+                          viewportHeight={192}
+                          rowHeight={32}
+                        >
                           {(device: DeviceRow) => (
-                            <label class="flex items-center gap-2 px-2.5 py-1.5 text-xs transition-colors duration-150 ease-swift hover:bg-muted/30">
+                            <label class="flex items-center gap-2 px-2.5 text-xs transition-colors duration-150 ease-swift hover:bg-muted/30">
                               <Checkbox
                                 class="size-3.5"
                                 checked={deviceIds().has(device.id)}
@@ -1458,7 +1466,7 @@ export default function ApplicationDetailPage() {
                               </span>
                             </label>
                           )}
-                        </For>
+                        </VirtualSelectionList>
                       </div>
                     </Show>
                   </div>

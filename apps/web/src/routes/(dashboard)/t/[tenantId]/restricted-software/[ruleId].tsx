@@ -107,6 +107,7 @@ export const route = {
           "devices.read",
           "groups.read",
         ],
+        skipOnHover: true,
         load: () =>
           queryClient.ensureQueryData(enterpriseQueries.restrictedSoftwareTargets(tenantId)),
       },

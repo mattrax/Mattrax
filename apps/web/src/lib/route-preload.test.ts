@@ -45,7 +45,9 @@ const location: Location = {
   key: "",
 };
 
-const preloadArgs = (intent: "initial" | "navigate" = "navigate"): RoutePreloadFuncArgs => ({
+const preloadArgs = (
+  intent: RoutePreloadFuncArgs["intent"] = "navigate",
+): RoutePreloadFuncArgs => ({
   intent,
   params: { tenantId: "tenant-1" },
   location,
@@ -95,6 +97,26 @@ describe("permission-gated route preload", () => {
 
     expect(devices.calls).toHaveLength(1);
     expect(policies.calls).toHaveLength(0);
+  });
+
+  it("warms detail on hover but waits for the navigation to load bulk collections", async () => {
+    queryClient.setQueryData(enterpriseKeys.me(), me);
+    const detail = loadCounter();
+    const devices = loadCounter();
+
+    await preloadPageWithPermissions(preloadArgs("preload"), [
+      { permission: "devices.read", load: detail },
+      { permission: "devices.read", skipOnHover: true, load: devices },
+    ]);
+
+    expect(detail.calls).toHaveLength(1);
+    expect(devices.calls).toHaveLength(0);
+
+    await preloadPageWithPermissions(preloadArgs("navigate"), [
+      { permission: "devices.read", skipOnHover: true, load: devices },
+    ]);
+
+    expect(devices.calls).toHaveLength(1);
   });
 
   it("accepts any of a set of permissions for one loader", async () => {
