@@ -7,6 +7,7 @@ import type { Sessions } from "@yielded/auth";
 import { Schema as AuthSchema } from "@yielded/auth";
 import {
   AuthDefinition,
+  DEVICE_STATUSES,
   LOGIN_ATTEMPT_FACTORS,
   LOGIN_ATTEMPT_METHODS,
   PASSKEY_MANAGEMENT_POLICY,
@@ -1229,9 +1230,8 @@ export const accountSessionContext = mysqlTable(
     createdAt: timestamp("created_at").notNull(),
     lastUsedAt: timestamp("last_used_at").notNull(),
   },
-  // Sessions are only ever read for one account (the session list), so the
-  // account is the leading column. There is no deployment-wide `last_used_at`
-  // sweep: expired rows are removed by session id after the auth sweep.
+  // Sessions are read for one account at a time (the session list), so the
+  // account is the leading column; the primary key serves the per-session read.
   (table) => [index("account_session_context_account_idx").on(table.accountId, table.lastUsedAt)],
 );
 
@@ -2595,7 +2595,7 @@ export const device = mysqlTable(
     proto: varchar("proto", { length: 16, enum: ["apple", "win", "android"] }).notNull(),
     status: varchar("status", {
       length: 32,
-      enum: ["enrolling", "enrolled", "unenrolling", "unenrolled"],
+      enum: [...DEVICE_STATUSES],
     })
       .notNull()
       .default("enrolling"),
