@@ -34,6 +34,8 @@ export * from "./SoftwareCatalogue.js";
 
 export * from "./Backup.js";
 
+export * from "./Job.js";
+
 export * from "./Common.js";
 
 export * from "./Directory.js";

@@ -48,6 +48,11 @@ describe("normalizeDeviceSearchQuery", () => {
     expect(DEVICE_EXPORT_MAX_ROWS).toBe(10_000);
   });
 
+  it("carries the picker projection only when requested", () => {
+    expect(normalizeDeviceSearchQuery({}, now).view).toBeUndefined();
+    expect(normalizeDeviceSearchQuery({ view: "options" }, now).view).toBe("options");
+  });
+
   it("clamps limit and floors offset", () => {
     expect(normalizeDeviceSearchQuery({ limit: 10_000 }, now).limit).toBe(DEVICE_SEARCH_MAX_LIMIT);
     expect(normalizeDeviceSearchQuery({ limit: 0 }, now).limit).toBe(1);

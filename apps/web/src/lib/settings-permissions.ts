@@ -46,7 +46,6 @@ export function settingsTabPermission(tab: string): Permission {
     case "enrollment":
       return "enrollment.read";
     case "management":
-    case "delivery":
       return "management.read";
     case "integrations":
       return "webhooks.read";
@@ -119,7 +118,6 @@ const SETTINGS_TABS = [
   "attributes",
   "management",
   "migration",
-  "delivery",
   "integrations",
   "audit",
   "os-updates",
@@ -229,6 +227,10 @@ export function permissionForTenantPath(path: string, tenantId: string): Permiss
     // backups.read, so a role without it should see that notice rather than
     // the generic section-denied card.
     if (sub === "backups") return undefined;
+
+    // Delivery is a legacy redirect into Management now; gate it with the
+    // destination rather than the tenant-read fallback for unknown tabs.
+    if (sub === "delivery") return settingsTabPermission("management");
 
     return settingsTabPermission(sub);
   }

@@ -21,6 +21,8 @@ import type {
   AuthClaims,
   DeviceViewQuery,
   DynamicGroupRules,
+  TenantJobCursor,
+  TenantJobProgress,
 } from "@mattrax/enterprise-domain";
 import { defineRelations, desc, sql } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
@@ -860,6 +862,15 @@ export const organization = mysqlTable(
      * wants it. Off suppresses those reasons; the inventory itself is kept.
      */
     localAccountHealthEnabled: boolean("local_account_health_enabled").notNull().default(true),
+    /**
+     * Advertise the Apple Watch pairing capability in enrollment profiles.
+     * Default off: the same `com.apple.mdm.token` capability also makes Managed
+     * Apple Account sign-in ask for a MAID token, and that flow has not been
+     * validated for every ABM tenant.
+     */
+    appleWatchEnrollmentEnabled: boolean("apple_watch_enrollment_enabled")
+      .notNull()
+      .default(false),
     /**
      * Days between automatic rotations of the managed local administrator
      * password. Null disables the schedule; the manual action still works.
@@ -2247,6 +2258,70 @@ export const backupRun = mysqlTable(
   ],
 );
 
+/**
+ * One durable tenant job. The row is the queue entry, the progress log and the
+ * idempotency key for a resumed attempt: a background runner claims it, writes
+ * its checkpoint after every chunk, and a maintenance sweep retries a stale or
+ * queued row after a crash.
+ *
+ * This deliberately does not reuse `email_outbox`: the outbox models a
+ * deliverable message with its own dedupe/retry semantics, while a job models
+ * a long multi-step operation whose steps must resume from `cursor`.
+ */
+export const tenantJob = mysqlTable(
+  "tenant_job",
+  {
+    id: id().primaryKey(),
+    organizationId: id("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    kind: varchar("kind", {
+      length: 16,
+      enum: ["backup", "export", "restore", "cutover"],
+    }).notNull(),
+    status: varchar("status", {
+      length: 16,
+      enum: ["queued", "running", "succeeded", "failed", "cancelled"],
+    })
+      .notNull()
+      .default("queued"),
+    /** Failure count; bounded by `TENANT_JOB_MAX_ATTEMPTS`. */
+    attempts: int("attempts").notNull().default(0),
+    /**
+     * Claim/resume counter. Every claim increments it and it is the fencing
+     * token for writes, so an interrupted run does not consume the failure
+     * budget and a superseded worker cannot commit.
+     */
+    claims: int("claims").notNull().default(0),
+    /** Kind-specific parameters captured when the job was queued. */
+    input: json("input"),
+    /** Resume checkpoint. Never contains secrets: only phases, offsets and ids. */
+    cursor: json("cursor").$type<TenantJobCursor>(),
+    /** `{ phase, processed, total }` for the settings UI. */
+    progress: json("progress").$type<TenantJobProgress>(),
+    /** Kind-specific success summary (restore counts, artifact bytes...). */
+    result: json("result"),
+    /** Truncated, secret-free failure description. */
+    lastError: text("last_error"),
+    /** Earliest time the sweep may claim the row (queued) or retry it. */
+    nextAttemptAt: timestamp("next_attempt_at").notNull(),
+    /** Account that asked for a manual job; null for scheduled work. */
+    requestedByAccountId: id("requested_by_account_id"),
+    /** Completed artifact (manifest) in the deployment bucket. */
+    artifactKey: text("artifact_key"),
+    /** Related entity (for example the source backup of a restore). */
+    subjectId: id("subject_id"),
+    createdAt: timestamp("created_at").notNull(),
+    startedAt: timestamp("started_at"),
+    completedAt: timestamp("completed_at"),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (table) => [
+    index("tenant_job_organization_created_idx").on(table.organizationId, table.createdAt),
+    index("tenant_job_status_next_attempt_idx").on(table.status, table.nextAttemptAt),
+  ],
+);
+
 /** One reclamation step of a tenant teardown, persisted for support. */
 export type TenantDeletionStep = {
   readonly step: "devices" | "subscription" | "storage" | "tenant";
@@ -2324,7 +2399,17 @@ export const enrollmentAttempt = mysqlTable(
       .default("unknown"),
     outcome: varchar("outcome", {
       length: 16,
-      enum: ["ok", "bad_code", "disabled", "limit", "no_apns", "scep_error", "other"],
+      enum: [
+        "ok",
+        "unauthorized",
+        "reauth_required",
+        "bad_code",
+        "disabled",
+        "limit",
+        "no_apns",
+        "scep_error",
+        "other",
+      ],
     }).notNull(),
     /** Short, secret-free explanation suitable for the activity list. */
     detail: shortText("detail"),
@@ -2346,6 +2431,21 @@ export const enterpriseEnrollment = mysqlTable("enterprise_enrollment", {
     .notNull()
     .references(() => organization.id, { onDelete: "cascade" }),
   code: shortText("code"),
+  /**
+   * Who may start an enrollment: open self-service, a signed-in tenant member,
+   * or a member linked to the tenant's directory provider. New tenants require
+   * an authenticated member by default; `open` is an explicit opt-in. The
+   * migration keeps existing rows on `open` so an upgrade does not break a
+   * running deployment's enrollment link.
+   */
+  enrollmentAccess: varchar("enrollment_access", {
+    length: 16,
+    enum: ["open", "account", "directory"],
+  })
+    .notNull()
+    .default("account"),
+  /** Admins can withdraw directory sign-in even while directory sync is on. */
+  directoryEnrollmentEnabled: boolean("directory_enrollment_enabled").notNull().default(true),
   enabledApple: boolean("enabled_apple").notNull().default(true),
   enabledWindows: boolean("enabled_windows").notNull().default(true),
   enabledAndroid: boolean("enabled_android").notNull().default(false),
@@ -2450,6 +2550,99 @@ export const softwareUpdateFeed = mysqlTable("software_update_feed", {
   checkedAt: timestamp("checked_at").notNull(),
   lastError: varchar("last_error", { length: 64 }),
 });
+
+/**
+ * One concrete release of a catalogue title, refreshed from upstream metadata.
+ *
+ * The row is global rather than tenant-scoped: versions, URLs and digests are
+ * facts about the vendor's package, and every tenant reads the same feed. A
+ * tenant still chooses whether to add a method, so the table carries no
+ * organization column and no per-tenant state.
+ *
+ * A release is never overwritten by a newer version. When a refresh stops
+ * seeing it, "missingAt" is set instead of deleting the row so an audit can
+ * still explain an install and a pinned application keeps its provenance.
+ */
+export const catalogueRelease = mysqlTable(
+  "catalogue_release",
+  {
+    /** Stable derived id: title + method + version. */
+    id: varchar("id", { length: 255 }).primaryKey(),
+    titleId: varchar("title_id", { length: 128 }).notNull(),
+    methodId: varchar("method_id", { length: 64 }).notNull(),
+    /** Upstream that supplied the release, for example "homebrew-cask". */
+    source: varchar("source", { length: 32 }).notNull(),
+    /** Homebrew cask token; lets an operator re-check the same upstream row. */
+    caskToken: varchar("cask_token", { length: 128 }).notNull(),
+    version: varchar("version", { length: 128 }).notNull(),
+    downloadUrl: text("download_url").notNull(),
+    /** Lower-case SHA-256 hex, or null when upstream publishes no digest. */
+    sha256: varchar("sha256", { length: 64 }),
+    bundleId: varchar("bundle_id", { length: 255 }).notNull(),
+    minOsVersion: varchar("min_os_version", { length: 32 }),
+    /** Expected Developer ID team, from the Installomator label. */
+    signingTeamId: varchar("signing_team_id", { length: 32 }),
+    signingTeamIdSource: text("signing_team_id_source"),
+    artifact: varchar("artifact", {
+      length: 16,
+      enum: ["pkg", "dmg", "zip", "unknown"],
+    }).notNull(),
+    /** The app updates itself outside Mattrax; never report it as current. */
+    autoUpdates: boolean("auto_updates").notNull().default(false),
+    deprecated: boolean("deprecated").notNull().default(false),
+    disabled: boolean("disabled").notNull().default(false),
+    deprecationReason: text("deprecation_reason"),
+    /** Normalised uninstall hints, retained for #562 and never claimed as live. */
+    uninstall: json("uninstall"),
+    releaseNotesUrl: text("release_notes_url"),
+    homepage: text("homepage"),
+    /** Upstream revision (Homebrew tap commit) at refresh time. */
+    sourceRevision: varchar("source_revision", { length: 64 }),
+    firstSeenAt: timestamp("first_seen_at").notNull(),
+    lastSeenAt: timestamp("last_seen_at").notNull(),
+    /** Set when a successful refresh no longer lists this version. */
+    missingAt: timestamp("missing_at"),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("catalogue_release_version_unique").on(
+      table.titleId,
+      table.methodId,
+      table.version,
+    ),
+    index("catalogue_release_source_last_seen_idx").on(table.source, table.lastSeenAt),
+  ],
+);
+
+/**
+ * The audit trail for catalogue feed refreshes.
+ *
+ * Each scheduled (or manual) refresh appends one row. A failed refresh is kept
+ * so the dashboard can explain why a release is stale instead of showing an
+ * older version as if it were current. Rows are global, like the feed itself.
+ */
+export const catalogueFeedRun = mysqlTable(
+  "catalogue_feed_run",
+  {
+    id: id().primaryKey(),
+    source: varchar("source", { length: 32 }).notNull(),
+    /** "ok" when every curated cask refreshed, "partial" when some failed. */
+    status: varchar("status", { length: 16, enum: ["ok", "partial", "failed"] }).notNull(),
+    startedAt: timestamp("started_at").notNull(),
+    finishedAt: timestamp("finished_at"),
+    titlesSeen: int("titles_seen").notNull().default(0),
+    releasesSeen: int("releases_seen").notNull().default(0),
+    failures: int("failures").notNull().default(0),
+    revision: varchar("revision", { length: 64 }),
+    /** Sanitised failure summary; never an upstream body or stack trace. */
+    error: varchar("error", { length: 255 }),
+    createdAt: timestamp("created_at").notNull(),
+  },
+  (table) => [
+    index("catalogue_feed_run_source_started_idx").on(table.source, table.startedAt),
+  ],
+);
 
 /**
  * Tenant OS update policy, one row per platform family.
@@ -3123,6 +3316,14 @@ export const deviceApple = mysqlTable("device_apple", {
    * and the enrollment belongs to exactly one user.
    */
   enrollmentMode: varchar("enrollment_mode", { length: 16, enum: ["device", "user"] }),
+  /**
+   * For an Apple Watch, the UDID of the paired iPhone that requested its
+   * pairing token (`com.apple.watch.pairing`). Null for every other device and
+   * for a watch that has not completed the pairing flow.
+   */
+  pairedPhoneUdid: shortText("paired_phone_udid"),
+  /** When the pairing token was verified and the watch enrolled. */
+  pairedAt: timestamp("paired_at"),
   token: text("token"),
   pushMagic: shortText("push_magic"),
   topic: shortText("topic"),
@@ -3249,7 +3450,7 @@ export const deviceApple = mysqlTable("device_apple", {
   localAccountsUpdatedAt: timestamp("local_accounts_updated_at"),
   /** When Mattrax last queued `UserList`; throttles the daily refresh. */
   localAccountsRequestedAt: timestamp("local_accounts_requested_at"),
-});
+}, (table) => [index("device_apple_paired_phone_idx").on(table.pairedPhoneUdid)]);
 
 /**
  * One local account reported by macOS `UserList`.
@@ -3849,6 +4050,13 @@ export const appleBusinessManager = mysqlTable(
       .default("unconfigured"),
     lastSyncedAt: timestamp("last_synced_at"),
     lastError: text("last_error"),
+    /**
+     * Progress of an in-flight inventory sync: the inventory fingerprint and
+     * the number of chunks already written. Cleared when a sync completes, so
+     * an interrupted run resumes writing where it stopped instead of replaying
+     * every chunk.
+     */
+    syncCheckpoint: json("sync_checkpoint"),
     createdAt: timestamp("created_at").notNull(),
     updatedAt: timestamp("updated_at").notNull(),
   },
@@ -4016,6 +4224,34 @@ export const autopilotDevice = mysqlTable(
   ],
 );
 
+/**
+ * Progress of an in-flight Autopilot inventory sync.
+ *
+ * Graph pages the inventory with an opaque next link. Persisting the next link
+ * after every applied page lets an interrupted sync continue from the last
+ * committed page instead of walking the whole inventory again. The row is
+ * deleted when the sync completes; an expired or rejected link restarts the
+ * sync from the first page.
+ */
+export const autopilotSync = mysqlTable("autopilot_sync", {
+  organizationId: id("organization_id")
+    .primaryKey()
+    .references(() => organization.id, { onDelete: "cascade" }),
+  /** Graph next-page link for the page that has not been applied yet. */
+  nextLink: text("next_link").notNull(),
+  /** When the interrupted run started, for diagnostics. */
+  startedAt: timestamp("started_at").notNull(),
+  updatedAt: timestamp("updated_at").notNull(),
+  /**
+   * Devices, linked devices and pages the interrupted run had already applied.
+   * A resumed run adds these back to its own counters so the reported totals
+   * describe the whole inventory, not just the resumed tail.
+   */
+  synced: int("synced").notNull().default(0),
+  linked: int("linked").notNull().default(0),
+  pages: int("pages").notNull().default(0),
+});
+
 /** Volume Purchase Program content token and sync state for one tenant. */
 export const vppToken = mysqlTable(
   "vpp_token",
@@ -4036,6 +4272,12 @@ export const vppToken = mysqlTable(
       .default("unconfigured"),
     lastSyncedAt: timestamp("last_synced_at"),
     lastError: text("last_error"),
+    /**
+     * Progress of an in-flight licence sync: the inventory fingerprint and the
+     * number of chunks already written. Cleared when a sync completes so an
+     * interrupted run resumes instead of replaying every chunk.
+     */
+    syncCheckpoint: json("sync_checkpoint"),
     createdAt: timestamp("created_at").notNull(),
     updatedAt: timestamp("updated_at").notNull(),
   },
@@ -4107,6 +4349,68 @@ export const deviceVppAssignment = mysqlTable(
   ],
 );
 
+/**
+ * A VPP licence associated with a directory person's Apple Account.
+ *
+ * Apple identifies a user assignment by `clientUserId` (the Managed Apple
+ * Account, or the personal Apple Account registered for volume purchasing).
+ * `clientUserId` is stored with the assignment so a later directory rename
+ * cannot orphan the seat, and a unique index keeps two directory people from
+ * claiming the same Apple Account for one asset.
+ */
+export const userVppAssignment = mysqlTable(
+  "user_vpp_assignment",
+  {
+    organizationId: id("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    userId: id("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    adamId: varchar("adam_id", { length: 32 }).notNull(),
+    /**
+     * Apple Account the licence is associated with (normally the user email).
+     * Null on a failed attempt with no email; only an active row contributes
+     * to the account uniqueness check.
+     */
+    clientUserId: varchar("client_user_id", { length: 320 }),
+    /**
+     * Active rows only. MySQL has no partial unique index, so a generated
+     * column lets a revoked or failed row keep its history without blocking a
+     * later assignment of the same Apple Account.
+     */
+    activeClientUserId: varchar("active_client_user_id", { length: 320 }).generatedAlwaysAs(
+      sql`case when \`state\` in ('assigned', 'pending') then \`client_user_id\` else null end`,
+      { mode: "stored" },
+    ),
+    pricingParam: shortText("pricing_param"),
+    state: varchar("state", {
+      length: 16,
+      enum: ["assigned", "pending", "revoked", "failed"],
+    })
+      .notNull()
+      .default("assigned"),
+    eventId: shortText("event_id"),
+    lastError: text("last_error"),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.organizationId, table.userId, table.adamId] }),
+    // One Apple Account can only receive one seat of an asset. Two directory
+    // rows with the same email (for example after a provider recreated the
+    // person) must not each consume a licence. Pending rows reserve the
+    // account too, so a retry cannot start a second association.
+    uniqueIndex("user_vpp_assignment_apple_account_unique").on(
+      table.organizationId,
+      table.adamId,
+      table.activeClientUserId,
+    ),
+    // MySQL needs a leading index for the user foreign key.
+    index("user_vpp_assignment_user_idx").on(table.userId),
+  ],
+);
+
 export const enterpriseGroup = mysqlTable(
   "enterprise_group",
   {
@@ -4155,6 +4459,39 @@ export const enterpriseGroup = mysqlTable(
 );
 
 /**
+ * One member's sidebar layout for one tenant.
+ *
+ * The preference is personal, not tenant data: `order` lists the built-in
+ * sections in the main rail and `pinned` lists the tokens in the pinned area
+ * (`section:<id>` or `dashboard:<id>`). A missing row means the default rail.
+ */
+export const accountSidebarPreference = mysqlTable(
+  "account_sidebar_preference",
+  {
+    id: id().primaryKey(),
+    accountId: id("account_id")
+      .notNull()
+      .references(() => account.id, { onDelete: "cascade" }),
+    organizationId: id("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    /** Built-in section order in the main rail. */
+    order: json("order").$type<string[]>().notNull(),
+    /** Ordered pinned tokens (`section:<id>` or `dashboard:<id>`). */
+    pinned: json("pinned").$type<string[]>().notNull(),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("account_sidebar_preference_member_unique").on(
+      table.accountId,
+      table.organizationId,
+    ),
+    index("account_sidebar_preference_organization_idx").on(table.organizationId),
+  ],
+);
+
+/**
  * A tenant-shared dashboard. Widgets live in `dashboard_widget` so a layout
  * drag only touches the widgets it moves, and two administrators editing
  * different widgets do not overwrite each other's work.
@@ -4168,6 +4505,10 @@ export const dashboard = mysqlTable(
       .references(() => organization.id, { onDelete: "cascade" }),
     name: shortText("name").notNull(),
     description: text("description"),
+    /** One of the built-in icon names, or null when the dashboard has no icon. */
+    icon: varchar("icon", { length: 16 }),
+    /** A custom image URL or data URL; custom artwork wins over `icon`. */
+    iconUrl: text("icon_url"),
     /** Exactly one dashboard per tenant is rendered at `/t/:id`. */
     isDefault: boolean("is_default").notNull().default(false),
     createdByAccountId: id("created_by_account_id").references(() => account.id, {
@@ -4398,6 +4739,13 @@ export const policy = mysqlTable(
      */
     priority: int("priority").notNull().default(0),
     /**
+     * Reserved key for a system-owned policy the product edits directly.
+     * `os-updates` is the default OS-update policy behind the settings page.
+     * Null for ordinary policies; the unique index still allows many of those
+     * because MySQL treats NULLs as distinct.
+     */
+    systemKey: varchar("system_key", { length: 64 }),
+    /**
      * Disabled policies keep their configuration and assignments but
      * contribute nothing to resolution, so their settings are withdrawn from
      * devices. Enabling one deploys it again exactly like an edit.
@@ -4406,7 +4754,12 @@ export const policy = mysqlTable(
     createdAt: timestamp("created_at").notNull(),
     updatedAt: timestamp("updated_at").notNull(),
   },
-  (table) => [index("policy_organization_id_idx").on(table.organizationId)],
+  // The unique (organization, systemKey) index already serves tenant reads:
+  // systemKey is nullable, so ordinary policies keep their NULL row while the
+  // index still leads with organizationId.
+  (table) => [
+    uniqueIndex("policy_organization_system_key_unique").on(table.organizationId, table.systemKey),
+  ],
 );
 
 export const configuration = mysqlTable(
@@ -5293,9 +5646,23 @@ export const script = mysqlTable(
       .references(() => organization.id, { onDelete: "cascade" }),
     name: shortText("name").notNull(),
     description: text("description"),
-    /** Interpreter the agent invokes. `pwsh` is the Windows agent's shell. */
-    language: varchar("language", { length: 8, enum: ["bash", "zsh", "sh", "pwsh"] }).notNull(),
+    /**
+     * Interpreter the agent invokes. `pwsh` is the Windows agent's shell;
+     * `typescript` is compiled to JavaScript at save time and run by the
+     * agent's embedded runtime.
+     */
+    language: varchar("language", {
+      length: 16,
+      enum: ["bash", "zsh", "sh", "pwsh", "typescript"],
+    }).notNull(),
+    /** The body an operator wrote and edits. */
     body: text("body").notNull(),
+    /**
+     * Compiled JavaScript for `typescript` scripts, produced and validated at
+     * save time. Null for shell languages. Delivery sends this instead of the
+     * original body, so the agent never needs a TypeScript parser.
+     */
+    compiledBody: text("compiled_body"),
     /** `root` runs elevated; `user` runs as the logged-in console user. */
     runAs: varchar("run_as", { length: 8, enum: ["root", "user"] })
       .notNull()
@@ -5634,6 +6001,7 @@ export const relations = defineRelations(
     vppToken,
     vppAsset,
     deviceVppAssignment,
+    userVppAssignment,
     enterpriseGroup,
     dashboard,
     dashboardWidget,
@@ -5678,6 +6046,10 @@ export const relations = defineRelations(
       }),
       devices: r.many.deviceUser({ from: r.user.id, to: r.deviceUser.userId }),
       policies: r.many.userPolicy({ from: r.user.id, to: r.userPolicy.userId }),
+      vppAssignments: r.many.userVppAssignment({
+        from: r.user.id,
+        to: r.userVppAssignment.userId,
+      }),
     },
     organization: {
       members: r.many.member({ from: r.organization.id, to: r.member.organizationId }),

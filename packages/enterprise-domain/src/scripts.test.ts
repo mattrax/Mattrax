@@ -7,10 +7,12 @@ import {
   cronExpressionProblem,
   manualRunDedupeSource,
   normalizeScriptTrigger,
+  parseScriptConfigurationKind,
   planScriptRunQueue,
   redactScriptText,
   resolveAssignedScriptIds,
   scriptAgentToken,
+  scriptConfigurationKind,
   scriptExecutionIsExpired,
   scriptProblem,
   scriptTriggerLabel,
@@ -34,6 +36,7 @@ const draft = (overrides: Partial<ScriptDraft> = {}): ScriptDraft => ({
 describe("script validation", () => {
   it("accepts a valid script", () => {
     expect(scriptProblem(draft())).toBeNull();
+    expect(scriptProblem(draft({ language: "typescript", body: "console.log(1);" }))).toBeNull();
   });
 
   it("rejects an empty or oversized body", () => {
@@ -44,7 +47,7 @@ describe("script validation", () => {
   it("bounds timeout, language and run-as", () => {
     expect(scriptProblem(draft({ timeoutSeconds: 0 }))).toMatch(/Timeout/);
     expect(scriptProblem(draft({ timeoutSeconds: 86_401 }))).toMatch(/Timeout/);
-    expect(scriptProblem(draft({ language: "fish" }))).toMatch(/bash, zsh, sh or pwsh/);
+    expect(scriptProblem(draft({ language: "fish" }))).toMatch(/bash, zsh, sh, pwsh or typescript/);
     expect(scriptProblem(draft({ runAs: "daemon" }))).toMatch(/root or user/);
   });
 
@@ -232,5 +235,15 @@ describe("agent identity", () => {
     expect(
       await verifyScriptAgentToken(one.replace("ZGV2aWNlLTE", "ZGV2aWNlLTI"), "secret"),
     ).toBeNull();
+  });
+});
+
+describe("script policy configuration kind", () => {
+  it("is per script so two policies do not replace each other", () => {
+    expect(scriptConfigurationKind("sc_abc")).toBe("mttx.apple.script.sc_abc");
+    expect(scriptConfigurationKind("sc_abc")).not.toBe(scriptConfigurationKind("sc_def"));
+    expect(parseScriptConfigurationKind("mttx.apple.script.sc_abc")).toBe("sc_abc");
+    expect(parseScriptConfigurationKind("mttx.apple.script.")).toBeNull();
+    expect(parseScriptConfigurationKind("mttx.apple.device")).toBeNull();
   });
 });

@@ -83,6 +83,8 @@ export type DeviceSearchFilters = {
   readonly offset: number;
   readonly sort: DeviceSearchSort;
   readonly direction: SortDirection;
+  /** Minimal projection for pickers; skips per-row enrichment. */
+  readonly view?: "options";
 };
 
 const NumericQueryValue = Schema.Union([Schema.Finite, Schema.FiniteFromString]);
@@ -201,6 +203,7 @@ export const normalizeDeviceSearchQuery = (
     offset: boundedOffset(query.offset),
     sort: query.sort ?? "name",
     direction: query.direction ?? "asc",
+    ...(query.view === "options" ? { view: "options" as const } : {}),
   };
 
   return structured ? { ...filters, query: structured } : filters;

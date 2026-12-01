@@ -6,7 +6,6 @@ import { LoadingState } from "@mattrax/ui";
 import { Dynamic } from "@solidjs/web";
 import type { JSX } from "@solidjs/web";
 import {
-  Activity,
   ArrowRightLeft,
   BookOpen,
   Boxes,
@@ -57,7 +56,6 @@ const icons: Record<SettingsTabId, SectionIcon> = {
   attributes: SlidersHorizontal,
   management: Boxes,
   migration: ArrowRightLeft,
-  delivery: Activity,
   "os-updates": Download,
   integrations: LinkIcon,
   audit: BookOpen,

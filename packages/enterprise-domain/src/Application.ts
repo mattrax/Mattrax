@@ -5,6 +5,7 @@ import { GroupRelation } from "./Group.js";
 import { NullableString } from "./Errors.js";
 
 import { ApplicationAvailability } from "./appleStorefront.js";
+import { CatalogueDeviceState, CatalogueDeviceStateCounts } from "./catalogueState.js";
 
 export { ApplicationAvailability };
 
@@ -90,6 +91,9 @@ export const ApplicationRow = Schema.Struct({
   lastSeenAt: Schema.optional(NullableString),
   /** Remove the app from devices that lose their assignment. */
   removeOnUnassign: Schema.optional(Schema.Boolean),
+  /** Set when the application was created from the curated catalogue. */
+  catalogueTitleId: Schema.optional(NullableString),
+  catalogueMethodId: Schema.optional(NullableString),
   createdAt: Schema.String,
   updatedAt: Schema.String,
 });
@@ -130,6 +134,8 @@ export type ApplicationRow = typeof ApplicationRow.Type;
 
 export const ApplicationListResponse = Schema.Struct({
   applications: Schema.Array(ApplicationRow),
+  /** Applications in the whole tenant collection, ignoring the page window. */
+  total: Schema.Number,
 });
 
 /**
@@ -159,6 +165,15 @@ export const ApplicationNode = Schema.Struct({
   resolvedDevicesCount: Schema.optional(Schema.Number),
   /** Per-storefront availability and id mapping, ordered by region. */
   storefronts: Schema.Array(ApplicationStorefrontRow),
+  /**
+   * Per-device installed/target version state for a catalogue application.
+   * Empty for a hand-built application or before any inventory is reported.
+   */
+  catalogueDevices: Schema.optional(Schema.Array(CatalogueDeviceState)),
+  /** Roll-up of `catalogueDevices`; present when this is a catalogue app. */
+  catalogueSummary: Schema.optional(CatalogueDeviceStateCounts),
+  /** Installer version the catalogue currently targets for this application. */
+  catalogueTargetVersion: Schema.optional(NullableString),
 });
 
 export type ApplicationNode = typeof ApplicationNode.Type;

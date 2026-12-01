@@ -107,6 +107,8 @@ const restrictedSoftwareClientCache = createClientCache();
 type EndpointPromise<A, E> = Promise<A> & { readonly __error?: E };
 
 type EnterpriseApiClient = Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseApi"] &
+  Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseDashboard"] &
+  Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseVppUser"] &
   Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseApplication"] &
   Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseSoftwareCatalogue"] &
   Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseGroup"] &
@@ -114,7 +116,8 @@ type EnterpriseApiClient = Effect.Success<ReturnType<typeof clientEffect>>["Ente
   Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseDeviceHandover"] &
   Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseWindows"] &
   Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseOnboarding"] &
-  Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseApproval"];
+  Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseApproval"] &
+  Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseJob"];
 
 type EnterpriseAccountClient = Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseAccount"];
 
@@ -441,6 +444,8 @@ function endpoint<A, E>(
     (context) =>
       Effect.map(clientEffect(context), (client) => ({
         ...client.EnterpriseApi,
+        ...client.EnterpriseDashboard,
+        ...client.EnterpriseVppUser,
         ...client.EnterpriseApplication,
         ...client.EnterpriseSoftwareCatalogue,
         ...client.EnterpriseGroup,
@@ -449,6 +454,7 @@ function endpoint<A, E>(
         ...client.EnterpriseWindows,
         ...client.EnterpriseOnboarding,
         ...client.EnterpriseApproval,
+        ...client.EnterpriseJob,
       })),
     call,
     options,

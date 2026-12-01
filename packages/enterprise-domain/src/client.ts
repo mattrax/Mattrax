@@ -21,6 +21,7 @@ export * from "./branding.ts";
 export * from "./webhooks.ts";
 
 export * from "./deviceActions.ts";
+export * from "./appleWatch.ts";
 export * from "./windowsSecurity.ts";
 
 export * from "./deviceHealth.ts";
@@ -47,6 +48,8 @@ export * from "./storageUsage.ts";
 
 export * from "./dashboard.ts";
 
+export * from "./Sidebar.ts";
+
 export * from "./overview.ts";
 
 export * from "./onboarding.ts";
@@ -54,6 +57,8 @@ export * from "./onboarding.ts";
 export * from "./storage.ts";
 
 export * from "./Cutover.ts";
+
+export * from "./Job.ts";
 
 export * from "./stepUp.ts";
 

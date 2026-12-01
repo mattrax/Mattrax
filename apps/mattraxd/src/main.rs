@@ -79,6 +79,10 @@ enum AgentCommand {
 
     /// Evaluate every trigger once and exit.
     Once,
+
+    /// Run a compiled TypeScript body from stdin (the script runtime).
+    #[command(name = "js", hide = true)]
+    Js,
 }
 
 fn main() -> ExitCode {
@@ -114,6 +118,7 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             AgentCommand::Run => Agent::system().run_forever(),
+            AgentCommand::Js => ExitCode::from(mattraxd::js::run_from_stdin() as u8),
         },
         // A device updated from 1.0 keeps its old plist ("mattraxd run") until
         // the next pkg install; both aliases must keep the daemon alive.

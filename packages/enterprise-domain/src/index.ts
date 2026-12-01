@@ -39,6 +39,8 @@ export * from "./osPolicy.ts";
 export * from "./certificates.ts";
 
 export * from "./deviceActions.ts";
+
+export * from "./appleWatch.ts";
 export * from "./windowsSecurity.ts";
 
 export * from "./scripts.ts";
@@ -90,10 +92,13 @@ export * from "./deviceInventory.ts";
 export * from "./dynamicGroups.ts";
 
 export * from "./deviceQuery.ts";
+export * from "./catalogueState.ts";
 
 export * from "./storageUsage.ts";
 
 export * from "./dashboard.ts";
+
+export * from "./Sidebar.ts";
 
 export * from "./overview.ts";
 

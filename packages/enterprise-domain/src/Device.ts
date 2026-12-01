@@ -7,6 +7,7 @@ import { AutopilotDeviceInfo } from "./Autopilot.js";
 import { GroupMembershipKind } from "./Group.js";
 import { NullableString } from "./Errors.js";
 import { WindowsActivationStatus } from "./deviceInventory.js";
+import { CatalogueDeviceState } from "./catalogueState.js";
 import { SoftwareUpdateSummaryResponse } from "./softwareUpdates.js";
 import { WindowsFailurePhase } from "@mattrax/management-backend";
 import { canTransition, isTerminalState } from "./stateMachine.js";
@@ -349,6 +350,19 @@ export const DeviceGroupRelation = Schema.Struct({
 
 export type DeviceGroupRelation = typeof DeviceGroupRelation.Type;
 
+/** A watch paired to an iPhone, or the iPhone a watch is paired to. */
+export const DeviceWatchRelation = Schema.Struct({
+  id: DeviceId.schema,
+  name: Schema.String,
+  serial: Schema.optional(NullableString),
+  model: Schema.optional(NullableString),
+  osVersion: Schema.optional(NullableString),
+  status: DeviceStatus,
+  lastSeenAt: Schema.String,
+});
+
+export type DeviceWatchRelation = typeof DeviceWatchRelation.Type;
+
 export const DeviceRow = Schema.Struct({
   id: DeviceId.schema,
   proto: DeviceProtocol,
@@ -503,6 +517,7 @@ export const DeviceRow = Schema.Struct({
    * current.
    */
   applicationsStale: Schema.optional(Schema.Boolean),
+
   /** Android Management API state; absent for Apple and Windows devices. */
   android: Schema.optional(Schema.NullOr(AndroidDeviceInfo)),
   /** Windows security inventory and policy delivery state. */
@@ -519,6 +534,13 @@ export const DeviceRow = Schema.Struct({
    * `DeviceActionNameList` for the typed union.
    */
   actions: Schema.optional(Schema.Array(Schema.String)),
+  /**
+   * Apple Watches that completed pairing through this iPhone. Present on the
+   * iPhone's detail payload; empty or absent for non-Apple devices.
+   */
+  pairedWatches: Schema.optional(Schema.Array(DeviceWatchRelation)),
+  /** The iPhone a watch paired through. Present on a watch's detail payload. */
+  pairedPhone: Schema.optional(Schema.NullOr(DeviceWatchRelation)),
   /** Windows Autopilot state when the device is also known to Autopilot. */
   autopilot: Schema.optional(Schema.NullOr(AutopilotDeviceInfo)),
   /**
@@ -570,6 +592,8 @@ export type DeviceApplication = typeof DeviceApplication.Type;
 
 export const DeviceApplicationsResponse = Schema.Struct({
   applications: Schema.Array(DeviceApplication),
+  /** Catalogue titles assigned to or installed on this device. */
+  catalogue: Schema.Array(CatalogueDeviceState),
 });
 
 export type DeviceApplicationsResponse = typeof DeviceApplicationsResponse.Type;

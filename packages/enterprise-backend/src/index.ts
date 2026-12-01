@@ -1,3 +1,23 @@
+export {
+  CATALOGUE_RELEASE_FETCH_TIMEOUT_MS,
+  CATALOGUE_RELEASE_MAX_CASK_BYTES,
+  CATALOGUE_RELEASE_MAX_LABEL_BYTES,
+  applyCatalogueReleaseRefresh,
+  loadCatalogueReleases,
+  refreshCatalogueReleases,
+  selectCatalogueRelease,
+} from "./Catalogue/releases.ts";
+
+export type {
+  CatalogueReleaseFeedState,
+  CatalogueReleaseLoad,
+  CatalogueReleaseRecord,
+  CatalogueReleaseRefreshFailure,
+  CatalogueReleaseRefreshInput,
+  CatalogueReleaseRefreshResult,
+  CatalogueReleaseView,
+} from "./Catalogue/releases.ts";
+
 export { billingEntitlementRoutes } from "./billingEntitlement.ts";
 export type { BillingEntitlementConfig } from "./billingEntitlement.ts";
 
@@ -186,6 +206,7 @@ export {
   runScript,
   scriptAgentSync,
   scriptAssignedDeviceIds,
+  scriptDeliveryDeviceIdsForTenant,
   scriptDigest,
   scriptExecutionRetentionCutoff,
   scriptExecutionIsDeliverable,
@@ -449,6 +470,7 @@ export {
   runScepLifecycleSweep,
   runServerCertificateSweep,
   runStaleDeviceSweep,
+  runTenantJobSweep,
   runVppSyncSweep,
   runWebhookSweep,
 } from "./Tenant/maintenance.ts";
@@ -500,6 +522,7 @@ export type {
   ServerCertificateSweepResult,
   StaleDeviceSweepOptions,
   StaleDeviceSweepResult,
+  TenantJobSweepOptions,
   VppClientLoader,
   VppSyncSweepOptions,
   VppSyncSweepResult,
@@ -512,6 +535,7 @@ export {
   BACKUP_ERROR_MAX_LENGTH,
   BACKUP_RUN_RETENTION_DAYS,
   backupObjectKey,
+  backupRunFromRow,
   describeBackupError,
   listTenantBackups,
   pruneBackups,
@@ -891,11 +915,86 @@ export { applePushService, summarizeApplePushHealth } from "./Device/push.ts";
 export { cookieValue } from "./Account/ssrToken.ts";
 
 export {
+  enqueueTenantRestore,
   restoreTenantFromBackup,
   restoreTenantFromUploadedBundle,
+  runTenantRestoreJob,
+  tenantRestoreInputKey,
   validateTenantRestoreBundle,
   TenantRestoreError,
 } from "./Tenant/tenantRestore.ts";
+
+export {
+  assertNoActiveTenantTransfer,
+  claimTenantJob,
+  completeTenantJob,
+  describeJobError,
+  heartbeatTenantJob,
+  TenantJobClaimLost,
+  TenantJobConflict,
+  withTenantJobHeartbeat,
+  enqueueTenantJob,
+  failTenantJobAttempt,
+  findTenantJob,
+  listTenantJobs,
+  runTenantJob,
+  runTenantJobSweep as runTenantJobSweepCore,
+  tenantJobInfo,
+  TENANT_JOB_MAX_ATTEMPTS,
+  TENANT_JOB_MAX_CLAIMS,
+  TENANT_JOB_RETRY_BASE_MS,
+  TENANT_JOB_STALE_AFTER_MS,
+  TENANT_JOB_SWEEP_BATCH,
+} from "./Tenant/jobs.ts";
+
+export type {
+  EnqueueTenantJobInput,
+  TenantJobClaim,
+  TenantJobDb,
+  TenantJobHandler,
+  TenantJobHandlers,
+  TenantJobRow,
+  TenantJobRunOptions,
+  TenantJobSweepResult as TenantJobSweepCoreResult,
+} from "./Tenant/jobs.ts";
+
+export { cleanupTenantJobInputs, makeTenantJobHandlers } from "./Tenant/jobHandlers.ts";
+
+export { enqueueTenantBackup, runTenantBackupJob } from "./Tenant/backup.ts";
+
+export { enqueueTenantExport, runTenantExportJob } from "./Tenant/tenantExportJob.ts";
+
+export { EXPORT_PAGE_SIZE, readExportSectionPage } from "./Tenant/tenantExportStream.ts";
+
+export {
+  enqueueTenantCutoverExport,
+  enqueueTenantCutoverImport,
+  runTenantCutoverExportJob,
+  runTenantCutoverImportJob,
+} from "./Tenant/cutoverJob.ts";
+
+export {
+  artifactManifestKey,
+  artifactPartKey,
+  artifactPrefix,
+  deleteArtifact,
+  readArtifact,
+} from "./Tenant/artifact.ts";
+
+export type { ArtifactManifest, ArtifactRead } from "./Tenant/artifact.ts";
+
+export {
+  applyRestoreBundle,
+  initialRestoreCursor,
+  restoreApplied,
+  restoreIdsFor,
+  restoreScopedId,
+  runRestoreStep,
+  RESTORE_CHUNK_SIZE,
+  RESTORE_PHASES,
+} from "./Tenant/tenantRestoreApply.ts";
+
+export type { RestoreApplyContext, RestoreCursor } from "./Tenant/tenantRestoreApply.ts";
 
 export {
   collectTenantStorageUsage,

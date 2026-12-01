@@ -1,5 +1,5 @@
 import { useIsRouting, useLocation } from "@solidjs/router";
-import { useQuery, useQueryClient } from "@tanstack/solid-query";
+import { useQuery } from "@tanstack/solid-query";
 import {
   createEffect,
   createMemo,
@@ -40,6 +40,8 @@ import {
   Activity,
   BookOpen,
   Building2,
+  ChevronDown,
+  ChevronUp,
   ChevronsUpDown,
   CommandIcon,
   HelpCircle,
@@ -47,21 +49,41 @@ import {
   LogOut,
   Menu,
   MonitorSmartphone,
+  GripVertical,
   Package,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRight,
+  Pin,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search as SearchIcon,
   Settings,
   ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
   User,
   UsersRound,
 } from "~/components/ui/app-icons";
-import { enterpriseKeys, meQueryOptions } from "~/lib/enterprise";
-import { installPinnedDashboards, pinnedDashboardsFor } from "~/lib/pinned-dashboards";
+import { enterpriseQueries, meQueryOptions } from "~/lib/enterprise";
+import {
+  EMPTY_SIDEBAR_PREFERENCE,
+  applySidebarDrag,
+  configureSidebarPreference,
+  dashboardIdFromToken,
+  hydrateSidebarPreference,
+  isSidebarDashboardToken,
+  isSidebarSectionToken,
+  migrateLegacyPinnedDashboards,
+  moveSidebarTokenByStep,
+  pinnedDashboardsFor as pinnedDashboardMetaFor,
+  rememberSidebarPreference,
+  resolveSidebarLayout,
+  saveSidebarPreference,
+  sectionIdFromToken,
+  sidebarPreferenceFor,
+} from "~/lib/sidebar-preference";
 import type { Permission } from "@mattrax/enterprise-domain/client";
 import { routes } from "~/lib/routes";
 import { supportUrl } from "~/lib/support-config-store";
@@ -76,6 +98,7 @@ import { getRequestEvent, isServer } from "@solidjs/web";
 import { installTheme } from "~/lib/theme";
 import { setCrossTabTenant } from "~/lib/cross-tab-sync";
 import BrandLogo from "~/components/brand-logo";
+import DashboardIcon from "~/components/dashboard/dashboard-icon";
 import { ErrorPanel } from "~/components/error-boundary";
 import { IndeterminateBar, LoadingState, Skeleton } from "@mattrax/ui";
 import {
@@ -89,6 +112,8 @@ type NavGroup = "tenant" | "pinned";
 
 type NavItem = {
   id: string;
+  /** Stable drag/pin identity, independent of where the item is rendered. */
+  token: string;
   label: string;
   href: string;
   group: NavGroup;
@@ -518,6 +543,7 @@ function navFor(tenantId: string | undefined): NavItem[] {
     options: { exact?: boolean; permission?: Permission } = {},
   ): NavItem => ({
     id,
+    token: `section:${id}`,
     label,
     href,
     icon,
@@ -564,6 +590,10 @@ function navFor(tenantId: string | undefined): NavItem[] {
   ];
 }
 
+/** The section ids `navFor` renders, in rail order. Exported for the drift test. */
+export const navSectionIds = (tenantId: string): ReadonlyArray<string> =>
+  navFor(tenantId).map((item) => item.id);
+
 /**
  * Settings lives below the scrollable sections and directly above the account
  * row. It keeps the same permission gate as the old navigation entry; the shell
@@ -574,6 +604,7 @@ function settingsNavItem(tenantId: string, href: string): NavItem {
 
   return {
     id: "settings",
+    token: "section:settings",
     label: "Settings",
     href,
     group: "tenant",
@@ -588,16 +619,28 @@ function SidebarLink(props: {
   item: NavItem;
   active: boolean;
   collapsed?: boolean;
+  editing?: boolean;
   onNavigate?: () => void;
 }) {
   return (
     <a
       href={props.item.href}
       aria-current={props.active ? "page" : undefined}
-      onClick={() => props.onNavigate?.()}
+      aria-disabled={props.editing ? "true" : undefined}
+      onClick={(event) => {
+        if (props.editing) {
+          event.preventDefault();
+
+          return;
+        }
+
+        props.onNavigate?.();
+      }}
       class={cn(
         "group flex items-center rounded-md border text-xs leading-none outline-none transition-all duration-150 ease-swift focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30",
-        props.collapsed ? "mx-auto h-8 w-10 justify-center px-0" : "h-7 gap-2 px-2",
+        props.collapsed
+          ? "mx-auto h-8 w-10 justify-center px-0"
+          : cn("h-7 gap-2", props.editing ? "pl-2 pr-20" : "px-2 pr-8"),
         props.active
           ? "border-border bg-card font-medium text-foreground shadow-card"
           : "border-transparent text-muted-foreground hover:bg-hover hover:text-foreground",
@@ -621,7 +664,18 @@ function NavGroups(props: {
   path: string;
   label: string;
   collapsed?: boolean;
+  editing?: boolean;
+  draggingToken?: string;
+  dropTarget?: { group: NavGroup; token?: string; position: "before" | "after" };
   onNavigate?: () => void;
+  onDragStart?: (item: NavItem) => void;
+  onDragEnd?: () => void;
+  onDragOverItem?: (item: NavItem, position: "before" | "after") => void;
+  onDragOverGroup?: (group: NavGroup) => void;
+  onDropItem?: (item: NavItem, position: "before" | "after") => void;
+  onDropGroup?: (group: NavGroup) => void;
+  onTogglePin?: (item: NavItem) => void;
+  onMoveItem?: (item: NavItem, direction: -1 | 1) => void;
 }) {
   const grouped = (group: NavGroup) => props.items.filter((item) => item.group === group);
 
@@ -634,42 +688,225 @@ function NavGroups(props: {
         .sort((a, b) => b.href.length - a.href.length)[0]?.id,
   );
 
+  // Capture each render's row positions, then animate from the previous frame.
+  // The API answer lands after the cached rail has painted, so the reorder is
+  // the moment this matters. Geometry is only read in a microtask, never
+  // during the render itself.
+  let previousPositions = new Map<string, number>();
+  let measured = false;
+  let navElement: HTMLElement | undefined;
+  createEffect(
+    () => props.items.map((item) => item.id).join("|"),
+    () => {
+      if (isServer) return;
+
+      queueMicrotask(() => {
+        const nodes = navElement?.querySelectorAll<HTMLElement>("[data-sidebar-item]");
+
+        if (!nodes) return;
+        const next = new Map<string, number>();
+        const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
+
+        for (const node of nodes) {
+          const token = node.dataset.sidebarItem;
+
+          if (!token) continue;
+          const top = node.getBoundingClientRect().top;
+          const before = previousPositions.get(token);
+
+          if (measured && !reduced && before !== undefined && before !== top) {
+            node.animate(
+              [{ transform: `translateY(${before - top}px)` }, { transform: "translateY(0)" }],
+              { duration: 180, easing: "cubic-bezier(0.2, 0.7, 0.2, 1)" },
+            );
+          }
+
+          next.set(token, top);
+        }
+
+        previousPositions = next;
+        measured = true;
+      });
+    },
+  );
+
   return (
-    <nav aria-label={props.label} class="flex flex-col gap-1">
+    <nav
+      ref={(element) => {
+        navElement = element;
+      }}
+      aria-label={props.label}
+      class="flex flex-col gap-1"
+    >
       <For each={NAV_GROUPS}>
         {(group) => {
           const items = () => grouped(group.id);
 
           return (
-            <Show when={items().length > 0}>
+            <Show when={items().length > 0 || (props.editing && group.id === "pinned")}>
               <div
                 class={cn(
                   props.collapsed
                     ? "mt-1 border-t border-border/70 pt-2 first:mt-0 first:border-0 first:pt-0"
                     : "pt-3 first:pt-1",
+                  props.dropTarget?.group === group.id &&
+                    !props.dropTarget.token &&
+                    "rounded-md bg-hover/60",
                 )}
+                onDragOver={(event) => {
+                  if (!props.editing) return;
+                  event.preventDefault();
+                  if (event.target === event.currentTarget) props.onDragOverGroup?.(group.id);
+                }}
+                onDrop={(event) => {
+                  if (!props.editing) return;
+                  event.preventDefault();
+                  props.onDropGroup?.(group.id);
+                }}
               >
                 <Show when={!props.collapsed}>
                   <div class="label-caps px-2 pb-1.5">{group.label}</div>
+                </Show>
+                <Show when={props.editing && props.collapsed}>
+                  <div class="mx-auto mb-1 h-px w-6 bg-border" aria-hidden="true" />
                 </Show>
                 <ul class={cn(props.collapsed ? "space-y-1" : "space-y-0.5")}>
                   <For each={items()}>
                     {(item) => {
                       const active = () => activeId() === item.id;
+                      const targeted = () =>
+                        props.dropTarget?.token === item.token &&
+                        props.dropTarget.group === item.group;
+                      const pinned = () => item.group === "pinned";
+
+                      const siblings = () => grouped(item.group);
+                      const position = () =>
+                        siblings().findIndex((entry) => entry.token === item.token);
 
                       return (
-                        <li>
-                          <SidebarLink
-                            item={item}
-                            active={active()}
-                            collapsed={props.collapsed}
-                            onNavigate={props.onNavigate}
-                          />
+                        // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- the row is a drag/drop target while editing; its controls carry keyboard actions.
+                        <li
+                          data-sidebar-item={item.token}
+                          draggable={props.editing ? "true" : undefined}
+                          class={cn(
+                            "group/nav relative flex items-center rounded-md transition-colors",
+                            props.draggingToken === item.token && "opacity-50",
+                            targeted() &&
+                              (props.dropTarget?.position === "after"
+                                ? "before:absolute before:inset-x-1 before:-bottom-px before:h-0.5 before:bg-foreground"
+                                : "before:absolute before:inset-x-1 before:-top-px before:h-0.5 before:bg-foreground"),
+                          )}
+                          onDragStart={(event) => {
+                            if (!props.editing) return;
+                            event.dataTransfer?.setData("text/plain", item.token);
+                            if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
+                            props.onDragStart?.(item);
+                          }}
+                          onDragEnd={() => props.onDragEnd?.()}
+                          onDragOver={(event) => {
+                            if (!props.editing) return;
+                            event.preventDefault();
+                            event.stopPropagation();
+                            const rect = event.currentTarget.getBoundingClientRect();
+                            props.onDragOverItem?.(
+                              item,
+                              event.clientY < rect.top + rect.height / 2 ? "before" : "after",
+                            );
+                          }}
+                          onDrop={(event) => {
+                            if (!props.editing) return;
+                            event.preventDefault();
+                            event.stopPropagation();
+                            const rect = event.currentTarget.getBoundingClientRect();
+                            props.onDropItem?.(
+                              item,
+                              event.clientY < rect.top + rect.height / 2 ? "before" : "after",
+                            );
+                          }}
+                        >
+                          <Show when={props.editing && !props.collapsed}>
+                            <span
+                              class="flex size-4 shrink-0 cursor-grab items-center justify-center text-subtle-foreground active:cursor-grabbing"
+                              aria-hidden="true"
+                            >
+                              <GripVertical class="size-3" />
+                            </span>
+                          </Show>
+                          <div class="min-w-0 flex-1">
+                            <SidebarLink
+                              item={item}
+                              active={active()}
+                              collapsed={props.collapsed}
+                              editing={props.editing}
+                              onNavigate={props.onNavigate}
+                            />
+                          </div>
+                          <Show when={props.editing && !props.collapsed}>
+                            <div class="absolute right-1 top-1/2 flex -translate-y-1/2 items-center gap-0.5">
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon-sm"
+                                class="text-subtle-foreground"
+                                aria-label={`Move ${item.label} up`}
+                                title="Move up"
+                                disabled={position() <= 0}
+                                onClick={(event: MouseEvent) => {
+                                  event.preventDefault();
+                                  event.stopPropagation();
+                                  props.onMoveItem?.(item, -1);
+                                }}
+                              >
+                                <ChevronUp class="size-3" />
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon-sm"
+                                class="text-subtle-foreground"
+                                aria-label={`Move ${item.label} down`}
+                                title="Move down"
+                                disabled={position() < 0 || position() >= siblings().length - 1}
+                                onClick={(event: MouseEvent) => {
+                                  event.preventDefault();
+                                  event.stopPropagation();
+                                  props.onMoveItem?.(item, 1);
+                                }}
+                              >
+                                <ChevronDown class="size-3" />
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon-sm"
+                                class={cn("text-subtle-foreground", pinned() && "text-foreground")}
+                                aria-label={
+                                  pinned()
+                                    ? `Unpin ${item.label} from the sidebar`
+                                    : `Pin ${item.label} to the sidebar`
+                                }
+                                aria-pressed={pinned() ? "true" : "false"}
+                                title={pinned() ? "Unpin" : "Pin"}
+                                onClick={(event: MouseEvent) => {
+                                  event.preventDefault();
+                                  event.stopPropagation();
+                                  props.onTogglePin?.(item);
+                                }}
+                              >
+                                <Pin class="size-3" />
+                              </Button>
+                            </div>
+                          </Show>
                         </li>
                       );
                     }}
                   </For>
                 </ul>
+                <Show when={props.editing && items().length === 0 && !props.collapsed}>
+                  <p class="rounded-md border border-dashed border-border/70 px-2 py-2 text-xs text-subtle-foreground">
+                    Drop a page here to pin it.
+                  </p>
+                </Show>
               </div>
             </Show>
           );
@@ -731,8 +968,22 @@ function SidebarPanel(props: {
   path: string;
   label: string;
   collapsed?: boolean;
+  editing?: boolean;
+  draggingToken?: string;
+  dropTarget?: { group: NavGroup; token?: string; position: "before" | "after" };
   onNavigate?: () => void;
   onSwitchTenant: (id: string, slug: string | undefined) => void;
+  onToggleEditing: () => void;
+  onReset: () => void;
+  onDragStart: (item: NavItem) => void;
+  onDragEnd: () => void;
+  onDragOverItem: (item: NavItem, position: "before" | "after") => void;
+  onDragOverGroup: (group: NavGroup) => void;
+  onDropItem: (item: NavItem, position: "before" | "after") => void;
+  onDropGroup: (group: NavGroup) => void;
+  onTogglePin: (item: NavItem) => void;
+  onMoveItem: (item: NavItem, direction: -1 | 1) => void;
+  error?: string | null;
 }) {
   return (
     <div class="flex h-full min-h-0 flex-col bg-shell">
@@ -764,8 +1015,63 @@ function SidebarPanel(props: {
           path={props.path}
           label={props.label}
           collapsed={props.collapsed}
+          editing={props.editing}
+          draggingToken={props.draggingToken}
+          dropTarget={props.dropTarget}
           onNavigate={props.onNavigate}
+          onDragStart={props.onDragStart}
+          onDragEnd={props.onDragEnd}
+          onDragOverItem={props.onDragOverItem}
+          onDragOverGroup={props.onDragOverGroup}
+          onDropItem={props.onDropItem}
+          onDropGroup={props.onDropGroup}
+          onTogglePin={props.onTogglePin}
+          onMoveItem={props.onMoveItem}
         />
+        <div class="mt-2 flex flex-col gap-1 border-t border-border/60 pt-2">
+          <Show when={props.error}>
+            <p role="alert" class="px-2 py-1 text-xs leading-relaxed text-destructive">
+              {props.error}
+            </p>
+          </Show>
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            class={cn(
+              "justify-start text-muted-foreground",
+              props.collapsed && "mx-auto size-8 justify-center px-0",
+            )}
+            aria-pressed={props.editing ? "true" : "false"}
+            aria-label={props.editing ? "Finish editing the sidebar" : "Edit the sidebar"}
+            title={props.editing ? "Finish editing" : "Edit sidebar"}
+            onClick={props.onToggleEditing}
+          >
+            <SlidersHorizontal class="size-3.5" />
+            <Show when={!props.collapsed}>
+              <span>{props.editing ? "Done" : "Edit sidebar"}</span>
+            </Show>
+          </Button>
+          <Show when={props.editing}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              class={cn(
+                "justify-start text-muted-foreground",
+                props.collapsed && "mx-auto size-8 justify-center px-0",
+              )}
+              aria-label="Reset the sidebar to its default order"
+              title="Reset sidebar"
+              onClick={props.onReset}
+            >
+              <RotateCcw class="size-3.5" />
+              <Show when={!props.collapsed}>
+                <span>Reset</span>
+              </Show>
+            </Button>
+          </Show>
+        </div>
       </div>
 
       <Separator />
@@ -1075,45 +1381,208 @@ export function AppShell(props: {
     (tenantId) => setCrossTabTenant(tenantId),
   );
 
-  onSettled(installPinnedDashboards);
+  const [sidebarEditing, setSidebarEditing] = createSignal(false);
+  const [sidebarError, setSidebarError] = createSignal<string | null>(null);
+  const [draggingToken, setDraggingToken] = createSignal<string | undefined>();
+  const [dropTarget, setDropTarget] = createSignal<
+    { group: NavGroup; token?: string; position: "before" | "after" } | undefined
+  >();
 
-  const pinned = createMemo(() => pinnedDashboardsFor(activeId()));
-  const queryClient = useQueryClient();
+  // The preference is account-scoped. The cache paints the last known order
+  // first; the query replaces it when the server answers.
+  const sidebarPreferenceQuery = useQuery(() =>
+    enterpriseQueries.sidebarPreference(activeId() ?? ""),
+  );
+
+  createEffect(
+    () => props.user?.id,
+    (userId) => configureSidebarPreference(userId),
+  );
+
+  createEffect(
+    () => activeId(),
+    (tenantId) => {
+      setSidebarError(null);
+      if (tenantId) hydrateSidebarPreference(tenantId);
+    },
+  );
+
+  createEffect(
+    () => ({ tenantId: activeId(), data: settledQueryData(sidebarPreferenceQuery) }),
+    ({ tenantId, data }) => {
+      if (!tenantId || !data) return;
+
+      const migrated = migrateLegacyPinnedDashboards(tenantId, data.preference);
+
+      if (!migrated) {
+        rememberSidebarPreference(tenantId, data);
+
+        return;
+      }
+
+      rememberSidebarPreference(tenantId, { ...data, preference: migrated.preference });
+
+      if (!migrated.changed) {
+        migrated.finish();
+
+        return;
+      }
+
+      void saveSidebarPreference(tenantId, migrated.preference).then((saved) => {
+        if (saved) migrated.finish();
+        else
+          setSidebarError(
+            "Could not move your existing dashboard pins to this account. Try again.",
+          );
+      });
+    },
+  );
+
+  const persistSidebar = async (
+    tenantId: string,
+    preference: Parameters<typeof saveSidebarPreference>[1],
+  ) => {
+    setSidebarError(null);
+    const saved = await saveSidebarPreference(tenantId, preference);
+
+    if (!saved)
+      setSidebarError("Could not save your sidebar layout. Your previous order was kept.");
+
+    return saved;
+  };
+
+  const visibleSections = createMemo(() =>
+    navFor(navTenant()).filter((item) => !item.permission || can(item.permission)),
+  );
+
+  const sectionsById = createMemo(
+    () => new Map(visibleSections().map((item) => [item.id, item] as const)),
+  );
+
+  const layout = createMemo(() =>
+    resolveSidebarLayout(
+      visibleSections().map((item) => item.id),
+      sidebarPreferenceFor(activeId()),
+    ),
+  );
+
+  const mainItems = createMemo<NavItem[]>(() =>
+    layout().main.flatMap((id) => sectionsById().get(id) ?? []),
+  );
 
   const pinnedItems = createMemo<NavItem[]>(() => {
     const tenant = navTenant();
 
-    if (!tenant || !can("dashboards.read")) return [];
-    // Names come from whatever the Dashboards page has already cached; the pin
-    // itself stores a fallback so the rail renders before that page is visited.
-    const known = queryClient.getQueryData<{
-      dashboards: ReadonlyArray<{ id: string; name: string }>;
-    }>(enterpriseKeys.dashboards(activeId()))?.dashboards;
+    if (!tenant) return [];
+    const canReadDashboards = can("dashboards.read");
+    const dashboards = new Map(
+      pinnedDashboardMetaFor(activeId()).map((dashboard) => [dashboard.id, dashboard] as const),
+    );
 
-    return pinned().flatMap((pin) => {
-      const current = known?.find((dashboard) => dashboard.id === pin.dashboardId);
+    return layout().pinned.flatMap((token): NavItem[] => {
+      if (isSidebarSectionToken(token)) {
+        const section = sectionsById().get(sectionIdFromToken(token));
 
-      // Drop a pin once the server confirms the dashboard no longer exists.
-      if (known && !current) return [];
-      const href = routes.tenant(tenant).dashboard(pin.dashboardId);
+        if (!section) return [];
+
+        return [
+          {
+            ...section,
+            id: `pinned-section:${section.id}`,
+            group: "pinned" as const,
+          },
+        ];
+      }
+
+      if (!isSidebarDashboardToken(token) || !canReadDashboards) return [];
+      const dashboardId = dashboardIdFromToken(token);
+      const known = dashboards.get(dashboardId);
+      const href = routes.tenant(tenant).dashboard(dashboardId);
 
       return [
         {
-          id: `pinned:${pin.dashboardId}`,
-          label: current?.name ?? pin.name,
+          id: `pinned:${dashboardId}`,
+          token,
+          label: known?.name ?? "Dashboard",
           href,
           group: "pinned" as const,
-          icon: PanelRight,
+          icon: (iconProps) => (
+            <DashboardIcon icon={known?.icon} iconUrl={known?.iconUrl} class={iconProps.class} />
+          ),
           match: (value: string) => value === href,
         },
       ];
     });
   });
 
-  const navItems = createMemo(() => [
-    ...navFor(navTenant()).filter((item) => !item.permission || can(item.permission)),
-    ...pinnedItems(),
-  ]);
+  const navItems = createMemo<NavItem[]>(() => [...mainItems(), ...pinnedItems()]);
+
+  const sidebarTokens = () => ({ main: layout().main, pinned: layout().pinned });
+
+  const finishDrag = () => {
+    setDraggingToken(undefined);
+    setDropTarget(undefined);
+  };
+
+  const moveSidebarItem = (
+    token: string | undefined,
+    targetGroup: "main" | "pinned",
+    targetToken?: string,
+    position?: "before" | "after",
+  ) => {
+    const tenantId = activeId();
+
+    if (!token || !tenantId) return;
+
+    const next = applySidebarDrag({
+      ...sidebarTokens(),
+      token,
+      targetGroup,
+      targetToken,
+      position,
+    });
+
+    void persistSidebar(tenantId, { order: next.main, pinned: next.pinned });
+    finishDrag();
+  };
+
+  const toggleEditing = () => {
+    const next = !sidebarEditing();
+
+    // The pin and move controls only exist in the expanded rail, so entering
+    // edit mode always reveals them instead of leaving a dead icon column.
+    if (next && sidebarCollapsed()) toggleSidebar();
+    if (!next) setSidebarError(null);
+    setSidebarEditing(next);
+    finishDrag();
+  };
+
+  const resetSidebar = () => {
+    const tenantId = activeId();
+
+    if (tenantId) void persistSidebar(tenantId, EMPTY_SIDEBAR_PREFERENCE);
+    finishDrag();
+  };
+
+  const togglePin = (item: NavItem) => {
+    moveSidebarItem(item.token, item.group === "pinned" ? "main" : "pinned");
+  };
+
+  const moveSidebarItemByStep = (item: NavItem, direction: -1 | 1) => {
+    const tenantId = activeId();
+
+    if (!tenantId) return;
+
+    const group = item.group === "pinned" ? "pinned" : "main";
+    const next = moveSidebarTokenByStep({
+      ...sidebarTokens(),
+      token: item.token,
+      group,
+      direction,
+    });
+
+    void persistSidebar(tenantId, { order: next.main, pinned: next.pinned });
+  };
 
   /**
    * Settings is pinned to the sidebar footer, above the account row. Visibility
@@ -1307,6 +1776,31 @@ export function AppShell(props: {
             label="Primary"
             collapsed={sidebarCollapsed()}
             onSwitchTenant={switchTenant}
+            editing={sidebarEditing()}
+            draggingToken={draggingToken()}
+            dropTarget={dropTarget()}
+            onToggleEditing={toggleEditing}
+            onReset={resetSidebar}
+            onDragStart={(item) => setDraggingToken(item.token)}
+            onDragEnd={finishDrag}
+            onDragOverItem={(item, position) =>
+              setDropTarget({ group: item.group, token: item.token, position })
+            }
+            onDragOverGroup={(group) => setDropTarget({ group, position: "after" })}
+            onDropItem={(item, position) =>
+              moveSidebarItem(
+                draggingToken(),
+                item.group === "pinned" ? "pinned" : "main",
+                item.token,
+                position,
+              )
+            }
+            onDropGroup={(group) =>
+              moveSidebarItem(draggingToken(), group === "pinned" ? "pinned" : "main")
+            }
+            onTogglePin={togglePin}
+            onMoveItem={moveSidebarItemByStep}
+            error={sidebarError()}
           />
         </aside>
 
@@ -1420,6 +1914,31 @@ export function AppShell(props: {
             label="Primary"
             onNavigate={() => setMobileNavOpen(false)}
             onSwitchTenant={switchTenant}
+            editing={sidebarEditing()}
+            draggingToken={draggingToken()}
+            dropTarget={dropTarget()}
+            onToggleEditing={toggleEditing}
+            onReset={resetSidebar}
+            onDragStart={(item) => setDraggingToken(item.token)}
+            onDragEnd={finishDrag}
+            onDragOverItem={(item, position) =>
+              setDropTarget({ group: item.group, token: item.token, position })
+            }
+            onDragOverGroup={(group) => setDropTarget({ group, position: "after" })}
+            onDropItem={(item, position) =>
+              moveSidebarItem(
+                draggingToken(),
+                item.group === "pinned" ? "pinned" : "main",
+                item.token,
+                position,
+              )
+            }
+            onDropGroup={(group) =>
+              moveSidebarItem(draggingToken(), group === "pinned" ? "pinned" : "main")
+            }
+            onTogglePin={togglePin}
+            onMoveItem={moveSidebarItemByStep}
+            error={sidebarError()}
           />
         </SheetContent>
       </Sheet>

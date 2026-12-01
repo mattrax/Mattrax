@@ -160,7 +160,7 @@ export default function ScriptsPage() {
       <Page>
         <PageHeader
           title="Scripts"
-          description="Run shell or PowerShell scripts on managed devices, on a schedule or on demand."
+          description="Run shell, PowerShell or TypeScript scripts on managed devices, on a schedule or on demand."
           meta={
             <Show when={scripts.data}>
               <span class="tabular-nums">

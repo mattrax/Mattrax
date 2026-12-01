@@ -305,6 +305,7 @@ jobs:
           mysqladmin -h127.0.0.1 -uroot -proot ping
           mysql -h127.0.0.1 -uroot -proot -e 'CREATE DATABASE IF NOT EXISTS mattrax_test'
           npx vitest run \
+            apps/cloud/src/osPolicyMigration.mysql.test.ts \
             apps/docker/src/cronLock.mysql.test.ts \
             packages/enterprise-api/tests/policySummaryMysql.test.ts \
             packages/enterprise-api/tests/policyDeploymentMysql.test.ts \
@@ -317,6 +318,8 @@ jobs:
             packages/enterprise-backend/tests/passkeyRegistration.mysql.test.ts \
             packages/enterprise-backend/tests/billingSecurity.mysql.test.ts \
             packages/enterprise-backend/tests/stepUpTotp.mysql.test.ts \
+            packages/enterprise-backend/tests/providerInventory.mysql.test.ts \
+            packages/enterprise-backend/tests/vppAssignments.mysql.test.ts \
             --reporter=default --reporter=json \
             --outputFile="$RUNNER_TEMP/mysql-report.json"
           # These suites skip when TEST_MYSQL_URL is absent, so a lost env
@@ -328,6 +331,7 @@ jobs:
             const path = require("node:path");
             const report = require(path.join(process.env.RUNNER_TEMP, "mysql-report.json"));
             const expected = [
+              "osPolicyMigration.mysql.test.ts",
               "cronLock.mysql.test.ts",
               "policySummaryMysql.test.ts",
               "policyDeploymentMysql.test.ts",
@@ -340,6 +344,8 @@ jobs:
               "passkeyRegistration.mysql.test.ts",
               "billingSecurity.mysql.test.ts",
               "stepUpTotp.mysql.test.ts",
+              "providerInventory.mysql.test.ts",
+              "vppAssignments.mysql.test.ts",
             ];
             const ran = new Map(
               report.testResults.map((file) => [

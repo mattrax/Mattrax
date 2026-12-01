@@ -448,4 +448,40 @@ describe("Entra consent revocation on unlink", () => {
       grantsRemoved: 3,
     });
   });
+
+  it("clears stale directory identity links when the Entra tenant changes", async () => {
+    const { graph } = revokingGraph(
+      Effect.succeed<Revocation>({ servicePrincipalId: null, grantsRemoved: 0 }),
+    );
+    const { db, service, headers } = makeContext();
+    const now = new Date();
+
+    db.store.sso_identity.push({
+      organizationId: "org-1",
+      objectId: "old-object",
+      accountId: "user-1",
+      createdAt: now,
+    });
+    db.store.sso_domain.push({
+      domain: "acme.test",
+      organizationId: "org-1",
+      source: "entra",
+      isVerified: true,
+      verifiedAt: now,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await withGraph(
+      service.patchSsoConfig(request(headers), "org-1", {
+        azureTenantId: "33333333-3333-3333-3333-333333333333",
+      }),
+      graph,
+    );
+
+    // An identity linked to the previous IdP must not satisfy directory
+    // enrollment (or sign-in) against the new one.
+    expect(db.store.sso_identity).toHaveLength(0);
+    expect(db.store.sso_domain).toHaveLength(0);
+  });
 });

@@ -1,4 +1,10 @@
 import { HydrationScript, getRequestEvent, isServer } from "@solidjs/web";
+import {
+  APPLE_STARTUP_IMAGES,
+  PWA_MANIFEST,
+  PWA_APPLE_TOUCH_ICON,
+  appleStartupMedia,
+} from "~/lib/pwa";
 import type { JSX } from "@solidjs/web";
 import { DEPLOYMENT_ID, DEPLOYMENT_META_NAME, SERVER_VERSION } from "~/lib/deployment";
 import { getDeploymentConfig } from "~/lib/deployment-config-store";
@@ -76,7 +82,7 @@ export default function Document(props: { children?: JSX.Element }) {
     <html lang="en">
       <head>
         <meta charset="utf-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
         {/* Read by the client's skew protection to tell which build rendered
             this tab; `GET /version` reports the build serving new requests. */}
         <meta name={DEPLOYMENT_META_NAME} content={DEPLOYMENT_ID} />
@@ -85,6 +91,20 @@ export default function Document(props: { children?: JSX.Element }) {
         {/* The running server release; also injected for client code below. */}
         <meta name="mattrax-version" content={SERVER_VERSION} />
         <link rel="icon" href="/favicon.ico" />
+        <link rel="icon" type="image/png" sizes="192x192" href="/assets/pwa/icon-192.png" />
+        <link rel="manifest" href={PWA_MANIFEST} />
+        <link rel="apple-touch-icon" sizes="180x180" href={PWA_APPLE_TOUCH_ICON} />
+        <meta name="apple-mobile-web-app-capable" content="yes" />
+        <meta name="mobile-web-app-capable" content="yes" />
+        <meta name="apple-mobile-web-app-title" content="Mattrax" />
+        <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+        {APPLE_STARTUP_IMAGES.map((image) => (
+          <link
+            rel="apple-touch-startup-image"
+            href={image.href}
+            media={appleStartupMedia(image)}
+          />
+        ))}
         {/* Preload the exact font the stylesheet uses so first paint has the
             final metrics; a late font swap shifts the hero and the manifesto. */}
         <link

@@ -22,6 +22,7 @@ import {
   schema,
   makeTestR2,
   makeTestEnterpriseConfig,
+  publicWebhookAddressLookup,
 } from "./helpers.js";
 
 const origin = "https://enterprise.test";
@@ -104,6 +105,7 @@ const makeContext = (options: { role?: string } = {}) => {
       // SAFETY: the fake only implements the auth methods these tests exercise.
       auth: auth as any,
       authSecret,
+      webhookAddressLookup: publicWebhookAddressLookup,
     }),
   );
 
