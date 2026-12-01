@@ -104,7 +104,7 @@ export default function AdministratorRow(props: {
           }
         >
           <NativeSelect
-            class="sm:w-auto"
+            class="h-11 text-base sm:h-8 sm:w-auto sm:text-xs"
             value={props.roleValue}
             onChange={(event) => props.onRoleChange(event.currentTarget.value)}
             disabled={props.changeRolePending || ownerLocked()}

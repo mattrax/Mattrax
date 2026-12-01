@@ -451,7 +451,7 @@ export default function DirectorySyncPage() {
                     </label>
                     <NativeSelect
                       id="entra-sync-interval"
-                      class="shrink-0 sm:w-60"
+                      class="h-11 shrink-0 text-base sm:h-8 sm:w-60 sm:text-xs"
                       disabled={!writable() || interval.isPending}
                       value={String(value().syncIntervalMinutes)}
                       onChange={(event) => interval.mutate(Number(event.currentTarget.value))}
@@ -687,7 +687,7 @@ export default function DirectorySyncPage() {
                     </label>
                     <NativeSelect
                       id="google-sync-interval"
-                      class="shrink-0 sm:w-60"
+                      class="h-11 shrink-0 text-base sm:h-8 sm:w-60 sm:text-xs"
                       disabled={!writable() || googleInterval.isPending}
                       value={String(value().syncIntervalMinutes)}
                       onChange={(event) => googleInterval.mutate(Number(event.currentTarget.value))}

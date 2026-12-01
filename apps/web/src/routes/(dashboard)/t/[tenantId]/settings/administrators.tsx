@@ -951,7 +951,7 @@ export default function AdministratorsSettingsPage() {
               <label class="grid gap-1.5">
                 <span class="text-xs font-medium text-foreground">Role</span>
                 <NativeSelect
-                  class="w-full sm:w-full"
+                  class="h-11 w-full text-base sm:h-8 sm:text-xs"
                   value={role()}
                   onChange={(event) => setRole(event.currentTarget.value)}
                   aria-label="Invitation role"
