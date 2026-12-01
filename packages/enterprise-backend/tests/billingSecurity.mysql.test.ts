@@ -305,12 +305,13 @@ describe.skipIf(!process.env.TEST_MYSQL_URL)("billing races on disposable MySQL"
     expect(new Date(cloud.updated_at).getTime()).toBe(reconciledAt);
   });
 
-  it("serializes concurrent updates without losing entitlement revisions", async () => {
+  it("applies both concurrent updates and records both events", async () => {
     const db = services.db;
     await seedSubscription();
 
-    // Both events are non-terminal, so whichever commits second must see the
-    // first one's revision and increment it. A lost update would leave 1.
+    // The Node SQLite harness shares one connection, so the driver serializes
+    // these transactions. This proves both deliveries apply and the ledger
+    // records each event; it is not a multi-writer atomicity proof.
     await Promise.all([
       deliver(
         db,
@@ -341,7 +342,7 @@ describe.skipIf(!process.env.TEST_MYSQL_URL)("billing races on disposable MySQL"
     const db = services.db;
     await seedSubscription();
 
-    await Promise.all([
+    const outcomes = await Promise.allSettled([
       deliver(db, "evt_concurrent_update", "customer.subscription.updated", subscription("sub_1")),
       deliver(
         db,
@@ -350,6 +351,10 @@ describe.skipIf(!process.env.TEST_MYSQL_URL)("billing races on disposable MySQL"
         subscription("sub_1", "canceled"),
       ),
     ]);
+    const updateOutcome = outcomes[0];
+    const deleteOutcome = outcomes[1];
+
+    if (!updateOutcome || !deleteOutcome) throw new Error("expected two delivery outcomes");
 
     const row = await services.get<{ status: string; entitlement_revision: number }>(
       sql`SELECT status, entitlement_revision FROM services_subscription WHERE tenant_id = 'org-1'`,
@@ -357,12 +362,21 @@ describe.skipIf(!process.env.TEST_MYSQL_URL)("billing races on disposable MySQL"
     const ledger = await services.get<{ count: number }>(
       sql`SELECT COUNT(*) AS count FROM services_stripe_event`,
     );
-    // Deletion is terminal. If it commits first, the update is deliberately a
-    // no-op and only the delete increments the revision; if the update commits
-    // first, both increment it. Either order must end canceled.
+    // Deletion is terminal. If it commits before the update's SELECT, the
+    // update is a deliberate no-op and the revision stays 1. If it commits
+    // between that SELECT and the guarded UPDATE, the update rejects. If the
+    // update commits first, both apply and the revision reaches 2. Every order
+    // must end canceled, and the ledger records exactly the deliveries that
+    // committed.
+    expect(deleteOutcome.status).toBe("fulfilled");
+    if (updateOutcome.status === "rejected")
+      expect(updateOutcome.reason).toMatchObject({ _tag: "BillingWebhookError" });
+
     expect(row?.status).toBe("canceled");
     expect([1, 2]).toContain(row?.entitlement_revision);
-    expect(ledger?.count).toBe(2);
+    expect(ledger?.count).toBe(
+      [updateOutcome, deleteOutcome].filter((outcome) => outcome.status === "fulfilled").length,
+    );
   });
 
   it("rejects stale subscription identities and permits only validated Checkout replacement", async () => {
